@@ -341,6 +341,9 @@ final class V7MotionTests: XCTestCase {
             window.contentView = nil
             window.close()
         }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            throw XCTSkip("macOS Reduce Motion is enabled on this host; skipping animated motion sampling contract")
+        }
         guard canvas.setSnapshotMotionSampling(true) else {
             XCTFail("Hidden production sampling is unavailable; check Reduce Motion and host attachment")
             return
@@ -494,6 +497,9 @@ final class V7MotionTests: XCTestCase {
         XCTAssertEqual(referenceStore.sheet, target)
         XCTAssertEqual(reference.snapshotMotionState()["manualSampling"], 0)
         XCTAssertEqual(reference.snapshotMotionState()["layoutAnimating"], 0)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            throw XCTSkip("macOS Reduce Motion is enabled on this host; skipping animated motion sampling contract")
+        }
         guard canvas.setSnapshotMotionSampling(true) else {
             XCTFail("Hidden production sampling is unavailable; no visible-window fallback is allowed")
             return
@@ -766,6 +772,9 @@ final class V7MotionTests: XCTestCase {
             return Data(bytes: pixels, count: bitmap.bytesPerRow * height)
         }
 
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            throw XCTSkip("macOS Reduce Motion is enabled on this host; skipping animated motion sampling contract")
+        }
         guard canvas.setSnapshotMotionSampling(true) else {
             XCTFail("Hidden production sampling is unavailable; no visible-window fallback is allowed")
             return
