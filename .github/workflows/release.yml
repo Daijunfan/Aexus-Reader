@@ -1,0 +1,113 @@
+name: Release macOS DMG
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v3.12.0)'
+        required: true
+        default: 'v3.12.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release-dmg:
+    name: Build & Publish macOS DMG (Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          uname -m
+          swift --version
+
+      - name: Build verified macOS DMG installer
+        env:
+          AEXUS_BUILD_JOBS: "4"
+          AEXUS_HEADLESS_DMG: "1"
+        run: |
+          chmod +x Scripts/package_app.sh Scripts/build_dmg.sh
+          ./Scripts/build_dmg.sh \
+            --out-dir "$PWD/dist-release" \
+            --name "Aexus-Reader-macOS-arm64.dmg" \
+            --version "${{ steps.meta.outputs.version }}"
+
+      - name: Smoke-test mounted DMG bundle & CLI
+        run: |
+          MNT="$(mktemp -d /tmp/aexus-dmg-verify.XXXXXX)"
+          hdiutil attach "$PWD/dist-release/Aexus-Reader-macOS-arm64.dmg" -mountpoint "$MNT" -nobrowse -readonly -quiet
+          trap 'hdiutil detach "$MNT" -quiet -force || true; rm -rf "$MNT"' EXIT
+          test -d "$MNT/Reader.app"
+          test -L "$MNT/Applications"
+          codesign --verify --deep --strict "$MNT/Reader.app"
+          AEXUS_HEADLESS_TEST=1 "$MNT/Reader.app/Contents/Resources/bin/aexus-margin" --version --json
+          "$MNT/Reader.app/Contents/MacOS/aexus-xmind" --version
+
+      - name: Prepare release notes
+        run: |
+          cat > release-notes.md <<'NOTES'
+          ## Aexus Reader ${{ steps.meta.outputs.tag }} (macOS Apple Silicon)
+
+          > 原生 macOS 深度精读 · XMind 级脑图 · 实时 Markdown/Mermaid 双向代码 · FSRS v5 记忆复习 · 100% 本地优先开源工作台。
+
+          ### 一键安装 / One-Click Install
+
+          1. 下载下方 **`Aexus-Reader-macOS-arm64.dmg`**（内含 `Reader.app`、`aexus-margin` 与 `aexus-xmind` 双命令行工具）。
+          2. 双击挂载后，将 **`Reader.app`** 拖入 **`Applications`** 文件夹。
+          3. 首次打开若 macOS 提示未公证开发者签名（开源社区免费自签构建），在终端执行一行命令即可立即启动：
+             ```bash
+             xattr -cr /Applications/Reader.app
+             ```
+
+          ### 校验和 / SHA-256
+
+          ```text
+          NOTES
+          cat "$PWD/dist-release/SHA256SUMS.txt" >> release-notes.md
+          cat >> release-notes.md <<'NOTES'
+          ```
+
+          完整更新说明请参见 [CHANGELOG.md](https://github.com/Daijunfan/Aexus-Reader/blob/main/CHANGELOG.md)。
+          NOTES
+
+      - name: Publish GitHub Release with DMG assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          ASSETS=(
+            "$PWD/dist-release/Aexus-Reader-macOS-arm64.dmg"
+            "$PWD/dist-release/Aexus-Reader-${VER}-macOS-arm64.dmg"
+            "$PWD/dist-release/SHA256SUMS.txt"
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --notes-file release-notes.md --latest
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "Aexus Reader ${TAG}" \
+              --notes-file release-notes.md \
+              --latest
+          fi

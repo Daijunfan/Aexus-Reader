@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (macOS Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          swift --version
+          xcodebuild -version || true
+
+      - name: Audit repository hygiene
+        run: |
+          if git grep -n "/Users/" -- Sources/ Tests/ README.md README.en.md Scripts/ 2>/dev/null; then
+            echo "::error::Absolute /Users/ path detected in tracked files"
+            exit 1
+          fi
+          if [ -d "Sources/MarginCore/Resources/MN4NativeIcons" ]; then
+            echo "::error::Third-party icon directory must not exist"
+            exit 1
+          fi
+
+      - name: Build all targets
+        run: swift build -j 4
+
+      - name: Run full headless test suite
+        env:
+          AEXUS_HEADLESS_TEST: "1"
+        run: |
+          AEXUS_CLI_BIN="$PWD/.build/debug/aexus-margin" swift test

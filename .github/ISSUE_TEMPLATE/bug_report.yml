@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report a crash, rendering glitch, or unexpected behavior in Aexus Reader
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open Reader.app
+        2. Import a PDF / open Study Set '...'
+        3. Click '...'
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Aexus Reader Version & Build
+      placeholder: e.g. 3.12.0 (build 407) — or output of `aexus-margin --version`
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS Version & Chip
+      placeholder: e.g. macOS 15.x / Apple M3
+    validations:
+      required: true
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Screenshots / Crash Logs (Optional)
+      description: Attach screenshots or sanitized logs (avoid personal documents).

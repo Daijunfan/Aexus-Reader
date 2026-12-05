@@ -1,0 +1,31 @@
+name: Feature Request
+description: Propose a new reading, mind-map, FSRS review, or CLI capability
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What workflow are you trying to improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the ideal UX, shortcut, or CLI command.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Reader (PDF / EPUB / Media / Extended Notes)
+        - Mind Map & Live Code (XMind / Markdown / Mermaid)
+        - Review Studio (FSRS v5 / Cloze / Anki)
+        - Library, Backup & Version History
+        - CLI & Agent Integration (aexus-margin / aexus-xmind)
+        - Packaging / Performance / Other
+    validations:
+      required: true

@@ -1,0 +1,1363 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+import MarginCore
+import ReaderEngine
+import ReviewEngine
+
+// MARK: - 1:1 MarginNote 4 Monochrome 30×30pt Library Toolbar Icon Button Style (18.5pt Optical Box)
+
+private struct MN4LibraryToolbarIconButtonStyle: ButtonStyle {
+    var isSelected: Bool = false
+    let palette: MarginThemePalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        MN4LibraryToolbarIconButtonBody(
+            configuration: configuration,
+            isSelected: isSelected,
+            palette: palette
+        )
+    }
+
+    private struct MN4LibraryToolbarIconButtonBody: View {
+        let configuration: Configuration
+        let isSelected: Bool
+        let palette: MarginThemePalette
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovered: Bool = false
+
+        var body: some View {
+            configuration.label
+                .frame(width: 28, height: 28)
+                .foregroundStyle(foregroundColor)
+                .background(
+                    RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                        .fill(backgroundFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                        .strokeBorder(borderStroke, lineWidth: MarginTokens.Stroke.hairline)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous))
+                .opacity(isEnabled ? 1.0 : 0.38)
+                .scaleEffect((isEnabled && configuration.isPressed) ? 0.95 : 1.0)
+                .animation(WorkspaceMotion.pressSpring, value: configuration.isPressed)
+                .animation(WorkspaceMotion.microHover, value: isHovered)
+                .onHover { hovering in
+                    isHovered = isEnabled ? hovering : false
+                }
+                .workspacePointingHand(isEnabled)
+        }
+
+        private var foregroundColor: Color {
+            if isSelected {
+                return palette.accent.color
+            }
+            return (isEnabled && isHovered) ? palette.primaryText.color : palette.secondaryText.color
+        }
+
+        private var backgroundFill: Color {
+            guard isEnabled else { return .clear }
+            if isSelected {
+                return palette.selectionFill.color
+            }
+            if configuration.isPressed {
+                return palette.pressedFill.color
+            }
+            if isHovered {
+                return palette.hoverFill.color
+            }
+            return .clear
+        }
+
+        private var borderStroke: Color {
+            if isSelected && isEnabled {
+                return palette.accent.withOpacity(0.28).color
+            }
+            return .clear
+        }
+    }
+}
+
+struct MN4LibraryPrimaryActionButtonStyle: ButtonStyle {
+    let palette: MarginThemePalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(palette.onAccentForeground.color)
+            .background(
+                RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                    .fill(palette.accent.color.opacity(configuration.isPressed ? 0.86 : 1))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous))
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(WorkspaceMotion.pressSpring, value: configuration.isPressed)
+            .workspacePointingHand()
+    }
+}
+
+// MARK: - Interactive Breadcrumb Segment with Drag-and-Drop Folder Reparenting
+
+private struct MN4BreadcrumbDropSegment: View {
+    let title: String
+    let isLeaf: Bool
+    let targetFolderID: String?
+    let palette: MarginThemePalette
+    let store: MarginWorkspaceStore
+    let helpText: String
+    let onTap: () -> Void
+
+    @State private var isHovered: Bool = false
+    @State private var isDropTargeted: Bool = false
+
+    var body: some View {
+        Button(action: onTap) {
+            Text(title)
+                .font(.system(size: isLeaf ? 16 : 13, weight: isLeaf ? .medium : .regular))
+                .foregroundStyle(
+                    isDropTargeted
+                        ? palette.accent.color
+                        : (isLeaf ? palette.primaryText.color : (isHovered ? palette.primaryText.color : palette.secondaryText.color))
+                )
+                .lineLimit(1)
+                .padding(.horizontal, isLeaf ? 2 : 6)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                        .fill(
+                            isDropTargeted
+                                ? palette.sidebarSelectionPill.color
+                                : ((!isLeaf && isHovered) ? palette.hoverFill.color : Color.clear)
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                        .strokeBorder(
+                            isDropTargeted ? palette.accent.withOpacity(0.65).color : Color.clear,
+                            lineWidth: MarginTokens.Stroke.card
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .workspacePointingHand(!isLeaf)
+        .help(helpText)
+        .onDrop(of: [UTType.fileURL, UTType.plainText], isTargeted: $isDropTargeted) { providers in
+            guard !store.showingTrash else { return false }
+            return LibraryImportExportCoordinator.handleDropProviders(
+                providers,
+                store: store,
+                targetFolderID: targetFolderID
+            )
+        }
+    }
+}
+
+extension MainLibraryShellView {
+    // MARK: - Official macOS library title and action rows (72pt + 50pt)
+
+    private var libraryHeaderRootTitle: String {
+        if store.showingTrash {
+            return MarginMN4Strings.Library.trash
+        }
+        if smartCollection == .recent && store.selectedFolderID == nil && store.selectedTag == nil {
+            return "最近打开"
+        }
+        switch store.workspaceMode {
+        case .documents:
+            return MarginMN4Strings.Library.documents
+        case .studySets:
+            return MarginMN4Strings.Library.mindMapStudy
+        case .review:
+            return MarginMN4Strings.Library.sidebarReviewShort
+        }
+    }
+
+    private var currentHeaderItemCount: Int {
+        if store.showingTrash {
+            return filteredDocuments.count + filteredStudySets.count
+        }
+        switch store.workspaceMode {
+        case .documents:
+            return filteredDocuments.count + visibleShelfSubfolders.count
+        case .studySets:
+            return filteredStudySets.count + visibleShelfSubfolders.count
+        case .review:
+            return filteredStudySets.count
+        }
+    }
+
+    private var hasActiveFilterIndicator: Bool {
+        activeFilterCount > 0 || (smartCollection != .all && smartCollection != .recent)
+    }
+
+    func rightModeHeaderBar() -> some View {
+        let safeTopHeight: CGFloat = isWindowFullScreen ? 0 : MainLibraryShellView.v7SidebarTrafficLightSafeHeight
+        return ZStack {
+            MN4RightHeaderWindowDragHandle(identifier: "library.topToolbar")
+
+            VStack(spacing: 0) {
+                if safeTopHeight > 0 {
+                    Color.clear
+                        .frame(height: safeTopHeight)
+                }
+
+                ZStack {
+                    headerBreadcrumbTitleView
+                        .padding(.horizontal, 88)
+                        .frame(maxWidth: .infinity)
+
+                    HStack(spacing: 8) {
+                        if !isSidebarVisible {
+                            Button {
+                                withAnimation(MarginMotion.resolve(MarginMotion.panelSpring, reduceMotion: reduceMotion)) {
+                                    isSidebarVisible = true
+                                }
+                            } label: {
+                                MarginMN4Icon(.sidebarToggleWithMenu, size: 18.5)
+                            }
+                            .buttonStyle(MN4LibraryToolbarIconButtonStyle(palette: palette))
+                            .help("展开边栏")
+                            .accessibilityLabel("展开边栏")
+                            .accessibilityIdentifier("mn4.library.expandSidebarButton")
+                        }
+
+                        Spacer(minLength: 0)
+
+                        libraryDisplayMenu
+
+                        Button {
+                            store.isOmniSearchPresented = false
+                            store.isShortcutHUDPresented = true
+                        } label: {
+                            MarginMN4Icon(.helpMark, size: 18.5)
+                        }
+                        .buttonStyle(MN4LibraryToolbarIconButtonStyle(palette: palette))
+                        .mn4LiveTestableControl(id: "mn4.library.help", label: "快捷键与操作帮助") {
+                            store.isOmniSearchPresented = false
+                            store.isShortcutHUDPresented = true
+                        }
+                        .help("快捷键与操作帮助 (⌘/)")
+                        .accessibilityLabel("快捷键与操作帮助")
+                        .accessibilityIdentifier("mn4.library.help")
+                    }
+                    .padding(.leading, MainLibraryShellView.v7ShelfHorizontalPadding)
+                    .padding(.trailing, MainLibraryShellView.v7ShelfHorizontalPadding)
+                }
+                .frame(height: MainLibraryShellView.v7TopBarHeight)
+            }
+        }
+        .frame(height: safeTopHeight + MainLibraryShellView.v7TopBarHeight)
+        .background(resolvedShelfBackground, ignoresSafeAreaEdges: [])
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.divider.color)
+                .frame(height: MarginTokens.hairlineWidth)
+                .padding(.horizontal, MainLibraryShellView.v7ShelfHorizontalPadding)
+        }
+        .zIndex(10)
+    }
+
+    // Exact MarginNote 4 Mac library action bar:
+    // leading `选择` + `🔍`, centered `全部 ⌄`, trailing `+ 导入` / `+ 新建` / `▷ 复习`.
+    func libraryShelfActionBar(stageWidth: CGFloat) -> some View {
+        let usesCompactFilter = isLibrarySearchActive && stageWidth < 760
+        let isSelectionActive = isBatchMode || activeSelectionCount > 0
+
+        return ZStack {
+            HStack(spacing: LibraryChromeTokens.clusterSpacing) {
+                Button {
+                    withAnimation(MarginMotion.resolve(MarginMotion.microHover, reduceMotion: reduceMotion)) {
+                        if isSelectionActive {
+                            clearLibrarySelection()
+                        } else {
+                            isBatchMode = true
+                        }
+                    }
+                } label: {
+                    Text(isSelectionActive ? "完成" : "选择")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(isSelectionActive ? palette.accent.color : palette.secondaryText.color)
+                        .frame(minWidth: 30, minHeight: LibraryChromeTokens.controlHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .workspacePointingHand()
+                .help(isSelectionActive ? "结束多选" : "选择多个项目")
+                .accessibilityLabel(isSelectionActive ? "结束多选" : "选择多个项目")
+                .accessibilityIdentifier("mn4.library.batchSelectButton")
+
+                librarySearchField
+                    .padding(.leading, isLibrarySearchActive ? 0 : 28)
+
+                Spacer(minLength: LibraryChromeTokens.clusterSpacing)
+
+                if !store.showingTrash {
+                    Button {
+                        isSortPopoverPresented = false
+                        isFilterPopoverPresented = false
+                        isToolbarThemePopoverPresented = false
+                        isCreationPopoverPresented.toggle()
+                    } label: {
+                        HStack(spacing: 7) {
+                            MarginMN4Icon(store.workspaceMode == .review ? .play : .plus, size: 18.5)
+                            Text(libraryPrimaryActionTitle)
+                                .font(.system(size: 13.5, weight: .medium))
+                        }
+                        .frame(
+                            minWidth: LibraryChromeTokens.primaryButtonMinWidth,
+                            minHeight: LibraryChromeTokens.primaryButtonMinHeight
+                        )
+                        .padding(.horizontal, LibraryChromeTokens.primaryButtonHorizontalPadding)
+                    }
+                    .buttonStyle(MN4LibraryPrimaryActionButtonStyle(palette: palette))
+                    .help(store.workspaceMode == .review ? "复习卡片组操作" : "导入或新建 (⌘O / ⌘N)")
+                    .accessibilityLabel(libraryPrimaryActionTitle)
+                    .accessibilityIdentifier("mn4.library.newButton")
+                    .popover(isPresented: $isCreationPopoverPresented, arrowEdge: .bottom) {
+                        if store.workspaceMode == .review {
+                            libraryReviewOptionsPopover
+                        } else {
+                            libraryCreationPopover
+                        }
+                    }
+                }
+            }
+
+            // Centered `全部 ⌄` scope & filter trigger (falls back to trailing when search expands in narrow widths).
+            libraryScopeControl(compact: usesCompactFilter)
+                .frame(maxWidth: .infinity, alignment: usesCompactFilter ? .trailing : .center)
+                .padding(.trailing, usesCompactFilter && !store.showingTrash ? 102 : 0)
+        }
+        .padding(.horizontal, MainLibraryShellView.v7ShelfHorizontalPadding)
+        .frame(height: MainLibraryShellView.libraryActionBarHeight)
+        .background(resolvedShelfBackground, ignoresSafeAreaEdges: [])
+    }
+
+    private var libraryPrimaryActionTitle: String {
+        switch store.workspaceMode {
+        case .documents: return "导入"
+        case .studySets: return "新建"
+        case .review: return "复习"
+        }
+    }
+
+    private var isLibrarySearchActive: Bool {
+        isLibrarySearchExpanded || isInlineSearchFocused || !store.librarySearchQuery.isEmpty
+    }
+
+    private func libraryScopeControl(compact: Bool) -> some View {
+        Button {
+            isSortPopoverPresented = false
+            isCreationPopoverPresented = false
+            isToolbarThemePopoverPresented = false
+            isFilterPopoverPresented.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                if compact {
+                    MarginMN4Icon(.filterFunnel, size: 18.5)
+                } else {
+                    Text(hasActiveFilterIndicator ? "筛选" : currentScopeSummaryPrefix)
+                        .font(.system(size: 13.5, weight: .regular))
+                    MarginMN4Icon(.chevronDown, size: 10)
+                }
+            }
+            .foregroundStyle(hasActiveFilterIndicator ? palette.accent.color : palette.secondaryText.color)
+            .padding(.horizontal, 6)
+            .frame(minHeight: LibraryChromeTokens.controlHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .workspacePointingHand()
+        .help(hasActiveFilterIndicator ? "筛选条件（已启用筛选）" : "显示范围与筛选")
+        .accessibilityLabel("显示范围与筛选")
+        .accessibilityIdentifier("mn4.library.filterButton")
+        .popover(isPresented: $isFilterPopoverPresented, arrowEdge: .bottom) {
+            LibraryFilterPopoverView(
+                store: store,
+                availableTags: allAvailableTags,
+                selectedFormat: $selectedFormatFilter,
+                readingStatus: $readingStatusFilter,
+                smartCollection: $smartCollection
+            )
+        }
+    }
+
+    private var libraryDisplayMenu: some View {
+        MN4CustomPopoverButton(
+            palette: palette,
+            arrowEdge: .bottom,
+            minWidth: 214,
+            controlID: "mn4.library.displayOptions",
+            controlLabel: "书库显示选项",
+            sections: {
+                var sections: [MN4PopoverMenuSection] = []
+                if !store.showingTrash {
+                    sections.append(MN4PopoverMenuSection(id: "viewStyle", items: [
+                        MN4PopoverMenuItem(id: "style.grid", title: "封面网格", iconKind: .gridView, isSelected: store.libraryViewStyle == .grid) {
+                            store.libraryViewStyle = .grid
+                        },
+                        MN4PopoverMenuItem(id: "style.list", title: "详细列表", iconKind: .listView, isSelected: store.libraryViewStyle == .list) {
+                            store.libraryViewStyle = .list
+                        }
+                    ]))
+                }
+                sections.append(MN4PopoverMenuSection(id: "sortAndTheme", items: [
+                    MN4PopoverMenuItem(
+                        id: "sort.submenu",
+                        title: "排序",
+                        iconKind: .sortArrows,
+                        children: [
+                            MN4PopoverMenuSection(id: "sort.fields", items: LibrarySortField.allCases.map { field in
+                                MN4PopoverMenuItem(id: "sort.\(field.rawValue)", title: librarySortTitle(field), iconKind: .sortArrows, isSelected: sortField == field) {
+                                    sortField = field
+                                }
+                            }),
+                            MN4PopoverMenuSection(id: "sort.dir", items: [
+                                MN4PopoverMenuItem(id: "sort.asc", title: "升序", iconKind: .chevronUp, isSelected: sortAscending) { sortAscending = true },
+                                MN4PopoverMenuItem(id: "sort.desc", title: "降序", iconKind: .chevronDown, isSelected: !sortAscending) { sortAscending = false }
+                            ])
+                        ],
+                        accessibilityIdentifier: "mn4.library.sortMenu"
+                    ),
+                    MN4PopoverMenuItem(
+                        id: "theme.submenu",
+                        title: "界面主题",
+                        iconKind: .colorPalette,
+                        children: [
+                            MN4PopoverMenuSection(id: "theme.list", items: ThemePreset.allCases.map { preset in
+                                MN4PopoverMenuItem(id: "theme.\(preset.rawValue)", title: preset.mn4ShortTitle, isSelected: store.theme == preset) {
+                                    store.theme = preset
+                                }
+                            })
+                        ],
+                        accessibilityIdentifier: "mn4.library.themeButton"
+                    )
+                ]))
+                if !store.showingTrash {
+                    sections.append(MN4PopoverMenuSection(id: "actions", items: [
+                        MN4PopoverMenuItem(id: "new.blank", title: "新建笔记本…", iconKind: .libraryDocuments, accessibilityIdentifier: "library.menu.createBlankNotebook") {
+                            isCreationPopoverPresented = false
+                            isBlankNotebookPresented = true
+                        },
+                        MN4PopoverMenuItem(id: "new.folder", title: "新建文件夹…", shortcut: "⇧⌘N", iconKind: .libraryFolderPlus) {
+                            newFolderParentTarget = NewFolderParentRequest(parentID: store.selectedFolderID)
+                        },
+                        MN4PopoverMenuItem(id: "new.study", title: "新建学习集…", shortcut: "⌘N", iconKind: .libraryAddStudySet) {
+                            preselectedDocIDsForStudySet = store.selectedDocumentIDs
+                            isNewStudySetPresented = true
+                        },
+                        MN4PopoverMenuItem(id: "import.pkg", title: "导入学习集备份…", iconKind: .importDocument) {
+                            LibraryImportExportCoordinator.presentImportPackagePanel(store: store)
+                        }
+                    ]))
+                }
+                sections.append(MN4PopoverMenuSection(id: "help", items: [
+                    MN4PopoverMenuItem(id: "shortcuts", title: "快捷键指南", shortcut: "⌘/", iconKind: .infoCircle) {
+                        store.isOmniSearchPresented = false
+                        store.isShortcutHUDPresented = true
+                    }
+                ]))
+                return sections
+            }
+        ) {
+            MarginMN4Icon(.ellipsis, size: 18.5)
+                .foregroundStyle(palette.secondaryText.color)
+                .frame(width: 28, height: 28)
+        }
+        .help("视图、排序与界面主题")
+        .accessibilityLabel("书库显示选项")
+        .accessibilityIdentifier("mn4.library.displayOptions")
+    }
+
+    private func libraryMenuChoice(_ title: String, icon: MarginMN4IconKind, selected: Bool) -> some View {
+        HStack(spacing: 8) {
+            MarginMN4Icon(icon, size: 16)
+            Text(title)
+            if selected {
+                MarginMN4Icon(.checkmark, size: 12)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var headerBreadcrumbTitleView: some View {
+        if !store.showingTrash, let folderID = store.selectedFolderID {
+            let chain = folderBreadcrumbChain(for: folderID)
+            if chain.isEmpty {
+                rootHeaderTitleWithCount
+            } else {
+                HStack(spacing: 6) {
+                    Button {
+                        let parentID = folderMap[folderID]?.parentID
+                        withAnimation(MarginMotion.resolve(MarginMotion.microHover, reduceMotion: reduceMotion)) {
+                            store.selectedFolderID = parentID
+                        }
+                    } label: {
+                        MarginMN4Icon(.chevronLeft, size: 13.5, lineWidth: 1.60)
+                    }
+                    .buttonStyle(MN4LibraryToolbarIconButtonStyle(palette: palette))
+                    .help("返回上一级")
+                    .accessibilityLabel("返回上一级")
+
+                    ViewThatFits(in: .horizontal) {
+                        breadcrumbButtonsRow(chain: chain, activeFolderID: folderID)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            breadcrumbButtonsRow(chain: chain, activeFolderID: folderID)
+                        }
+                    }
+
+                    headerCountBadge
+                }
+            }
+        } else {
+            rootHeaderTitleWithCount
+        }
+    }
+
+    private var rootHeaderTitleWithCount: some View {
+        Text(libraryHeaderRootTitle)
+            .font(.system(size: 16, weight: .medium))
+            .foregroundStyle(palette.primaryText.color)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .help("\(libraryHeaderRootTitle)，\(currentHeaderItemCount) 项")
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder
+    private var headerCountBadge: some View {
+        if currentHeaderItemCount > 0 {
+            Text("\(currentHeaderItemCount)")
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(palette.mutedText.color)
+                .lineLimit(1)
+        }
+    }
+
+    private var libraryCreationPopover: some View {
+        LibraryCreationActionsPopover(
+            store: store,
+            isPresented: $isCreationPopoverPresented,
+            onNewStudySet: {
+                preselectedDocIDsForStudySet = store.selectedDocumentIDs
+                isNewStudySetPresented = true
+            },
+            onNewFolder: {
+                newFolderParentTarget = NewFolderParentRequest(parentID: store.selectedFolderID)
+            },
+            onNewNotebook: {
+                isBlankNotebookPresented = true
+            }
+        )
+    }
+
+    private func breadcrumbButtonsRow(chain: [CategoryFolder], activeFolderID: String) -> some View {
+        HStack(spacing: 3) {
+            MN4BreadcrumbDropSegment(
+                title: libraryHeaderRootTitle,
+                isLeaf: false,
+                targetFolderID: nil,
+                palette: palette,
+                store: store,
+                helpText: "返回\(libraryHeaderRootTitle)根目录（可拖拽项目至此移回根目录）"
+            ) {
+                store.selectedFolderID = nil
+            }
+
+            ForEach(chain) { folder in
+                let isLeaf = (folder.id == activeFolderID)
+                MarginMN4Icon(.chevronRight, size: 12.5, lineWidth: 1.60)
+                    .foregroundStyle(palette.mutedText.color)
+
+                MN4BreadcrumbDropSegment(
+                    title: folder.name,
+                    isLeaf: isLeaf,
+                    targetFolderID: folder.id,
+                    palette: palette,
+                    store: store,
+                    helpText: isLeaf ? folder.name : "进入「\(folder.name)」（可拖拽项目至此移动）"
+                ) {
+                    store.selectedFolderID = folder.id
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var libraryReviewOptionsPopover: some View {
+        LibraryReviewOptionsPopover(
+            store: store, candidates: filteredStudySets, isPresented: $isCreationPopoverPresented
+        )
+    }
+
+    var librarySearchPlaceholder: String {
+        if store.showingTrash { return "搜索回收站" }
+        switch store.workspaceMode {
+        case .documents: return "搜索文档"
+        case .studySets: return "搜索学习集"
+        case .review: return "搜索卡片组"
+        }
+    }
+
+    func librarySortTitle(_ field: LibrarySortField) -> String {
+        switch field {
+        case .cards:
+            if store.showingTrash { return "页数 / 节点数" }
+            return store.workspaceMode == .documents ? "页数" : "节点数"
+        case .progress:
+            if store.showingTrash { return "阅读进度 / 待复习数量" }
+            return store.workspaceMode == .documents ? "阅读进度" : "待复习数量"
+        case .recent:
+            return store.workspaceMode == .documents ? field.rawValue : "最近更新"
+        case .size:
+            return store.workspaceMode == .documents ? "文件大小" : "关联文件大小"
+        default:
+            return field.rawValue
+        }
+    }
+
+    var librarySearchField: some View {
+        let isExpanded = isLibrarySearchActive
+        let textWidth: CGFloat = min(184, max(100, libraryStageWidth * 0.22))
+
+        return HStack(spacing: isExpanded ? 6 : 0) {
+            Button {
+                isLibrarySearchExpanded = true
+                isInlineSearchFocused = true
+            } label: {
+                MarginMN4Icon(.search, size: 18.5)
+                    .foregroundStyle(isInlineSearchFocused ? palette.accent.color : palette.secondaryText.color)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .workspacePointingHand()
+            .help("搜索当前书库 (⌘F)")
+            .accessibilityLabel("搜索当前书库")
+
+            // Keep the field mounted so the existing Command-F focus binding works
+            // before the search expands, including the first library frame.
+            TextField(librarySearchPlaceholder, text: $store.librarySearchQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(palette.primaryText.color)
+                .focused($isInlineSearchFocused)
+                .frame(width: isExpanded ? textWidth : 0)
+                .opacity(isExpanded ? 1 : 0)
+                .clipped()
+                .allowsHitTesting(isExpanded)
+                .accessibilityHidden(!isExpanded)
+                .onExitCommand {
+                    isInlineSearchFocused = false
+                    if store.librarySearchQuery.isEmpty {
+                        isLibrarySearchExpanded = false
+                    }
+                }
+
+            if isExpanded {
+                Button {
+                    if store.librarySearchQuery.isEmpty {
+                        isLibrarySearchExpanded = false
+                        isInlineSearchFocused = false
+                    } else {
+                        store.librarySearchQuery = ""
+                        isInlineSearchFocused = true
+                    }
+                } label: {
+                    MarginMN4Icon(.closeCross, size: 10.5)
+                        .foregroundStyle(palette.mutedText.color)
+                        .frame(width: 16, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .workspacePointingHand()
+                .help(store.librarySearchQuery.isEmpty ? "收起搜索" : "清空搜索")
+                .accessibilityLabel(store.librarySearchQuery.isEmpty ? "收起搜索" : "清空搜索")
+            }
+        }
+        .padding(.leading, isExpanded ? 4 : 0)
+        .padding(.trailing, isExpanded ? 6 : 0)
+        .frame(height: 30)
+        .background(
+            RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                .fill(isExpanded ? palette.subtleSurface.color : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                .strokeBorder(
+                    isInlineSearchFocused ? palette.accent.color : Color.clear,
+                    lineWidth: MarginTokens.hairlineWidth
+                )
+        )
+        .animation(MarginMotion.resolve(MarginMotion.microHover, reduceMotion: reduceMotion), value: isExpanded)
+        .accessibilityIdentifier("mn4.library.searchField")
+    }
+
+    // MARK: - Lightweight Filter Chip Strip Below the 72pt Library Header
+
+    var hasActiveLibraryScope: Bool {
+        store.selectedTag != nil
+            || (smartCollection != .all && smartCollection != .recent)
+            || selectedFormatFilter != nil
+            || readingStatusFilter != .all
+    }
+
+    var mn4CategoryAndActionSubBar: some View {
+        HStack(spacing: MarginTokens.Spacing.sm) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: MarginTokens.Spacing.xs) {
+                    if smartCollection != .all {
+                        activeFilterChip(label: currentScopeSummaryPrefix) {
+                            smartCollection = .all
+                        }
+                    }
+
+                    if let tag = store.selectedTag {
+                        activeFilterChip(label: MarginWorkspaceStore.formatHashtag(tag)) {
+                            store.selectedTag = nil
+                        }
+                    }
+
+                    if let format = selectedFormatFilter {
+                        activeFilterChip(label: format.rawValue.uppercased()) {
+                            selectedFormatFilter = nil
+                        }
+                    }
+
+                    if readingStatusFilter != .all {
+                        activeFilterChip(label: readingStatusFilter.rawValue) {
+                            readingStatusFilter = .all
+                        }
+                    }
+                }
+                .frame(height: MarginTokens.libraryFilterBarHeight)
+            }
+
+            Spacer(minLength: MarginTokens.Spacing.xs)
+
+            Button {
+                store.selectedTag = nil
+                smartCollection = .all
+                selectedFormatFilter = nil
+                readingStatusFilter = .all
+            } label: {
+                HStack(spacing: 4) {
+                    MarginMN4Icon(.closeCross, size: 10.5, lineWidth: 1.5)
+                    Text("清除筛选")
+                        .font(MarginTokens.Typography.caption)
+                }
+                .foregroundStyle(palette.secondaryText.color)
+                .padding(.horizontal, MarginTokens.Spacing.xs)
+                .frame(height: 22)
+            }
+            .buttonStyle(.plain)
+            .workspacePointingHand()
+            .help("清除当前筛选条件")
+            .accessibilityLabel("清除当前筛选条件")
+        }
+        .padding(.horizontal, MarginTokens.libraryShelfHorizontalPadding)
+        .frame(height: MarginTokens.libraryFilterBarHeight)
+        .background(palette.toolbarBackground.color)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.divider.color)
+                .frame(height: MarginTokens.hairlineWidth)
+        }
+    }
+
+    private func activeFilterChip(label: String, onRemove: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(MarginTokens.Typography.caption)
+                .foregroundStyle(palette.accent.color)
+                .lineLimit(1)
+
+            Button(action: onRemove) {
+                MarginMN4Icon(.closeCross, size: 9.5, lineWidth: 1.5)
+                    .foregroundStyle(palette.accent.withOpacity(0.8).color)
+                    .frame(width: 13, height: 13)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .workspacePointingHand()
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 5)
+        .frame(height: 20)
+        .background(
+            RoundedRectangle(cornerRadius: MarginTokens.Radius.micro, style: .continuous)
+                .fill(palette.sidebarSelectionPill.color)
+        )
+    }
+
+    // MARK: - Trash Actions
+
+    var trashActionSubBar: some View {
+        let documentIDs = Set(store.documents.filter(\.isTrashed).map(\.id))
+        let studySetIDs = Set(store.studySets.filter(\.isTrashed).map(\.id))
+        let selectedDocuments = selectedTrashDocumentIDs
+        let selectedStudySets = selectedTrashStudySetIDs
+        let hasSelection = !selectedDocuments.isEmpty || !selectedStudySets.isEmpty
+        let isEmpty = documentIDs.isEmpty && studySetIDs.isEmpty
+
+        return HStack(spacing: MarginTokens.Spacing.sm) {
+            Text("\(documentIDs.count) 个文档，\(studySetIDs.count) 个学习集")
+                .font(MarginTokens.Typography.cardBody)
+                .foregroundStyle(palette.secondaryText.color)
+                .lineLimit(1)
+
+            Spacer(minLength: MarginTokens.Spacing.sm)
+
+            Button {
+                if !selectedDocuments.isEmpty {
+                    store.libraryMoveDocumentsToTrash(ids: selectedDocuments, isTrashed: false)
+                }
+                if !selectedStudySets.isEmpty {
+                    store.libraryMoveStudySetsToTrash(ids: selectedStudySets, isTrashed: false)
+                }
+            } label: {
+                Text("恢复所选")
+                    .font(MarginTokens.Typography.toolbarItem())
+                    .foregroundStyle(palette.accent.color)
+            }
+            .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
+            .disabled(!hasSelection)
+
+            Button {
+                store.libraryEmptyTrash()
+            } label: {
+                Text("清空回收站")
+                    .font(MarginTokens.Typography.toolbarItem())
+                    .foregroundStyle(palette.statusDanger.color)
+            }
+            .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
+            .disabled(isEmpty)
+            .contextMenu {
+                Button("全部恢复") { store.libraryRestoreAllTrash() }
+            }
+            .help("清空回收站；右键可全部恢复")
+        }
+        .padding(.horizontal, MarginTokens.libraryShelfHorizontalPadding)
+        .frame(height: MarginTokens.libraryFilterBarHeight)
+        .background(palette.toolbarBackground.color)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.divider.color)
+                .frame(height: MarginTokens.hairlineWidth)
+        }
+    }
+
+    func folderBreadcrumbChain(for folderID: String) -> [CategoryFolder] {
+        let foldersByID = folderMap
+        var chain: [CategoryFolder] = []
+        var cur: String? = folderID
+        var guardSet = Set<String>()
+        while let id = cur, !guardSet.contains(id), let folder = foldersByID[id] {
+            guardSet.insert(id)
+            chain.append(folder)
+            cur = folder.parentID
+        }
+        return chain.reversed()
+    }
+
+    var dropDestinationLabel: String {
+        if let fid = store.selectedFolderID, let f = folderMap[fid] {
+            return f.name
+        }
+        return "文档书库"
+    }
+
+    // MARK: - Bottom Floating MN4 Multi-Select Capsule Bar (`palette.darkFloatingHUD`)
+
+    func responsiveBatchActionBar(stageWidth: CGFloat) -> some View {
+        ViewThatFits(in: .horizontal) {
+            bottomBatchActionBar.fixedSize(horizontal: true, vertical: false)
+            ScrollView(.horizontal, showsIndicators: false) {
+                bottomBatchActionBar.fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(height: MarginTokens.floatingToolCapsuleHeight)
+            .clipShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.capsule, style: .continuous))
+        }
+        .frame(maxWidth: max(0, stageWidth - MarginTokens.Spacing.xl * 2))
+    }
+
+    private func flattenedHierarchicalFolders() -> [(folder: CategoryFolder, depth: Int)] {
+        var result: [(CategoryFolder, Int)] = []
+        var visited = Set<String>()
+        func visit(parentID: String?, depth: Int) {
+            let children = store.folders
+                .filter { $0.parentID == parentID && !visited.contains($0.id) }
+                .sorted { lhs, rhs in
+                    if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+                    return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+                }
+            for folder in children {
+                visited.insert(folder.id)
+                result.append((folder, depth))
+                visit(parentID: folder.id, depth: depth + 1)
+            }
+        }
+        visit(parentID: nil, depth: 0)
+        return result
+    }
+
+    var bottomBatchActionBar: some View {
+        let docSel = store.showingTrash ? selectedTrashDocumentIDs : selectedVisibleDocumentIDs
+        let setSel = store.showingTrash ? selectedTrashStudySetIDs : selectedVisibleStudySetIDs
+        let totalSel = store.showingTrash ? (docSel.count + setSel.count) : activeSelectionCount
+        let totalVisible: Int = {
+            if store.showingTrash { return filteredDocuments.count + filteredStudySets.count }
+            return store.workspaceMode == .documents ? filteredDocuments.count : filteredStudySets.count
+        }()
+        let allSelected = totalVisible > 0 && totalSel >= totalVisible
+        let hudText = palette.darkFloatingHUDText.color
+        let orderedFolders = flattenedHierarchicalFolders()
+
+        return HStack(spacing: MarginTokens.Spacing.md) {
+            Text("已选择 \(totalSel) 项")
+                .font(MarginTokens.Typography.shelfItemMeta)
+                .foregroundStyle(hudText)
+
+            Button(allSelected ? "取消全选" : "全选") {
+                if allSelected {
+                    if !store.selectedDocumentIDs.isEmpty { store.selectedDocumentIDs.removeAll() }
+                    if !store.selectedStudySetIDs.isEmpty { store.selectedStudySetIDs.removeAll() }
+                    anchorDocumentID = nil
+                    anchorStudySetID = nil
+                    libraryShelfFocus = nil
+                } else {
+                    isBatchMode = true
+                    if store.showingTrash {
+                        store.selectedDocumentIDs = Set(filteredDocuments.map(\.id))
+                        store.selectedStudySetIDs = Set(filteredStudySets.map(\.id))
+                    } else if store.workspaceMode == .documents {
+                        store.selectedDocumentIDs = Set(filteredDocuments.map(\.id))
+                        if !store.selectedStudySetIDs.isEmpty { store.selectedStudySetIDs.removeAll() }
+                        anchorStudySetID = nil
+                    } else {
+                        store.selectedStudySetIDs = Set(filteredStudySets.map(\.id))
+                        if !store.selectedDocumentIDs.isEmpty { store.selectedDocumentIDs.removeAll() }
+                        anchorDocumentID = nil
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .font(MarginTokens.Typography.toolbarItem())
+            .foregroundStyle(palette.darkFloatingHUDText.color)
+            .workspacePointingHand()
+
+            Rectangle()
+                .fill(palette.darkFloatingHUDDivider.color)
+                .frame(width: MarginTokens.hairlineWidth, height: 16)
+
+            if store.showingTrash {
+                batchCapsuleButton("恢复", icon: .refresh, accent: true, disabled: totalSel == 0) {
+                    if !docSel.isEmpty { store.libraryMoveDocumentsToTrash(ids: docSel, isTrashed: false) }
+                    if !setSel.isEmpty { store.libraryMoveStudySetsToTrash(ids: setSel, isTrashed: false) }
+                }
+
+                batchCapsuleButton("永久删除", icon: .libraryTrash, destructive: true, disabled: totalSel == 0) {
+                    if !docSel.isEmpty { store.libraryDeleteDocumentsPermanently(ids: docSel) }
+                    if !setSel.isEmpty { store.libraryDeleteStudySetsPermanently(ids: setSel) }
+                }
+            } else if store.workspaceMode == .documents {
+                batchCapsuleButton("创建学习集", icon: .libraryStudySets, accent: true, disabled: docSel.isEmpty) {
+                    preselectedDocIDsForStudySet = docSel
+                    isNewStudySetPresented = true
+                }
+
+                MN4CustomPopoverButton(
+                    palette: palette,
+                    arrowEdge: .top,
+                    minWidth: 196,
+                    isDisabled: docSel.isEmpty,
+                    sections: {
+                        var sections = [MN4PopoverMenuSection(id: "root", items: [
+                            MN4PopoverMenuItem(id: "move.root", title: "根目录", iconKind: .libraryFolder) {
+                                store.libraryMoveDocuments(ids: docSel, toFolderID: nil)
+                            }
+                        ])]
+                        if !orderedFolders.isEmpty {
+                            sections.append(MN4PopoverMenuSection(id: "folders", items: orderedFolders.map { item in
+                                let prefix = item.depth > 0 ? String(repeating: "    ", count: item.depth) + "↳ " : ""
+                                return MN4PopoverMenuItem(id: "move.\(item.folder.id)", title: "\(prefix)\(item.folder.name)", iconKind: .libraryFolder) {
+                                    store.libraryMoveDocuments(ids: docSel, toFolderID: item.folder.id)
+                                }
+                            }))
+                        }
+                        return sections
+                    }
+                ) {
+                    HStack(spacing: MarginTokens.Spacing.xxs) {
+                        MarginMN4Icon(.libraryFolder, size: 15.5, lineWidth: 1.55)
+                        Text("移动")
+                            .font(MarginTokens.Typography.toolbarItem())
+                    }
+                    .foregroundStyle(hudText.opacity(docSel.isEmpty ? 0.4 : 0.92))
+                    .frame(width: 66, height: 26)
+                }
+                .accessibilityLabel("移动")
+                .help("移动到文件夹")
+
+                batchCapsuleButton("收藏", icon: .star, disabled: docSel.isEmpty) {
+                    store.librarySetPinDocuments(ids: docSel, isPinned: true)
+                }
+
+                batchCapsuleButton("标签", icon: .libraryTag, disabled: docSel.isEmpty) {
+                    tagTarget = .batchDocuments(docSel)
+                }
+
+                batchCapsuleButton("移入回收站", icon: .libraryTrash, destructive: true, disabled: docSel.isEmpty) {
+                    store.libraryMoveDocumentsToTrash(ids: docSel, isTrashed: true)
+                }
+
+                batchCapsuleButton("直接删除…", icon: .closeCross, destructive: true, disabled: docSel.isEmpty) {
+                    let titles = docSel.compactMap { documentMap[$0]?.title }
+                    directDeleteTarget = .documents(ids: docSel, titles: titles)
+                }
+                .mn4LiveTestableControl(id: "mn4.library.batchDirectDelete", label: "直接删除") {
+                    guard !docSel.isEmpty else { return }
+                    let titles = docSel.compactMap { documentMap[$0]?.title }
+                    directDeleteTarget = .documents(ids: docSel, titles: titles)
+                }
+                .accessibilityIdentifier("mn4.library.batchDirectDelete")
+                .help("直接彻底删除所选文档（仅删除应用内副本，不影响原本地文件）")
+            } else {
+                if store.workspaceMode == .review {
+                    batchCapsuleButton("开始复习", icon: .play, accent: true, disabled: setSel.count != 1) {
+                        guard setSel.count == 1, let deckID = setSel.first else { return }
+                        clearLibrarySelection()
+                        store.openReviewDeck(deckID: deckID)
+                    }
+                    .help(setSel.count == 1 ? "打开选中的复习卡片组" : "请选择一个复习卡片组")
+                }
+
+                MN4CustomPopoverButton(
+                    palette: palette,
+                    arrowEdge: .top,
+                    minWidth: 196,
+                    isDisabled: setSel.isEmpty,
+                    sections: {
+                        var sections = [MN4PopoverMenuSection(id: "root", items: [
+                            MN4PopoverMenuItem(id: "move.root", title: "根目录", iconKind: .libraryFolder) {
+                                store.libraryMoveStudySets(ids: setSel, toFolderID: nil)
+                            }
+                        ])]
+                        if !orderedFolders.isEmpty {
+                            sections.append(MN4PopoverMenuSection(id: "folders", items: orderedFolders.map { item in
+                                let prefix = item.depth > 0 ? String(repeating: "    ", count: item.depth) + "↳ " : ""
+                                return MN4PopoverMenuItem(id: "move.\(item.folder.id)", title: "\(prefix)\(item.folder.name)", iconKind: .libraryFolder) {
+                                    store.libraryMoveStudySets(ids: setSel, toFolderID: item.folder.id)
+                                }
+                            }))
+                        }
+                        return sections
+                    }
+                ) {
+                    HStack(spacing: MarginTokens.Spacing.xxs) {
+                        MarginMN4Icon(.libraryFolder, size: 15.5, lineWidth: 1.55)
+                        Text("移动")
+                            .font(MarginTokens.Typography.toolbarItem())
+                    }
+                    .foregroundStyle(hudText.opacity(setSel.isEmpty ? 0.4 : 0.92))
+                    .frame(width: 66, height: 26)
+                }
+                .accessibilityLabel("移动")
+                .help("移动到文件夹")
+
+                batchCapsuleButton("收藏", icon: .star, disabled: setSel.isEmpty) {
+                    store.librarySetPinStudySets(ids: setSel, isPinned: true)
+                }
+
+                batchCapsuleButton("标签", icon: .libraryTag, disabled: setSel.isEmpty) {
+                    tagTarget = .batchStudySets(setSel)
+                }
+
+                batchCapsuleButton("移入回收站", icon: .libraryTrash, destructive: true, disabled: setSel.isEmpty) {
+                    store.libraryMoveStudySetsToTrash(ids: setSel, isTrashed: true)
+                }
+
+                batchCapsuleButton("直接删除…", icon: .closeCross, destructive: true, disabled: setSel.isEmpty) {
+                    let titles = store.studySets.filter { setSel.contains($0.id) }.map(\.title)
+                    directDeleteTarget = .studySets(ids: setSel, titles: titles)
+                }
+                .mn4LiveTestableControl(id: "mn4.library.batchDirectDelete", label: "直接删除") {
+                    guard !setSel.isEmpty else { return }
+                    let titles = store.studySets.filter { setSel.contains($0.id) }.map(\.title)
+                    directDeleteTarget = .studySets(ids: setSel, titles: titles)
+                }
+                .accessibilityIdentifier("mn4.library.batchDirectDelete")
+                .help("直接彻底删除所选学习集（不影响原本地文件）")
+            }
+        }
+        .padding(.horizontal, MarginTokens.Spacing.xl)
+        .frame(height: MarginTokens.floatingToolCapsuleHeight)
+        .background(
+            RoundedRectangle(cornerRadius: MarginTokens.Radius.capsule, style: .continuous)
+                .fill(palette.darkFloatingHUD.color)
+                .mn4Shadow(MarginTokens.Elevation.floatingHUD(isDark: palette.isDark))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: MarginTokens.Radius.capsule, style: .continuous)
+                .strokeBorder(palette.darkFloatingHUDDivider.color, lineWidth: MarginTokens.Stroke.hairline)
+        )
+    }
+
+    func batchCapsuleButton(
+        _ title: String,
+        icon: MarginMN4IconKind,
+        accent: Bool = false,
+        destructive: Bool = false,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let hudText = palette.darkFloatingHUDText.color
+        return Button(action: action) {
+            HStack(spacing: 5) {
+                MarginMN4Icon(icon, size: 15, lineWidth: 1.5)
+                Text(title)
+                    .font(MarginTokens.Typography.toolbarItem())
+            }
+            .foregroundStyle(
+                disabled
+                    ? hudText.opacity(0.35)
+                    : (destructive ? MarginTokens.palette(for: .darkBlack).statusDanger.color : hudText)
+            )
+            .padding(.horizontal, MarginTokens.Spacing.md)
+            .frame(height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                    .fill(
+                        accent && !disabled
+                            ? palette.darkFloatingHUDHover.withOpacity(0.18).color
+                            : hudText.opacity(disabled ? 0.04 : 0.09)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                    .strokeBorder(
+                        accent && !disabled ? palette.darkFloatingHUDText.withOpacity(0.24).color : Color.clear,
+                        lineWidth: MarginTokens.Stroke.hairline
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .workspacePointingHand(!disabled)
+        .disabled(disabled)
+    }
+}
+
+@MainActor
+private struct LibraryCreationActionsPopover: View {
+    @ObservedObject var store: MarginWorkspaceStore
+    @Binding var isPresented: Bool
+    let onNewStudySet: () -> Void
+    let onNewFolder: () -> Void
+    var onNewNotebook: () -> Void = {}
+
+    private var palette: MarginThemePalette { store.palette }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MarginTokens.Spacing.xxs) {
+            Text("新建与导入")
+                .font(MarginTokens.Typography.sectionHeader)
+                .foregroundStyle(palette.mutedText.color)
+                .padding(.horizontal, MarginTokens.Spacing.sm)
+
+            Button {
+                isPresented = false
+                LibraryImportExportCoordinator.presentImportPanel(store: store, intoFolderID: store.selectedFolderID)
+            } label: {
+                LibraryPopoverActionLabel(title: "导入本地文档… (⌘O)", icon: .importDocument)
+            }
+            .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
+
+            Button {
+                isPresented = false
+                onNewNotebook()
+            } label: {
+                LibraryPopoverActionLabel(title: "新建笔记本…", icon: .libraryDocuments)
+            }
+            .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
+            .accessibilityIdentifier("library.createBlankNotebook")
+
+            Button {
+                isPresented = false
+                onNewStudySet()
+            } label: {
+                LibraryPopoverActionLabel(title: "新建学习集… (⌘N)", icon: .libraryStudySets)
+            }
+            .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
+
+            Button {
+                isPresented = false
+                onNewFolder()
+            } label: {
+                LibraryPopoverActionLabel(title: "新建文件夹… (⇧⌘N)", icon: .libraryFolderPlus)
+            }
+            .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
+
+            Rectangle()
+                .fill(palette.divider.color)
+                .frame(height: 0.5)
+                .padding(.vertical, 3)
+
+            Button {
+                isPresented = false
+                LibraryImportExportCoordinator.presentImportPackagePanel(store: store)
+            } label: {
+                LibraryPopoverActionLabel(title: "导入学习集备份…", icon: .importDocument)
+            }
+            .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
+
+            Button {
+                isPresented = false
+                store.libraryImportSampleTutorials()
+            } label: {
+                LibraryPopoverActionLabel(title: MarginMN4Strings.Library.openSampleGuide, icon: .libraryGuide)
+            }
+            .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
+        }
+        .font(MarginTokens.Typography.toolbarItem())
+        .foregroundStyle(palette.primaryText.color)
+        .padding(MarginTokens.Spacing.sm)
+        .frame(width: 224)
+        .mn4PopoverChrome(palette: palette)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .presentationBackground(palette.cardElevatedBackground.color)
+    }
+}
+
+@MainActor
+private struct LibraryReviewOptionsPopover: View {
+    @ObservedObject var store: MarginWorkspaceStore
+    let candidates: [StudySet]
+    @Binding var isPresented: Bool
+
+    private var palette: MarginThemePalette { store.palette }
+
+    private func preferredReviewDeck(in liveCandidates: [StudySet]) -> (studySet: StudySet, hasDueCards: Bool)? {
+        guard !liveCandidates.isEmpty else { return nil }
+        let validIDs = Set(liveCandidates.map(\.id))
+        let now = Date()
+        var reviewableIDs = Set<String>()
+        var dueIDs = Set<String>()
+        for card in store.allFlashcards where validIDs.contains(card.studySetID) {
+            reviewableIDs.insert(card.studySetID)
+            if card.dueAt <= now { dueIDs.insert(card.studySetID) }
+        }
+        if let dueDeck = liveCandidates.first(where: { dueIDs.contains($0.id) }) {
+            return (dueDeck, true)
+        }
+        guard let deck = liveCandidates.first(where: { reviewableIDs.contains($0.id) }) else { return nil }
+        return (deck, false)
+    }
+
+    var body: some View {
+        let liveCandidates = candidates.filter { !$0.isTrashed }
+        let reviewDeck = preferredReviewDeck(in: liveCandidates)
+
+        return VStack(alignment: .leading, spacing: MarginTokens.Spacing.xs) {
+            Text("复习快捷操作")
+                .font(MarginTokens.Typography.sectionHeader)
+                .foregroundStyle(palette.mutedText.color)
+                .padding(.horizontal, MarginTokens.Spacing.sm)
+
+            Button {
+                isPresented = false
+                if let deck = reviewDeck?.studySet {
+                    store.openReviewDeck(deckID: deck.id)
+                }
+            } label: {
+                LibraryPopoverActionLabel(title: reviewDeck?.hasDueCards == true ? "开始到期复习" : "打开复习卡片组", icon: .play)
+            }
+            .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
+            .disabled(reviewDeck == nil)
+
+            Button {
+                isPresented = false
+                for ss in liveCandidates {
+                    store.libraryGenerateFlashcardsForDeck(studySetID: ss.id)
+                }
+            } label: {
+                LibraryPopoverActionLabel(title: "从学习集同步全部卡片到复习", icon: .refresh)
+            }
+            .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
+            .disabled(liveCandidates.isEmpty)
+
+            Rectangle()
+                .fill(palette.divider.color)
+                .frame(height: 0.5)
+                .padding(.vertical, 2)
+
+            Text("间隔复习调度算法")
+                .font(MarginTokens.Typography.sectionHeader)
+                .foregroundStyle(palette.mutedText.color)
+                .padding(.horizontal, MarginTokens.Spacing.sm)
+
+            ForEach(ReviewAlgorithm.allCases, id: \.self) { algorithm in
+                libraryChoiceButton(algorithm.displayTitle, selected: store.reviewAlgorithm == algorithm) {
+                    store.reviewAlgorithm = algorithm
+                    isPresented = false
+                }
+            }
+        }
+        .font(MarginTokens.Typography.toolbarItem())
+        .foregroundStyle(palette.primaryText.color)
+        .padding(MarginTokens.Spacing.sm)
+        .frame(width: 236)
+        .mn4PopoverChrome(palette: palette)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .presentationBackground(palette.cardElevatedBackground.color)
+    }
+
+    private func libraryChoiceButton(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: MarginTokens.Spacing.sm) {
+                Text(title)
+                Spacer(minLength: 0)
+                if selected {
+                    MarginMN4Icon(.checkmark, size: 13.5, lineWidth: 1.60)
+                        .foregroundStyle(palette.accent.color)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
+    }
+}
+
+private struct LibraryPopoverActionLabel: View {
+    let title: String
+    let icon: MarginMN4IconKind
+
+    var body: some View {
+        HStack(spacing: MarginTokens.Spacing.sm) {
+            MarginMN4Icon(icon, size: 16, lineWidth: 1.5)
+            Text(title)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+/// Provides the live library popover content for offscreen capture.
+@MainActor
+public enum LibraryToolbarPopoverSnapshotFactory {
+    public static func makeCreationView(store: MarginWorkspaceStore) -> AnyView {
+        AnyView(LibraryCreationActionsPopover(
+            store: store, isPresented: .constant(false),
+            onNewStudySet: {}, onNewFolder: {}
+        ))
+    }
+
+    /// Supply the scene's real, ordered study-set candidates; an empty list preserves the live disabled state.
+    public static func makeReviewOptionsView(store: MarginWorkspaceStore, candidates: [StudySet]) -> AnyView {
+        AnyView(LibraryReviewOptionsPopover(
+            store: store, candidates: candidates, isPresented: .constant(false)
+        ))
+    }
+}

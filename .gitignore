@@ -1,0 +1,16 @@
+.DS_Store
+/.build/
+/build/
+/dist/
+/DerivedData/
+/*.dmg
+/*.pkg
+/*.xcodeproj
+/*.xcworkspace
+.swiftpm/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+__pycache__/
+*.pyc
+Docs/Validation/
