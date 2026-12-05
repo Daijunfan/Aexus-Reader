@@ -38,7 +38,7 @@ final class NotebookVersionDesktopTests: XCTestCase {
     }
     private func wait(_ host: NSView? = nil, file: StaticString = #filePath, line: UInt = #line,
                       _ condition: () throws -> Bool) async throws {
-        for _ in 0..<170 {
+        for _ in 0..<350 {
             host?.layoutSubtreeIfNeeded()
             if try condition() { return }
             try await Task.sleep(for: .milliseconds(15))

@@ -633,8 +633,9 @@ struct NotebookVersionBrowser: View {
                 else if case .remove(let ids) = action { message = "已删除 \(ids.count) 个版本" }
                 else { label = ""; message = "已保存当前版本" }
                 if case .compact = action {} else { selected = result.0.map { [$0] } ?? [] }
+                preview = nil
                 generation += 1
-            } catch { self.error = error.localizedDescription; generation += 1 }
+            } catch { self.error = error.localizedDescription; preview = nil; generation += 1 }
         }
     }
 }
