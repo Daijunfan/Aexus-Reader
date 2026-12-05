@@ -236,7 +236,7 @@ aexus-margin backup export --mode full --out ~/Backups/library.aexusbackup
 
 ### 环境要求
 - **macOS 14.0+**（推荐 Apple Silicon M1–M4）
-- **Xcode 16+ / Swift 6.0+**
+- **Xcode 26+ / Swift 6.2+**（目标运行系统兼容 **macOS 14.0+**）
 - **Python 3**（用于应用签名打包与 DMG 制作）
 
 ### 编译、测试与打包

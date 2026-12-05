@@ -207,7 +207,7 @@ See [Docs/CLI_Coverage.md](Docs/CLI_Coverage.md) for the complete command refere
 
 ## Build from Source
 
-**Requirements**: macOS 14.0+ (Apple Silicon recommended), Xcode 16+ / Swift 6.0+, Python 3.
+**Requirements**: macOS 14.0+ runtime (Apple Silicon), Xcode 26+ / Swift 6.2+ to build from source, Python 3.
 
 ```bash
 git clone https://github.com/Daijunfan/Aexus-Reader.git

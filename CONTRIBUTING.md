@@ -9,7 +9,7 @@ Thank you for your interest in contributing to **Aexus Reader**! Bug reports, fe
 ## Development Environment
 
 - **macOS 14.0+** (Apple Silicon recommended)
-- **Xcode 16+ / Swift 6.0+**
+- **Xcode 26+ / Swift 6.2+** (targets macOS 14.0+ runtime)
 - **Python 3** (used by packaging & DMG scripts)
 
 ## Quick Dev Workflow
