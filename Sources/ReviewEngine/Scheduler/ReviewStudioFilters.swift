@@ -254,13 +254,8 @@ extension ReviewStudioView {
     ) -> some View {
         Button(action: action) {
             HStack(spacing: MarginTokens.Spacing.md) {
-                MarginMN4Icon(
-                    isSelected ? .selectionCircleOn : .selectionCircleOff,
-                    size: 16,
-                    lineWidth: 1.38
-                )
-                .foregroundStyle(isSelected ? brandTint : palette.mutedText.color)
-                .accessibilityHidden(true)
+                reviewFilterSelectionIndicator(isSelected: isSelected)
+                    .accessibilityHidden(true)
                 Text(title)
                     .font(MarginTokens.Typography.cardBody)
                     .foregroundStyle(palette.primaryText.color)
@@ -289,12 +284,7 @@ extension ReviewStudioView {
             syncCurrentCardSelection()
         } label: {
             HStack(spacing: MarginTokens.Spacing.md) {
-                MarginMN4Icon(
-                    isSelected ? .selectionCircleOn : .selectionCircleOff,
-                    size: 16,
-                    lineWidth: 1.38
-                )
-                .foregroundStyle(isSelected ? brandTint : palette.mutedText.color)
+                reviewFilterSelectionIndicator(isSelected: isSelected)
                 RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
                     .fill(MarginTokens.swatch(colorIndex).cardHeader.color)
                     .frame(height: 20)
@@ -381,12 +371,25 @@ extension ReviewStudioView {
         syncCurrentCardSelection()
     }
 
+    @ViewBuilder
+    private func reviewFilterSelectionIndicator(isSelected: Bool) -> some View {
+        if isSelected {
+            MarginMN4Icon(.selectionCircleOn, size: 16, lineWidth: 1.38)
+                .foregroundStyle(brandTint)
+        } else {
+            Circle()
+                .strokeBorder(palette.mutedText.withOpacity(0.55).color, lineWidth: 1.35)
+                .frame(width: 14, height: 14)
+                .frame(width: 16, height: 16)
+        }
+    }
+
     private func reviewFilterRatingTitle(_ rating: ReviewRating) -> String {
         switch rating {
-        case .again: return "重复"
-        case .hard: return "难"
+        case .again: return "重来"
+        case .hard: return "困难"
         case .good: return "良好"
-        case .easy: return "易"
+        case .easy: return "简单"
         }
     }
 }

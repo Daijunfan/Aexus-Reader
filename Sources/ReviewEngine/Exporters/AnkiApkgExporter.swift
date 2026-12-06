@@ -444,7 +444,7 @@ public enum AnkiApkgExporter {
                 let sortFieldText: String
 
                 if isCloze {
-                    let headerPrefix = fc.frontTitle.isEmpty ? "" : #"<div class="mn-title" style="border-left-color:\#(swatchHeaderHex);">\#(escapeHTML(fc.frontTitle))</div>"#
+                    let headerPrefix = fc.frontTitle.isEmpty ? "" : #"<div class="mn-title" style="border-left-color:\#(swatchHeaderHex);">\#(convertNewlinesAndMathToHTML(fc.frontTitle))</div>"#
                     let clozeHTML = headerPrefix + #"<div class="mn-cloze-body">\#(convertNewlinesAndMathToHTML(clozeSource))</div>"# + mediaHTMLFragments.joined()
                     let extraBody = appendingExcerptComments(
                         to: fc.backContent, primaryExcerptID: linkedExcerpt?.id,
@@ -458,7 +458,7 @@ public enum AnkiApkgExporter {
                     let promptSub = (!fc.frontPrompt.isEmpty && fc.frontPrompt != titleText)
                         ? #"<div class="mn-prompt">\#(convertNewlinesAndMathToHTML(fc.frontPrompt))</div>"#
                         : ""
-                    let frontHTML = #"<div class="mn-title" style="border-left-color:\#(swatchHeaderHex);">\#(escapeHTML(titleText))</div>"# + promptSub
+                    let frontHTML = #"<div class="mn-title" style="border-left-color:\#(swatchHeaderHex);">\#(convertNewlinesAndMathToHTML(titleText))</div>"# + promptSub
                     let rawBackBody = fc.backContent.isEmpty ? (linkedNode?.bodyText ?? linkedExcerpt?.text ?? "") : fc.backContent
                     let backBody = appendingExcerptComments(
                         to: rawBackBody, primaryExcerptID: linkedExcerpt?.id,
@@ -694,9 +694,37 @@ public enum AnkiApkgExporter {
         let clozeCards = scalarCount("SELECT COUNT(*) FROM cards c JOIN notes n ON c.nid = n.id WHERE n.mid = \(clozeModelID) OR n.flds LIKE '%{{c%::%';")
         let revCount = scalarCount("SELECT COUNT(*) FROM revlog;")
 
+        let resolvedDeckName: String = {
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(db, "SELECT decks FROM col LIMIT 1;", -1, &stmt, nil) == SQLITE_OK,
+                  sqlite3_step(stmt) == SQLITE_ROW,
+                  let ptr = sqlite3_column_text(stmt, 0) else {
+                return "Default"
+            }
+            let decksJSON = String(cString: ptr)
+            guard let data = decksJSON.data(using: .utf8),
+                  let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return "Default"
+            }
+            var fallbackName: String?
+            for (deckID, rawObj) in dict.sorted(by: { $0.key < $1.key }) {
+                guard let obj = rawObj as? [String: Any],
+                      let name = obj["name"] as? String,
+                      !name.isEmpty else { continue }
+                if deckID != "1" && name != "Default" {
+                    return name
+                }
+                if fallbackName == nil {
+                    fallbackName = name
+                }
+            }
+            return fallbackName ?? "Default"
+        }()
+
         return AnkiExportSummary(
             outputPath: url.path,
-            deckName: "Verified",
+            deckName: resolvedDeckName,
             noteCount: notesCount,
             cardCount: cardsCount,
             clozeCardCount: clozeCards,
@@ -1175,6 +1203,9 @@ public enum AnkiApkgExporter {
             let clozeText: String = {
                 guard hasCloze else { return "" }
                 if titleHasCloze && bodyHasCloze {
+                    if FlashcardDeckGenerator.isTitleRedundantWithBody(title: cleanTitle, body: rawCloze) {
+                        return normalizedBodyCloze
+                    }
                     return ProgressiveClozeEngine.normalizeMarkup("\(cleanTitle)\n\(rawCloze)")
                 }
                 return bodyHasCloze ? normalizedBodyCloze : normalizedTitleCloze

@@ -416,8 +416,36 @@ extension ReviewStudioView {
         }
     }
 
+    var progressiveClozeProgress: (revealedGroups: Int, totalGroups: Int)? {
+        guard !isBackRevealed,
+              effectiveQuestionMode == .cloze,
+              clozeRevealMode == .hideAllRevealOne,
+              let parsed = activeParsedCloze,
+              parsed.orderedGroupIndices.count > 1 else {
+            return nil
+        }
+        let unrevealedGroups = Set(unrevealedClozeTokens.map(\.groupIndex))
+        guard unrevealedGroups.count > 1 else { return nil }
+        let total = parsed.orderedGroupIndices.count
+        let revealed = max(0, total - unrevealedGroups.count)
+        return (revealedGroups: revealed, totalGroups: total)
+    }
+
+    func handlePrimaryRevealAction() {
+        if progressiveClozeProgress != nil {
+            reviewSpeechSession.stop()
+            stepRevealNextClozeBlank()
+        } else {
+            revealFullBackWithFlip()
+        }
+    }
+
     func handlePrimarySpaceAction() {
-        toggleReviewCardFace()
+        if isBackRevealed {
+            toggleReviewCardFace()
+        } else {
+            handlePrimaryRevealAction()
+        }
     }
 
     func toggleReviewCardFace() {

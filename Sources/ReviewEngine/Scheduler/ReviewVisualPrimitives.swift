@@ -674,6 +674,14 @@ struct MN4ReviewTactileButtonStyle: ButtonStyle {
         @ViewBuilder
         private var overlayHighlight: some View {
             switch surface {
+            case .ghost(let palette, let isActive, let activeTint):
+                if isActive {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            (activeTint ?? palette.accent.color).opacity(0.28),
+                            lineWidth: MarginTokens.Stroke.hairline
+                        )
+                }
             case .accent(let palette):
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(

@@ -668,7 +668,7 @@ public enum ExportCoordinator {
             outputPath: normalizedURL.path,
             byteSize: size,
             itemCount: effectiveItems,
-            detailMessage: "已导出开放学习卡组包 .opkg（完整学习集：\(pkgManifest.nodeCount) 节点 · \(pkgManifest.excerptCount) 摘录；按范围导出 Anki：\(ankiSummary.cardCount) 张闪卡）"
+            detailMessage: "已导出开放学习卡组包 .opkg（完整学习集：\(pkgManifest.nodeCount) 节点 · \(pkgManifest.excerptCount) 摘录 · \(pkgManifest.flashcardCount) 张闪卡；Anki 展开：\(ankiSummary.cardCount) 张卡片）"
         )
     }
 
@@ -1013,10 +1013,23 @@ public struct MarginExportSheetView: View {
         effectiveStudySet?.title ?? standaloneDocument?.title ?? "当前内容"
     }
 
+    private enum ExportSheetFormatTileOption: Hashable {
+        case standard(ExportFormatKind)
+        case openPackageOPKG
+    }
+
     private var availableFormats: [ExportFormatKind] {
         if effectiveStudySet != nil { return ExportFormatKind.allCases }
         guard let document = standaloneDocument else { return [] }
         return document.format == .pdf ? [.markdown, .annotatedPDF] : [.markdown]
+    }
+
+    private var availableFormatTileOptions: [ExportSheetFormatTileOption] {
+        var list = availableFormats.map { ExportSheetFormatTileOption.standard($0) }
+        if effectiveStudySet != nil {
+            list.append(.openPackageOPKG)
+        }
+        return list
     }
 
     private var pdfDocuments: [MarginDocument] {
@@ -1162,9 +1175,10 @@ public struct MarginExportSheetView: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: MarginTokens.Spacing.lg) {
                     // Format selectors: balanced 2-column grid + full-width trailing format when count is odd (zero orphan row).
-                    let hasTrailingFullWidth = availableFormats.count > 1 && availableFormats.count % 2 == 1
-                    let pairedFormats = hasTrailingFullWidth ? Array(availableFormats.dropLast()) : availableFormats
-                    let trailingFormat = hasTrailingFullWidth ? availableFormats.last : nil
+                    let tileOptions = availableFormatTileOptions
+                    let hasTrailingFullWidth = tileOptions.count > 1 && tileOptions.count % 2 == 1
+                    let pairedOptions = hasTrailingFullWidth ? Array(tileOptions.dropLast()) : tileOptions
+                    let trailingOption = hasTrailingFullWidth ? tileOptions.last : nil
 
                     VStack(spacing: MarginTokens.Spacing.sm) {
                         LazyVGrid(
@@ -1174,12 +1188,12 @@ public struct MarginExportSheetView: View {
                             ],
                             spacing: MarginTokens.Spacing.sm
                         ) {
-                            ForEach(pairedFormats, id: \.self) { fmt in
-                                exportFormatTile(fmt, palette: p, accent: accent)
+                            ForEach(pairedOptions, id: \.self) { opt in
+                                exportFormatTileOptionView(opt, palette: p, accent: accent)
                             }
                         }
-                        if let trailingFormat {
-                            exportFormatTile(trailingFormat, palette: p, accent: accent)
+                        if let trailingOption {
+                            exportFormatTileOptionView(trailingOption, palette: p, accent: accent)
                         }
                     }
                     .disabled(isBusy)
@@ -1737,14 +1751,71 @@ public struct MarginExportSheetView: View {
         .buttonStyle(.plain)
     }
 
+    private func exportFormatTileOptionView(
+        _ option: ExportSheetFormatTileOption,
+        palette p: MarginThemePalette,
+        accent: Color
+    ) -> some View {
+        switch option {
+        case .standard(let fmt):
+            return AnyView(exportFormatTile(fmt, palette: p, accent: accent))
+        case .openPackageOPKG:
+            let isSelected = (selectedFormat == .anki && ankiExportAsOPKG)
+            return AnyView(
+                Button {
+                    selectedFormat = .anki
+                    ankiExportAsOPKG = true
+                    errorMessage = nil
+                    lastReport = nil
+                } label: {
+                    HStack(spacing: MarginTokens.Spacing.sm) {
+                        MarginMN4Icon(.exportShare, size: 14)
+                            .foregroundStyle(isSelected ? accent : p.secondaryText.color)
+                            .frame(width: 18, height: 18)
+
+                        Text("开放学习包 (.opkg)")
+                            .font(MarginTokens.Typography.toolbarItem(selected: isSelected))
+                            .foregroundStyle(p.primaryText.color)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 0)
+
+                        if isSelected {
+                            MarginMN4Icon(.checkmark, size: 11.5)
+                                .foregroundStyle(accent)
+                        }
+                    }
+                    .padding(.horizontal, MarginTokens.Spacing.md)
+                    .padding(.vertical, MarginTokens.Spacing.sm)
+                    .background(
+                        RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                            .fill(isSelected ? p.selectionFill.color : p.subtleSurface.color)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                            .stroke(
+                                isSelected ? accent : p.cardBorder.color,
+                                lineWidth: isSelected ? MarginTokens.Stroke.card : MarginTokens.Stroke.hairline
+                            )
+                    )
+                }
+                .buttonStyle(MN4ReviewTactileButtonStyle(surface: .custom, cornerRadius: MarginTokens.Radius.control, pressedScale: 0.985))
+                .accessibilityIdentifier("export.format.opkg")
+            )
+        }
+    }
+
     private func exportFormatTile(
         _ fmt: ExportFormatKind,
         palette p: MarginThemePalette,
         accent: Color
     ) -> some View {
-        let isSelected = (selectedFormat == fmt)
+        let isSelected = (selectedFormat == fmt) && !(fmt == .anki && ankiExportAsOPKG)
         return Button {
             selectedFormat = fmt
+            if fmt == .anki {
+                ankiExportAsOPKG = false
+            }
             errorMessage = nil
             lastReport = nil
         } label: {

@@ -1423,20 +1423,27 @@ public struct ReviewHeatmapAndStatsView: View {
             .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
 
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: MarginTokens.Spacing.lg) {
-                    ratingLegend(items, total: total)
+                HStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
+                        ratingLegendItem(item, total: total)
+                        if idx < items.count - 1 {
+                            Spacer(minLength: MarginTokens.Spacing.xl)
+                        }
+                    }
                 }
-                .frame(minWidth: 620)
+                .frame(maxWidth: .infinity)
 
                 LazyVGrid(
                     columns: [
-                        GridItem(.flexible(), spacing: MarginTokens.Spacing.lg),
-                        GridItem(.flexible(), spacing: MarginTokens.Spacing.lg)
+                        GridItem(.flexible(), spacing: MarginTokens.Spacing.lg, alignment: .leading),
+                        GridItem(.flexible(), spacing: MarginTokens.Spacing.lg, alignment: .leading)
                     ],
                     alignment: .leading,
                     spacing: MarginTokens.Spacing.sm
                 ) {
-                    ratingLegend(items, total: total)
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        ratingLegendItem(item, total: total)
+                    }
                 }
             }
         }
@@ -1444,22 +1451,19 @@ public struct ReviewHeatmapAndStatsView: View {
         .reviewAnalyticsSurface(palette)
     }
 
-    private func ratingLegend(_ items: [(title: String, count: Int, color: Color)], total: Int) -> some View {
-        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-            HStack(spacing: MarginTokens.Spacing.xs) {
-                Circle().fill(item.color).frame(width: 5, height: 5)
-                Text(item.title)
-                    .font(MarginTokens.Typography.caption)
-                    .foregroundStyle(palette.secondaryText.color)
-                Spacer(minLength: MarginTokens.Spacing.xxs)
-                Text(total > 0
-                     ? "\(item.count) · \(Int((Double(item.count) / Double(total) * 100).rounded()))%"
-                     : "0")
-                    .font(MarginTokens.Typography.microNumeric)
-                    .foregroundStyle(palette.mutedText.color)
-            }
-            .frame(maxWidth: .infinity)
+    private func ratingLegendItem(_ item: (title: String, count: Int, color: Color), total: Int) -> some View {
+        HStack(spacing: MarginTokens.Spacing.xs) {
+            Circle().fill(item.color).frame(width: 5, height: 5)
+            Text(item.title)
+                .font(MarginTokens.Typography.caption)
+                .foregroundStyle(palette.secondaryText.color)
+            Text(total > 0
+                 ? "\(item.count) · \(Int((Double(item.count) / Double(total) * 100).rounded()))%"
+                 : "0")
+                .font(MarginTokens.Typography.microNumeric)
+                .foregroundStyle(palette.mutedText.color)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func legendDot(color: Color, text: String) -> some View {

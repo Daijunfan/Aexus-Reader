@@ -130,7 +130,8 @@ mkdir -p \
 cp "${APP_BIN}" "${APP_BUNDLE}/Contents/MacOS/AexusMarginReader"
 cp "${BIN_DIR}/aexus-xmind" "${APP_BUNDLE}/Contents/MacOS/aexus-xmind"
 ln -s "../../MacOS/AexusMarginReader" "${APP_BUNDLE}/Contents/Resources/bin/aexus-margin"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/AexusMarginReader"
+ln -s "../../MacOS/aexus-xmind" "${APP_BUNDLE}/Contents/Resources/bin/aexus-xmind"
+chmod +x "${APP_BUNDLE}/Contents/MacOS/AexusMarginReader" "${APP_BUNDLE}/Contents/MacOS/aexus-xmind"
 strip -S -x "${APP_BUNDLE}/Contents/MacOS/AexusMarginReader"
 
 cp "${ICON_FILE}" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"

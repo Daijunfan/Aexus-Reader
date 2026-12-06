@@ -405,10 +405,10 @@ public enum MarginCLICommandsReviewExportUI {
                 )
             }
             let intervals = FourGradeIntervalsPayload(
-                again: makeSummary(previews[0], fallbackLabel: MarginMN4Strings.Review.rateAgain),
-                hard: makeSummary(previews[1], fallbackLabel: MarginMN4Strings.Review.rateHard),
-                good: makeSummary(previews[2], fallbackLabel: MarginMN4Strings.Review.rateGood),
-                easy: makeSummary(previews[3], fallbackLabel: MarginMN4Strings.Review.rateEasy)
+                again: makeSummary(previews[0], fallbackLabel: "重来"),
+                hard: makeSummary(previews[1], fallbackLabel: "困难"),
+                good: makeSummary(previews[2], fallbackLabel: "良好"),
+                easy: makeSummary(previews[3], fallbackLabel: "简单")
             )
             let ssTitle = db.getStudySet(id: card.studySetID)?.title
             let docTitle = card.documentID.flatMap { db.getDocument(id: $0)?.title }

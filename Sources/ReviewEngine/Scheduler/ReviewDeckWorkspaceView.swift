@@ -54,6 +54,23 @@ extension ReviewStudioView {
         return "\(position) / \(total)"
     }
 
+    var reviewSessionCompletedAll: Bool {
+        isReviewCardStage && currentCard == nil && (sessionReviewedCount > 0 || !filteredCards.isEmpty)
+    }
+
+    var reviewCompletedTotalCount: Int {
+        max(sessionReviewedCount, sessionInitialCardCount, filteredCards.count)
+    }
+
+    var reviewTitleRailText: String {
+        guard isReviewCardStage else { return "复习工作区" }
+        if reviewSessionCompletedAll {
+            let total = reviewCompletedTotalCount
+            return "已完成 \(total) / \(total)"
+        }
+        return "复习 · \(reviewSessionProgressText)"
+    }
+
     var independentReviewToolbar: some View {
         let titleRailHeight: CGFloat = reviewWindowIsFullScreen ? 0 : 28
         let controlRowHeight: CGFloat = 32
@@ -62,7 +79,7 @@ extension ReviewStudioView {
             if !reviewWindowIsFullScreen {
                 ZStack {
                     ReviewTitleRailDragHandle()
-                    Text(isReviewCardStage ? "复习 · \(reviewSessionProgressText)" : "复习工作区")
+                    Text(reviewTitleRailText)
                         .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(palette.secondaryText.color)
                         .lineLimit(1)
@@ -124,40 +141,6 @@ extension ReviewStudioView {
                     }
                     .buttonStyle(MN4ReviewTactileButtonStyle(surface: .ghost(palette: palette), cornerRadius: MarginTokens.Radius.control, pressedScale: 0.96))
                     .help("返回到期卡片队列")
-                }
-
-                Spacer(minLength: MarginTokens.Spacing.md)
-
-                Button {
-                    isDeckSelectorPopoverPresented.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(reviewDeckTitle)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        MarginMN4Icon(.chevronDown, size: 9, lineWidth: 1.45)
-                            .foregroundStyle(palette.mutedText.color)
-                        if isReviewCardStage && reviewWindowIsFullScreen {
-                            Text(reviewSessionProgressText)
-                                .font(.system(size: 11.5).monospacedDigit())
-                                .foregroundStyle(palette.secondaryText.color)
-                                .padding(.leading, 4)
-                        }
-                    }
-                    .padding(.horizontal, MarginTokens.Spacing.sm)
-                    .frame(maxWidth: 330, minHeight: 26)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(MN4ReviewTactileButtonStyle(surface: .ghost(palette: palette, isActive: isDeckSelectorPopoverPresented), cornerRadius: MarginTokens.Radius.control, pressedScale: 0.97))
-                .popover(isPresented: $isDeckSelectorPopoverPresented, arrowEdge: .bottom) {
-                    reviewDeckSelectorPopover
-                        .onExitCommand { isDeckSelectorPopoverPresented = false }
-                }
-                .help("选择本学习集中的卡片组")
-                .accessibilityIdentifier("review.workspace.deckProgress")
-                .mn4LiveTestableControl(id: "review.toolbar.deckProgress", label: reviewDeckTitle) {
-                    isDeckSelectorPopoverPresented.toggle()
                 }
 
                 Spacer(minLength: MarginTokens.Spacing.md)
@@ -258,7 +241,43 @@ extension ReviewStudioView {
             }
             .foregroundStyle(palette.primaryText.color)
             .padding(.horizontal, MarginTokens.Spacing.md)
+            .frame(maxWidth: .infinity)
             .frame(height: controlRowHeight)
+            .overlay(alignment: .center) {
+                Button {
+                    isDeckSelectorPopoverPresented.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(reviewDeckTitle)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        MarginMN4Icon(.chevronDown, size: 9, lineWidth: 1.45)
+                            .foregroundStyle(palette.mutedText.color)
+                        if isReviewCardStage && reviewWindowIsFullScreen {
+                            Text(reviewSessionCompletedAll
+                                 ? "已完成 \(reviewCompletedTotalCount) / \(reviewCompletedTotalCount)"
+                                 : reviewSessionProgressText)
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(palette.secondaryText.color)
+                                .padding(.leading, 4)
+                        }
+                    }
+                    .padding(.horizontal, MarginTokens.Spacing.sm)
+                    .frame(maxWidth: 280, minHeight: 26)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(MN4ReviewTactileButtonStyle(surface: .ghost(palette: palette, isActive: isDeckSelectorPopoverPresented), cornerRadius: MarginTokens.Radius.control, pressedScale: 0.97))
+                .popover(isPresented: $isDeckSelectorPopoverPresented, arrowEdge: .bottom) {
+                    reviewDeckSelectorPopover
+                        .onExitCommand { isDeckSelectorPopoverPresented = false }
+                }
+                .help("选择本学习集中的卡片组")
+                .accessibilityIdentifier("review.workspace.deckProgress")
+                .mn4LiveTestableControl(id: "review.toolbar.deckProgress", label: reviewDeckTitle) {
+                    isDeckSelectorPopoverPresented.toggle()
+                }
+            }
         }
         .frame(maxWidth: .infinity)
         .frame(height: titleRailHeight + controlRowHeight)
@@ -294,13 +313,14 @@ extension ReviewStudioView {
             content()
                 .foregroundStyle(isActive ? palette.accent.color : palette.secondaryText.color)
                 .frame(width: 28, height: 26)
-                .contentShape(Rectangle())
+                .contentShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous))
         }
         .buttonStyle(MN4ReviewTactileButtonStyle(
             surface: .ghost(palette: palette, isActive: isActive),
             cornerRadius: MarginTokens.Radius.control,
             pressedScale: 0.94
         ))
+        .clipShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous))
         .help(help)
     }
 

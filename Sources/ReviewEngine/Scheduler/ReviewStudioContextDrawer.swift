@@ -447,14 +447,19 @@ extension ReviewStudioView {
                                 .font(MarginTokens.Typography.microNumeric)
                                 .foregroundStyle(palette.mutedText.color)
                             ForEach(siblings) { sib in
-                                HStack(spacing: MarginTokens.Spacing.xs) {
+                                let rawSibText = sib.title.isEmpty ? sib.bodyText : sib.title
+                                HStack(alignment: .firstTextBaseline, spacing: MarginTokens.Spacing.xs) {
                                     Circle()
                                         .fill(MarginTokens.swatch(sib.colorIndex).cardHeader.color)
                                         .frame(width: 5.5, height: 5.5)
-                                    Text(sib.title.isEmpty ? sib.bodyText : sib.title)
-                                        .font(MarginTokens.Typography.caption)
-                                        .foregroundStyle(palette.secondaryText.color)
-                                        .lineLimit(1)
+                                    contextDrawerRichText(
+                                        rawSibText,
+                                        fontSize: 11.5,
+                                        weight: .regular,
+                                        color: palette.secondaryText.color,
+                                        colorIndex: sib.colorIndex,
+                                        lineLimit: 2
+                                    )
                                 }
                             }
                         }
@@ -477,14 +482,19 @@ extension ReviewStudioView {
                                 .foregroundStyle(palette.mutedText.color)
                             ForEach(crossLinks) { link in
                                 let otherID = (link.sourceNodeID == node.id) ? link.targetNodeID : link.sourceNodeID
-                                let otherTitle = nodeByID[otherID]?.title ?? "关联节点"
-                                HStack(spacing: MarginTokens.Spacing.xs) {
+                                let otherNode = nodeByID[otherID]
+                                let otherTitle = otherNode?.title ?? "关联节点"
+                                HStack(alignment: .firstTextBaseline, spacing: MarginTokens.Spacing.xs) {
                                     MarginMN4Icon(.mindMapCrossLinkArc, size: 11.5, lineWidth: 1.38)
                                         .foregroundStyle(palette.crossLinkAccent.color)
-                                    Text(otherTitle)
-                                        .font(MarginTokens.Typography.caption)
-                                        .foregroundStyle(palette.primaryText.color)
-                                        .lineLimit(1)
+                                    contextDrawerRichText(
+                                        otherTitle,
+                                        fontSize: 11.5,
+                                        weight: .regular,
+                                        color: palette.primaryText.color,
+                                        colorIndex: otherNode?.colorIndex ?? node.colorIndex,
+                                        lineLimit: 1
+                                    )
                                 }
                             }
                         }
@@ -556,6 +566,42 @@ extension ReviewStudioView {
         }
     }
 
+    private func contextDrawerCleanText(_ raw: String) -> String {
+        let stripped = ProgressiveClozeEngine.parse(raw).plainText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped
+    }
+
+    @ViewBuilder
+    private func contextDrawerRichText(
+        _ raw: String,
+        fontSize: CGFloat,
+        weight: Font.Weight,
+        color: Color,
+        colorIndex: Int,
+        lineLimit: Int?
+    ) -> some View {
+        let cleaned = contextDrawerCleanText(raw)
+        if NativeMathInlineTokenizer.containsMathDelimiters(cleaned)
+            || cleaned.contains("\\frac")
+            || cleaned.contains("\\sum")
+            || cleaned.contains("\\int") {
+            let normalizedMath = cleaned.contains("$") ? cleaned : "$\(cleaned)$"
+            MixedMathMarkdownView(
+                source: normalizedMath,
+                palette: palette,
+                fontSize: fontSize,
+                accentColorIndex: colorIndex
+            )
+            .lineLimit(lineLimit)
+        } else {
+            Text(OfflineFormulaTextFormatter.beautify(cleaned))
+                .font(.system(size: fontSize, weight: weight))
+                .foregroundStyle(color)
+                .lineLimit(lineLimit)
+        }
+    }
+
     private func mindMapMiniNodeCard(
         node: MindMapNode,
         isCurrent: Bool,
@@ -563,15 +609,23 @@ extension ReviewStudioView {
         maskBody: Bool = false
     ) -> some View {
         let swatch = MarginTokens.swatch(node.colorIndex).cardHeader.color
+        let cleanTitle = contextDrawerCleanText(node.title)
+        let cleanBody = contextDrawerCleanText(node.bodyText)
+        let bodyRedundantWithTitle = !cleanTitle.isEmpty && !cleanBody.isEmpty
+            && FlashcardDeckGenerator.isTitleRedundantWithBody(title: cleanTitle, body: cleanBody)
         return VStack(alignment: .leading, spacing: MarginTokens.Spacing.xxs) {
-            HStack(spacing: MarginTokens.Spacing.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: MarginTokens.Spacing.xs) {
                 Circle()
                     .fill(swatch)
                     .frame(width: 6.5, height: 6.5)
-                Text(node.title.isEmpty ? "无标题节点" : node.title)
-                    .font(.system(size: 12, weight: isCurrent ? .semibold : .medium))
-                    .foregroundStyle(palette.primaryText.color)
-                    .lineLimit(1)
+                contextDrawerRichText(
+                    cleanTitle.isEmpty ? "无标题节点" : cleanTitle,
+                    fontSize: 12,
+                    weight: isCurrent ? .semibold : .medium,
+                    color: palette.primaryText.color,
+                    colorIndex: node.colorIndex,
+                    lineLimit: 2
+                )
                 Spacer(minLength: MarginTokens.Spacing.xxs)
                 if let badge {
                     Text(badge)
@@ -579,11 +633,15 @@ extension ReviewStudioView {
                         .foregroundStyle(isCurrent ? brandTint : palette.mutedText.color)
                 }
             }
-            if !maskBody && !node.bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(ProgressiveClozeEngine.parse(node.bodyText).plainText)
-                    .font(MarginTokens.Typography.caption)
-                    .foregroundStyle(palette.secondaryText.color)
-                    .lineLimit(2)
+            if !maskBody && !cleanBody.isEmpty && !bodyRedundantWithTitle {
+                contextDrawerRichText(
+                    cleanBody,
+                    fontSize: 11.5,
+                    weight: .regular,
+                    color: palette.secondaryText.color,
+                    colorIndex: node.colorIndex,
+                    lineLimit: 2
+                )
             }
         }
         .padding(.horizontal, MarginTokens.Spacing.md)

@@ -84,11 +84,18 @@ extension ReviewStudioView {
                                         bottomFourGradeRatingBar(card: card)
                                             .transition(.opacity)
                                     } else {
+                                        let progressiveStep = progressiveClozeProgress
+                                        let primaryLabel = progressiveStep.map {
+                                            "揭示下一处 (\($0.revealedGroups + 1)/\($0.totalGroups))"
+                                        } ?? "显示答案"
+                                        let primaryHelp = progressiveStep != nil
+                                            ? "逐项揭示下一处挖空 (Space)"
+                                            : "翻转卡片查看答案 (Space)"
                                         Button {
-                                            revealFullBackWithFlip()
+                                            handlePrimaryRevealAction()
                                         } label: {
                                             HStack(spacing: MarginTokens.Spacing.sm) {
-                                                Text("显示答案")
+                                                Text(primaryLabel)
                                                     .font(.system(size: 13, weight: .semibold))
                                                 Text("Space")
                                                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
@@ -109,10 +116,10 @@ extension ReviewStudioView {
                                             pressedScale: 0.975
                                         ))
                                         .accessibilityIdentifier("review.showAnswer")
-                                        .mn4LiveTestableControl(id: "review.showAnswer", label: "显示答案") {
-                                            revealFullBackWithFlip()
+                                        .mn4LiveTestableControl(id: "review.showAnswer", label: primaryLabel) {
+                                            handlePrimaryRevealAction()
                                         }
-                                        .help("翻转卡片查看答案 (Space)")
+                                        .help(primaryHelp)
                                     }
                                 }
                                 .frame(height: MarginTokens.Review.actionBarHeight)
@@ -605,7 +612,7 @@ extension ReviewStudioView {
                     palette.cardElevatedBackground.color
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            if !isBackRevealed { revealFullBackWithFlip() }
+                            if !isBackRevealed { handlePrimaryRevealAction() }
                         }
                 }
             }
@@ -923,12 +930,38 @@ extension ReviewStudioView {
         return normalizedHeadingComparisonKey(cleanBack).count > normalizedHeadingComparisonKey(prompt).count
     }
 
+    private func isMaskedOrPlainHeadingDuplicate(_ heading: String, of parsed: ParsedProgressiveCloze) -> Bool {
+        if isHeadingPrefixOrDuplicate(heading, of: parsed.plainText) {
+            return true
+        }
+        let maskedBody = ProgressiveClozeEngine.maskedPlainPreview(parsed.rawMarkup)
+        return isHeadingPrefixOrDuplicate(heading, of: maskedBody)
+    }
+
+    private func resolvedClozeCardHeading(for card: Flashcard, parsed: ParsedProgressiveCloze, showingBack: Bool) -> String {
+        guard !card.frontTitle.isEmpty else { return "" }
+        guard showingBack else { return card.frontTitle }
+        if card.frontTitle.contains("{{") {
+            return ProgressiveClozeEngine.parse(card.frontTitle).plainText
+        }
+        if card.frontTitle.contains("[…]") || card.frontTitle.contains("[...]") {
+            if let nid = card.sourceNodeID,
+               let node = reviewNodes(for: card).first(where: { $0.id == nid }),
+               !node.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return ProgressiveClozeEngine.parse(node.title).plainText
+            }
+            return parsed.plainText.components(separatedBy: .newlines).first ?? parsed.plainText
+        }
+        return card.frontTitle
+    }
+
     @ViewBuilder
     private func cardFrontBodyView(card: Flashcard, swatch: MarginHighlightSwatch, showingBack: Bool) -> some View {
         if effectiveQuestionMode == .cloze, let parsed = activeParsedCloze {
             VStack(alignment: .leading, spacing: MarginTokens.Spacing.md) {
-                if !card.frontTitle.isEmpty && !isHeadingPrefixOrDuplicate(card.frontTitle, of: parsed.plainText) {
-                    richCardTextOrMath(card.frontTitle, fontSize: 17, isBold: false, colorIndex: card.colorIndex)
+                if !card.frontTitle.isEmpty && !isMaskedOrPlainHeadingDuplicate(card.frontTitle, of: parsed) {
+                    let displayTitle = resolvedClozeCardHeading(for: card, parsed: parsed, showingBack: showingBack)
+                    richCardTextOrMath(displayTitle, fontSize: 17, isBold: false, colorIndex: card.colorIndex)
                 }
 
                 if parsed.orderedGroupIndices.count > 1 && clozeRevealMode == .hideOneRevealAll {

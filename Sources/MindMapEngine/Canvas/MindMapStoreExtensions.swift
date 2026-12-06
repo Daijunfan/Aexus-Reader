@@ -805,10 +805,10 @@ extension MarginWorkspaceStore {
 
                 let rawTitle = updated.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let rawBody = updated.bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
-                let combinedClozeCheck = rawTitle + "\n" + rawBody
-                let hasCloze = combinedClozeCheck.contains("{{c") || combinedClozeCheck.contains("{{C")
-                let syncedFrontTitle = rawTitle.isEmpty ? String(rawBody.prefix(48)) : rawTitle
-                let syncedFrontPrompt = hasCloze ? combinedClozeCheck : (syncedFrontTitle.isEmpty ? "回忆卡片要点" : syncedFrontTitle)
+                let resolvedCloze = Self.resolvedNodeClozeContent(rawTitle: rawTitle, rawBody: rawBody)
+                let hasCloze = resolvedCloze.hasCloze
+                let syncedFrontTitle = rawTitle.isEmpty ? Self.smartTruncateTitle(rawBody, limit: 48) : rawTitle
+                let syncedFrontPrompt = hasCloze ? resolvedCloze.markup : (syncedFrontTitle.isEmpty ? "回忆卡片要点" : syncedFrontTitle)
                 var syncedBackParts: [String] = []
                 if !rawBody.isEmpty && rawBody != syncedFrontTitle {
                     syncedBackParts.append(rawBody)
@@ -817,7 +817,7 @@ extension MarginWorkspaceStore {
                     syncedBackParts.append(comment.content)
                 }
                 let syncedBackContent = syncedBackParts.isEmpty ? syncedFrontTitle : syncedBackParts.joined(separator: "\n\n")
-                let syncedClozeMarkup = hasCloze ? combinedClozeCheck : ""
+                let syncedClozeMarkup = hasCloze ? resolvedCloze.markup : ""
                 let syncedQuestionMode: FlashcardQuestionMode = hasCloze ? .cloze : .titleToContent
 
                 for var card in candidateFlashcards {
@@ -1070,13 +1070,13 @@ extension MarginWorkspaceStore {
             for node in nodesToAdd {
                 let rawTitle = node.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let rawBody = node.bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
-                let combinedClozeCheck = rawTitle + "\n" + rawBody
-                let hasCloze = combinedClozeCheck.contains("{{c") || combinedClozeCheck.contains("{{C")
+                let resolvedCloze = Self.resolvedNodeClozeContent(rawTitle: rawTitle, rawBody: rawBody)
+                let hasCloze = resolvedCloze.hasCloze
                 let linkedEx = node.excerptID.flatMap { self.database.getExcerpt(id: $0) }
                     ?? node.mergedExcerptIDs.compactMap { self.database.getExcerpt(id: $0) }.first
 
-                let frontTitle = rawTitle.isEmpty ? String(rawBody.prefix(48)) : rawTitle
-                let frontPrompt = hasCloze ? combinedClozeCheck : (frontTitle.isEmpty ? "回忆卡片要点" : frontTitle)
+                let frontTitle = rawTitle.isEmpty ? Self.smartTruncateTitle(rawBody, limit: 48) : rawTitle
+                let frontPrompt = hasCloze ? resolvedCloze.markup : (frontTitle.isEmpty ? "回忆卡片要点" : frontTitle)
                 var backParts: [String] = []
                 if !rawBody.isEmpty && rawBody != frontTitle {
                     backParts.append(rawBody)
@@ -1098,7 +1098,7 @@ extension MarginWorkspaceStore {
                     frontTitle: frontTitle.isEmpty ? "未命名卡片" : frontTitle,
                     frontPrompt: frontPrompt,
                     backContent: backContent,
-                    clozeMarkup: hasCloze ? combinedClozeCheck : "",
+                    clozeMarkup: hasCloze ? resolvedCloze.markup : "",
                     imagePath: node.imagePath ?? linkedEx?.imagePath,
                     tags: node.tags,
                     colorIndex: node.colorIndex
@@ -1481,7 +1481,7 @@ extension MarginWorkspaceStore {
         let cardTitle: String = {
             if !cleanText.isEmpty {
                 let firstLine = cleanText.components(separatedBy: .newlines).first ?? cleanText
-                return String(firstLine.prefix(42))
+                return Self.smartTruncateTitle(firstLine, limit: 42)
             }
             return "图片摘录 P.\(pageIdx + 1)"
         }()
@@ -1587,9 +1587,9 @@ extension MarginWorkspaceStore {
                     // Sync linked Review Flashcards atomically on merge
                     let rawTitle = target.title.trimmingCharacters(in: .whitespacesAndNewlines)
                     let rawBody = target.bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let combined = rawTitle + "\n" + rawBody
-                    let hasCloze = combined.contains("{{c") || combined.contains("{{C")
-                    let syncedTitle = rawTitle.isEmpty ? String(rawBody.prefix(48)) : rawTitle
+                    let resolvedCloze = Self.resolvedNodeClozeContent(rawTitle: rawTitle, rawBody: rawBody)
+                    let hasCloze = resolvedCloze.hasCloze
+                    let syncedTitle = rawTitle.isEmpty ? Self.smartTruncateTitle(rawBody, limit: 48) : rawTitle
                     var backParts: [String] = []
                     if !rawBody.isEmpty && rawBody != syncedTitle { backParts.append(rawBody) }
                     for c in target.comments where !c.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1598,9 +1598,9 @@ extension MarginWorkspaceStore {
                     let syncedBack = backParts.isEmpty ? syncedTitle : backParts.joined(separator: "\n\n")
                     for var card in database.listFlashcards(studySetID: ss.id) where card.sourceNodeID == target.id {
                         card.frontTitle = syncedTitle.isEmpty ? "未命名卡片" : syncedTitle
-                        card.frontPrompt = hasCloze ? combined : (syncedTitle.isEmpty ? "回忆卡片要点" : syncedTitle)
+                        card.frontPrompt = hasCloze ? resolvedCloze.markup : (syncedTitle.isEmpty ? "回忆卡片要点" : syncedTitle)
                         card.backContent = syncedBack
-                        card.clozeMarkup = hasCloze ? combined : ""
+                        card.clozeMarkup = hasCloze ? resolvedCloze.markup : ""
                         card.questionMode = hasCloze ? .cloze : .titleToContent
                         if let img = target.imagePath { card.imagePath = img }
                         try database.upsertFlashcard(card)
@@ -1867,5 +1867,179 @@ extension MarginWorkspaceStore {
         layoutRefreshTrigger = UUID()
         showToast(outcome.toast)
         return true
+    }
+
+    // MARK: - Math & Cloze Boundary-Safe Title Truncation and Cloze Deduplication
+
+    /// Truncates `text` to at most `limit` characters without ever cutting inside a
+    /// `$$...$$`, `$...$`, or `{{...}}` block. If the cut point lands inside a protected
+    /// span, backs up before that span (or preserves the complete span when it starts
+    /// at the beginning of the string).
+    public static func smartTruncateTitle(_ text: String, limit: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard limit > 0, trimmed.count > limit else { return trimmed }
+
+        let protectedSpans = findProtectedMarkupSpans(in: trimmed)
+        var cutIndex = trimmed.index(trimmed.startIndex, offsetBy: limit)
+
+        if let enclosing = protectedSpans.first(where: { $0.lowerBound < cutIndex && cutIndex < $0.upperBound }) {
+            let beforeSpan = trimmed[..<enclosing.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !beforeSpan.isEmpty {
+                cutIndex = enclosing.lowerBound
+            } else {
+                // Span starts at the beginning (or only whitespace precedes it): preserve the full block.
+                cutIndex = enclosing.upperBound
+            }
+        }
+
+        let slice = String(trimmed[..<cutIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cutIndex >= trimmed.endIndex {
+            return slice
+        }
+        return slice.isEmpty ? trimmed : "\(slice)…"
+    }
+
+    private static func findProtectedMarkupSpans(in text: String) -> [Range<String.Index>] {
+        var spans: [Range<String.Index>] = []
+        var i = text.startIndex
+        let end = text.endIndex
+
+        while i < end {
+            let ch = text[i]
+            // Escaped delimiter
+            if ch == "\\" {
+                let next = text.index(after: i)
+                i = next < end ? text.index(after: next) : end
+                continue
+            }
+            // Cloze block: {{...}}
+            if ch == "{", let next = text.index(i, offsetBy: 1, limitedBy: end), next < end, text[next] == "{" {
+                var j = text.index(after: next)
+                var foundEnd: String.Index?
+                while j < end {
+                    if text[j] == "}", let jNext = text.index(j, offsetBy: 1, limitedBy: end), jNext < end, text[jNext] == "}" {
+                        foundEnd = text.index(after: jNext)
+                        break
+                    }
+                    j = text.index(after: j)
+                }
+                if let close = foundEnd {
+                    spans.append(i..<close)
+                    i = close
+                    continue
+                }
+            }
+            // Display math: $$...$$
+            if ch == "$", let next = text.index(i, offsetBy: 1, limitedBy: end), next < end, text[next] == "$" {
+                var j = text.index(after: next)
+                var foundEnd: String.Index?
+                while j < end {
+                    if text[j] == "\\" {
+                        let skip = text.index(after: j)
+                        j = skip < end ? text.index(after: skip) : end
+                        continue
+                    }
+                    if text[j] == "$", let jNext = text.index(j, offsetBy: 1, limitedBy: end), jNext < end, text[jNext] == "$" {
+                        foundEnd = text.index(after: jNext)
+                        break
+                    }
+                    j = text.index(after: j)
+                }
+                if let close = foundEnd {
+                    spans.append(i..<close)
+                    i = close
+                    continue
+                }
+            }
+            // Inline math: $...$ (single line, non-empty)
+            if ch == "$" {
+                var j = text.index(after: i)
+                var foundEnd: String.Index?
+                while j < end {
+                    if text[j] == "\\" {
+                        let skip = text.index(after: j)
+                        j = skip < end ? text.index(after: skip) : end
+                        continue
+                    }
+                    if text[j] == "\n" {
+                        break
+                    }
+                    if text[j] == "$" {
+                        if j > text.index(after: i) {
+                            foundEnd = text.index(after: j)
+                        }
+                        break
+                    }
+                    j = text.index(after: j)
+                }
+                if let close = foundEnd {
+                    spans.append(i..<close)
+                    i = close
+                    continue
+                }
+            }
+            i = text.index(after: i)
+        }
+        return spans
+    }
+
+    public static func resolvedNodeClozeContent(rawTitle: String, rawBody: String) -> (hasCloze: Bool, markup: String) {
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleHasCloze = title.contains("{{c") || title.contains("{{C")
+        let bodyHasCloze = body.contains("{{c") || body.contains("{{C")
+        guard titleHasCloze || bodyHasCloze else {
+            return (false, "")
+        }
+        if title.isEmpty { return (bodyHasCloze, body) }
+        if body.isEmpty { return (titleHasCloze, title) }
+
+        if isTitleRedundantWithBody(title: title, body: body) {
+            return (true, bodyHasCloze ? body : title)
+        }
+        if titleHasCloze && bodyHasCloze {
+            return (true, "\(title)\n\(body)")
+        }
+        return (true, bodyHasCloze ? body : title)
+    }
+
+    private static let clozeStripRegex = try! NSRegularExpression(
+        pattern: #"\{\{(?:[cC]\d+::)?([^{}:]+)(?:::[^{}]+)?\}\}"#
+    )
+
+    private static func stripClozeSyntax(_ raw: String) -> String {
+        guard raw.contains("{{") else { return raw }
+        let ns = raw as NSString
+        return clozeStripRegex.stringByReplacingMatches(
+            in: raw,
+            range: NSRange(location: 0, length: ns.length),
+            withTemplate: "$1"
+        )
+    }
+
+    private static func isTitleRedundantWithBody(title: String, body: String) -> Bool {
+        func normalize(_ s: String, stripEllipsis: Bool) -> String {
+            var work = stripClozeSyntax(s).trimmingCharacters(in: .whitespacesAndNewlines)
+            if stripEllipsis {
+                while work.hasSuffix("…") || work.hasSuffix("...") {
+                    if work.hasSuffix("…") {
+                        work.removeLast()
+                    } else if work.hasSuffix("...") {
+                        work.removeLast(3)
+                    }
+                    work = work.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            return work
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+                .lowercased()
+        }
+
+        let normTitle = normalize(title, stripEllipsis: true)
+        let normBody = normalize(body, stripEllipsis: false)
+        guard !normTitle.isEmpty, !normBody.isEmpty else { return false }
+        return normBody == normTitle || normBody.hasPrefix(normTitle)
     }
 }

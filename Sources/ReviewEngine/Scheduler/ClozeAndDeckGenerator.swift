@@ -1010,12 +1010,36 @@ public enum FlashcardDeckGenerator {
                         resolvedMode = .cloze
                         let titleCloze = ProgressiveClozeEngine.parse(cleanTitle)
                         let bodyCloze = ProgressiveClozeEngine.parse(combinedBody.isEmpty ? fullClozeCandidate : combinedBody)
-                        if titleCloze.hasCloze && !combinedBody.isEmpty && bodyCloze.hasCloze {
+                        let titleRedundantWithBody = !cleanTitle.isEmpty && !combinedBody.isEmpty
+                            && Self.isTitleRedundantWithBody(title: cleanTitle, body: combinedBody)
+                        if titleRedundantWithBody {
+                            if bodyCloze.hasCloze {
+                                clozeMarkup = bodyCloze.rawMarkup
+                            } else if titleCloze.hasCloze {
+                                clozeMarkup = titleCloze.rawMarkup
+                            } else {
+                                let deduped = [combinedBody, commentTexts.joined(separator: "\n")]
+                                    .filter { !$0.isEmpty }
+                                    .joined(separator: "\n")
+                                clozeMarkup = ProgressiveClozeEngine.normalizeMarkup(deduped)
+                            }
+                        } else if titleCloze.hasCloze && !combinedBody.isEmpty && bodyCloze.hasCloze {
                             clozeMarkup = ProgressiveClozeEngine.normalizeMarkup("\(cleanTitle)\n\(combinedBody)")
                         } else {
                             clozeMarkup = bodyCloze.hasCloze ? bodyCloze.rawMarkup : parsedCloze.rawMarkup
                         }
-                        frontTitle = cleanTitle.isEmpty ? "挖空记忆卡" : ProgressiveClozeEngine.maskedPlainPreview(cleanTitle)
+                        if cleanTitle.isEmpty {
+                            frontTitle = "挖空记忆卡"
+                        } else if titleRedundantWithBody {
+                            let cleanFirstLine = ProgressiveClozeEngine.parse(clozeMarkup).plainText
+                                .components(separatedBy: .newlines).first ?? ""
+                            frontTitle = Self.smartTruncateTitle(
+                                ProgressiveClozeEngine.maskedPlainPreview(cleanTitle),
+                                limit: max(36, min(64, cleanFirstLine.count))
+                            )
+                        } else {
+                            frontTitle = ProgressiveClozeEngine.maskedPlainPreview(cleanTitle)
+                        }
                         frontPrompt = ProgressiveClozeEngine.maskedPlainPreview(clozeMarkup)
                         backContent = Self.deduplicatePreferringCloze(
                             candidates: [ProgressiveClozeEngine.parse(clozeMarkup).plainText] + commentTexts
@@ -1041,14 +1065,14 @@ public enum FlashcardDeckGenerator {
                             let autoParsed = ProgressiveClozeEngine.parse(autoMarkup)
                             if autoParsed.hasCloze {
                                 resolvedMode = .cloze
-                                frontTitle = cleanTitle.isEmpty ? "重点回忆卡" : String(cleanTitle.prefix(36))
+                                frontTitle = cleanTitle.isEmpty ? "重点回忆卡" : Self.smartTruncateTitle(cleanTitle, limit: 36)
                                 frontPrompt = ProgressiveClozeEngine.maskedPlainPreview(autoMarkup)
                                 backContent = singleText
                                 clozeMarkup = autoMarkup
                             } else {
                                 resolvedMode = .frontBack
-                                frontTitle = String(singleText.prefix(32))
-                                let cleanPrompt = singleText.count > 240 ? "\(String(singleText.prefix(240)))…" : singleText
+                                frontTitle = Self.smartTruncateTitle(singleText, limit: 32)
+                                let cleanPrompt = Self.smartTruncateTitle(singleText, limit: 240)
                                 frontPrompt = cleanPrompt
                                 backContent = singleText
                                 clozeMarkup = ""
@@ -1338,14 +1362,14 @@ public enum FlashcardDeckGenerator {
                     if parsed.hasCloze {
                         mode = .cloze
                         clozeMarkup = parsed.rawMarkup
-                        frontTitle = String(parsed.plainText.prefix(32))
+                        frontTitle = Self.smartTruncateTitle(parsed.plainText, limit: 32)
                         frontPrompt = ProgressiveClozeEngine.maskedPlainPreview(parsed.rawMarkup)
                         backContent = parsed.plainText
                     } else if excerpt.isEmphasis && baseText.count > 12 {
                         let autoCloze = Self.makeSmartClozeFromSentence(baseText)
                         mode = .cloze
                         clozeMarkup = autoCloze
-                        frontTitle = String(baseText.prefix(32))
+                        frontTitle = Self.smartTruncateTitle(baseText, limit: 32)
                         frontPrompt = ProgressiveClozeEngine.maskedPlainPreview(autoCloze)
                         backContent = baseText
                     } else {
@@ -1843,7 +1867,20 @@ public enum FlashcardDeckGenerator {
             mode = .cloze
             let titleCloze = ProgressiveClozeEngine.parse(title)
             let bodyCloze = ProgressiveClozeEngine.parse(body.isEmpty ? fullCandidate : body)
-            if titleCloze.hasCloze && !body.isEmpty && bodyCloze.hasCloze {
+            let titleRedundantWithBody = !title.isEmpty && !body.isEmpty
+                && isTitleRedundantWithBody(title: title, body: body)
+            if titleRedundantWithBody {
+                if bodyCloze.hasCloze {
+                    cloze = bodyCloze.rawMarkup
+                } else if titleCloze.hasCloze {
+                    cloze = titleCloze.rawMarkup
+                } else {
+                    let deduped = [body, comments.joined(separator: "\n")]
+                        .filter { !$0.isEmpty }
+                        .joined(separator: "\n")
+                    cloze = ProgressiveClozeEngine.normalizeMarkup(deduped)
+                }
+            } else if titleCloze.hasCloze && !body.isEmpty && bodyCloze.hasCloze {
                 cloze = ProgressiveClozeEngine.normalizeMarkup("\(title)\n\(body)")
             } else {
                 cloze = bodyCloze.hasCloze ? bodyCloze.rawMarkup : parsed.rawMarkup
@@ -1871,15 +1908,15 @@ public enum FlashcardDeckGenerator {
             let automatic = text.count > 14 ? makeSmartClozeFromSentence(text) : ""
             if ProgressiveClozeEngine.parse(automatic).hasCloze {
                 mode = .cloze
-                frontTitle = title.isEmpty ? "重点回忆卡" : String(title.prefix(36))
+                frontTitle = title.isEmpty ? "重点回忆卡" : smartTruncateTitle(title, limit: 36)
                 prompt = ProgressiveClozeEngine.maskedPlainPreview(automatic)
                 back = text
                 cloze = automatic
             } else {
                 mode = .frontBack
-                frontTitle = text.isEmpty ? "图文闪卡" : String(text.prefix(32))
+                frontTitle = text.isEmpty ? "图文闪卡" : smartTruncateTitle(text, limit: 32)
                 prompt = text.count > 14
-                    ? (text.count > 240 ? "\(String(text.prefix(240)))…" : text)
+                    ? smartTruncateTitle(text, limit: 240)
                     : (text.isEmpty ? "请辨识并回忆此截图摘录的核心内容" : text)
                 back = comments.isEmpty
                     ? (text.isEmpty ? "参见原书截图" : text)
@@ -1925,7 +1962,7 @@ public enum FlashcardDeckGenerator {
         let cloze: String
         if parsed.hasCloze {
             mode = .cloze
-            title = String(parsed.plainText.prefix(32))
+            title = smartTruncateTitle(parsed.plainText, limit: 32)
             prompt = ProgressiveClozeEngine.maskedPlainPreview(parsed.rawMarkup)
             back = parsed.plainText
             cloze = parsed.rawMarkup
@@ -1937,7 +1974,7 @@ public enum FlashcardDeckGenerator {
             cloze = ""
         } else if ProgressiveClozeEngine.parse(automatic).hasCloze {
             mode = .cloze
-            title = String(text.prefix(32))
+            title = smartTruncateTitle(text, limit: 32)
             prompt = ProgressiveClozeEngine.maskedPlainPreview(automatic)
             back = text
             cloze = automatic
@@ -2053,7 +2090,7 @@ public enum FlashcardDeckGenerator {
             }
         }
 
-        let clauses = trimmed.components(separatedBy: CharacterSet(charactersIn: "，,；;。.\n")).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let clauses = splitClausesPreservingDecimals(trimmed)
         if clauses.count >= 2, let target = clauses.dropFirst().first?.trimmingCharacters(in: .whitespaces), target.count >= 3 {
             if let r = trimmed.range(of: target) {
                 var copy = trimmed
@@ -2063,6 +2100,156 @@ public enum FlashcardDeckGenerator {
         }
 
         return trimmed
+    }
+
+    /// Splits a sentence into clauses on Chinese/English punctuation and newlines,
+    /// while NEVER splitting on a period `.` surrounded by ASCII digits (e.g. `1.3`, `3.14`).
+    public static func splitClausesPreservingDecimals(_ text: String) -> [String] {
+        let hardDelims: Set<Character> = ["，", ",", "；", ";", "。", "\n"]
+        var clauses: [String] = []
+        var chunkStart = text.startIndex
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let ch = text[idx]
+            var isBoundary = hardDelims.contains(ch)
+            if ch == "." {
+                let prevIsDigit: Bool = {
+                    guard idx > text.startIndex else { return false }
+                    let prev = text[text.index(before: idx)]
+                    return prev.isASCII && prev.isNumber
+                }()
+                let nextIsDigit: Bool = {
+                    let nextIdx = text.index(after: idx)
+                    guard nextIdx < text.endIndex else { return false }
+                    let next = text[nextIdx]
+                    return next.isASCII && next.isNumber
+                }()
+                isBoundary = !(prevIsDigit && nextIsDigit)
+            }
+            if isBoundary {
+                let piece = text[chunkStart..<idx].trimmingCharacters(in: .whitespaces)
+                if !piece.isEmpty { clauses.append(piece) }
+                chunkStart = text.index(after: idx)
+            }
+            idx = text.index(after: idx)
+        }
+        if chunkStart < text.endIndex {
+            let tail = text[chunkStart..<text.endIndex].trimmingCharacters(in: .whitespaces)
+            if !tail.isEmpty { clauses.append(tail) }
+        }
+        return clauses
+    }
+
+    static func isTitleRedundantWithBody(title: String, body: String) -> Bool {
+        func normalize(_ raw: String, stripEllipsis: Bool) -> String {
+            var work = ProgressiveClozeEngine.parse(raw).plainText
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if stripEllipsis {
+                while work.hasSuffix("…") || work.hasSuffix("...") {
+                    if work.hasSuffix("…") {
+                        work.removeLast()
+                    } else if work.hasSuffix("...") {
+                        work.removeLast(3)
+                    }
+                    work = work.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            return work
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+                .lowercased()
+        }
+        let normTitle = normalize(title, stripEllipsis: true)
+        let normBody = normalize(body, stripEllipsis: false)
+        guard !normTitle.isEmpty, !normBody.isEmpty else { return false }
+        return normBody == normTitle || normBody.hasPrefix(normTitle)
+    }
+
+    public static func smartTruncateTitle(_ text: String, limit: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard limit > 0, trimmed.count > limit else { return trimmed }
+
+        var spans: [Range<String.Index>] = []
+        var i = trimmed.startIndex
+        let end = trimmed.endIndex
+        while i < end {
+            let ch = trimmed[i]
+            if ch == "\\" {
+                let next = trimmed.index(after: i)
+                i = next < end ? trimmed.index(after: next) : end
+                continue
+            }
+            if ch == "{", let next = trimmed.index(i, offsetBy: 1, limitedBy: end), next < end, trimmed[next] == "{" {
+                var j = trimmed.index(after: next)
+                var close: String.Index?
+                while j < end {
+                    if trimmed[j] == "}", let jNext = trimmed.index(j, offsetBy: 1, limitedBy: end), jNext < end, trimmed[jNext] == "}" {
+                        close = trimmed.index(after: jNext)
+                        break
+                    }
+                    j = trimmed.index(after: j)
+                }
+                if let close {
+                    spans.append(i..<close)
+                    i = close
+                    continue
+                }
+            }
+            if ch == "$", let next = trimmed.index(i, offsetBy: 1, limitedBy: end), next < end, trimmed[next] == "$" {
+                var j = trimmed.index(after: next)
+                var close: String.Index?
+                while j < end {
+                    if trimmed[j] == "\\" {
+                        let skip = trimmed.index(after: j)
+                        j = skip < end ? trimmed.index(after: skip) : end
+                        continue
+                    }
+                    if trimmed[j] == "$", let jNext = trimmed.index(j, offsetBy: 1, limitedBy: end), jNext < end, trimmed[jNext] == "$" {
+                        close = trimmed.index(after: jNext)
+                        break
+                    }
+                    j = trimmed.index(after: j)
+                }
+                if let close {
+                    spans.append(i..<close)
+                    i = close
+                    continue
+                }
+            }
+            if ch == "$" {
+                var j = trimmed.index(after: i)
+                var close: String.Index?
+                while j < end {
+                    if trimmed[j] == "\\" {
+                        let skip = trimmed.index(after: j)
+                        j = skip < end ? trimmed.index(after: skip) : end
+                        continue
+                    }
+                    if trimmed[j] == "\n" { break }
+                    if trimmed[j] == "$" {
+                        if j > trimmed.index(after: i) { close = trimmed.index(after: j) }
+                        break
+                    }
+                    j = trimmed.index(after: j)
+                }
+                if let close {
+                    spans.append(i..<close)
+                    i = close
+                    continue
+                }
+            }
+            i = trimmed.index(after: i)
+        }
+
+        var cutIndex = trimmed.index(trimmed.startIndex, offsetBy: limit)
+        if let enclosing = spans.first(where: { $0.lowerBound < cutIndex && cutIndex < $0.upperBound }) {
+            let beforeSpan = trimmed[..<enclosing.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            cutIndex = beforeSpan.isEmpty ? enclosing.upperBound : enclosing.lowerBound
+        }
+        let slice = String(trimmed[..<cutIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cutIndex >= trimmed.endIndex { return slice }
+        return slice.isEmpty ? trimmed : "\(slice)…"
     }
 
     /// Resolves `Excerpt.clozeSpans` into `{{cN::answer::hint}}` markup while automatically realigning
@@ -2199,11 +2386,7 @@ public enum FlashcardDeckGenerator {
         let firstLine = text.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if firstLine.isEmpty { return "原书摘录卡" }
         if firstLine.count <= 120 { return firstLine }
-        let slice = String(firstLine.prefix(118))
-        if let lastSpace = slice.lastIndex(of: " "), slice.distance(from: slice.startIndex, to: lastSpace) >= 60 {
-            return String(slice[..<lastSpace]) + "…"
-        }
-        return slice + "…"
+        return smartTruncateTitle(firstLine, limit: 118)
     }
 }
 

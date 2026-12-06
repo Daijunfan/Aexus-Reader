@@ -908,10 +908,10 @@ public extension ReviewRating {
     /// Canonical MarginNote 4 4-grade Chinese title (`重来 / 困难 / 一般 / 容易`).
     var mn4Title: String {
         switch self {
-        case .again: return MarginMN4Strings.Review.rateAgain
-        case .hard: return MarginMN4Strings.Review.rateHard
-        case .good: return MarginMN4Strings.Review.rateGood
-        case .easy: return MarginMN4Strings.Review.rateEasy
+        case .again: return "重来"
+        case .hard: return "困难"
+        case .good: return "良好"
+        case .easy: return "简单"
         }
     }
 

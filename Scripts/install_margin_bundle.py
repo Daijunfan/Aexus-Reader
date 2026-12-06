@@ -39,6 +39,7 @@ IDENTIFIER = "com.aexus.marginreader"
 MAIN = Path("Contents/MacOS/AexusMarginReader")
 XMIND = Path("Contents/MacOS/aexus-xmind")
 CLI = Path("Contents/Resources/bin/aexus-margin")
+XMIND_CLI = Path("Contents/Resources/bin/aexus-xmind")
 PLIST = Path("Contents/Info.plist")
 MANIFEST = Path("Contents/Resources/BuildManifest.json")
 LSREGISTER = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
@@ -135,6 +136,7 @@ def signed_identity(bundle, source_hash):
     for path in (MAIN, XMIND, PLIST, MANIFEST):
         require((bundle / path).resolve() == bundle / path and (bundle / path).is_file(), f"Invalid bundled path {path}")
     require((bundle / CLI).is_symlink() and (bundle / CLI).resolve() == bundle / MAIN, "Invalid bundled CLI alias")
+    require((bundle / XMIND_CLI).is_symlink() and (bundle / XMIND_CLI).resolve() == bundle / XMIND, "Invalid bundled Xmind CLI alias")
     manifest = json.loads((bundle / MANIFEST).read_text())
     require(manifest["sourceSHA256"] == info.get("AexusSourceSHA256") == source_hash, "Stage and checkout source identities differ")
     require(manifest["version"] == info.get("CFBundleShortVersionString") and manifest["build"] == info.get("CFBundleVersion")

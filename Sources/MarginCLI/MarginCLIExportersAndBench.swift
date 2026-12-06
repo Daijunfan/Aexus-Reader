@@ -108,7 +108,7 @@ public enum MarginCLIExportVerifier {
                 deckName: opkgManifest.deckName,
                 nodeCount: opkgManifest.nodeCount,
                 excerptCount: opkgManifest.excerptCount,
-                cardCount: ankiSummary.cardCount,
+                cardCount: opkgManifest.flashcardCount > 0 ? opkgManifest.flashcardCount : ankiSummary.cardCount,
                 clozeCardCount: ankiSummary.clozeCardCount,
                 mediaFileCount: opkgManifest.mediaFileCount,
                 revlogCount: ankiSummary.revlogCount
@@ -144,7 +144,7 @@ public enum MarginCLIExportVerifier {
                     deckName: opkgManifest.deckName,
                     nodeCount: opkgManifest.nodeCount,
                     excerptCount: opkgManifest.excerptCount,
-                    cardCount: ankiSummary.cardCount,
+                    cardCount: opkgManifest.flashcardCount > 0 ? opkgManifest.flashcardCount : ankiSummary.cardCount,
                     clozeCardCount: ankiSummary.clozeCardCount,
                     mediaFileCount: opkgManifest.mediaFileCount,
                     revlogCount: ankiSummary.revlogCount

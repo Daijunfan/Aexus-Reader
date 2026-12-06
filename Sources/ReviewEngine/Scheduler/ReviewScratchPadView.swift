@@ -143,7 +143,7 @@ struct ReviewScratchPadView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack(alignment: .bottomTrailing) {
             ReviewScratchCanvas(draft: draft, tool: tool, ink: palette.primaryText.nsColor)
                 .allowsHitTesting(tool != .typing)
                 .opacity(tool == .typing ? 0.25 : 1)
@@ -162,8 +162,8 @@ struct ReviewScratchPadView: View {
                 .background(palette.cardElevatedBackground.color.opacity(0.94))
                 .clipShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.control))
                 .padding(.horizontal, 10)
-                .padding(.bottom, 10)
-                .padding(.top, 44)
+                .padding(.top, 10)
+                .padding(.bottom, 52)
                 .accessibilityLabel("当前复习卡片的文字草稿")
                 .accessibilityIdentifier("review.scratch.text")
             } else if !draft.text.isEmpty {
@@ -172,8 +172,8 @@ struct ReviewScratchPadView: View {
                     .foregroundStyle(palette.primaryText.color)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(.horizontal, 18)
-                    .padding(.top, 52)
-                    .padding(.bottom, 18)
+                    .padding(.top, 16)
+                    .padding(.bottom, 56)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("review.scratch.textPreview")
             }

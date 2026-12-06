@@ -579,6 +579,7 @@ extension MarginCLICommandsDocAndExcerpt {
                         targetNode.tags.append(t)
                     }
                     ex.linkedNodeID = targetNode.id
+                    ex.colorIndex = targetNode.colorIndex
                     ex.updatedAt = Date()
                     try db.upsertExcerpt(ex)
 
@@ -600,8 +601,9 @@ extension MarginCLICommandsDocAndExcerpt {
                                 try graph.upsertNode(child)
                             }
                             try graph.deleteNode(id: secID, studySetID: ssID)
-                            // Re-ensure ex.linkedNodeID remains bound to targetNode after deleteNode cleanup
+                            // Re-ensure ex.linkedNodeID and colorIndex remain bound to targetNode after deleteNode cleanup
                             ex.linkedNodeID = targetNode.id
+                            ex.colorIndex = targetNode.colorIndex
                             try db.upsertExcerpt(ex)
                             absorbedNodeIDs.append(secID)
                         }
@@ -609,6 +611,14 @@ extension MarginCLICommandsDocAndExcerpt {
                 }
                 targetNode.height = min(280, max(targetNode.height, Double(92 + excerptsToMerge.count * 28)))
                 targetNode.updatedAt = Date()
+                // Keep all linked excerpts on targetNode aligned with targetNode.colorIndex
+                for linkedID in ([targetNode.excerptID].compactMap { $0 } + targetNode.mergedExcerptIDs) where !seenExIDs.contains(linkedID) {
+                    if var linkedEx = db.getExcerpt(id: linkedID), linkedEx.colorIndex != targetNode.colorIndex {
+                        linkedEx.colorIndex = targetNode.colorIndex
+                        linkedEx.updatedAt = Date()
+                        try db.upsertExcerpt(linkedEx)
+                    }
+                }
                 try graph.upsertNode(targetNode)
                 try graph.acknowledgeCaptures(seenExIDs, studySetID: ssID)
             }
