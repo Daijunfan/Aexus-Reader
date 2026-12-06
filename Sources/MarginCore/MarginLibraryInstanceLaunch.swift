@@ -37,8 +37,8 @@ public struct MarginLibraryInstanceLaunch: Equatable, Sendable {
     }
 
     @MainActor public func open() async throws {
-        guard NSApp?.activationPolicy() != .prohibited,
-              ProcessInfo.processInfo.environment["AEXUS_HEADLESS_TEST"] != "1",
+        guard !MarginHeadlessRuntime.isHeadless,
+              NSApp?.activationPolicy() != .prohibited,
               applicationURL.pathExtension.lowercased() == "app" else {
             throw NSError(domain: "LibraryInstanceLaunch", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "请从已安装的桌面应用打开独立文库。"])

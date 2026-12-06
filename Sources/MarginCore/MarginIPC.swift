@@ -7,6 +7,127 @@ import AppKit
 import SwiftUI
 #endif
 
+// MARK: - P0 Headless Hard Lock & Non-Activating Offscreen Window
+
+public enum MarginHeadlessRuntime {
+    /// Returns true whenever this process is executing in any headless, snapshot, or automated test mode.
+    public static var isHeadless: Bool {
+        let env = ProcessInfo.processInfo.environment
+        if env["AEXUS_HEADLESS_TEST"] == "1" { return true }
+        let args = CommandLine.arguments
+        if args.contains("--headless") || args.contains("--ui-snapshot") || args.contains("ui-snapshot") {
+            return true
+        }
+        #if canImport(AppKit)
+        if Thread.isMainThread, let app = NSApp, app.activationPolicy() == .prohibited {
+            return true
+        }
+        #endif
+        return false
+    }
+
+    #if canImport(AppKit)
+    @MainActor
+    private static var observersInstalled = false
+
+    /// Locks the process to `.prohibited` activation policy and guarantees no window, panel,
+    /// sheet, or popover can ever become visible on screen, steal focus, or intercept mouse events.
+    @MainActor
+    public static func enforceHeadlessHardLock() {
+        guard isHeadless else { return }
+        let app = NSApplication.shared
+        if app.activationPolicy() != .prohibited {
+            app.setActivationPolicy(.prohibited)
+        }
+        suppressAllWindows(in: app)
+        guard !observersInstalled else { return }
+        observersInstalled = true
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didBecomeMainNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+            NSPopover.willShowNotification,
+            NSPopover.didShowNotification,
+            NSApplication.didBecomeActiveNotification
+        ]
+        for name in names {
+            nc.addObserver(forName: name, object: nil, queue: .main) { note in
+                MainActor.assumeIsolated {
+                    guard Self.isHeadless else { return }
+                    let sharedApp = NSApplication.shared
+                    if sharedApp.activationPolicy() != .prohibited {
+                        sharedApp.setActivationPolicy(.prohibited)
+                    }
+                    if let win = note.object as? NSWindow {
+                        Self.suppressWindow(win)
+                    } else {
+                        Self.suppressAllWindows(in: sharedApp)
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    public static func suppressAllWindows(in app: NSApplication) {
+        guard isHeadless else { return }
+        for win in app.windows {
+            suppressWindow(win)
+            for child in win.childWindows ?? [] {
+                suppressWindow(child)
+            }
+        }
+    }
+
+    @MainActor
+    public static func suppressWindow(_ window: NSWindow) {
+        guard isHeadless else { return }
+        if window.alphaValue != 0.0 { window.alphaValue = 0.0 }
+        if !window.ignoresMouseEvents { window.ignoresMouseEvents = true }
+        if window.hasShadow { window.hasShadow = false }
+        if window.hidesOnDeactivate { window.hidesOnDeactivate = false }
+        if window.sharingType != .none { window.sharingType = .none }
+        var behavior = window.collectionBehavior
+        behavior.insert([.ignoresCycle, .transient, .stationary])
+        if window.collectionBehavior != behavior { window.collectionBehavior = behavior }
+        if window is MarginHeadlessOffscreenWindow,
+           window.frame.origin.x > -4000 && window.frame.origin.y > -4000 {
+            window.setFrameOrigin(NSPoint(x: -24000, y: -24000))
+        }
+        for child in window.childWindows ?? [] {
+            suppressWindow(child)
+        }
+    }
+    #endif
+}
+
+#if canImport(AppKit)
+/// Strictly non-activating, offscreen-unclamped, click-through `NSWindow` for headless hosts and snapshots.
+/// Overrides `constrainFrameRect(_:to:)` so macOS never pulls `(-24000, -24000)` back onto a visible screen,
+/// and blocks `makeKeyAndOrderFront`, `orderFront`, and `orderFrontRegardless`.
+@MainActor
+public final class MarginHeadlessOffscreenWindow: NSWindow {
+    public override var canBecomeKey: Bool { false }
+    public override var canBecomeMain: Bool { false }
+
+    public override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
+    public override func makeKeyAndOrderFront(_ sender: Any?) { /* strictly no-op */ }
+    public override func orderFront(_ sender: Any?) { /* strictly no-op */ }
+    public override func orderFrontRegardless() { /* strictly no-op */ }
+
+    public override func addChildWindow(_ childWin: NSWindow, ordered place: NSWindow.OrderingMode) {
+        if MarginHeadlessRuntime.isHeadless {
+            MarginHeadlessRuntime.suppressWindow(childWin)
+        }
+        super.addChildWindow(childWin, ordered: place)
+    }
+}
+#endif
+
 // MARK: - Live GUI Telemetry & Automation Payloads
 
 public struct LiveWindowTelemetry: Codable, Equatable, Sendable {
@@ -635,24 +756,26 @@ public final class MarginLiveTelemetryBridge: @unchecked Sendable {
 
     @MainActor
     private static func ensureOffscreenHeadlessWindowOrdered(_ window: NSWindow) {
+        guard MarginHeadlessRuntime.isHeadless else { return }
+        MarginHeadlessRuntime.enforceHeadlessHardLock()
         guard let app = NSApp, app.activationPolicy() == .prohibited else { return }
         guard window === shared.registeredHeadlessHostWindow() else { return }
-        // Guarantee invisible, non-interactive background window even if macOS clamps titled window frames.
-        window.collectionBehavior.insert([.ignoresCycle, .stationary])
-        window.hidesOnDeactivate = false
-        window.ignoresMouseEvents = true
-        window.alphaValue = 0.0
-        guard !window.isVisible || window.windowNumber <= 0 else { return }
+        // Guarantee invisible, non-interactive, offscreen window BEFORE any ordering call.
+        MarginHeadlessRuntime.suppressWindow(window)
         let targetOrigin = (window.frame.origin.x <= -4000 || window.frame.origin.y <= -4000)
             ? window.frame.origin
-            : NSPoint(x: -12000, y: -12000)
+            : NSPoint(x: -24000, y: -24000)
         window.setFrameOrigin(targetOrigin)
-        window.orderBack(nil)
-        if window.frame.origin.x > -4000 && window.frame.origin.y > -4000 {
-            window.setFrameOrigin(targetOrigin)
+        if !window.isVisible || window.windowNumber <= 0 {
+            window.orderBack(nil)
+            MarginHeadlessRuntime.suppressWindow(window)
+            if window.frame.origin.x > -4000 && window.frame.origin.y > -4000 {
+                window.setFrameOrigin(targetOrigin)
+            }
         }
         window.contentView?.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        MarginHeadlessRuntime.suppressAllWindows(in: app)
     }
 
     @MainActor
@@ -1348,6 +1471,9 @@ public final class MarginLiveTelemetryBridge: @unchecked Sendable {
         }
 
         RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        if MarginHeadlessRuntime.isHeadless, let app = NSApp {
+            MarginHeadlessRuntime.suppressAllWindows(in: app)
+        }
         contentView.layoutSubtreeIfNeeded()
         let hitAID = hit.accessibilityIdentifier()
         return LiveClickResultPayload(
@@ -1924,6 +2050,7 @@ private struct MarginLiveControlAnchorRepresentable: NSViewRepresentable {
         v.controlID = id
         v.controlLabel = label
         v.controlAction = action
+        v.identifier = NSUserInterfaceItemIdentifier(id)
         return v
     }
 
@@ -1931,6 +2058,9 @@ private struct MarginLiveControlAnchorRepresentable: NSViewRepresentable {
         nsView.controlID = id
         nsView.controlLabel = label
         nsView.controlAction = action
+        if nsView.identifier?.rawValue != id {
+            nsView.identifier = NSUserInterfaceItemIdentifier(id)
+        }
         if nsView.window != nil, !id.isEmpty {
             MarginLiveTelemetryBridge.shared.registerLiveControl(
                 id: id, label: label, view: nsView, action: action

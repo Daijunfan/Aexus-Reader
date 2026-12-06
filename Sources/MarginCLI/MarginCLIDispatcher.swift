@@ -175,7 +175,7 @@ public enum MarginCLIDispatcher {
             case "reader", "reading":
                 try MarginCLIReaderCommand.run(cmd: cmd, db: db, socketPath: sockPath, fmt: fmt)
             case "settings", "prefs":
-                try MarginCLISettingsCommand.run(cmd: cmd, db: db, fmt: fmt)
+                try MarginCLISettingsCommand.run(cmd: cmd, db: db, socketPath: sockPath, fmt: fmt)
             case "bench", "benchmark":
                 try MarginCLICommandsReviewExportUI.runBench(cmd: cmd, db: db, mediaDir: mediaDir, fmt: fmt)
             default:

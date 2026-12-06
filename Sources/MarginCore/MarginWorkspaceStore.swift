@@ -832,6 +832,10 @@ public final class MarginWorkspaceStore: ObservableObject {
             if !studySetFlashcards.isEmpty { studySetFlashcards = [] }
             contentChanged = true
         }
+        if let pendingReviewUI = database.getSetting(forKey: "review.ui.command"),
+           !pendingReviewUI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            contentChanged = true
+        }
         if contentChanged { contentMutationRevision &+= 1 }
         if !snapshot.preferenceRecords.isEmpty {
             applyPreferenceSnapshot(snapshot.preferenceRecords)
@@ -874,7 +878,11 @@ public final class MarginWorkspaceStore: ObservableObject {
         let wasApplyingSnapshot = isApplyingRepositorySnapshot
         isApplyingRepositorySnapshot = true
         if activeStudySet != currentStudySet { activeStudySet = currentStudySet }
-        let contentChanged = applyStudySetSnapshot(snapshot)
+        var contentChanged = applyStudySetSnapshot(snapshot)
+        if let pendingReviewUI = database.getSetting(forKey: "review.ui.command"),
+           !pendingReviewUI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            contentChanged = true
+        }
         if contentChanged { contentMutationRevision &+= 1 }
         isApplyingRepositorySnapshot = wasApplyingSnapshot
         syncIPCStatusCache(recomputeVisibleCount: contentChanged || previousViewMode != currentStudySet.viewMode)

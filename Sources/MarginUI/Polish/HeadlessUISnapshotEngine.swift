@@ -856,14 +856,18 @@ public enum HeadlessUISnapshotEngine {
         let palette = store.palette
         let targetAppearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
 
-        // Create strictly offscreen borderless window (NEVER ordered front/visible -> zero screen flash, zero focus steal)
+        // Create strictly offscreen non-activating window (NEVER ordered front/visible -> zero screen flash, zero focus steal)
+        MarginHeadlessRuntime.enforceHeadlessHardLock()
         let offscreenRect = NSRect(x: -24000, y: -24000, width: size.width, height: size.height)
-        let window = NSWindow(
+        let window = MarginHeadlessOffscreenWindow(
             contentRect: offscreenRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
+        window.alphaValue = 0.0
+        window.ignoresMouseEvents = true
+        window.collectionBehavior = [.ignoresCycle, .transient, .stationary]
         window.isReleasedWhenClosed = false
         defer {
             window.orderOut(nil)

@@ -140,8 +140,8 @@ public struct ShortcutCheatSheetHUDView: View {
 
         // 间隔重复复习
         .init(id: "ws.genflash", category: "间隔重复复习", keys: "⇧⌘R", title: "加入复习卡片组", detail: "扫描当前学习集脑图与填空摘录同步至复习队列"),
-        .init(id: "rv.flip", category: "间隔重复复习", keys: "Space / Tab", title: "显示答案 / 逐项揭示填空", detail: "Space 显示完整答案；Tab 逐项揭示未显示的填空"),
-        .init(id: "rv.rate", category: "间隔重复复习", keys: "1 / 2 / 3 / 4", title: "为复习卡片评分", detail: "1 重复 · 2 难 · 3 良好 · 4 易")
+        .init(id: "rv.flip", category: "间隔重复复习", keys: "Space / Tab", title: "显示答案 / 逐项揭示填空", detail: "全遮单显下按 Space 或 Tab 逐项揭示填空，全部揭示后翻面评分"),
+        .init(id: "rv.rate", category: "间隔重复复习", keys: "1 / 2 / 3 / 4", title: "为复习卡片评分", detail: "1 重来 · 2 困难 · 3 良好 · 4 简单")
     ]
 
     private var categories: [String] {

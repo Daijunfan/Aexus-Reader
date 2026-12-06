@@ -242,9 +242,6 @@ struct LibrarySidebarView: View {
         .onAppear { revealSelectedSidebarScope() }
         .onChange(of: store.selectedFolderID) { _, _ in revealSelectedSidebarScope() }
         .onChange(of: store.selectedTag) { _, _ in revealSelectedSidebarScope() }
-        .popover(isPresented: $isThemePopoverShown, arrowEdge: .trailing) {
-            LibrarySettingsPopoverView(store: store, isPresented: $isThemePopoverShown)
-        }
         .sheet(isPresented: $isCreatingCategory) {
             LibraryCreateCategorySheet(store: store, parentName: newCategoryParentName) { _ in
                 showsTagsSection = true
@@ -369,6 +366,9 @@ struct LibrarySidebarView: View {
                     .help("书库菜单")
                     .accessibilityLabel("书库菜单")
                     .accessibilityIdentifier("mn4.sidebar.libraryMenu")
+                    .popover(isPresented: $isThemePopoverShown, arrowEdge: .bottom) {
+                        LibrarySettingsPopoverView(store: store, isPresented: $isThemePopoverShown)
+                    }
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 12)

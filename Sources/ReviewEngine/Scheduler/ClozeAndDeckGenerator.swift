@@ -1060,7 +1060,7 @@ public enum FlashcardDeckGenerator {
                         clozeMarkup = ""
                     } else {
                         let singleText = !combinedBody.isEmpty ? combinedBody : cleanTitle
-                        if singleText.count > 14 {
+                        if options.preferredModeForPlainCards != .frontBack && singleText.count > 14 {
                             let autoMarkup = Self.makeSmartClozeFromSentence(singleText)
                             let autoParsed = ProgressiveClozeEngine.parse(autoMarkup)
                             if autoParsed.hasCloze {
@@ -1079,9 +1079,9 @@ public enum FlashcardDeckGenerator {
                             }
                         } else if !singleText.isEmpty || node.imagePath != nil || linkedExcerpt?.imagePath != nil {
                             resolvedMode = .frontBack
-                            frontTitle = singleText.isEmpty ? "图文闪卡" : singleText
-                            frontPrompt = singleText.isEmpty ? "请辨识并回忆此截图摘录的核心内容" : singleText
-                            backContent = commentTexts.isEmpty ? (singleText.isEmpty ? "参见原书截图" : singleText) : commentTexts.joined(separator: "\n\n")
+                            frontTitle = singleText.isEmpty ? "图文闪卡" : Self.smartTruncateTitle(singleText, limit: 32)
+                            frontPrompt = singleText.isEmpty ? "请辨识并回忆此截图摘录的核心内容" : Self.smartTruncateTitle(singleText, limit: 240)
+                            backContent = commentTexts.isEmpty ? (singleText.isEmpty ? "参见原书截图" : singleText) : ([singleText] + commentTexts).filter { !$0.isEmpty }.joined(separator: "\n\n")
                             clozeMarkup = ""
                         } else {
                             skippedCount += 1
@@ -1905,7 +1905,7 @@ public enum FlashcardDeckGenerator {
             cloze = ""
         } else {
             let text = body.isEmpty ? title : body
-            let automatic = text.count > 14 ? makeSmartClozeFromSentence(text) : ""
+            let automatic = (preferredMode != .frontBack && text.count > 14) ? makeSmartClozeFromSentence(text) : ""
             if ProgressiveClozeEngine.parse(automatic).hasCloze {
                 mode = .cloze
                 frontTitle = title.isEmpty ? "重点回忆卡" : smartTruncateTitle(title, limit: 36)

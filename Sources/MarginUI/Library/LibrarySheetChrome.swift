@@ -86,7 +86,7 @@ struct MN4LibraryDialogButtonStyle: ButtonStyle {
         private var foreground: Color {
             guard isEnabled else {
                 return palette.isDark
-                    ? palette.secondaryText.withOpacity(0.84).color
+                    ? palette.secondaryText.withOpacity(0.92).color
                     : palette.mutedText.color
             }
             switch role {
@@ -144,7 +144,7 @@ struct MN4LibraryDialogButtonStyle: ButtonStyle {
                         lineWidth: MarginTokens.Stroke.hairline
                     )
                 )
-                .opacity(isEnabled ? 1.0 : (palette.isDark ? 0.84 : 0.68))
+                .opacity(isEnabled ? 1.0 : (palette.isDark ? 0.90 : 0.68))
                 .scaleEffect((isEnabled && configuration.isPressed && !reduceMotion) ? 0.975 : 1.0)
                 .animation(MarginMotion.resolve(MarginMotion.tactilePress, reduceMotion: reduceMotion), value: configuration.isPressed)
                 .animation(MarginMotion.resolve(MarginMotion.microHover, reduceMotion: reduceMotion), value: isHovered)

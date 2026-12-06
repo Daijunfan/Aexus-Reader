@@ -1055,8 +1055,8 @@ public enum ReviewRating: Int, Codable, CaseIterable, Sendable {
         switch self {
         case .again: return "重来"
         case .hard: return "困难"
-        case .good: return "一般"
-        case .easy: return "容易"
+        case .good: return "良好"
+        case .easy: return "简单"
         }
     }
 

@@ -58,11 +58,12 @@ enum MarginApplicationEntry {
             // Strict background / non-activating host: never order onto visible screen or activate.
             let application = NSApplication.shared
             application.setActivationPolicy(.prohibited)
+            MarginHeadlessRuntime.enforceHeadlessHardLock()
             let store = MarginWorkspaceStore.shared
             MarginIPCRuntime.shared.ensureStarted(store: store)
 
-            let offscreenRect = NSRect(x: -12000, y: -12000, width: 1440, height: 900)
-            let headlessWindow = NSWindow(
+            let offscreenRect = NSRect(x: -24000, y: -24000, width: 1440, height: 900)
+            let headlessWindow = MarginHeadlessOffscreenWindow(
                 contentRect: offscreenRect,
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
@@ -73,7 +74,11 @@ enum MarginApplicationEntry {
             headlessWindow.titlebarAppearsTransparent = true
             headlessWindow.isMovableByWindowBackground = false
             headlessWindow.isReleasedWhenClosed = false
-            headlessWindow.collectionBehavior = [.ignoresCycle, .transient]
+            headlessWindow.alphaValue = 0.0
+            headlessWindow.ignoresMouseEvents = true
+            headlessWindow.hasShadow = false
+            headlessWindow.hidesOnDeactivate = false
+            headlessWindow.collectionBehavior = [.ignoresCycle, .transient, .stationary]
             let hostView = NSHostingView(
                 rootView: HeadlessRootHostView(store: store)
             )
@@ -83,9 +88,10 @@ enum MarginApplicationEntry {
             hostView.frame = NSRect(origin: .zero, size: offscreenRect.size)
             headlessWindow.contentView = hostView
             headlessWindow.setFrame(offscreenRect, display: false)
-            // Order offscreen (-12000,-12000) under .prohibited activation policy so
-            // AppKit/SwiftUI NSHostingView actually dispatches real window.sendEvent mouse clicks
-            // and opens real NSPopovers without ever appearing on screen or stealing focus.
+            // Order strictly offscreen (-24000,-24000) with alpha=0, ignoresMouseEvents=true,
+            // unclamped constrainFrameRect, and .prohibited activation policy so it NEVER
+            // appears on screen, intercepts clicks, or steals focus.
+            MarginHeadlessRuntime.suppressWindow(headlessWindow)
             headlessWindow.orderBack(nil)
             MN4WindowChromeHost.applyChrome(
                 to: headlessWindow,
@@ -95,6 +101,7 @@ enum MarginApplicationEntry {
             )
             hostView.layoutSubtreeIfNeeded()
             MarginLiveTelemetryBridge.shared.registerHeadlessHostWindow(headlessWindow)
+            MarginHeadlessRuntime.suppressAllWindows(in: application)
 
             application.run()
             MarginLiveTelemetryBridge.shared.registerHeadlessHostWindow(nil)

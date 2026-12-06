@@ -3,9 +3,9 @@ import MarginCore
 
 /// Typed application preferences; the dispatcher owns the settings / prefs aliases.
 public enum MarginCLISettingsCommand {
-    public static func run(cmd: MarginCLIParsedCommand, db: MarginDatabase, fmt: MarginCLIFormatter) throws {
+    public static func run(cmd: MarginCLIParsedCommand, db: MarginDatabase, socketPath: String? = nil, fmt: MarginCLIFormatter) throws {
         do {
-            try runValidated(cmd: cmd, db: db, fmt: fmt)
+            try runValidated(cmd: cmd, db: db, socketPath: socketPath, fmt: fmt)
         } catch let error as MarginPreferenceError {
             switch error {
             case .unknownKey: throw MarginCLIError.notFound(error.localizedDescription)
@@ -15,7 +15,7 @@ public enum MarginCLISettingsCommand {
         }
     }
 
-    private static func runValidated(cmd: MarginCLIParsedCommand, db: MarginDatabase, fmt: MarginCLIFormatter) throws {
+    private static func runValidated(cmd: MarginCLIParsedCommand, db: MarginDatabase, socketPath: String?, fmt: MarginCLIFormatter) throws {
         let action = cmd.positional(1)?.lowercased() ?? "list"
         if cmd.globals.readStdin && action != "set" {
             throw MarginCLIError.usage("--stdin is supported by settings set <key> only.")
@@ -57,6 +57,7 @@ public enum MarginCLISettingsCommand {
             if cmd.globals.readStdin { value = try readStdinValue(for: definition) }
             else { value = positional ?? flag ?? "" }
             let record = try MarginPreferenceCatalog.set(definition.key, value: value, in: db)
+            syncLiveGUIIfReachable(db: db, socketPath: socketPath)
             try emit(record, action: "Preference Saved", quietValue: false, fmt: fmt)
 
         case "reset":
@@ -74,6 +75,7 @@ public enum MarginCLISettingsCommand {
             else if let key { keys = [key] }
             else { throw MarginCLIError.usage("Usage: settings reset <key> | --all") }
             let records = try MarginPreferenceCatalog.reset(keys, in: db)
+            syncLiveGUIIfReachable(db: db, socketPath: socketPath)
             if all { try emitList(records, fmt: fmt) }
             else if let record = records.first {
                 try emit(record, action: "Preference Reset", quietValue: false, fmt: fmt)
@@ -82,6 +84,12 @@ public enum MarginCLISettingsCommand {
         default:
             throw MarginCLIError.usage("Unknown settings command '\(action)'. Use list, get, set, or reset.")
         }
+    }
+
+    private static func syncLiveGUIIfReachable(db: MarginDatabase, socketPath: String?) {
+        db.postDarwinChangedNotification()
+        let resolvedSocket = socketPath ?? MarginIPC.defaultSocketPath
+        _ = MarginIPCClient.send(IPCRequest(action: .reloadDatabase), socketPath: resolvedSocket, timeoutMs: 300)
     }
 
     private static func validateOptions(_ cmd: MarginCLIParsedCommand, allowed: Set<String>) throws {

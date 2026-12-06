@@ -313,6 +313,12 @@ extension MainLibraryShellView {
                         .padding(.horizontal, LibraryChromeTokens.primaryButtonHorizontalPadding)
                     }
                     .buttonStyle(MN4LibraryPrimaryActionButtonStyle(palette: palette))
+                    .mn4LiveTestableControl(id: "mn4.library.newButton", label: libraryPrimaryActionTitle) {
+                        isSortPopoverPresented = false
+                        isFilterPopoverPresented = false
+                        isToolbarThemePopoverPresented = false
+                        isCreationPopoverPresented.toggle()
+                    }
                     .help(store.workspaceMode == .review ? "复习卡片组操作" : "导入或新建 (⌘O / ⌘N)")
                     .accessibilityLabel(libraryPrimaryActionTitle)
                     .accessibilityIdentifier("mn4.library.newButton")
@@ -371,6 +377,12 @@ extension MainLibraryShellView {
         }
         .buttonStyle(.plain)
         .workspacePointingHand()
+        .mn4LiveTestableControl(id: "mn4.library.filterButton", label: "显示范围与筛选") {
+            isSortPopoverPresented = false
+            isCreationPopoverPresented = false
+            isToolbarThemePopoverPresented = false
+            isFilterPopoverPresented.toggle()
+        }
         .help(hasActiveFilterIndicator ? "筛选条件（已启用筛选）" : "显示范围与筛选")
         .accessibilityLabel("显示范围与筛选")
         .accessibilityIdentifier("mn4.library.filterButton")

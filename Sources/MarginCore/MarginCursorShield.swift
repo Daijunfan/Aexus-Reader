@@ -129,6 +129,7 @@ public final class MarginCursorShieldNSView: NSView {
 
     public override func resetCursorRects() {
         super.resetCursorRects()
+        guard !MarginHeadlessRuntime.isHeadless else { return }
         guard isShieldEnabled, !isHiddenOrHasHiddenAncestor, bounds.width > 0, bounds.height > 0 else { return }
         addCursorRect(bounds, cursor: cursor)
     }
@@ -137,7 +138,9 @@ public final class MarginCursorShieldNSView: NSView {
         super.updateTrackingAreas()
         if let existing = trackingArea {
             removeTrackingArea(existing)
+            trackingArea = nil
         }
+        guard !MarginHeadlessRuntime.isHeadless else { return }
         let area = NSTrackingArea(
             rect: .zero,
             options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
@@ -161,6 +164,7 @@ public final class MarginCursorShieldNSView: NSView {
     }
 
     public override func mouseExited(with event: NSEvent) {
+        guard !MarginHeadlessRuntime.isHeadless else { return }
         guard let win = window else { return }
         if let next = MarginCursorShieldRegistry.shared.cursorForWindowPoint(event.locationInWindow, in: win) {
             next.set()
@@ -170,6 +174,7 @@ public final class MarginCursorShieldNSView: NSView {
     }
 
     private func applyResolvedCursor(for event: NSEvent) {
+        guard !MarginHeadlessRuntime.isHeadless else { return }
         guard isShieldEnabled, let win = window else { return }
         if let resolved = MarginCursorShieldRegistry.shared.cursorForWindowPoint(event.locationInWindow, in: win) {
             resolved.set()

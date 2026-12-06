@@ -17,14 +17,14 @@ extension MarginWorkspaceStore {
 
 
     private func activateAppAsyncForIPC() {
-        guard ProcessInfo.processInfo.environment["AEXUS_HEADLESS_TEST"] != "1" else { return }
+        guard !MarginHeadlessRuntime.isHeadless else { return }
         guard NSApplication.shared.activationPolicy() != .prohibited else { return }
         guard Self.hasBeenUserActivated, !NSApplication.shared.isActive else { return }
         let nowNs = DispatchTime.now().uptimeNanoseconds
         guard nowNs >= lastIPCActivateUptimeNs + 500_000_000 else { return }
         lastIPCActivateUptimeNs = nowNs
         DispatchQueue.main.async {
-            if Self.hasBeenUserActivated && !NSApplication.shared.isActive {
+            if !MarginHeadlessRuntime.isHeadless && Self.hasBeenUserActivated && !NSApplication.shared.isActive {
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }
         }
@@ -290,6 +290,10 @@ extension MarginWorkspaceStore {
 
         case .reloadDatabase:
             reloadAll()
+            if let pendingReviewUI = database.getSetting(forKey: "review.ui.command"),
+               !pendingReviewUI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                contentMutationRevision &+= 1
+            }
             return makeStatusIPCResponse(id: req.id, message: "Reloaded database state")
 
         case .readerControl:

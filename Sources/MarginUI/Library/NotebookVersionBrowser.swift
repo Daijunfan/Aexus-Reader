@@ -561,7 +561,11 @@ struct NotebookVersionBrowser: View {
             Button { message = ""; error = ""; confirmation = .remove(selected) } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(selected.isEmpty || busy ? palette.mutedText.color : palette.statusDanger.color)
+                    .foregroundStyle(
+                        selected.isEmpty || busy
+                            ? (palette.isDark ? palette.secondaryText.withOpacity(0.75).color : palette.mutedText.color)
+                            : palette.statusDanger.color
+                    )
                     .frame(width: 28, height: 28)
             }
             .buttonStyle(MarginTactileButtonStyle(palette: palette))

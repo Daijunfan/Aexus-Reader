@@ -141,12 +141,12 @@ struct MN4WindowChromeHost: NSViewRepresentable {
 @MainActor
 final class MarginAppDelegate: NSObject, NSApplicationDelegate {
     private static var isHeadlessMode: Bool {
-        CommandLine.arguments.contains("--headless")
+        MarginHeadlessRuntime.isHeadless
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         if Self.isHeadlessMode {
-            NSApplication.shared.setActivationPolicy(.prohibited)
+            MarginHeadlessRuntime.enforceHeadlessHardLock()
         }
     }
 
@@ -154,7 +154,7 @@ final class MarginAppDelegate: NSObject, NSApplicationDelegate {
         let store = MarginWorkspaceStore.shared
         MarginIPCRuntime.shared.ensureStarted(store: store)
         if Self.isHeadlessMode {
-            NSApplication.shared.setActivationPolicy(.prohibited)
+            MarginHeadlessRuntime.enforceHeadlessHardLock()
             for win in NSApplication.shared.windows {
                 win.orderOut(nil)
             }
