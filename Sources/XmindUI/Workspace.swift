@@ -1152,6 +1152,7 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
     private func embeddedUnifiedToolbar(width: CGFloat, host: WorkspaceEmbeddedHostControls) -> some View {
         let zh = host.localizedChinese
         let spacious = width >= 930
+        let showNodeLabels = width >= 460
         let hit: CGFloat = 26
         let icon: CGFloat = 15
         return HStack(spacing: 4) {
@@ -1163,12 +1164,26 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
             compactSeparator
             host.leading
             compactSeparator
-            WorkspaceCompactButton(glyph: "topic", title: "Topic", hitSize: hit, iconSize: icon) {
+            WorkspaceCompactButton(
+                glyph: "topic",
+                title: "Topic",
+                label: showNodeLabels ? (zh ? "同级" : "Sibling") : nil,
+                hitSize: hit,
+                iconSize: icon
+            ) {
                 editWorkspace { _ = store.addSibling() }
             }
-            WorkspaceCompactButton(glyph: "subtopic", title: "Subtopic", hitSize: hit, iconSize: icon) {
+            .accessibilityIdentifier("xmind.toolbar.topic")
+            WorkspaceCompactButton(
+                glyph: "subtopic",
+                title: "Subtopic",
+                label: showNodeLabels ? (zh ? "子主题" : "Subtopic") : nil,
+                hitSize: hit,
+                iconSize: icon
+            ) {
                 editWorkspace { _ = store.addChild() }
             }
+            .accessibilityIdentifier("xmind.toolbar.subtopic")
             if spacious {
                 compactSeparator
                 WorkspaceCompactButton(glyph: "undo", title: "Undo", enabled: textHistory.canUndo(store: store), hitSize: hit, iconSize: icon) {
@@ -1223,8 +1238,18 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
     private func embeddedToolbar(localizedChinese: Bool) -> some View {
         HStack(spacing: 4) {
             embeddedViewMenu(localizedChinese: localizedChinese)
-            WorkspaceCompactButton(glyph: "topic", title: "Topic") { editWorkspace { _ = store.addSibling() } }
-            WorkspaceCompactButton(glyph: "subtopic", title: "Subtopic") { editWorkspace { _ = store.addChild() } }
+            WorkspaceCompactButton(
+                glyph: "topic",
+                title: "Topic",
+                label: localizedChinese ? "同级" : "Sibling"
+            ) { editWorkspace { _ = store.addSibling() } }
+            .accessibilityIdentifier("xmind.toolbar.topic")
+            WorkspaceCompactButton(
+                glyph: "subtopic",
+                title: "Subtopic",
+                label: localizedChinese ? "子主题" : "Subtopic"
+            ) { editWorkspace { _ = store.addChild() } }
+            .accessibilityIdentifier("xmind.toolbar.subtopic")
             Spacer(minLength: 1)
             embeddedMoreMenu(localizedChinese: localizedChinese)
             WorkspaceCompactButton(glyph: "search", title: "Search", active: search) {

@@ -10,6 +10,7 @@
   <a href="README.md">简体中文</a> ·
   <a href="README.en.md"><strong>English</strong></a> ·
   <a href="#one-click-download--install">Download DMG</a> ·
+  <a href="#user-guide">User Guide</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#key-features">Features</a> ·
   <a href="#cli--ai-agent-automation">CLI &amp; Agent</a> ·
@@ -76,8 +77,21 @@ xattr -cr /Applications/Reader.app
 > ```bash
 > mkdir -p ~/.local/bin
 > ln -sf /Applications/Reader.app/Contents/Resources/bin/aexus-margin ~/.local/bin/aexus-margin
-> ln -sf /Applications/Reader.app/Contents/MacOS/aexus-xmind ~/.local/bin/aexus-xmind
+> ln -sf /Applications/Reader.app/Contents/Resources/bin/aexus-xmind ~/.local/bin/aexus-xmind
 > ```
+
+---
+
+## User Guide
+
+Aexus Reader unifies **Import → Deep Reading → Mind Map / Live Code Synthesis → FSRS v5 Review → Versioned Local Backups** in one fast native workflow:
+
+1. **Import & Organize (`⌘O`)**: Drag PDF, EPUB, Markdown, Office/iWork, images, or audio/video files directly into the Library. Organize with nested folders, `#tags`, and 5 harmonized eye-care themes (`≡` top-left menu, including dark-mode original image color preservation).
+2. **Deep Reading & Annotation**: Switch between single-page, two-page, EPUB custom typography, and distraction-free immersive/writing modes. Highlight with 16 colors, attach inline/margin Extended Notes, fold secondary sections, reorganize virtual PDF streams across files, or capture text with offline Apple Vision OCR (`⇧⌘O`).
+3. **Study Split & XMind Mind Map (`⌘N`)**: Combine related documents into a Study Set for 4-way split reading & mapping. Use **`Sibling` (`Return`)** to add a same-level topic below the current card and **`Subtopic` (`Tab`)** to branch a child node to the right, merge cards (`⌘M`), jump straight back to source coordinates (`⌘L`), and style 23 skeletons via the Inspector (`⌥⌘I`).
+4. **Bidirectional Live Code (`Map ⌄` → `Code`)**: Author structured **Markdown** or **Mermaid `mindmap`** on the left while the XMind canvas syncs live on the right (and vice versa), with full undo/redo, one-click Copy Code / PNG, and lossless `.xmind` / `.mmd` roundtrips.
+5. **FSRS v5 Review & Export (`⇧⌘R`)**: Sync cards and progressive clozes (`{{c1::...}}`) into spaced repetition. Press **`Space`** to step-reveal clozes or flip, rate with **`1` Again / `2` Hard / `3` Good / `4` Easy**, cross-check original PDF/mind-map context side-by-side, sketch in the built-in scratchpad, and export cleanly to **Anki `.apkg`** (with MathJax), **`.opkg`**, Markdown, OPML, PNG/SVG, or PDF.
+6. **Version History, Backups & Shortcuts (`⌘/`)**: Snapshot & diff-restore notebooks in **Version History**, schedule automatic incremental `.aexusbackup` archives in **Backup & Restore**, jump anywhere with OmniSearch (`⌘K`), and press **`⌘/`** anytime for the full shortcut cheat sheet.
 
 ---
 
@@ -216,8 +230,8 @@ cd Aexus-Reader
 # Build all products (Reader GUI + aexus-margin + aexus-xmind)
 swift build
 
-# Run all 1,017 headless automated tests (never steals focus or touches your personal library)
-AEXUS_HEADLESS_TEST=1 AEXUS_CLI_BIN="$PWD/.build/debug/aexus-margin" swift test
+# Run all 1,059 headless automated tests (never steals focus or touches your personal library)
+AEXUS_HEADLESS_TEST=1 swift test
 
 # Build Release bundle and install /Applications/Reader.app + CLI symlinks
 ./Scripts/package_app.sh
@@ -237,7 +251,7 @@ AEXUS_HEADLESS_TEST=1 AEXUS_CLI_BIN="$PWD/.build/debug/aexus-margin" swift test
 | **2,000-node Mind Map hot layout** | **p95 2.04 ms** (**2.76× faster**) |
 | **5,001-node Mind Map warm layout** | **p95 16.9 ms** (cold **38.3 ms**) |
 | **5,000-excerpt `.aexusbackup` export** | **114.3 ms** (peak RSS **45.9 MiB**) |
-| **Automated test suite** | **1,017 tests · 0 failures** |
+| **Automated test suite** | **1,059 tests · 0 failures** |
 
 ---
 

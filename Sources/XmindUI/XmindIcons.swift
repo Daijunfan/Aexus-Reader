@@ -205,6 +205,10 @@ public struct XmindIcon: View {
             d.stroke.addRoundedRect(in: CGRect(x: x, y: y, width: w, height: h),
                                     cornerSize: CGSize(width: r, height: r))
         }
+        func fillRect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat = 1.6) {
+            d.fill.addRoundedRect(in: CGRect(x: x, y: y, width: w, height: h),
+                                  cornerSize: CGSize(width: r, height: r))
+        }
         func circle(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) {
             d.stroke.addEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
         }
@@ -253,12 +257,17 @@ public struct XmindIcon: View {
             rect(1.8,7.7,5.5,4.6); rect(12.6,2.2,5.6,4.5); rect(12.6,13.3,5.6,4.5)
             line([7.3,10,9.8,10,9.8,4.45,12.6,4.45]); line([9.8,10,9.8,15.55,12.6,15.55])
         case .topic:
-            dot(7,4.8,1.8)
-            line([5.2,4.8,2.8,4.8,2.8,13.2,6.5,13.2])
-            rect(6.5,10,11,6.4,1.1)
+            // Sibling topic (same level): vertical bracket uniting solid existing node above hollow new sibling
+            line([2.8, 5.2, 2.8, 14.8])
+            line([2.8, 5.2, 6.2, 5.2])
+            line([2.8, 14.8, 6.2, 14.8])
+            fillRect(6.2, 2.7, 11.4, 5.0, 1.5)
+            rect(6.2, 12.2, 11.4, 5.2, 1.5)
         case .subtopic:
-            dot(3.3,10,1.8); line([5.1,10,7.3,10])
-            rect(7.3,6.4,10.4,7.2,1.3)
+            // Child subtopic (deeper level): solid parent on left branching horizontally into hollow new child
+            fillRect(1.8, 6.6, 5.4, 6.8, 1.6)
+            line([7.2, 10.0, 11.0, 10.0])
+            rect(11.0, 6.6, 7.2, 6.8, 1.6)
         case .parent:
             let flip = name == .parent
             let y1: CGFloat = flip ? 13.1 : 2.2, y2: CGFloat = flip ? 2.2 : 13.1

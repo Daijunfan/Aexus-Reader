@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 
 public enum MarginAppVersion {
-    public static let current = "3.12.0"
+    public static let current = "3.12.1"
 }
 
 // MARK: - Geometry Helpers

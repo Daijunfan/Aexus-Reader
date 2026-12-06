@@ -2,6 +2,17 @@
 
 All notable changes to **Aexus Reader** are documented in this file.
 
+## [3.12.1] - 2026-12-06
+
+### Highlights
+- **Unmistakable Sibling Topic vs. Child Subtopic Controls**: Redesigned `.topic` (vertical stacked sibling pair on a shared spine) and `.subtopic` (horizontal left-parent to right-child branch) vector icons, added explicit **`同级` / `子主题`** labels directly in the embedded Study Mind Map toolbar (`同级主题` / `子主题` in standalone XMind), and enriched hover shortcut hints (`Return` / `Tab`).
+- **3-Round Full-Product Visual & CLI Polish (40+ Refinements)**:
+  - **Library, Versions & Backups**: Fixed dark-mode scheduled backup frequency picker readability, StudySet info cover overflow, `versions restore` document title rollback, 0px top divider alignment across Versions & Backup, crisp empty selection circles, baseline-aligned grid titles, 0px popover pointer alignment, high-contrast floating multi-select action bar, dark-mode Versions blue selection tint, and live `settings set/reset` IPC sync.
+  - **Document Reader (PDF / EPUB / Markdown / Image / VirtualPDF)**: Isolated opaque bottom progress bar (`1-2 / 3` in two-page mode) with zero text overlap, preserved original colors for colorful images in Dark Mode, top safe-area clearance in immersive & writing modes, instant thumbnail drawer rendering, accurate multi-heading TOC highlighting, 0px EPUB appearance popover anchoring, and full 5-theme palette styling for VirtualPDF page reorganization.
+  - **Study Split, XMind, Live Code & OmniSearch**: Tightened Study toolbar title-to-chevron spacing (`4pt`), kept bottom-right zoom/minimap HUD visible in Live Code with automatic 1440px inspector collapse, 100% lossless `aexus-xmind` Mermaid `export -> import -> export` roundtrip, exact Chinese substring highlighting + deduplicated card snippets + smooth bottom scroll fade in OmniSearch & Shortcuts HUD, and full Chinese localization across embedded and standalone XMind.
+  - **Review Studio, Cloze & Export**: True geometric window-centering of deck progress title (`+0.0pt`), unified rounded-square toolbar active states, multi-line progressive cloze (`hideAllRevealOne`) with preserved newlines, LaTeX-boundary-safe title truncation (no sliced `$$...$$`), unified `重来 / 困难 / 良好 / 简单` rating labels, proximity-grouped stats legend, non-overlapping bottom-right scratchpad bar, Anki `.apkg` decimal & MathJax fixes, and lossless `.opkg` export/import roundtrip.
+- **Silent Headless Hard-Lock & 1,059 Passing Tests**: Enforced `.prohibited` activation policy and zero-popup offscreen windows under headless/test execution (`1,059 / 1,059` tests green).
+
 ## [3.12.0] - 2026-12-05
 
 ### Highlights

@@ -33,7 +33,7 @@ func workspaceLocalizedTitle(_ title: String, localizedChinese: Bool) -> String 
     case "File": return "文件"
     case "Templates": return "模板"
     case "Structure": return "结构"
-    case "Topic": return "主题"
+    case "Topic": return "同级主题"
     case "Subtopic": return "子主题"
     case "Relationship": return "联系"
     case "Boundary": return "外框"
@@ -86,8 +86,8 @@ func workspaceToolHelp(_ title: String, localizedChinese: Bool = false, embedded
     case "File": zhHelp = "文件"
     case "Templates": zhHelp = "模板"
     case "Structure": zhHelp = "结构"
-    case "Topic": zhHelp = "主题 · Return"
-    case "Subtopic": zhHelp = "子主题 · Tab"
+    case "Topic": zhHelp = "添加同级主题（同层新建） · Return"
+    case "Subtopic": zhHelp = "添加子主题（下级分支） · Tab"
     case "Relationship": zhHelp = "联系 · ⇧⌘R"
     case "Boundary": zhHelp = "外框 · ⇧⌘B"
     case "Summary": zhHelp = "概要 · ⌘]"
@@ -132,7 +132,11 @@ func workspaceToolHelp(_ title: String, localizedChinese: Bool = false, embedded
     if localizedChinese {
         return zhHelp ?? title
     }
-    return title
+    switch title {
+    case "Topic": return "Add Sibling Topic · Return"
+    case "Subtopic": return "Add Child Subtopic · Tab"
+    default: return title
+    }
 }
 
 @MainActor
@@ -282,6 +286,7 @@ extension View {
 @MainActor struct WorkspaceCompactButton: View {
     var glyph: String
     var title: String
+    var label: String? = nil
     var active = false
     var enabled = true
     var hitSize: CGFloat = XmindTheme.Metrics.minimumHitTarget
@@ -301,12 +306,28 @@ extension View {
     var body: some View {
         let displayTitle = workspaceLocalizedTitle(title, localizedChinese: zh)
         Button(action: action) {
-            WorkspaceGlyph(name: glyph, size: iconSize)
-                .frame(width: hitSize, height: hitSize)
-                .foregroundStyle(active ? surface.selection : surface.secondaryText)
-                .background(active ? surface.selectionSurface : hovered ? surface.hoverFill : .clear,
-                            in: RoundedRectangle(cornerRadius: XmindTheme.Radius.toolbarItem, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: XmindTheme.Radius.toolbarItem, style: .continuous))
+            Group {
+                if let label {
+                    HStack(spacing: 4) {
+                        WorkspaceGlyph(name: glyph, size: iconSize)
+                            .foregroundStyle(active ? surface.selection : surface.secondaryText)
+                        Text(label)
+                            .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? surface.selection : surface.primaryText)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(height: hitSize)
+                } else {
+                    WorkspaceGlyph(name: glyph, size: iconSize)
+                        .frame(width: hitSize, height: hitSize)
+                        .foregroundStyle(active ? surface.selection : surface.secondaryText)
+                }
+            }
+            .background(active ? surface.selectionSurface : hovered ? surface.hoverFill : .clear,
+                        in: RoundedRectangle(cornerRadius: XmindTheme.Radius.toolbarItem, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: XmindTheme.Radius.toolbarItem, style: .continuous))
         }
         .buttonStyle(WorkspacePressStyle())
         .disabled(!enabled)
