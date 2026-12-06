@@ -150,12 +150,17 @@ public extension EnvironmentValues {
 /// Shared interface tokens. Document palettes remain in XmindCore; these colors
 /// describe application chrome and resolve against the hosting NSAppearance.
 public enum XmindTheme {
-    /// Returns `true` when the user's macOS preferred language is Chinese (disabled during headless tests).
+    /// Returns `true` when the user's macOS preferred languages include Chinese (disabled inside XCTest unit tests).
     public static var systemPrefersChinese: Bool {
-        if ProcessInfo.processInfo.environment["AEXUS_HEADLESS_TEST"] == "1" {
+        let env = ProcessInfo.processInfo.environment
+        if env["XCTestConfigurationFilePath"] != nil {
             return false
         }
-        return Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+        if let override = env["AEXUS_XMIND_LOCALE"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            if override.hasPrefix("zh") { return true }
+            if override.hasPrefix("en") { return false }
+        }
+        return Locale.preferredLanguages.contains { $0.lowercased().hasPrefix("zh") }
     }
 
     private static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
