@@ -68,20 +68,31 @@ struct LibraryBackupWorkspace: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: MarginTokens.Spacing.lg) {
-                Button(action: close) {
-                    MarginMN4Icon(.chevronLeft, size: 15, lineWidth: 1.60)
-                        .foregroundStyle(palette.secondaryText.color)
-                        .frame(width: 28, height: 28)
+            VStack(spacing: 0) {
+                if topSafeInset > 0 {
+                    MN4RightHeaderWindowDragHandle()
+                        .frame(height: topSafeInset)
                 }
-                .buttonStyle(MarginTactileButtonStyle(palette: palette))
-                .help("返回资料库")
-                .accessibilityLabel("返回资料库")
 
-                VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: MarginTokens.Spacing.md) {
+                    Button(action: close) {
+                        MarginMN4Icon(.chevronLeft, size: 15, lineWidth: 1.60)
+                            .foregroundStyle(palette.secondaryText.color)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(MarginTactileButtonStyle(palette: palette))
+                    .help("返回资料库")
+                    .accessibilityLabel("返回资料库")
+
                     Text("备份与恢复")
-                        .font(MarginTokens.Typography.libraryHeaderTitle)
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(palette.primaryText.color)
+                        .lineLimit(1)
+
+                    Text("·")
+                        .font(MarginTokens.Typography.caption)
+                        .foregroundStyle(palette.mutedText.color)
+
                     HStack(spacing: MarginTokens.Spacing.xs) {
                         Text(friendlyLibraryTitle)
                             .font(MarginTokens.Typography.caption)
@@ -101,21 +112,25 @@ struct LibraryBackupWorkspace: View {
                         .help("在访达中显示数据库位置：\n" + model.databasePath)
                         .accessibilityLabel("在访达中显示当前文库位置")
                     }
-                }
-                Spacer()
-                if model.busy {
-                    ProgressView().controlSize(.small)
-                    Text(model.progress)
-                        .font(MarginTokens.Typography.cardBody)
-                        .foregroundStyle(palette.secondaryText.color)
-                }
-            }
-            .padding(.horizontal, MarginTokens.Spacing.xxl)
-            .padding(.top, topSafeInset + MarginTokens.Spacing.lg)
-            .padding(.bottom, MarginTokens.Spacing.lg)
-            .background(palette.toolbarBackground.color)
 
-            hairlineDivider
+                    Spacer(minLength: MarginTokens.Spacing.md)
+
+                    if model.busy {
+                        ProgressView().controlSize(.small)
+                        Text(model.progress)
+                            .font(MarginTokens.Typography.caption)
+                            .foregroundStyle(palette.secondaryText.color)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, MarginTokens.Spacing.xl)
+                .frame(height: MainLibraryShellView.v7TopBarHeight)
+            }
+            .frame(height: topSafeInset + MainLibraryShellView.v7TopBarHeight)
+            .background(palette.toolbarBackground.color, ignoresSafeAreaEdges: [])
+            .overlay(alignment: .bottom) {
+                hairlineDivider
+            }
 
             // Native top tab strip (visually distinct from form controls below)
             HStack(spacing: MarginTokens.Spacing.xxl) {
@@ -199,6 +214,7 @@ struct LibraryBackupWorkspace: View {
         .background(palette.libraryShelfBackground.color)
         .foregroundStyle(palette.primaryText.color)
         .tint(palette.accent.color)
+        .colorScheme(palette.isDark ? .dark : .light)
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .accessibilityIdentifier("library.backup.workspace")
         .task { await model.readSchedule() }
@@ -218,6 +234,13 @@ struct LibraryBackupWorkspace: View {
         store.consumeLibraryBackupOpenRequest(request)
         model.receiveFinderPackage(request.url)
     }
+
+    static let manualBackupModes: [LibraryBackupMode] = [
+        .full,
+        .studyDocuments,
+        .notesAndHistory,
+        .notesOnly
+    ]
 
     private static func modeName(_ value: LibraryBackupMode) -> String {
         switch value {
@@ -292,8 +315,15 @@ struct LibraryBackupWorkspace: View {
                     .font(MarginTokens.Typography.cardTitle)
                     .foregroundStyle(palette.primaryText.color)
 
-                HStack(alignment: .top, spacing: MarginTokens.Spacing.md) {
-                    ForEach([LibraryBackupMode.full, .studyDocuments, .notesOnly], id: \.self) { option in
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: MarginTokens.Spacing.md, alignment: .top),
+                        GridItem(.flexible(), spacing: MarginTokens.Spacing.md, alignment: .top)
+                    ],
+                    alignment: .leading,
+                    spacing: MarginTokens.Spacing.md
+                ) {
+                    ForEach(Self.manualBackupModes, id: \.self) { option in
                         backupModeRadioCard(option)
                     }
                 }
@@ -539,10 +569,69 @@ struct LibraryBackupWorkspace: View {
                 chooseFolder(title: "选择保存本机计划备份的文件夹") { model.scheduleFolder = $0.path }
             }
             HStack(spacing: MarginTokens.Spacing.section) {
-                Picker("频率", selection: $model.frequency) {
-                    ForEach(LibraryBackupFrequency.allCases, id: \.self) { Text(frequencyName($0)).tag($0) }
-                }.fixedSize()
+                HStack(spacing: MarginTokens.Spacing.sm) {
+                    Text("频率")
+                        .font(MarginTokens.Typography.cardBody)
+                        .foregroundStyle(palette.primaryText.color)
+                    MN4CustomPopoverButton(
+                        palette: palette,
+                        arrowEdge: .bottom,
+                        minWidth: 136,
+                        maxWidth: 180,
+                        controlID: "backup.schedule.frequency",
+                        controlLabel: "频率：\(frequencyName(model.frequency))",
+                        sections: {
+                            [
+                                MN4PopoverMenuSection(
+                                    id: "backup.frequency.options",
+                                    items: LibraryBackupFrequency.allCases.map { option in
+                                        MN4PopoverMenuItem(
+                                            id: "backup.frequency.\(option.rawValue)",
+                                            title: frequencyName(option),
+                                            isSelected: model.frequency == option
+                                        ) {
+                                            model.frequency = option
+                                        }
+                                    }
+                                )
+                            ]
+                        }
+                    ) {
+                        HStack(spacing: MarginTokens.Spacing.sm) {
+                            Text(frequencyName(model.frequency))
+                                .font(MarginTokens.Typography.cardBody)
+                                .foregroundStyle(palette.primaryText.color)
+                                .lineLimit(1)
+                            Spacer(minLength: MarginTokens.Spacing.xs)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(palette.secondaryText.color)
+                        }
+                        .padding(.horizontal, MarginTokens.Spacing.md)
+                        .frame(minWidth: 108)
+                        .frame(height: MarginTokens.libraryControlHeight)
+                        .background(
+                            RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                                .fill(palette.subtleSurface.color)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                                .strokeBorder(
+                                    palette.isDark ? palette.secondaryText.withOpacity(0.32).color : palette.cardBorder.color,
+                                    lineWidth: MarginTokens.Stroke.hairline
+                                )
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous))
+                    }
+                    .fixedSize()
+                    .accessibilityLabel("频率")
+                    .accessibilityValue(frequencyName(model.frequency))
+                    .accessibilityIdentifier("backup.schedule.frequency")
+                }
+
                 Toggle("包含阅读原文件", isOn: Binding(get: { model.includesOriginals }, set: { model.includesOriginals = $0 }))
+                    .foregroundStyle(palette.primaryText.color)
+                    .font(MarginTokens.Typography.cardBody)
             }
             Text(explanation(model.scheduleMode))
                 .foregroundStyle(palette.secondaryText.color)

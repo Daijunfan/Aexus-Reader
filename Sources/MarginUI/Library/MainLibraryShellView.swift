@@ -853,12 +853,12 @@ public struct MainLibraryShellView: View {
             } else if let folder {
                 moveToFolderTarget = .folder(folder)
             } else {
-                store.toastMessage = "要移动的项目已不存在或已在废纸篓中"
+                store.toastMessage = "要移动的项目已不存在或已在回收站中"
                 return
             }
         case .libraryNewStudySet:
             guard request.documentID == nil || document != nil else {
-                store.toastMessage = "所选文档已不存在或已在废纸篓中"
+                store.toastMessage = "所选文档已不存在或已在回收站中"
                 return
             }
             preselectedDocIDsForStudySet = document.map { Set([$0.id]) }
@@ -866,13 +866,13 @@ public struct MainLibraryShellView: View {
             isNewStudySetPresented = true
         case .libraryDocumentInfo:
             guard let document else {
-                store.toastMessage = "文档已不存在或已在废纸篓中"
+                store.toastMessage = "文档已不存在或已在回收站中"
                 return
             }
             quickInfoTarget = .document(document)
         case .libraryStudySetInfo:
             guard let studySet else {
-                store.toastMessage = "学习集已不存在或已在废纸篓中"
+                store.toastMessage = "学习集已不存在或已在回收站中"
                 return
             }
             quickInfoTarget = .studySet(studySet)
@@ -941,13 +941,13 @@ public struct MainLibraryShellView: View {
                     NotebookVersionBrowser(
                         store: store,
                         owner: nil,
-                        topSafeInset: isWindowFullScreen ? 0 : MainLibraryShellView.v7SidebarTrafficLightSafeHeight
+                        topSafeInset: (isWindowFullScreen || envWindowFullScreen) ? 0 : MainLibraryShellView.v7SidebarTrafficLightSafeHeight
                     ) { store.libraryUtilitySection = nil }
                 } else if store.libraryUtilitySection == .backups {
                     LibraryBackupWorkspace(
                         store: store,
                         model: backupSession,
-                        topSafeInset: isWindowFullScreen ? 0 : MainLibraryShellView.v7SidebarTrafficLightSafeHeight
+                        topSafeInset: (isWindowFullScreen || envWindowFullScreen) ? 0 : MainLibraryShellView.v7SidebarTrafficLightSafeHeight
                     ) { store.libraryUtilitySection = nil }
                 } else { GeometryReader { stageGeo in
                     let stageWidth = stageGeo.size.width

@@ -70,7 +70,7 @@ struct LibraryQuickInfoSheet: View {
                         infoRow("文件格式", doc.sourceFormatDisplayName)
                         infoRow(doc.format == .epub ? "章节与进度" : "页数与进度", readingProgressText(doc))
                         infoRow("文件大小", ByteCountFormatter.string(fromByteCount: max(0, doc.fileSize), countStyle: .file))
-                        infoRow("所属分类", folderName)
+                        infoRow("所属文件夹", folderName)
                         infoRow("书签数量", "\(doc.bookmarks.count) 个")
                     }
 
@@ -123,7 +123,7 @@ struct LibraryQuickInfoSheet: View {
                                 Button {
                                     guard let current = store.database.getStudySet(id: ss.id), !current.isTrashed else {
                                         store.reloadAll()
-                                        store.showToast("学习集已删除或移入废纸篓")
+                                        store.showToast("学习集已删除或移入回收站")
                                         return
                                     }
                                     dismiss()
@@ -181,7 +181,7 @@ struct LibraryQuickInfoSheet: View {
                     onConfirm: {
                         guard let current = store.database.getDocument(id: doc.id), !current.isTrashed else {
                             store.reloadAll()
-                            store.showToast("文档已删除或移入废纸篓")
+                            store.showToast("文档已删除或移入回收站")
                             return
                         }
                         dismiss()
@@ -205,6 +205,7 @@ struct LibraryQuickInfoSheet: View {
 
         return VStack(alignment: .leading, spacing: MarginTokens.Spacing.lg) {
             HStack(alignment: .top, spacing: MarginTokens.Spacing.lg) {
+                let coverShape = RoundedRectangle(cornerRadius: 6.0, style: .continuous)
                 LibraryStudySetMosaicCoverView(
                     studySet: ss,
                     linkedDocuments: docs,
@@ -215,7 +216,14 @@ struct LibraryQuickInfoSheet: View {
                     palette: palette,
                     mediaDirectoryURL: store.database.mediaDirectoryURL
                 )
-                .frame(width: 110, height: 144)
+                .padding(6)
+                .frame(width: 136, height: 104)
+                .background(coverShape.fill(palette.cardBackground.color))
+                .clipShape(coverShape)
+                .clipped()
+                .overlay(
+                    coverShape.strokeBorder(palette.cardBorder.color, lineWidth: MarginTokens.Stroke.hairline)
+                )
                 .mn4Shadow(MarginTokens.Elevation.cover(isDark: palette.isDark))
 
                 VStack(alignment: .leading, spacing: MarginTokens.Spacing.sm) {
@@ -229,7 +237,7 @@ struct LibraryQuickInfoSheet: View {
                         infoRow("脑图卡片", "\(stats.nodeCount) 个节点 · \(stats.excerptCount) 条摘录")
                         infoRow("复习卡片组", "\(stats.flashcardCount) 张闪卡（\(stats.dueCount) 待复习）")
                         infoRow("默认布局", ss.layoutStyle.displayTitle)
-                        infoRow("所属分类", folderName)
+                        infoRow("所属文件夹", folderName)
                     }
 
                     if !ss.tags.isEmpty {
@@ -291,7 +299,7 @@ struct LibraryQuickInfoSheet: View {
                     Button {
                         guard let current = store.database.getStudySet(id: ss.id), !current.isTrashed else {
                             store.reloadAll()
-                            store.showToast("学习集已删除或移入废纸篓")
+                            store.showToast("学习集已删除或移入回收站")
                             return
                         }
                         dismiss()
@@ -319,7 +327,7 @@ struct LibraryQuickInfoSheet: View {
                     onConfirm: {
                         guard let current = store.database.getStudySet(id: ss.id), !current.isTrashed else {
                             store.reloadAll()
-                            store.showToast("学习集已删除或移入废纸篓")
+                            store.showToast("学习集已删除或移入回收站")
                             return
                         }
                         dismiss()

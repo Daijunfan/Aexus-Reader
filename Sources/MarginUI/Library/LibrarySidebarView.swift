@@ -217,17 +217,25 @@ struct LibrarySidebarView: View {
                         tagsCollapsibleSection
                             .padding(.top, LibraryChromeTokens.sidebarSectionTopGap)
                     }
-
-                    if store.showingTrash || trashTotalCount > 0 {
-                        trashRow
-                            .padding(.top, LibraryChromeTokens.sidebarSectionTopGap)
-                    }
                 }
                 .padding(.top, 18)
-                .padding(.bottom, 24)
+                .padding(.bottom, 16)
             }
             .clipped()
             .zIndex(0)
+
+            if store.showingTrash || trashTotalCount > 0 {
+                VStack(spacing: 0) {
+                    Rectangle()
+                        .fill(sb.sectionDivider)
+                        .frame(height: MarginTokens.Stroke.hairline)
+                        .padding(.horizontal, rowHorizontalPadding)
+                    trashRow
+                        .padding(.vertical, MarginTokens.Spacing.xs)
+                }
+                .background(sb.background)
+                .zIndex(5)
+            }
         }
         .frame(width: MainLibraryShellView.v7SidebarWidth)
         .background(sb.background)
@@ -864,11 +872,10 @@ struct LibrarySidebarView: View {
         let isHovered = (hoveredRowKey == rowKey)
 
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 if kids.isEmpty {
-                    MarginMN4Icon(.libraryFolder, size: compactIconSize, lineWidth: isSelected ? iconLineWidthSelected : iconLineWidthIdle)
-                        .foregroundStyle(isSelected ? sb.activeTint : sb.iconIdle)
-                        .frame(width: iconSlotSize, height: iconSlotSize)
+                    Color.clear
+                        .frame(width: 14, height: rowHeight)
                 } else {
                     Button {
                         withAnimation(MarginMotion.resolve(MarginMotion.microHover, reduceMotion: reduceMotion)) {
@@ -891,7 +898,10 @@ struct LibrarySidebarView: View {
                 Button {
                     selectSidebarFolder(folder)
                 } label: {
-                    HStack {
+                    HStack(spacing: 8) {
+                        MarginMN4Icon(.libraryFolder, size: compactIconSize, lineWidth: isSelected ? iconLineWidthSelected : iconLineWidthIdle)
+                            .foregroundStyle(isSelected ? sb.activeTint : sb.iconIdle)
+                            .frame(width: iconSlotSize, height: iconSlotSize)
                         Text(folder.name)
                             .font(.system(size: LibraryChromeTokens.sidebarSubRowFontSize, weight: isSelected ? .medium : .regular))
                             .foregroundStyle(isSelected ? sb.activeTint : sb.rowText)
@@ -904,7 +914,7 @@ struct LibrarySidebarView: View {
                 .buttonStyle(.plain)
                 .help(folder.name)
             }
-            .padding(.leading, CGFloat(depth) * LibraryChromeTokens.sidebarNestedStepIndent + LibraryChromeTokens.sidebarNestedBaseIndent)
+            .padding(.leading, CGFloat(depth) * LibraryChromeTokens.sidebarNestedStepIndent + max(12, LibraryChromeTokens.sidebarNestedBaseIndent - 18))
             .padding(.trailing, rowInnerHorizontalPadding)
             .background(
                 RoundedRectangle(cornerRadius: rowCornerRadius, style: .continuous)
@@ -1552,6 +1562,7 @@ struct LibrarySettingsPopoverView: View {
         .padding(MarginTokens.Spacing.lg)
         .frame(width: 256)
         .mn4PopoverChrome(palette: store.palette)
+        .accessibilityIdentifier("mn4.library.settingsPopover")
     }
 }
 

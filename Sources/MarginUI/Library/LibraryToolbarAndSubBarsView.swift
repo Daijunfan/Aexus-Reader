@@ -1161,7 +1161,7 @@ private struct LibraryCreationActionsPopover: View {
                 isPresented = false
                 LibraryImportExportCoordinator.presentImportPanel(store: store, intoFolderID: store.selectedFolderID)
             } label: {
-                LibraryPopoverActionLabel(title: "导入本地文档… (⌘O)", icon: .importDocument)
+                LibraryPopoverActionLabel(title: "导入本地文档…", icon: .importDocument, shortcut: "⌘O", shortcutColor: palette.mutedText.color)
             }
             .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
 
@@ -1178,7 +1178,7 @@ private struct LibraryCreationActionsPopover: View {
                 isPresented = false
                 onNewStudySet()
             } label: {
-                LibraryPopoverActionLabel(title: "新建学习集… (⌘N)", icon: .libraryStudySets)
+                LibraryPopoverActionLabel(title: "新建学习集…", icon: .libraryStudySets, shortcut: "⌘N", shortcutColor: palette.mutedText.color)
             }
             .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
 
@@ -1186,7 +1186,7 @@ private struct LibraryCreationActionsPopover: View {
                 isPresented = false
                 onNewFolder()
             } label: {
-                LibraryPopoverActionLabel(title: "新建文件夹… (⇧⌘N)", icon: .libraryFolderPlus)
+                LibraryPopoverActionLabel(title: "新建文件夹…", icon: .libraryFolderPlus, shortcut: "⇧⌘N", shortcutColor: palette.mutedText.color)
             }
             .buttonStyle(WorkspaceToolbarButtonStyle(palette: palette))
 
@@ -1214,10 +1214,11 @@ private struct LibraryCreationActionsPopover: View {
         .font(MarginTokens.Typography.toolbarItem())
         .foregroundStyle(palette.primaryText.color)
         .padding(MarginTokens.Spacing.sm)
-        .frame(width: 224)
+        .frame(width: 236)
         .mn4PopoverChrome(palette: palette)
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .presentationBackground(palette.cardElevatedBackground.color)
+        .accessibilityIdentifier("mn4.library.creationPopover")
     }
 }
 
@@ -1323,13 +1324,22 @@ private struct LibraryReviewOptionsPopover: View {
 private struct LibraryPopoverActionLabel: View {
     let title: String
     let icon: MarginMN4IconKind
+    var shortcut: String? = nil
+    var shortcutColor: Color = .secondary
 
     var body: some View {
         HStack(spacing: MarginTokens.Spacing.sm) {
             MarginMN4Icon(icon, size: 16, lineWidth: 1.5)
             Text(title)
                 .lineLimit(1)
-            Spacer(minLength: 0)
+            Spacer(minLength: MarginTokens.Spacing.md)
+            if let shortcut, !shortcut.isEmpty {
+                Text(shortcut)
+                    .font(MarginTokens.Typography.caption.monospacedDigit())
+                    .foregroundStyle(shortcutColor)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
         }
     }
 }

@@ -583,7 +583,7 @@ struct LibraryTableColumnMetrics: Sendable {
     let sizeWidth: CGFloat
     let recentWidth: CGFloat
     let actionWidth: CGFloat
-    var horizontalSpacing: CGFloat { isCompact ? MarginTokens.Spacing.xxs : MarginTokens.Spacing.xs }
+    var horizontalSpacing: CGFloat { isCompact ? 10 : 12 }
     var rowHorizontalPadding: CGFloat { isCompact ? MarginTokens.Spacing.md : 14 }
 
     init(availableWidth: CGFloat) {
@@ -644,7 +644,7 @@ struct LibraryFolderGridCard: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity)
-                .frame(height: LibraryCardTokens.cardTitleHeight)
+                .frame(height: LibraryCardTokens.cardTitleHeight, alignment: .top)
 
             HStack(spacing: 4) {
                 Spacer(minLength: 0)
@@ -736,7 +736,7 @@ struct LibraryDocumentGridCard: View {
     @State private var isHovered = false
     private var palette: MarginThemePalette { store.palette }
 
-    private var formatShortLabel: String {
+    static func formatBadgeLabel(for document: MarginDocument) -> String {
         if document.hasConvertedReadingCache {
             return document.sourceFormatDisplayName
         }
@@ -747,6 +747,10 @@ struct LibraryDocumentGridCard: View {
         case .image: return "IMG"
         case .media: return document.sourceFormatDisplayName
         }
+    }
+
+    private var formatShortLabel: String {
+        Self.formatBadgeLabel(for: document)
     }
 
     private var formatTint: Color {
@@ -824,7 +828,7 @@ struct LibraryDocumentGridCard: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, LibraryCardTokens.cardInnerHorizontalPadding)
                 .frame(maxWidth: .infinity)
-                .frame(height: LibraryCardTokens.cardTitleHeight)
+                .frame(height: LibraryCardTokens.cardTitleHeight, alignment: .top)
 
             HStack(spacing: 4) {
                 Text(categoryLabel)
@@ -950,7 +954,7 @@ struct LibraryStudySetGridCard: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, LibraryCardTokens.cardInnerHorizontalPadding)
                 .frame(maxWidth: .infinity)
-                .frame(height: LibraryCardTokens.studySetTitleHeight)
+                .frame(height: LibraryCardTokens.studySetTitleHeight, alignment: .top)
 
             HStack(spacing: 4) {
                 Text(folderName ?? studySet.tags.first ?? "")
@@ -1047,10 +1051,11 @@ struct LibraryListTableHeaderBar: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            staticHeaderLabel(isTrashMode ? "原位置" : "所属分类", alignment: .leading, theme: theme)
+            staticHeaderLabel(isTrashMode ? "原位置" : "所属文件夹", alignment: .leading, theme: theme)
                 .frame(width: cols.categoryWidth, alignment: .leading)
 
             staticHeaderLabel("标签", alignment: .leading, theme: theme)
+                .padding(.trailing, 6)
                 .frame(width: cols.tagsWidth, alignment: .leading)
 
             headerCell(isStudySetMode ? "节点数" : (isTrashMode ? "页数" : "页数/章数"), target: .cards, alignment: .leading, theme: theme)
@@ -1273,9 +1278,7 @@ struct LibraryDocumentListRow: View {
                         .foregroundStyle(isSelected ? theme.activeBlue : theme.primaryText)
                         .lineLimit(1)
 
-                    Text(document.hasConvertedReadingCache
-                         ? document.sourceFormatDisplayName
-                         : document.format.rawValue.uppercased())
+                    Text(LibraryDocumentGridCard.formatBadgeLabel(for: document))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(theme.mutedText)
                         .lineLimit(1)
@@ -1283,18 +1286,19 @@ struct LibraryDocumentListRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // 2. 所属分类 (`108pt`)
+            // 2. 所属文件夹 (`108pt`)
             Text(folderName ?? "根目录")
                 .font(MarginTokens.Typography.subbarTitle)
                 .foregroundStyle(folderName == nil ? theme.mutedText : theme.secondaryText)
                 .lineLimit(1)
                 .frame(width: cols.categoryWidth, alignment: .leading)
 
-            // 3. 标签（幂等 `#` 前缀保护）
+            // 3. 标签（幂等 `#` 前缀保护，右侧留白避免与页数列贴边）
             Text(document.tags.isEmpty ? "—" : document.tags.map { MarginWorkspaceStore.formatHashtag($0) }.joined(separator: " · "))
                 .font(MarginTokens.Typography.caption)
                 .foregroundStyle(palette.secondaryText.color)
                 .lineLimit(1)
+                .padding(.trailing, 6)
                 .frame(width: cols.tagsWidth, alignment: .leading)
 
             // 4. 页数/节点 (`84pt`)
@@ -1496,18 +1500,19 @@ struct LibraryStudySetListRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // 2. 所属分类 (`108pt`)
+            // 2. 所属文件夹 (`108pt`)
             Text(folderName ?? "根目录")
                 .font(MarginTokens.Typography.subbarTitle)
                 .foregroundStyle(folderName == nil ? theme.mutedText : theme.secondaryText)
                 .lineLimit(1)
                 .frame(width: cols.categoryWidth, alignment: .leading)
 
-            // 3. 标签（幂等 `#` 前缀保护）
+            // 3. 标签（幂等 `#` 前缀保护，右侧留白避免与节点数列贴边）
             Text(studySet.tags.isEmpty ? "—" : studySet.tags.map { MarginWorkspaceStore.formatHashtag($0) }.joined(separator: " · "))
                 .font(MarginTokens.Typography.caption)
                 .foregroundStyle(palette.secondaryText.color)
                 .lineLimit(1)
+                .padding(.trailing, 6)
                 .frame(width: cols.tagsWidth, alignment: .leading)
 
             // 4. 节点数 (`84pt`)

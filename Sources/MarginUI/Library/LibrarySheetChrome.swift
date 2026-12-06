@@ -84,7 +84,11 @@ struct MN4LibraryDialogButtonStyle: ButtonStyle {
         }
 
         private var foreground: Color {
-            guard isEnabled else { return palette.mutedText.color }
+            guard isEnabled else {
+                return palette.isDark
+                    ? palette.secondaryText.withOpacity(0.84).color
+                    : palette.mutedText.color
+            }
             switch role {
             case .primary, .destructive:
                 return palette.onAccentForeground.color
@@ -94,7 +98,11 @@ struct MN4LibraryDialogButtonStyle: ButtonStyle {
         }
 
         private var baseFill: Color {
-            guard isEnabled else { return palette.subtleSurface.color }
+            guard isEnabled else {
+                return palette.isDark
+                    ? palette.subtleSurface.withOpacity(0.88).color
+                    : palette.subtleSurface.color
+            }
             switch role {
             case .primary:
                 return palette.accent.color
@@ -128,11 +136,15 @@ struct MN4LibraryDialogButtonStyle: ButtonStyle {
                 )
                 .overlay(
                     shape.strokeBorder(
-                        isFilled ? Color.clear : (isHovered && isEnabled ? palette.secondaryText.withOpacity(0.36).color : palette.cardBorder.color),
+                        isFilled
+                            ? Color.clear
+                            : (isEnabled
+                                ? (isHovered ? palette.secondaryText.withOpacity(0.36).color : palette.cardBorder.color)
+                                : (palette.isDark ? palette.secondaryText.withOpacity(0.34).color : palette.cardBorder.color)),
                         lineWidth: MarginTokens.Stroke.hairline
                     )
                 )
-                .opacity(isEnabled ? 1.0 : 0.62)
+                .opacity(isEnabled ? 1.0 : (palette.isDark ? 0.84 : 0.68))
                 .scaleEffect((isEnabled && configuration.isPressed && !reduceMotion) ? 0.975 : 1.0)
                 .animation(MarginMotion.resolve(MarginMotion.tactilePress, reduceMotion: reduceMotion), value: configuration.isPressed)
                 .animation(MarginMotion.resolve(MarginMotion.microHover, reduceMotion: reduceMotion), value: isHovered)

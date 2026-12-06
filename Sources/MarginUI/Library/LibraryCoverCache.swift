@@ -1389,10 +1389,12 @@ struct LibraryStudySetMosaicCoverView: View {
                         mediaDirectoryURL: mediaDirectoryURL
                     )
                     .frame(width: previewNodes.isEmpty ? width : width * 0.44, height: height)
+                    .clipped()
                 }
                 if !previewNodes.isEmpty {
                     LibraryMindMapContactPreview(nodes: previewNodes, palette: palette)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
                 }
                 if linkedDocuments.isEmpty && previewNodes.isEmpty {
                     MN4NotebookCoverView(
@@ -1400,11 +1402,13 @@ struct LibraryStudySetMosaicCoverView: View {
                     )
                     .aspectRatio(138.0 / 176.0, contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
                 }
             }
             .frame(width: width, height: height)
             .clipped()
         }
+        .clipped()
     }
 }
 

@@ -59,7 +59,7 @@ struct LibraryAttachDocumentsSheet: View {
             }
 
             if !isStudySetAvailable {
-                Text("学习集已删除或移入废纸篓，无法修改关联文档")
+                Text("学习集已删除或移入回收站，无法修改关联文档")
                     .font(MarginTokens.Typography.caption)
                     .foregroundStyle(palette.statusDanger.color)
             }
@@ -216,7 +216,7 @@ struct LibraryAttachDocumentsSheet: View {
                 return true
             }
             guard saved else {
-                store.showToast("学习集已删除或移入废纸篓，无法保存关联文档")
+                store.showToast("学习集已删除或移入回收站，无法保存关联文档")
                 return
             }
             didSave = true

@@ -219,6 +219,7 @@ struct LibraryFilterPopoverView: View {
         .mn4PopoverChrome(palette: palette)
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .presentationBackground(palette.cardElevatedBackground.color)
+        .accessibilityIdentifier("mn4.library.filterPopover")
         .onExitCommand { dismiss() }
     }
 

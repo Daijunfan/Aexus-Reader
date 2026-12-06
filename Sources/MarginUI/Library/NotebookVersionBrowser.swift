@@ -44,6 +44,7 @@ struct NotebookVersionBrowser: View {
         let id: NotebookVersionOwner
         let name: String
         let available: Bool
+        let isTrashed: Bool
     }
     private struct PreviewKey: Equatable {
         let id: String?
@@ -60,18 +61,24 @@ struct NotebookVersionBrowser: View {
 
     private var choices: [Choice] {
         var names: [NotebookVersionOwner: Choice] = [:]
+        let trashedStudyIDs = Set(store.studySets.filter(\.isTrashed).map(\.id))
+        let trashedDocIDs = Set(store.documents.filter(\.isTrashed).map(\.id))
         for study in store.studySets where !study.isTrashed {
             let id = NotebookVersionOwner(kind: .study, id: study.id)
-            names[id] = Choice(id: id, name: study.title, available: true)
+            names[id] = Choice(id: id, name: study.title, available: true, isTrashed: false)
         }
         for doc in store.documents where !doc.isTrashed {
             let id = NotebookVersionOwner(kind: .document, id: doc.id)
-            names[id] = Choice(id: id, name: doc.title, available: true)
+            names[id] = Choice(id: id, name: doc.title, available: true, isTrashed: false)
         }
         for (id, versions) in rows where names[id] == nil {
-            names[id] = Choice(id: id, name: versions.first?.title ?? id.id, available: false)
+            let trashed = (id.kind == .study && trashedStudyIDs.contains(id.id))
+                || (id.kind == .document && trashedDocIDs.contains(id.id))
+            names[id] = Choice(id: id, name: versions.first?.title ?? id.id, available: false, isTrashed: trashed)
         }
         return names.values.sorted {
+            if $0.available != $1.available { return $0.available && !$1.available }
+            if $0.isTrashed != $1.isTrashed { return $0.isTrashed && !$1.isTrashed }
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.id.id < $1.id.id : order == .orderedAscending
         }
@@ -95,62 +102,77 @@ struct NotebookVersionBrowser: View {
     }
 
     var body: some View {
+        let headerRowHeight: CGFloat = owner == nil ? MainLibraryShellView.v7TopBarHeight : 44
         VStack(spacing: 0) {
-            HStack(spacing: MarginTokens.Spacing.lg) {
-                Button(action: close) {
-                    MarginMN4Icon(owner == nil ? .chevronLeft : .closeCross, size: owner == nil ? 15 : 13, lineWidth: 1.60)
-                        .foregroundStyle(palette.secondaryText.color)
-                        .frame(width: 28, height: 28)
+            VStack(spacing: 0) {
+                if topSafeInset > 0 {
+                    MN4RightHeaderWindowDragHandle()
+                        .frame(height: topSafeInset)
                 }
-                .buttonStyle(MarginTactileButtonStyle(palette: palette))
-                .help(owner == nil ? "返回资料库" : "关闭历史版本")
-                .accessibilityLabel(owner == nil ? "返回资料库" : "关闭历史版本")
 
-                VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: MarginTokens.Spacing.md) {
+                    Button(action: close) {
+                        MarginMN4Icon(owner == nil ? .chevronLeft : .closeCross, size: owner == nil ? 15 : 13, lineWidth: 1.60)
+                            .foregroundStyle(palette.secondaryText.color)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(MarginTactileButtonStyle(palette: palette))
+                    .help(owner == nil ? "返回资料库" : "关闭历史版本")
+                    .accessibilityLabel(owner == nil ? "返回资料库" : "关闭历史版本")
+
                     Text(owner == nil ? "版本库" : (notebook?.name ?? "历史版本"))
-                        .font(MarginTokens.Typography.libraryHeaderTitle)
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(palette.primaryText.color)
                         .lineLimit(1)
+
+                    Text("·")
+                        .font(MarginTokens.Typography.caption)
+                        .foregroundStyle(palette.mutedText.color)
+
                     Text("\(usage?.versionCount ?? 0) 个版本 · 版本对象 \(Self.size(usage?.physicalBytes ?? 0))")
                         .font(MarginTokens.Typography.caption)
                         .foregroundStyle(palette.secondaryText.color)
-                }
-                Spacer()
-                Toggle("自动记录版本", isOn: $store.autoNotebookVersions)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .font(MarginTokens.Typography.toolbarItem())
-                    .foregroundStyle(palette.secondaryText.color)
-                    .keyboardShortcut("a", modifiers: [.command, .option])
-                    .help("笔记内容变更后，在空闲或返回资料库时保存版本。")
-                    .accessibilityIdentifier("history.autoVersions")
-                Button { showingStorage.toggle() } label: {
-                    Image(systemName: "externaldrive")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(showingStorage ? palette.accent.color : palette.secondaryText.color)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(MarginTactileButtonStyle(palette: palette, isSelected: showingStorage))
-                .help("存储空间")
-                .accessibilityLabel("存储空间")
-                .keyboardShortcut("i", modifiers: .command)
-                .accessibilityIdentifier("history.storage")
-                Button { generation += 1 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(palette.secondaryText.color)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(MarginTactileButtonStyle(palette: palette))
-                .help("刷新版本库")
-                .accessibilityLabel("刷新版本库")
-            }
-            .padding(.horizontal, MarginTokens.Spacing.xxl)
-            .padding(.top, topSafeInset + MarginTokens.Spacing.lg)
-            .padding(.bottom, MarginTokens.Spacing.lg)
-            .background(palette.toolbarBackground.color)
+                        .lineLimit(1)
 
-            hairlineDivider
+                    Spacer(minLength: MarginTokens.Spacing.md)
+
+                    Toggle("自动记录版本", isOn: $store.autoNotebookVersions)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(MarginTokens.Typography.toolbarItem())
+                        .foregroundStyle(palette.secondaryText.color)
+                        .keyboardShortcut("a", modifiers: [.command, .option])
+                        .help("笔记内容变更后，在空闲或返回资料库时保存版本。")
+                        .accessibilityIdentifier("history.autoVersions")
+                    Button { showingStorage.toggle() } label: {
+                        Image(systemName: "externaldrive")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(showingStorage ? palette.accent.color : palette.secondaryText.color)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(MarginTactileButtonStyle(palette: palette, isSelected: showingStorage))
+                    .help("存储空间")
+                    .accessibilityLabel("存储空间")
+                    .keyboardShortcut("i", modifiers: .command)
+                    .accessibilityIdentifier("history.storage")
+                    Button { generation += 1 } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(palette.secondaryText.color)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(MarginTactileButtonStyle(palette: palette))
+                    .help("刷新版本库")
+                    .accessibilityLabel("刷新版本库")
+                }
+                .padding(.horizontal, MarginTokens.Spacing.xl)
+                .frame(height: headerRowHeight)
+            }
+            .frame(height: topSafeInset + headerRowHeight)
+            .background(palette.toolbarBackground.color, ignoresSafeAreaEdges: [])
+            .overlay(alignment: .bottom) {
+                hairlineDivider
+            }
 
             if showingStorage, let usage {
                 HStack(spacing: MarginTokens.Spacing.xl) {
@@ -201,6 +223,7 @@ struct NotebookVersionBrowser: View {
         .background(palette.libraryShelfBackground.color)
         .foregroundStyle(palette.primaryText.color)
         .tint(palette.accent.color)
+        .colorScheme(palette.isDark ? .dark : .light)
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .accessibilityIdentifier("history.browser")
         .task(id: generation) { await load() }
@@ -331,12 +354,37 @@ struct NotebookVersionBrowser: View {
             List(selection: $chosen) {
                 ForEach(choices.filter { query.isEmpty || $0.name.localizedStandardContains(query) }) { item in
                     HStack(spacing: MarginTokens.Spacing.sm) {
-                        Image(systemName: item.id.kind == .study ? "books.vertical" : "doc.text")
-                            .foregroundStyle(chosen == item.id ? palette.accent.color : palette.secondaryText.color)
-                        Text(item.name)
-                            .font(MarginTokens.Typography.sidebarRow(selected: chosen == item.id))
-                            .foregroundStyle(chosen == item.id ? palette.accent.color : palette.primaryText.color)
-                            .lineLimit(1)
+                        Image(systemName: item.isTrashed ? "trash" : (item.id.kind == .study ? "books.vertical" : "doc.text"))
+                            .foregroundStyle(
+                                item.isTrashed
+                                    ? palette.statusWarning.color
+                                    : (chosen == item.id ? palette.accent.color : palette.secondaryText.color)
+                            )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name)
+                                .font(MarginTokens.Typography.sidebarRow(selected: chosen == item.id))
+                                .foregroundStyle(
+                                    chosen == item.id
+                                        ? palette.accent.color
+                                        : (item.available ? palette.primaryText.color : palette.secondaryText.color)
+                                )
+                                .lineLimit(1)
+                            if item.isTrashed || !item.available {
+                                Text(item.isTrashed ? "已移入回收站" : "已移除")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(item.isTrashed ? palette.statusWarning.color : palette.mutedText.color)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        Capsule()
+                                            .fill(
+                                                item.isTrashed
+                                                    ? palette.statusWarning.withOpacity(0.14).color
+                                                    : palette.subtleSurface.color
+                                            )
+                                    )
+                            }
+                        }
                         Spacer(minLength: MarginTokens.Spacing.xs)
                         let count = rows[item.id]?.count ?? 0
                         if count > 0 {
@@ -470,7 +518,10 @@ struct NotebookVersionBrowser: View {
             themedEmptyPane(title: "已选择 \(selected.count) 个版本", symbol: "checklist", description: "选择一个版本即可对照当前笔记。")
                 .background(palette.libraryShelfBackground.color)
         } else if selectedID != nil && error.isEmpty {
-            ProgressView().controlSize(.small)
+            ProgressView()
+                .controlSize(.small)
+                .colorScheme(palette.isDark ? .dark : .light)
+                .tint(palette.accent.color)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.libraryShelfBackground.color)
         } else {
@@ -501,7 +552,12 @@ struct NotebookVersionBrowser: View {
                 .disabled(notebook?.available != true || busy)
                 .accessibilityIdentifier("history.save")
             Spacer()
-            if busy { ProgressView().controlSize(.small) }
+            if busy {
+                ProgressView()
+                    .controlSize(.small)
+                    .colorScheme(palette.isDark ? .dark : .light)
+                    .tint(palette.accent.color)
+            }
             Button { message = ""; error = ""; confirmation = .remove(selected) } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 13.5, weight: .medium))

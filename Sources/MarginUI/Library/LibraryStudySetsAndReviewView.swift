@@ -138,14 +138,6 @@ extension MainLibraryShellView {
             }
     }
 
-    /// Combined non-trashed item count (study sets + documents) in a folder's subtree for `学习集` folder subtitles.
-    private func shelfFolderCombinedItemCount(_ folderID: String) -> Int {
-        let ids = folderSubtreeIDs(folderID)
-        let studySetCount = store.studySets.filter { !$0.isTrashed && ($0.folderID.map(ids.contains) ?? false) }.count
-        let documentCount = store.documents.filter { !$0.isTrashed && ($0.folderID.map(ids.contains) ?? false) }.count
-        return studySetCount + documentCount
-    }
-
     @ViewBuilder
     func mainContentCanvas(stageWidth: CGFloat) -> some View {
         if store.showingTrash {
@@ -194,12 +186,13 @@ extension MainLibraryShellView {
         let tableWidth = max(MarginTokens.libraryListMinimumWidth, stageWidth - MarginTokens.libraryShelfHorizontalPadding * 2)
 
         if docs.isEmpty && subfolders.isEmpty {
+            let isRootScope = store.selectedFolderID == nil
             emptyLibraryPlaceholder(
                 icon: "doc.badge.plus",
                 primaryActionTitle: "导入本地文档",
                 primaryAction: { LibraryImportExportCoordinator.presentImportPanel(store: store, intoFolderID: store.selectedFolderID) },
-                secondaryActionTitle: MarginMN4Strings.Library.openSampleGuide,
-                secondaryAction: { store.libraryImportSampleTutorials() }
+                secondaryActionTitle: isRootScope ? MarginMN4Strings.Library.openSampleGuide : nil,
+                secondaryAction: isRootScope ? { store.libraryImportSampleTutorials() } : nil
             )
         } else if store.libraryViewStyle == .grid {
             LibraryShelfScrollView(focusedItemID: focusedShelfItemID) {
@@ -376,10 +369,10 @@ extension MainLibraryShellView {
                                     LibraryFolderGridCard(
                                         store: store,
                                         folder: folder,
-                                        itemCount: shelfFolderCombinedItemCount(folder.id),
+                                        itemCount: folderSubtreeItemCount(folder.id),
                                         previewDocuments: folderSubtreePreviewDocuments(folder.id),
                                         lastModified: folderSubtreeLastModified(folder),
-                                        itemUnitLabel: "项",
+                                        itemUnitLabel: "个学习集",
                                         onOpenFolder: {
                                             store.selectedFolderID = folder.id
                                             expandedFolderIDs.insert(folder.id)
@@ -452,7 +445,7 @@ extension MainLibraryShellView {
                             LibraryFolderListRow(
                                 store: store,
                                 folder: folder,
-                                itemCount: shelfFolderCombinedItemCount(folder.id),
+                                itemCount: folderSubtreeItemCount(folder.id),
                                 availableWidth: tableWidth,
                                 showSelectionSlot: showSelectionSlot,
                                 onOpenFolder: {
@@ -622,6 +615,7 @@ extension MainLibraryShellView {
         }
     }
 
+    @ViewBuilder
     func emptyLibraryPlaceholder(
         icon: String,
         primaryActionTitle: String,
@@ -631,33 +625,195 @@ extension MainLibraryShellView {
     ) -> some View {
         let hasActiveFiltersOrSearch = !store.librarySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || (!store.showingTrash && hasActiveLibraryScope)
-        let preset: MarginEmptyStatePreset = {
-            if hasActiveFiltersOrSearch { return .emptySearchResults }
-            if store.showingTrash { return .emptyTrash }
-            if store.workspaceMode == .review { return .emptyReviewQueue }
-            return store.workspaceMode == .studySets ? .emptyStudySets : .emptyDocuments
-        }()
         let dropFolderID = store.selectedFolderID
-        return MarginEmptyStateHeroView(
-            preset: preset,
-            palette: palette,
-            primaryActionTitle: hasActiveFiltersOrSearch ? "清除搜索与筛选" : primaryActionTitle,
-            primaryActionIcon: hasActiveFiltersOrSearch ? "xmark.circle" : icon,
-            secondaryActionTitle: hasActiveFiltersOrSearch ? nil : secondaryActionTitle,
-            onPrimaryAction: hasActiveFiltersOrSearch ? {
-                store.librarySearchQuery = ""
-                store.selectedTag = nil
-                smartCollection = .all
-                selectedFormatFilter = nil
-                readingStatusFilter = .all
-            } : primaryAction,
-            onSecondaryAction: hasActiveFiltersOrSearch ? nil : secondaryAction,
-            onDropFileURLs: store.showingTrash ? nil : { urls in
-                LibraryImportExportCoordinator.handleIncomingURLs(urls, store: store, targetFolderID: dropFolderID)
+        if !hasActiveFiltersOrSearch && !store.showingTrash && (dropFolderID != nil || store.workspaceMode == .documents) {
+            let isSubfolder = dropFolderID != nil
+            let isStudySets = store.workspaceMode == .studySets
+            let title = isSubfolder
+                ? (isStudySets ? "此文件夹暂无学习集" : "此文件夹暂无文档")
+                : "暂无文档"
+            let subtitle = isSubfolder
+                ? (isStudySets
+                    ? "可在此新建学习集，或将已有学习集拖入当前文件夹。"
+                    : "导入 PDF、EPUB、Markdown 或图片到当前文件夹，\n或直接将文件拖入此处。")
+                : "导入 PDF、EPUB、Markdown 或图片开始阅读，\n亦可直接将文件拖入此处。"
+            LibraryBalancedEmptyStateView(
+                iconKind: isStudySets ? .libraryStudySets : .libraryDocuments,
+                title: title,
+                subtitle: subtitle,
+                palette: palette,
+                primaryActionTitle: primaryActionTitle,
+                primaryActionIcon: isStudySets ? .libraryAddStudySet : .importDocument,
+                secondaryActionTitle: isSubfolder ? nil : secondaryActionTitle,
+                shortcutHints: isStudySets
+                    ? [("⌘N", "新建学习集"), ("⇧⌘N", "新建文件夹")]
+                    : [("⌘O", "导入文档"), ("⌘N", "新建学习集"), ("⌘F", "搜索")],
+                onPrimaryAction: primaryAction,
+                onSecondaryAction: isSubfolder ? nil : secondaryAction,
+                onDropFileURLs: { urls in
+                    LibraryImportExportCoordinator.handleIncomingURLs(urls, store: store, targetFolderID: dropFolderID)
+                }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(MarginTokens.Spacing.section)
+        } else {
+            let preset: MarginEmptyStatePreset = {
+                if hasActiveFiltersOrSearch { return .emptySearchResults }
+                if store.showingTrash { return .emptyTrash }
+                if store.workspaceMode == .review { return .emptyReviewQueue }
+                return store.workspaceMode == .studySets ? .emptyStudySets : .emptyDocuments
+            }()
+            MarginEmptyStateHeroView(
+                preset: preset,
+                palette: palette,
+                primaryActionTitle: hasActiveFiltersOrSearch ? "清除搜索与筛选" : primaryActionTitle,
+                primaryActionIcon: hasActiveFiltersOrSearch ? "xmark.circle" : icon,
+                secondaryActionTitle: hasActiveFiltersOrSearch ? nil : secondaryActionTitle,
+                onPrimaryAction: hasActiveFiltersOrSearch ? {
+                    store.librarySearchQuery = ""
+                    store.selectedTag = nil
+                    smartCollection = .all
+                    selectedFormatFilter = nil
+                    readingStatusFilter = .all
+                } : primaryAction,
+                onSecondaryAction: hasActiveFiltersOrSearch ? nil : secondaryAction,
+                onDropFileURLs: store.showingTrash ? nil : { urls in
+                    LibraryImportExportCoordinator.handleIncomingURLs(urls, store: store, targetFolderID: dropFolderID)
+                }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(MarginTokens.Spacing.section)
+        }
+    }
+}
+
+private struct LibraryBalancedEmptyStateView: View {
+    let iconKind: MarginMN4IconKind
+    let title: String
+    let subtitle: String
+    let palette: MarginThemePalette
+    let primaryActionTitle: String
+    let primaryActionIcon: MarginMN4IconKind
+    let secondaryActionTitle: String?
+    let shortcutHints: [(keys: String, label: String)]
+    let onPrimaryAction: () -> Void
+    let onSecondaryAction: (() -> Void)?
+    let onDropFileURLs: (([URL]) -> Void)?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isDropTargeted = false
+
+    private var showsFileDropTarget: Bool {
+        onDropFileURLs != nil && isDropTargeted
+    }
+
+    var body: some View {
+        VStack(spacing: MarginTokens.Spacing.lg + 2) {
+            ZStack {
+                RoundedRectangle(cornerRadius: MarginTokens.Radius.modal, style: .continuous)
+                    .fill(showsFileDropTarget ? palette.sidebarSelectionPill.color : palette.cardBackground.color)
+                    .frame(width: 56, height: 56)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MarginTokens.Radius.modal, style: .continuous)
+                            .strokeBorder(
+                                showsFileDropTarget ? palette.accent.withOpacity(0.55).color : palette.cardBorder.color,
+                                lineWidth: MarginTokens.Stroke.hairline
+                            )
+                    )
+                    .mn4Shadow(MarginTokens.Elevation.subtleControl(isDark: palette.isDark))
+
+                MarginMN4Icon(iconKind, size: 24, lineWidth: 1.5)
+                    .foregroundStyle(showsFileDropTarget ? palette.accent.color : palette.secondaryText.color)
             }
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(MarginTokens.Spacing.section)
+            .animation(MarginMotion.resolve(MarginMotion.microHover, reduceMotion: reduceMotion), value: showsFileDropTarget)
+            .accessibilityHidden(true)
+
+            VStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.primaryText.color)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text(showsFileDropTarget ? "松开以导入文档" : subtitle)
+                    .font(.system(size: 12.5, weight: .regular))
+                    .foregroundStyle(palette.secondaryText.color)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 420)
+            }
+
+            HStack(spacing: 10) {
+                Button(action: onPrimaryAction) {
+                    HStack(spacing: 6) {
+                        MarginMN4Icon(primaryActionIcon, size: 15, lineWidth: 1.5)
+                            .foregroundStyle(palette.accent.color)
+                        Text(primaryActionTitle)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(MN4LibraryDialogButtonStyle(palette: palette, role: .secondary))
+
+                if let secondaryTitle = secondaryActionTitle, let onSecondaryAction {
+                    Button(action: onSecondaryAction) {
+                        Text(secondaryTitle)
+                            .font(.system(size: 12.5, weight: .regular))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(MN4LibraryDialogButtonStyle(palette: palette, role: .secondary))
+                }
+            }
+            .padding(.top, 2)
+
+            if !shortcutHints.isEmpty && !showsFileDropTarget {
+                HStack(spacing: MarginTokens.Spacing.lg + 2) {
+                    ForEach(Array(shortcutHints.enumerated()), id: \.offset) { _, hint in
+                        HStack(spacing: MarginTokens.Spacing.xs) {
+                            MarginKbdBadgeView(hint.keys, palette: palette, compact: true)
+                            Text(hint.label)
+                                .font(MarginTokens.Typography.caption)
+                                .foregroundStyle(palette.mutedText.color)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
+            guard let onDropFileURLs else { return false }
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var urls: [URL] = []
+            for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                group.enter()
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    defer { group.leave() }
+                    let resolved: URL?
+                    if let data = item as? Data {
+                        resolved = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let url = item as? URL {
+                        resolved = url
+                    } else if let string = item as? String {
+                        resolved = URL(string: string)
+                    } else {
+                        resolved = nil
+                    }
+                    if let resolved {
+                        lock.lock()
+                        urls.append(resolved)
+                        lock.unlock()
+                    }
+                }
+            }
+            group.notify(queue: .main) {
+                if !urls.isEmpty {
+                    onDropFileURLs(urls)
+                }
+            }
+            return true
+        }
     }
 }
 
@@ -847,7 +1003,7 @@ private struct ReviewDeckShelfCard: View {
                 .truncationMode(.tail)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
-                .frame(height: LibraryCardTokens.reviewDeckTitleHeight)
+                .frame(height: LibraryCardTokens.reviewDeckTitleHeight, alignment: .top)
                 .padding(.horizontal, 10)
 
             HStack(spacing: 0) {
