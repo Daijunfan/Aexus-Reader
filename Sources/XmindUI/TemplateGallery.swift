@@ -47,6 +47,7 @@ public struct TemplateGallery: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
 
     private var quietMotion: Bool {
         reduceMotion || snapshotRecorder != nil || NSApp?.activationPolicy() == .prohibited
@@ -146,17 +147,36 @@ public struct TemplateGallery: View {
 
     private var pageTitle: String {
         switch page {
-        case .recent: "Recents"
-        case .templates: category == "Structures" ? "Structures" : "Templates"
-        case .favorites: "Favorites"
+        case .recent: zh ? "最近使用" : "Recents"
+        case .templates: category == "Structures" ? (zh ? "结构" : "Structures") : (zh ? "模板" : "Templates")
+        case .favorites: zh ? "收藏" : "Favorites"
         }
     }
 
     private var searchPlaceholder: String {
         switch page {
-        case .recent: "Search recent mind maps"
-        case .templates: category == "Structures" ? "Search structures" : "Search templates"
-        case .favorites: "Search favorites"
+        case .recent: zh ? "搜索最近思维导图" : "Search recent mind maps"
+        case .templates: category == "Structures" ? (zh ? "搜索结构" : "Search structures") : (zh ? "搜索模板" : "Search templates")
+        case .favorites: zh ? "搜索收藏" : "Search favorites"
+        }
+    }
+
+    private func localizedCategory(_ value: String) -> String {
+        guard zh else { return value }
+        switch value {
+        case Self.recentCategory: return "最近使用"
+        case "Structures": return "结构"
+        case "Structure Starters": return "结构入门"
+        case "Starters": return "入门模板"
+        case "Ideation": return "头脑风暴"
+        case "Product": return "产品设计"
+        case "Strategy": return "战略规划"
+        case "Projects": return "项目管理"
+        case "Learning": return "学习笔记"
+        case "Personal": return "个人成长"
+        case "Operations": return "运营管理"
+        case "Teams": return "团队协作"
+        default: return value
         }
     }
 
@@ -239,12 +259,12 @@ public struct TemplateGallery: View {
         .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDroppedFiles(providers)
         }
-        .alert("Move to Trash?", isPresented: Binding(
+        .alert(zh ? "移到废纸篓？" : "Move to Trash?", isPresented: Binding(
             get: { trashTargetURL != nil },
             set: { if !$0 { trashTargetURL = nil } }
         )) {
-            Button("Cancel", role: .cancel) { trashTargetURL = nil }
-            Button("Move to Trash", role: .destructive) {
+            Button(zh ? "取消" : "Cancel", role: .cancel) { trashTargetURL = nil }
+            Button(zh ? "移到废纸篓" : "Move to Trash", role: .destructive) {
                 if let url = trashTargetURL {
                     trashTargetURL = nil
                     moveDocumentToTrash(url)
@@ -252,7 +272,7 @@ public struct TemplateGallery: View {
             }
         } message: {
             if let url = trashTargetURL {
-                Text("\"\(url.lastPathComponent)\" will be moved to the Trash.")
+                Text(zh ? "“\(url.lastPathComponent)”将被移到废纸篓。" : "\"\(url.lastPathComponent)\" will be moved to the Trash.")
             }
         }
     }
@@ -266,7 +286,7 @@ public struct TemplateGallery: View {
             VStack(spacing: XmindTheme.Spacing.sm) {
                 XmindIcon(.importFile, size: 32)
                     .foregroundStyle(XmindTheme.selection)
-                Text("Drop .xmind, .md, .mmd, .opml, .txt, .mm, or .json file to open")
+                Text(zh ? "拖入 .xmind、.md、.mmd、.opml、.txt、.mm 或 .json 文件以打开" : "Drop .xmind, .md, .mmd, .opml, .txt, .mm, or .json file to open")
                     .font(XmindTheme.Typography.heading)
                     .foregroundStyle(XmindTheme.primaryText)
             }
@@ -389,8 +409,8 @@ public struct TemplateGallery: View {
                     }
                     .buttonStyle(XmindPressStyle())
                     .foregroundStyle(XmindTheme.secondaryText)
-                    .help("Clear search")
-                    .accessibilityLabel("Clear search")
+                    .help(zh ? "清除搜索" : "Clear search")
+                    .accessibilityLabel(zh ? "清除搜索" : "Clear search")
                 }
             }
             .padding(.horizontal, XmindTheme.Spacing.md)
@@ -404,22 +424,22 @@ public struct TemplateGallery: View {
             .animation(XmindMotion.animation(XmindMotion.hover, reduceMotion: quietMotion), value: focus == .search)
             .snapshotGeometry("gallery.search")
             if let home {
-                Button("Open…", action: home.onOpen)
+                Button(zh ? "打开…" : "Open…", action: home.onOpen)
                     .buttonStyle(GalleryControlStyle(bordered: true))
                     .snapshotGeometry("home.open")
                 Button(action: onBlank) {
                     HStack(spacing: XmindTheme.Spacing.xs) {
                         XmindIcon(.plus, size: 14)
-                        Text("New Blank Map").fontWeight(.medium)
+                        Text(zh ? "新建空白脑图" : "New Blank Map").fontWeight(.medium)
                     }
                 }
                 .buttonStyle(GalleryControlStyle(prominent: true))
-                .help("Create a new blank mind map (⇧⌘N)")
+                .help(zh ? "新建空白思维导图 (⇧⌘N)" : "Create a new blank mind map (⇧⌘N)")
                 .snapshotGeometry("home.header.new")
             }
             if canClose {
                 GalleryIconButton(icon: home == nil ? .close : .arrowRight,
-                                  title: home == nil ? "Close Template Library" : "Return to " + (home?.resumeTitle ?? "Document"),
+                                  title: home == nil ? (zh ? "关闭模板库" : "Close Template Library") : (zh ? "返回 " : "Return to ") + (home?.resumeTitle ?? (zh ? "文档" : "Document")),
                                   action: closeGallery)
                     .snapshotGeometry(home == nil ? "gallery.close" : "home.resume")
             }
@@ -434,24 +454,24 @@ public struct TemplateGallery: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     if home != nil {
-                        navigationRow(.recent, title: "Recents", icon: .clock, count: recentDocuments.count)
+                        navigationRow(.recent, title: zh ? "最近使用" : "Recents", icon: .clock, count: recentDocuments.count)
                     }
-                    navigationRow(.templates, title: "Templates", icon: .templates, count: entries.count)
-                    categoryRow("Structures", label: "Structures", icon: .structure,
+                    navigationRow(.templates, title: zh ? "模板" : "Templates", icon: .templates, count: entries.count)
+                    categoryRow("Structures", label: zh ? "结构" : "Structures", icon: .structure,
                                 count: Self.categoryCounts["Structures"] ?? 0)
-                    navigationRow(.favorites, title: "Favorites", icon: .star,
+                    navigationRow(.favorites, title: zh ? "收藏" : "Favorites", icon: .star,
                                   count: favoriteTemplates.count + (home == nil ? 0 : favoriteDocuments.count))
                     if page == .templates {
                         GalleryHairline().padding(.vertical, XmindTheme.Spacing.md)
-                        Text("Collections")
+                        Text(zh ? "分类合集" : "Collections")
                             .font(XmindTheme.Typography.section)
                             .foregroundStyle(XmindTheme.secondaryText)
                             .padding(.horizontal, XmindTheme.Spacing.md)
                             .padding(.bottom, XmindTheme.Spacing.sm)
-                        categoryRow(Self.recentCategory, label: Self.recentCategory,
+                        categoryRow(Self.recentCategory, label: localizedCategory(Self.recentCategory),
                                     icon: .timer, count: recentIDs.count)
                         ForEach(categories.filter { $0 != "Structures" }, id: \.self) { item in
-                            categoryRow(item, label: item, icon: categoryIcon(item),
+                            categoryRow(item, label: localizedCategory(item), icon: categoryIcon(item),
                                         count: Self.categoryCounts[item] ?? 0)
                         }
                     }
@@ -460,12 +480,12 @@ public struct TemplateGallery: View {
             .scrollIndicators(.hidden)
             VStack(spacing: 2) {
                 GalleryHairline().padding(.bottom, XmindTheme.Spacing.sm)
-                GallerySidebarRow(title: "New Mind Map", icon: .plusSquare, selected: false,
+                GallerySidebarRow(title: zh ? "新建思维导图" : "New Mind Map", icon: .plusSquare, selected: false,
                                   action: onBlank)
-                    .help("Create a new mind map")
+                    .help(zh ? "新建思维导图" : "Create a new mind map")
                     .snapshotGeometry("gallery.blank")
                 if let home {
-                    GallerySidebarRow(title: "Open Local File…", icon: .folder, selected: false,
+                    GallerySidebarRow(title: zh ? "打开本地文件…" : "Open Local File…", icon: .folder, selected: false,
                                       action: home.onOpen)
                         .snapshotGeometry("home.sidebar.open")
                 }
@@ -516,11 +536,11 @@ public struct TemplateGallery: View {
         HStack(spacing: XmindTheme.Spacing.sm) {
             VStack(alignment: .leading, spacing: XmindTheme.Spacing.xxs) {
                 if page == .templates && category != "Structures" {
-                    Text(category ?? "All templates")
+                    Text(category.map(localizedCategory) ?? (zh ? "全部模板" : "All templates"))
                         .font(XmindTheme.Typography.heading)
                         .lineLimit(1)
                 }
-                Text(page == .recent && filteredRecent.isEmpty ? "Start a new mind map" : resultSummary)
+                Text(page == .recent && filteredRecent.isEmpty ? (zh ? "开始新的思维导图" : "Start a new mind map") : resultSummary)
                     .font(XmindTheme.Typography.caption)
                     .foregroundStyle(XmindTheme.secondaryText)
                     .monospacedDigit()
@@ -533,23 +553,23 @@ public struct TemplateGallery: View {
                     .frame(maxWidth: 200, alignment: .trailing)
                     .snapshotGeometry("gallery.structure-filter")
             } else if page != .templates && home != nil {
-                Picker("Sort documents", selection: $sortByName) {
-                    Text("Recently Opened").tag(false)
-                    Text("Name").tag(true)
+                Picker(zh ? "排序方式" : "Sort documents", selection: $sortByName) {
+                    Text(zh ? "最近打开" : "Recently Opened").tag(false)
+                    Text(zh ? "名称" : "Name").tag(true)
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
                 .frame(width: 148)
-                .help("Sort local mind maps")
+                .help(zh ? "排序本地思维导图" : "Sort local mind maps")
                 HStack(spacing: 2) {
-                    GalleryIconButton(icon: .gridView, title: "Grid view",
+                    GalleryIconButton(icon: .gridView, title: zh ? "网格视图" : "Grid view",
                                       selected: recentViewMode == .grid) {
                         withAnimation(XmindMotion.animation(XmindMotion.reflow, reduceMotion: quietMotion)) {
                             recentViewMode = .grid
                         }
                     }
                     .snapshotGeometry("gallery.view.grid")
-                    GalleryIconButton(icon: .listView, title: "List view",
+                    GalleryIconButton(icon: .listView, title: zh ? "列表视图" : "List view",
                                       selected: recentViewMode == .list) {
                         withAnimation(XmindMotion.animation(XmindMotion.reflow, reduceMotion: quietMotion)) {
                             recentViewMode = .list
@@ -560,7 +580,7 @@ public struct TemplateGallery: View {
             }
             if page == .templates {
                 GalleryIconButton(icon: largerCards ? .templates : .grid,
-                                  title: largerCards ? "Show more cards" : "Show larger cards",
+                                  title: largerCards ? (zh ? "显示更多卡片" : "Show more cards") : (zh ? "显示更大卡片" : "Show larger cards"),
                                   selected: largerCards) {
                     withAnimation(XmindMotion.animation(XmindMotion.reflow, reduceMotion: quietMotion)) {
                         largerCards.toggle()
@@ -569,7 +589,7 @@ public struct TemplateGallery: View {
                 .snapshotGeometry("gallery.card-size")
             }
             if page != .recent {
-                GalleryIconButton(icon: .sidebar, title: showDetails ? "Hide details" : "Show template details",
+                GalleryIconButton(icon: .sidebar, title: showDetails ? (zh ? "隐藏详情" : "Hide details") : (zh ? "显示模板详情" : "Show template details"),
                                   selected: showDetails) {
                     showDetails.toggle()
                 }
@@ -577,7 +597,7 @@ public struct TemplateGallery: View {
                 .disabled(selected == nil)
             }
             if skeleton != nil || !query.isEmpty {
-                GalleryIconButton(icon: .reset, title: "Reset filters") {
+                GalleryIconButton(icon: .reset, title: zh ? "重置筛选" : "Reset filters") {
                     skeleton = nil
                     query = ""
                 }
@@ -591,6 +611,12 @@ public struct TemplateGallery: View {
 
     private var resultSummary: String {
         let count = filtered.count + filteredRecent.count
+        if zh {
+            let noun = page == .templates
+                ? (category == "Structures" ? "个结构" : "个模板")
+                : page == .recent ? "份思维导图" : "项"
+            return "共 \(count) \(noun)"
+        }
         let noun = page == .templates
             ? (category == "Structures" ? "structure" : "template")
             : page == .recent ? "mind map" : "item"
@@ -639,16 +665,16 @@ public struct TemplateGallery: View {
                     } else {
                         VStack(alignment: .leading, spacing: 26) {
                             if !documents.isEmpty || showsNewMap {
-                                if page == .favorites { gridHeading("Mind maps", icon: .document) }
+                                if page == .favorites { gridHeading(zh ? "思维导图" : "Mind maps", icon: .document) }
                                 if recentViewMode == .list {
                                     VStack(spacing: 2) {
                                         HStack(spacing: XmindTheme.Spacing.md) {
-                                            Text("Name")
+                                            Text(zh ? "名称" : "Name")
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                                 .padding(.leading, 60)
-                                            Text("Size")
+                                            Text(zh ? "大小" : "Size")
                                                 .frame(width: 68, alignment: .trailing)
-                                            Text("Modified")
+                                            Text(zh ? "修改时间" : "Modified")
                                                 .frame(width: 140, alignment: .trailing)
                                         }
                                         .font(XmindTheme.Typography.section)
@@ -663,7 +689,7 @@ public struct TemplateGallery: View {
                                         }
                                     }
                                     if showsNewMap && documents.isEmpty {
-                                        Text("Your recently opened mind maps will appear here. Drag a .xmind, .json, .md, .mmd, or .opml file here to open it.")
+                                        Text(zh ? "最近打开的思维导图会显示在这里。将 .xmind、.json、.md、.mmd 或 .opml 文件拖到此处即可打开。" : "Your recently opened mind maps will appear here. Drag a .xmind, .json, .md, .mmd, or .opml file here to open it.")
                                             .font(XmindTheme.Typography.control)
                                             .foregroundStyle(XmindTheme.secondaryText)
                                             .padding(.top, XmindTheme.Spacing.md)
@@ -679,7 +705,7 @@ public struct TemplateGallery: View {
                                         }
                                     }
                                     if showsNewMap && documents.isEmpty {
-                                        Text("Your recently opened mind maps will appear here.")
+                                        Text(zh ? "最近打开的思维导图会显示在这里。" : "Your recently opened mind maps will appear here.")
                                             .font(XmindTheme.Typography.control)
                                             .foregroundStyle(XmindTheme.secondaryText)
                                             .snapshotGeometry("gallery.empty")
@@ -687,7 +713,7 @@ public struct TemplateGallery: View {
                                 }
                             }
                             if !results.isEmpty {
-                                if page == .favorites { gridHeading("Templates", icon: .templates) }
+                                if page == .favorites { gridHeading(zh ? "模板" : "Templates", icon: .templates) }
                                 LazyVGrid(columns: layout, alignment: .leading, spacing: 26) {
                                     ForEach(results) { entry in
                                         templateCard(entry)
@@ -734,13 +760,13 @@ public struct TemplateGallery: View {
                 .clipped()
                 GalleryHairline()
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.xs) {
-                    Text("New Mind Map")
+                    Text(zh ? "新建思维导图" : "New Mind Map")
                         .font(XmindTheme.Typography.control.weight(.medium))
                         .foregroundStyle(XmindTheme.primaryText)
                         .lineLimit(1)
                     HStack(spacing: XmindTheme.Spacing.xxs) {
                         XmindIcon(.plusSquare, size: 12)
-                        Text("Blank map")
+                        Text(zh ? "空白脑图" : "Blank map")
                             .lineLimit(1)
                         Spacer(minLength: XmindTheme.Spacing.xs)
                         Text("⇧⌘N")
@@ -757,8 +783,8 @@ public struct TemplateGallery: View {
             .clipShape(RoundedRectangle(cornerRadius: XmindTheme.Radius.card, style: .continuous))
         }
         .buttonStyle(GalleryCardStyle(selected: false))
-        .help("New Mind Map (⇧⌘N)")
-        .accessibilityLabel("New Mind Map")
+        .help(zh ? "新建思维导图 (⇧⌘N)" : "New Mind Map (⇧⌘N)")
+        .accessibilityLabel(zh ? "新建思维导图" : "New Mind Map")
         .accessibilityIdentifier("home.new-map")
         .snapshotGeometry("home.new-map")
     }
@@ -844,12 +870,12 @@ public struct TemplateGallery: View {
 
     private var emptyResults: some View {
         let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || skeleton != nil
-        let title = searching ? "No results found" : page == .recent ? "No recent mind maps" :
-            page == .favorites ? "No favorites yet" : category == Self.recentCategory ? "No recent templates" : "No templates found"
-        let message = searching ? "Try a different search or structure." :
-            page == .recent ? "Open a local file or start a new mind map." :
-            page == .favorites ? "Add mind maps and templates to Favorites from their menus." :
-            category == Self.recentCategory ? "Templates you create will appear here." : "Choose another category to explore."
+        let title = searching ? (zh ? "未找到结果" : "No results found") : page == .recent ? (zh ? "暂无最近思维导图" : "No recent mind maps") :
+            page == .favorites ? (zh ? "暂无收藏" : "No favorites yet") : category == Self.recentCategory ? (zh ? "暂无最近使用的模板" : "No recent templates") : (zh ? "未找到模板" : "No templates found")
+        let message = searching ? (zh ? "请尝试其他关键词或结构筛选。" : "Try a different search or structure.") :
+            page == .recent ? (zh ? "打开本地文件或开始一份新的思维导图。" : "Open a local file or start a new mind map.") :
+            page == .favorites ? (zh ? "可通过右键菜单将思维导图或模板加入收藏。" : "Add mind maps and templates to Favorites from their menus.") :
+            category == Self.recentCategory ? (zh ? "你使用过的模板会显示在这里。" : "Templates you create will appear here.") : (zh ? "请选择其他分类继续浏览。" : "Choose another category to explore.")
         return VStack(spacing: XmindTheme.Spacing.md) {
             XmindIcon(searching ? .search : page == .favorites ? .star : page == .recent ? .document : .timer, size: 32)
                 .foregroundStyle(XmindTheme.secondaryText)
@@ -862,14 +888,14 @@ public struct TemplateGallery: View {
                 .multilineTextAlignment(.center)
             HStack(spacing: XmindTheme.Spacing.sm) {
                 if searching {
-                    Button("Clear Filters") { query = ""; skeleton = nil }
+                    Button(zh ? "清除筛选" : "Clear Filters") { query = ""; skeleton = nil }
                         .buttonStyle(GalleryControlStyle(bordered: true))
                 }
                 if let home, page == .recent, !searching {
-                    Button("Open Local File…", action: home.onOpen)
+                    Button(zh ? "打开本地文件…" : "Open Local File…", action: home.onOpen)
                         .buttonStyle(GalleryControlStyle(bordered: true))
                 }
-                Button("Browse Templates") { query = ""; showPage(.templates) }
+                Button(zh ? "浏览模板" : "Browse Templates") { query = ""; showPage(.templates) }
                     .buttonStyle(GalleryControlStyle(bordered: true))
             }
             .padding(.top, XmindTheme.Spacing.xxs)
@@ -935,9 +961,9 @@ public struct TemplateGallery: View {
             kind: .plain, selected: active,
             doubleAction: home == nil ? { create(entry) } : nil,
             menuItems: [
-                .init(title: "Create Map", action: { create(entry) }),
-                .init(title: "Preview", action: { selection = entry.id; showLargePreview = true }),
-                .init(title: favorite ? "Remove from Favorites" : "Add to Favorites",
+                .init(title: zh ? "创建脑图" : "Create Map", action: { create(entry) }),
+                .init(title: zh ? "预览" : "Preview", action: { selection = entry.id; showLargePreview = true }),
+                .init(title: favorite ? (zh ? "取消收藏" : "Remove from Favorites") : (zh ? "加入收藏" : "Add to Favorites"),
                       action: { toggleFavoriteTemplate(entry.id) })
             ]))
         // Keep the main card's native action separate from the preview control.
@@ -967,10 +993,10 @@ public struct TemplateGallery: View {
             }
         }
         .contextMenu {
-            Button("Create Map") { create(entry) }
-            Button("Preview") { selection = entry.id; showLargePreview = true }
+            Button(zh ? "创建脑图" : "Create Map") { create(entry) }
+            Button(zh ? "预览" : "Preview") { selection = entry.id; showLargePreview = true }
             Divider()
-            Button(favorite ? "Remove from Favorites" : "Add to Favorites") {
+            Button(favorite ? (zh ? "取消收藏" : "Remove from Favorites") : (zh ? "加入收藏" : "Add to Favorites")) {
                 toggleFavoriteTemplate(entry.id)
             }
         }
@@ -980,7 +1006,7 @@ public struct TemplateGallery: View {
         ScrollView {
             if let entry = selected, let preview = entry.preview(at: sheetIndex) {
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.lg) {
-                    Text("PREVIEW")
+                    Text(zh ? "预览" : "PREVIEW")
                         .font(XmindTheme.Typography.section)
                         .tracking(0.7)
                         .foregroundStyle(XmindTheme.secondaryText)
@@ -993,14 +1019,14 @@ public struct TemplateGallery: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     GalleryHairline()
-                    metadataRow("Structure", value: preview.sheet.skeleton.title, icon: .structure)
+                    metadataRow(zh ? "结构" : "Structure", value: preview.sheet.skeleton.title, icon: .structure)
                     Text(preview.sheet.skeleton.explanation)
                         .font(XmindTheme.Typography.caption)
                         .foregroundStyle(XmindTheme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
-                    metadataRow("Theme", value: preview.palette.name, icon: .palette)
-                    metadataRow("Topics", value: "\(preview.sheet.allTopics.count)", icon: .outline)
-                    metadataRow("Sheets", value: "\(entry.sheetCount)", icon: .sheets)
+                    metadataRow(zh ? "主题" : "Theme", value: preview.palette.name, icon: .palette)
+                    metadataRow(zh ? "节点数" : "Topics", value: "\(preview.sheet.allTopics.count)", icon: .outline)
+                    metadataRow(zh ? "画布数" : "Sheets", value: "\(entry.sheetCount)", icon: .sheets)
                     GalleryHairline()
                     includedTopics(preview)
                 }
@@ -1008,7 +1034,7 @@ public struct TemplateGallery: View {
             } else {
                 VStack(spacing: XmindTheme.Spacing.md) {
                     XmindIcon(.search, size: 28)
-                    Text("Select a template to preview").font(XmindTheme.Typography.control)
+                    Text(zh ? "选择模板以预览" : "Select a template to preview").font(XmindTheme.Typography.control)
                 }
                 .foregroundStyle(XmindTheme.secondaryText)
                 .frame(maxWidth: .infinity)
@@ -1021,11 +1047,11 @@ public struct TemplateGallery: View {
     private func includedTopics(_ preview: GallerySheet) -> some View {
         VStack(alignment: .leading, spacing: XmindTheme.Spacing.sm) {
             HStack {
-                Text("INCLUDED TOPICS")
+                Text(zh ? "包含主题" : "INCLUDED TOPICS")
                     .font(XmindTheme.Typography.section)
                     .foregroundStyle(XmindTheme.secondaryText)
                 Spacer(minLength: XmindTheme.Spacing.xxs)
-                GalleryIconButton(icon: .fit, title: "Open full preview") { showLargePreview = true }
+                GalleryIconButton(icon: .fit, title: zh ? "打开大图预览" : "Open full preview") { showLargePreview = true }
             }
             Text(preview.sheet.root.displayTitle)
                 .font(XmindTheme.Typography.control.weight(.medium))
@@ -1124,7 +1150,7 @@ public struct TemplateGallery: View {
                     }
                     Spacer(minLength: XmindTheme.Spacing.xs)
                     Button { showLargePreview = true } label: {
-                        Label { Text("Preview") } icon: { XmindIcon(.fit, size: 18) }
+                        Label { Text(zh ? "预览" : "Preview") } icon: { XmindIcon(.fit, size: 18) }
                     }
                     .buttonStyle(GalleryControlStyle(bordered: true))
                 }
@@ -1153,31 +1179,31 @@ public struct TemplateGallery: View {
                     Text(entry.descriptor.name)
                         .font(XmindTheme.Typography.control.weight(.medium))
                         .lineLimit(1)
-                    Text("\(entry.topics) topics · \(entry.sheetCount) sheet\(entry.sheetCount == 1 ? "" : "s")")
+                    Text(zh ? "\(entry.topics) 个主题 · \(entry.sheetCount) 张画布" : "\(entry.topics) topics · \(entry.sheetCount) sheet\(entry.sheetCount == 1 ? "" : "s")")
                         .font(XmindTheme.Typography.caption)
                         .foregroundStyle(XmindTheme.secondaryText)
                         .monospacedDigit()
                 }
                 Button { showLargePreview = true } label: {
-                    Label { Text("Preview") } icon: { XmindIcon(.fit, size: 18) }
+                    Label { Text(zh ? "预览" : "Preview") } icon: { XmindIcon(.fit, size: 18) }
                 }
                 .buttonStyle(GalleryControlStyle())
-                .help("Open the full map preview (Space)")
+                .help(zh ? "打开全屏脑图预览 (Space)" : "Open the full map preview (Space)")
                 .snapshotGeometry("gallery.preview")
             } else {
-                Text(page == .recent ? "Select a mind map" : "Select a template")
+                Text(page == .recent ? (zh ? "选择一份思维导图" : "Select a mind map") : (zh ? "选择一个模板" : "Select a template"))
                     .font(XmindTheme.Typography.control)
                     .foregroundStyle(XmindTheme.secondaryText)
             }
             if selected != nil || selectedRecent != nil {
                 GalleryIconButton(icon: .star,
-                                  title: selectedIsFavorite ? "Remove from Favorites" : "Add to Favorites",
+                                  title: selectedIsFavorite ? (zh ? "取消收藏" : "Remove from Favorites") : (zh ? "加入收藏" : "Add to Favorites"),
                                   selected: selectedIsFavorite,
                                   action: toggleSelectedFavorite)
                     .snapshotGeometry("gallery.favorite")
             }
             Spacer(minLength: XmindTheme.Spacing.md)
-            Button("Blank Map", action: onBlank)
+            Button(zh ? "空白脑图" : "Blank Map", action: onBlank)
                 .buttonStyle(GalleryControlStyle(bordered: true))
                 .snapshotGeometry("gallery.footer.blank")
             if let url = selectedRecent {
@@ -1185,15 +1211,15 @@ public struct TemplateGallery: View {
                     home?.onOpenRecent(url)
                 } label: {
                     HStack(spacing: XmindTheme.Spacing.sm) {
-                        Text("Open Map").fontWeight(.medium)
+                        Text(zh ? "打开脑图" : "Open Map").fontWeight(.medium)
                         XmindIcon(.arrowRight, size: 18)
                     }
                 }
                 .buttonStyle(GalleryControlStyle(prominent: true))
-                .help("Open selected mind map (Return)")
+                .help(zh ? "打开选中的思维导图 (Return)" : "Open selected mind map (Return)")
                 .snapshotGeometry("home.document.open")
             } else if let home, page == .recent {
-                Button("Open Local File…", action: home.onOpen)
+                Button(zh ? "打开本地文件…" : "Open Local File…", action: home.onOpen)
                     .buttonStyle(GalleryControlStyle(prominent: true))
                     .snapshotGeometry("home.footer.open")
             } else {
@@ -1201,13 +1227,13 @@ public struct TemplateGallery: View {
                     if let entry = selected { create(entry) }
                 } label: {
                     HStack(spacing: XmindTheme.Spacing.sm) {
-                        Text("Create Map").fontWeight(.medium)
+                        Text(zh ? "创建脑图" : "Create Map").fontWeight(.medium)
                         XmindIcon(.arrowRight, size: 18)
                     }
                 }
                 .buttonStyle(GalleryControlStyle(prominent: true))
                 .disabled(selected == nil)
-                .help("Create map (Return)")
+                .help(zh ? "创建脑图 (Return)" : "Create map (Return)")
                 .snapshotGeometry("gallery.create")
             }
         }
@@ -1260,24 +1286,24 @@ public struct TemplateGallery: View {
 
     private var renameEditor: some View {
         VStack(alignment: .leading, spacing: XmindTheme.Spacing.lg) {
-            Text("Rename Mind Map").font(XmindTheme.Typography.heading)
-            TextField("Name", text: $renameName)
+            Text(zh ? "重命名思维导图" : "Rename Mind Map").font(XmindTheme.Typography.heading)
+            TextField(zh ? "名称" : "Name", text: $renameName)
                 .font(XmindTheme.Typography.control)
                 .textFieldStyle(.roundedBorder)
                 .focused($focus, equals: .rename)
                 .onSubmit { commitRename() }
-                .accessibilityLabel("Mind map file name")
+                .accessibilityLabel(zh ? "思维导图文件名" : "Mind map file name")
                 .snapshotGeometry("home.rename.name")
             if !validRename && !renameName.isEmpty {
-                Text("Use a name without slashes, colons, or line breaks.")
+                Text(zh ? "名称不能包含斜杠、冒号或换行符。" : "Use a name without slashes, colons, or line breaks.")
                     .font(XmindTheme.Typography.caption)
                     .foregroundStyle(XmindTheme.secondaryText)
             }
             HStack(spacing: XmindTheme.Spacing.sm) {
                 Spacer()
-                Button("Cancel") { closeOverlay() }
+                Button(zh ? "取消" : "Cancel") { closeOverlay() }
                     .buttonStyle(GalleryControlStyle(bordered: true))
-                Button("Rename") { commitRename() }
+                Button(zh ? "重命名" : "Rename") { commitRename() }
                     .buttonStyle(GalleryControlStyle(prominent: true))
                     .disabled(!validRename)
                     .snapshotGeometry("home.rename.confirm")
@@ -1303,7 +1329,7 @@ public struct TemplateGallery: View {
                         .truncationMode(.middle)
                 }
                 Spacer(minLength: XmindTheme.Spacing.sm)
-                Button("Done") { closeOverlay() }
+                Button(zh ? "完成" : "Done") { closeOverlay() }
                     .buttonStyle(GalleryControlStyle(bordered: true))
                     .keyboardShortcut(.cancelAction)
                     .snapshotGeometry("home.preview.close")
@@ -1347,21 +1373,21 @@ public struct TemplateGallery: View {
                 .keyboardShortcut("=", modifiers: .command)
                 .help("Zoom in preview (⌘+)")
                 .accessibilityLabel("Zoom in preview")
-                Button(recentPreviewZoom <= 1.001 ? "Fit" : "\(Int((recentPreviewZoom * 100).rounded()))%") {
+                Button(recentPreviewZoom <= 1.001 ? (zh ? "适应" : "Fit") : "\(Int((recentPreviewZoom * 100).rounded()))%") {
                     recentPreviewZoom = 1
                 }
                 .buttonStyle(GalleryControlStyle(bordered: true))
                 .monospacedDigit()
                 .keyboardShortcut("0", modifiers: .command)
-                .help("Fit preview (⌘0). Percentages are relative to the fitted preview.")
-                .accessibilityLabel("Fit preview")
+                .help(zh ? "适应预览 (⌘0)" : "Fit preview (⌘0). Percentages are relative to the fitted preview.")
+                .accessibilityLabel(zh ? "适应预览" : "Fit preview")
                 .accessibilityValue("\(Int((recentPreviewZoom * 100).rounded())) percent of fit")
                 Spacer(minLength: XmindTheme.Spacing.sm)
                 Text(preview.sheet.title)
                     .font(XmindTheme.Typography.caption)
                     .foregroundStyle(XmindTheme.secondaryText)
                     .lineLimit(1)
-                Button("Open Map") {
+                Button(zh ? "打开脑图" : "Open Map") {
                     closeOverlay()
                     home?.onOpenRecent(url)
                 }
@@ -1392,7 +1418,7 @@ public struct TemplateGallery: View {
                             .lineLimit(2)
                     }
                     Spacer(minLength: XmindTheme.Spacing.lg)
-                    Button("Done") { closeOverlay() }
+                    Button(zh ? "完成" : "Done") { closeOverlay() }
                         .buttonStyle(GalleryControlStyle(bordered: true))
                         .keyboardShortcut(.cancelAction)
                 }
@@ -1434,17 +1460,17 @@ public struct TemplateGallery: View {
                         .keyboardShortcut("=", modifiers: .command)
                         .help("Zoom in preview (⌘+)")
                         .accessibilityLabel("Zoom in preview")
-                    Button(previewZoom <= 1.001 ? "Fit" : "\(Int((previewZoom * 100).rounded()))%") {
+                    Button(previewZoom <= 1.001 ? (zh ? "适应" : "Fit") : "\(Int((previewZoom * 100).rounded()))%") {
                         previewZoom = 1
                     }
                     .monospacedDigit()
                     .buttonStyle(GalleryControlStyle(bordered: true))
                     .keyboardShortcut("0", modifiers: .command)
-                    .help("Fit preview (⌘0). Percentages are relative to the fitted preview.")
-                    .accessibilityLabel("Fit preview")
+                    .help(zh ? "适应预览 (⌘0)" : "Fit preview (⌘0). Percentages are relative to the fitted preview.")
+                    .accessibilityLabel(zh ? "适应预览" : "Fit preview")
                     .accessibilityValue("\(Int((previewZoom * 100).rounded())) percent of fit")
                     Spacer(minLength: XmindTheme.Spacing.sm)
-                    Text("\(preview.sheet.allTopics.count) topics · \(preview.sheet.title)")
+                    Text(zh ? "\(preview.sheet.allTopics.count) 个主题 · \(preview.sheet.title)" : "\(preview.sheet.allTopics.count) topics · \(preview.sheet.title)")
                         .font(XmindTheme.Typography.caption)
                         .foregroundStyle(XmindTheme.secondaryText)
                         .lineLimit(1)
@@ -1453,7 +1479,7 @@ public struct TemplateGallery: View {
                         closeOverlay()
                         create(entry)
                     } label: {
-                        Label { Text("Create Map") } icon: { XmindIcon(.arrowRight, size: 18) }
+                        Label { Text(zh ? "创建脑图" : "Create Map") } icon: { XmindIcon(.arrowRight, size: 18) }
                     }
                     .buttonStyle(GalleryControlStyle(prominent: true))
                 }

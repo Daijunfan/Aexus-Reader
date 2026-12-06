@@ -1588,6 +1588,48 @@ extension MapCanvas {
         resetKeyboardNavigation()
         let worldPt = camera.world(point(event))
         contextMenuWorldPoint = worldPt
+        let zh = hostSurface?.localizedChinese == true
+        func t(_ en: String, _ cn: String) -> String { zh ? cn : en }
+
+        func localizedSortTitle(_ order: TopicSortOrder) -> String {
+            guard zh else { return order.title }
+            switch order {
+            case .titleAsc: return "按标题升序 (A–Z)"
+            case .titleDesc: return "按标题降序 (Z–A)"
+            case .priority: return "按优先级"
+            case .dueDate: return "按截止日期"
+            case .progress: return "按任务进度"
+            }
+        }
+
+        func localizedSkeletonTitle(_ skeleton: Skeleton) -> String {
+            guard zh else { return skeleton.title }
+            switch skeleton {
+            case .mindmap: return "思维导图"
+            case .clockwise: return "顺时针导图"
+            case .counterclockwise: return "逆时针导图"
+            case .right: return "向右导图"
+            case .left: return "向左导图"
+            case .logic: return "向右逻辑图"
+            case .logicLeft: return "向左逻辑图"
+            case .bracket: return "向右括号图"
+            case .bracketLeft: return "向左括号图"
+            case .organization: return "组织结构图（向下）"
+            case .organizationUp: return "组织结构图（向上）"
+            case .tree: return "向右树形图"
+            case .treeLeft: return "向左树形图"
+            case .timelineHorizontal: return "水平时间轴"
+            case .timelineHorizontalUp: return "向上时间轴"
+            case .timelineHorizontalDown: return "向下时间轴"
+            case .timelineVertical: return "垂直时间轴"
+            case .fishboneRight: return "向右鱼骨图"
+            case .fishboneLeft: return "向左鱼骨图"
+            case .matrix: return "矩阵（行优先）"
+            case .matrixColumn: return "矩阵（列优先）"
+            case .treeTable: return "水平树形表格"
+            case .treeTableVertical: return "垂直树形表格"
+            }
+        }
 
         func addItem(_ menu: NSMenu, _ title: String, _ action: Selector, key: String = "", mods: NSEvent.ModifierFlags = [], obj: Any? = nil, state: NSControl.StateValue = .off) {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
@@ -1604,10 +1646,10 @@ extension MapCanvas {
             store.selectAnnotation(.callout(calloutOwnerID))
             needsDisplay = true
             let menu = NSMenu()
-            addItem(menu, "Edit Callout", #selector(menuEditAnnotation))
-            addItem(menu, "Reset Position", #selector(menuResetCalloutPosition))
+            addItem(menu, t("Edit Callout", "编辑标注"), #selector(menuEditAnnotation))
+            addItem(menu, t("Reset Position", "重置位置"), #selector(menuResetCalloutPosition))
             menu.addItem(.separator())
-            addItem(menu, "Delete Callout", #selector(menuDelete))
+            addItem(menu, t("Delete Callout", "删除标注"), #selector(menuDelete))
             return menu
         }
 
@@ -1620,105 +1662,105 @@ extension MapCanvas {
 
             if store.selection.count > 1 {
                 let menu = NSMenu()
-                addItem(menu, "Insert Boundary", #selector(menuBoundary), key: "b", mods: [.command, .shift])
-                addItem(menu, "Insert Summary", #selector(menuSummary), key: "]", mods: [.command])
+                addItem(menu, t("Insert Boundary", "插入外框"), #selector(menuBoundary), key: "b", mods: [.command, .shift])
+                addItem(menu, t("Insert Summary", "插入概要"), #selector(menuSummary), key: "]", mods: [.command])
                 if store.selection.count == 2 {
-                    addItem(menu, "Insert Relationship", #selector(menuRelationship), key: "r", mods: [.command, .shift])
+                    addItem(menu, t("Insert Relationship", "插入联系"), #selector(menuRelationship), key: "r", mods: [.command, .shift])
                 }
                 menu.addItem(.separator())
-                addItem(menu, "Cut", #selector(cut(_:)), key: "x", mods: [.command])
-                addItem(menu, "Copy", #selector(copy(_:)), key: "c", mods: [.command])
-                addItem(menu, "Delete \(store.selection.count) Topics", #selector(menuDelete))
+                addItem(menu, t("Cut", "剪切"), #selector(cut(_:)), key: "x", mods: [.command])
+                addItem(menu, t("Copy", "复制"), #selector(copy(_:)), key: "c", mods: [.command])
+                addItem(menu, t("Delete \(store.selection.count) Topics", "删除 \(store.selection.count) 个主题"), #selector(menuDelete))
                 menu.addItem(.separator())
                 if store.copiedStyle != nil {
-                    addItem(menu, "Paste Style", #selector(menuPasteStyle), key: "v", mods: [.command, .option])
+                    addItem(menu, t("Paste Style", "粘贴样式"), #selector(menuPasteStyle), key: "v", mods: [.command, .option])
                 }
-                addItem(menu, "Reset Style", #selector(menuResetStyle))
+                addItem(menu, t("Reset Style", "重置样式"), #selector(menuResetStyle))
                 return menu
             }
 
             // Single Topic Menu
             let menu = NSMenu()
             let isRoot = (id == store.sheet.root.id)
-            let insertMenu = NSMenu(title: "Insert")
-            addItem(insertMenu, "Subtopic", #selector(menuChild), key: "\t")
+            let insertMenu = NSMenu(title: t("Insert", "插入"))
+            addItem(insertMenu, t("Subtopic", "子主题"), #selector(menuChild), key: "\t")
             if !isRoot {
-                addItem(insertMenu, "Topic After", #selector(menuSibling), key: "\r")
-                addItem(insertMenu, "Topic Before", #selector(menuSiblingBefore), key: "\r", mods: [.shift])
-                addItem(insertMenu, "Parent Topic", #selector(menuParent), key: "\r", mods: [.command])
+                addItem(insertMenu, t("Topic After", "下方主题"), #selector(menuSibling), key: "\r")
+                addItem(insertMenu, t("Topic Before", "上方主题"), #selector(menuSiblingBefore), key: "\r", mods: [.shift])
+                addItem(insertMenu, t("Parent Topic", "父主题"), #selector(menuParent), key: "\r", mods: [.command])
             }
             insertMenu.addItem(.separator())
-            addItem(insertMenu, "Callout", #selector(menuCallout))
-            addItem(insertMenu, "Boundary", #selector(menuBoundary), key: "b", mods: [.command, .shift])
-            addItem(insertMenu, "Summary", #selector(menuSummary), key: "]", mods: [.command])
-            addItem(insertMenu, "Relationship", #selector(menuInteractiveRelationship), key: "r", mods: [.command, .shift])
+            addItem(insertMenu, t("Callout", "标注"), #selector(menuCallout))
+            addItem(insertMenu, t("Boundary", "外框"), #selector(menuBoundary), key: "b", mods: [.command, .shift])
+            addItem(insertMenu, t("Summary", "概要"), #selector(menuSummary), key: "]", mods: [.command])
+            addItem(insertMenu, t("Relationship", "联系"), #selector(menuInteractiveRelationship), key: "r", mods: [.command, .shift])
             insertMenu.addItem(.separator())
-            addItem(insertMenu, "Note", #selector(menuOpenPopover(_:)), obj: "notes")
-            addItem(insertMenu, "Label", #selector(menuOpenPopover(_:)), obj: "labels")
-            addItem(insertMenu, "Hyperlink", #selector(menuOpenPopover(_:)), obj: "link")
-            addItem(insertMenu, "Task", #selector(menuAddTask))
-            let insertItem = NSMenuItem(title: "Insert", action: nil, keyEquivalent: "")
+            addItem(insertMenu, t("Note", "笔记"), #selector(menuOpenPopover(_:)), obj: "notes")
+            addItem(insertMenu, t("Label", "标签"), #selector(menuOpenPopover(_:)), obj: "labels")
+            addItem(insertMenu, t("Hyperlink", "超链接"), #selector(menuOpenPopover(_:)), obj: "link")
+            addItem(insertMenu, t("Task", "任务"), #selector(menuAddTask))
+            let insertItem = NSMenuItem(title: t("Insert", "插入"), action: nil, keyEquivalent: "")
             insertItem.submenu = insertMenu
             menu.addItem(insertItem)
 
             menu.addItem(.separator())
-            addItem(menu, "Cut", #selector(cut(_:)), key: "x", mods: [.command])
-            addItem(menu, "Copy", #selector(copy(_:)), key: "c", mods: [.command])
-            let copyAsMenu = NSMenu(title: "Copy As")
-            addItem(copyAsMenu, "Copy Branch as Markdown", #selector(menuCopyBranchAs(_:)), obj: TopicClipboard.CopyFormat.markdown.rawValue)
-            addItem(copyAsMenu, "Copy Branch as Mermaid", #selector(menuCopyBranchAs(_:)), obj: TopicClipboard.CopyFormat.mermaid.rawValue)
+            addItem(menu, t("Cut", "剪切"), #selector(cut(_:)), key: "x", mods: [.command])
+            addItem(menu, t("Copy", "复制"), #selector(copy(_:)), key: "c", mods: [.command])
+            let copyAsMenu = NSMenu(title: t("Copy As", "复制为"))
+            addItem(copyAsMenu, t("Copy Branch as Markdown", "复制分支为 Markdown"), #selector(menuCopyBranchAs(_:)), obj: TopicClipboard.CopyFormat.markdown.rawValue)
+            addItem(copyAsMenu, t("Copy Branch as Mermaid", "复制分支为 Mermaid"), #selector(menuCopyBranchAs(_:)), obj: TopicClipboard.CopyFormat.mermaid.rawValue)
             copyAsMenu.addItem(.separator())
-            addItem(copyAsMenu, "Copy Branch as PNG Image (2×)", #selector(menuCopyBranchAs(_:)), obj: TopicClipboard.CopyFormat.png.rawValue)
-            addItem(copyAsMenu, "Copy Branch as SVG", #selector(menuCopyBranchAs(_:)), obj: TopicClipboard.CopyFormat.svg.rawValue)
-            let copyAsItem = NSMenuItem(title: "Copy As", action: nil, keyEquivalent: "")
+            addItem(copyAsMenu, t("Copy Branch as PNG Image (2×)", "复制分支为 PNG 图片 (2×)"), #selector(menuCopyBranchAs(_:)), obj: TopicClipboard.CopyFormat.png.rawValue)
+            addItem(copyAsMenu, t("Copy Branch as SVG", "复制分支为 SVG"), #selector(menuCopyBranchAs(_:)), obj: TopicClipboard.CopyFormat.svg.rawValue)
+            let copyAsItem = NSMenuItem(title: t("Copy As", "复制为"), action: nil, keyEquivalent: "")
             copyAsItem.submenu = copyAsMenu
             menu.addItem(copyAsItem)
-            addItem(menu, "Paste", #selector(paste(_:)), key: "v", mods: [.command])
+            addItem(menu, t("Paste", "粘贴"), #selector(paste(_:)), key: "v", mods: [.command])
             if !isRoot {
-                addItem(menu, "Duplicate", #selector(menuDuplicate), key: "d", mods: [.command])
-                addItem(menu, "Delete", #selector(menuDelete))
+                addItem(menu, t("Duplicate", "创建副本"), #selector(menuDuplicate), key: "d", mods: [.command])
+                addItem(menu, t("Delete", "删除"), #selector(menuDelete))
             }
 
             menu.addItem(.separator())
-            addItem(menu, "Copy Style", #selector(menuCopyStyle), key: "c", mods: [.command, .option])
+            addItem(menu, t("Copy Style", "复制样式"), #selector(menuCopyStyle), key: "c", mods: [.command, .option])
             if store.copiedStyle != nil {
-                addItem(menu, "Paste Style", #selector(menuPasteStyle), key: "v", mods: [.command, .option])
+                addItem(menu, t("Paste Style", "粘贴样式"), #selector(menuPasteStyle), key: "v", mods: [.command, .option])
             }
-            addItem(menu, "Reset Style", #selector(menuResetStyle))
+            addItem(menu, t("Reset Style", "重置样式"), #selector(menuResetStyle))
 
             menu.addItem(.separator())
-            addItem(menu, store.focusID == id ? "Show Full Map" : "Show Branch Only", #selector(menuToggleFocus), key: ";", mods: [.command])
+            addItem(menu, store.focusID == id ? t("Show Full Map", "显示完整导图") : t("Show Branch Only", "仅显示此分支"), #selector(menuToggleFocus), key: ";", mods: [.command])
             if let topic = store.sheet.find(id), !topic.children.isEmpty {
-                addItem(menu, topic.collapsed ? "Unfold Branch" : "Fold Branch", #selector(menuCollapse), key: "/", mods: [.command])
-                addItem(menu, "Expand All Subtopics", #selector(menuExpandSubtree))
-                addItem(menu, "Collapse All Subtopics", #selector(menuCollapseSubtree))
-                let sortMenu = NSMenu(title: "Sort Subtopics")
+                addItem(menu, topic.collapsed ? t("Unfold Branch", "展开分支") : t("Fold Branch", "折叠分支"), #selector(menuCollapse), key: "/", mods: [.command])
+                addItem(menu, t("Expand All Subtopics", "展开全部子主题"), #selector(menuExpandSubtree))
+                addItem(menu, t("Collapse All Subtopics", "折叠全部子主题"), #selector(menuCollapseSubtree))
+                let sortMenu = NSMenu(title: t("Sort Subtopics", "排序子主题"))
                 for order in TopicSortOrder.allCases {
-                    addItem(sortMenu, order.title, #selector(menuSortSubtopics(_:)), obj: order.rawValue)
+                    addItem(sortMenu, localizedSortTitle(order), #selector(menuSortSubtopics(_:)), obj: order.rawValue)
                 }
-                let sortItem = NSMenuItem(title: "Sort Subtopics", action: nil, keyEquivalent: "")
+                let sortItem = NSMenuItem(title: t("Sort Subtopics", "排序子主题"), action: nil, keyEquivalent: "")
                 sortItem.submenu = sortMenu
                 menu.addItem(sortItem)
             }
 
             if !isRoot {
                 menu.addItem(.separator())
-                addItem(menu, "Detach to Floating Topic", #selector(menuDetachFloating))
-                addItem(menu, "New Sheet from Branch", #selector(menuNewSheetFromBranch))
+                addItem(menu, t("Detach to Floating Topic", "转为自由主题"), #selector(menuDetachFloating))
+                addItem(menu, t("New Sheet from Branch", "从分支新建工作表"), #selector(menuNewSheetFromBranch))
             }
 
             menu.addItem(.separator())
-            let branchStructure = NSMenuItem(title: isRoot ? "Map Structure" : "Branch Structure", action: nil, keyEquivalent: "")
+            let branchStructure = NSMenuItem(title: isRoot ? t("Map Structure", "导图结构") : t("Branch Structure", "分支结构"), action: nil, keyEquivalent: "")
             let branchMenu = NSMenu(title: branchStructure.title)
             if !isRoot {
-                addItem(branchMenu, "Inherit Parent Structure", #selector(menuBranchStructure(_:)),
+                addItem(branchMenu, t("Inherit Parent Structure", "继承父级结构"), #selector(menuBranchStructure(_:)),
                         state: store.selectedTopic?.skeleton == nil ? .on : .off)
                 branchMenu.addItem(.separator())
             }
             for skeleton in Skeleton.allCases {
                 let sel = isRoot ? #selector(menuMapStructure(_:)) : #selector(menuBranchStructure(_:))
                 let isCurrent = isRoot ? (skeleton == store.sheet.skeleton) : (store.selectedTopic?.skeleton == skeleton)
-                addItem(branchMenu, skeleton.title, sel, obj: skeleton.rawValue, state: isCurrent ? .on : .off)
+                addItem(branchMenu, localizedSkeletonTitle(skeleton), sel, obj: skeleton.rawValue, state: isCurrent ? .on : .off)
             }
             branchStructure.submenu = branchMenu
             menu.addItem(branchStructure)
@@ -1732,11 +1774,11 @@ extension MapCanvas {
             store.selectAnnotation(.relationship(relID))
             needsDisplay = true
             let menu = NSMenu()
-            addItem(menu, "Edit Label", #selector(menuEditAnnotation))
-            addItem(menu, "Reverse Direction", #selector(menuReverseRelationship))
-            addItem(menu, "Reset Control Points", #selector(menuResetRelationshipControlPoints))
+            addItem(menu, t("Edit Label", "编辑联系文字"), #selector(menuEditAnnotation))
+            addItem(menu, t("Reverse Direction", "反转方向"), #selector(menuReverseRelationship))
+            addItem(menu, t("Reset Control Points", "重置控制点"), #selector(menuResetRelationshipControlPoints))
             menu.addItem(.separator())
-            addItem(menu, "Delete Relationship", #selector(menuDelete))
+            addItem(menu, t("Delete Relationship", "删除联系"), #selector(menuDelete))
             return menu
         }
 
@@ -1747,9 +1789,9 @@ extension MapCanvas {
             store.selectAnnotation(.summary(sumID))
             needsDisplay = true
             let menu = NSMenu()
-            addItem(menu, "Edit Summary", #selector(menuEditAnnotation))
+            addItem(menu, t("Edit Summary", "编辑概要"), #selector(menuEditAnnotation))
             menu.addItem(.separator())
-            addItem(menu, "Delete Summary", #selector(menuDelete))
+            addItem(menu, t("Delete Summary", "删除概要"), #selector(menuDelete))
             return menu
         }
 
@@ -1760,35 +1802,35 @@ extension MapCanvas {
             store.selectAnnotation(.boundary(bndID))
             needsDisplay = true
             let menu = NSMenu()
-            addItem(menu, "Edit Title", #selector(menuEditAnnotation))
+            addItem(menu, t("Edit Title", "编辑标题"), #selector(menuEditAnnotation))
             menu.addItem(.separator())
-            addItem(menu, "Delete Boundary", #selector(menuDelete))
+            addItem(menu, t("Delete Boundary", "删除外框"), #selector(menuDelete))
             return menu
         }
 
         // 6. Empty Canvas Context Menu
         let menu = NSMenu()
-        addItem(menu, "Insert Floating Topic", #selector(menuFloatingHere))
-        addItem(menu, "Paste", #selector(paste(_:)), key: "v", mods: [.command])
-        let copyMapMenu = NSMenu(title: "Copy Map As")
-        addItem(copyMapMenu, "Copy as Markdown", #selector(menuCopyMapAs(_:)), obj: TopicClipboard.CopyFormat.markdown.rawValue)
-        addItem(copyMapMenu, "Copy as Mermaid", #selector(menuCopyMapAs(_:)), obj: TopicClipboard.CopyFormat.mermaid.rawValue)
+        addItem(menu, t("Insert Floating Topic", "插入自由主题"), #selector(menuFloatingHere))
+        addItem(menu, t("Paste", "粘贴"), #selector(paste(_:)), key: "v", mods: [.command])
+        let copyMapMenu = NSMenu(title: t("Copy Map As", "复制整图为"))
+        addItem(copyMapMenu, t("Copy as Markdown", "复制为 Markdown"), #selector(menuCopyMapAs(_:)), obj: TopicClipboard.CopyFormat.markdown.rawValue)
+        addItem(copyMapMenu, t("Copy as Mermaid", "复制为 Mermaid"), #selector(menuCopyMapAs(_:)), obj: TopicClipboard.CopyFormat.mermaid.rawValue)
         copyMapMenu.addItem(.separator())
-        addItem(copyMapMenu, "Copy as PNG Image (2×)", #selector(menuCopyMapAs(_:)), obj: TopicClipboard.CopyFormat.png.rawValue)
-        addItem(copyMapMenu, "Copy as SVG", #selector(menuCopyMapAs(_:)), obj: TopicClipboard.CopyFormat.svg.rawValue)
-        let copyMapItem = NSMenuItem(title: "Copy Map As", action: nil, keyEquivalent: "")
+        addItem(copyMapMenu, t("Copy as PNG Image (2×)", "复制为 PNG 图片 (2×)"), #selector(menuCopyMapAs(_:)), obj: TopicClipboard.CopyFormat.png.rawValue)
+        addItem(copyMapMenu, t("Copy as SVG", "复制为 SVG"), #selector(menuCopyMapAs(_:)), obj: TopicClipboard.CopyFormat.svg.rawValue)
+        let copyMapItem = NSMenuItem(title: t("Copy Map As", "复制整图为"), action: nil, keyEquivalent: "")
         copyMapItem.submenu = copyMapMenu
         menu.addItem(copyMapItem)
         menu.addItem(.separator())
-        addItem(menu, "Fit Map", #selector(menuFit), key: "0", mods: [.command])
-        addItem(menu, "Center Map", #selector(menuCenterMap))
-        addItem(menu, "Actual Size (100%)", #selector(menuActualSize), key: "0", mods: [.command, .shift])
+        addItem(menu, t("Fit Map", "适应窗口"), #selector(menuFit), key: "0", mods: [.command])
+        addItem(menu, t("Center Map", "居中导图"), #selector(menuCenterMap))
+        addItem(menu, t("Actual Size (100%)", "实际大小 (100%)"), #selector(menuActualSize), key: "0", mods: [.command, .shift])
         menu.addItem(.separator())
-        addItem(menu, "Expand All", #selector(menuExpandAll))
-        addItem(menu, "Collapse All", #selector(menuCollapseAll))
+        addItem(menu, t("Expand All", "展开全部"), #selector(menuExpandAll))
+        addItem(menu, t("Collapse All", "折叠全部"), #selector(menuCollapseAll))
         if store.focusID != nil {
             menu.addItem(.separator())
-            addItem(menu, "Show Full Map", #selector(menuShowFullMap))
+            addItem(menu, t("Show Full Map", "显示完整导图"), #selector(menuShowFullMap))
         }
         return menu
     }

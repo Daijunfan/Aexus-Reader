@@ -779,8 +779,8 @@ public struct OutlineView: View {
                         OutlineTaskCheckbox(completed: row.isTaskCompleted, progress: row.progress ?? 0)
                     }
                     .buttonStyle(.plain)
-                    .help(row.isTaskCompleted ? "Mark task incomplete" : "Mark task complete")
-                    .accessibilityLabel(row.isTaskCompleted ? "Task complete" : "Task incomplete")
+                    .help(row.isTaskCompleted ? (zh ? "标记为未完成" : "Mark task incomplete") : (zh ? "标记为已完成" : "Mark task complete"))
+                    .accessibilityLabel(row.isTaskCompleted ? (zh ? "任务已完成" : "Task complete") : (zh ? "任务未完成" : "Task incomplete"))
                 }
 
                 // Inline Sticker
@@ -883,8 +883,8 @@ public struct OutlineView: View {
                                 .overlay {
                                     Capsule().strokeBorder(XmindTheme.border.opacity(0.6), lineWidth: 0.5)
                                 }
-                                .help("Contains LaTeX equation")
-                                .accessibilityLabel("Equation")
+                                .help(zh ? "包含 LaTeX 公式" : "Contains LaTeX equation")
+                                .accessibilityLabel(zh ? "公式" : "Equation")
                         }
 
                         // Compact Image badge
@@ -898,8 +898,8 @@ public struct OutlineView: View {
                                 .overlay {
                                     Capsule().strokeBorder(XmindTheme.border.opacity(0.6), lineWidth: 0.5)
                                 }
-                                .help("Contains image")
-                                .accessibilityLabel("Image")
+                                .help(zh ? "包含图片" : "Contains image")
+                                .accessibilityLabel(zh ? "图片" : "Image")
                         }
 
                         // Clickable Notes toggle icon
@@ -916,8 +916,8 @@ public struct OutlineView: View {
                                     )
                             }
                             .buttonStyle(.plain)
-                            .help("Toggle inline notes")
-                            .accessibilityLabel("Toggle inline notes")
+                            .help(zh ? "展开或收起内联笔记" : "Toggle inline notes")
+                            .accessibilityLabel(zh ? "展开或收起内联笔记" : "Toggle inline notes")
                         }
 
                         // Clickable Hyperlink badge
@@ -938,7 +938,7 @@ public struct OutlineView: View {
                             }
                             .buttonStyle(.plain)
                             .help(link)
-                            .accessibilityLabel("Open link \(hyperlinkDisplayLabel(link))")
+                            .accessibilityLabel(zh ? "打开链接 \(hyperlinkDisplayLabel(link))" : "Open link \(hyperlinkDisplayLabel(link))")
                         }
 
                         // Interactive Label chips
@@ -959,7 +959,7 @@ public struct OutlineView: View {
                                     }
                             }
                             .buttonStyle(.plain)
-                            .help("Edit labels")
+                            .help(zh ? "编辑标签" : "Edit labels")
                         }
                         .popover(isPresented: Binding(
                             get: { labelEditorRowID == row.id },
@@ -1240,7 +1240,7 @@ public struct OutlineView: View {
                     .padding(.vertical, 5)
                     .background(XmindTheme.controlFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                     .onSubmit { addLabel(to: row.id) }
-                Button("Add") { addLabel(to: row.id) }
+                Button(zh ? "添加" : "Add") { addLabel(to: row.id) }
                     .buttonStyle(DetailActionStyle())
                     .disabled(newLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }

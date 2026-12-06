@@ -288,10 +288,17 @@ final class V11CodecParityTests: XCTestCase {
         sheet.skeleton = .organization
         let book = Workbook(sheets: [sheet])
 
-        // Mermaid respects Org Chart -> flowchart TD
+        // Mermaid exports standard `mindmap` with skeleton directive and round-trips losslessly
         let mmdURL = folder.appendingPathComponent("org.mmd")
         try XmindExport.write(book, format: "mermaid", to: mmdURL)
-        XCTAssertTrue(try String(contentsOf: mmdURL, encoding: .utf8).hasPrefix("flowchart TD\n"))
+        let mmdText = try String(contentsOf: mmdURL, encoding: .utf8)
+        XCTAssertTrue(mmdText.contains("mindmap\n"))
+        XCTAssertTrue(mmdText.contains("%% skeleton: org"))
+        let fromMMD = try XmindArchive.importFile(url: mmdURL)
+        XCTAssertEqual(fromMMD.sheets[0].root.title, "Product")
+        XCTAssertEqual(fromMMD.sheets[0].root.children.map(\.title), ["Design", "Engineering"])
+        XCTAssertEqual(fromMMD.sheets[0].root.children.first?.children.map(\.title), ["Wireframes"])
+        XCTAssertEqual(fromMMD.sheets[0].skeleton, .organization)
 
         // HTML & CSV export
         let htmlURL = folder.appendingPathComponent("map.html")

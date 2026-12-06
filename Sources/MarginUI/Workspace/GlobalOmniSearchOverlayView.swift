@@ -779,6 +779,7 @@ public struct GlobalOmniSearchOverlayView: View {
                                 } label: {
                                     OmniSearchRowView(
                                         item: item,
+                                        query: query,
                                         isSelected: index == resolvedIndex,
                                         palette: palette
                                     )
@@ -799,7 +800,20 @@ public struct GlobalOmniSearchOverlayView: View {
                                 }
                             }
                         }
-                        .padding(.vertical, MarginTokens.Spacing.xxs)
+                        .padding(.top, MarginTokens.Spacing.xxs)
+                        .padding(.bottom, 12)
+                    }
+                    .overlay(alignment: .bottom) {
+                        LinearGradient(
+                            colors: [
+                                palette.cardBackground.color.opacity(0),
+                                palette.cardBackground.color.opacity(0.92)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 14)
+                        .allowsHitTesting(false)
                     }
                     .onAppear {
                         if let selectedResultID {
@@ -922,7 +936,11 @@ public struct GlobalOmniSearchOverlayView: View {
                             .frame(width: 3)
                     }
 
-                    Self.highlightedText(from: item.snippet, palette: palette)
+                    Self.highlightedText(
+                        from: Self.deduplicatedSnippet(item.snippet, title: item.title),
+                        query: query,
+                        palette: palette
+                    )
                         .font(MarginTokens.Typography.shelfItemTitle)
                         .lineSpacing(MarginTokens.Spacing.xxs)
                         .fixedSize(horizontal: false, vertical: true)
@@ -2022,32 +2040,224 @@ public struct GlobalOmniSearchOverlayView: View {
             .replacingOccurrences(of: "\n", with: " ")
     }
 
-    static func highlightedText(from raw: String, palette: MarginThemePalette) -> Text {
-        let clean = ClozeMarkupProjection.strip(raw)
-        guard clean.contains("【") && clean.contains("】") else {
-            return Text(clean).foregroundColor(palette.secondaryText.color)
+    /// Extracts normalized search terms from a user query (splitting whitespace/punctuation
+    /// and stripping FTS5 operators) for precise substring highlighting without whole-sentence CJK overflow.
+    nonisolated static func highlightTerms(from query: String) -> [String] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let withoutLeadingHash = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+        let ftsOperators: Set<String> = ["and", "or", "not", "near"]
+        var terms: [String] = []
+        var current = ""
+
+        func flush() {
+            let cleaned = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            current = ""
+            guard !cleaned.isEmpty else { return }
+            if ftsOperators.contains(cleaned.lowercased()) { return }
+            // Strip field prefix like "title:foo" -> "foo"
+            if let colon = cleaned.firstIndex(of: ":"), colon < cleaned.index(before: cleaned.endIndex) {
+                let value = String(cleaned[cleaned.index(after: colon)...])
+                if !value.isEmpty { terms.append(value) }
+                return
+            }
+            terms.append(cleaned)
         }
-        var combined = Text("")
+
+        for ch in withoutLeadingHash {
+            if ch.isWhitespace || "\"'()*^".contains(ch) {
+                flush()
+            } else {
+                current.append(ch)
+            }
+        }
+        flush()
+
+        var seen = Set<String>()
+        return terms
+            .filter { seen.insert($0.lowercased()).inserted }
+            .sorted { $0.count > $1.count }
+    }
+
+    /// Removes raw FTS5 `【`/`】` markers and deduplicates repeated title/body or cloze/original sentences.
+    nonisolated static func deduplicatedSnippet(_ raw: String, title: String = "") -> String {
+        let stripped = ClozeMarkupProjection.strip(raw)
+            .replacingOccurrences(of: "【", with: "")
+            .replacingOccurrences(of: "】", with: "")
+        let rawLines = stripped
+            .components(separatedBy: .newlines)
+            .map {
+                $0.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            .filter { !$0.isEmpty }
+
+        var uniqueLines: [String] = []
+        var seenLines = Set<String>()
+        for line in rawLines {
+            let key = line.lowercased()
+            if seenLines.insert(key).inserted {
+                uniqueLines.append(line)
+            }
+        }
+
+        var joined = uniqueLines.joined(separator: " ")
+        joined = joined
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !joined.isEmpty else { return "" }
+
+        // Deduplicate exact doubled string: "A A" or "A · A"
+        let words = joined.split(separator: " ", omittingEmptySubsequences: true)
+        if words.count >= 2 && words.count.isMultiple(of: 2) {
+            let half = words.count / 2
+            let firstHalf = words[0..<half].joined(separator: " ")
+            let secondHalf = words[half..<words.count].joined(separator: " ")
+            if firstHalf.caseInsensitiveCompare(secondHalf) == .orderedSame {
+                joined = firstHalf
+            }
+        }
+
+        // Deduplicate repeated sentences separated by Chinese/English sentence terminators.
+        var segments: [String] = []
+        var current = ""
+        let terminators: Set<Character> = ["。", "！", "？", ";", "；"]
+        for ch in joined {
+            current.append(ch)
+            if terminators.contains(ch) {
+                segments.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            }
+        }
+        let trailing = current.trimmingCharacters(in: .whitespaces)
+        if !trailing.isEmpty {
+            segments.append(trailing)
+        }
+        if segments.count > 1 {
+            var seenSegs = Set<String>()
+            var dedupedSegs: [String] = []
+            for seg in segments {
+                let norm = seg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if norm.count >= 4 {
+                    if seenSegs.insert(norm).inserted {
+                        dedupedSegs.append(seg)
+                    }
+                } else {
+                    dedupedSegs.append(seg)
+                }
+            }
+            joined = dedupedSegs.joined(separator: " ")
+        }
+
+        // If title is duplicated verbatim at the start of snippet alongside body, remove the redundant prefix.
+        let cleanTitle = ClozeMarkupProjection.strip(title)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty, cleanTitle.count >= 2 {
+            let doubledTitle = "\(cleanTitle) \(cleanTitle)"
+            if joined.lowercased().hasPrefix(doubledTitle.lowercased()) {
+                joined = String(joined.dropFirst(cleanTitle.count + 1))
+            }
+        }
+
+        return joined
+    }
+
+    /// Splits cleaned text into highlighted and non-highlighted segments using precise query-term matching.
+    nonisolated static func highlightSegments(in raw: String, query: String) -> [(text: String, isHighlighted: Bool)] {
+        let clean = ClozeMarkupProjection.strip(raw)
+        let stripped = clean
+            .replacingOccurrences(of: "【", with: "")
+            .replacingOccurrences(of: "】", with: "")
+        guard !stripped.isEmpty else { return [] }
+
+        let terms = highlightTerms(from: query)
+        if !terms.isEmpty {
+            var matchedRanges: [Range<String.Index>] = []
+            for term in terms {
+                var searchStart = stripped.startIndex
+                while searchStart < stripped.endIndex,
+                      let range = stripped.range(of: term, options: .caseInsensitive, range: searchStart..<stripped.endIndex) {
+                    matchedRanges.append(range)
+                    searchStart = range.upperBound
+                }
+            }
+            if matchedRanges.isEmpty {
+                return [(stripped, false)]
+            }
+            matchedRanges.sort { lhs, rhs in
+                if lhs.lowerBound != rhs.lowerBound { return lhs.lowerBound < rhs.lowerBound }
+                return lhs.upperBound > rhs.upperBound
+            }
+            var merged: [Range<String.Index>] = []
+            for range in matchedRanges {
+                if let last = merged.last, range.lowerBound <= last.upperBound {
+                    let upper = max(last.upperBound, range.upperBound)
+                    merged[merged.count - 1] = last.lowerBound..<upper
+                } else {
+                    merged.append(range)
+                }
+            }
+
+            var result: [(String, Bool)] = []
+            var cursor = stripped.startIndex
+            for range in merged {
+                if cursor < range.lowerBound {
+                    result.append((String(stripped[cursor..<range.lowerBound]), false))
+                }
+                result.append((String(stripped[range]), true))
+                cursor = range.upperBound
+            }
+            if cursor < stripped.endIndex {
+                result.append((String(stripped[cursor..<stripped.endIndex]), false))
+            }
+            return result
+        }
+
+        // Legacy fallback when no query is provided and explicit `【...】` markers exist.
+        guard clean.contains("【") && clean.contains("】") else {
+            return [(stripped, false)]
+        }
+        var result: [(String, Bool)] = []
         var remainder = clean[...]
         while let openIdx = remainder.firstIndex(of: "【") {
             let before = remainder[..<openIdx]
             if !before.isEmpty {
-                combined = combined + Text(String(before)).foregroundColor(palette.secondaryText.color)
+                result.append((String(before), false))
             }
             let afterOpen = remainder[remainder.index(after: openIdx)...]
             if let closeIdx = afterOpen.firstIndex(of: "】") {
                 let match = afterOpen[..<closeIdx]
-                combined = combined + Text(String(match))
-                    .fontWeight(.bold)
-                    .foregroundColor(palette.accent.color)
+                if !match.isEmpty {
+                    result.append((String(match), true))
+                }
                 remainder = afterOpen[afterOpen.index(after: closeIdx)...]
             } else {
-                combined = combined + Text(String(remainder[openIdx...])).foregroundColor(palette.secondaryText.color)
+                result.append((String(remainder[openIdx...]), false))
                 remainder = remainder[remainder.endIndex...]
             }
         }
         if !remainder.isEmpty {
-            combined = combined + Text(String(remainder)).foregroundColor(palette.secondaryText.color)
+            result.append((String(remainder), false))
+        }
+        return result
+    }
+
+    static func highlightedText(from raw: String, query: String = "", palette: MarginThemePalette) -> Text {
+        let segments = highlightSegments(in: raw, query: query)
+        guard !segments.isEmpty else {
+            return Text("").foregroundColor(palette.secondaryText.color)
+        }
+        var combined = Text("")
+        for segment in segments {
+            if segment.isHighlighted {
+                combined = combined + Text(segment.text)
+                    .fontWeight(.bold)
+                    .foregroundColor(palette.accent.color)
+            } else {
+                combined = combined + Text(segment.text)
+                    .foregroundColor(palette.secondaryText.color)
+            }
         }
         return combined
     }
@@ -2226,15 +2436,14 @@ private struct MN4OmniPreviewActionButton: View {
 
 private struct OmniSearchRowView: View {
     let item: OmniSearchItem
+    let query: String
     let isSelected: Bool
     let palette: MarginThemePalette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered: Bool = false
 
     private var normalizedSnippet: String {
-        item.snippet
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        GlobalOmniSearchOverlayView.deduplicatedSnippet(item.snippet, title: item.title)
     }
 
     var body: some View {
@@ -2260,7 +2469,7 @@ private struct OmniSearchRowView: View {
 
                 let snippet = normalizedSnippet
                 if !snippet.isEmpty {
-                    GlobalOmniSearchOverlayView.highlightedText(from: snippet, palette: palette)
+                    GlobalOmniSearchOverlayView.highlightedText(from: snippet, query: query, palette: palette)
                         .font(MarginTokens.Typography.subbarTitle)
                         .lineLimit(2)
                         .truncationMode(.tail)

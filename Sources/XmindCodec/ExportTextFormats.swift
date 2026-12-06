@@ -411,66 +411,9 @@ enum ExportTextFormats {
     }
 
     static func mermaid(_ book: Workbook) -> String {
-        // Respect sheet structure direction: Org Chart uses TD/BT, left-directed uses RL, default LR.
-        let direction: String
-        if let first = book.sheets.first {
-            switch first.skeleton {
-            case .organization, .timelineVertical, .treeTableVertical: direction = "TD"
-            case .organizationUp: direction = "BT"
-            case .left, .logicLeft, .bracketLeft, .treeLeft, .fishboneLeft: direction = "RL"
-            default: direction = "LR"
-            }
-        } else {
-            direction = "LR"
-        }
-        // Stable ASCII IDs make arbitrary Unicode titles and duplicate topic titles safe.
-        var out = "flowchart \(direction)\n"
-        for (sheetIndex, sheet) in book.sheets.enumerated() {
-            if book.sheets.count > 1 { out += "  subgraph s\(sheetIndex)[\"\(mermaidLabel(sheet.title))\"]\n" }
-            let all = sheet.allTopics
-            var ids: [UUID: String] = [:]
-            for (index, topic) in all.enumerated() {
-                let id = "s\(sheetIndex)n\(index)"
-                ids[topic.id] = id
-                out += "    \(id)[\"\(mermaidLabel(topic.displayTitle))\"]\n"
-            }
-            for topic in all {
-                guard let id = ids[topic.id] else { continue }
-                for child in topic.children {
-                    if let childID = ids[child.id] { out += "    \(id) --> \(childID)\n" }
-                }
-            }
-            for relationship in sheet.relationships {
-                if let a = ids[relationship.source], let b = ids[relationship.target] {
-                    if relationship.title.isEmpty {
-                        out += "    \(a) -.-> \(b)\n"
-                    } else {
-                        out += "    \(a) -.->|\"\(mermaidLabel(relationship.title))\"| \(b)\n"
-                    }
-                }
-            }
-            if book.sheets.count > 1 { out += "  end\n" }
-        }
-        return out
-    }
-
-    private static func mermaidLabel(_ input: String) -> String {
-        var out = ""
-        for c in input {
-            switch c {
-            case "\"": out += "#quot;"
-            case "#": out += "#35;"
-            case "&": out += "#38;"
-            case "<": out += "#60;"
-            case ">": out += "#62;"
-            case "[": out += "#91;"
-            case "]": out += "#93;"
-            case "|": out += "#124;"
-            case "\\": out += "#92;"
-            default: out += c.isNewline ? "<br/>" : String(c)
-            }
-        }
-        return out.isEmpty ? " " : out
+        // Use standard Mermaid `mindmap` syntax matching Live Code and `importMermaid`
+        // so `export --format mermaid` -> `import --format mermaid` round-trips losslessly.
+        MindCodeDSL.serialize(book, language: .mermaid)
     }
 
     static func xml(_ input: String) -> String {

@@ -221,7 +221,9 @@ final class LiveCodeController: ObservableObject, WorkspaceLiveCodeOwner {
         if result.sheets.count > 1 {
             diags.append(MindCodeDiagnostic(
                 line: 1,
-                message: "Multi-sheet separator (---) applies on File > Import; Live Code edits the active sheet only.",
+                message: XmindTheme.systemPrefersChinese
+                    ? "多工作表分隔符 (---) 仅在「文件 > 导入」时生效；实时代码仅编辑当前工作表。"
+                    : "Multi-sheet separator (---) applies on File > Import; Live Code edits the active sheet only.",
                 isError: false
             ))
         }
@@ -469,10 +471,21 @@ enum MindCodeSyntaxHighlighter {
                     mermaidBracket: rgb(0xFBBF24),
                     mermaidIcon: rgb(0xC084FC),
                     editorBackground: surface.map { rgba($0.panel, forceOpaque: true) } ?? rgb(0x1D1F25),
-                    gutterBackground: surface.map { rgba($0.chrome, forceOpaque: true) } ?? rgb(0x181A1F),
-                    gutterDivider: surface.map { rgba($0.separator) } ?? rgb(0x2B2E36),
-                    gutterNumber: rgb(0x7D8596),
-                    gutterActiveNumber: rgb(0xCFD6E4)
+                    gutterBackground: surface.map {
+                        let c = $0.chrome
+                        return NSColor(
+                            srgbRed: max(0, c.r * 0.86),
+                            green: max(0, c.g * 0.86),
+                            blue: max(0, c.b * 0.88),
+                            alpha: 1.0
+                        )
+                    } ?? rgb(0x15171C),
+                    gutterDivider: surface.map {
+                        let s = $0.separator
+                        return NSColor(srgbRed: min(1, s.r + 0.12), green: min(1, s.g + 0.12), blue: min(1, s.b + 0.14), alpha: max(0.75, s.a))
+                    } ?? rgb(0x343944),
+                    gutterNumber: rgb(0x8A93A6),
+                    gutterActiveNumber: rgb(0xDCE2EE)
                 )
             } else {
                 return Palette(
@@ -780,7 +793,8 @@ private final class MindCodeLineNumberGutterView: NSView {
         dirtyRect.fill()
 
         palette.gutterDivider.setFill()
-        NSRect(x: bounds.maxX - 0.5, y: dirtyRect.minY, width: 0.5, height: dirtyRect.height).fill()
+        let dividerW: CGFloat = isDark ? 1.0 : 0.5
+        NSRect(x: bounds.maxX - dividerW, y: dirtyRect.minY, width: dividerW, height: dirtyRect.height).fill()
 
         guard let textView,
               let layoutManager = textView.layoutManager,
@@ -1143,6 +1157,7 @@ private struct MindCodeTextView: NSViewRepresentable {
     @Binding var text: String
     let language: MindCodeLanguage
     let surface: XmindSurfacePalette?
+    let zh: Bool
     let onBindTextView: (NSTextView?) -> Void
     let onUserEdit: (String) -> Void
     let onEndEditing: () -> Void
@@ -1213,7 +1228,7 @@ private struct MindCodeTextView: NSViewRepresentable {
             guard let coordinator, let textView else { return }
             coordinator.handleCommittedTextChange(textView)
         }
-        textView.setAccessibilityLabel("Live Code Editor")
+        textView.setAccessibilityLabel(zh ? "实时代码编辑器" : "Live Code Editor")
         textView.setAccessibilityIdentifier("livecode.editor")
 
         scrollView.documentView = textView
@@ -1424,6 +1439,7 @@ struct LiveCodeSplitDivider: View {
     @State private var dragging = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.xmindSurfacePalette) private var surface
+    @Environment(\.xmindLocalizedChinese) private var zh
 
     var body: some View {
         Rectangle()
@@ -1465,7 +1481,7 @@ struct LiveCodeSplitDivider: View {
                 )
             }
             .zIndex(5)
-            .accessibilityLabel("Resize code editor")
+            .accessibilityLabel(zh ? "调整代码编辑器宽度" : "Resize code editor")
     }
 }
 
@@ -1602,6 +1618,7 @@ struct LiveCodeEditorPane: View {
                 ),
                 language: controller.language,
                 surface: surface,
+                zh: zh,
                 onBindTextView: { controller.activeTextView = $0 },
                 onUserEdit: { controller.userDidEditCode($0, store: store) },
                 onEndEditing: { controller.flushPendingSync(store: store) },
@@ -1626,6 +1643,7 @@ struct LiveCodeEditorPane: View {
     private var headerBar: some View {
         let compactHeader = paneWidth < 470
         let narrowHeader = paneWidth < 370
+        let ultraNarrowHeader = paneWidth < 315
         return HStack(spacing: narrowHeader ? 4 : 6) {
             languageSegment(compact: compactHeader, narrow: narrowHeader)
                 .fixedSize(horizontal: true, vertical: false)
@@ -1639,14 +1657,14 @@ struct LiveCodeEditorPane: View {
                     }
                 }
             }) {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Text(zh ? "示例" : "Examples")
                         .font(.system(size: 11.5, weight: .medium))
                         .lineLimit(1)
                     XmindIcon(.chevronDown, size: 9)
                 }
                 .foregroundStyle(surface.primaryText)
-                .padding(.horizontal, narrowHeader ? 6 : 8)
+                .padding(.horizontal, ultraNarrowHeader ? 5 : (narrowHeader ? 6 : 8))
                 .frame(height: 24)
                 .background(surface.controlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay {
@@ -1669,7 +1687,7 @@ struct LiveCodeEditorPane: View {
                     }
                 }
                 .foregroundStyle(surface.primaryText)
-                .padding(.horizontal, narrowHeader ? 6 : 8)
+                .padding(.horizontal, ultraNarrowHeader ? 5 : (narrowHeader ? 6 : 8))
                 .frame(height: 24)
                 .background(surface.controlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay {
@@ -1683,10 +1701,10 @@ struct LiveCodeEditorPane: View {
 
             Spacer(minLength: 2)
 
-            syncDiagnosticsPill(compact: compactHeader, narrow: narrowHeader)
+            syncDiagnosticsPill(compact: compactHeader, narrow: narrowHeader, ultraNarrow: ultraNarrowHeader)
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, narrowHeader ? 8 : 10)
+        .padding(.horizontal, ultraNarrowHeader ? 6 : (narrowHeader ? 8 : 10))
         .frame(height: 36)
         .background(surface.chrome.opacity(0.85))
     }
@@ -1735,29 +1753,32 @@ struct LiveCodeEditorPane: View {
     }
 
     @ViewBuilder
-    private func syncDiagnosticsPill(compact: Bool, narrow: Bool) -> some View {
+    private func syncDiagnosticsPill(compact: Bool, narrow: Bool, ultraNarrow: Bool = false) -> some View {
         let syncWord = zh ? (controller.isSynced ? "已同步" : "同步中…") : (controller.isSynced ? "Synced" : "Syncing…")
         let fullStatus = zh
             ? "\(controller.topicCount) 个主题 · \(syncWord)"
             : "\(controller.topicCount) \(controller.topicCount == 1 ? "topic" : "topics") · \(syncWord)"
         if controller.diagnostics.isEmpty {
             let pillText: String = {
+                if ultraNarrow { return "" }
                 if zh { return syncWord }
                 if narrow { return "\(controller.topicCount)" }
                 if compact { return "\(controller.topicCount) \(controller.topicCount == 1 ? "topic" : "topics")" }
                 return fullStatus
             }()
-            HStack(spacing: 5) {
+            HStack(spacing: pillText.isEmpty ? 0 : 5) {
                 Circle()
                     .fill(Color(red: 0.133, green: 0.773, blue: 0.369))
                     .frame(width: 6.5, height: 6.5)
-                Text(pillText)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(surface.secondaryText)
-                    .monospacedDigit()
-                    .lineLimit(1)
+                if !pillText.isEmpty {
+                    Text(pillText)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(surface.secondaryText)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
             }
-            .padding(.horizontal, narrow ? 7 : 8)
+            .padding(.horizontal, pillText.isEmpty ? 6 : (narrow ? 7 : 8))
             .frame(height: 22)
             .background(surface.controlFill, in: Capsule())
             .help(fullStatus)
@@ -1826,6 +1847,15 @@ struct LiveCodeEditorPane: View {
     private var footerBar: some View {
         let compactFooter = paneWidth < 420
         let narrowFooter = paneWidth < 330
+        let ultraNarrowFooter = paneWidth < 295
+        let isDarkSurface = surface?.isDark == true
+        let copyImageForeground = isDarkSurface
+            ? Color(red: 0.56, green: 0.79, blue: 1.0)
+            : surface.selection
+        let copyImageBackground = isDarkSurface
+            ? surface.selection.opacity(0.24)
+            : surface.selectionSurface
+        let copyImageBorder = surface.selection.opacity(isDarkSurface ? 0.50 : 0.28)
         return HStack(spacing: narrowFooter ? 4 : 6) {
             Button {
                 MindCodeClipboard.copyText(controller.code)
@@ -1835,14 +1865,16 @@ struct LiveCodeEditorPane: View {
                 HStack(spacing: 4) {
                     XmindIcon(controller.copiedCodeFlash ? .check : .copy, size: 13)
                         .foregroundStyle(controller.copiedCodeFlash ? Color(red: 0.086, green: 0.639, blue: 0.290) : surface.primaryText)
-                    Text(controller.copiedCodeFlash
-                         ? (zh ? "已复制" : "Copied")
-                         : (zh ? (compactFooter ? "复制" : "复制代码") : (compactFooter ? "Copy" : "Copy Code")))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
+                    if !ultraNarrowFooter {
+                        Text(controller.copiedCodeFlash
+                             ? (zh ? "已复制" : "Copied")
+                             : (zh ? (compactFooter ? "复制" : "复制代码") : (compactFooter ? "Copy" : "Copy Code")))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
+                    }
                 }
                 .foregroundStyle(surface.primaryText)
-                .padding(.horizontal, narrowFooter ? 6 : 9)
+                .padding(.horizontal, ultraNarrowFooter ? 6 : (narrowFooter ? 6 : 9))
                 .frame(height: 26)
                 .background(surface.controlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay {
@@ -1860,16 +1892,16 @@ struct LiveCodeEditorPane: View {
                 HStack(spacing: 4) {
                     XmindIcon(.copyImage, size: 13)
                     Text(narrowFooter ? "PNG" : (zh ? (compactFooter ? "图片" : "复制图片") : (compactFooter ? "Image" : "Copy Image")))
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
                 }
-                .foregroundStyle(surface.selection)
-                .padding(.horizontal, narrowFooter ? 6 : 9)
+                .foregroundStyle(copyImageForeground)
+                .padding(.horizontal, ultraNarrowFooter ? 6 : (narrowFooter ? 6 : 9))
                 .frame(height: 26)
-                .background(surface.selectionSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(copyImageBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(surface.selection.opacity(0.28), lineWidth: XmindTheme.hairline(for: displayScale))
+                        .strokeBorder(copyImageBorder, lineWidth: XmindTheme.hairline(for: displayScale))
                 }
             }
             .buttonStyle(XmindPressStyle())
@@ -1893,7 +1925,7 @@ struct LiveCodeEditorPane: View {
                     XmindIcon(.chevronDown, size: 9)
                 }
                 .foregroundStyle(surface.primaryText)
-                .padding(.horizontal, narrowFooter ? 6 : 8)
+                .padding(.horizontal, ultraNarrowFooter ? 5 : (narrowFooter ? 6 : 8))
                 .frame(height: 26)
                 .background(surface.controlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay {
@@ -1922,13 +1954,15 @@ struct LiveCodeEditorPane: View {
             }) {
                 HStack(spacing: 4) {
                     XmindIcon(.export, size: 13)
-                    Text(zh ? "导出" : "Export")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
+                    if !ultraNarrowFooter {
+                        Text(zh ? "导出" : "Export")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
+                    }
                     XmindIcon(.chevronDown, size: 9)
                 }
                 .foregroundStyle(surface.primaryText)
-                .padding(.horizontal, narrowFooter ? 6 : 9)
+                .padding(.horizontal, ultraNarrowFooter ? 6 : (narrowFooter ? 6 : 9))
                 .frame(height: 26)
                 .background(surface.controlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay {
@@ -1939,7 +1973,7 @@ struct LiveCodeEditorPane: View {
             .fixedSize(horizontal: true, vertical: false)
             .help(zh ? "保存代码文件或导出脑图" : "Save code or export mind map")
         }
-        .padding(.horizontal, narrowFooter ? 8 : 10)
+        .padding(.horizontal, ultraNarrowFooter ? 6 : (narrowFooter ? 8 : 10))
         .frame(height: 38)
         .background(surface.chrome.opacity(0.85))
     }
@@ -1952,6 +1986,7 @@ struct WorkspaceToastPill: View {
     let message: String
     @Environment(\.displayScale) private var displayScale
     @Environment(\.xmindSurfacePalette) private var surface
+    @Environment(\.xmindLocalizedChinese) private var zh
 
     var body: some View {
         HStack(spacing: 6) {

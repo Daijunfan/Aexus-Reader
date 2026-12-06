@@ -471,11 +471,11 @@ public struct PresentationView: View {
                         .frame(minWidth: 52, minHeight: XmindTheme.Metrics.minimumHitTarget)
                 }
                 .buttonStyle(PresentationControlStyle())
-                .help("Actual size — ⇧⌘0")
-                .accessibilityLabel("Actual size")
+                .help(zh ? "实际大小 — ⇧⌘0" : "Actual size — ⇧⌘0")
+                .accessibilityLabel(zh ? "实际大小" : "Actual size")
                 .accessibilityValue(zoomLabel)
 
-                PresentationIconButton("Zoom in — ⌘+", icon: .plus) {
+                PresentationIconButton(zh ? "放大 — ⌘+" : "Zoom in — ⌘+", icon: .plus) {
                     CanvasZoom.perform(.zoomIn, in: store)
                 }
                 .disabled(store.zoom >= CanvasZoom.maximumScale)
@@ -483,7 +483,7 @@ public struct PresentationView: View {
 
             PresentationControlDivider()
 
-            PresentationIconButton("Fit whole map — ⌘0", icon: .fit) {
+            PresentationIconButton(zh ? "适应全图 — ⌘0" : "Fit whole map — ⌘0", icon: .fit) {
                 CanvasZoom.perform(.fit, in: store)
             }
         }
@@ -526,7 +526,7 @@ public struct PresentationView: View {
                 }
             }
 
-            PresentationIconButton("Reset focus timer", icon: .reset) {
+            PresentationIconButton(zh ? "重置专注计时器" : "Reset focus timer", icon: .reset) {
                 zenElapsed = 0
                 if zenStarted != nil { zenStarted = Date() }
             }
@@ -727,7 +727,7 @@ public struct PresentationView: View {
                             .snapshotGeometry("pitch.blackout.resume")
                             .padding(.bottom, 12)
                         }
-                        .accessibilityLabel("Presentation paused on black screen")
+                        .accessibilityLabel(zh ? "演说已暂停（黑屏）" : "Presentation paused on black screen")
                         .snapshotGeometry("pitch.blackout")
                         .transition(.opacity)
                 }
@@ -1480,7 +1480,7 @@ public struct PresentationView: View {
                 restorePitchFocus()
             }
 
-            PresentationIconButton("Reset presentation timer", icon: .reset) {
+            PresentationIconButton(zh ? "重置演说计时器" : "Reset presentation timer", icon: .reset) {
                 elapsed = 0
                 if started != nil { started = Date() }
                 restorePitchFocus()

@@ -237,6 +237,7 @@ struct GalleryRecentDocumentCard: View {
     @State private var consumedPreviewRequest: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
 
     private struct PreviewIdentity: Hashable {
         let sheetID: UUID
@@ -287,14 +288,14 @@ struct GalleryRecentDocumentCard: View {
     }
 
     private var dateLabel: String {
-        if model.state.isMissing { return "Missing file" }
-        return model.state.modifiedAt?.formatted(date: .abbreviated, time: .omitted) ?? "Local file"
+        if model.state.isMissing { return zh ? "文件缺失" : "Missing file" }
+        return model.state.modifiedAt?.formatted(date: .abbreviated, time: .omitted) ?? (zh ? "本地文件" : "Local file")
     }
 
     private var documentHelp: String {
-        if model.state.isMissing { return "Missing file.\n" + url.path }
+        if model.state.isMissing { return (zh ? "文件缺失。\n" : "Missing file.\n") + url.path }
         if model.state.previewError != nil {
-            return "Preview unavailable. Click to open this document.\n" + url.path
+            return (zh ? "预览不可用，点击打开此文档。\n" : "Preview unavailable. Click to open this document.\n") + url.path
         }
         return url.path
     }
@@ -413,11 +414,11 @@ struct GalleryRecentDocumentCard: View {
         Button {
             if let preview = model.state.preview { onPreview(url, preview) }
         } label: {
-            Label { Text("Preview") } icon: { XmindIcon(.fit, size: 16) }
+            Label { Text(zh ? "预览" : "Preview") } icon: { XmindIcon(.fit, size: 16) }
         }
         .buttonStyle(GalleryControlStyle(bordered: true))
-        .help("Preview " + title + " · Space")
-        .accessibilityLabel("Preview " + title)
+        .help((zh ? "预览 " : "Preview ") + title + " · Space")
+        .accessibilityLabel((zh ? "预览 " : "Preview ") + title)
         .accessibilityIdentifier("gallery.recent.preview." + url.path)
     }
 
@@ -433,11 +434,11 @@ struct GalleryRecentDocumentCard: View {
                     VStack(spacing: XmindTheme.Spacing.sm) {
                         XmindIcon(model.state.isMissing ? .warning : .document, size: 32)
                             .foregroundStyle(model.state.isMissing ? XmindTheme.accentText : XmindTheme.secondaryText)
-                        Text(model.state.isLoading ? "Loading preview…" : model.state.isMissing ? "Missing file" : "Local document")
+                        Text(model.state.isLoading ? (zh ? "正在加载预览…" : "Loading preview…") : model.state.isMissing ? (zh ? "文件缺失" : "Missing file") : (zh ? "本地文档" : "Local document"))
                             .font(XmindTheme.Typography.caption)
                             .foregroundStyle(model.state.isMissing ? XmindTheme.accentText : XmindTheme.secondaryText)
                         if !model.state.isLoading && !model.state.isMissing {
-                            Text("Preview unavailable")
+                            Text(zh ? "预览不可用" : "Preview unavailable")
                                 .font(XmindTheme.Typography.caption)
                                 .foregroundStyle(XmindTheme.secondaryText)
                         }
@@ -462,36 +463,36 @@ struct GalleryRecentDocumentCard: View {
     private var localActions: some View {
         Group {
             Button(action: openDocument) {
-                Label { Text("Open") } icon: { XmindIcon(.folderOpen, size: 18) }
+                Label { Text(zh ? "打开" : "Open") } icon: { XmindIcon(.folderOpen, size: 18) }
             }
             Button(action: onFavorite) {
-                Label { Text(favorite ? "Remove from Favorites" : "Add to Favorites") } icon: {
+                Label { Text(favorite ? (zh ? "取消收藏" : "Remove from Favorites") : (zh ? "加入收藏" : "Add to Favorites")) } icon: {
                     XmindIcon(.star, size: 18)
                 }
             }
             Divider()
             Button { onAction(.duplicate(url)) } label: {
-                Label { Text("Duplicate") } icon: { XmindIcon(.duplicate, size: 18) }
+                Label { Text(zh ? "创建副本" : "Duplicate") } icon: { XmindIcon(.duplicate, size: 18) }
             }
             Button(action: onRename) {
-                Label { Text("Rename…") } icon: { XmindIcon(.edit, size: 18) }
+                Label { Text(zh ? "重命名…" : "Rename…") } icon: { XmindIcon(.edit, size: 18) }
             }
             Button { onAction(.reveal(url)) } label: {
-                Label { Text("Reveal in Finder") } icon: { XmindIcon(.folder, size: 18) }
+                Label { Text(zh ? "在访达中显示" : "Reveal in Finder") } icon: { XmindIcon(.folder, size: 18) }
             }
             Button {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(url.path, forType: .string)
             } label: {
-                Label { Text("Copy Path") } icon: { XmindIcon(.copy, size: 18) }
+                Label { Text(zh ? "拷贝路径" : "Copy Path") } icon: { XmindIcon(.copy, size: 18) }
             }
             Divider()
             Button { onAction(.remove(url)) } label: {
-                Label { Text("Remove from Recents") } icon: { XmindIcon(.close, size: 18) }
+                Label { Text(zh ? "从最近使用中移除" : "Remove from Recents") } icon: { XmindIcon(.close, size: 18) }
             }
             if let onTrash, !model.state.isMissing {
                 Button(role: .destructive, action: onTrash) {
-                    Label { Text("Move to Trash…") } icon: { XmindIcon(.trash, size: 18) }
+                    Label { Text(zh ? "移到废纸篓…" : "Move to Trash…") } icon: { XmindIcon(.trash, size: 18) }
                 }
             }
         }
@@ -521,6 +522,7 @@ struct GalleryRecentDocumentRow: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
 
     private var quietMotion: Bool {
         reduceMotion || snapshotRecorder != nil || NSApp?.activationPolicy() == .prohibited
@@ -560,8 +562,8 @@ struct GalleryRecentDocumentRow: View {
     }
 
     private var dateLabel: String {
-        if model.state.isMissing { return "Missing file" }
-        return model.state.modifiedAt?.formatted(date: .abbreviated, time: .shortened) ?? "Local file"
+        if model.state.isMissing { return zh ? "文件缺失" : "Missing file" }
+        return model.state.modifiedAt?.formatted(date: .abbreviated, time: .shortened) ?? (zh ? "本地文件" : "Local file")
     }
 
     private var sizeLabel: String {
@@ -662,36 +664,36 @@ struct GalleryRecentDocumentRow: View {
         .animation(XmindMotion.animation(XmindMotion.hover, reduceMotion: quietMotion), value: hovered)
         .contextMenu {
             Button(action: openDocument) {
-                Label { Text("Open") } icon: { XmindIcon(.folderOpen, size: 18) }
+                Label { Text(zh ? "打开" : "Open") } icon: { XmindIcon(.folderOpen, size: 18) }
             }
             Button(action: onFavorite) {
-                Label { Text(favorite ? "Remove from Favorites" : "Add to Favorites") } icon: {
+                Label { Text(favorite ? (zh ? "取消收藏" : "Remove from Favorites") : (zh ? "加入收藏" : "Add to Favorites")) } icon: {
                     XmindIcon(.star, size: 18)
                 }
             }
             Divider()
             Button { onAction(.duplicate(url)) } label: {
-                Label { Text("Duplicate") } icon: { XmindIcon(.duplicate, size: 18) }
+                Label { Text(zh ? "创建副本" : "Duplicate") } icon: { XmindIcon(.duplicate, size: 18) }
             }
             Button(action: onRename) {
-                Label { Text("Rename…") } icon: { XmindIcon(.edit, size: 18) }
+                Label { Text(zh ? "重命名…" : "Rename…") } icon: { XmindIcon(.edit, size: 18) }
             }
             Button { onAction(.reveal(url)) } label: {
-                Label { Text("Reveal in Finder") } icon: { XmindIcon(.folder, size: 18) }
+                Label { Text(zh ? "在访达中显示" : "Reveal in Finder") } icon: { XmindIcon(.folder, size: 18) }
             }
             Button {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(url.path, forType: .string)
             } label: {
-                Label { Text("Copy Path") } icon: { XmindIcon(.copy, size: 18) }
+                Label { Text(zh ? "拷贝路径" : "Copy Path") } icon: { XmindIcon(.copy, size: 18) }
             }
             Divider()
             Button { onAction(.remove(url)) } label: {
-                Label { Text("Remove from Recents") } icon: { XmindIcon(.close, size: 18) }
+                Label { Text(zh ? "从最近使用中移除" : "Remove from Recents") } icon: { XmindIcon(.close, size: 18) }
             }
             if let onTrash, !model.state.isMissing {
                 Button(role: .destructive, action: onTrash) {
-                    Label { Text("Move to Trash…") } icon: { XmindIcon(.trash, size: 18) }
+                    Label { Text(zh ? "移到废纸篓…" : "Move to Trash…") } icon: { XmindIcon(.trash, size: 18) }
                 }
             }
         }

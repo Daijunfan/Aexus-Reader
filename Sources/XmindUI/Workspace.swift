@@ -153,6 +153,7 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
     @Environment(\.xmindSurfacePalette) private var surface
+    @Environment(\.xmindLocalizedChinese) private var envLocalizedChinese
 
     public init(store:MindStore,snapshotScene:String="map",documentActions:WorkspaceDocumentActions?=nil,
                 homeNavigationProvidedByShell:Bool=false, embeddedOutline: Binding<Bool>? = nil,
@@ -201,11 +202,32 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
     private var sidePanelActiveInMapMode: Bool {
         (markerPresented || inspector) && mode == nil && !tasksVisible && !outline
     }
+    private var codePaneActiveInMapMode: Bool {
+        codeVisible && mode == nil && !tasksVisible && !outline
+    }
     private func publishSidePanelRequiredWidth() {
-        let required: CGFloat = sidePanelActiveInMapMode
-            ? XmindTheme.Layout.minimumPaneWidthWithSidePanel
-            : 0
+        let required: CGFloat
+        if sidePanelActiveInMapMode {
+            required = XmindTheme.Layout.minimumPaneWidthWithSidePanel
+        } else if codePaneActiveInMapMode {
+            required = XmindTheme.Layout.minimumPaneWidthWithLiveCode
+        } else {
+            required = 0
+        }
         embeddedHostControls?.onSidePanelRequiredWidthChanged?(required)
+    }
+
+    /// Computes the unobstructed map canvas width used to position the floating zoom HUD
+    /// so it stays anchored to the bottom-right corner of the visible map canvas even in Live Code mode.
+    static func unobstructedCanvasWidth(
+        contentWidth: CGFloat,
+        codePaneActive: Bool,
+        codePaneWidth: CGFloat,
+        dividerWidth: CGFloat,
+        floatingTrailingReserve: CGFloat
+    ) -> CGFloat {
+        let mapCanvasWidth = max(0, contentWidth - (codePaneActive ? (codePaneWidth + dividerWidth) : 0))
+        return max(0, mapCanvasWidth - floatingTrailingReserve)
     }
     public var body:some View {
         VStack(spacing:0) {
@@ -248,8 +270,10 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
                 let minimumCodeWidth: CGFloat = split ? min(280, contentWidth * 0.48) : 280
                 let clampedCodeWidth = min(max(minimumCodeWidth, contentWidth * codePaneFraction),
                                            max(minimumCodeWidth, contentWidth * 0.65))
+                let isCodeSplitActive = codeVisible && mode == nil && !tasksVisible && !outline
+                let codeDividerWidth = XmindTheme.hairline(for: displayScale)
                 HStack(spacing:0) {
-                    if codeVisible && mode == nil && !tasksVisible && !outline {
+                    if isCodeSplitActive {
                         LiveCodeEditorPane(
                             store: store,
                             controller: liveCode,
@@ -401,7 +425,13 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
                 }
                 .overlay(alignment:.bottomLeading) {
                     if mapCanvasVisible {
-                        let unobstructedWidth = max(0, contentWidth - floatingTrailingReserve)
+                        let unobstructedWidth = Self.unobstructedCanvasWidth(
+                            contentWidth: contentWidth,
+                            codePaneActive: isCodeSplitActive,
+                            codePaneWidth: clampedCodeWidth,
+                            dividerWidth: codeDividerWidth,
+                            floatingTrailingReserve: floatingTrailingReserve
+                        )
                         let hudInset = useFloatingSidePanel ? floatingInset : XmindTheme.Spacing.md
                         let compactHUD = (unobstructedWidth - hudInset * 2) < XmindTheme.Layout.compactCanvasControlsThreshold
                         HStack(alignment:.bottom, spacing: XmindTheme.Spacing.xs) {
@@ -484,11 +514,12 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
         .tint(surface.selection)
         .accentColor(surface.selection)
         .environment(\.xmindLocalizedChinese, isLocalizedChinese)
+        .environment(\.xmindEmbeddedWorkspace, embeddedHostControls != nil || embeddedOutline != nil)
         .background {
             if documentActions == nil && embeddedOutline == nil {
                 WorkspaceWindowChrome(
                     background:chromeBackground,
-                    title:store.fileURL?.deletingPathExtension().lastPathComponent ?? "Untitled — Aexus Xmind",
+                    title:store.fileURL?.deletingPathExtension().lastPathComponent ?? (isLocalizedChinese ? "未命名 — Aexus Xmind" : "Untitled — Aexus Xmind"),
                     isDocumentEdited:store.isDirty,
                     representedURL:store.fileURL
                 )
@@ -561,7 +592,7 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
                 }.snapshotGeometry("details.overlay")
             }
         }
-        .alert("Aexus Xmind",isPresented:Binding(get:{NSApp?.activationPolicy() != .prohibited && errorText != nil},set:{if !$0{errorText=nil}})) {Button("OK",role:.cancel){errorText=nil}} message:{Text(errorText ?? "")}
+        .alert("Aexus Xmind",isPresented:Binding(get:{NSApp?.activationPolicy() != .prohibited && errorText != nil},set:{if !$0{errorText=nil}})) {Button(isLocalizedChinese ? "好" : "OK",role:.cancel){errorText=nil}} message:{Text(errorText ?? "")}
         .sheet(isPresented:$showExport,onDismiss:completeExport){exportDialog.environment(\.xmindLocalizedChinese, isLocalizedChinese)}
         .sheet(isPresented:$galleryPresented,onDismiss:completeGallerySelection){galleryContent.environment(\.xmindLocalizedChinese, isLocalizedChinese)}
         .sheet(isPresented:$detailsPresented){TopicDetailsView(store:store,initialTab:detailsTab).environment(\.xmindLocalizedChinese, isLocalizedChinese)}
@@ -578,6 +609,9 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
             embeddedHostControls?.onSidePanelRequiredWidthChanged?(0)
         }
         .onChange(of: sidePanelActiveInMapMode) { _, _ in
+            publishSidePanelRequiredWidth()
+        }
+        .onChange(of: codePaneActiveInMapMode) { _, _ in
             publishSidePanelRequiredWidth()
         }
         .onChange(of: inspector) { _, isOpen in
@@ -646,14 +680,13 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
             if next == "code" {
                 // Pre-sync Live Code before mounting the editor so frame 0 renders immediately.
                 liveCode.enterCodeMode(store: store)
-                // In split-screen or narrow workspaces, auto-collapse the right inspector/markers
-                // so the live Mind Map preview next to the Code editor is never buried.
-                if workspaceViewportWidth == 0 || workspaceViewportWidth < 960 {
-                    inspector = false
-                    markerPresented = false
-                    if embeddedInspector?.wrappedValue == true {
-                        embeddedInspector?.wrappedValue = false
-                    }
+                // Always auto-collapse the right inspector/markers when entering Live Code
+                // so the two-pane Code | Mind Map layout never gets squeezed into three columns.
+                // Users can still manually re-open the inspector afterward if desired.
+                inspector = false
+                markerPresented = false
+                if embeddedInspector?.wrappedValue == true {
+                    embeddedInspector?.wrappedValue = false
                 }
             }
             outline=next=="outline";tasksVisible=next=="tasks";codeVisible=next=="code"
@@ -742,7 +775,10 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
         canAnimateInterface ? .move(edge:.trailing).combined(with:.opacity) : .identity
     }
     private var isLocalizedChinese: Bool {
-        embeddedHostControls?.localizedChinese == true
+        if let embedded = embeddedHostControls {
+            return embedded.localizedChinese
+        }
+        return envLocalizedChinese
     }
 
     private var horizontalRule:some View {
@@ -1083,6 +1119,7 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel(localizedChinese ? "切换视图" : "View switcher")
+        .accessibilityIdentifier("xmind.toolbar.modeMenu")
     }
     private func embeddedMoreMenu(localizedChinese: Bool) -> some View {
         Menu {
@@ -1215,7 +1252,7 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
         .fixedSize(horizontal: true, vertical: false)
         .layoutPriority(2)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("View switcher")
+        .accessibilityLabel(localizedChinese ? "视图切换" : "View switcher")
     }
     private func modeSegmentButton(_ label: String, id: String, active: Bool, compact: Bool, ultraCompact: Bool) -> some View {
         Button {
@@ -1235,6 +1272,7 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
         .buttonStyle(.plain)
         .xmindPointingHand()
         .fixedSize(horizontal: true, vertical: false)
+        .accessibilityIdentifier("xmind.toolbar.mode." + id)
         .accessibilityAddTraits(active ? .isSelected : [])
         .snapshotGeometry("toolbar.mode." + id)
     }
@@ -1246,7 +1284,7 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
                 if !homeNavigationProvidedByShell {
                     adaptiveItem("Home","home",compact:compact) { showHome() }
                 }
-                viewSwitcherSegment(compact: compact, ultraCompact: ultraCompact)
+                viewSwitcherSegment(compact: compact, ultraCompact: ultraCompact, localizedChinese: isLocalizedChinese)
                 separator
                 WorkspaceCompactButton(glyph:"undo",title:"Undo",enabled:textHistory.canUndo(store:store)) {
                     textHistory.changeHistory(redo:false,store:store)
@@ -1279,7 +1317,7 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
                 WorkspaceToolGroup {
                     item("Add Task","tasks") {
                         editWorkspace {
-                            let id = store.addChild(title: "New Task", edit: false)
+                            let id = store.addChild(title: isLocalizedChinese ? "新建任务" : "New Task", edit: false)
                             store.modifyTopic(id) { $0.task = TaskInfo() }
                         }
                     }
@@ -1287,15 +1325,13 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
                     item("Collapse","collapse") { editWorkspace { store.collapseAll() } }
                 }
             } else if codeVisible {
-                // Live Code mode: concise code & one-click reuse actions
+                // Live Code mode: keep top toolbar focused on canvas structure actions
+                // (Copy/Open/Export live directly in the Live Code editor header/footer bars).
                 WorkspaceToolGroup {
-                    item("Copy Code","copy") { copyCurrentCode() }
-                    item("Copy Image","copyImage") { copyAsPNG(transparent: false) }
+                    item("Expand","expand") { editWorkspace { store.expandAll() } }
+                    item("Collapse","collapse") { editWorkspace { store.collapseAll() } }
                     separator
-                    item(liveCode.language == .mermaid ? "Open .mmd" : "Open .md","folderOpen") {
-                        liveCode.openCodeFile(store: store, onToast: { showToast($0) }, onError: { reportError($0) })
-                    }
-                    item("Export…","export") { perform("export") }
+                    item("Fit","fit") { store.fitRequest += 1 }
                 }
             } else {
                 // Map mode: full Official Xmind authoring toolbar
@@ -2113,16 +2149,16 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
                 editWorkspace { store.addSheet() }
             }
             .contextMenu {
-                Button("New Blank Sheet") { editWorkspace { store.addSheet() } }
-                Button("New Sheet from Selected Branch") { editWorkspace { store.newSheetFromSelectedBranch() } }
+                Button(isLocalizedChinese ? "新建空白工作表" : "New Blank Sheet") { editWorkspace { store.addSheet() } }
+                Button(isLocalizedChinese ? "从选中分支新建工作表" : "New Sheet from Selected Branch") { editWorkspace { store.newSheetFromSelectedBranch() } }
                     .disabled(!hasTopicSelection)
-                Button("New from Template…") { presentGallery(forSheet:true) }
+                Button(isLocalizedChinese ? "从模板新建…" : "New from Template…") { presentGallery(forSheet:true) }
             }
             .snapshotGeometry("footer.add-sheet")
             Spacer(minLength:XmindTheme.Spacing.xxs)
             let topicCount=derivedContent.count(in:store)
             let wordCount=derivedContent.wordCount(in:store)
-            let statsText = embeddedHostControls?.localizedChinese == true
+            let statsText = isLocalizedChinese
                 ? "\(topicCount) 个主题 · \(wordCount) 字"
                 : "\(topicCount) \(topicCount == 1 ? "topic":"topics") · \(wordCount) \(wordCount == 1 ? "word":"words")"
             Text(statsText)
@@ -2137,70 +2173,74 @@ private struct WorkspaceInsertAnchor: PreferenceKey {
         .background(chromeBackground)
     }
     private var exportDialog:some View {
+        let zh = isLocalizedChinese
         let scopeSummary: String = {
             switch exportScope {
             case "all":
-                return "\(store.workbook.sheets.count) sheets · \(store.workbook.sheets.reduce(0) { $0 + $1.allTopics.count }) topics"
+                let totalTopics = store.workbook.sheets.reduce(0) { $0 + $1.allTopics.count }
+                return zh
+                    ? "\(store.workbook.sheets.count) 张工作表 · \(totalTopics) 个主题"
+                    : "\(store.workbook.sheets.count) sheets · \(totalTopics) topics"
             case "branch":
                 let count = store.selectedTopic?.count ?? store.sheet.allTopics.count
                 let name = store.selectedTopic?.title ?? store.sheet.root.title
-                return "Branch “\(name)” · \(count) topics"
+                return zh ? "分支「\(name)」· \(count) 个主题" : "Branch “\(name)” · \(count) topics"
             default:
-                return "Sheet “\(store.sheet.title)” · \(store.sheet.allTopics.count) topics"
+                return zh ? "工作表「\(store.sheet.title)」· \(store.sheet.allTopics.count) 个主题" : "Sheet “\(store.sheet.title)” · \(store.sheet.allTopics.count) topics"
             }
         }()
         return VStack(alignment:.leading,spacing:14) {
             HStack {
-                XmindIcon(.export, size: 18).foregroundStyle(XmindTheme.selection)
-                Text("Export Mind Map").font(XmindTheme.Typography.heading)
+                XmindIcon(.export, size: 18).foregroundStyle(surface.selection)
+                Text(zh ? "导出思维导图" : "Export Mind Map").font(XmindTheme.Typography.heading)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("Scope").font(XmindTheme.Typography.section).foregroundStyle(XmindTheme.secondaryText)
-                Picker("Scope", selection: $exportScope) {
-                    Text("Current Sheet").tag("sheet")
-                    Text("All Sheets").tag("all")
-                    Text("Selected Branch").tag("branch")
+                Text(zh ? "导出范围" : "Scope").font(XmindTheme.Typography.section).foregroundStyle(surface.secondaryText)
+                Picker(zh ? "导出范围" : "Scope", selection: $exportScope) {
+                    Text(zh ? "当前工作表" : "Current Sheet").tag("sheet")
+                    Text(zh ? "全部工作表" : "All Sheets").tag("all")
+                    Text(zh ? "选中分支" : "Selected Branch").tag("branch")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 Text(scopeSummary)
                     .font(XmindTheme.Typography.caption)
-                    .foregroundStyle(XmindTheme.secondaryText)
+                    .foregroundStyle(surface.secondaryText)
             }
-            Picker("Format",selection:$exportFormat){
-                Text("PNG Image (.png)").tag("png")
-                Text("JPEG Image (.jpg)").tag("jpeg")
-                Text("SVG Vector (.svg)").tag("svg")
-                Text("PDF Document (.pdf)").tag("pdf")
+            Picker(zh ? "导出格式" : "Format",selection:$exportFormat){
+                Text(zh ? "PNG 图片 (.png)" : "PNG Image (.png)").tag("png")
+                Text(zh ? "JPEG 图片 (.jpg)" : "JPEG Image (.jpg)").tag("jpeg")
+                Text(zh ? "SVG 矢量图 (.svg)" : "SVG Vector (.svg)").tag("svg")
+                Text(zh ? "PDF 文档 (.pdf)" : "PDF Document (.pdf)").tag("pdf")
                 Text("Markdown (.md)").tag("markdown")
-                Text("OPML Outline (.opml)").tag("opml")
-                Text("Plain Text (.txt)").tag("txt")
-                Text("HTML Document (.html)").tag("html")
+                Text(zh ? "OPML 大纲 (.opml)" : "OPML Outline (.opml)").tag("opml")
+                Text(zh ? "纯文本 (.txt)" : "Plain Text (.txt)").tag("txt")
+                Text(zh ? "HTML 网页 (.html)" : "HTML Document (.html)").tag("html")
                 Text("FreeMind (.mm)").tag("mm")
-                Text("CSV Spreadsheet (.csv)").tag("csv")
-                Text("Mermaid Diagram (.mmd)").tag("mermaid")
-                Text("JSON Workbook (.json)").tag("json")
+                Text(zh ? "CSV 表格 (.csv)" : "CSV Spreadsheet (.csv)").tag("csv")
+                Text(zh ? "Mermaid 图表 (.mmd)" : "Mermaid Diagram (.mmd)").tag("mermaid")
+                Text(zh ? "JSON 工作簿 (.json)" : "JSON Workbook (.json)").tag("json")
             }
             if ["png","jpeg"].contains(exportFormat) {
-                Picker("Resolution",selection:$exportScale){
+                Picker(zh ? "清晰度" : "Resolution",selection:$exportScale){
                     Text("1×").tag(1.0);Text("2×").tag(2.0);Text("3×").tag(3.0)
                 }.pickerStyle(.segmented)
             }
             if ["png","svg","pdf"].contains(exportFormat) {
-                Toggle("Transparent background",isOn:$transparent)
+                Toggle(zh ? "透明背景" : "Transparent background",isOn:$transparent)
                     .toggleStyle(.xmindCheckbox)
             }
             HStack {
                 Spacer()
-                Button("Cancel"){pendingExport=nil;showExport=false}.keyboardShortcut(.cancelAction)
-                Button("Export…") { queueExport() }.keyboardShortcut(.defaultAction)
+                Button(zh ? "取消" : "Cancel"){pendingExport=nil;showExport=false}.keyboardShortcut(.cancelAction)
+                Button(zh ? "导出…" : "Export…") { queueExport() }.keyboardShortcut(.defaultAction)
             }
         }
         .padding(XmindTheme.Spacing.xxl)
         .frame(width:400)
-        .background(XmindTheme.panel)
-        .foregroundStyle(XmindTheme.primaryText)
-        .tint(XmindTheme.selection)
+        .background(surface.panel)
+        .foregroundStyle(surface.primaryText)
+        .tint(surface.selection)
     }
     @discardableResult private func switchToSheet(_ id:UUID)->Bool {
         if store.sheet.id == id { return true }

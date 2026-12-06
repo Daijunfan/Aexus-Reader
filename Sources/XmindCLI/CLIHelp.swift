@@ -68,8 +68,8 @@ extension CLI {
 
     Offscreen snapshots:
       Scenes: home, documents, gallery, welcome, map, style, skeleton, theme, insert, marker, outline,
-          pitch, pitch-notes, zen, search, mixed, tasks, notes, details, image, media, equation,
-          links, task, task-details. --view is an alias for --scene.
+          code, code-mermaid, pitch, pitch-notes, zen, search, mixed, tasks, notes, details, image,
+          media, equation, links, task, task-details. --view is an alias for --scene.
       --sheet N selects a 1-based sheet; --template ID supplies a workbook when FILE is omitted.
       --select REF selects a topic; --focus REF fits a branch. REF accepts root,
           a unique exact title, UUID or foreign topic ID.

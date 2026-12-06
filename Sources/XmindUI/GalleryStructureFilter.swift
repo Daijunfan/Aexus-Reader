@@ -12,6 +12,7 @@ struct GalleryStructureFilter: View {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
 
     private var suppressMotion: Bool {
         reduceMotion || snapshotRecorder != nil || NSApp?.activationPolicy() == .prohibited
@@ -21,7 +22,7 @@ struct GalleryStructureFilter: View {
         Button { presented.toggle() } label: {
             HStack(spacing: XmindTheme.Spacing.xs) {
                 XmindIcon(.filter, size: 18)
-                Text(selection?.title ?? "All structures")
+                Text(selection?.title ?? (zh ? "全部结构" : "All structures"))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 XmindIcon(.chevronDown, size: 12)
@@ -29,9 +30,9 @@ struct GalleryStructureFilter: View {
             }
         }
         .buttonStyle(GalleryControlStyle(selected: presented || selection != nil, bordered: true))
-        .help(selection?.title ?? "Filter by structure")
-        .accessibilityLabel("Filter templates by structure")
-        .accessibilityValue(selection?.title ?? "All structures")
+        .help(selection?.title ?? (zh ? "按结构筛选" : "Filter by structure"))
+        .accessibilityLabel(zh ? "按结构筛选模板" : "Filter templates by structure")
+        .accessibilityValue(selection?.title ?? (zh ? "全部结构" : "All structures"))
         .accessibilityAddTraits(selection != nil ? .isSelected : [])
         .animation(XmindMotion.animation(XmindMotion.panel, reduceMotion: suppressMotion), value: presented)
         .onChange(of: enabled) { _, isEnabled in
@@ -55,15 +56,15 @@ struct GalleryStructureFilter: View {
                         selection = nil
                         presented = false
                     } label: {
-                        Label { Text("All structures") } icon: {
+                        Label { Text(zh ? "全部结构" : "All structures") } icon: {
                             XmindIcon(selection == nil ? .check : .grid, size: 18)
                         }
                     }
                     .buttonStyle(GalleryControlStyle(selected: selection == nil))
                     .accessibilityAddTraits(selection == nil ? .isSelected : [])
-                    .accessibilityHint("Remove the structure filter")
+                    .accessibilityHint(zh ? "移除结构筛选" : "Remove the structure filter")
                     Spacer(minLength: XmindTheme.Spacing.md)
-                    Text("Choose a layout, or browse them all.")
+                    Text(zh ? "选择一个结构，或浏览全部模板。" : "Choose a layout, or browse them all.")
                         .font(XmindTheme.Typography.caption)
                         .foregroundStyle(XmindTheme.secondaryText)
                 }

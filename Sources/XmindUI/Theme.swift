@@ -150,6 +150,14 @@ public extension EnvironmentValues {
 /// Shared interface tokens. Document palettes remain in XmindCore; these colors
 /// describe application chrome and resolve against the hosting NSAppearance.
 public enum XmindTheme {
+    /// Returns `true` when the user's macOS preferred language is Chinese (disabled during headless tests).
+    public static var systemPrefersChinese: Bool {
+        if ProcessInfo.processInfo.environment["AEXUS_HEADLESS_TEST"] == "1" {
+            return false
+        }
+        return Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+    }
+
     private static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
         func rgb(_ value: UInt32) -> NSColor {
             NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255,
@@ -276,6 +284,9 @@ public enum XmindTheme {
         public static var minimumPaneWidthWithSidePanel: CGFloat {
             floatingInspectorWidth + floatingInspectorInset * 2 + minimumComfortableCanvasWidth
         }
+        /// Minimum pane width requested from an embedded host when Live Code split view is active
+        /// so both the code editor and the live map canvas have comfortable breathing room.
+        public static let minimumPaneWidthWithLiveCode: CGFloat = 680
         /// Minimum unobstructed canvas width required to display the full expanded zoom
         /// capsule; narrower unobstructed areas switch to the compact `− % +` HUD.
         public static let compactCanvasControlsThreshold: CGFloat = 280
@@ -1080,6 +1091,8 @@ struct InspectorStructureGallery: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
+    @Environment(\.xmindSurfacePalette) private var surface
 
     private var motionDisabled: Bool {
         ThemeControlMotion.isSuppressed(
@@ -1106,38 +1119,53 @@ struct InspectorStructureGallery: View {
             .accessibilityHidden(true)
     }
 
+    private func localizedCategoryTitle(_ title: String) -> String {
+        guard zh else { return title }
+        switch title {
+        case "Mind Map": return "思维导图"
+        case "Logic Chart": return "逻辑图"
+        case "Brace Map": return "括号图"
+        case "Org Chart": return "组织结构图"
+        case "Tree Chart": return "树形图"
+        case "Timeline": return "时间轴"
+        case "Fishbone": return "鱼骨图"
+        case "Matrix & Table": return "矩阵与表格"
+        default: return title
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: XmindTheme.Spacing.md) {
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.xxs) {
-                    Text("Choose Structure")
+                    Text(zh ? "选择结构" : "Choose Structure")
                         .font(XmindTheme.Typography.heading)
-                        .foregroundStyle(XmindTheme.primaryText)
-                    Text("\(Skeleton.allCases.count) ways to arrange your ideas")
+                        .foregroundStyle(surface.primaryText)
+                    Text(zh ? "共 \(Skeleton.allCases.count) 种结构布局方式" : "\(Skeleton.allCases.count) ways to arrange your ideas")
                         .font(XmindTheme.Typography.caption)
-                        .foregroundStyle(XmindTheme.secondaryText)
+                        .foregroundStyle(surface.secondaryText)
                 }
                 Spacer(minLength: XmindTheme.Spacing.sm)
                 Button(action: onClose) {
                     XmindIcon(.close, size: XmindTheme.Metrics.opticalIcon)
-                        .foregroundStyle(XmindTheme.secondaryText)
+                        .foregroundStyle(surface.secondaryText)
                         .frame(width: XmindTheme.Metrics.minimumHitTarget,
                                height: XmindTheme.Metrics.minimumHitTarget)
                         .contentShape(RoundedRectangle(cornerRadius: XmindTheme.Radius.control))
                 }
                 .buttonStyle(XmindPressStyle())
-                .help("Close structure picker · Esc")
-                .accessibilityLabel("Close structure picker")
+                .help(zh ? "关闭结构选择器 · Esc" : "Close structure picker · Esc")
+                .accessibilityLabel(zh ? "关闭结构选择器" : "Close structure picker")
             }
             .padding(XmindTheme.Spacing.lg)
 
             HStack(spacing: XmindTheme.Spacing.sm) {
                 XmindIcon(.search, size: XmindTheme.Metrics.opticalIcon)
-                    .foregroundStyle(XmindTheme.secondaryText)
-                TextField("Search structures", text: $query)
+                    .foregroundStyle(surface.secondaryText)
+                TextField(zh ? "搜索结构" : "Search structures", text: $query)
                     .textFieldStyle(.plain)
                     .font(XmindTheme.Typography.control)
-                    .foregroundStyle(XmindTheme.primaryText)
+                    .foregroundStyle(surface.primaryText)
                     .focused($searchFocused)
                     .onSubmit {
                         let matches = filteredCategories.flatMap(\.skeletons)
@@ -1146,13 +1174,13 @@ struct InspectorStructureGallery: View {
                             onClose()
                         }
                     }
-                    .accessibilityLabel("Search structures")
+                    .accessibilityLabel(zh ? "搜索结构" : "Search structures")
                 Button {
                     query = ""
                     searchFocused = true
                 } label: {
                     XmindIcon(.close, size: 14)
-                        .foregroundStyle(XmindTheme.secondaryText)
+                        .foregroundStyle(surface.secondaryText)
                         .frame(width: XmindTheme.Metrics.minimumHitTarget,
                                height: XmindTheme.Metrics.minimumHitTarget)
                         .contentShape(Rectangle())
@@ -1163,14 +1191,14 @@ struct InspectorStructureGallery: View {
                            value: query.isEmpty)
                 .disabled(query.isEmpty)
                 .accessibilityHidden(query.isEmpty)
-                .accessibilityLabel("Clear structure search")
+                .accessibilityLabel(zh ? "清空结构搜索" : "Clear structure search")
             }
             .padding(.leading, XmindTheme.Spacing.sm)
-            .background(XmindTheme.controlFill,
+            .background(surface.controlFill,
                         in: RoundedRectangle(cornerRadius: XmindTheme.Radius.control))
             .overlay {
                 RoundedRectangle(cornerRadius: XmindTheme.Radius.control)
-                    .strokeBorder(searchFocused ? XmindTheme.controlAccent : XmindTheme.border,
+                    .strokeBorder(searchFocused ? surface.selection : surface.border,
                                   lineWidth: XmindTheme.Stroke.border)
             }
             .animation(XmindMotion.animation(XmindMotion.hover, reduceMotion: motionDisabled),
@@ -1188,39 +1216,39 @@ struct InspectorStructureGallery: View {
                         } label: {
                             HStack(spacing: XmindTheme.Spacing.sm) {
                                 XmindIcon(.subtopic)
-                                    .foregroundStyle(XmindTheme.secondaryText)
+                                    .foregroundStyle(surface.secondaryText)
                                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.xxs) {
-                                    Text("Inherit from parent")
+                                    Text(zh ? "继承父级结构" : "Inherit from parent")
                                         .font(XmindTheme.Typography.control)
-                                        .foregroundStyle(XmindTheme.primaryText)
-                                    Text("Follow the parent branch's structure.")
+                                        .foregroundStyle(surface.primaryText)
+                                    Text(zh ? "跟随父分支的结构布局。" : "Follow the parent branch's structure.")
                                         .font(XmindTheme.Typography.caption)
-                                        .foregroundStyle(XmindTheme.secondaryText)
+                                        .foregroundStyle(surface.secondaryText)
                                 }
                                 Spacer(minLength: XmindTheme.Spacing.sm)
                                 if selected == nil && !mixed {
                                     XmindIcon(.check, size: XmindTheme.Metrics.opticalIcon)
-                                        .foregroundStyle(XmindTheme.controlAccent)
+                                        .foregroundStyle(surface.selection)
                                 }
                             }
                             .padding(XmindTheme.Spacing.md)
                         }
                         .buttonStyle(InspectorStructureTileStyle(selected: selected == nil && !mixed))
-                        .accessibilityLabel("Inherit from parent")
-                        .accessibilityHint("Remove this branch's structure override.")
+                        .accessibilityLabel(zh ? "继承父级结构" : "Inherit from parent")
+                        .accessibilityHint(zh ? "移除当前分支的独立结构覆盖。" : "Remove this branch's structure override.")
                         .accessibilityAddTraits(selected == nil && !mixed ? .isSelected : [])
                     }
 
                     if filteredCategories.isEmpty {
                         VStack(spacing: XmindTheme.Spacing.sm) {
                             XmindIcon(.search)
-                                .foregroundStyle(XmindTheme.secondaryText)
-                            Text("No matching structures")
+                                .foregroundStyle(surface.secondaryText)
+                            Text(zh ? "没有匹配的结构" : "No matching structures")
                                 .font(XmindTheme.Typography.heading)
-                                .foregroundStyle(XmindTheme.primaryText)
-                            Text("Try a structure name or category.")
+                                .foregroundStyle(surface.primaryText)
+                            Text(zh ? "请尝试输入其他结构名称或分类。" : "Try a structure name or category.")
                                 .font(XmindTheme.Typography.control)
-                                .foregroundStyle(XmindTheme.secondaryText)
+                                .foregroundStyle(surface.secondaryText)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, XmindTheme.Spacing.xxxl)
@@ -1228,9 +1256,9 @@ struct InspectorStructureGallery: View {
 
                     ForEach(filteredCategories) { category in
                         VStack(alignment: .leading, spacing: XmindTheme.Spacing.sm) {
-                            Text(category.title)
+                            Text(localizedCategoryTitle(category.title))
                                 .font(XmindTheme.Typography.section)
-                                .foregroundStyle(XmindTheme.secondaryText)
+                                .foregroundStyle(surface.secondaryText)
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: XmindTheme.Spacing.sm), count: 3),
                                       spacing: XmindTheme.Spacing.sm) {
                                 ForEach(category.skeletons, id: \.self) { skeleton in
@@ -1247,19 +1275,19 @@ struct InspectorStructureGallery: View {
                 separator
                 HStack(spacing: XmindTheme.Spacing.sm) {
                     XmindIcon(.undo, size: 14)
-                    Text("Changes can be undone.")
+                    Text(zh ? "结构更改支持随时撤销。" : "Changes can be undone.")
                         .font(XmindTheme.Typography.caption)
                     Spacer()
                 }
-                .foregroundStyle(XmindTheme.secondaryText)
+                .foregroundStyle(surface.secondaryText)
                 .padding(.horizontal, XmindTheme.Spacing.lg)
                 .padding(.vertical, XmindTheme.Spacing.md)
             }
         }
         .frame(width: 480, height: allowsInheritance ? 640 : 600)
-        .background(XmindTheme.panel)
-        .tint(XmindTheme.controlAccent)
-        .accentColor(XmindTheme.controlAccent)
+        .background(surface.panel)
+        .tint(surface.selection)
+        .accentColor(surface.selection)
         .onAppear { searchFocused = true }
         .onExitCommand(perform: onClose)
         .transaction { transaction in
@@ -1326,6 +1354,8 @@ private struct InspectorStructureTileBody<Label: View>: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
+    @Environment(\.xmindSurfacePalette) private var surface
 
     private var motionDisabled: Bool {
         !enabled || ThemeControlMotion.isSuppressed(

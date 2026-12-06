@@ -16,6 +16,11 @@ public struct DocumentWorkspace: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
     @Environment(\.pitchMotionCapture) private var pitchMotionCapture
+    @Environment(\.xmindLocalizedChinese) private var envLocalizedChinese
+
+    private var effectiveChinese: Bool {
+        envLocalizedChinese || XmindTheme.systemPrefersChinese
+    }
 
     public init(documents: WorkspaceDocuments, snapshotScene: String = "map") {
         self.documents = documents
@@ -35,11 +40,13 @@ public struct DocumentWorkspace: View {
                         documents.reorderDocument(id, to: targetIndex)
                     }
                 )
+                .environment(\.xmindLocalizedChinese, effectiveChinese)
             }
             DocumentContentHost(
                 documents: documents, snapshotScene: snapshotScene,
                 colorScheme: colorScheme, scenePhase: scenePhase, displayScale: displayScale,
-                reduceMotion: reduceMotion, pitchMotionCapture: pitchMotionCapture,
+                reduceMotion: reduceMotion, localizedChinese: effectiveChinese,
+                pitchMotionCapture: pitchMotionCapture,
                 recorder: snapshotRecorder
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -60,7 +67,7 @@ public struct DocumentWorkspace: View {
         .background {
             WorkspaceWindowChrome(
                 background: XmindTheme.chrome,
-                title: documents.activeDocument.map { $0.title + " — Aexus Xmind" } ?? "Home — Aexus Xmind",
+                title: documents.activeDocument.map { $0.title + " — Aexus Xmind" } ?? (effectiveChinese ? "首页 — Aexus Xmind" : "Home — Aexus Xmind"),
                 isDocumentEdited: documents.activeStore?.isDirty ?? false,
                 representedURL: documents.activeStore?.fileURL
             )
@@ -72,7 +79,7 @@ public struct DocumentWorkspace: View {
             get: { NSApp?.activationPolicy() != .prohibited && documents.errorDescription != nil },
             set: { if !$0 { documents.errorDescription = nil } }
         )) {
-            Button("OK", role: .cancel) { documents.errorDescription = nil }
+            Button(effectiveChinese ? "好" : "OK", role: .cancel) { documents.errorDescription = nil }
         } message: {
             Text(documents.errorDescription ?? "")
         }
@@ -114,6 +121,7 @@ private struct DocumentContentHost: NSViewRepresentable {
     let scenePhase: ScenePhase
     let displayScale: CGFloat
     let reduceMotion: Bool
+    let localizedChinese: Bool
     let pitchMotionCapture: PitchMotionCapture?
     let recorder: SnapshotGeometryRecorder?
 
@@ -130,7 +138,8 @@ private struct DocumentContentHost: NSViewRepresentable {
     private func configure(_ view: NativeView) {
         view.configure(documents: documents, snapshotScene: snapshotScene,
                        colorScheme: colorScheme, scenePhase: scenePhase, displayScale: displayScale,
-                       reduceMotion: reduceMotion, pitchMotionCapture: pitchMotionCapture,
+                       reduceMotion: reduceMotion, localizedChinese: localizedChinese,
+                       pitchMotionCapture: pitchMotionCapture,
                        recorder: recorder)
     }
 
@@ -146,6 +155,7 @@ private struct DocumentContentHost: NSViewRepresentable {
             let scenePhase: ScenePhase
             let displayScale: CGFloat
             let reduceMotion: Bool
+            let localizedChinese: Bool
             let recorder: ObjectIdentifier?
             let pitchMotionCapture: ObjectIdentifier?
         }
@@ -217,6 +227,7 @@ private struct DocumentContentHost: NSViewRepresentable {
         private var scenePhase = ScenePhase.active
         private var displayScale: CGFloat = 1
         private var reduceMotion = false
+        private var localizedChinese = false
         private var pitchMotionCapture: PitchMotionCapture?
         private var recorder: SnapshotGeometryRecorder?
         private var homeHost: NSHostingView<AnyView>?
@@ -249,7 +260,7 @@ private struct DocumentContentHost: NSViewRepresentable {
 
         func configure(documents: WorkspaceDocuments, snapshotScene: String,
                        colorScheme: ColorScheme, scenePhase: ScenePhase, displayScale: CGFloat,
-                       reduceMotion: Bool, pitchMotionCapture: PitchMotionCapture?,
+                       reduceMotion: Bool, localizedChinese: Bool, pitchMotionCapture: PitchMotionCapture?,
                        recorder: SnapshotGeometryRecorder?) {
             if self.documents !== documents {
                 invalidate()
@@ -263,6 +274,7 @@ private struct DocumentContentHost: NSViewRepresentable {
             self.scenePhase = scenePhase
             self.displayScale = displayScale
             self.reduceMotion = reduceMotion
+            self.localizedChinese = localizedChinese
             self.pitchMotionCapture = pitchMotionCapture
             self.recorder = recorder
             if appearanceChanged || !allowsNavigationMotion { finishNavigationMotion() }
@@ -478,6 +490,7 @@ private struct DocumentContentHost: NSViewRepresentable {
         private var environment: HostEnvironment {
             HostEnvironment(scene: snapshotScene, dark: colorScheme == .dark, scenePhase: scenePhase,
                             displayScale: displayScale, reduceMotion: reduceMotion,
+                            localizedChinese: localizedChinese,
                             recorder: recorder.map(ObjectIdentifier.init),
                             pitchMotionCapture: pitchMotionCapture.map(ObjectIdentifier.init))
         }
@@ -487,6 +500,7 @@ private struct DocumentContentHost: NSViewRepresentable {
                 .environment(\.colorScheme, colorScheme)
                 .environment(\.scenePhase, scenePhase)
                 .environment(\.displayScale, displayScale)
+                .environment(\.xmindLocalizedChinese, localizedChinese)
                 .environment(\.snapshotGeometryRecorder, scope)
                 .environment(\.pitchMotionCapture, pitchMotionCapture))
         }

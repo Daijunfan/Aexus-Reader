@@ -32,6 +32,7 @@ struct WorkspaceSheetTab: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
     @Environment(\.xmindSurfacePalette) private var surface
+    @Environment(\.xmindLocalizedChinese) private var zh
 
     init(
         id: UUID,
@@ -76,7 +77,7 @@ struct WorkspaceSheetTab: View {
     }
 
     private var displayTitle: String {
-        title.isEmpty ? "Untitled Sheet" : title
+        title.isEmpty ? (zh ? "未命名工作表" : "Untitled Sheet") : title
     }
 
     private var tabShape: RoundedRectangle {
@@ -163,7 +164,7 @@ struct WorkspaceSheetTab: View {
                 isTargeted: { isDropTarget = $0 }
             )
             .accessibilityLabel(displayTitle)
-            .accessibilityHint("Double-click to rename. Drag to reorder.")
+            .accessibilityHint(zh ? "双击重命名，拖拽可调整顺序。" : "Double-click to rename. Drag to reorder.")
             .help(displayTitle)
 
             // Keep the menu outside the selection button so opening it never
@@ -181,10 +182,10 @@ struct WorkspaceSheetTab: View {
             .contentShape(Rectangle())
             .xmindPointingHand()
             .padding(.trailing, 2)
-            .accessibilityLabel("Actions for " + displayTitle)
+            .accessibilityLabel(zh ? "\(displayTitle) 的操作" : "Actions for " + displayTitle)
             .accessibilityIdentifier("footer.sheet.menu." + id.uuidString)
             .snapshotGeometry("footer.sheet.menu." + id.uuidString)
-            .help("Sheet actions")
+            .help(zh ? "工作表操作" : "Sheet actions")
         }
         .frame(minWidth: 80, maxWidth: maxTabWidth)
         .fixedSize(horizontal: true, vertical: false)
@@ -193,20 +194,20 @@ struct WorkspaceSheetTab: View {
 
     @ViewBuilder
     private var sheetActions: some View {
-        Button("Rename", action: onRename)
-        Button("Duplicate", action: onDuplicate)
+        Button(zh ? "重命名" : "Rename", action: onRename)
+        Button(zh ? "复制副本" : "Duplicate", action: onDuplicate)
         if let onNewSheetFromBranch {
-            Button("New Sheet from Selected Branch", action: onNewSheetFromBranch)
+            Button(zh ? "从选中分支新建工作表" : "New Sheet from Selected Branch", action: onNewSheetFromBranch)
         }
         Divider()
-        Button("Move Left", action: onMoveLeft).disabled(!canMoveLeft)
-        Button("Move Right", action: onMoveRight).disabled(!canMoveRight)
+        Button(zh ? "向左移动" : "Move Left", action: onMoveLeft).disabled(!canMoveLeft)
+        Button(zh ? "向右移动" : "Move Right", action: onMoveRight).disabled(!canMoveRight)
         Divider()
-        Button("Delete", role: .destructive, action: onDelete).disabled(!canDelete)
+        Button(zh ? "删除" : "Delete", role: .destructive, action: onDelete).disabled(!canDelete)
     }
 
     private var renameField: some View {
-        TextField("Sheet name", text: $renameDraft)
+        TextField(zh ? "工作表名称" : "Sheet name", text: $renameDraft)
             .textFieldStyle(.plain)
             .font(XmindTheme.Typography.control.weight(.semibold))
             .foregroundStyle(surface.primaryText)
@@ -226,8 +227,8 @@ struct WorkspaceSheetTab: View {
                 }
                 onCancelRename()
             }
-            .accessibilityLabel("Sheet name")
-            .accessibilityHint("Press Return to rename, or Escape to cancel.")
-            .help("Rename sheet")
+            .accessibilityLabel(zh ? "工作表名称" : "Sheet name")
+            .accessibilityHint(zh ? "按回车确认重命名，按 Esc 取消。" : "Press Return to rename, or Escape to cancel.")
+            .help(zh ? "重命名工作表" : "Rename sheet")
     }
 }

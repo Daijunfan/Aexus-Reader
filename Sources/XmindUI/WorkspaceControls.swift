@@ -14,51 +14,125 @@ struct WorkspaceGlyph: View {
 
 typealias WorkspacePressStyle = XmindPressStyle
 
-func workspaceToolHelp(_ title: String) -> String {
-    let translation: String
+private struct XmindEmbeddedWorkspaceKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    var xmindEmbeddedWorkspace: Bool {
+        get { self[XmindEmbeddedWorkspaceKey.self] }
+        set { self[XmindEmbeddedWorkspaceKey.self] = newValue }
+    }
+}
+
+func workspaceLocalizedTitle(_ title: String, localizedChinese: Bool) -> String {
+    guard localizedChinese else { return title }
     switch title {
-    case "Home": translation = "主页"
-    case "Exit Focus": translation = "退出聚焦 · Esc"
-    case "File": translation = "文件"
-    case "Templates": translation = "模板"
-    case "Structure": translation = "结构"
-    case "Topic": translation = "主题 · Return"
-    case "Subtopic": translation = "子主题 · Tab"
-    case "Relationship": translation = "联系 · ⇧⌘R"
-    case "Boundary": translation = "外框 · ⇧⌘B"
-    case "Summary": translation = "概要 · ⌘]"
-    case "Callout": translation = "标注"
-    case "Notes": translation = "笔记 · ⌥⌘N"
-    case "Label": translation = "标签 · ⇧⌘L"
-    case "Insert": translation = "插入"
-    case "Icon", "Marker": translation = "图标与贴纸"
-    case "Undo": translation = "撤销 · ⌘Z"
-    case "Redo": translation = "重做 · ⇧⌘Z"
-    case "More": translation = "更多"
-    case "View": translation = "视图"
-    case "Mind Map", "Map": translation = "思维导图 · ⌘1"
-    case "Outliner", "Outline": translation = "大纲 · ⌘2"
-    case "Tasks": translation = "任务 · ⌘3"
-    case "Code", "Live Code": translation = "代码 · ⌘4"
-    case "Copy Code": translation = "复制代码"
-    case "Copy Image": translation = "复制图片 · ⌥⇧⌘C"
-    case "Open .md": translation = "打开 Markdown / Mermaid"
-    case "Export…": translation = "导出 · ⇧⌘E"
-    case "Search": translation = "查找与替换 · ⌘F"
-    case "Pitch": translation = "演说 · ⌥⌘P"
-    case "Zen": translation = "禅模式 · ⌥⌘Z"
-    case "Format": translation = "格式 · ⌥⌘F"
-    case "Sheets": translation = "工作表"
-    case "New Blank Sheet": translation = "新建空白工作表 · ⌘T"
-    case "Focus Branch": translation = "仅显示分支 · ⌘;"
-    case "Minimap": translation = "小地图"
-    case "Fit Map": translation = "适应窗口 · ⌘0"
-    case "Actual Size": translation = "实际大小 · ⇧⌘0"
-    case "Zoom Out": translation = "缩小 · ⌘−"
-    case "Zoom In": translation = "放大 · ⌘+"
+    case "Home": return "主页"
+    case "Exit Focus": return "退出聚焦"
+    case "File": return "文件"
+    case "Templates": return "模板"
+    case "Structure": return "结构"
+    case "Topic": return "主题"
+    case "Subtopic": return "子主题"
+    case "Relationship": return "联系"
+    case "Boundary": return "外框"
+    case "Summary": return "概要"
+    case "Callout": return "标注"
+    case "Notes": return "笔记"
+    case "Label": return "标签"
+    case "Insert": return "插入"
+    case "Icon", "Marker": return "图标与贴纸"
+    case "Undo": return "撤销"
+    case "Redo": return "重做"
+    case "More": return "更多"
+    case "View": return "视图"
+    case "Mind Map", "Map": return "思维导图"
+    case "Outliner", "Outline": return "大纲"
+    case "Tasks": return "任务"
+    case "Code", "Live Code": return "代码"
+    case "Add Task": return "添加任务"
+    case "Indent": return "增加缩进"
+    case "Outdent": return "减少缩进"
+    case "Expand": return "展开全部"
+    case "Collapse": return "折叠全部"
+    case "Fit": return "适应画布"
+    case "Center": return "居中画布"
+    case "Copy Code": return "复制代码"
+    case "Copy Image": return "复制图片"
+    case "Open .md", "Open .mmd": return "打开代码文件"
+    case "Export…": return "导出"
+    case "Search": return "查找与替换"
+    case "Pitch": return "演说"
+    case "Zen": return "禅模式"
+    case "Format": return "格式"
+    case "Sheets": return "工作表"
+    case "New Blank Sheet": return "新建空白工作表"
+    case "Focus Branch": return "仅显示分支"
+    case "Minimap": return "小地图"
+    case "Fit Map": return "适应窗口"
+    case "Actual Size": return "实际大小"
+    case "Zoom Out": return "缩小"
+    case "Zoom In": return "放大"
     default: return title
     }
-    return title + " · " + translation
+}
+
+func workspaceToolHelp(_ title: String, localizedChinese: Bool = false, embedded: Bool = false) -> String {
+    let zhHelp: String?
+    switch title {
+    case "Home": zhHelp = "主页"
+    case "Exit Focus": zhHelp = "退出聚焦 · Esc"
+    case "File": zhHelp = "文件"
+    case "Templates": zhHelp = "模板"
+    case "Structure": zhHelp = "结构"
+    case "Topic": zhHelp = "主题 · Return"
+    case "Subtopic": zhHelp = "子主题 · Tab"
+    case "Relationship": zhHelp = "联系 · ⇧⌘R"
+    case "Boundary": zhHelp = "外框 · ⇧⌘B"
+    case "Summary": zhHelp = "概要 · ⌘]"
+    case "Callout": zhHelp = "标注"
+    case "Notes": zhHelp = "笔记 · ⌥⌘N"
+    case "Label": zhHelp = "标签 · ⇧⌘L"
+    case "Insert": zhHelp = "插入"
+    case "Icon", "Marker": zhHelp = "图标与贴纸"
+    case "Undo": zhHelp = "撤销 · ⌘Z"
+    case "Redo": zhHelp = "重做 · ⇧⌘Z"
+    case "More": zhHelp = "更多"
+    case "View": zhHelp = "视图"
+    case "Mind Map", "Map": zhHelp = embedded ? "思维导图" : "思维导图 · ⌘1"
+    case "Outliner", "Outline": zhHelp = embedded ? "大纲" : "大纲 · ⌘2"
+    case "Tasks": zhHelp = embedded ? "任务" : "任务 · ⌘3"
+    case "Code", "Live Code": zhHelp = embedded ? "实时代码" : "代码 · ⌘4"
+    case "Add Task": zhHelp = "添加任务"
+    case "Indent": zhHelp = "增加缩进 · Tab"
+    case "Outdent": zhHelp = "减少缩进 · ⇧Tab"
+    case "Expand": zhHelp = "展开全部"
+    case "Collapse": zhHelp = "折叠全部"
+    case "Fit": zhHelp = "适应窗口 · ⌘0"
+    case "Center": zhHelp = "居中画布"
+    case "Copy Code": zhHelp = "复制代码"
+    case "Copy Image": zhHelp = "复制图片 · ⌥⇧⌘C"
+    case "Open .md", "Open .mmd": zhHelp = "打开 Markdown / Mermaid"
+    case "Export…": zhHelp = "导出 · ⇧⌘E"
+    case "Search": zhHelp = "查找与替换 · ⌘F"
+    case "Pitch": zhHelp = "演说 · ⌥⌘P"
+    case "Zen": zhHelp = "禅模式 · ⌥⌘Z"
+    case "Format": zhHelp = embedded ? "格式 · ⌥⌘I" : "格式 · ⌥⌘F"
+    case "Sheets": zhHelp = "工作表"
+    case "New Blank Sheet": zhHelp = "新建空白工作表 · ⌘T"
+    case "Focus Branch": zhHelp = "仅显示分支 · ⌘;"
+    case "Minimap": zhHelp = "小地图"
+    case "Fit Map": zhHelp = "适应窗口 · ⌘0"
+    case "Actual Size": zhHelp = "实际大小 · ⇧⌘0"
+    case "Zoom Out": zhHelp = "缩小 · ⌘−"
+    case "Zoom In": zhHelp = "放大 · ⌘+"
+    default: zhHelp = nil
+    }
+    if localizedChinese {
+        return zhHelp ?? title
+    }
+    return title
 }
 
 @MainActor
@@ -164,6 +238,8 @@ extension View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
     @Environment(\.xmindSurfacePalette) private var surface
+    @Environment(\.xmindLocalizedChinese) private var zh
+    @Environment(\.xmindEmbeddedWorkspace) private var embedded
     @State private var hovered = false
 
     private var quietMotion: Bool {
@@ -171,10 +247,11 @@ extension View {
     }
 
     var body: some View {
+        let displayTitle = workspaceLocalizedTitle(title, localizedChinese: zh)
         Button(action: action) {
             VStack(spacing: 2) {
                 WorkspaceGlyph(name: glyph, size: 17)
-                Text(title)
+                Text(displayTitle)
                     .font(.system(size: 10, weight: active ? .semibold : .medium))
                     .foregroundStyle(active ? surface.selection : surface.secondaryText)
                     .lineLimit(1)
@@ -196,8 +273,8 @@ extension View {
         .onDisappear { hovered = false }
         .animation(XmindMotion.animation(XmindMotion.hover, reduceMotion: quietMotion), value: hovered)
         .animation(XmindMotion.animation(XmindMotion.hover, reduceMotion: quietMotion), value: active)
-        .help(workspaceToolHelp(title))
-        .accessibilityLabel(title)
+        .help(workspaceToolHelp(title, localizedChinese: zh, embedded: embedded))
+        .accessibilityLabel(displayTitle)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
@@ -213,6 +290,8 @@ extension View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
     @Environment(\.xmindSurfacePalette) private var surface
+    @Environment(\.xmindLocalizedChinese) private var zh
+    @Environment(\.xmindEmbeddedWorkspace) private var embedded
     @State private var hovered = false
 
     private var quietMotion: Bool {
@@ -220,6 +299,7 @@ extension View {
     }
 
     var body: some View {
+        let displayTitle = workspaceLocalizedTitle(title, localizedChinese: zh)
         Button(action: action) {
             WorkspaceGlyph(name: glyph, size: iconSize)
                 .frame(width: hitSize, height: hitSize)
@@ -236,8 +316,8 @@ extension View {
         .onDisappear { hovered = false }
         .animation(XmindMotion.animation(XmindMotion.hover, reduceMotion: quietMotion), value: hovered)
         .animation(XmindMotion.animation(XmindMotion.hover, reduceMotion: quietMotion), value: active)
-        .help(workspaceToolHelp(title))
-        .accessibilityLabel(title)
+        .help(workspaceToolHelp(title, localizedChinese: zh, embedded: embedded))
+        .accessibilityLabel(displayTitle)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

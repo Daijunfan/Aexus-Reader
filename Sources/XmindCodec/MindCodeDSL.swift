@@ -1325,6 +1325,21 @@ public enum MindCodeDSL {
             indexedLines.append((idx + 1, line))
         }
 
+        // Check for legacy Mermaid `flowchart` / `graph` syntax so older exported .mmd files still import cleanly.
+        if let firstContent = indexedLines.first(where: { entry in
+            let t = entry.text.trimmingCharacters(in: .whitespaces)
+            return !t.isEmpty && !t.hasPrefix("%%")
+        }) {
+            let firstLower = firstContent.text.trimmingCharacters(in: .whitespaces).lowercased()
+            if firstLower.hasPrefix("flowchart ") || firstLower == "flowchart"
+                || firstLower.hasPrefix("graph ") || firstLower == "graph" {
+                return parseMermaidFlowchart(
+                    indexedLines: indexedLines,
+                    baseSheet: baseSheet
+                )
+            }
+        }
+
         // Parse top directives & locate `mindmap` header
         var treeLines: [(lineNo: Int, text: String)] = []
         var sawMindmapHeader = false
@@ -1433,6 +1448,243 @@ public enum MindCodeDSL {
             sheet: sheet,
             sheets: [sheet],
             topicCount: sheet.allTopics.count,
+            language: .mermaid,
+            diagnostics: diagnostics,
+            hasExplicitTheme: directives.hasExplicitTheme,
+            hasExplicitSkeleton: directives.hasExplicitSkeleton,
+            hasExplicitRainbow: directives.hasExplicitRainbow,
+            hasExplicitTapered: directives.hasExplicitTapered,
+            hasExplicitCompact: directives.hasExplicitCompact,
+            hasExplicitNumbering: directives.hasExplicitNumbering
+        )
+    }
+
+    /// Backward-compatible parser for legacy Mermaid `flowchart LR/TD/BT/RL` exports
+    /// (`id["label"]`, `a --> b`, `a -.->|"rel"| b`, and optional `subgraph ... end`).
+    private static func parseMermaidFlowchart(
+        indexedLines: [(lineNo: Int, text: String)],
+        baseSheet: Sheet?
+    ) -> MindCodeParseResult {
+        var diagnostics: [MindCodeDiagnostic] = []
+        var directives = ParsedDirectives()
+        var direction = "LR"
+
+        struct SubgraphBucket {
+            var title: String?
+            var nodeOrder: [String] = []
+            var labels: [String: String] = [:]
+            var edges: [(String, String)] = []
+            var relationships: [(String, String, String)] = []
+        }
+
+        var buckets: [SubgraphBucket] = []
+        var activeBucket = SubgraphBucket(title: nil)
+        var insideSubgraph = false
+
+        func unescapeFlowchartLabel(_ raw: String) -> String {
+            var s = raw
+            s = s.replacingOccurrences(of: "<br/>", with: "\n")
+            s = s.replacingOccurrences(of: "<br>", with: "\n")
+            s = s.replacingOccurrences(of: "#quot;", with: "\"")
+            s = s.replacingOccurrences(of: "#124;", with: "|")
+            s = s.replacingOccurrences(of: "#93;", with: "]")
+            s = s.replacingOccurrences(of: "#92;", with: "\\")
+            s = s.replacingOccurrences(of: "#91;", with: "[")
+            s = s.replacingOccurrences(of: "#62;", with: ">")
+            s = s.replacingOccurrences(of: "#60;", with: "<")
+            s = s.replacingOccurrences(of: "#38;", with: "&")
+            s = s.replacingOccurrences(of: "#35;", with: "#")
+            return s
+        }
+
+        func registerNode(_ id: String, label: String?, in bucket: inout SubgraphBucket) {
+            if bucket.labels[id] == nil {
+                bucket.nodeOrder.append(id)
+                bucket.labels[id] = label ?? id
+            } else if let label {
+                bucket.labels[id] = label
+            }
+        }
+
+        func parseNodeToken(_ rawToken: String) -> (id: String, label: String?) {
+            let token = rawToken.trimmingCharacters(in: .whitespaces)
+            guard !token.isEmpty else { return ("", nil) }
+            // Match id["label"], id("label"), id(("label")), or id[label]
+            let delimiters: [(open: String, close: String)] = [
+                ("[\"", "\"]"), ("((\"", "\"))"), ("(\"", "\")"), ("[", "]"), ("((", "))"), ("(", ")")
+            ]
+            for (open, close) in delimiters {
+                if let openRange = token.range(of: open), token.hasSuffix(close) {
+                    let id = String(token[..<openRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                    let start = openRange.upperBound
+                    let end = token.index(token.endIndex, offsetBy: -close.count)
+                    if !id.isEmpty && start <= end {
+                        let rawLabel = String(token[start..<end])
+                        return (id, unescapeFlowchartLabel(rawLabel))
+                    }
+                }
+            }
+            return (token, nil)
+        }
+
+        for entry in indexedLines {
+            let trimmed = entry.text.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            if trimmed.hasPrefix("%%") {
+                let comment = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if let colon = comment.firstIndex(of: ":") {
+                    let key = String(comment[..<colon])
+                    let val = String(comment[comment.index(after: colon)...])
+                    let normalizedKey = key.trimmingCharacters(in: .whitespaces).lowercased()
+                    if ["title", "theme", "skeleton", "structure", "rainbow", "tapered", "compact", "numbering"].contains(normalizedKey) {
+                        directives.applyDirective(key: key, value: val, line: entry.lineNo, diagnostics: &diagnostics)
+                    }
+                }
+                continue
+            }
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("flowchart") || lower.hasPrefix("graph") {
+                let parts = trimmed.split(whereSeparator: { $0.isWhitespace })
+                if parts.count >= 2 {
+                    direction = String(parts[1]).uppercased()
+                }
+                continue
+            }
+            if lower.hasPrefix("subgraph ") {
+                if !activeBucket.nodeOrder.isEmpty {
+                    buckets.append(activeBucket)
+                }
+                let rest = String(trimmed.dropFirst("subgraph ".count)).trimmingCharacters(in: .whitespaces)
+                let parsed = parseNodeToken(rest)
+                activeBucket = SubgraphBucket(title: parsed.label ?? (rest.isEmpty ? nil : rest))
+                insideSubgraph = true
+                continue
+            }
+            if lower == "end" && insideSubgraph {
+                buckets.append(activeBucket)
+                activeBucket = SubgraphBucket(title: nil)
+                insideSubgraph = false
+                continue
+            }
+
+            // Dotted relationship edge: a -.->|"label"| b  or  a -.-> b
+            if let relRange = trimmed.range(of: "-.->") {
+                let left = String(trimmed[..<relRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                var right = String(trimmed[relRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                var relTitle = ""
+                if right.hasPrefix("|"), let endPipe = right.dropFirst().firstIndex(of: "|") {
+                    var rawRel = String(right[right.index(after: right.startIndex)..<endPipe])
+                        .trimmingCharacters(in: .whitespaces)
+                    if rawRel.hasPrefix("\"") && rawRel.hasSuffix("\"") && rawRel.count >= 2 {
+                        rawRel = String(rawRel.dropFirst().dropLast())
+                    }
+                    relTitle = unescapeFlowchartLabel(rawRel)
+                    right = String(right[right.index(after: endPipe)...]).trimmingCharacters(in: .whitespaces)
+                }
+                let lhs = parseNodeToken(left)
+                let rhs = parseNodeToken(right)
+                if !lhs.id.isEmpty && !rhs.id.isEmpty {
+                    registerNode(lhs.id, label: lhs.label, in: &activeBucket)
+                    registerNode(rhs.id, label: rhs.label, in: &activeBucket)
+                    activeBucket.relationships.append((lhs.id, rhs.id, relTitle))
+                }
+                continue
+            }
+
+            // Tree edge: a --> b
+            if let edgeRange = trimmed.range(of: "-->") {
+                let left = String(trimmed[..<edgeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let right = String(trimmed[edgeRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                let lhs = parseNodeToken(left)
+                let rhs = parseNodeToken(right)
+                if !lhs.id.isEmpty && !rhs.id.isEmpty {
+                    registerNode(lhs.id, label: lhs.label, in: &activeBucket)
+                    registerNode(rhs.id, label: rhs.label, in: &activeBucket)
+                    activeBucket.edges.append((lhs.id, rhs.id))
+                }
+                continue
+            }
+
+            // Standalone node definition: id["label"]
+            let node = parseNodeToken(trimmed)
+            if !node.id.isEmpty && node.label != nil {
+                registerNode(node.id, label: node.label, in: &activeBucket)
+            }
+        }
+
+        if !activeBucket.nodeOrder.isEmpty {
+            buckets.append(activeBucket)
+        }
+
+        let fallbackSkeleton: Skeleton? = {
+            switch direction {
+            case "TD", "TB": return .organization
+            case "BT": return .organizationUp
+            case "RL": return .left
+            default: return nil
+            }
+        }()
+
+        var sheets: [Sheet] = []
+        for (idx, bucket) in buckets.enumerated() {
+            var childrenMap: [String: [String]] = [:]
+            var hasParent = Set<String>()
+            for (src, dst) in bucket.edges {
+                childrenMap[src, default: []].append(dst)
+                hasParent.insert(dst)
+            }
+            let rootIDs = bucket.nodeOrder.filter { !hasParent.contains($0) }
+            let effectiveRoots = rootIDs.isEmpty ? (bucket.nodeOrder.first.map { [$0] } ?? []) : rootIDs
+
+            var uuidMap: [String: UUID] = [:]
+            var visited = Set<String>()
+
+            func buildTopic(_ nodeID: String) -> Topic {
+                visited.insert(nodeID)
+                let title = bucket.labels[nodeID] ?? nodeID
+                var topic = Topic(title: title)
+                uuidMap[nodeID] = topic.id
+                for childID in childrenMap[nodeID] ?? [] where !visited.contains(childID) {
+                    topic.children.append(buildTopic(childID))
+                }
+                return topic
+            }
+
+            let builtRoots = effectiveRoots.map(buildTopic)
+            let sheetTitle = bucket.title ?? directives.title ?? (builtRoots.first?.title ?? baseSheet?.title ?? "Sheet \(idx + 1)")
+            let rootTopic: Topic
+            if builtRoots.count == 1 {
+                rootTopic = builtRoots[0]
+            } else if builtRoots.isEmpty {
+                rootTopic = Topic(title: sheetTitle)
+            } else {
+                rootTopic = Topic(title: sheetTitle, children: builtRoots)
+            }
+            var sheet = Sheet(title: sheetTitle, root: rootTopic)
+            if directives.skeleton == nil, let fallbackSkeleton {
+                sheet.skeleton = fallbackSkeleton
+            }
+            for (src, dst, relTitle) in bucket.relationships {
+                if let a = uuidMap[src], let b = uuidMap[dst] {
+                    sheet.relationships.append(Relationship(source: a, target: b, title: relTitle))
+                }
+            }
+            directives.configure(&sheet, baseSheet: idx == 0 ? baseSheet : nil)
+            sheets.append(sheet)
+        }
+
+        if sheets.isEmpty {
+            let placeholder = directives.title ?? baseSheet?.root.title ?? "Central Topic"
+            var fallback = Sheet(title: placeholder, root: Topic(title: placeholder))
+            directives.configure(&fallback, baseSheet: baseSheet)
+            sheets = [fallback]
+        }
+
+        let primary = sheets[0]
+        return MindCodeParseResult(
+            sheet: primary,
+            sheets: sheets,
+            topicCount: primary.allTopics.count,
             language: .mermaid,
             diagnostics: diagnostics,
             hasExplicitTheme: directives.hasExplicitTheme,

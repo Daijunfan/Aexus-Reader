@@ -134,11 +134,11 @@ import XmindCore
                 transaction.disablesAnimations = true
             }
         }
-        .alert("Topic Details", isPresented: Binding(
+        .alert(zh ? "主题详情" : "Topic Details", isPresented: Binding(
             get: { NSApp?.activationPolicy() != .prohibited && errorText != nil },
             set: { if !$0 && NSApp?.activationPolicy() != .prohibited { errorText = nil } }
         )) {
-            Button("OK", role: .cancel) { errorText = nil }
+            Button(zh ? "好" : "OK", role: .cancel) { errorText = nil }
         } message: { Text(errorText ?? "") }
         .onChange(of: equation) { _, value in equationPreview.update(value) }
         .onChange(of: notes) { _, value in
@@ -165,8 +165,8 @@ import XmindCore
                 XmindIcon(.close, size: XmindTheme.Metrics.opticalIcon)
             }
             .buttonStyle(DetailActionStyle(compact: true))
-            .help("Close (Esc)")
-            .accessibilityLabel("Close topic details")
+            .help(zh ? "关闭 (Esc)" : "Close (Esc)")
+            .accessibilityLabel(zh ? "关闭主题详情" : "Close topic details")
             .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, XmindTheme.Spacing.xl)
@@ -202,7 +202,7 @@ import XmindCore
                     .contentShape(RoundedRectangle(cornerRadius: XmindTheme.Radius.control, style: .continuous))
                 }
                 .buttonStyle(XmindPressStyle())
-                .accessibilityLabel(value)
+                .accessibilityLabel(localizedTabTitle(value))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -211,7 +211,7 @@ import XmindCore
                     in: RoundedRectangle(cornerRadius: XmindTheme.Radius.card, style: .continuous))
         .animation(panelAnimation, value: tab)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Topic detail sections")
+        .accessibilityLabel(zh ? "主题详情分区" : "Topic detail sections")
     }
 
     private func tabIcon(_ value: String) -> XmindIcon.Name {
@@ -269,27 +269,27 @@ import XmindCore
 
     private var notesPanel: some View {
         VStack(alignment: .leading, spacing: XmindTheme.Spacing.md) {
-            TextField("Topic title", text: $title)
+            TextField(zh ? "主题标题" : "Topic title", text: $title)
                 .modifier(DetailFieldChrome())
-                .accessibilityLabel("Topic title")
+                .accessibilityLabel(zh ? "主题标题" : "Topic title")
             HStack(alignment: .top, spacing: XmindTheme.Spacing.md) {
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.sm) {
-                    sectionCaption("Markdown notes", icon: .notes)
+                    sectionCaption(zh ? "Markdown 备注" : "Markdown notes", icon: .notes)
                     TextEditor(text: $notes)
                         .font(.system(size: 12, design: .monospaced))
                         .scrollContentBackground(.hidden)
                         .padding(XmindTheme.Spacing.sm)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .modifier(DetailCardChrome())
-                        .accessibilityLabel("Markdown notes")
+                        .accessibilityLabel(zh ? "Markdown 备注" : "Markdown notes")
                         .snapshotGeometry("details.notes.editor")
                 }
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.sm) {
-                    sectionCaption("Live preview", icon: .eye)
+                    sectionCaption(zh ? "实时预览" : "Live preview", icon: .eye)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: XmindTheme.Spacing.md) {
                             if notesPreview.blocks.isEmpty {
-                                Text("Your formatted notes appear here.")
+                                Text(zh ? "格式化后的备注将显示在此处。" : "Your formatted notes appear here.")
                                     .font(XmindTheme.Typography.control)
                                     .foregroundStyle(XmindTheme.secondaryText)
                             } else {
@@ -306,15 +306,15 @@ import XmindCore
             }
             HStack(alignment: .top, spacing: XmindTheme.Spacing.md) {
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.xs) {
-                    Text("Labels").font(XmindTheme.Typography.section).foregroundStyle(XmindTheme.secondaryText)
-                    TextField("Commas, semicolons or line breaks", text: $labels)
-                        .modifier(DetailFieldChrome()).accessibilityLabel("Labels")
-                        .help("Separate labels with English or Chinese commas, semicolons, or line breaks.")
+                    Text(zh ? "标签" : "Labels").font(XmindTheme.Typography.section).foregroundStyle(XmindTheme.secondaryText)
+                    TextField(zh ? "用逗号、分号或换行分隔" : "Commas, semicolons or line breaks", text: $labels)
+                        .modifier(DetailFieldChrome()).accessibilityLabel(zh ? "标签" : "Labels")
+                        .help(zh ? "可用中英文逗号、分号或换行分隔多个标签。" : "Separate labels with English or Chinese commas, semicolons, or line breaks.")
                 }
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.xs) {
-                    Text("Callout").font(XmindTheme.Typography.section).foregroundStyle(XmindTheme.secondaryText)
-                    TextField("Add a callout", text: $callout)
-                        .modifier(DetailFieldChrome()).accessibilityLabel("Callout")
+                    Text(zh ? "标注" : "Callout").font(XmindTheme.Typography.section).foregroundStyle(XmindTheme.secondaryText)
+                    TextField(zh ? "添加标注" : "Add a callout", text: $callout)
+                        .modifier(DetailFieldChrome()).accessibilityLabel(zh ? "标注" : "Callout")
                 }
             }
         }
@@ -410,22 +410,22 @@ import XmindCore
                     .modifier(DetailCardChrome())
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.sm) {
                     HStack(spacing: XmindTheme.Spacing.sm) {
-                        sectionCaption("Selected", icon: .marker)
+                        sectionCaption(zh ? "已选图标" : "Selected", icon: .marker)
                         Text("\(markers.count)").font(XmindTheme.Typography.caption)
                             .foregroundStyle(XmindTheme.secondaryText).monospacedDigit()
                         Spacer()
-                        TextField("Custom marker identifier", text: $customMarker)
+                        TextField(zh ? "自定义图标标识符" : "Custom marker identifier", text: $customMarker)
                             .modifier(DetailFieldChrome())
                             .frame(width: 208)
                             .onSubmit(addCustomMarker)
-                            .accessibilityLabel("Custom marker identifier")
+                            .accessibilityLabel(zh ? "自定义图标标识符" : "Custom marker identifier")
                             .snapshotGeometry("marker.custom")
-                        Button("Add", action: addCustomMarker)
+                        Button(zh ? "添加" : "Add", action: addCustomMarker)
                             .buttonStyle(DetailActionStyle())
                             .disabled(customMarker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     if markers.isEmpty {
-                        Text("No markers on this topic")
+                        Text(zh ? "此主题暂无图标" : "No markers on this topic")
                             .font(XmindTheme.Typography.caption)
                             .foregroundStyle(XmindTheme.secondaryText)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -467,8 +467,8 @@ import XmindCore
                     .contentShape(Rectangle())
             }
             .buttonStyle(XmindPressStyle())
-            .help("Remove " + MarkerCatalog.name(for: value))
-            .accessibilityLabel("Remove " + MarkerCatalog.name(for: value))
+            .help((zh ? "移除 " : "Remove ") + MarkerCatalog.name(for: value))
+            .accessibilityLabel((zh ? "移除 " : "Remove ") + MarkerCatalog.name(for: value))
         }
         .padding(.leading, XmindTheme.Spacing.sm)
         .background(XmindTheme.panel,
@@ -501,19 +501,19 @@ import XmindCore
         ScrollView {
             VStack(alignment: .leading, spacing: XmindTheme.Spacing.lg) {
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.md) {
-                    sectionCaption("Web or file link", icon: .link)
+                    sectionCaption(zh ? "网页或文件链接" : "Web or file link", icon: .link)
                     HStack(spacing: XmindTheme.Spacing.sm) {
-                        TextField("https://… or file:///…", text: Binding(get: { link }, set: { value in
+                        TextField(zh ? "https://… 或 file:///…" : "https://… or file:///…", text: Binding(get: { link }, set: { value in
                             link = value
                             let target = topicLinkID(value)
                             if target != linkTarget { backlink = false }
                             linkTarget = target
                         }))
                         .modifier(DetailFieldChrome())
-                        .accessibilityLabel("Web or file link")
-                        Button("Choose File…") {
+                        .accessibilityLabel(zh ? "网页或文件链接" : "Web or file link")
+                        Button(zh ? "选择文件…" : "Choose File…") {
                             guard NSApp?.activationPolicy() != .prohibited else {
-                                reportError("Choosing a link file is unavailable during hidden rendering.")
+                                reportError(zh ? "隐藏渲染期间无法选择链接文件。" : "Choosing a link file is unavailable during hidden rendering.")
                                 return
                             }
                             guard commitDetailInput() else { return }
@@ -529,7 +529,7 @@ import XmindCore
                     }
                     if !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !canResolveLink {
                         Label {
-                            Text("Use a web address, file, email, or an existing topic in this workbook.")
+                            Text(zh ? "请输入网址、文件路径、电子邮箱，或当前工作簿中的已有主题。" : "Use a web address, file, email, or an existing topic in this workbook.")
                         } icon: { XmindIcon(.info, size: 16) }
                         .font(XmindTheme.Typography.caption).foregroundStyle(XmindTheme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -538,31 +538,31 @@ import XmindCore
                 .padding(XmindTheme.Spacing.lg)
                 .modifier(DetailCardChrome())
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.md) {
-                    sectionCaption("Link to another topic", icon: .relationship)
-                    Picker("Destination", selection: Binding(get: { linkTarget }, set: { value in
+                    sectionCaption(zh ? "链接到其他主题" : "Link to another topic", icon: .relationship)
+                    Picker(zh ? "目标主题" : "Destination", selection: Binding(get: { linkTarget }, set: { value in
                         linkTarget = value
                         backlink = false
                         if let value { link = "xmind:#" + value.uuidString }
                         else if link.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("xmind:#") { link = "" }
                     })) {
-                        Text("None").tag(UUID?.none)
+                        Text(zh ? "无" : "None").tag(UUID?.none)
                         if let linkTarget, linkedSheetIndex == nil {
-                            Text("Unavailable topic").tag(Optional(linkTarget))
+                            Text(zh ? "不可用的主题" : "Unavailable topic").tag(Optional(linkTarget))
                         }
                         ForEach(store.workbook.sheets) { sheet in
                             Section(sheet.title) {
                                 ForEach(sheet.allTopics.filter { $0.id != id }) { topic in
-                                    Text(topic.title.isEmpty ? "Untitled Topic" : topic.title).tag(Optional(topic.id))
+                                    Text(topic.title.isEmpty ? (zh ? "未命名主题" : "Untitled Topic") : topic.title).tag(Optional(topic.id))
                                 }
                             }
                         }
                     }
                     .pickerStyle(.menu)
                     .frame(minHeight: XmindTheme.Metrics.minimumHitTarget)
-                    Toggle("Create a return link on the destination topic", isOn: $backlink)
+                    Toggle(zh ? "同时在目标主题上创建反向链接" : "Create a return link on the destination topic", isOn: $backlink)
                         .toggleStyle(.xmindCheckbox)
                         .disabled(linkTarget == nil || linkedSheetIndex == nil || linkTarget == id)
-                    Text("Connect topics across sheets. A return link replaces the destination topic’s current link.")
+                    Text(zh ? "支持跨工作表互联主题。反向链接将替换目标主题当前的链接。" : "Connect topics across sheets. A return link replaces the destination topic’s current link.")
                         .font(XmindTheme.Typography.caption)
                         .foregroundStyle(XmindTheme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -571,14 +571,14 @@ import XmindCore
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(DetailCardChrome())
                 HStack(spacing: XmindTheme.Spacing.sm) {
-                    Button(linkTarget == nil ? "Open Link" : "Apply & Follow") { follow() }
+                    Button(linkTarget == nil ? (zh ? "打开链接" : "Open Link") : (zh ? "应用并跳转" : "Apply & Follow")) { follow() }
                         .buttonStyle(DetailActionStyle())
                         .disabled(!canFollowLink)
-                    Button("Remove link") { link = ""; linkTarget = nil; backlink = false }
+                    Button(zh ? "移除链接" : "Remove link") { link = ""; linkTarget = nil; backlink = false }
                         .buttonStyle(DetailActionStyle())
                         .disabled(link.isEmpty)
                     if linkTarget != nil {
-                        Text("Following applies your changes.")
+                        Text(zh ? "跳转前会自动应用当前更改。" : "Following applies your changes.")
                             .font(XmindTheme.Typography.caption)
                             .foregroundStyle(XmindTheme.secondaryText)
                     }
@@ -604,8 +604,8 @@ import XmindCore
         ScrollView {
             VStack(alignment: .leading, spacing: XmindTheme.Spacing.lg) {
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.xxs) {
-                    Text("Boundary Style").font(XmindTheme.Typography.control.weight(.semibold))
-                    Text("Edit the boundaries containing this topic.")
+                    Text(zh ? "外框样式" : "Boundary Style").font(XmindTheme.Typography.control.weight(.semibold))
+                    Text(zh ? "编辑包含当前主题的外框。" : "Edit the boundaries containing this topic.")
                         .font(XmindTheme.Typography.caption)
                         .foregroundStyle(XmindTheme.secondaryText)
                 }
@@ -616,8 +616,8 @@ import XmindCore
                             .frame(width: 40, height: 40)
                             .background(XmindTheme.controlSelectionFill,
                                         in: RoundedRectangle(cornerRadius: XmindTheme.Radius.popover, style: .continuous))
-                        Text("No boundary on this topic").font(XmindTheme.Typography.heading)
-                        Text("Select a topic inside a boundary to edit its title and line style.")
+                        Text(zh ? "此主题暂无外框" : "No boundary on this topic").font(XmindTheme.Typography.heading)
+                        Text(zh ? "选中外框内的主题即可编辑其标题和线条样式。" : "Select a topic inside a boundary to edit its title and line style.")
                             .font(XmindTheme.Typography.control)
                             .foregroundStyle(XmindTheme.secondaryText)
                             .multilineTextAlignment(.center)
@@ -641,18 +641,18 @@ import XmindCore
         let available = boundaryExists(boundary.id)
         return VStack(alignment: .leading, spacing: XmindTheme.Spacing.md) {
             VStack(alignment: .leading, spacing: XmindTheme.Spacing.xxs) {
-                Text("Title").font(XmindTheme.Typography.section)
+                Text(zh ? "标题" : "Title").font(XmindTheme.Typography.section)
                     .foregroundStyle(XmindTheme.secondaryText)
-                TextField("Boundary title", text: boundaryTitleBinding(boundary))
+                TextField(zh ? "外框标题" : "Boundary title", text: boundaryTitleBinding(boundary))
                     .modifier(DetailFieldChrome())
-                    .accessibilityLabel("Boundary title")
+                    .accessibilityLabel(zh ? "外框标题" : "Boundary title")
             }
             HStack {
-                Text("Line Style").font(XmindTheme.Typography.section)
+                Text(zh ? "线条样式" : "Line Style").font(XmindTheme.Typography.section)
                     .foregroundStyle(XmindTheme.secondaryText)
                 Spacer()
                 if selectedBoundaryLineStyle(boundary) == nil {
-                    Text("Custom").font(XmindTheme.Typography.caption)
+                    Text(zh ? "自定义" : "Custom").font(XmindTheme.Typography.caption)
                         .foregroundStyle(XmindTheme.secondaryText)
                 }
             }
@@ -662,7 +662,7 @@ import XmindCore
                 }
             }
             if !available {
-                Text("This boundary is no longer in the map.")
+                Text(zh ? "此外框已不在导图中。" : "This boundary is no longer in the map.")
                     .font(XmindTheme.Typography.caption)
                     .foregroundStyle(XmindTheme.secondaryText)
             }
@@ -696,12 +696,20 @@ import XmindCore
                 }
                 .frame(width: 32, height: 12)
                 .accessibilityHidden(true)
-                Text(choice.rawValue.capitalized)
+                let lineLabel: String = {
+                    guard zh else { return choice.rawValue.capitalized }
+                    switch choice {
+                    case .solid: return "实线"
+                    case .dashed: return "虚线"
+                    case .dotted: return "点线"
+                    }
+                }()
+                Text(lineLabel)
             }
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(DetailActionStyle(selected: selected))
-        .accessibilityLabel(choice.rawValue.capitalized + " boundary line")
+        .accessibilityLabel(zh ? "\(choice == .solid ? "实线" : choice == .dashed ? "虚线" : "点线")外框" : choice.rawValue.capitalized + " boundary line")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -802,13 +810,13 @@ import XmindCore
             VStack(alignment: .leading, spacing: XmindTheme.Spacing.lg) {
                 HStack(spacing: XmindTheme.Spacing.md) {
                     VStack(alignment: .leading, spacing: XmindTheme.Spacing.xxs) {
-                        Text("Task Details").font(XmindTheme.Typography.control.weight(.semibold))
-                        Text("Track progress, dates, and the owner of this topic.")
+                        Text(zh ? "任务详情" : "Task Details").font(XmindTheme.Typography.control.weight(.semibold))
+                        Text(zh ? "跟踪此主题的进度、日期与负责人。" : "Track progress, dates, and the owner of this topic.")
                             .font(XmindTheme.Typography.caption).foregroundStyle(XmindTheme.secondaryText)
                     }
                     Spacer()
                     if task != nil {
-                        Button("Remove Task", role: .destructive) {
+                        Button(zh ? "移除任务" : "Remove Task", role: .destructive) {
                             task = nil; taskProgressWasEdited = false; taskWasRemoved = true
                         }
                         .buttonStyle(DetailActionStyle())
@@ -821,7 +829,7 @@ import XmindCore
                         HStack(spacing: XmindTheme.Spacing.md) {
                             taskProgressBadge(progress)
                             VStack(alignment: .leading, spacing: XmindTheme.Spacing.xs) {
-                                Text("Progress").font(XmindTheme.Typography.section)
+                                Text(zh ? "进度" : "Progress").font(XmindTheme.Typography.section)
                                 ProgressView(value: Double(progress), total: 100)
                                     .tint(XmindTheme.controlAccent)
                                     .animation(XmindMotion.animation(XmindMotion.hover, reduceMotion: motionDisabled), value: progress)
@@ -831,7 +839,7 @@ import XmindCore
                         }
                         Slider(value: Binding(get: { Double(progress) },
                                               set: { updateTaskProgress(Int($0.rounded())) }), in: 0...100)
-                            .accessibilityLabel("Progress")
+                            .accessibilityLabel(zh ? "进度" : "Progress")
                         HStack(spacing: XmindTheme.Spacing.xs) {
                             ForEach([0, 25, 50, 75, 100], id: \.self) { value in
                                 Button("\(value)%") { updateTaskProgress(value) }
@@ -839,15 +847,15 @@ import XmindCore
                             }
                         }
                         DetailHairline()
-                        TextField("Assignee", text: Binding(get: { task?.assignee ?? "" },
+                        TextField(zh ? "负责人" : "Assignee", text: Binding(get: { task?.assignee ?? "" },
                                                             set: { value in updateTask { $0.assignee = value } }))
                             .modifier(DetailFieldChrome())
-                            .accessibilityLabel("Assignee")
-                        taskDateRow("Start Date", keyPath: \.start)
-                        taskDateRow("Due Date", keyPath: \.due)
+                            .accessibilityLabel(zh ? "负责人" : "Assignee")
+                        taskDateRow(zh ? "开始日期" : "Start Date", keyPath: \.start)
+                        taskDateRow(zh ? "截止日期" : "Due Date", keyPath: \.due)
                         if invalidTaskDates {
                             Label {
-                                Text("Due date must not precede the start date.")
+                                Text(zh ? "截止日期不能早于开始日期。" : "Due date must not precede the start date.")
                             } icon: { XmindIcon(.warning, size: 16) }
                             .font(XmindTheme.Typography.caption).foregroundStyle(Color(nsColor: .systemOrange))
                             .fixedSize(horizontal: false, vertical: true)
@@ -863,10 +871,10 @@ import XmindCore
                             .frame(width: 40, height: 40)
                             .background(XmindTheme.controlSelectionFill,
                                         in: RoundedRectangle(cornerRadius: XmindTheme.Radius.popover, style: .continuous))
-                        Text("No task assigned").font(XmindTheme.Typography.heading)
-                        Text("Add a task to this topic to track it in the task board.")
+                        Text(zh ? "尚未分配任务" : "No task assigned").font(XmindTheme.Typography.heading)
+                        Text(zh ? "为此主题添加任务后，可在任务看板中统一跟踪。" : "Add a task to this topic to track it in the task board.")
                             .font(XmindTheme.Typography.control).foregroundStyle(XmindTheme.secondaryText)
-                        Button("Add Task", action: addTask).buttonStyle(DetailActionStyle(prominent: true))
+                        Button(zh ? "添加任务" : "Add Task", action: addTask).buttonStyle(DetailActionStyle(prominent: true))
                     }
                     .frame(maxWidth: .infinity)
                     .padding(XmindTheme.Spacing.xxl)
@@ -915,7 +923,7 @@ import XmindCore
                 .labelsHidden()
                 .transition(.opacity)
             } else {
-                Text("Not set").foregroundStyle(XmindTheme.secondaryText).font(XmindTheme.Typography.caption)
+                Text(zh ? "未设置" : "Not set").foregroundStyle(XmindTheme.secondaryText).font(XmindTheme.Typography.caption)
                     .transition(.opacity)
             }
         }
@@ -935,7 +943,7 @@ import XmindCore
 
     private var imageCard: some View {
         VStack(alignment: .leading, spacing: XmindTheme.Spacing.md) {
-            sectionCaption("Local image", icon: .image)
+            sectionCaption(zh ? "本地图片" : "Local image", icon: .image)
             ZStack {
                 RoundedRectangle(cornerRadius: XmindTheme.Radius.control, style: .continuous)
                     .fill(XmindTheme.controlFill)
@@ -951,11 +959,11 @@ import XmindCore
                     }
                     .id(ObjectIdentifier(imagePreview))
                     .transition(.opacity)
-                    .accessibilityLabel("Topic image preview")
+                    .accessibilityLabel(zh ? "主题图片预览" : "Topic image preview")
                 } else {
                     VStack(spacing: XmindTheme.Spacing.sm) {
                         XmindIcon(image == nil ? .image : .warning, size: 28)
-                        Text(image == nil ? "Add an image" : "Preview unavailable")
+                        Text(image == nil ? (zh ? "添加图片" : "Add an image") : (zh ? "无法预览" : "Preview unavailable"))
                             .font(XmindTheme.Typography.caption)
                     }
                     .foregroundStyle(XmindTheme.secondaryText)
@@ -966,9 +974,9 @@ import XmindCore
             .clipShape(RoundedRectangle(cornerRadius: XmindTheme.Radius.control, style: .continuous))
             .snapshotGeometry("details.image.preview")
             HStack(spacing: XmindTheme.Spacing.sm) {
-                Button("Choose Image…", action: chooseImage).buttonStyle(DetailActionStyle())
-                Button("Remove", action: removeImage).buttonStyle(DetailActionStyle())
-                    .disabled(image == nil).help("Remove Image").accessibilityLabel("Remove Image")
+                Button(zh ? "选择图片…" : "Choose Image…", action: chooseImage).buttonStyle(DetailActionStyle())
+                Button(zh ? "移除" : "Remove", action: removeImage).buttonStyle(DetailActionStyle())
+                    .disabled(image == nil).help(zh ? "移除图片" : "Remove Image").accessibilityLabel(zh ? "移除图片" : "Remove Image")
             }
             if let image {
                 HStack(spacing: XmindTheme.Spacing.xs) {
@@ -983,7 +991,7 @@ import XmindCore
             }
             if image != nil && imagePreview == nil {
                 Label {
-                    Text("This image cannot be previewed. Choose another image to replace it.")
+                    Text(zh ? "无法预览此图片，请选择其他图片替换。" : "This image cannot be previewed. Choose another image to replace it.")
                 } icon: { XmindIcon(.info, size: 16) }
                 .font(XmindTheme.Typography.caption).foregroundStyle(XmindTheme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -999,14 +1007,14 @@ import XmindCore
     private var equationCard: some View {
         VStack(alignment: .leading, spacing: XmindTheme.Spacing.md) {
             HStack(spacing: XmindTheme.Spacing.sm) {
-                sectionCaption("Equation", icon: .equation)
+                sectionCaption(zh ? "数学公式" : "Equation", icon: .equation)
                 Spacer()
-                Text("Live preview").font(XmindTheme.Typography.caption).foregroundStyle(XmindTheme.secondaryText)
+                Text(zh ? "实时预览" : "Live preview").font(XmindTheme.Typography.caption).foregroundStyle(XmindTheme.secondaryText)
             }
-            TextField("Enter formula text", text: $equation)
+            TextField(zh ? "输入 LaTeX 公式" : "Enter formula text", text: $equation)
                 .font(.system(size: 12, design: .monospaced))
                 .modifier(DetailFieldChrome())
-                .accessibilityLabel("Equation")
+                .accessibilityLabel(zh ? "数学公式" : "Equation")
                 .snapshotGeometry("details.equation.input")
             equationPreviewPanel
             if let notice = equationPreviewNotice {
@@ -1017,7 +1025,7 @@ import XmindCore
                 .fixedSize(horizontal: false, vertical: true)
                 .help(equationPreview.rendering?.layout.unsupportedCommands.joined(separator: ", ") ?? "")
             } else {
-                Text("Fractions, roots, powers and Greek letters are supported.")
+                Text(zh ? "支持分数、根号、幂次与希腊字母等常用语法。" : "Fractions, roots, powers and Greek letters are supported.")
                     .font(XmindTheme.Typography.caption).foregroundStyle(XmindTheme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1047,7 +1055,7 @@ import XmindCore
                 VStack(spacing: XmindTheme.Spacing.sm) {
                     XmindIcon(.equation, size: 24)
                     Text(equation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?
-                         "Your equation appears here" : "No visible symbols in this equation")
+                         (zh ? "公式预览将显示在此处" : "Your equation appears here") : (zh ? "此公式暂无可见符号" : "No visible symbols in this equation"))
                         .font(XmindTheme.Typography.caption)
                         .multilineTextAlignment(.center)
                 }
@@ -1065,19 +1073,19 @@ import XmindCore
                 .allowsHitTesting(false)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Equation preview")
-        .accessibilityValue(equation.isEmpty ? "Empty" : equation)
+        .accessibilityLabel(zh ? "公式预览" : "Equation preview")
+        .accessibilityValue(equation.isEmpty ? (zh ? "空" : "Empty") : equation)
         .snapshotGeometry("details.equation.preview")
     }
     private var equationPreviewNotice:String? {
         guard let commands=equationPreview.rendering?.layout.unsupportedCommands,!commands.isEmpty else{return nil}
-        if commands.contains("input-truncated") {return "The preview is shortened. Your full equation is preserved."}
-        if commands.contains("nesting-limit") {return "Deeply nested expressions are shown as text."}
-        return "Shown as text: "+commands.prefix(3).joined(separator:", ")+(commands.count>3 ? " …" : "")
+        if commands.contains("input-truncated") {return zh ? "预览已截断，完整公式内容已保留。" : "The preview is shortened. Your full equation is preserved."}
+        if commands.contains("nesting-limit") {return zh ? "深层嵌套表达式将以纯文本显示。" : "Deeply nested expressions are shown as text."}
+        return (zh ? "以文本显示：" : "Shown as text: ")+commands.prefix(3).joined(separator:", ")+(commands.count>3 ? " …" : "")
     }
     private func chooseImage() {
         guard NSApp?.activationPolicy() != .prohibited else {
-            reportError("Choosing an image is unavailable during hidden rendering.")
+            reportError(zh ? "隐藏渲染期间无法选择图片。" : "Choosing an image is unavailable during hidden rendering.")
             return
         }
         guard commitDetailInput() else { return }
@@ -1090,7 +1098,7 @@ import XmindCore
         do {
             let data=try Data(contentsOf:url,options:.mappedIfSafe)
             guard let preview=NSImage(data:data),preview.isValid else {
-                reportError("The selected file could not be read as an image. Choose another image.")
+                reportError(zh ? "所选文件无法作为图片读取，请选择其他图片。" : "The selected file could not be read as an image. Choose another image.")
                 return
             }
             image=data
@@ -1099,7 +1107,7 @@ import XmindCore
             // including remove/reselect and equivalent files at another path.
             imageWasEdited = data != originalTopic?.image
         } catch {
-            reportError("The image could not be loaded: "+error.localizedDescription)
+            reportError((zh ? "无法加载图片：" : "The image could not be loaded: ")+error.localizedDescription)
         }
     }
     private func removeImage() {
@@ -1175,10 +1183,10 @@ import XmindCore
             close()
         } else if let url=externalLinkURL {
             guard NSApp?.activationPolicy() != .prohibited else {
-                reportError("Opening external links is unavailable during hidden rendering.")
+                reportError(zh ? "隐藏渲染期间无法打开外部链接。" : "Opening external links is unavailable during hidden rendering.")
                 return
             }
-            if !NSWorkspace.shared.open(url) { reportError("This link could not be opened.") }
+            if !NSWorkspace.shared.open(url) { reportError(zh ? "无法打开此链接。" : "This link could not be opened.") }
         }
     }
     private func revealAncestors(of target:UUID,in sheet:inout Sheet) {
@@ -1206,14 +1214,14 @@ import XmindCore
 
     @discardableResult private func applyDraft(revealing targetToReveal:UUID?=nil)->Bool {
         guard let id,let sourceSheetID,let originalTopic,let liveTopic=sourceTopic else{
-            reportError("This topic is no longer in the workbook.")
+            reportError(zh ? "此主题已不在当前工作簿中。" : "This topic is no longer in the workbook.")
             return false
         }
         // Capture and validate exactly what will be stored. This MainActor
         // operation has no suspension between reading the live task and commit.
         let candidateTask=taskCandidate(from:liveTopic.task)
         guard !hasInvalidTaskDateChanges(candidateTask,comparedTo:liveTopic.task) else{
-            reportError("The due date must not precede the start date.")
+            reportError(zh ? "截止日期不能早于开始日期。" : "The due date must not precede the start date.")
             return false
         }
         // Apply also accepts the pending custom identifier, using the same

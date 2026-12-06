@@ -44,6 +44,7 @@ public struct DocumentTabsBar: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
 
     public init(documents: WorkspaceDocuments,
                 onDuplicate: ((UUID) -> Void)? = nil,
@@ -185,7 +186,7 @@ public struct DocumentTabsBar: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Open Documents")
+        .accessibilityLabel(zh ? "已打开的文档" : "Open Documents")
         .snapshotGeometry("documents.tabs")
     }
 
@@ -197,18 +198,18 @@ public struct DocumentTabsBar: View {
             HStack(spacing: XmindTheme.Spacing.xs) {
                 XmindIcon(.home, size: 15)
                     .foregroundStyle(documents.isHome ? XmindTheme.primaryText : XmindTheme.secondaryText)
-                Text("Home")
+                Text(zh ? "首页" : "Home")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(documents.isHome ? XmindTheme.primaryText : XmindTheme.secondaryText)
             }
             .padding(.horizontal, XmindTheme.Spacing.sm)
             .frame(height: 28)
         }
-        .buttonStyle(NativeActionButtonStyle(identifier: "documents.home", title: "Home", kind: .tab, selected: documents.isHome))
-        .help("Home — Recent files and templates (⇧⌘H)")
+        .buttonStyle(NativeActionButtonStyle(identifier: "documents.home", title: zh ? "首页" : "Home", kind: .tab, selected: documents.isHome))
+        .help(zh ? "首页 — 最近文件与模板 (⇧⌘H)" : "Home — Recent files and templates (⇧⌘H)")
         .accessibilityIdentifier("documents.home")
-        .accessibilityLabel("Home")
-        .accessibilityHint("Return to Recent files and templates while keeping your documents open")
+        .accessibilityLabel(zh ? "首页" : "Home")
+        .accessibilityHint(zh ? "返回最近文件与模板，同时保持当前文档打开" : "Return to Recent files and templates while keeping your documents open")
         .accessibilityAddTraits(documents.isHome ? .isSelected : [])
         .snapshotGeometry("documents.home")
     }
@@ -221,11 +222,11 @@ public struct DocumentTabsBar: View {
                 .foregroundStyle(XmindTheme.secondaryText)
                 .frame(width: 26, height: 26)
         }
-        .buttonStyle(NativeActionButtonStyle(identifier: "documents.new", title: "New Document", kind: .tab))
-        .help("New Document — Choose a template (⌘N)")
+        .buttonStyle(NativeActionButtonStyle(identifier: "documents.new", title: zh ? "新建文档" : "New Document", kind: .tab))
+        .help(zh ? "新建文档 — 选择模板 (⌘N)" : "New Document — Choose a template (⌘N)")
         .accessibilityIdentifier("documents.new")
-        .accessibilityLabel("New Document")
-        .accessibilityHint("Open the template gallery while keeping your documents open")
+        .accessibilityLabel(zh ? "新建文档" : "New Document")
+        .accessibilityHint(zh ? "打开模板库，同时保持当前文档打开" : "Open the template gallery while keeping your documents open")
         .snapshotGeometry("documents.new")
     }
 
@@ -381,6 +382,7 @@ private struct DocumentTabItem: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
 
     private var showsCloseSlot: Bool { selected || hovered || tab.isDirty }
     private var showsCloseGlyph: Bool { hovered || (selected && !tab.isDirty) }
@@ -424,9 +426,9 @@ private struct DocumentTabItem: View {
             .buttonStyle(NativeActionButtonStyle(identifier: "documents.activate." + tab.id.uuidString, title: tab.title, kind: .plain))
             .accessibilityIdentifier("documents.activate." + tab.id.uuidString)
             .accessibilityLabel(tab.title)
-            .accessibilityHint("Resume this open document")
+            .accessibilityHint(zh ? "切换到此已打开的文档" : "Resume this open document")
             .snapshotGeometry("documents.activate." + tab.id.uuidString)
-            .accessibilityValue(tab.isDirty ? "Unsaved changes" : "Saved")
+            .accessibilityValue(tab.isDirty ? (zh ? "未保存更改" : "Unsaved changes") : (zh ? "已保存" : "Saved"))
             .accessibilityAddTraits(selected ? .isSelected : [])
 
             // Sibling close button: dirty 6pt dot morphs smoothly into × on hover.
@@ -446,14 +448,14 @@ private struct DocumentTabItem: View {
                 .animation(quietMotion ? nil : XmindMotion.hover, value: showsDirtyDot)
                 .animation(quietMotion ? nil : XmindMotion.hover, value: showsCloseGlyph)
             }
-            .buttonStyle(NativeActionButtonStyle(identifier: "documents.close." + tab.id.uuidString, title: "Close " + tab.title, kind: .tab))
+            .buttonStyle(NativeActionButtonStyle(identifier: "documents.close." + tab.id.uuidString, title: (zh ? "关闭 " : "Close ") + tab.title, kind: .tab))
             .opacity(showsCloseSlot ? 1 : 0)
             .disabled(!(selected || hovered))
             .allowsHitTesting(selected || hovered)
             .accessibilityHidden(!(selected || hovered))
             .accessibilityIdentifier("documents.close." + tab.id.uuidString)
-            .accessibilityLabel("Close " + tab.title)
-            .help("Close " + tab.title)
+            .accessibilityLabel((zh ? "关闭 " : "Close ") + tab.title)
+            .help((zh ? "关闭 " : "Close ") + tab.title)
             .padding(.trailing, 6)
             .snapshotGeometry("documents.close." + tab.id.uuidString)
         }
@@ -494,16 +496,16 @@ private struct DocumentTabItem: View {
         .animation(quietMotion ? nil : XmindMotion.panel, value: selected)
         .help(tab.path ?? tab.title)
         .contextMenu {
-            Button("New Map", action: newMap)
-            Button("Duplicate", action: duplicate)
+            Button(zh ? "新建脑图" : "New Map", action: newMap)
+            Button(zh ? "创建副本" : "Duplicate", action: duplicate)
             if let revealInFinder {
-                Button("Reveal in Finder", action: revealInFinder)
+                Button(zh ? "在访达中显示" : "Reveal in Finder", action: revealInFinder)
             }
             Divider()
-            Button("Close Tab", action: close)
-            Button("Close Other Tabs", action: closeOthers)
+            Button(zh ? "关闭标签页" : "Close Tab", action: close)
+            Button(zh ? "关闭其他标签页" : "Close Other Tabs", action: closeOthers)
                 .disabled(!canCloseOthers)
-            Button("Close Tabs to the Right", action: closeRight)
+            Button(zh ? "关闭右侧标签页" : "Close Tabs to the Right", action: closeRight)
                 .disabled(!canCloseRight)
         }
         .accessibilityElement(children: .contain)

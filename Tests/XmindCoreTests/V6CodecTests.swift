@@ -34,10 +34,27 @@ final class V6CodecTests: XCTestCase {
         let url = folder.appendingPathComponent("relationships.mmd")
         try XmindExport.write(book, format: "mermaid", to: url)
         let text = try String(contentsOf: url, encoding: .utf8)
-        XCTAssertTrue(text.contains("s0n1 -.->|\"依赖 #124; #quot;A#quot; #38; #60;B#62;<br/>next\"| s0n2"))
-        XCTAssertTrue(text.contains("s0n2 -.-> s0n1"))
-        XCTAssertEqual(text.components(separatedBy: "-.->").count - 1, 2)
-        XCTAssertTrue(text.hasPrefix("flowchart LR\n"))
+        XCTAssertTrue(text.contains("mindmap\n"))
+        let imported = try XmindArchive.importFile(url: url)
+        XCTAssertEqual(imported.sheets[0].root.title, book.sheets[0].root.title)
+        XCTAssertEqual(imported.sheets[0].root.children.map(\.title), book.sheets[0].root.children.map(\.title))
+
+        // Legacy flowchart syntax remains importable for backward compatibility.
+        let legacyFlowchart = """
+        flowchart LR
+            s0n0["Central"]
+            s0n1["Branch A"]
+            s0n2["Branch B"]
+            s0n0 --> s0n1
+            s0n0 --> s0n2
+            s0n1 -.->|"依赖 #124; #quot;A#quot; #38; #60;B#62;<br/>next"| s0n2
+            s0n2 -.-> s0n1
+        """
+        let fromLegacy = XmindArchive.importMermaid(legacyFlowchart)
+        XCTAssertEqual(fromLegacy.sheets[0].root.title, "Central")
+        XCTAssertEqual(fromLegacy.sheets[0].root.children.map(\.title), ["Branch A", "Branch B"])
+        XCTAssertEqual(fromLegacy.sheets[0].relationships.count, 2)
+        XCTAssertEqual(fromLegacy.sheets[0].relationships[0].title, "依赖 | \"A\" & <B>\nnext")
     }
 
     func testPNGScaleAndTransparentPaperAreRealPixels() throws {

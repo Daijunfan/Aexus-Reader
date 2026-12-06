@@ -16,7 +16,12 @@ import XmindUI
     fileprivate let commandState = AppCommandState()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
+        let env = ProcessInfo.processInfo.environment
+        let args = ProcessInfo.processInfo.arguments
+        let isHeadless = env["AEXUS_HEADLESS_TEST"] == "1"
+            || args.contains("--headless")
+            || args.contains("--ui-snapshot")
+        NSApp.setActivationPolicy(isHeadless ? .prohibited : .regular)
         AexusAppearancePreferences.applySavedAppearance()
         // Finder/Dock owns normal activation. A background launch must not take
         // focus from the user's current application.
@@ -350,21 +355,21 @@ import XmindUI
             Button("打开脑图工作区") { openWindow(id: XmindFileScene.windowID) }
             Divider()
             Group {
-            Button("Home") { action("home") }
+            Button("首页") { action("home") }
                 .keyboardShortcut("h", modifiers: [.command, .shift])
             Divider()
-            Button("New from Template…") { action("new") }.keyboardShortcut("n")
-            Button("New Blank Map") { action("new-blank") }
+            Button("从模板新建…") { action("new") }.keyboardShortcut("n")
+            Button("新建空白脑图") { action("new-blank") }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
-            Button("New Sheet") { action("new-sheet") }
+            Button("新建画布") { action("new-sheet") }
                 .keyboardShortcut("t", modifiers: .command).disabled(!hasDocument)
-            Button("Structure Showcase") { action("showcase") }
-            Button("Add Sheets from Template…") { action("template-sheet") }.disabled(!hasDocument)
+            Button("结构示例") { action("showcase") }
+            Button("从模板添加画布…") { action("template-sheet") }.disabled(!hasDocument)
             Divider()
-            Button("Open…") { action("open") }.keyboardShortcut("o")
-            Menu("Open Recent") {
+            Button("打开…") { action("open") }.keyboardShortcut("o")
+            Menu("打开最近使用") {
                 if documents.recentDocuments.isEmpty {
-                    Text("No Recent Maps")
+                    Text("无最近脑图")
                 } else {
                     ForEach(documents.recentDocuments.prefix(10), id: \.self) { url in
                         Button(url.deletingPathExtension().lastPathComponent) {
@@ -373,121 +378,121 @@ import XmindUI
                         }
                     }
                     Divider()
-                    Button("Clear Menu") { documents.clearRecents() }
+                    Button("清除菜单") { documents.clearRecents() }
                 }
             }
             Divider()
-            Button("Close Tab") { documents.closeKeyWindowOrActiveDocument() }
+            Button("关闭标签页") { documents.closeKeyWindowOrActiveDocument() }
                 .keyboardShortcut("w", modifiers: .command)
-            Button("Save") { action("save") }.keyboardShortcut("s").disabled(!hasDocument)
-            Button("Save As…") { action("saveAs") }
+            Button("保存") { action("save") }.keyboardShortcut("s").disabled(!hasDocument)
+            Button("存储为…") { action("saveAs") }
                 .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(!hasDocument)
             Divider()
-            Button("Import…") { action("import") }
-            Button("Export…") { action("export") }
+            Button("导入…") { action("import") }
+            Button("导出…") { action("export") }
                 .keyboardShortcut("e", modifiers: [.command, .shift]).disabled(!hasDocument)
             Divider()
-            Button("Print…") { action("print") }
+            Button("打印…") { action("print") }
                 .keyboardShortcut("p", modifiers: .command).disabled(!hasDocument)
             }
             .disabled(!documents.isKeyWorkspace)
         }
         CommandMenu("脑图文件编辑") {
-            Button("Undo") { changeHistory(redo: false) }
+            Button("撤销") { changeHistory(redo: false) }
                 .keyboardShortcut("z").disabled(!canUndo)
-            Button("Redo") { changeHistory(redo: true) }
+            Button("重做") { changeHistory(redo: true) }
                 .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!canRedo)
             Divider()
-            Button("Duplicate Topic") { action("duplicate") }
+            Button("复制主题") { action("duplicate") }
                 .keyboardShortcut("d", modifiers: .command).disabled(!hasTopicSelection)
-            Button("Copy Style") { action("copy-style") }
+            Button("拷贝样式") { action("copy-style") }
                 .keyboardShortcut("c", modifiers: [.command, .option]).disabled(!hasTopicSelection)
-            Button("Paste Style") { action("paste-style") }
+            Button("粘贴样式") { action("paste-style") }
                 .keyboardShortcut("v", modifiers: [.command, .option]).disabled(!hasTopicSelection || store.copiedStyle == nil)
             Divider()
-            Menu("Copy As") {
-                Button("Copy as Markdown") { action("copy-markdown") }
-                Button("Copy as Mermaid") { action("copy-mermaid") }
+            Menu("拷贝为") {
+                Button("拷贝为 Markdown") { action("copy-markdown") }
+                Button("拷贝为 Mermaid") { action("copy-mermaid") }
                 Divider()
-                Button("Copy as PNG Image (2×)") { action("copy-png") }
+                Button("拷贝为 PNG 图片 (2×)") { action("copy-png") }
                     .keyboardShortcut("c", modifiers: [.command, .shift, .option])
-                Button("Copy as Transparent PNG (2×)") { action("copy-png-transparent") }
-                Button("Copy as SVG") { action("copy-svg") }
+                Button("拷贝为透明 PNG (2×)") { action("copy-png-transparent") }
+                Button("拷贝为 SVG") { action("copy-svg") }
             }
             .disabled(!hasDocument)
-            Button("Paste from Markdown/Mermaid") { action("paste-code") }
+            Button("从 Markdown/Mermaid 粘贴") { action("paste-code") }
                 .disabled(!hasDocument)
         }
-        CommandMenu("Topic") {
-            Button("New Topic") { editMap { _ = $0.addSibling() } }.disabled(!canEditMap)
-            Button("New Subtopic") { editMap { _ = $0.addChild() } }.disabled(!canEditMap)
-            Button("New Parent") { editMap { $0.addParent() } }
+        CommandMenu("主题") {
+            Button("新建同级主题") { editMap { _ = $0.addSibling() } }.disabled(!canEditMap)
+            Button("新建子主题") { editMap { _ = $0.addChild() } }.disabled(!canEditMap)
+            Button("新建父主题") { editMap { $0.addParent() } }
                 .keyboardShortcut(.return, modifiers: .command).disabled(!canAddParent)
             Divider()
-            Button("Bold") { action("bold") }
+            Button("加粗") { action("bold") }
                 .keyboardShortcut("b", modifiers: .command).disabled(!hasTopicSelection)
-            Button("Relationship") { action("relationship") }
+            Button("联系") { action("relationship") }
                 .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(!hasTopicSelection)
-            Button("Boundary") { editMap { $0.addBoundary() } }
+            Button("外框") { editMap { $0.addBoundary() } }
                 .keyboardShortcut("b", modifiers: [.command, .shift]).disabled(!hasTopicSelection)
-            Button("Summary") { editMap { $0.addSummary() } }
+            Button("概要") { editMap { $0.addSummary() } }
                 .keyboardShortcut("]", modifiers: .command).disabled(!hasTopicSelection)
-            Button("Callout") { editMap { $0.addCallout() } }.disabled(!hasTopicSelection)
+            Button("标注") { editMap { $0.addCallout() } }.disabled(!hasTopicSelection)
             Divider()
-            Button("Note") { action("popover-notes") }
+            Button("笔记") { action("popover-notes") }
                 .keyboardShortcut("n", modifiers: [.command, .option]).disabled(!hasTopicSelection)
-            Button("Label") { action("popover-labels") }
+            Button("标签") { action("popover-labels") }
                 .keyboardShortcut("l", modifiers: [.command, .shift]).disabled(!hasTopicSelection)
-            Button("Hyperlink") { action("popover-hyperlink") }
+            Button("超链接") { action("popover-hyperlink") }
                 .keyboardShortcut("k", modifiers: .command).disabled(!hasTopicSelection)
             Divider()
-            Button(store.selectedTopic?.collapsed == true ? "Unfold Branch" : "Fold Branch") {
+            Button(store.selectedTopic?.collapsed == true ? "展开分支" : "折叠分支") {
                 action("collapse")
             }
             .keyboardShortcut("/", modifiers: .command).disabled(!canCollapse)
-            Button("Expand / Collapse Subtree") { action("toggle-subtree") }
+            Button("展开 / 折叠子树") { action("toggle-subtree") }
                 .keyboardShortcut("/", modifiers: [.command, .shift]).disabled(!canEditMap)
-            Button("Expand All") { action("expand-all") }.disabled(!canEditMap)
-            Button("Collapse All") { action("collapse-all") }.disabled(!canEditMap)
-            Button(store.focusID != nil ? "Exit Focus Branch" : "Show Branch Only") { action("focus") }
+            Button("全部展开") { action("expand-all") }.disabled(!canEditMap)
+            Button("全部折叠") { action("collapse-all") }.disabled(!canEditMap)
+            Button(store.focusID != nil ? "退出聚焦分支" : "仅显示当前分支") { action("focus") }
                 .keyboardShortcut(";", modifiers: .command).disabled(!(store.focusID != nil || hasTopicSelection))
             Divider()
-            Button("Copy Branch") { editMap { _ in action("copy") } }
+            Button("拷贝分支") { editMap { _ in action("copy") } }
                 .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(!hasTopicSelection)
-            Button("Paste Branch") { editMap { _ in action("paste") } }
+            Button("粘贴分支") { editMap { _ in action("paste") } }
                 .keyboardShortcut("v", modifiers: [.command, .shift]).disabled(!canEditMap)
         }
-        CommandMenu("Mind Map") {
-            Button(documents.isHome ? "Search" : "Find / Replace") { action("find") }
+        CommandMenu("思维导图") {
+            Button(documents.isHome ? "搜索" : "查找 / 替换") { action("find") }
                 .keyboardShortcut("f").disabled(!documents.isKeyWorkspace)
-            Button("Find Next") { action("find-next") }
+            Button("查找下一个") { action("find-next") }
                 .keyboardShortcut("g", modifiers: .command).disabled(!hasDocument)
-            Button("Find Previous") { action("find-previous") }
+            Button("查找上一个") { action("find-previous") }
                 .keyboardShortcut("g", modifiers: [.command, .shift]).disabled(!hasDocument)
             Divider()
-            Button("Mind Map") { action("show-map") }.keyboardShortcut("1").disabled(!hasDocument)
-            Button("Outliner") { action("show-outline") }.keyboardShortcut("2").disabled(!hasDocument)
-            Button("Tasks / Gantt") { action("show-tasks") }.keyboardShortcut("3").disabled(!hasDocument)
-            Button("Live Code") { action("show-code") }.keyboardShortcut("4").disabled(!hasDocument)
+            Button("思维导图") { action("show-map") }.keyboardShortcut("1").disabled(!hasDocument)
+            Button("大纲") { action("show-outline") }.keyboardShortcut("2").disabled(!hasDocument)
+            Button("任务 / 甘特图") { action("show-tasks") }.keyboardShortcut("3").disabled(!hasDocument)
+            Button("实时代码") { action("show-code") }.keyboardShortcut("4").disabled(!hasDocument)
             Divider()
-            Button("Pitch") { action("pitch") }
+            Button("演说模式") { action("pitch") }
                 .keyboardShortcut("p", modifiers: [.command, .option]).disabled(!hasDocument)
-            Button("Zen") { action("zen") }
+            Button("禅模式") { action("zen") }
                 .keyboardShortcut("z", modifiers: [.command, .option]).disabled(!hasDocument)
-            Button("Format Inspector") { action("inspector") }
+            Button("格式检查器") { action("inspector") }
                 .keyboardShortcut("f", modifiers: [.command, .option]).disabled(!hasDocument)
-            Button("All Topic Details…") { action("details") }
+            Button("全部主题详情…") { action("details") }
                 .keyboardShortcut("d", modifiers: [.command, .shift]).disabled(!hasTopicSelection)
             Divider()
-            Button("Zoom In") { zoom("zoom-in") }.keyboardShortcut("=").disabled(!canZoomCanvas)
-            Button("Zoom Out") { zoom("zoom-out") }.keyboardShortcut("-").disabled(!canZoomCanvas)
-            Button("Fit Map") { zoom("fit") }.keyboardShortcut("0").disabled(!canZoomCanvas)
-            Button("Actual Size (100%)") { zoom("zoom-reset") }.keyboardShortcut("0", modifiers: [.command, .shift]).disabled(!canZoomCanvas)
+            Button("放大") { zoom("zoom-in") }.keyboardShortcut("=").disabled(!canZoomCanvas)
+            Button("缩小") { zoom("zoom-out") }.keyboardShortcut("-").disabled(!canZoomCanvas)
+            Button("适应画布") { zoom("fit") }.keyboardShortcut("0").disabled(!canZoomCanvas)
+            Button("实际大小 (100%)") { zoom("zoom-reset") }.keyboardShortcut("0", modifiers: [.command, .shift]).disabled(!canZoomCanvas)
         }
         CommandGroup(after: .windowList) {
-            Button("Next Document") { action("next-document") }
+            Button("下一个文档") { action("next-document") }
                 .keyboardShortcut("]", modifiers: [.command, .shift]).disabled(!canSwitchDocuments)
-            Button("Previous Document") { action("previous-document") }
+            Button("上一个文档") { action("previous-document") }
                 .keyboardShortcut("[", modifiers: [.command, .shift]).disabled(!canSwitchDocuments)
         }
     }
@@ -514,6 +519,7 @@ private enum AexusAppearancePreferences {
 
 @MainActor
 private struct AexusSettingsView: View {
+    @Environment(\.xmindLocalizedChinese) private var zh
     @AppStorage("aexus.autoSave") private var autoSave = true
     @AppStorage("aexus.defaultSkeleton") private var defaultSkeleton = Skeleton.mindmap.rawValue
     @AppStorage(AexusAppearancePreferences.modeKey) private var appearanceMode = "system"
@@ -524,11 +530,11 @@ private struct AexusSettingsView: View {
     var body: some View {
         TabView {
             Form {
-                Toggle("Automatically save changes", isOn: $autoSave)
+                Toggle(zh ? "自动保存更改" : "Automatically save changes", isOn: $autoSave)
                     .onChange(of: autoSave) { _, value in
                         NotificationCenter.default.post(name: Notification.Name("AexusSettingsChanged"), object: value)
                     }
-                Picker("Default Structure", selection: $defaultSkeleton) {
+                Picker(zh ? "默认结构" : "Default Structure", selection: $defaultSkeleton) {
                     ForEach(Skeleton.allCases, id: \.rawValue) { skeleton in
                         Text(skeleton.title).tag(skeleton.rawValue)
                     }
@@ -538,32 +544,32 @@ private struct AexusSettingsView: View {
                 }
             }
             .padding(20)
-            .tabItem { Label("General", systemImage: "gearshape") }
+            .tabItem { Label(zh ? "通用" : "General", systemImage: "gearshape") }
 
             Form {
-                Picker("Appearance", selection: $appearanceMode) {
-                    Text("System").tag("system")
-                    Text("Light").tag("light")
-                    Text("Dark").tag("dark")
+                Picker(zh ? "外观" : "Appearance", selection: $appearanceMode) {
+                    Text(zh ? "跟随系统" : "System").tag("system")
+                    Text(zh ? "浅色" : "Light").tag("light")
+                    Text(zh ? "深色" : "Dark").tag("dark")
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: appearanceMode) { _, value in
                     AexusAppearancePreferences.apply(value)
                 }
-                Toggle("Adaptive Dark Canvas in Dark Mode", isOn: $adaptiveDarkCanvas)
+                Toggle(zh ? "深色模式下自适应深色画布" : "Adaptive Dark Canvas in Dark Mode", isOn: $adaptiveDarkCanvas)
                     .onChange(of: adaptiveDarkCanvas) { _, value in
                         NotificationCenter.default.post(name: Notification.Name("AexusAdaptiveDarkCanvasChanged"), object: value)
                     }
-                Text("When enabled, light-themed mind maps automatically adapt to a cohesive dark canvas while macOS Dark Mode is active.")
+                Text(zh ? "开启后，浅色主题脑图会在 macOS 深色模式下自动适配深色画布。" : "When enabled, light-themed mind maps automatically adapt to a cohesive dark canvas while macOS Dark Mode is active.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             .padding(20)
-            .tabItem { Label("Appearance", systemImage: "paintbrush") }
+            .tabItem { Label(zh ? "外观" : "Appearance", systemImage: "paintbrush") }
 
             Form {
-                Picker("Default Font", selection: $defaultGlobalFont) {
-                    Text("System").tag("System")
+                Picker(zh ? "默认字体" : "Default Font", selection: $defaultGlobalFont) {
+                    Text(zh ? "系统默认" : "System").tag("System")
                     ForEach(["PingFang SC", "Helvetica Neue", "Avenir Next", "Georgia", "Menlo"], id: \.self) { font in
                         Text(font).tag(font)
                     }
@@ -571,29 +577,29 @@ private struct AexusSettingsView: View {
                 .onChange(of: defaultGlobalFont) { _, value in
                     NotificationCenter.default.post(name: Notification.Name("AexusSettingsChanged"), object: value)
                 }
-                Toggle("Tapered central branches by default", isOn: $defaultTapered)
+                Toggle(zh ? "默认启用中心分支渐变粗细" : "Tapered central branches by default", isOn: $defaultTapered)
                     .onChange(of: defaultTapered) { _, value in
                         NotificationCenter.default.post(name: Notification.Name("AexusSettingsChanged"), object: value)
                     }
             }
             .padding(20)
-            .tabItem { Label("Editor", systemImage: "textformat") }
+            .tabItem { Label(zh ? "编辑器" : "Editor", systemImage: "textformat") }
 
             List {
-                shortcutRow("Mind Map / Outliner / Tasks / Live Code", "⌘1 / ⌘2 / ⌘3 / ⌘4")
-                shortcutRow("Copy as PNG Image (2×)", "⌥⇧⌘C")
-                shortcutRow("Topic / Subtopic / Parent", "Return / Tab / ⌘Return")
-                shortcutRow("Bold / Boundary", "⌘B / ⇧⌘B")
-                shortcutRow("Relationship / Summary", "⇧⌘R / ⌘]")
-                shortcutRow("Hyperlink / Note / Label", "⌘K / ⌥⌘N / ⇧⌘L")
-                shortcutRow("Fold Branch / Expand or Collapse Subtree", "⌘/ / ⇧⌘/")
-                shortcutRow("Show Branch Only", "⌘;")
-                shortcutRow("Duplicate / Copy Style / Paste Style", "⌘D / ⌥⌘C / ⌥⌘V")
-                shortcutRow("Find / Find Next / Previous", "⌘F / ⌘G / ⇧⌘G")
-                shortcutRow("Fit Map / Actual Size", "⌘0 / ⇧⌘0")
-                shortcutRow("New Sheet / Close Tab / Print", "⌘T / ⌘W / ⌘P")
+                shortcutRow(zh ? "思维导图 / 大纲 / 任务 / 实时代码" : "Mind Map / Outliner / Tasks / Live Code", "⌘1 / ⌘2 / ⌘3 / ⌘4")
+                shortcutRow(zh ? "拷贝为 PNG 图片 (2×)" : "Copy as PNG Image (2×)", "⌥⇧⌘C")
+                shortcutRow(zh ? "同级主题 / 子主题 / 父主题" : "Topic / Subtopic / Parent", "Return / Tab / ⌘Return")
+                shortcutRow(zh ? "加粗 / 外框" : "Bold / Boundary", "⌘B / ⇧⌘B")
+                shortcutRow(zh ? "联系 / 概要" : "Relationship / Summary", "⇧⌘R / ⌘]")
+                shortcutRow(zh ? "超链接 / 笔记 / 标签" : "Hyperlink / Note / Label", "⌘K / ⌥⌘N / ⇧⌘L")
+                shortcutRow(zh ? "折叠分支 / 展开或折叠子树" : "Fold Branch / Expand or Collapse Subtree", "⌘/ / ⇧⌘/")
+                shortcutRow(zh ? "仅显示当前分支" : "Show Branch Only", "⌘;")
+                shortcutRow(zh ? "复制 / 拷贝样式 / 粘贴样式" : "Duplicate / Copy Style / Paste Style", "⌘D / ⌥⌘C / ⌥⌘V")
+                shortcutRow(zh ? "查找 / 下一个 / 上一个" : "Find / Find Next / Previous", "⌘F / ⌘G / ⇧⌘G")
+                shortcutRow(zh ? "适应画布 / 实际大小" : "Fit Map / Actual Size", "⌘0 / ⇧⌘0")
+                shortcutRow(zh ? "新建画布 / 关闭标签页 / 打印" : "New Sheet / Close Tab / Print", "⌘T / ⌘W / ⌘P")
             }
-            .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+            .tabItem { Label(zh ? "快捷键" : "Shortcuts", systemImage: "keyboard") }
         }
         .frame(width: 480, height: 300)
     }
@@ -632,8 +638,11 @@ public struct XmindFileScene: Scene {
     }
 
     public var body: some Scene {
+        let preferChinese = XmindTheme.systemPrefersChinese
+            || ProcessInfo.processInfo.environment["AEXUS_HEADLESS_TEST"] != "1"
         Window("脑图文件", id: Self.windowID) {
             DocumentWorkspace(documents: Self.documents)
+                .environment(\.xmindLocalizedChinese, preferChinese)
                 .onAppear {
                     Self.delegate.commandState.start(documents: Self.documents)
                     Self.delegate.bind(Self.documents)
@@ -647,6 +656,7 @@ public struct XmindFileScene: Scene {
 
         Settings {
             AexusSettingsView()
+                .environment(\.xmindLocalizedChinese, preferChinese)
         }
     }
 }

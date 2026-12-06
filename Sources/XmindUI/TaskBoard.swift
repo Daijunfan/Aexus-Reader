@@ -137,6 +137,7 @@ private struct BoardTimelineLabel: Identifiable {
 @MainActor private struct BoardHoverHighlight: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
     @Environment(\.isEnabled) private var enabled
     @State private var hovered = false
 
@@ -162,6 +163,7 @@ private struct BoardTimelineLabel: Identifiable {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
     @Namespace private var indicator
 
     var body: some View {
@@ -212,6 +214,7 @@ private struct BoardTimelineLabel: Identifiable {
     var tint: Color = XmindTheme.controlAccent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
 
     var body: some View {
         let bounded = max(0, min(100, progress))
@@ -226,7 +229,7 @@ private struct BoardTimelineLabel: Identifiable {
             }
         }
         .frame(height: XmindTheme.Spacing.xxs)
-        .accessibilityLabel("Progress")
+        .accessibilityLabel(zh ? "进度" : "Progress")
         .accessibilityValue("\(Int(bounded.rounded()))%")
     }
 }
@@ -285,8 +288,8 @@ private struct BoardTimelineLabel: Identifiable {
     @State private var scrollToTodayToken = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
-    @Environment(\.displayScale) private var displayScale
     @Environment(\.xmindLocalizedChinese) private var zh
+    @Environment(\.displayScale) private var displayScale
 
     private func localizedFilterLabel(_ value: String) -> String {
         guard zh else { return value }
@@ -462,8 +465,8 @@ private struct BoardTimelineLabel: Identifiable {
                     .contentShape(Rectangle())
             }
             .buttonStyle(NativeActionButtonStyle(identifier: "tasks.back", title: "Back to Mind Map", kind: .plain))
-            .help("Back to mind map (Esc)")
-            .accessibilityLabel("Back to mind map")
+            .help(zh ? "返回思维导图 (Esc)" : "Back to mind map (Esc)")
+            .accessibilityLabel(zh ? "返回思维导图" : "Back to mind map")
             .accessibilityIdentifier("tasks.back")
             .snapshotGeometry("tasks.back")
 
@@ -509,7 +512,7 @@ private struct BoardTimelineLabel: Identifiable {
                     search = ""
                     searchFocused = false
                 }
-                .accessibilityLabel("Search tasks")
+                .accessibilityLabel(zh ? "搜索任务" : "Search tasks")
                 .accessibilityIdentifier("tasks.search.field")
             Button {
                 guard !hasMarkedInput else { return }
@@ -526,7 +529,7 @@ private struct BoardTimelineLabel: Identifiable {
             .opacity(search.isEmpty ? 0 : 1)
             .disabled(search.isEmpty)
             .accessibilityHidden(search.isEmpty)
-            .accessibilityLabel("Clear task search")
+            .accessibilityLabel(zh ? "清空任务搜索" : "Clear task search")
             .accessibilityIdentifier("tasks.search.clear")
             .snapshotGeometry("tasks.search.clear")
         }
@@ -783,9 +786,13 @@ private struct BoardTimelineLabel: Identifiable {
                 }
                 .buttonStyle(XmindPressStyle())
                 .help(item.calculatedProgress != nil
-                      ? (item.progress >= 100 ? "Mark all subtasks incomplete" : "Complete all subtasks")
-                      : (item.progress >= 100 ? "Mark incomplete" : "Mark complete"))
-                .accessibilityLabel(item.progress >= 100 ? "Mark task incomplete" : "Complete task")
+                      ? (item.progress >= 100
+                         ? (zh ? "将全部子任务标记为未完成" : "Mark all subtasks incomplete")
+                         : (zh ? "将全部子任务标记为已完成" : "Complete all subtasks"))
+                      : (item.progress >= 100
+                         ? (zh ? "标记为未完成" : "Mark incomplete")
+                         : (zh ? "标记为已完成" : "Mark complete")))
+                .accessibilityLabel(item.progress >= 100 ? (zh ? "将任务标记为未完成" : "Mark task incomplete") : (zh ? "完成任务" : "Complete task"))
                 .accessibilityIdentifier("tasks.complete." + item.id.uuidString)
                 .snapshotGeometry("tasks.complete." + item.id.uuidString)
                 VStack(alignment: .leading, spacing: XmindTheme.Spacing.xxs) {
@@ -828,9 +835,9 @@ private struct BoardTimelineLabel: Identifiable {
                     if item.calculatedProgress != nil {
                         XmindIcon(.equation, size: 14)
                             .foregroundStyle(XmindTheme.secondaryText)
-                            .help("Progress is calculated from subtasks.")
+                            .help(zh ? "进度由子任务自动汇总计算。" : "Progress is calculated from subtasks.")
                             .accessibilityHidden(false)
-                            .accessibilityLabel("Calculated from subtasks")
+                            .accessibilityLabel(zh ? "由子任务汇总计算" : "Calculated from subtasks")
                     }
                 }
             }
@@ -899,7 +906,7 @@ private struct BoardTimelineLabel: Identifiable {
                     if first >= range.1 || last <= 0 {
                         scheduleAction("Outside timeline…", for: item)
                             .padding(.leading, XmindTheme.Spacing.sm)
-                            .help("This task is outside the displayed ten-year range. Edit its dates.")
+                            .help(zh ? "此任务超出当前显示的十年时间范围，请编辑其日期。" : "This task is outside the displayed ten-year range. Edit its dates.")
                     } else {
                         let left = max(0, first)
                         let right = min(range.1, last)
@@ -964,16 +971,16 @@ private struct BoardTimelineLabel: Identifiable {
                 store.select(item.id)
             }
             .contextMenu {
-                Button("Edit Task…") {
+                Button(zh ? "编辑任务…" : "Edit Task…") {
                     guard taskIsCurrent(item) else { return }
                     editTask(item.id)
                 }
-                Button("Reveal in Map") {
+                Button(zh ? "在导图中定位" : "Reveal in Map") {
                     guard taskIsCurrent(item) else { return }
                     store.select(item.id)
                     onReveal()
                 }
-                Button("Remove Task", role: .destructive) {
+                Button(zh ? "移除任务" : "Remove Task", role: .destructive) {
                     guard taskIsCurrent(item) else { return }
                     store.modifyTopic(item.id) { $0.task = nil }
                 }
@@ -982,7 +989,7 @@ private struct BoardTimelineLabel: Identifiable {
             .accessibilityLabel(item.topic.displayTitle)
             .accessibilityAddTraits(chosen ? .isSelected : [])
             .accessibilityIdentifier("tasks.row." + item.id.uuidString)
-            .accessibilityAction(named: Text("Edit task")) {
+            .accessibilityAction(named: Text(zh ? "编辑任务" : "Edit task")) {
                 guard taskIsCurrent(item) else { return }
                 editTask(item.id)
             }
@@ -1156,6 +1163,7 @@ private struct BoardScheduleDates: Equatable {
     @GestureState private var rightResizeDrag: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.snapshotGeometryRecorder) private var snapshotRecorder
+    @Environment(\.xmindLocalizedChinese) private var zh
     @State private var hovered = false
     @State private var hoveredHandle: ResizeEdge?
     @State private var pendingTransform: PendingTransform?

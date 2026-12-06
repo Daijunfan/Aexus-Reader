@@ -603,12 +603,13 @@ public struct StudyTopToolbarView: View {
                 isStudySetPopoverPresented.toggle()
             } label: {
                 HStack(spacing: 4) {
-                    Text(store.activeStudySet?.title ?? "未命名学习集")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(palette.primaryText.color)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: maxTitleWidth, alignment: .leading)
+                    MaxWidthClampedLayout(maxWidth: maxTitleWidth) {
+                        Text(store.activeStudySet?.title ?? "未命名学习集")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(palette.primaryText.color)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
 
                     MarginMN4Icon(.chevronDown, size: 9.5, lineWidth: 1.45)
                         .foregroundStyle(palette.mutedText.color)
@@ -1957,5 +1958,27 @@ private struct StudySetQuickManagePopover: View {
         guard !trimmed.isEmpty else { return }
         store.updateActiveStudySet { $0.title = trimmed }
         isPresented = false
+    }
+}
+
+/// Clamps a single child's maximum width without expanding shorter children to `maxWidth`.
+/// Prevents SwiftUI's `.frame(maxWidth:)` from stretching short titles and pushing adjacent icons away.
+struct MaxWidthClampedLayout: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let limit = min(proposal.width ?? maxWidth, maxWidth)
+        let size = child.sizeThatFits(ProposedViewSize(width: max(0, limit), height: proposal.height))
+        return CGSize(width: min(size.width, max(0, limit)), height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        child.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
     }
 }

@@ -134,9 +134,23 @@ public struct InspectorView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
-                .padding(.bottom, 28)
+                .padding(.bottom, floating ? 24 : 28)
             }
             .scrollIndicators(.automatic)
+            .overlay(alignment: .bottom) {
+                if floating {
+                    LinearGradient(
+                        colors: [
+                            surface.panel.opacity(0),
+                            surface.panel.opacity(0.92)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 18)
+                    .allowsHitTesting(false)
+                }
+            }
             // A new panel starts at its heading; editing within it retains its
             // scroll position, including repeated theme and shape selections.
             .id(ScrollContext(sheetID: store.sheet.id, section: section,
@@ -154,7 +168,7 @@ public struct InspectorView: View {
         .tint(surface.selection)
         .accentColor(surface.selection)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Format Inspector")
+        .accessibilityLabel(localizedChinese ? "格式检查器" : "Format Inspector")
         .onChange(of: store.selection) { _, selection in
             // A browser opened for a branch must never silently become a map edit.
             withAnimation(navigationAnimation) {
@@ -343,6 +357,14 @@ public struct InspectorView: View {
                         ForEach(["left", "center", "right"], id: \.self) { alignment in
                             let selected = selectedStyles.allSatisfy { displayAlignment($0.textAlignment) == alignment }
                             let glyph: XmindIcon.Name = alignment == "center" ? .alignCenter : alignment == "left" ? .alignLeft : .alignRight
+                            let alignHelp: String = {
+                                guard localizedChinese else { return "Align " + alignment }
+                                switch alignment {
+                                case "left": return "左对齐"
+                                case "center": return "居中对齐"
+                                default: return "右对齐"
+                                }
+                            }()
                             Button {
                                 updateTopics { $0.style.textAlignment = alignment }
                             } label: {
@@ -350,15 +372,19 @@ public struct InspectorView: View {
                                     .frame(width: 30, height: 28)
                             }
                             .buttonStyle(InspectorTileStyle(selected: selected))
-                            .help("Align " + alignment)
-                            .accessibilityLabel("Align " + alignment)
+                            .help(alignHelp)
+                            .accessibilityLabel(alignHelp)
                             .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
                     HStack(spacing: XmindTheme.Spacing.xs) {
                         Text(l10n.textCase).foregroundStyle(XmindTheme.secondaryText)
                         Spacer(minLength: XmindTheme.Spacing.xxs)
-                        ForEach([("Aa", nil as String?, "Normal case"), ("AA", Optional("uppercase"), "Uppercase"), ("aa", Optional("lowercase"), "Lowercase")], id: \.0) { label, value, helpText in
+                        ForEach([
+                            ("Aa", nil as String?, localizedChinese ? "常规大小写" : "Normal case"),
+                            ("AA", Optional("uppercase"), localizedChinese ? "全部大写" : "Uppercase"),
+                            ("aa", Optional("lowercase"), localizedChinese ? "全部小写" : "Lowercase")
+                        ], id: \.0) { label, value, helpText in
                             let selected = selectedStyles.allSatisfy { $0.textCase == value }
                             Button {
                                 updateTopics { $0.style.textCase = value }
@@ -1325,7 +1351,7 @@ public struct InspectorView: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .accessibilityLabel("Task progress")
+        .accessibilityLabel(localizedChinese ? "任务进度" : "Task progress")
         .accessibilityValue("\(current)%")
     }
 
