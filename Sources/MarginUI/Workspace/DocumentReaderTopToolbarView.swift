@@ -530,6 +530,10 @@ public struct DocumentReaderTopToolbarView: View {
                 .frame(width: Self.buttonWidth, height: Self.buttonHeight)
         }
         .buttonStyle(buttonStyle(isSelected: isThemePopoverPresented))
+        .mn4LiveTestableControl(id: "document.topbar.appearance", label: "阅读显示与外观") {
+            store.isOmniSearchPresented = false
+            isThemePopoverPresented.toggle()
+        }
         .popover(
             isPresented: $isThemePopoverPresented,
             attachmentAnchor: .rect(.bounds),
