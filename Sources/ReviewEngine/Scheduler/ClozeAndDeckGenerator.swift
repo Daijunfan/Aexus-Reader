@@ -106,15 +106,6 @@ public enum ProgressiveClozeSegment: Identifiable, Equatable, Hashable, Sendable
 // MARK: - Progressive Cloze Parser Engine
 
 public enum ProgressiveClozeEngine {
-    // Supports `{{c1::answer::hint}}`, `{{c2::answer}}`, `{{answer}}`, and Markdown `==answer==` emphasis highlights!
-    private static let braceClozeRegex: NSRegularExpression = {
-        try! NSRegularExpression(pattern: #"\{\{(?:[cC]([1-9]\d{0,2})::)?([^{}]+)\}\}"#, options: [])
-    }()
-
-    private static let markdownHighlightRegex: NSRegularExpression = {
-        try! NSRegularExpression(pattern: #"==([^=\n]+)=="#, options: [])
-    }()
-
     private static let htmlClozeSpanRegex: NSRegularExpression = {
         try! NSRegularExpression(
             pattern: #"<(?:span[^>]*class=['"][^'"]*cloze[^'"]*['"][^>]*|cloze)>([\s\S]*?)</(?:span|cloze)>"#,
@@ -144,87 +135,250 @@ public enum ProgressiveClozeEngine {
         return work
     }
 
+    private struct ScannedBraceMatch {
+        let startUTF16: Int
+        let endUTF16: Int
+        let innerStartUTF16: Int
+        let innerEndUTF16: Int
+        let explicitGroup: Int?
+        let isCanonicalLowercaseC: Bool
+    }
+
+    /// Exact pure-Swift UTF-16 scanner equivalent to `\{\{(?:[cC]([1-9]\d{0,2})::)?([^{}]+)\}\}`.
+    private static func scanBraceClozes(in utf16: [UInt16]) -> [ScannedBraceMatch] {
+        let count = utf16.count
+        guard count >= 5 else { return [] }
+        var matches: [ScannedBraceMatch] = []
+        var i = 0
+        while i + 1 < count {
+            if utf16[i] == 0x7B && utf16[i + 1] == 0x7B { // `{{`
+                var j = i + 2
+                var hitBrace = false
+                while j + 1 < count {
+                    let u = utf16[j]
+                    if u == 0x7B { // `{` invalidates this candidate (can restart at j)
+                        hitBrace = true
+                        break
+                    }
+                    if u == 0x7D {
+                        if utf16[j + 1] == 0x7D { // `}}`
+                            if j > i + 2 {
+                                var explicitGroup: Int? = nil
+                                var innerStart = i + 2
+                                var isLowerC = false
+                                // Check optional `[cC]([1-9]\d{0,2})::`
+                                let c = utf16[i + 2]
+                                if (c == 0x63 || c == 0x43), i + 5 < j {
+                                    let d0 = utf16[i + 3]
+                                    if d0 >= 0x31 && d0 <= 0x39 { // `1`..`9`
+                                        var num = Int(d0 - 0x30)
+                                        var dEnd = i + 4
+                                        var digits = 1
+                                        while dEnd < j && digits < 3 {
+                                            let du = utf16[dEnd]
+                                            if du >= 0x30 && du <= 0x39 {
+                                                num = num * 10 + Int(du - 0x30)
+                                                dEnd += 1
+                                                digits += 1
+                                            } else {
+                                                break
+                                            }
+                                        }
+                                        if dEnd + 2 < j && utf16[dEnd] == 0x3A && utf16[dEnd + 1] == 0x3A {
+                                            explicitGroup = num
+                                            innerStart = dEnd + 2
+                                            isLowerC = (c == 0x63)
+                                        }
+                                    }
+                                }
+                                matches.append(ScannedBraceMatch(
+                                    startUTF16: i,
+                                    endUTF16: j + 2,
+                                    innerStartUTF16: innerStart,
+                                    innerEndUTF16: j,
+                                    explicitGroup: explicitGroup,
+                                    isCanonicalLowercaseC: isLowerC
+                                ))
+                                i = j + 2
+                                hitBrace = false
+                                break
+                            }
+                        }
+                        // Single `}` inside `[^{}]+` invalidates match
+                        hitBrace = true
+                        j += 1
+                        break
+                    }
+                    j += 1
+                }
+                if hitBrace {
+                    i = j
+                } else if j + 1 >= count {
+                    break
+                }
+            } else {
+                i += 1
+            }
+        }
+        return matches
+    }
+
+    private struct ScannedHighlightMatch {
+        let startUTF16: Int
+        let endUTF16: Int
+        let innerStartUTF16: Int
+        let innerEndUTF16: Int
+    }
+
+    /// Exact pure-Swift UTF-16 scanner equivalent to `==([^=\n]+)==`.
+    private static func scanMarkdownHighlights(in utf16: [UInt16]) -> [ScannedHighlightMatch] {
+        let count = utf16.count
+        guard count >= 5 else { return [] }
+        var matches: [ScannedHighlightMatch] = []
+        var i = 0
+        while i + 1 < count {
+            if utf16[i] == 0x3D && utf16[i + 1] == 0x3D { // `==`
+                var j = i + 2
+                var matched = false
+                while j + 1 < count {
+                    let u = utf16[j]
+                    if u == 0x0A { // `\n`
+                        i = j + 1
+                        matched = true
+                        break
+                    }
+                    if u == 0x3D {
+                        if utf16[j + 1] == 0x3D && j > i + 2 {
+                            matches.append(ScannedHighlightMatch(
+                                startUTF16: i,
+                                endUTF16: j + 2,
+                                innerStartUTF16: i + 2,
+                                innerEndUTF16: j
+                            ))
+                            i = j + 2
+                            matched = true
+                            break
+                        }
+                        // Single `=` breaks `[^=\n]+`; advance to j so `===foo==` catches `==foo==`
+                        i = j
+                        matched = true
+                        break
+                    }
+                    j += 1
+                }
+                if !matched {
+                    break
+                }
+            } else {
+                i += 1
+            }
+        }
+        return matches
+    }
+
+    @inline(__always)
+    private static func splitAnswerAndHint(from inner: String) -> (answer: String, hint: String?) {
+        if let sep = inner.range(of: "::") {
+            let answer = String(inner[..<sep.lowerBound])
+            let hintRaw = String(inner[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (answer, hintRaw.isEmpty ? nil : hintRaw)
+        }
+        return (inner, nil)
+    }
+
+    @inline(__always)
+    private static func sliceUTF16(_ utf16: [UInt16], _ start: Int, _ end: Int) -> String {
+        guard start < end else { return "" }
+        return String(decoding: utf16[start..<end], as: UTF16.self)
+    }
+
     /// Normalizes `==emphasis==`, HTML `<span class="cloze">`, unnumbered `{{answer}}` / `{{answer::hint}}`, and uppercase `{{C1::answer}}`
     /// into canonical `{{cN::answer}}` / `{{cN::answer::hint}}` while preserving explicit `{{c1::...}}` groups.
     public static func normalizeMarkup(_ rawInput: String) -> String {
         let input = preprocessHTMLClozeSpans(rawInput)
-        guard !input.isEmpty, (input.contains("==") || input.contains("{{")) else { return input }
+        guard !input.isEmpty else { return input }
+        let hasEq = input.contains("==")
+        let hasBrace = input.contains("{{")
+        guard hasEq || hasBrace else { return input }
 
-        let ns = input as NSString
-        let fullRange = NSRange(location: 0, length: ns.length)
-        let braceMatches = braceClozeRegex.matches(in: input, options: [], range: fullRange)
+        let utf16 = Array(input.utf16)
+        let braceMatches = hasBrace ? scanBraceClozes(in: utf16) : []
 
-        var usedGroups = Set<Int>()
-        for bm in braceMatches {
-            let gRange = bm.range(at: 1)
-            if gRange.location != NSNotFound,
-               let swiftRange = Range(gRange, in: input),
-               let num = Int(input[swiftRange]),
-               num >= 1 {
-                usedGroups.insert(num)
+        // Fast path: already canonical `{{cN::...}}` with no `==` highlights — zero string rebuild!
+        if !hasEq && !braceMatches.isEmpty {
+            var allCanonical = true
+            for bm in braceMatches {
+                if bm.explicitGroup == nil || !bm.isCanonicalLowercaseC {
+                    allCanonical = false
+                    break
+                }
+            }
+            if allCanonical {
+                return input
             }
         }
 
-        let highlightMatches = input.contains("==")
-            ? markdownHighlightRegex.matches(in: input, options: [], range: fullRange).filter { m in
-                !braceMatches.contains { NSIntersectionRange(m.range, $0.range).length > 0 }
+        var usedGroups = Set<Int>()
+        for bm in braceMatches {
+            if let g = bm.explicitGroup { usedGroups.insert(g) }
+        }
+
+        let highlightMatches: [ScannedHighlightMatch] = hasEq
+            ? scanMarkdownHighlights(in: utf16).filter { hm in
+                !braceMatches.contains { bm in
+                    max(hm.startUTF16, bm.startUTF16) < min(hm.endUTF16, bm.endUTF16)
+                }
             }
             : []
 
         enum CandidateKind {
-            case brace(explicitGroup: Int?, innerRange: NSRange)
-            case highlight(innerRange: NSRange)
+            case brace(explicitGroup: Int?, innerStart: Int, innerEnd: Int)
+            case highlight(innerStart: Int, innerEnd: Int)
         }
         struct Candidate {
-            let range: NSRange
+            let startUTF16: Int
+            let endUTF16: Int
             let kind: CandidateKind
         }
 
         var candidates: [Candidate] = []
         candidates.reserveCapacity(braceMatches.count + highlightMatches.count)
-
         for bm in braceMatches {
-            let gRange = bm.range(at: 1)
-            let explicitGroup: Int? = {
-                guard gRange.location != NSNotFound,
-                      let swiftRange = Range(gRange, in: input),
-                      let num = Int(input[swiftRange]),
-                      num >= 1 else {
-                    return nil
-                }
-                return num
-            }()
             candidates.append(Candidate(
-                range: bm.range,
-                kind: .brace(explicitGroup: explicitGroup, innerRange: bm.range(at: 2))
+                startUTF16: bm.startUTF16,
+                endUTF16: bm.endUTF16,
+                kind: .brace(explicitGroup: bm.explicitGroup, innerStart: bm.innerStartUTF16, innerEnd: bm.innerEndUTF16)
             ))
         }
         for hm in highlightMatches {
             candidates.append(Candidate(
-                range: hm.range,
-                kind: .highlight(innerRange: hm.range(at: 1))
+                startUTF16: hm.startUTF16,
+                endUTF16: hm.endUTF16,
+                kind: .highlight(innerStart: hm.innerStartUTF16, innerEnd: hm.innerEndUTF16)
             ))
         }
 
         guard !candidates.isEmpty else { return input }
-        candidates.sort { $0.range.location < $1.range.location }
+        if !braceMatches.isEmpty && !highlightMatches.isEmpty {
+            candidates.sort { $0.startUTF16 < $1.startUTF16 }
+        }
 
         var result = ""
+        result.reserveCapacity(input.utf8.count + candidates.count * 6)
         var cursor = 0
         var nextGroup = 1
 
         for cand in candidates {
-            let prefixLen = cand.range.location - cursor
-            if prefixLen > 0 {
-                result += ns.substring(with: NSRange(location: cursor, length: prefixLen))
+            if cand.startUTF16 > cursor {
+                result += sliceUTF16(utf16, cursor, cand.startUTF16)
             }
 
             switch cand.kind {
-            case .brace(let explicitGroup, let innerRange):
-                let inner = ns.substring(with: innerRange)
-                let answerPart = inner.components(separatedBy: "::").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if answerPart.isEmpty {
-                    result += ns.substring(with: cand.range)
+            case .brace(let explicitGroup, let innerStart, let innerEnd):
+                let inner = sliceUTF16(utf16, innerStart, innerEnd)
+                let (rawAnswer, _) = splitAnswerAndHint(from: inner)
+                if rawAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    result += sliceUTF16(utf16, cand.startUTF16, cand.endUTF16)
                 } else if let groupNum = explicitGroup {
                     result += "{{c\(groupNum)::\(inner)}}"
                 } else {
@@ -236,10 +390,10 @@ public enum ProgressiveClozeEngine {
                     nextGroup += 1
                 }
 
-            case .highlight(let innerRange):
-                let inner = ns.substring(with: innerRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            case .highlight(let innerStart, let innerEnd):
+                let inner = sliceUTF16(utf16, innerStart, innerEnd).trimmingCharacters(in: .whitespacesAndNewlines)
                 if inner.isEmpty {
-                    result += ns.substring(with: cand.range)
+                    result += sliceUTF16(utf16, cand.startUTF16, cand.endUTF16)
                 } else {
                     while usedGroups.contains(nextGroup) {
                         nextGroup += 1
@@ -250,17 +404,46 @@ public enum ProgressiveClozeEngine {
                 }
             }
 
-            cursor = cand.range.location + cand.range.length
+            cursor = cand.endUTF16
         }
 
-        if cursor < ns.length {
-            result += ns.substring(from: cursor)
+        if cursor < utf16.count {
+            result += sliceUTF16(utf16, cursor, utf16.count)
         }
         return result
     }
 
     /// Parses Cloze markup into ordered groups and tokens with full CJK/Emoji UTF-16 safety.
     public static func parse(_ rawInput: String) -> ParsedProgressiveCloze {
+        guard !rawInput.isEmpty else {
+            return ParsedProgressiveCloze(rawMarkup: rawInput, hasCloze: false, orderedGroupIndices: [], tokens: [], plainText: rawInput)
+        }
+        let hasLess = rawInput.utf8.contains(0x3C)
+        let hasEq = rawInput.contains("==")
+        let hasBrace = rawInput.contains("{{")
+        guard hasLess || hasEq || hasBrace else {
+            return ParsedProgressiveCloze(rawMarkup: rawInput, hasCloze: false, orderedGroupIndices: [], tokens: [], plainText: rawInput)
+        }
+
+        // Single-pass fast path: canonical `{{cN::...}}` without HTML spans or `==...==` avoids double UTF-16 scanning.
+        if !hasLess && !hasEq && hasBrace {
+            let utf16 = Array(rawInput.utf16)
+            let matches = scanBraceClozes(in: utf16)
+            if matches.isEmpty {
+                return ParsedProgressiveCloze(rawMarkup: rawInput, hasCloze: false, orderedGroupIndices: [], tokens: [], plainText: rawInput)
+            }
+            var allCanonical = true
+            for bm in matches {
+                if bm.explicitGroup == nil || !bm.isCanonicalLowercaseC {
+                    allCanonical = false
+                    break
+                }
+            }
+            if allCanonical {
+                return buildParsedCloze(from: rawInput, utf16: utf16, matches: matches)
+            }
+        }
+
         let normalized = normalizeMarkup(rawInput)
         guard !normalized.isEmpty, normalized.contains("{{") else {
             return ParsedProgressiveCloze(
@@ -272,8 +455,8 @@ public enum ProgressiveClozeEngine {
             )
         }
 
-        let ns = normalized as NSString
-        let matches = braceClozeRegex.matches(in: normalized, options: [], range: NSRange(location: 0, length: ns.length))
+        let utf16 = Array(normalized.utf16)
+        let matches = scanBraceClozes(in: utf16)
         guard !matches.isEmpty else {
             return ParsedProgressiveCloze(
                 rawMarkup: normalized,
@@ -283,43 +466,43 @@ public enum ProgressiveClozeEngine {
                 plainText: normalized
             )
         }
+        return buildParsedCloze(from: normalized, utf16: utf16, matches: matches)
+    }
 
+    private static func buildParsedCloze(
+        from normalized: String,
+        utf16: [UInt16],
+        matches: [ScannedBraceMatch]
+    ) -> ParsedProgressiveCloze {
         var tokens: [ProgressiveClozeToken] = []
+        tokens.reserveCapacity(matches.count)
         var orderedGroups: [Int] = []
+        orderedGroups.reserveCapacity(matches.count)
         var seenGroups = Set<Int>()
         var plain = ""
+        plain.reserveCapacity(normalized.utf8.count)
         var cursor = 0
         var autoUnnumberedCounter = 1
 
         for (idx, match) in matches.enumerated() {
-            guard let bodyRange = Range(match.range(at: 2), in: normalized) else { continue }
-            let inner = String(normalized[bodyRange])
-            let parts = inner.components(separatedBy: "::")
-            let answer = parts.first ?? ""
+            let inner = sliceUTF16(utf16, match.innerStartUTF16, match.innerEndUTF16)
+            let (answer, hint) = splitAnswerAndHint(from: inner)
             guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
 
-            let hintRaw = parts.dropFirst().joined(separator: "::").trimmingCharacters(in: .whitespacesAndNewlines)
-            let hint: String? = hintRaw.isEmpty ? nil : hintRaw
+            let groupIndex: Int
+            if let parsedNum = match.explicitGroup {
+                autoUnnumberedCounter = max(autoUnnumberedCounter, parsedNum + 1)
+                groupIndex = parsedNum
+            } else {
+                groupIndex = autoUnnumberedCounter
+                autoUnnumberedCounter += 1
+            }
 
-            let groupIndex: Int = {
-                let gRange = match.range(at: 1)
-                if gRange.location != NSNotFound,
-                   let swiftRange = Range(gRange, in: normalized),
-                   let parsedNum = Int(normalized[swiftRange]),
-                   parsedNum >= 1 {
-                    autoUnnumberedCounter = max(autoUnnumberedCounter, parsedNum + 1)
-                    return parsedNum
-                }
-                defer { autoUnnumberedCounter += 1 }
-                return autoUnnumberedCounter
-            }()
-
-            let prefixLen = match.range.location - cursor
-            if prefixLen > 0 {
-                plain += ns.substring(with: NSRange(location: cursor, length: prefixLen))
+            if match.startUTF16 > cursor {
+                plain += sliceUTF16(utf16, cursor, match.startUTF16)
             }
             plain += answer
-            cursor = match.range.location + match.range.length
+            cursor = match.endUTF16
 
             if seenGroups.insert(groupIndex).inserted {
                 orderedGroups.append(groupIndex)
@@ -332,8 +515,8 @@ public enum ProgressiveClozeEngine {
                     groupTag: "c\(groupIndex)",
                     answer: answer,
                     hint: hint,
-                    utf16Location: match.range.location,
-                    utf16Length: match.range.length
+                    utf16Location: match.startUTF16,
+                    utf16Length: match.endUTF16 - match.startUTF16
                 )
             )
         }
@@ -348,8 +531,8 @@ public enum ProgressiveClozeEngine {
             )
         }
 
-        if cursor < ns.length {
-            plain += ns.substring(from: cursor)
+        if cursor < utf16.count {
+            plain += sliceUTF16(utf16, cursor, utf16.count)
         }
 
         return ParsedProgressiveCloze(
@@ -374,32 +557,34 @@ public enum ProgressiveClozeEngine {
             return parsed.rawMarkup.isEmpty ? [] : [.text(id: 0, value: parsed.rawMarkup)]
         }
 
-        let ns = parsed.rawMarkup as NSString
+        let utf16 = Array(parsed.rawMarkup.utf16)
         var output: [ProgressiveClozeSegment] = []
+        output.reserveCapacity(parsed.tokens.count * 2 + 1)
         var cursor = 0
         var segID = 0
 
-        let nextUnrevealedTokenID: Int? = {
-            if revealAll { return nil }
-            return parsed.tokens
-                .filter { token in
-                    if mode == .hideOneRevealAll, let target = activeTargetGroup,
-                       token.groupIndex != target {
-                        return false
-                    }
-                    return !revealedTokenIDs.contains(token.id)
-                        && !revealedGroupIndices.contains(token.groupIndex)
+        var nextUnrevealedTokenID: Int? = nil
+        if !revealAll {
+            var bestGroup = Int.max
+            var bestID = Int.max
+            for token in parsed.tokens {
+                if mode == .hideOneRevealAll, let target = activeTargetGroup, token.groupIndex != target {
+                    continue
                 }
-                .min { lhs, rhs in
-                    lhs.groupIndex == rhs.groupIndex
-                        ? lhs.id < rhs.id : lhs.groupIndex < rhs.groupIndex
-                }?.id
-        }()
+                if revealedTokenIDs.contains(token.id) || revealedGroupIndices.contains(token.groupIndex) {
+                    continue
+                }
+                if token.groupIndex < bestGroup || (token.groupIndex == bestGroup && token.id < bestID) {
+                    bestGroup = token.groupIndex
+                    bestID = token.id
+                    nextUnrevealedTokenID = token.id
+                }
+            }
+        }
 
         for token in parsed.tokens {
-            let prefixLen = token.utf16Location - cursor
-            if prefixLen > 0 {
-                output.append(.text(id: segID, value: ns.substring(with: NSRange(location: cursor, length: prefixLen))))
+            if token.utf16Location > cursor {
+                output.append(.text(id: segID, value: sliceUTF16(utf16, cursor, token.utf16Location)))
                 segID += 1
             }
 
@@ -426,8 +611,8 @@ public enum ProgressiveClozeEngine {
             cursor = token.utf16Location + token.utf16Length
         }
 
-        if cursor < ns.length {
-            output.append(.text(id: segID, value: ns.substring(from: cursor)))
+        if cursor < utf16.count {
+            output.append(.text(id: segID, value: sliceUTF16(utf16, cursor, utf16.count)))
         }
 
         return output
@@ -437,18 +622,27 @@ public enum ProgressiveClozeEngine {
     public static func maskedPlainPreview(_ rawInput: String, activeTargetGroup: Int? = nil) -> String {
         let parsed = parse(rawInput)
         guard parsed.hasCloze else { return rawInput }
-        let mode: ClozeRevealMode = activeTargetGroup == nil ? .hideAllRevealOne : .hideOneRevealAll
-        let segs = buildSegments(from: parsed, mode: mode, activeTargetGroup: activeTargetGroup)
-        return segs.map { seg in
-            switch seg {
-            case .text(_, let val):
-                return val
-            case .blank(_, _, _, let ans, let hint, let rev, _):
-                if rev { return ans }
-                if let hint, !hint.isEmpty { return "[\(hint)]" }
-                return "[…]"
+        let utf16 = Array(parsed.rawMarkup.utf16)
+        var out = ""
+        out.reserveCapacity(parsed.rawMarkup.utf8.count)
+        var cursor = 0
+        for token in parsed.tokens {
+            if token.utf16Location > cursor {
+                out += sliceUTF16(utf16, cursor, token.utf16Location)
             }
-        }.joined()
+            if let target = activeTargetGroup, token.groupIndex != target {
+                out += token.answer
+            } else if let hint = token.hint, !hint.isEmpty {
+                out += "[\(hint)]"
+            } else {
+                out += "[…]"
+            }
+            cursor = token.utf16Location + token.utf16Length
+        }
+        if cursor < utf16.count {
+            out += sliceUTF16(utf16, cursor, utf16.count)
+        }
+        return out
     }
 
     /// Wraps a selected substring as `{{cN::selected::hint}}` inside unclozed text, or appends a new Cloze blank when absent.
@@ -1827,17 +2021,22 @@ public enum FlashcardDeckGenerator {
         return (position - 1, total)
     }
 
+    private static let smartQuoteRegexes: [NSRegularExpression] = [
+        try! NSRegularExpression(pattern: #"「([^」]{2,28})」"#),
+        try! NSRegularExpression(pattern: #"“([^”]{2,28})”"#),
+        try! NSRegularExpression(pattern: #"《([^》]{2,28})》"#)
+    ]
+    private static let existingClozeSpanRegex = try! NSRegularExpression(pattern: #"\{\{[^{}]+\}\}"#)
+
     private static func makeSmartClozeFromSentence(_ sentence: String) -> String {
         let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return sentence }
 
-        let quotePatterns = [#"「([^」]{2,28})」"#, #"“([^”]{2,28})”"#, #"《([^》]{2,28})》"#]
-        for pat in quotePatterns {
-            if let regex = try? NSRegularExpression(pattern: pat),
-               let m = regex.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)),
-               m.numberOfRanges > 1 {
+        let ns = trimmed as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+        for regex in smartQuoteRegexes {
+            if let m = regex.firstMatch(in: trimmed, range: fullRange), m.numberOfRanges > 1 {
                 let innerRange = m.range(at: 1)
-                let ns = trimmed as NSString
                 let term = ns.substring(with: innerRange)
                 return ns.replacingCharacters(in: innerRange, with: "{{c1::\(term)}}")
             }
@@ -1873,8 +2072,8 @@ public enum FlashcardDeckGenerator {
         let text = excerpt.text
         let ns = text as NSString
         var claimedRanges: [NSRange] = []
-        if text.contains("{{"), let regex = try? NSRegularExpression(pattern: #"\{\{[^{}]+\}\}"#) {
-            claimedRanges = regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map(\.range)
+        if text.contains("{{") {
+            claimedRanges = existingClozeSpanRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map(\.range)
         }
 
         let orderedSpans = excerpt.clozeSpans.sorted {

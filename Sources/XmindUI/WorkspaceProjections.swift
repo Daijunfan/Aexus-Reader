@@ -45,10 +45,6 @@ import XmindCore
         if capabilities != nil {capabilities=nil}
     }
 
-    private func activeEditor()->NSTextView? {
-        WorkspaceInputCommit.activeTextEditor(store:store)
-    }
-
     private func refresh() {
         guard started else{return}
         let window=WorkspaceInputCommit.hostWindow(store:store)

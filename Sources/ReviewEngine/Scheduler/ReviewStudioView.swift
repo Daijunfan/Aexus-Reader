@@ -623,15 +623,6 @@ public struct ReviewStudioView: View {
         Array(Set(allScopedCards.flatMap(\.tags))).sorted()
     }
 
-    private static func statePriority(_ s: FlashcardState) -> Int {
-        switch s {
-        case .relearning: return 0
-        case .learning: return 1
-        case .review: return 2
-        case .new: return 3
-        }
-    }
-
     private func applySortOrder(_ cards: [Flashcard]) -> [Flashcard] {
         switch sortOrder {
         case .addedDateDescending:

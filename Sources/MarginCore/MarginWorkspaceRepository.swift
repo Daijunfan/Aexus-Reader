@@ -96,9 +96,17 @@ public actor MarginWorkspaceRepository: WorkspaceRepository {
         database: MarginDatabase,
         activeStudySetID: String?
     ) throws -> MarginWorkspaceSnapshot {
-        try database.withReadSnapshot {
+        let cached = database.cachedWorkspaceSnapshot(activeStudySetID: activeStudySetID)
+        if let snapshot = cached.snapshot {
+            return snapshot
+        }
+        let snapshot = try database.withReadSnapshot {
             try makeWorkspaceSnapshot(database: database, activeStudySetID: activeStudySetID)
         }
+        if let version = cached.version {
+            database.storeWorkspaceSnapshot(snapshot, activeStudySetID: activeStudySetID, version: version)
+        }
+        return snapshot
     }
 
     nonisolated private static func makeWorkspaceSnapshot(
@@ -120,7 +128,7 @@ public actor MarginWorkspaceRepository: WorkspaceRepository {
             studySets.first { $0.id == id && !$0.isTrashed }
         }
         let activeStudySet = try selectedStudySet.map { studySet in
-            try readStudySet(database: database, studySet: studySet, documents: documents)
+            try readStudySet(database: database, studySet: studySet, documents: documents, documentsAreFreshInSnapshot: true)
         }
         if let activeStudySet {
             var knownIDs = Set(documents.map(\.id))
@@ -144,17 +152,22 @@ public actor MarginWorkspaceRepository: WorkspaceRepository {
     nonisolated static func readStudySet(
         database: MarginDatabase,
         studySet: StudySet,
-        documents: [MarginDocument]
+        documents: [MarginDocument],
+        documentsAreFreshInSnapshot: Bool = false
     ) throws -> MarginStudySetSnapshot {
-        // The supplied shelf may predate an external trash/delete notification.
-        // Revalidate this study's few references before mounting a reader; retain the
-        // persisted association so an explicit restore can make the source available.
-        var documentMap = Dictionary(documents.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        for documentID in studySet.documentIDs {
-            if let document = database.getDocument(id: documentID), !document.isTrashed {
-                documentMap[documentID] = document
-            } else {
-                documentMap.removeValue(forKey: documentID)
+        // When called inside `readWorkspace`'s single read transaction, `documents` is
+        // already complete and consistent, avoiding N+1 per-document SQLite queries.
+        var documentMap: [String: MarginDocument] = Dictionary(minimumCapacity: documents.count)
+        for doc in documents where !doc.isTrashed {
+            documentMap[doc.id] = doc
+        }
+        if !documentsAreFreshInSnapshot {
+            for documentID in studySet.documentIDs {
+                if let document = database.getDocument(id: documentID), !document.isTrashed {
+                    documentMap[documentID] = document
+                } else {
+                    documentMap.removeValue(forKey: documentID)
+                }
             }
         }
         return MarginStudySetSnapshot(

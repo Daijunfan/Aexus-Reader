@@ -128,22 +128,6 @@ public struct MN4ReaderVectorIcon: View {
         self.isSelected = isSelected
     }
 
-    /// The installed reference ships separate filled silhouettes for selected tools.
-    /// Tinting the outline PNG blue alone loses that selected-state geometry.
-    private var selectedAssetName: String? {
-        guard isSelected else { return nil }
-        switch kind {
-        case .handScroll: return "handup-fill"
-        case .textExcerpt: return "textexcerpt-fill"
-        case .rectExcerpt: return "excerpt-fill"
-        case .lassoExcerpt: return "polygonexcerpt-fill"
-        case .inkPen: return "pen-fill"
-        case .highlighter: return "highlighter-fill"
-        case .eraser: return "eraser-fill"
-        default: return nil
-        }
-    }
-
     private var unifiedKind: MarginMN4IconKind {
         switch kind {
         case .handScroll: return .handPan
@@ -172,14 +156,6 @@ public struct MN4ReaderVectorIcon: View {
         if case .extendNote = kind {
             Image(systemName: ReaderToolMode.extendNote.iconName)
                 .font(.system(size: size, weight: isSelected ? .semibold : .regular))
-                .frame(width: size, height: size)
-                .accessibilityHidden(true)
-        } else if let name = selectedAssetName, let image = MarginMN4NativeAssets.image(named: name) {
-            Image(nsImage: image)
-                .renderingMode(.template)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
                 .frame(width: size, height: size)
                 .accessibilityHidden(true)
         } else {

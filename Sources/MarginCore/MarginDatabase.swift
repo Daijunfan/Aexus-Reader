@@ -5,543 +5,6 @@ import notify
 
 private let SQLITE_TRANSIENT_DESTRUCTOR = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-// MARK: - Shared structured search query
-
-public enum MarginSearchQueryError: Error, LocalizedError, Sendable, Equatable {
-    case syntax(message: String, position: Int)
-    case unsupportedFileScope(position: Int)
-    case unsupportedNearOperand(position: Int)
-    case tooComplex(position: Int)
-
-    public var errorDescription: String? {
-        let message: String
-        let position: Int
-        switch self {
-        case .syntax(let detail, let offset):
-            message = detail; position = offset
-        case .unsupportedFileScope(let offset):
-            message = "file: 只能作为最外层 AND 条件，不能放在 OR、NOT 或 NEAR 内"; position = offset
-        case .unsupportedNearOperand(let offset):
-            message = "NEAR 两侧必须是单个词或引号短语，不支持复杂或链式 NEAR"; position = offset
-        case .tooComplex(let offset):
-            message = "检索式过于复杂，请减少词项、文件条件或括号层数"; position = offset
-        }
-        return "\(message)（位置 \(position + 1)）"
-    }
-}
-
-/// Error positions are zero-based UTF-16 offsets. Empty input is rejected here;
-/// database callers can retain their existing early return for an empty query.
-public struct MarginSearchQueryPlan: Sendable {
-    public let ftsExpression: String?
-    public let fileFilters: [String]
-    public let usesStructuredSyntax: Bool
-    public let allowsLiteralSupplement: Bool
-    public let substringFallbackTerms: [String]?
-    public let positiveHighlightTerms: [String]
-    fileprivate let substringFallbackFTSExpression: String?
-    private let supplementTerms: [MarginSearchBareTerm]
-    private let supplementFallbackTerms: Set<String>
-
-    public init(query: String) throws {
-        var lexer = try MarginSearchLexer(query)
-        var parser = MarginSearchParser(tokens: try lexer.tokens())
-        let root = try parser.parse()
-        if parser.hasExplicitSyntax || parser.hasQuotedText,
-           let position = root.literalOnlyPosition {
-            throw MarginSearchQueryError.syntax(
-                message: "结构化检索的每个操作数都需要包含文字或数字，请移除纯符号条件",
-                position: position
-            )
-        }
-        var files: [String] = []
-        let expression = try root.extractingFiles(into: &files)
-        let compiled = expression?.fts
-        let fallback: [String]?
-        let fallbackFTS: String?
-        if expression == nil {
-            fallback = []
-            fallbackFTS = nil
-        } else if !parser.hasUnsafeBoolean && !parser.hasQuotedText
-                    && !parser.bareTerms.contains(where: \.isExact)
-                    && parser.bareTerms.contains(where: \.needsSubstringFallback) {
-            fallback = parser.bareTerms.filter(\.needsSubstringFallback).map(\.text)
-            // A CJK or punctuation compatibility clause must not weaken adjacent
-            // ordinary words from token-prefix matching to arbitrary substrings.
-            let clauses = parser.bareTerms.filter { !$0.needsSubstringFallback }.flatMap { term in
-                MarginSearchBareTerm.parts(term.text).map { part in
-                    MarginSearchAtom(text: part, isExact: term.isExact, position: 0).fts
-                }
-            }
-            fallbackFTS = clauses.isEmpty ? nil : "(" + clauses.joined(separator: " AND ") + ")"
-        } else {
-            fallback = nil
-            fallbackFTS = nil
-        }
-        if expression != nil, compiled == nil, fallback == nil {
-            throw MarginSearchQueryError.syntax(message: "检索词中没有可搜索的文字或数字", position: root.position)
-        }
-        var seen = Set<String>()
-        let highlights = (expression?.positiveTerms ?? []).filter {
-            !$0.isEmpty && seen.insert($0.lowercased()).inserted
-        }
-        ftsExpression = compiled
-        fileFilters = files
-        usesStructuredSyntax = parser.hasExplicitSyntax || parser.hasQuotedText || !files.isEmpty
-        allowsLiteralSupplement = !parser.hasExplicitSyntax && !parser.hasQuotedText && files.isEmpty
-        substringFallbackTerms = fallback
-        substringFallbackFTSExpression = fallbackFTS
-        positiveHighlightTerms = highlights
-        supplementTerms = parser.bareTerms
-        supplementFallbackTerms = Set(fallback ?? [])
-    }
-
-    /// Treats input as text terms joined by AND, with no query operators or
-    /// file scope. Word order and adjacency are not implied. Uppercase cased
-    /// terms keep full-token matching; other terms use prefixes, with eligible
-    /// CJK/math/punctuation terms retaining literal substring supplementation.
-    public init(literalText: String) throws {
-        guard literalText.utf8.count <= 16_384 else {
-            throw MarginSearchQueryError.tooComplex(position: 0)
-        }
-        if let nul = literalText.utf16.enumerated().first(where: { $0.element == 0 }) {
-            throw MarginSearchQueryError.syntax(
-                message: "检索文本不能包含 NUL 字符", position: nul.offset
-            )
-        }
-        let slices = literalText.split(whereSeparator: { $0.isWhitespace })
-        guard !slices.isEmpty else {
-            throw MarginSearchQueryError.syntax(message: "请输入检索文本", position: 0)
-        }
-        guard slices.count <= 256 else {
-            throw MarginSearchQueryError.tooComplex(
-                position: slices[256].startIndex.utf16Offset(in: literalText)
-            )
-        }
-
-        var terms: [MarginSearchBareTerm] = []
-        var nodes: [MarginSearchNode] = []
-        var fallback: [String] = []
-        var residualFTS: [String] = []
-        for slice in slices {
-            let position = slice.startIndex.utf16Offset(in: literalText)
-            let raw = String(slice)
-            let term = MarginSearchBareTerm(text: raw)
-            let pieces = MarginSearchBareTerm.parts(raw)
-            guard nodes.count + max(1, pieces.count) + 1 <= 512 else {
-                throw MarginSearchQueryError.tooComplex(position: position)
-            }
-            terms.append(term)
-            let usesSubstring = term.needsSubstringFallback && !term.isExact
-            if usesSubstring { fallback.append(raw) }
-            if pieces.isEmpty {
-                nodes.append(.literalOnly(raw, position))
-            } else {
-                for piece in pieces {
-                    let atom = MarginSearchAtom(
-                        text: piece, isExact: term.isExact, position: position
-                    )
-                    nodes.append(.atom(atom))
-                    if !usesSubstring { residualFTS.append(atom.fts) }
-                }
-            }
-        }
-        let root: MarginSearchNode = nodes.count == 1
-            ? nodes[0] : .all(nodes, nodes[0].position)
-        let compiled = root.fts
-        guard compiled != nil || !fallback.isEmpty else {
-            throw MarginSearchQueryError.syntax(
-                message: "检索文本中没有可搜索的内容", position: root.position
-            )
-        }
-
-        var seen = Set<String>()
-        ftsExpression = compiled
-        fileFilters = []
-        usesStructuredSyntax = false
-        allowsLiteralSupplement = true
-        substringFallbackTerms = fallback.isEmpty ? nil : fallback
-        substringFallbackFTSExpression = !fallback.isEmpty && !residualFTS.isEmpty
-            ? "(" + residualFTS.joined(separator: " AND ") + ")" : nil
-        positiveHighlightTerms = root.positiveTerms.filter {
-            !$0.isEmpty && seen.insert($0.lowercased()).inserted
-        }
-        supplementTerms = terms
-        supplementFallbackTerms = Set(fallback)
-    }
-
-    public func matchesLiteralSupplement(in text: String) -> Bool {
-        guard allowsLiteralSupplement, !supplementTerms.isEmpty else { return false }
-        let tokens = MarginSearchBareTerm.parts(text).map { $0.lowercased() }
-        return supplementTerms.allSatisfy { term in
-            if supplementFallbackTerms.contains(term.text) {
-                return text.range(of: term.text, options: .caseInsensitive) != nil
-            }
-            let pieces = MarginSearchBareTerm.parts(term.text)
-            return !pieces.isEmpty && pieces.allSatisfy { piece in
-                let sought = piece.lowercased()
-                return tokens.contains { term.isExact ? $0 == sought : $0.hasPrefix(sought) }
-            }
-        }
-    }
-}
-
-private struct MarginSearchBareTerm: Sendable {
-    let text: String
-    var isExact: Bool { text != text.lowercased() && text == text.uppercased() }
-    var needsSubstringFallback: Bool {
-        text.unicodeScalars.contains { scalar in
-            let value = scalar.value
-            let cjk = (0x1100...0x11FF).contains(value) || (0x2E80...0x31FF).contains(value)
-                || (0x3400...0x9FFF).contains(value) || (0xAC00...0xD7AF).contains(value)
-                || (0xF900...0xFAFF).contains(value) || (0xFF66...0xFF9F).contains(value)
-                || (0x20000...0x3FFFF).contains(value)
-            return cjk || !CharacterSet.alphanumerics.contains(scalar)
-        }
-    }
-    static func parts(_ text: String) -> [String] {
-        text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-    }
-}
-
-private struct MarginSearchAtom: Sendable {
-    let text: String
-    let isExact: Bool
-    let position: Int
-    var fts: String { "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\"" + (isExact ? "" : "*") }
-}
-
-private indirect enum MarginSearchNode: Sendable {
-    case atom(MarginSearchAtom)
-    case literalOnly(String, Int)
-    case all([MarginSearchNode], Int)
-    case anyOf([MarginSearchNode], Int)
-    case excluding(MarginSearchNode, MarginSearchNode, Int)
-    case near(MarginSearchAtom, MarginSearchAtom, Int, Int)
-    case file(String, Int)
-
-    var position: Int {
-        switch self {
-        case .atom(let atom): return atom.position
-        case .literalOnly(_, let position), .all(_, let position), .anyOf(_, let position),
-             .excluding(_, _, let position), .near(_, _, _, let position), .file(_, let position):
-            return position
-        }
-    }
-    var depth: Int {
-        switch self {
-        case .all(let nodes, _), .anyOf(let nodes, _): return 1 + (nodes.map(\.depth).max() ?? 0)
-        case .excluding(let left, let right, _): return 1 + max(left.depth, right.depth)
-        case .near: return 2
-        case .atom, .literalOnly, .file: return 1
-        }
-    }
-    var filePosition: Int? {
-        switch self {
-        case .file(_, let position): return position
-        case .all(let nodes, _), .anyOf(let nodes, _): return nodes.lazy.compactMap(\.filePosition).first
-        case .excluding(let left, let right, _): return left.filePosition ?? right.filePosition
-        case .atom, .literalOnly, .near: return nil
-        }
-    }
-    var literalOnlyPosition: Int? {
-        switch self {
-        case .literalOnly(_, let position): return position
-        case .all(let nodes, _), .anyOf(let nodes, _): return nodes.lazy.compactMap(\.literalOnlyPosition).first
-        case .excluding(let left, let right, _): return left.literalOnlyPosition ?? right.literalOnlyPosition
-        case .atom, .file, .near: return nil
-        }
-    }
-    func extractingFiles(into filters: inout [String]) throws -> MarginSearchNode? {
-        switch self {
-        case .file(let value, let position):
-            guard filters.count < 8 else { throw MarginSearchQueryError.tooComplex(position: position) }
-            filters.append(value)
-            return nil
-        case .all(let nodes, let position):
-            var remaining: [MarginSearchNode] = []
-            for node in nodes {
-                if let child = try node.extractingFiles(into: &filters) { remaining.append(child) }
-            }
-            if remaining.isEmpty { return nil }
-            return remaining.count == 1 ? remaining[0] : .all(remaining, position)
-        default:
-            if let position = filePosition {
-                throw MarginSearchQueryError.unsupportedFileScope(position: position)
-            }
-            return self
-        }
-    }
-    var fts: String? {
-        switch self {
-        case .atom(let atom): return atom.fts
-        case .literalOnly, .file: return nil
-        case .all(let nodes, _), .anyOf(let nodes, _):
-            let expressions = nodes.compactMap(\.fts)
-            guard expressions.count == nodes.count else { return nil }
-            let separator: String
-            if case .all = self { separator = " AND " } else { separator = " OR " }
-            return "(" + expressions.joined(separator: separator) + ")"
-        case .excluding(let left, let right, _):
-            guard let lhs = left.fts, let rhs = right.fts else { return nil }
-            return "(" + lhs + " NOT " + rhs + ")"
-        case .near(let left, let right, let distance, _):
-            return "NEAR(\(left.fts) \(right.fts), \(distance))"
-        }
-    }
-    var positiveTerms: [String] {
-        switch self {
-        case .atom(let atom): return [atom.text]
-        case .literalOnly(let text, _): return [text]
-        case .all(let nodes, _), .anyOf(let nodes, _): return nodes.flatMap(\.positiveTerms)
-        case .excluding(let left, _, _): return left.positiveTerms
-        case .near(let left, let right, _, _): return [left.text, right.text]
-        case .file: return []
-        }
-    }
-}
-
-private struct MarginSearchToken: Sendable {
-    enum Kind: Sendable {
-        case word(String), quoted(String), file(String)
-        case and, or, not, near(Int), left, right, end
-    }
-    let kind: Kind
-    let position: Int
-}
-
-private struct MarginSearchLexer {
-    private let characters: [Character]
-    private let offsets: [Int]
-    private var index = 0
-
-    init(_ source: String) throws {
-        guard source.utf8.count <= 16_384 else { throw MarginSearchQueryError.tooComplex(position: 0) }
-        if let nul = source.utf16.enumerated().first(where: { $0.element == 0 }) {
-            throw MarginSearchQueryError.syntax(message: "检索式不能包含 NUL 字符", position: nul.offset)
-        }
-        characters = Array(source)
-        var positions = [Int]()
-        var offset = 0
-        for character in characters {
-            positions.append(offset)
-            offset += String(character).utf16.count
-        }
-        positions.append(offset)
-        offsets = positions
-    }
-    mutating func tokens() throws -> [MarginSearchToken] {
-        var result: [MarginSearchToken] = []
-        while true {
-            skipWhitespace()
-            guard index < characters.count else { break }
-            guard result.count < 256 else { throw MarginSearchQueryError.tooComplex(position: offsets[index]) }
-            let start = index
-            let kind: MarginSearchToken.Kind
-            switch characters[index] {
-            case "(": index += 1; kind = .left
-            case ")": index += 1; kind = .right
-            case "\"": kind = .quoted(try quoted())
-            default:
-                while index < characters.count && !characters[index].isWhitespace
-                    && characters[index] != "(" && characters[index] != ")" && characters[index] != "\"" {
-                    if characters[index].unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-                        throw MarginSearchQueryError.syntax(message: "检索式包含不支持的控制字符", position: offsets[index])
-                    }
-                    index += 1
-                }
-                let raw = String(characters[start..<index])
-                if raw.lowercased().hasPrefix("file:") {
-                    var value = String(raw.dropFirst(5))
-                    if value.isEmpty {
-                        skipWhitespace()
-                        if index < characters.count && characters[index] == "\"" {
-                            value = try quoted()
-                        } else {
-                            throw MarginSearchQueryError.syntax(message: "file: 后需要文件名或双引号路径", position: offsets[start])
-                        }
-                    } else if index < characters.count && characters[index] == "\"" {
-                        throw MarginSearchQueryError.syntax(message: "含空格的完整文件路径应放在双引号内", position: offsets[index])
-                    }
-                    guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        throw MarginSearchQueryError.syntax(message: "文件限制不能为空", position: offsets[start])
-                    }
-                    kind = .file(value)
-                } else {
-                    if index < characters.count && characters[index] == "\"" {
-                        throw MarginSearchQueryError.syntax(message: "引号前需要空格", position: offsets[index])
-                    }
-                    switch raw {
-                    case "AND": kind = .and
-                    case "OR": kind = .or
-                    case "NOT": kind = .not
-                    case "NEAR": kind = .near(10)
-                    default:
-                        if raw.hasPrefix("NEAR/") {
-                            let digits = raw.dropFirst(5)
-                            guard !digits.isEmpty, digits.allSatisfy({ $0 >= "0" && $0 <= "9" }),
-                                  let distance = Int(digits), distance <= 1_000_000 else {
-                                throw MarginSearchQueryError.syntax(message: "NEAR/ 后需要 0 至 1000000 的整数", position: offsets[start])
-                            }
-                            kind = .near(distance)
-                        } else { kind = .word(raw) }
-                    }
-                }
-            }
-            result.append(MarginSearchToken(kind: kind, position: offsets[start]))
-        }
-        result.append(MarginSearchToken(kind: .end, position: offsets[index]))
-        return result
-    }
-    private mutating func skipWhitespace() {
-        while index < characters.count && characters[index].isWhitespace { index += 1 }
-    }
-    private mutating func quoted() throws -> String {
-        let start = index
-        index += 1
-        var value = ""
-        while index < characters.count {
-            let character = characters[index]
-            index += 1
-            if character == "\"" {
-                if index < characters.count && characters[index] == "\"" {
-                    value.append("\""); index += 1
-                } else {
-                    if index < characters.count && !characters[index].isWhitespace
-                        && characters[index] != "(" && characters[index] != ")" {
-                        throw MarginSearchQueryError.syntax(message: "引号后需要空格或括号", position: offsets[index])
-                    }
-                    return value
-                }
-            } else {
-                if !character.isWhitespace && character.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-                    throw MarginSearchQueryError.syntax(message: "引号内容包含不支持的控制字符", position: offsets[index - 1])
-                }
-                value.append(character)
-            }
-        }
-        throw MarginSearchQueryError.syntax(message: "双引号没有闭合", position: offsets[start])
-    }
-}
-
-private struct MarginSearchParser {
-    let tokens: [MarginSearchToken]
-    private var index = 0
-    private var groupingDepth = 0
-    private var nodeCount = 0
-    private(set) var bareTerms: [MarginSearchBareTerm] = []
-    private(set) var hasExplicitSyntax = false
-    private(set) var hasUnsafeBoolean = false
-    private(set) var hasQuotedText = false
-
-    init(tokens: [MarginSearchToken]) { self.tokens = tokens }
-    private var current: MarginSearchToken { tokens[index] }
-    mutating func parse() throws -> MarginSearchNode {
-        let result = try parseOr()
-        guard case .end = current.kind else {
-            throw MarginSearchQueryError.syntax(message: "存在多余的右括号或无法识别的操作符", position: current.position)
-        }
-        return result
-    }
-    private mutating func made(_ node: MarginSearchNode) throws -> MarginSearchNode {
-        nodeCount += 1
-        guard nodeCount <= 512, node.depth <= 32 else {
-            throw MarginSearchQueryError.tooComplex(position: node.position)
-        }
-        return node
-    }
-    private mutating func parseOr() throws -> MarginSearchNode {
-        var nodes = [try parseAnd()]
-        while case .or = current.kind {
-            hasExplicitSyntax = true; hasUnsafeBoolean = true; index += 1
-            nodes.append(try parseAnd())
-        }
-        if nodes.count == 1 { return nodes[0] }
-        return try made(.anyOf(nodes, nodes[0].position))
-    }
-    private mutating func parseAnd() throws -> MarginSearchNode {
-        var nodes = [try parseNot()]
-        while case .and = current.kind {
-            hasExplicitSyntax = true; index += 1
-            nodes.append(try parseNot())
-        }
-        if nodes.count == 1 { return nodes[0] }
-        return try made(.all(nodes, nodes[0].position))
-    }
-    private mutating func parseNot() throws -> MarginSearchNode {
-        var left = try parseImplicitAnd()
-        while case .not = current.kind {
-            let position = current.position
-            hasExplicitSyntax = true; hasUnsafeBoolean = true; index += 1
-            let right = try parseImplicitAnd()
-            left = try made(.excluding(left, right, position))
-        }
-        return left
-    }
-    private var startsOperand: Bool {
-        switch current.kind {
-        case .word, .quoted, .file, .left: return true
-        default: return false
-        }
-    }
-    private mutating func parseImplicitAnd() throws -> MarginSearchNode {
-        var nodes = [try parseNear()]
-        while startsOperand { nodes.append(try parseNear()) }
-        if nodes.count == 1 { return nodes[0] }
-        return try made(.all(nodes, nodes[0].position))
-    }
-    private mutating func parseNear() throws -> MarginSearchNode {
-        let left = try parsePrimary()
-        guard case .near(let distance) = current.kind else { return left }
-        let position = current.position
-        hasExplicitSyntax = true; hasUnsafeBoolean = true; index += 1
-        let right = try parsePrimary()
-        guard case .atom(let lhs) = left, case .atom(let rhs) = right else {
-            throw MarginSearchQueryError.unsupportedNearOperand(position: position)
-        }
-        if case .near = current.kind {
-            throw MarginSearchQueryError.unsupportedNearOperand(position: current.position)
-        }
-        return try made(.near(lhs, rhs, distance, position))
-    }
-    private mutating func parsePrimary() throws -> MarginSearchNode {
-        let token = current
-        switch token.kind {
-        case .word(let raw):
-            index += 1
-            let term = MarginSearchBareTerm(text: raw)
-            bareTerms.append(term)
-            let parts = MarginSearchBareTerm.parts(raw)
-            if parts.isEmpty { return try made(.literalOnly(raw, token.position)) }
-            var nodes: [MarginSearchNode] = []
-            for part in parts {
-                nodes.append(try made(.atom(MarginSearchAtom(text: part, isExact: term.isExact, position: token.position))))
-            }
-            if nodes.count == 1 { return nodes[0] }
-            return try made(.all(nodes, token.position))
-        case .quoted(let text):
-            index += 1; hasQuotedText = true
-            guard !MarginSearchBareTerm.parts(text).isEmpty else {
-                throw MarginSearchQueryError.syntax(message: "引号短语需要包含文字或数字", position: token.position)
-            }
-            return try made(.atom(MarginSearchAtom(text: text, isExact: true, position: token.position)))
-        case .file(let value):
-            index += 1
-            return try made(.file(value, token.position))
-        case .left:
-            index += 1; groupingDepth += 1; hasExplicitSyntax = true
-            guard groupingDepth <= 32 else { throw MarginSearchQueryError.tooComplex(position: token.position) }
-            let nested = try parseOr()
-            guard case .right = current.kind else {
-                throw MarginSearchQueryError.syntax(message: "缺少右括号", position: token.position)
-            }
-            index += 1; groupingDepth -= 1
-            return nested
-        default:
-            throw MarginSearchQueryError.syntax(message: "此处需要检索词、引号短语或左括号", position: token.position)
-        }
-    }
-}
 
 public enum MarginDatabaseError: Error, LocalizedError {
     case openFailed(String)
@@ -602,17 +65,19 @@ public final class MarginDatabase: @unchecked Sendable {
     }
 
     public var mediaDirectoryURL: URL {
-        let dir = URL(fileURLWithPath: databasePath).deletingLastPathComponent().appendingPathComponent("Media", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        if Darwin.access(cachedMediaDirectoryPath, F_OK) != 0 {
+            try? FileManager.default.createDirectory(at: cachedMediaDirectoryURL, withIntermediateDirectories: true)
+        }
+        return cachedMediaDirectoryURL
     }
 
     /// Per-database vault storing managed copies of locally imported documents so
     /// permanent deletion inside Aexus MarginReader NEVER affects the user's original external files.
     public var managedDocumentsDirectory: URL {
-        let dir = URL(fileURLWithPath: databasePath).deletingLastPathComponent().appendingPathComponent("ManagedDocuments", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        if Darwin.access(cachedManagedDocumentsPath, F_OK) != 0 {
+            try? FileManager.default.createDirectory(at: cachedManagedDocumentsDirectory, withIntermediateDirectories: true)
+        }
+        return cachedManagedDocumentsDirectory
     }
 
     /// Returns `true` strictly when `path` resolves inside this database's `managedDocumentsDirectory`
@@ -621,23 +86,54 @@ public final class MarginDatabase: @unchecked Sendable {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let canonicalTarget = URL(fileURLWithPath: trimmed).standardizedFileURL.resolvingSymlinksInPath().path
-        let roots = [
-            managedDocumentsDirectory.standardizedFileURL.resolvingSymlinksInPath().path,
-            mediaDirectoryURL.standardizedFileURL.resolvingSymlinksInPath().path
-        ]
-        return roots.contains { root in
-            let prefix = root.hasSuffix("/") ? root : (root + "/")
-            return canonicalTarget.hasPrefix(prefix)
-        }
+        return canonicalManagedPrefixes.contains { canonicalTarget.hasPrefix($0) }
     }
+    private let cachedMediaDirectoryURL: URL
+    private let cachedMediaDirectoryPath: String
+    private let cachedManagedDocumentsDirectory: URL
+    private let cachedManagedDocumentsPath: String
+    private let canonicalManagedPrefixes: [String]
     private var db: OpaquePointer?
     private let lock = NSRecursiveLock()
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private var suppressBroadcastDepth: Int = 0
     private var savepointSequence: UInt64 = 0
+    private var localMutationEpoch: UInt64 = 0
     private var uncommittedVersionAssets: [URL] = []
     private var pendingVersionNotification = false
+
+    // Content-addressed byte-exact JSON decode cache (only accessed while `lock` is held).
+    // Two-generation bounded table eliminates repeated Foundation.JSONDecoder reflection overhead
+    // across unchanged rows with zero hash-collision risk (full `memcmp` verification on hit).
+    private struct RowDecodeKey: Hashable {
+        let typeID: ObjectIdentifier
+        let byteCount: Int
+        let hash64: UInt64
+    }
+    private struct RowDecodeEntry {
+        let rawBytes: [UInt8]
+        let value: Any
+    }
+    private var rowDecodeCurrent: [RowDecodeKey: RowDecodeEntry] = Dictionary(minimumCapacity: 4096)
+    private var rowDecodePrevious: [RowDecodeKey: RowDecodeEntry] = [:]
+    private let rowDecodeLimit = 16_384
+
+    // ACID-exact committed workspace snapshot cache keyed by activeStudySetID.
+    // Validated on every read against SQLite `PRAGMA data_version` (external writers),
+    // `sqlite3_total_changes` (local DML), and `localMutationEpoch` (DDL/rollbacks/raw SQL).
+    internal struct CommittedReadVersion: Equatable, Sendable {
+        let dataVersion: Int64
+        let totalChanges: Int64
+        let localEpoch: UInt64
+    }
+    private struct CachedWorkspaceEntry {
+        let version: CommittedReadVersion
+        let snapshot: MarginWorkspaceSnapshot
+    }
+    private var cachedWorkspaceSnapshots: [String: CachedWorkspaceEntry] = [:]
+    private static let nilStudySetCacheKey = "\u{0000}__nil__"
+
     public var notebookVersionNotificationName: String { changeNotificationName + ".versions" }
 
     func markVersionCatalogChanged() { pendingVersionNotification = true }
@@ -744,6 +240,18 @@ public final class MarginDatabase: @unchecked Sendable {
         self.changeNotificationName = Self.notificationName(for: self.databasePath)
         let parentDir = URL(fileURLWithPath: self.databasePath).deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        let mediaDir = parentDir.appendingPathComponent("Media", isDirectory: true)
+        let managedDir = parentDir.appendingPathComponent("ManagedDocuments", isDirectory: true)
+        try? FileManager.default.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: managedDir, withIntermediateDirectories: true)
+        self.cachedMediaDirectoryURL = mediaDir
+        self.cachedMediaDirectoryPath = mediaDir.path
+        self.cachedManagedDocumentsDirectory = managedDir
+        self.cachedManagedDocumentsPath = managedDir.path
+        self.canonicalManagedPrefixes = [managedDir, mediaDir].map { url in
+            let p = url.standardizedFileURL.resolvingSymlinksInPath().path
+            return p.hasSuffix("/") ? p : (p + "/")
+        }
 
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .millisecondsSince1970
@@ -838,6 +346,8 @@ public final class MarginDatabase: @unchecked Sendable {
             created_at REAL NOT NULL,
             payload_json TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_documents_trashed_updated ON documents(is_trashed, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_studysets_trashed_updated ON study_sets(is_trashed, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_excerpts_studyset ON excerpts(study_set_id);
         CREATE INDEX IF NOT EXISTS idx_excerpts_doc_page ON excerpts(document_id, page_index);
         CREATE INDEX IF NOT EXISTS idx_excerpts_document_owned
@@ -968,7 +478,12 @@ public final class MarginDatabase: @unchecked Sendable {
     public func executeRaw(_ sql: String) throws {
         lock.lock()
         defer { lock.unlock() }
+        localMutationEpoch &+= 1
+        cachedWorkspaceSnapshots.removeAll(keepingCapacity: true)
+        try executeRawLocked(sql)
+    }
 
+    private func executeRawLocked(_ sql: String) throws {
         // SQLite's busy handler owns the wait budget. Retrying sqlite3_exec here
         // would multiply the configured timeout while holding the database lock.
         var errorMessage: UnsafeMutablePointer<CChar>?
@@ -979,6 +494,53 @@ public final class MarginDatabase: @unchecked Sendable {
                 ?? "SQLite exec error (code \(result))"
             throw MarginDatabaseError.stepFailed(message)
         }
+    }
+
+    internal func currentCommittedReadVersion() -> CommittedReadVersion? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db, sqlite3_get_autocommit(db) != 0 else { return nil }
+        var stmt: OpaquePointer?
+        guard prepareStatement("PRAGMA data_version;", into: &stmt) == SQLITE_OK else { return nil }
+        defer { releaseStatement(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        let dataVersion = sqlite3_column_int64(stmt, 0)
+        let totalChanges = Int64(sqlite3_total_changes(db))
+        return CommittedReadVersion(
+            dataVersion: dataVersion,
+            totalChanges: totalChanges,
+            localEpoch: localMutationEpoch
+        )
+    }
+
+    internal func cachedWorkspaceSnapshot(
+        activeStudySetID: String?
+    ) -> (version: CommittedReadVersion?, snapshot: MarginWorkspaceSnapshot?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let version = currentCommittedReadVersion() else {
+            return (nil, nil)
+        }
+        let key = activeStudySetID ?? Self.nilStudySetCacheKey
+        if let entry = cachedWorkspaceSnapshots[key], entry.version == version {
+            return (version, entry.snapshot)
+        }
+        return (version, nil)
+    }
+
+    internal func storeWorkspaceSnapshot(
+        _ snapshot: MarginWorkspaceSnapshot,
+        activeStudySetID: String?,
+        version: CommittedReadVersion
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard currentCommittedReadVersion() == version else { return }
+        if cachedWorkspaceSnapshots.count >= 4 {
+            cachedWorkspaceSnapshots.removeAll(keepingCapacity: true)
+        }
+        let key = activeStudySetID ?? Self.nilStudySetCacheKey
+        cachedWorkspaceSnapshots[key] = CachedWorkspaceEntry(version: version, snapshot: snapshot)
     }
 
     public func inTransaction<T>(_ block: () throws -> T) throws -> T {
@@ -1013,7 +575,12 @@ public final class MarginDatabase: @unchecked Sendable {
         let beginStatement = writeIntent
             ? "BEGIN IMMEDIATE TRANSACTION;"
             : "BEGIN DEFERRED TRANSACTION;"
-        try executeRaw(ownsTransaction ? beginStatement : "SAVEPOINT \(savepoint);")
+        try executeRawLocked(ownsTransaction ? beginStatement : "SAVEPOINT \(savepoint);")
+
+        if writeIntent {
+            localMutationEpoch &+= 1
+            cachedWorkspaceSnapshots.removeAll(keepingCapacity: true)
+        }
 
         // BEGIN/SAVEPOINT failures must not alter notification suppression.
         suppressBroadcastDepth += 1
@@ -1029,10 +596,13 @@ public final class MarginDatabase: @unchecked Sendable {
 
         do {
             let value = try block()
-            try executeRaw(ownsTransaction
+            try executeRawLocked(ownsTransaction
                 ? "COMMIT;"
                 : "RELEASE SAVEPOINT \(savepoint);")
             committed = true
+            if writeIntent {
+                localMutationEpoch &+= 1
+            }
             if ownsTransaction {
                 uncommittedVersionAssets.removeAll()
                 if pendingVersionNotification {
@@ -1042,11 +612,15 @@ public final class MarginDatabase: @unchecked Sendable {
             }
             return value
         } catch {
+            if writeIntent {
+                localMutationEpoch &+= 1
+                cachedWorkspaceSnapshots.removeAll(keepingCapacity: true)
+            }
             if ownsTransaction {
-                try? executeRaw("ROLLBACK;")
+                try? executeRawLocked("ROLLBACK;")
             } else {
-                try? executeRaw("ROLLBACK TO SAVEPOINT \(savepoint);")
-                try? executeRaw("RELEASE SAVEPOINT \(savepoint);")
+                try? executeRawLocked("ROLLBACK TO SAVEPOINT \(savepoint);")
+                try? executeRawLocked("RELEASE SAVEPOINT \(savepoint);")
             }
             for file in uncommittedVersionAssets[assetStart...] { try? FileManager.default.removeItem(at: file) }
             uncommittedVersionAssets.removeLast(uncommittedVersionAssets.count - assetStart)
@@ -2971,6 +2545,8 @@ public final class MarginDatabase: @unchecked Sendable {
     }
 
     private func notifyIfTopLevel() {
+        localMutationEpoch &+= 1
+        cachedWorkspaceSnapshots.removeAll(keepingCapacity: true)
         if suppressBroadcastDepth == 0 {
             postDarwinChangedNotification()
         }
@@ -2996,7 +2572,7 @@ public final class MarginDatabase: @unchecked Sendable {
         defer { releaseStatement(stmt) }
         bindText(stmt, 1, param)
         guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
-        return decodeJSON(type, from: columnString(stmt, 0))
+        return decodeColumnJSON(type, from: stmt, column: 0)
     }
 
     private func queryPayloads<T: Decodable>(_ sql: String, as type: T.Type, parameters: [String] = []) -> [T] {
@@ -3010,11 +2586,65 @@ public final class MarginDatabase: @unchecked Sendable {
         }
         var items: [T] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            if let item = decodeJSON(type, from: columnString(stmt, 0)) {
+            if let item = decodeColumnJSON(type, from: stmt, column: 0) {
                 items.append(item)
             }
         }
         return items
+    }
+
+    /// Zero-copy UTF-8 JSON decode with content-addressed byte-exact memoization.
+    /// `lock` is always held by callers (`querySinglePayload` / `queryPayloads`).
+    private func decodeColumnJSON<T: Decodable>(_ type: T.Type, from stmt: OpaquePointer?, column: Int32) -> T? {
+        guard let ptr = sqlite3_column_text(stmt, column) else { return nil }
+        let byteCount = Int(sqlite3_column_bytes(stmt, column))
+        guard byteCount > 0 else { return nil }
+
+        // Fast 64-bit word hash directly over SQLite's UTF-8 buffer (zero allocation).
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        let rawPtr = UnsafeRawPointer(ptr)
+        var offset = 0
+        while offset + 8 <= byteCount {
+            let word = rawPtr.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+            hash = (hash ^ word) &* 1_099_511_628_211
+            offset += 8
+        }
+        while offset < byteCount {
+            let byte = rawPtr.load(fromByteOffset: offset, as: UInt8.self)
+            hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211
+            offset += 1
+        }
+        let key = RowDecodeKey(typeID: ObjectIdentifier(type), byteCount: byteCount, hash64: hash)
+
+        if let entry = rowDecodeCurrent[key],
+           entry.rawBytes.count == byteCount,
+           entry.rawBytes.withUnsafeBytes({ memcmp($0.baseAddress!, ptr, byteCount) == 0 }),
+           let typed = entry.value as? T {
+            return typed
+        }
+        if let entry = rowDecodePrevious[key],
+           entry.rawBytes.count == byteCount,
+           entry.rawBytes.withUnsafeBytes({ memcmp($0.baseAddress!, ptr, byteCount) == 0 }),
+           let typed = entry.value as? T {
+            if rowDecodeCurrent.count >= rowDecodeLimit {
+                rowDecodePrevious = rowDecodeCurrent
+                rowDecodeCurrent.removeAll(keepingCapacity: true)
+            }
+            rowDecodeCurrent[key] = entry
+            return typed
+        }
+
+        let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: ptr), count: byteCount, deallocator: .none)
+        guard let decoded = try? decoder.decode(type, from: data) else { return nil }
+        if byteCount <= 65_536 {
+            if rowDecodeCurrent.count >= rowDecodeLimit {
+                rowDecodePrevious = rowDecodeCurrent
+                rowDecodeCurrent.removeAll(keepingCapacity: true)
+            }
+            let copiedBytes = Array(UnsafeBufferPointer(start: ptr, count: byteCount))
+            rowDecodeCurrent[key] = RowDecodeEntry(rawBytes: copiedBytes, value: decoded)
+        }
+        return decoded
     }
 
     private func queryPayloadsSingleParam<T: Decodable>(_ sql: String, param: String, as type: T.Type) -> [T] {
@@ -3026,7 +2656,9 @@ public final class MarginDatabase: @unchecked Sendable {
     }
 
     private func bindText(_ stmt: OpaquePointer?, _ index: Int32, _ value: String) {
-        sqlite3_bind_text(stmt, index, (value as NSString).utf8String, -1, SQLITE_TRANSIENT_DESTRUCTOR)
+        value.withCString { cStr in
+            _ = sqlite3_bind_text(stmt, index, cStr, -1, SQLITE_TRANSIENT_DESTRUCTOR)
+        }
     }
 
     private func bindOptionalText(_ stmt: OpaquePointer?, _ index: Int32, _ value: String?) {

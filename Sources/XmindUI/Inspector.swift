@@ -1930,29 +1930,6 @@ public struct InspectorView: View {
             base.wrappedValue = trimmed.isEmpty ? nil : trimmed
         })
     }
-
-    private func taskDateValidation(_ key: WritableKeyPath<TaskInfo, String?>) -> (String) -> String? {
-        let id = representativeID
-        let sheetID = store.sheet.id
-        let isStart = key == \TaskInfo.start
-        return { value in
-            let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            // Clearing a date is always valid, including an invalid imported date.
-            guard !raw.isEmpty else { return nil }
-            guard let proposed = InspectorTaskDates.date(raw) else {
-                return "Use a valid date in YYYY-MM-DD format."
-            }
-            // Re-read the captured topic at commit time. The opposite field may
-            // have changed since this field first received keyboard focus.
-            guard let id,
-                  let sheet = store.workbook.sheets.first(where: { $0.id == sheetID }),
-                  let task = sheet.find(id)?.task,
-                  let opposite = InspectorTaskDates.date(isStart ? task.due : task.start) else { return nil }
-            if isStart && proposed > opposite { return "Start date must not follow the due date." }
-            if !isStart && proposed < opposite { return "Due date must not precede the start date." }
-            return nil
-        }
-    }
 }
 
 /// Match the task board's calendar-date interpretation. An imported ISO timestamp

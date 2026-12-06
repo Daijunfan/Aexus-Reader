@@ -289,7 +289,6 @@ public enum MarkdownExporter {
         let exportedNodeCount = visitedNodes.count
         let exportedExcerptCount = isScopedExport ? referencedExcerptIDs.count : excerpts.count
 
-        let isoFormatter = ISO8601DateFormatter()
         var out: [String] = []
 
         if options.includeFrontmatter {
@@ -299,7 +298,7 @@ public enum MarkdownExporter {
                 out.append("aliases: [\"\(escapeYAML(studySet.title))\"]")
             }
             out.append("study_set_id: \"\(studySet.id)\"")
-            out.append("exported_at: \"\(isoFormatter.string(from: Date()))\"")
+            out.append("exported_at: \"\(MarginSharedFormatters.iso8601String(from: Date()))\"")
             out.append("documents_count: \(scopedDocuments.count)")
             out.append("nodes_count: \(exportedNodeCount)")
             out.append("excerpts_count: \(exportedExcerptCount)")

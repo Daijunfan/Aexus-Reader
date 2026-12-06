@@ -248,43 +248,6 @@ struct LibraryBackupWorkspace: View {
     private func date(_ value: Date) -> String { value.formatted(.dateTime.year().month().day().hour().minute().second().locale(Self.locale)) }
     private func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file, spellsOutZero: false).locale(Self.locale)) }
 
-    private func themedSegmentedControl<T: Hashable>(
-        options: [T],
-        selection: Binding<T>,
-        label: @escaping (T) -> String
-    ) -> some View {
-        HStack(spacing: 2) {
-            ForEach(options, id: \.self) { option in
-                let isSelected = (selection.wrappedValue == option)
-                Button {
-                    withAnimation(MarginMotion.resolve(MarginMotion.snappySpring, reduceMotion: reduceMotion)) {
-                        selection.wrappedValue = option
-                    }
-                } label: {
-                    Text(label(option))
-                        .font(MarginTokens.Typography.toolbarItem(selected: isSelected))
-                        .foregroundStyle(isSelected ? palette.primaryText.color : palette.secondaryText.color)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: MarginTokens.Radius.segmentedThumb, style: .continuous)
-                                .fill(isSelected ? palette.segmentedActiveThumb.color : Color.clear)
-                        )
-                        .mn4Shadow(isSelected ? MarginTokens.Elevation.subtleControl(isDark: palette.isDark) : .none)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .marginPointingHand()
-            }
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: MarginTokens.Radius.segmented, style: .continuous)
-                .fill(palette.segmentedTrack.color)
-        )
-    }
-
     private func card<Body: View>(_ title: String, @ViewBuilder content: () -> Body) -> some View {
         let shape = RoundedRectangle(cornerRadius: MarginTokens.Radius.panel, style: .continuous)
         return VStack(alignment: .leading, spacing: MarginTokens.Spacing.lg) {

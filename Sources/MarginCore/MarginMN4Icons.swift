@@ -129,38 +129,7 @@ public struct MarginMN4Icon: View {
     }
 
     public var body: some View {
-        if let name = kind.nativeAssetName, let image = MarginMN4NativeAssets.image(named: name) {
-            Group {
-                if kind == .mindMapAddChild || kind == .mindMapAddSibling {
-                    // The reference PNG stores the white plus in RGB rather than
-                    // alpha. Convert luminance to a mask so both shape and plus
-                    // remain readable under the inherited light/dark foreground.
-                    Rectangle().fill(ForegroundStyle())
-                        .mask(
-                            Image(nsImage: image)
-                                .renderingMode(.original)
-                                .resizable()
-                                .interpolation(.high)
-                                .scaledToFit()
-                                .colorInvert()
-                                .luminanceToAlpha()
-                        )
-                } else {
-                    Image(nsImage: image)
-                        .renderingMode(.template)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                }
-            }
-            .frame(width: size, height: size)
-            // Use the same native chevron geometry in both directions. Rotating
-            // the complete canvas preserves its optical padding and stroke weight.
-            .rotationEffect(.degrees(kind == .chevronUp ? 180 : 0))
-            .accessibilityHidden(true)
-        } else {
-            vectorFallback
-        }
+        vectorFallback
     }
 
     @ViewBuilder private var vectorFallback: some View {

@@ -60,17 +60,36 @@ public enum MN4NodeCardRenderer {
     /// Normalizes cloze & inline markdown tokens to match rendered glyph width in CoreText.
     public static func normalizedDisplayStringForMeasurement(_ rawText: String) -> String {
         guard !rawText.isEmpty else { return "" }
-        var s = ClozeMarkupProjection.replacingTokens(in: rawText) { "\u{200A}\($0.answer)\u{200A}" }
-        if s.contains("**") {
+        let hasCloze = rawText.contains("{{")
+        let hasBold = rawText.contains("**")
+        let hasUnder = rawText.contains("__")
+        let hasCode = rawText.contains("`")
+        guard hasCloze || hasBold || hasUnder || hasCode else { return rawText }
+        var s = hasCloze ? ClozeMarkupProjection.replacingTokens(in: rawText) { "\u{200A}\($0.answer)\u{200A}" } : rawText
+        if hasBold && s.contains("**") {
             s = s.replacingOccurrences(of: "**", with: "")
         }
-        if s.contains("__") {
+        if hasUnder && s.contains("__") {
             s = s.replacingOccurrences(of: "__", with: "")
         }
-        if s.contains("`") {
+        if hasCode && s.contains("`") {
             s = s.replacingOccurrences(of: "`", with: "")
         }
         return s
+    }
+
+    /// Thread-safe exact single-line CoreText metrics (width + line height in one CTLine pass).
+    public static func measureSingleLineMetrics(_ text: String, font: NSFont) -> (width: CGFloat, rawWidth: CGFloat, lineHeight: CGFloat) {
+        let clean = normalizedDisplayStringForMeasurement(text)
+        guard !clean.isEmpty else { return (0, 0, ceil(font.ascender - font.descender)) }
+        let attr = NSAttributedString(string: clean, attributes: [.font: font])
+        let line = CTLineCreateWithAttributedString(attr)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let rawW = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let h = max(ceil(font.ascender - font.descender), ceil(ascent + descent + max(0, leading)))
+        return (ceil(rawW), rawW, h)
     }
 
     /// Thread-safe exact single-line typographic width via CoreText.
@@ -93,8 +112,21 @@ public enum MN4NodeCardRenderer {
         let clean = normalizedDisplayStringForMeasurement(rawText)
         guard !clean.isEmpty, width > 8, maxLines > 0 else { return (0, 0) }
         let attr = NSAttributedString(string: clean, attributes: [.font: font])
+        let effectiveWidth = max(12.0, width)
+        // Fast path ONLY for short strings very likely to fit on 1 line (avoids paying CTLine + CTFramesetter on multi-line bodies).
+        if clean.utf8.count <= Int(effectiveWidth / 4.5), !clean.utf8.contains(0x0A) {
+            let singleLine = CTLineCreateWithAttributedString(attr)
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            let rawW = CGFloat(CTLineGetTypographicBounds(singleLine, &ascent, &descent, &leading))
+            if rawW <= effectiveWidth - 2.0 {
+                let h = max(ceil(font.ascender - font.descender), ceil(ascent + descent + max(0, leading)))
+                return (h, 1)
+            }
+        }
         let framesetter = CTFramesetterCreateWithAttributedString(attr as CFAttributedString)
-        let path = CGPath(rect: CGRect(x: 0, y: 0, width: max(12.0, width), height: 2000), transform: nil)
+        let path = CGPath(rect: CGRect(x: 0, y: 0, width: effectiveWidth, height: 2000), transform: nil)
         let frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, attr.length), path, nil)
         guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else {
             return (ceil(font.ascender - font.descender), 1)

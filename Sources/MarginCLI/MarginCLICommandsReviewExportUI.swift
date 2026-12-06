@@ -531,7 +531,7 @@ public enum MarginCLICommandsReviewExportUI {
                     ("State", "\(log.stateBefore.displayTitle) → \(updated.state.displayTitle)"),
                     ("Stability", String(format: "%.2f → %.2f days", log.stabilityBefore, updated.stability)),
                     ("Difficulty", String(format: "%.2f → %.2f", log.difficultyBefore, updated.difficulty)),
-                    ("Next Due", ISO8601DateFormatter().string(from: updated.dueAt) + String(format: " (in %.2f days)", updated.scheduledDays))
+                    ("Next Due", MarginSharedFormatters.iso8601String(from: updated.dueAt) + String(format: " (in %.2f days)", updated.scheduledDays))
                 ]
             )
 
@@ -595,7 +595,6 @@ public enum MarginCLICommandsReviewExportUI {
             if logs.count > limit {
                 logs = Array(logs.prefix(limit))
             }
-            let iso = ISO8601DateFormatter()
             let rows = logs.map { l in
                 [
                     l.id,
@@ -603,7 +602,7 @@ public enum MarginCLICommandsReviewExportUI {
                     l.rating.displayTitle,
                     String(format: "%@ (S:%.1f→%.1f)", l.stateBefore.displayTitle, l.stabilityBefore, l.stabilityAfter),
                     String(format: "%.1fd", l.scheduledDays),
-                    iso.string(from: l.reviewedAt)
+                    MarginSharedFormatters.iso8601String(from: l.reviewedAt)
                 ]
             }
             try fmt.emitList(

@@ -641,25 +641,23 @@ public enum NativeEPUBParser {
             return []
         }
 
-        // Strip XML comments and script/style blocks before scanning balanced <nav> elements
+        // Precompiled regexes hoisted once across all chapters for zero-overhead parsing.
         var html = rawHTML
-        if let commentRx = try? NSRegularExpression(pattern: "<!--.*?-->", options: [.dotMatchesLineSeparators]) {
-            html = commentRx.stringByReplacingMatches(in: html, range: NSRange(location: 0, length: (html as NSString).length), withTemplate: "")
+        if html.contains("<!--") {
+            html = Self.xmlCommentRegex.stringByReplacingMatches(in: html, range: NSRange(location: 0, length: (html as NSString).length), withTemplate: "")
         }
-        for tag in ["script", "style"] {
-            if let rx = try? NSRegularExpression(pattern: "<\(tag)\\b[^>]*>.*?</\(tag)>", options: [.caseInsensitive, .dotMatchesLineSeparators]) {
-                html = rx.stringByReplacingMatches(in: html, range: NSRange(location: 0, length: (html as NSString).length), withTemplate: "")
-            }
+        if html.range(of: "<script", options: .caseInsensitive) != nil {
+            html = Self.scriptBlockRegex.stringByReplacingMatches(in: html, range: NSRange(location: 0, length: (html as NSString).length), withTemplate: "")
+        }
+        if html.range(of: "<style", options: .caseInsensitive) != nil {
+            html = Self.styleBlockRegex.stringByReplacingMatches(in: html, range: NSRange(location: 0, length: (html as NSString).length), withTemplate: "")
         }
 
         guard let scopedHTML = extractScopedTOCNavHTML(from: html) else {
             return []
         }
 
-        let tokenPattern = #"<(/?)(ol|ul)\b[^>]*>|<a\s+[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#
-        guard let tokenRx = try? NSRegularExpression(pattern: tokenPattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
-            return []
-        }
+        let tokenRx = Self.navTOCTokenRegex
 
         let normalizedNavPath = navPath.lowercased()
         let nsScoped = scopedHTML as NSString
@@ -751,10 +749,7 @@ public enum NativeEPUBParser {
             let isExcludedNav: Bool
         }
 
-        guard let navTagRx = try? NSRegularExpression(pattern: #"<(/?)nav\b([^>]*)>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
-            return html
-        }
-
+        let navTagRx = Self.navTagRegex
         let ns = html as NSString
         let tagMatches = navTagRx.matches(in: html, range: NSRange(location: 0, length: ns.length))
         if tagMatches.isEmpty {
@@ -764,23 +759,19 @@ public enum NativeEPUBParser {
         func parseNavClassification(_ attrs: String) -> (isExplicitTOC: Bool, isExcludedNav: Bool) {
             var typeTokens = Set<String>()
             var roleTokens = Set<String>()
+            let nsAttrs = attrs as NSString
+            let attrRange = NSRange(location: 0, length: nsAttrs.length)
 
-            if let typeRx = try? NSRegularExpression(pattern: #"(?:[a-z0-9_-]+:)?type\s*=\s*["']([^"']+)["']"#, options: [.caseInsensitive]) {
-                let nsAttrs = attrs as NSString
-                for m in typeRx.matches(in: attrs, range: NSRange(location: 0, length: nsAttrs.length)) where m.range(at: 1).location != NSNotFound {
-                    let val = nsAttrs.substring(with: m.range(at: 1)).lowercased()
-                    for tok in val.components(separatedBy: .whitespacesAndNewlines) where !tok.isEmpty {
-                        typeTokens.insert(tok)
-                    }
+            for m in Self.navTypeAttrRegex.matches(in: attrs, range: attrRange) where m.range(at: 1).location != NSNotFound {
+                let val = nsAttrs.substring(with: m.range(at: 1)).lowercased()
+                for tok in val.components(separatedBy: .whitespacesAndNewlines) where !tok.isEmpty {
+                    typeTokens.insert(tok)
                 }
             }
-            if let roleRx = try? NSRegularExpression(pattern: #"\brole\s*=\s*["']([^"']+)["']"#, options: [.caseInsensitive]) {
-                let nsAttrs = attrs as NSString
-                for m in roleRx.matches(in: attrs, range: NSRange(location: 0, length: nsAttrs.length)) where m.range(at: 1).location != NSNotFound {
-                    let val = nsAttrs.substring(with: m.range(at: 1)).lowercased()
-                    for tok in val.components(separatedBy: .whitespacesAndNewlines) where !tok.isEmpty {
-                        roleTokens.insert(tok)
-                    }
+            for m in Self.navRoleAttrRegex.matches(in: attrs, range: attrRange) where m.range(at: 1).location != NSNotFound {
+                let val = nsAttrs.substring(with: m.range(at: 1)).lowercased()
+                for tok in val.components(separatedBy: .whitespacesAndNewlines) where !tok.isEmpty {
+                    roleTokens.insert(tok)
                 }
             }
 
@@ -871,6 +862,18 @@ public enum NativeEPUBParser {
         return (parsed.headingTitle, parsed.headTagTitle, parsed.blocks)
     }
 
+    private static let xmlCommentRegex = try! NSRegularExpression(pattern: "<!--.*?-->", options: [.dotMatchesLineSeparators])
+    private static let scriptBlockRegex = try! NSRegularExpression(pattern: "<script\\b[^>]*>.*?</script>", options: [.caseInsensitive, .dotMatchesLineSeparators])
+    private static let styleBlockRegex = try! NSRegularExpression(pattern: "<style\\b[^>]*>(.*?)</style>", options: [.caseInsensitive, .dotMatchesLineSeparators])
+    private static let cssRuleRegex = try! NSRegularExpression(pattern: "([^{}]+)\\{([^{}]*)\\}", options: [.dotMatchesLineSeparators])
+    private static let cssClassTokenRegex = try! NSRegularExpression(pattern: "\\.([a-zA-Z_-][a-zA-Z0-9_-]*)", options: [])
+    private static let titleTagRegex = try! NSRegularExpression(pattern: "<title\\b[^>]*>(.*?)</title>", options: [.caseInsensitive, .dotMatchesLineSeparators])
+    private static let headBlockRegex = try! NSRegularExpression(pattern: "<head\\b[^>]*>.*?</head>", options: [.caseInsensitive, .dotMatchesLineSeparators])
+    private static let navTagRegex = try! NSRegularExpression(pattern: #"<(/?)nav\b([^>]*)>"#, options: [.caseInsensitive, .dotMatchesLineSeparators])
+    private static let navTypeAttrRegex = try! NSRegularExpression(pattern: #"(?:[a-z0-9_-]+:)?type\s*=\s*["']([^"']+)["']"#, options: [.caseInsensitive])
+    private static let navRoleAttrRegex = try! NSRegularExpression(pattern: #"\brole\s*=\s*["']([^"']+)["']"#, options: [.caseInsensitive])
+    private static let navTOCTokenRegex = try! NSRegularExpression(pattern: #"<(/?)(ol|ul)\b[^>]*>|<a\s+[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#, options: [.caseInsensitive, .dotMatchesLineSeparators])
+
     private static func parseXHTMLSectionWithAnchors(
         html: String,
         sectionArchivePath: String
@@ -878,15 +881,15 @@ public enum NativeEPUBParser {
         guard !Task.isCancelled else { return (nil, nil, [], [:]) }
         // Extract class-based `display: none` CSS selectors from `<style>` blocks before stripping `<style>`.
         var hiddenCSSClasses: Set<String> = []
-        if let styleBlockRx = try? NSRegularExpression(pattern: "<style\\b[^>]*>(.*?)</style>", options: [.caseInsensitive, .dotMatchesLineSeparators]),
-           let ruleRx = try? NSRegularExpression(pattern: "([^{}]+)\\{([^{}]*)\\}", options: [.dotMatchesLineSeparators]),
-           let classTokenRx = try? NSRegularExpression(pattern: "\\.([a-zA-Z_-][a-zA-Z0-9_-]*)", options: []) {
+        let hasStyleBlock = html.range(of: "<style", options: .caseInsensitive) != nil
+        if hasStyleBlock {
             let fullNS = html as NSString
-            let styleMatches = styleBlockRx.matches(in: html, range: NSRange(location: 0, length: fullNS.length))
+            let styleMatches = styleBlockRegex.matches(in: html, range: NSRange(location: 0, length: fullNS.length))
             for sm in styleMatches {
                 let css = fullNS.substring(with: sm.range(at: 1))
+                guard css.range(of: "display", options: .caseInsensitive) != nil else { continue }
                 let cssNS = css as NSString
-                for rm in ruleRx.matches(in: css, range: NSRange(location: 0, length: cssNS.length)) {
+                for rm in cssRuleRegex.matches(in: css, range: NSRange(location: 0, length: cssNS.length)) {
                     let decls = cssNS.substring(with: rm.range(at: 2)).lowercased().replacingOccurrences(of: " ", with: "")
                     guard decls.contains("display:none") else { continue }
                     let selectorList = cssNS.substring(with: rm.range(at: 1))
@@ -895,7 +898,7 @@ public enum NativeEPUBParser {
                         // Match simple class selectors like `.hidden`, `div.hidden`, `p.note-hidden` (avoid descendant combinators).
                         guard !s.contains(" ") && !s.contains(">") && !s.contains("+") && !s.contains("~") else { continue }
                         let sNS = s as NSString
-                        for cm in classTokenRx.matches(in: s, range: NSRange(location: 0, length: sNS.length)) {
+                        for cm in cssClassTokenRegex.matches(in: s, range: NSRange(location: 0, length: sNS.length)) {
                             hiddenCSSClasses.insert(sNS.substring(with: cm.range(at: 1)).lowercased())
                         }
                     }
@@ -905,24 +908,25 @@ public enum NativeEPUBParser {
 
         // Strip <head>...</head>, <style>...</style>, <script>...</script>, and XML comments
         var cleaned = html
-        for tag in ["script", "style"] {
-            if let rx = try? NSRegularExpression(pattern: "<\(tag)\\b[^>]*>.*?</\(tag)>", options: [.caseInsensitive, .dotMatchesLineSeparators]) {
-                cleaned = rx.stringByReplacingMatches(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length), withTemplate: "")
-            }
+        if cleaned.range(of: "<script", options: .caseInsensitive) != nil {
+            cleaned = scriptBlockRegex.stringByReplacingMatches(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length), withTemplate: "")
+        }
+        if hasStyleBlock {
+            cleaned = styleBlockRegex.stringByReplacingMatches(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length), withTemplate: "")
         }
         var docTitle: String? = nil
-        if let titleRx = try? NSRegularExpression(pattern: "<title\\b[^>]*>(.*?)</title>", options: [.caseInsensitive, .dotMatchesLineSeparators]),
-           let match = titleRx.firstMatch(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length)) {
+        if cleaned.range(of: "<title", options: .caseInsensitive) != nil,
+           let match = titleTagRegex.firstMatch(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length)) {
             let t = decodeHTMLEntities(stripHTMLTags((cleaned as NSString).substring(with: match.range(at: 1)))).trimmingCharacters(in: .whitespacesAndNewlines)
             if !t.isEmpty && t.lowercased() != "unknown" {
                 docTitle = t
             }
         }
-        if let headRx = try? NSRegularExpression(pattern: "<head\\b[^>]*>.*?</head>", options: [.caseInsensitive, .dotMatchesLineSeparators]) {
-            cleaned = headRx.stringByReplacingMatches(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length), withTemplate: "")
+        if cleaned.range(of: "<head", options: .caseInsensitive) != nil {
+            cleaned = headBlockRegex.stringByReplacingMatches(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length), withTemplate: "")
         }
-        if let commentRx = try? NSRegularExpression(pattern: "<!--.*?-->", options: [.dotMatchesLineSeparators]) {
-            cleaned = commentRx.stringByReplacingMatches(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length), withTemplate: "")
+        if cleaned.contains("<!--") {
+            cleaned = xmlCommentRegex.stringByReplacingMatches(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length), withTemplate: "")
         }
 
         var blocks: [EPUBContentBlock] = []
@@ -952,10 +956,12 @@ public enum NativeEPUBParser {
         let anchorTextLimit = 1200
 
         func recordAnchorText(_ text: String) {
-            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard !pendingAnchorIDs.isEmpty || !activeAnchorText.isEmpty else { return }
+            if !pendingAnchorIDs.isEmpty, text.utf8.contains(where: { $0 > 0x20 }) {
                 for id in pendingAnchorIDs { activeAnchorText[id] = "" }
                 pendingAnchorIDs.removeAll(keepingCapacity: true)
             }
+            guard !activeAnchorText.isEmpty else { return }
             for id in Array(activeAnchorText.keys) {
                 let current = activeAnchorText[id] ?? ""
                 let remaining = max(0, anchorTextLimit - current.count)
@@ -966,9 +972,10 @@ public enum NativeEPUBParser {
         }
 
         func appendAnchorParagraphBreak() {
+            guard !activeContainerAnchors.isEmpty else { return }
             for container in activeContainerAnchors {
                 if let current = activeAnchorText[container.id],
-                   !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   current.utf8.contains(where: { $0 > 0x20 }),
                    !current.hasSuffix("\n") {
                     activeAnchorText[container.id] = current + "\n"
                 }
@@ -976,7 +983,10 @@ public enum NativeEPUBParser {
         }
 
         func finishAnchorText(includeContainerIDs: Bool = false) {
-            let containerIDSet = Set(activeContainerAnchors.map(\.id))
+            guard !activeAnchorText.isEmpty else { return }
+            let containerIDSet: Set<String> = (!includeContainerIDs && !activeContainerAnchors.isEmpty)
+                ? Set(activeContainerAnchors.map(\.id))
+                : []
             for (id, text) in activeAnchorText {
                 if !includeContainerIDs && containerIDSet.contains(id) { continue }
                 let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -995,13 +1005,27 @@ public enum NativeEPUBParser {
         func flushBlock() {
             finishAnchorText()
             let kind = currentKind
+            guard !currentRuns.isEmpty else {
+                currentKind = contextualKind()
+                return
+            }
             let merged = coalesceRuns(currentRuns, preserveWhitespace: inPreBlock)
             currentRuns.removeAll(keepingCapacity: true)
             currentKind = contextualKind()
-            let combined = merged.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !combined.isEmpty else { return }
+            guard !merged.isEmpty else { return }
+            var hasNonWhitespace = false
+            for r in merged {
+                if r.text.utf8.contains(where: { $0 > 0x20 }) {
+                    hasNonWhitespace = true
+                    break
+                }
+            }
+            guard hasNonWhitespace else { return }
             if case .heading = kind, firstHeadingTitle == nil {
-                firstHeadingTitle = combined
+                let combined = merged.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                if !combined.isEmpty {
+                    firstHeadingTitle = combined
+                }
             }
             var continuation = false
             if case .listItem = kind, !listItemHasContent.isEmpty {
@@ -1011,9 +1035,10 @@ public enum NativeEPUBParser {
             blocks.append(EPUBContentBlock(kind: kind, runs: merged, isListContinuation: continuation))
         }
 
-        // Tokenize tags vs text slices
-        let scanner = Scanner(string: cleaned)
-        scanner.charactersToBeSkipped = nil
+        // Single-pass UTF-8 tokenizer (zero NSScanner / NSString / per-token regex allocations).
+        let utf8 = cleaned.utf8
+        let utf8End = utf8.endIndex
+        var cursor = utf8.startIndex
 
         var hiddenTagStack: [String] = []
         var inTable = false
@@ -1053,18 +1078,23 @@ public enum NativeEPUBParser {
         }
 
         let containerAnchorTags: Set<String> = ["div", "aside", "li", "section", "p", "dd", "blockquote", "article"]
+        var tokenIteration = 0
 
-        while !scanner.isAtEnd {
-            guard !Task.isCancelled else { return (nil, nil, [], [:]) }
-            if let textPart = scanner.scanUpToString("<"), !textPart.isEmpty {
+        while cursor < utf8End {
+            tokenIteration &+= 1
+            if (tokenIteration & 63) == 0, Task.isCancelled {
+                return (nil, nil, [], [:])
+            }
+
+            // Scan text slice up to next `<`
+            var ltIdx = cursor
+            while ltIdx < utf8End && utf8[ltIdx] != 0x3C {
+                utf8.formIndex(after: &ltIdx)
+            }
+            if ltIdx > cursor {
+                let textPart = String(cleaned[cursor..<ltIdx])
                 let decoded = decodeHTMLEntities(textPart)
-                let normalized: String
-                if inPreBlock {
-                    normalized = decoded
-                } else {
-                    // HTML collapses ASCII whitespace, never a nonbreaking/thin space.
-                    normalized = decoded.replacingOccurrences(of: #"[ \t\r\n\f]+"#, with: " ", options: .regularExpression)
-                }
+                let normalized = inPreBlock ? decoded : collapseHTMLASCIIWhitespace(decoded)
                 if !normalized.isEmpty {
                     if hiddenTagStack.isEmpty {
                         recordAnchorText(normalized)
@@ -1090,20 +1120,56 @@ public enum NativeEPUBParser {
                 }
             }
 
-            guard scanner.scanString("<") != nil else { break }
-            guard let rawTag = scanTagBody(scanner) else { break }
+            guard ltIdx < utf8End else { break }
+            let tagStart = utf8.index(after: ltIdx)
+            var gtIdx = tagStart
+            var quote: UInt8 = 0
+            var foundEnd = false
+            while gtIdx < utf8End {
+                let b = utf8[gtIdx]
+                if quote != 0 {
+                    if b == quote { quote = 0 }
+                } else if b == 0x22 || b == 0x27 {
+                    quote = b
+                } else if b == 0x3E {
+                    foundEnd = true
+                    break
+                }
+                utf8.formIndex(after: &gtIdx)
+            }
+            guard foundEnd else { break }
+            cursor = utf8.index(after: gtIdx)
 
-            let trimmedTag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedTag.isEmpty, !trimmedTag.hasPrefix("?") && !trimmedTag.hasPrefix("!") else { continue }
+            // Trim ASCII whitespace around raw tag content
+            var tStart = tagStart
+            var tEnd = gtIdx
+            while tStart < tEnd && isASCIIWhitespace(utf8[tStart]) { utf8.formIndex(after: &tStart) }
+            while tEnd > tStart && isASCIIWhitespace(utf8[utf8.index(before: tEnd)]) { utf8.formIndex(before: &tEnd) }
+            guard tStart < tEnd else { continue }
+            let firstByte = utf8[tStart]
+            if firstByte == 0x3F || firstByte == 0x21 { continue } // `?` or `!`
 
-            let isClosing = trimmedTag.hasPrefix("/")
-            let isSelfClosing = trimmedTag.hasSuffix("/")
-            let body = trimmedTag
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawTagName = (body.components(separatedBy: .whitespacesAndNewlines).first ?? "").lowercased()
-            // Strip XML namespace prefix (e.g. `svg:image` -> `image`, `xhtml:p` -> `p`).
-            let tagName = rawTagName.split(separator: ":").last.map(String.init) ?? rawTagName
+            let isClosing = firstByte == 0x2F // `/`
+            let isSelfClosing = utf8[utf8.index(before: tEnd)] == 0x2F
+
+            // Trim `/` and whitespace on both ends of tag body
+            var bStart = tStart
+            var bEnd = tEnd
+            while bStart < bEnd && utf8[bStart] == 0x2F { utf8.formIndex(after: &bStart) }
+            while bEnd > bStart && utf8[utf8.index(before: bEnd)] == 0x2F { utf8.formIndex(before: &bEnd) }
+            while bStart < bEnd && isASCIIWhitespace(utf8[bStart]) { utf8.formIndex(after: &bStart) }
+            while bEnd > bStart && isASCIIWhitespace(utf8[utf8.index(before: bEnd)]) { utf8.formIndex(before: &bEnd) }
+            guard bStart < bEnd else { continue }
+
+            // Extract tag name (after optional XML namespace `:`, lowercased ASCII) and remaining attribute slice
+            var nameEnd = bStart
+            var lastColon: String.UTF8View.Index? = nil
+            while nameEnd < bEnd && !isASCIIWhitespace(utf8[nameEnd]) {
+                if utf8[nameEnd] == 0x3A { lastColon = nameEnd }
+                utf8.formIndex(after: &nameEnd)
+            }
+            let localNameStart = lastColon.map { utf8.index(after: $0) } ?? bStart
+            let tagName = asciiLowercasedString(in: utf8, from: localNameStart, to: nameEnd)
 
             // Track container-scoped anchor depth (including inside hidden footnote `<aside>` elements).
             if !activeContainerAnchors.isEmpty {
@@ -1138,15 +1204,17 @@ public enum NativeEPUBParser {
                 continue
             }
 
+            // Parse tag attributes once in a single stack-allocated pass only when attributes exist.
+            let attrs: ParsedXHTMLAttributes = (!isClosing && nameEnd < bEnd)
+                ? parseTagAttributes(in: cleaned, from: nameEnd, to: bEnd)
+                : ParsedXHTMLAttributes()
+
             // Register anchors BEFORE checking `display:none` so hidden EPUB3 `<aside epub:type="footnote" id="...">` still populates `anchorTextByID`.
             if !isClosing {
-                let rawAnchors = [
-                    extractAttribute(.id, from: body),
-                    extractAttribute(.xmlID, from: body),
-                    tagName == "a" ? extractAttribute(.name, from: body) : nil
-                ].compactMap { $0 }
-                for rawAnchor in rawAnchors {
-                    let anchor = decodeHTMLEntities(rawAnchor)
+                @inline(__always)
+                func registerAnchor(_ rawAnchor: Substring?) {
+                    guard let rawAnchor, !rawAnchor.isEmpty else { return }
+                    let anchor = decodeHTMLEntities(String(rawAnchor))
                     if !anchor.isEmpty && anchorTextByID[anchor] == nil && activeAnchorText[anchor] == nil {
                         pendingAnchorIDs.insert(anchor)
                         if !isSelfClosing && containerAnchorTags.contains(tagName) {
@@ -1154,21 +1222,26 @@ public enum NativeEPUBParser {
                         }
                     }
                 }
+                registerAnchor(attrs.id)
+                registerAnchor(attrs.xmlID)
+                if tagName == "a" { registerAnchor(attrs.name) }
             }
 
             if !isClosing && !isSelfClosing {
-                let styleAttr = (extractAttribute(.style, from: body) ?? "").lowercased().replacingOccurrences(of: " ", with: "")
-                let hasHiddenAttr = body.range(of: #"(?:^|\s)hidden(?:\s*=|\s|$)"#, options: [.regularExpression, .caseInsensitive]) != nil
-                var hasHiddenClass = false
-                if !hiddenCSSClasses.isEmpty, let classAttr = extractAttribute(.cssClass, from: body) {
-                    for token in classAttr.split(whereSeparator: { $0.isWhitespace }) {
+                var isHidden = attrs.hasHidden
+                if !isHidden, let styleSub = attrs.style, !styleSub.isEmpty {
+                    let styleNormalized = String(styleSub).lowercased().replacingOccurrences(of: " ", with: "")
+                    if styleNormalized.contains("display:none") { isHidden = true }
+                }
+                if !isHidden, !hiddenCSSClasses.isEmpty, let classSub = attrs.cssClass {
+                    for token in classSub.split(whereSeparator: { $0.isWhitespace }) {
                         if hiddenCSSClasses.contains(token.lowercased()) {
-                            hasHiddenClass = true
+                            isHidden = true
                             break
                         }
                     }
                 }
-                if styleAttr.contains("display:none") || hasHiddenAttr || hasHiddenClass {
+                if isHidden {
                     hiddenTagStack.append(tagName)
                     continue
                 }
@@ -1190,16 +1263,12 @@ public enum NativeEPUBParser {
                 }
             case "tr":
                 if inTable {
-                    if isClosing {
-                        flushTableRowIfNeeded()
-                    } else {
-                        flushTableRowIfNeeded()
-                    }
+                    flushTableRowIfNeeded()
                 } else {
                     flushBlock()
                 }
             case "h1", "h2", "h3", "h4", "h5", "h6":
-                let level = Int(String(tagName.dropFirst())) ?? 2
+                let level = Int(tagName.utf8.dropFirst().first.map { $0 - 0x30 } ?? 2)
                 if isClosing {
                     flushBlock()
                 } else {
@@ -1236,7 +1305,7 @@ public enum NativeEPUBParser {
                 if isClosing {
                     if !listStack.isEmpty { listStack.removeLast() }
                 } else {
-                    let start = Int(extractAttribute(.start, from: body) ?? "") ?? 1
+                    let start = attrs.start.flatMap { Int($0) } ?? 1
                     listStack.append((ordered: true, nextIndex: start))
                 }
             case "li":
@@ -1249,7 +1318,7 @@ public enum NativeEPUBParser {
                     if !listStack.isEmpty {
                         let lastIdx = listStack.count - 1
                         let info = listStack[lastIdx]
-                        let index = Int(extractAttribute(.value, from: body) ?? "") ?? info.nextIndex
+                        let index = attrs.value.flatMap { Int($0) } ?? info.nextIndex
                         listStack[lastIdx].nextIndex = index == Int.max ? index : index + 1
                         item = .listItem(ordered: info.ordered, index: index, depth: lastIdx)
                     } else {
@@ -1308,17 +1377,15 @@ public enum NativeEPUBParser {
             case "a":
                 if isClosing {
                     activeHref = nil
-                } else if let href = extractAttribute(.href, from: body) {
-                    activeHref = decodeHTMLEntities(href)
+                } else if let href = attrs.href {
+                    activeHref = decodeHTMLEntities(String(href))
                 }
             case "img", "image":
                 if !isClosing {
-                    if let src = extractAttribute(.src, from: body)
-                        ?? extractAttribute(.xlinkHref, from: body)
-                        ?? extractAttribute(.href, from: body) {
+                    if let src = attrs.src ?? attrs.xlinkHref ?? attrs.href {
                         flushBlock()
-                        let alt = extractAttribute(.alt, from: body) ?? ""
-                        let decodedSrc = decodeHTMLEntities(src).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let alt = attrs.alt.map(String.init) ?? ""
+                        let decodedSrc = decodeHTMLEntities(String(src)).trimmingCharacters(in: .whitespacesAndNewlines)
                         let resolvedImg = decodedSrc.lowercased().hasPrefix("data:")
                             ? decodedSrc
                             : EPUBArchiveReader.resolveRelativePath(decodedSrc, relativeTo: sectionArchivePath)
@@ -1336,9 +1403,163 @@ public enum NativeEPUBParser {
         return (firstHeadingTitle, docTitle, blocks, anchorTextByID)
     }
 
+    private struct ParsedXHTMLAttributes {
+        var id: Substring? = nil
+        var xmlID: Substring? = nil
+        var name: Substring? = nil
+        var style: Substring? = nil
+        var cssClass: Substring? = nil
+        var start: Substring? = nil
+        var value: Substring? = nil
+        var href: Substring? = nil
+        var src: Substring? = nil
+        var xlinkHref: Substring? = nil
+        var alt: Substring? = nil
+        var hasHidden: Bool = false
+    }
+
+    @inline(__always)
+    private static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D || byte == 0x0C
+    }
+
+    private static func asciiLowercasedString(
+        in utf8: String.UTF8View,
+        from start: String.UTF8View.Index,
+        to end: String.UTF8View.Index
+    ) -> String {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(utf8.distance(from: start, to: end))
+        var idx = start
+        while idx < end {
+            let b = utf8[idx]
+            bytes.append((b >= 0x41 && b <= 0x5A) ? (b + 32) : b)
+            utf8.formIndex(after: &idx)
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func parseTagAttributes(
+        in source: String,
+        from start: String.UTF8View.Index,
+        to end: String.UTF8View.Index
+    ) -> ParsedXHTMLAttributes {
+        var attrs = ParsedXHTMLAttributes()
+        let utf8 = source.utf8
+        var cursor = start
+        while cursor < end {
+            while cursor < end && (isASCIIWhitespace(utf8[cursor]) || utf8[cursor] == 0x2F) {
+                utf8.formIndex(after: &cursor)
+            }
+            guard cursor < end else { break }
+
+            let nameStart = cursor
+            while cursor < end {
+                let b = utf8[cursor]
+                if isASCIIWhitespace(b) || b == 0x3D || b == 0x2F { break }
+                utf8.formIndex(after: &cursor)
+            }
+            guard cursor > nameStart else {
+                utf8.formIndex(after: &cursor)
+                continue
+            }
+            let attrName = asciiLowercasedString(in: utf8, from: nameStart, to: cursor)
+
+            while cursor < end && isASCIIWhitespace(utf8[cursor]) {
+                utf8.formIndex(after: &cursor)
+            }
+            if cursor < end && utf8[cursor] == 0x3D {
+                utf8.formIndex(after: &cursor)
+                while cursor < end && isASCIIWhitespace(utf8[cursor]) {
+                    utf8.formIndex(after: &cursor)
+                }
+                guard cursor < end else {
+                    if attrName == "hidden" { attrs.hasHidden = true }
+                    break
+                }
+                let valStart: String.UTF8View.Index
+                let valEnd: String.UTF8View.Index
+                let q = utf8[cursor]
+                if q == 0x22 || q == 0x27 {
+                    utf8.formIndex(after: &cursor)
+                    valStart = cursor
+                    while cursor < end && utf8[cursor] != q {
+                        utf8.formIndex(after: &cursor)
+                    }
+                    valEnd = cursor
+                    if cursor < end { utf8.formIndex(after: &cursor) }
+                } else {
+                    valStart = cursor
+                    while cursor < end {
+                        let b = utf8[cursor]
+                        if isASCIIWhitespace(b) || b == 0x22 || b == 0x27 || b == 0x3D || b == 0x3C || b == 0x3E { break }
+                        utf8.formIndex(after: &cursor)
+                    }
+                    valEnd = cursor
+                }
+                let val = source[valStart..<valEnd]
+                switch attrName {
+                case "id": if attrs.id == nil { attrs.id = val }
+                case "xml:id": if attrs.xmlID == nil { attrs.xmlID = val }
+                case "name": if attrs.name == nil { attrs.name = val }
+                case "style": if attrs.style == nil { attrs.style = val }
+                case "class": if attrs.cssClass == nil { attrs.cssClass = val }
+                case "start": if attrs.start == nil { attrs.start = val }
+                case "value": if attrs.value == nil { attrs.value = val }
+                case "href": if attrs.href == nil { attrs.href = val }
+                case "src": if attrs.src == nil { attrs.src = val }
+                case "xlink:href": if attrs.xlinkHref == nil { attrs.xlinkHref = val }
+                case "alt": if attrs.alt == nil { attrs.alt = val }
+                case "hidden": attrs.hasHidden = true
+                default: break
+                }
+            } else if attrName == "hidden" {
+                attrs.hasHidden = true
+            }
+        }
+        return attrs
+    }
+
+    private static func collapseHTMLASCIIWhitespace(_ s: String) -> String {
+        let utf8 = s.utf8
+        var needsCollapse = false
+        var prevSpace = false
+        for b in utf8 {
+            if b == 0x09 || b == 0x0A || b == 0x0C || b == 0x0D {
+                needsCollapse = true
+                break
+            } else if b == 0x20 {
+                if prevSpace {
+                    needsCollapse = true
+                    break
+                }
+                prevSpace = true
+            } else {
+                prevSpace = false
+            }
+        }
+        guard needsCollapse else { return s }
+        var out: [UInt8] = []
+        out.reserveCapacity(utf8.count)
+        var inWS = false
+        for b in utf8 {
+            if isASCIIWhitespace(b) {
+                if !inWS {
+                    out.append(0x20)
+                    inWS = true
+                }
+            } else {
+                out.append(b)
+                inWS = false
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
     private static func coalesceRuns(_ runs: [EPUBInlineRun], preserveWhitespace: Bool) -> [EPUBInlineRun] {
         guard !runs.isEmpty else { return [] }
         var out: [EPUBInlineRun] = []
+        out.reserveCapacity(runs.count)
         for r in runs where !r.text.isEmpty {
             if let last = out.last,
                last.isBold == r.isBold,
@@ -1355,93 +1576,162 @@ public enum NativeEPUBParser {
             }
         }
         if !preserveWhitespace, !out.isEmpty {
-            out[0].text = String(out[0].text.drop(while: { $0 == " " || $0 == "\t" }))
-            if !out.isEmpty {
-                let lastIdx = out.count - 1
-                out[lastIdx].text = out[lastIdx].text.replacingOccurrences(of: #"[ \t]+$"#, with: "", options: .regularExpression)
+            if let firstByte = out[0].text.utf8.first, firstByte == 0x20 || firstByte == 0x09 {
+                let u = out[0].text.utf8
+                var start = u.startIndex
+                while start < u.endIndex && (u[start] == 0x20 || u[start] == 0x09) {
+                    u.formIndex(after: &start)
+                }
+                out[0].text = String(out[0].text[start...])
             }
+            let lastIdx = out.count - 1
+            if let lastByte = out[lastIdx].text.utf8.last, lastByte == 0x20 || lastByte == 0x09 {
+                let u = out[lastIdx].text.utf8
+                var end = u.endIndex
+                while end > u.startIndex {
+                    let prev = u.index(before: end)
+                    if u[prev] == 0x20 || u[prev] == 0x09 {
+                        end = prev
+                    } else {
+                        break
+                    }
+                }
+                out[lastIdx].text = String(out[lastIdx].text[..<end])
+            }
+        }
+        if out.allSatisfy({ !$0.text.isEmpty }) {
+            return out
         }
         return out.filter { !$0.text.isEmpty }
     }
 
-    private static func scanTagBody(_ scanner: Scanner) -> String? {
-        let source = scanner.string
-        let start = scanner.currentIndex
-        var cursor = start
-        var quote: Character?
-        while cursor < source.endIndex {
-            let character = source[cursor]
-            if let activeQuote = quote {
-                if character == activeQuote { quote = nil }
-            } else if character == "\"" || character == "'" {
-                quote = character
-            } else if character == ">" {
-                scanner.currentIndex = source.index(after: cursor)
-                return String(source[start..<cursor])
-            }
-            cursor = source.index(after: cursor)
-        }
-        scanner.currentIndex = source.endIndex
-        return nil
-    }
-
-    private enum XHTMLAttribute: String, CaseIterable {
-        case id, name, style, start, value, href, src, alt
-        case xmlID = "xml:id"
-        case xlinkHref = "xlink:href"
-        case cssClass = "class"
-    }
-
-    private static let attributeExpressions: [XHTMLAttribute: NSRegularExpression] =
-        XHTMLAttribute.allCases.reduce(into: [:]) { expressions, attribute in
-            let name = NSRegularExpression.escapedPattern(for: attribute.rawValue)
-            let pattern = "(?:^|\\s)\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>]+))"
-            expressions[attribute] = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)
-        }
-
-    private static func extractAttribute(_ attribute: XHTMLAttribute, from tagBody: String) -> String? {
-        guard tagBody.utf8.contains(0x3D), let rx = attributeExpressions[attribute],
-              let match = rx.firstMatch(in: tagBody, range: NSRange(location: 0, length: (tagBody as NSString).length)) else { return nil }
-        for index in 1..<match.numberOfRanges where match.range(at: index).location != NSNotFound {
-            return (tagBody as NSString).substring(with: match.range(at: index))
-        }
-        return nil
-    }
-
     private static func stripHTMLTags(_ s: String) -> String {
-        s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        guard s.utf8.contains(0x3C) else { return s }
+        let utf8 = s.utf8
+        var out: [UInt8] = []
+        out.reserveCapacity(utf8.count)
+        var i = utf8.startIndex
+        let end = utf8.endIndex
+        while i < end {
+            if utf8[i] == 0x3C {
+                var close = utf8.index(after: i)
+                while close < end && utf8[close] != 0x3E {
+                    utf8.formIndex(after: &close)
+                }
+                if close < end && close > utf8.index(after: i) {
+                    i = utf8.index(after: close)
+                    continue
+                }
+            }
+            out.append(utf8[i])
+            utf8.formIndex(after: &i)
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     /// Decode each entity exactly once. Literal "&amp;lt;" must remain "&lt;",
     /// and NBSP must keep words joined in the native line-breaking engine.
     public static func decodeHTMLEntities(_ input: String) -> String {
-        guard input.contains("&"), let expression = htmlEntityExpression else { return input }
-        let source = input as NSString
-        let matches = expression.matches(in: input, range: NSRange(location: 0, length: source.length))
-        guard !matches.isEmpty else { return input }
+        guard input.utf8.contains(0x26) else { return input }
+        let utf8 = input.utf8
+        let end = utf8.endIndex
         var result = ""
-        result.reserveCapacity(input.utf8.count)
-        var cursor = 0
-        for match in matches {
-            result += source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
-            let entity = source.substring(with: match.range(at: 1))
-            var decoded: String?
-            if entity.hasPrefix("#") {
-                let digits = String(entity.dropFirst())
-                let hexadecimal = digits.hasPrefix("x") || digits.hasPrefix("X")
-                let number = UInt32(hexadecimal ? String(digits.dropFirst()) : digits, radix: hexadecimal ? 16 : 10)
-                if let number, let scalar = UnicodeScalar(number) { decoded = String(scalar) }
-            } else {
-                decoded = namedHTMLEntities[entity]
+        var copiedUpTo = utf8.startIndex
+        var cursor = utf8.startIndex
+        var didReplace = false
+
+        while cursor < end {
+            if utf8[cursor] != 0x26 { // `&`
+                utf8.formIndex(after: &cursor)
+                continue
             }
-            result += decoded ?? source.substring(with: match.range)
-            cursor = NSMaxRange(match.range)
+            let entityStart = utf8.index(after: cursor)
+            var scan = entityStart
+            var semiIdx: String.UTF8View.Index? = nil
+            var steps = 0
+            while scan < end && steps < 16 {
+                let b = utf8[scan]
+                if b == 0x3B { // `;`
+                    semiIdx = scan
+                    break
+                }
+                if b == 0x26 || b == 0x3C || isASCIIWhitespace(b) {
+                    break
+                }
+                utf8.formIndex(after: &scan)
+                steps += 1
+            }
+            guard let semi = semiIdx, semi > entityStart else {
+                utf8.formIndex(after: &cursor)
+                continue
+            }
+
+            var decoded: String? = nil
+            if utf8[entityStart] == 0x23 { // `#`
+                let numStart = utf8.index(after: entityStart)
+                if numStart < semi {
+                    let first = utf8[numStart]
+                    let isHex = (first == 0x78 || first == 0x58)
+                    let digitsStart = isHex ? utf8.index(after: numStart) : numStart
+                    if digitsStart < semi {
+                        var value: UInt32 = 0
+                        var valid = true
+                        var dIdx = digitsStart
+                        while dIdx < semi {
+                            let b = utf8[dIdx]
+                            let digit: UInt32
+                            if b >= 0x30 && b <= 0x39 {
+                                digit = UInt32(b - 0x30)
+                            } else if isHex && b >= 0x61 && b <= 0x66 {
+                                digit = UInt32(b - 0x61 + 10)
+                            } else if isHex && b >= 0x41 && b <= 0x46 {
+                                digit = UInt32(b - 0x41 + 10)
+                            } else {
+                                valid = false
+                                break
+                            }
+                            let radix: UInt32 = isHex ? 16 : 10
+                            if value > 0x10_FFFF { valid = false; break }
+                            value = value &* radix &+ digit
+                            utf8.formIndex(after: &dIdx)
+                        }
+                        if valid, let scalar = UnicodeScalar(value) {
+                            decoded = String(scalar)
+                        }
+                    }
+                }
+            } else {
+                let first = utf8[entityStart]
+                let isAlphaStart = (first >= 0x41 && first <= 0x5A) || (first >= 0x61 && first <= 0x7A)
+                if isAlphaStart && steps >= 2 {
+                    let entityName = String(input[entityStart..<semi])
+                    decoded = namedHTMLEntities[entityName]
+                }
+            }
+
+            if let decoded {
+                if !didReplace {
+                    result.reserveCapacity(input.utf8.count)
+                    didReplace = true
+                }
+                if cursor > copiedUpTo {
+                    result += input[copiedUpTo..<cursor]
+                }
+                result += decoded
+                let afterSemi = utf8.index(after: semi)
+                copiedUpTo = afterSemi
+                cursor = afterSemi
+            } else {
+                utf8.formIndex(after: &cursor)
+            }
         }
-        result += source.substring(from: cursor)
+
+        guard didReplace else { return input }
+        if copiedUpTo < end {
+            result += input[copiedUpTo..<end]
+        }
         return result
     }
-
-    private static let htmlEntityExpression = try? NSRegularExpression(pattern: #"&(#(?:[xX][0-9a-fA-F]+|[0-9]+)|[A-Za-z][A-Za-z0-9]+);"#)
     private static let namedHTMLEntities: [String: String] = [
         "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'",
         "nbsp": "\u{00A0}", "ensp": "\u{2002}", "emsp": "\u{2003}", "thinsp": "\u{2009}", "shy": "\u{00AD}",

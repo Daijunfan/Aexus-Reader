@@ -892,18 +892,6 @@ public struct DocumentReaderTopToolbarView: View {
         }
     }
 
-    private func jumpToBoundary(last: Bool, document: MarginDocument) {
-        guard store.activeDocument?.id == document.id, !document.isTrashed else { return }
-        if document.format == .epub {
-            guard let location = epubNavigation.location(for: document.id) else { return }
-            isThemePopoverPresented = false
-            store.recordReadingJump(fromDocID: document.id, fromPage: store.activePageIndex)
-            epubNavigation.seek(documentID: document.id, sectionIndex: last ? location.sectionCount - 1 : 0, fraction: last ? 1 : 0)
-        } else {
-            jumpToPage(last ? max(0, document.pageCount - 1) : 0, documentID: document.id)
-        }
-    }
-
     /// Explicit menu navigation shares the reader's history and source-location path.
     private func jumpToPage(_ pageIndex: Int, documentID: String) {
         guard store.isDocumentReaderVisible,

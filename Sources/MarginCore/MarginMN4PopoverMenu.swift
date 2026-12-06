@@ -315,15 +315,6 @@ public struct MN4CustomPopoverMenuPanel: View {
                 )
                 .frame(width: 10, height: 10)
                 .frame(width: 16, height: 16)
-        } else if let asset = item.assetName, let img = MarginMN4NativeAssets.image(named: asset) {
-            Image(nsImage: img)
-                .renderingMode(.template)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: 15, height: 15)
-                .foregroundStyle(iconTint)
-                .frame(width: 16, height: 16)
         } else if let kind = item.iconKind {
             MarginMN4Icon(kind, size: 15, lineWidth: 1.45)
                 .foregroundStyle(iconTint)

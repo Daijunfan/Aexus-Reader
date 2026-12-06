@@ -138,6 +138,39 @@ public enum AdvancedMindMapLayoutEngine {
         computeBuiltinLayout(style: style, nodes: nodes, origin: origin)
     }
 
+    private struct BuiltinLayoutCacheEntry {
+        let style: MindMapLayoutStyle
+        let origin: CGPoint
+        let nodes: [MindMapNode]
+        let laidOut: [MindMapNode]
+    }
+    private final class BuiltinLayoutCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [BuiltinLayoutCacheEntry] = []
+
+        func lookup(style: MindMapLayoutStyle, origin: CGPoint, nodes: [MindMapNode]) -> [MindMapNode]? {
+            lock.lock()
+            defer { lock.unlock() }
+            for i in stride(from: entries.count - 1, through: 0, by: -1) {
+                let e = entries[i]
+                if e.style == style && e.origin == origin && e.nodes == nodes {
+                    return e.laidOut
+                }
+            }
+            return nil
+        }
+
+        func store(style: MindMapLayoutStyle, origin: CGPoint, nodes: [MindMapNode], laidOut: [MindMapNode]) {
+            lock.lock()
+            defer { lock.unlock() }
+            if entries.count >= 4 {
+                entries.removeFirst()
+            }
+            entries.append(BuiltinLayoutCacheEntry(style: style, origin: origin, nodes: nodes, laidOut: laidOut))
+        }
+    }
+    private static let builtinLayoutCache = BuiltinLayoutCache()
+
     /// Builtin-only fallback for layout strategies; never consults the provider registry.
     public static func computeBuiltinLayout(
         style: MindMapLayoutStyle,
@@ -146,15 +179,19 @@ public enum AdvancedMindMapLayoutEngine {
     ) -> [MindMapNode] {
         guard !nodes.isEmpty else { return [] }
         if style == .freeform { return nodes }
-        let snapshot = buildSnapshot(
+        if let cached = builtinLayoutCache.lookup(style: style, origin: origin, nodes: nodes) {
+            return cached
+        }
+        let snapshot = buildLayoutSnapshot(
             nodes: nodes,
             frames: [],
             crossLinks: [],
             layoutStyle: style,
             originOffset: origin,
-            useRegisteredLayoutStrategies: false
+            useRegisteredLayoutStrategies: false,
+            includeRenderArtifacts: false
         )
-        return nodes.map { node in
+        let laidOut = nodes.map { node in
             var copy = node
             if let r = snapshot.nodeRects[node.id] {
                 copy.x = Double(r.origin.x)
@@ -164,6 +201,144 @@ public enum AdvancedMindMapLayoutEngine {
             }
             return copy
         }
+        builtinLayoutCache.store(style: style, origin: origin, nodes: nodes, laidOut: laidOut)
+        return laidOut
+    }
+
+    private static let cachedTitleFont = NSFont.systemFont(ofSize: MarginTokens.FontSize.cardTitle, weight: .semibold)
+    private static let cachedBodyFont = NSFont.systemFont(ofSize: MarginTokens.FontSize.cardBody, weight: .regular)
+    private static let cachedCommentFont = NSFont.systemFont(ofSize: MarginTokens.FontSize.subbarTitle, weight: .regular)
+
+    private struct CardMeasureKey: Hashable {
+        let title: String
+        let bodyText: String
+        let widthBucket: Int
+        let isRoot: Bool
+        let hasChildMap: Bool
+        let hasSource: Bool
+        let hasTags: Bool
+        let imagePath: String
+        let commentsFingerprint: Int
+    }
+
+    private final class CardMeasureCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: [CardMeasureKey: CGSize] = Dictionary(minimumCapacity: 4096)
+        private var previous: [CardMeasureKey: CGSize] = [:]
+        private let limit = 8192
+
+        func get(_ key: CardMeasureKey) -> CGSize? {
+            lock.lock()
+            let val = getLocked(key)
+            lock.unlock()
+            return val
+        }
+
+        func set(_ size: CGSize, for key: CardMeasureKey) {
+            lock.lock()
+            setLocked(size, for: key)
+            lock.unlock()
+        }
+
+        func measureBatch(
+            nodes: [MindMapNode],
+            rootIDSet: Set<String>
+        ) -> [String: CGSize] {
+            var measured: [String: CGSize] = Dictionary(minimumCapacity: nodes.count)
+            var misses: [(node: MindMapNode, isRoot: Bool, hasChildMap: Bool, hasSource: Bool, key: CardMeasureKey)] = []
+
+            lock.lock()
+            for n in nodes {
+                let isRoot = rootIDSet.contains(n.id)
+                let hasChildMap = n.hasChildMindMap
+                let hasSource = n.documentID != nil || n.excerptID != nil || !n.mergedExcerptIDs.isEmpty
+                let key = AdvancedMindMapLayoutEngine.makeCardMeasureKey(
+                    for: n,
+                    isRoot: isRoot,
+                    hasChildMap: hasChildMap,
+                    hasSource: hasSource
+                )
+                if let hit = getLocked(key) {
+                    measured[n.id] = hit
+                } else {
+                    misses.append((n, isRoot, hasChildMap, hasSource, key))
+                }
+            }
+            lock.unlock()
+
+            guard !misses.isEmpty else { return measured }
+            var computed: [(id: String, key: CardMeasureKey, size: CGSize)] = []
+            computed.reserveCapacity(misses.count)
+            for item in misses {
+                let sz = AdvancedMindMapLayoutEngine.computeUncachedCardSize(
+                    for: item.node,
+                    isRoot: item.isRoot,
+                    hasChildMap: item.hasChildMap,
+                    hasSource: item.hasSource
+                )
+                measured[item.node.id] = sz
+                computed.append((item.node.id, item.key, sz))
+            }
+
+            lock.lock()
+            for entry in computed {
+                setLocked(entry.size, for: entry.key)
+            }
+            lock.unlock()
+            return measured
+        }
+
+        private func getLocked(_ key: CardMeasureKey) -> CGSize? {
+            if let hit = current[key] { return hit }
+            if let hit = previous[key] {
+                setLocked(hit, for: key)
+                return hit
+            }
+            return nil
+        }
+
+        private func setLocked(_ size: CGSize, for key: CardMeasureKey) {
+            if current.count >= limit {
+                previous = current
+                current.removeAll(keepingCapacity: true)
+            }
+            current[key] = size
+        }
+    }
+
+    private static let cardMeasureCache = CardMeasureCache()
+
+    @inline(__always)
+    private static func makeCardMeasureKey(
+        for node: MindMapNode,
+        isRoot: Bool,
+        hasChildMap: Bool,
+        hasSource: Bool
+    ) -> CardMeasureKey {
+        let commentsFingerprint: Int
+        if node.comments.isEmpty {
+            commentsFingerprint = 0
+        } else {
+            var commentHasher = Hasher()
+            commentHasher.combine(node.comments.count)
+            for c in node.comments {
+                commentHasher.combine(c.kind)
+                commentHasher.combine(c.content)
+                commentHasher.combine(c.imagePath)
+            }
+            commentsFingerprint = commentHasher.finalize()
+        }
+        return CardMeasureKey(
+            title: node.title,
+            bodyText: node.bodyText,
+            widthBucket: Int((node.width * 10.0).rounded()),
+            isRoot: isRoot,
+            hasChildMap: hasChildMap,
+            hasSource: hasSource,
+            hasTags: !node.tags.isEmpty,
+            imagePath: node.imagePath ?? "",
+            commentsFingerprint: commentsFingerprint
+        )
     }
 
     /// Computes 1:1 MarginNote 4 card geometry using exact CoreText `CTFramesetter` metrics synchronized
@@ -171,21 +346,37 @@ public enum AdvancedMindMapLayoutEngine {
     /// - `.titleOnly`: Full-pastel card (`12pt × 9pt` padding, `13pt .semibold` title).
     /// - `.composite`: Dual-band card (`13pt .semibold` header + `12pt .regular` body up to 6 lines/para + `0.8pt` dashed separators + plain `11pt` `#tags`).
     public static func measureCardSize(for node: MindMapNode, isRoot: Bool = false) -> CGSize {
+        let hasChildMap = node.hasChildMindMap
+        let hasSource = node.documentID != nil || node.excerptID != nil || !node.mergedExcerptIDs.isEmpty
+        let cacheKey = makeCardMeasureKey(for: node, isRoot: isRoot, hasChildMap: hasChildMap, hasSource: hasSource)
+        if let cached = cardMeasureCache.get(cacheKey) {
+            return cached
+        }
+        let computed = computeUncachedCardSize(for: node, isRoot: isRoot, hasChildMap: hasChildMap, hasSource: hasSource)
+        cardMeasureCache.set(computed, for: cacheKey)
+        return computed
+    }
+
+    private static func computeUncachedCardSize(
+        for node: MindMapNode,
+        isRoot: Bool,
+        hasChildMap: Bool,
+        hasSource: Bool
+    ) -> CGSize {
         let kind = MN4NodeCardRenderer.classify(node: node)
         let rawTitle = MN4NodeCardRenderer.cleanTitle(of: node)
         let insetTotal = MN4NodeCardRenderer.cardInset * 2.0
         let padX = MN4NodeCardRenderer.horizontalPadding
-        let titleFont = NSFont.systemFont(ofSize: MarginTokens.FontSize.cardTitle, weight: .semibold)
-        let bodyFont = NSFont.systemFont(ofSize: MarginTokens.FontSize.cardBody, weight: .regular)
-        let commentFont = NSFont.systemFont(ofSize: MarginTokens.FontSize.subbarTitle, weight: .regular)
-        let hasChildMap = node.hasChildMindMap
-        let hasSource = node.documentID != nil || node.excerptID != nil || !node.mergedExcerptIDs.isEmpty
+        let titleFont = cachedTitleFont
+        let bodyFont = cachedBodyFont
+        let commentFont = cachedCommentFont
         let childIconReserve: CGFloat = hasChildMap || hasSource ? 20.0 : 0.0
 
         switch kind {
         case .titleOnly:
             let displayTitle = rawTitle.isEmpty ? "新建卡片" : rawTitle
-            let singleLineW = MN4NodeCardRenderer.measureSingleLineWidth(displayTitle, font: titleFont)
+            let singleMetrics = MN4NodeCardRenderer.measureSingleLineMetrics(displayTitle, font: titleFont)
+            let singleLineW = singleMetrics.width
 
             let width: CGFloat
             if node.width > 252.0 {
@@ -196,17 +387,22 @@ public enum AdvancedMindMapLayoutEngine {
             }
 
             let availTitleW = max(56.0, width - insetTotal - padX * 2.0 - childIconReserve - 2.0)
-            let measured = MN4NodeCardRenderer.measureWrappedPlainHeight(
-                displayTitle,
-                width: availTitleW,
-                font: titleFont,
-                lineSpacing: MN4NodeCardRenderer.titleLineSpacing,
-                maxLines: 3
-            )
+            let measuredHeight: CGFloat
+            if !displayTitle.utf8.contains(0x0A) && singleMetrics.rawWidth <= availTitleW - 2.0 {
+                measuredHeight = singleMetrics.lineHeight
+            } else {
+                measuredHeight = MN4NodeCardRenderer.measureWrappedPlainHeight(
+                    displayTitle,
+                    width: availTitleW,
+                    font: titleFont,
+                    lineSpacing: MN4NodeCardRenderer.titleLineSpacing,
+                    maxLines: 3
+                ).height
+            }
             let mathExtra = estimateInlineMathExtraHeight(in: rawTitle, maxExtra: 14.0)
             let height = max(
                 36.0,
-                min(96.0, ceil(measured.height + MN4NodeCardRenderer.pureTitleVerticalPadding * 2.0 + insetTotal + mathExtra))
+                min(96.0, ceil(measuredHeight + MN4NodeCardRenderer.pureTitleVerticalPadding * 2.0 + insetTotal + mathExtra))
             )
             return CGSize(width: ceil(width), height: height)
 
@@ -489,22 +685,58 @@ public enum AdvancedMindMapLayoutEngine {
         originOffset: CGPoint = CGPoint(x: 80, y: 80),
         useRegisteredLayoutStrategies: Bool = true
     ) -> MindMapCanvasSnapshot {
+        buildLayoutSnapshot(
+            nodes: nodes,
+            frames: frames,
+            crossLinks: crossLinks,
+            layoutStyle: layoutStyle,
+            activeChildMindMapOwnerID: activeChildMindMapOwnerID,
+            focusedRootNodeID: focusedRootNodeID,
+            dragOverrides: dragOverrides,
+            frameRectOverrides: frameRectOverrides,
+            originOffset: originOffset,
+            useRegisteredLayoutStrategies: useRegisteredLayoutStrategies,
+            includeRenderArtifacts: true
+        )
+    }
+
+    private static func buildLayoutSnapshot(
+        nodes: [MindMapNode],
+        frames: [MindMapFrame],
+        crossLinks: [CrossLink],
+        layoutStyle: MindMapLayoutStyle,
+        activeChildMindMapOwnerID: String? = nil,
+        focusedRootNodeID: String? = nil,
+        dragOverrides: [String: CGPoint] = [:],
+        frameRectOverrides: [String: CGRect] = [:],
+        originOffset: CGPoint = CGPoint(x: 80, y: 80),
+        useRegisteredLayoutStrategies: Bool = true,
+        includeRenderArtifacts: Bool = true
+    ) -> MindMapCanvasSnapshot {
         guard !nodes.isEmpty else {
             return .empty
         }
 
-        let allStudySetNodeIDs = Set(nodes.map(\.id))
         let rawScopedNodes: [MindMapNode]
         if let ownerID = activeChildMindMapOwnerID {
             rawScopedNodes = nodes.filter { $0.id == ownerID || $0.childMindMapOwnerID == ownerID }
-        } else {
+        } else if nodes.contains(where: { $0.childMindMapOwnerID != nil }) {
             rawScopedNodes = nodes.filter { $0.childMindMapOwnerID == nil }
+        } else {
+            rawScopedNodes = nodes
         }
-        let scopedNodes: [MindMapNode] = rawScopedNodes.map { raw in
-            guard !raw.linkedNodeIDs.isEmpty else { return raw }
-            var copy = raw
-            copy.linkedNodeIDs = MindMapCardBitmapCache.validLinkedNodeIDs(for: raw, validNodeIDs: allStudySetNodeIDs)
-            return copy
+
+        let scopedNodes: [MindMapNode]
+        if rawScopedNodes.contains(where: { !$0.linkedNodeIDs.isEmpty }) {
+            let allStudySetNodeIDs = Set(nodes.map(\.id))
+            scopedNodes = rawScopedNodes.map { raw in
+                guard !raw.linkedNodeIDs.isEmpty else { return raw }
+                var copy = raw
+                copy.linkedNodeIDs = MindMapCardBitmapCache.validLinkedNodeIDs(for: raw, validNodeIDs: allStudySetNodeIDs)
+                return copy
+            }
+        } else {
+            scopedNodes = rawScopedNodes
         }
 
         guard !scopedNodes.isEmpty else {
@@ -630,15 +862,12 @@ public enum AdvancedMindMapLayoutEngine {
         }
 
         var visibleByID: [String: MindMapNode] = [:]
-        var measuredSizes: [String: CGSize] = [:]
         visibleByID.reserveCapacity(visibleNodes.count)
-        measuredSizes.reserveCapacity(visibleNodes.count)
         let rootIDSet = Set(rootCandidates.map(\.id))
-
         for n in visibleNodes {
             visibleByID[n.id] = n
-            measuredSizes[n.id] = measureCardSize(for: n, isRoot: rootIDSet.contains(n.id))
         }
+        let measuredSizes = cardMeasureCache.measureBatch(nodes: visibleNodes, rootIDSet: rootIDSet)
 
         var crossLinkedPairs = Set<String>()
         if !crossLinks.isEmpty {
@@ -688,6 +917,7 @@ public enum AdvancedMindMapLayoutEngine {
                 subtreeFrames: subtreeFrameIDsByNode,
                 crossLinkedPairs: crossLinkedPairs,
                 origin: originOffset,
+                buildConnectors: includeRenderArtifacts,
                 nodeRects: &nodeRects,
                 connectors: &connectors
             )
@@ -791,8 +1021,31 @@ public enum AdvancedMindMapLayoutEngine {
             }
         }
 
+        guard includeRenderArtifacts else {
+            return MindMapCanvasSnapshot(
+                layoutStyle: layoutStyle,
+                activeChildMindMapOwnerID: activeChildMindMapOwnerID,
+                focusedRootNodeID: focusedRootNodeID,
+                visibleNodes: visibleNodes,
+                nodeByID: visibleByID,
+                nodeRects: nodeRects,
+                nodeDepths: nodeDepths,
+                hiddenDescendantCounts: hiddenCounts,
+                childIDsByParent: visibleChildrenByParent,
+                connectors: [],
+                frameworkGroups: [],
+                resolvedFrames: [],
+                resolvedCrossLinks: [],
+                nodeSpatialIndex: RTreeSpatialIndex(),
+                connectorSpatialIndex: RTreeSpatialIndex(),
+                connectorByID: [:],
+                worldBounds: .zero
+            )
+        }
+
         let isScopedCanvas = (activeChildMindMapOwnerID != nil) || (focusedRootNodeID != nil)
         let canvasScopeNodeIDs: Set<String> = {
+            guard !frames.isEmpty else { return [] }
             guard isScopedCanvas else { return Set(scopedNodes.map(\.id)) }
             var allowed = Set<String>()
             var stack = rootCandidates.map(\.id)
@@ -807,78 +1060,81 @@ public enum AdvancedMindMapLayoutEngine {
         }()
 
         // 1. MindMapFrames (`10pt` rounded dashed container + compact flat pastel header tag strictly above member cards)
-        let allNodesByID = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let frameHeaderFont = NSFont.systemFont(ofSize: MarginTokens.FontSize.cardMeta, weight: .medium)
         var resolvedFrames: [MindMapResolvedFrame] = []
-        resolvedFrames.reserveCapacity(frames.count)
+        if !frames.isEmpty {
+            let allNodesByID = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let frameHeaderFont = NSFont.systemFont(ofSize: MarginTokens.FontSize.cardMeta, weight: .medium)
+            resolvedFrames.reserveCapacity(frames.count)
 
-        for frame in frames {
-            let effectiveOwnerID: String? = {
-                if let explicitOwner = frame.childMindMapOwnerID {
-                    return explicitOwner
+            for frame in frames {
+                let effectiveOwnerID: String? = {
+                    if let explicitOwner = frame.childMindMapOwnerID {
+                        return explicitOwner
+                    }
+                    guard !frame.nodeIDs.isEmpty else { return nil }
+                    var inferredSubOwner: String? = nil
+                    for nid in frame.nodeIDs {
+                        guard let member = allNodesByID[nid], let mOwner = member.childMindMapOwnerID else {
+                            return nil
+                        }
+                        if let existing = inferredSubOwner {
+                            if existing != mOwner { return nil }
+                        } else {
+                            inferredSubOwner = mOwner
+                        }
+                    }
+                    return inferredSubOwner
+                }()
+
+                guard effectiveOwnerID == activeChildMindMapOwnerID else { continue }
+                if frame.nodeIDs.isEmpty {
+                    guard focusedRootNodeID == nil else { continue }
+                } else {
+                    guard frame.nodeIDs.allSatisfy({ canvasScopeNodeIDs.contains($0) }) else { continue }
                 }
-                guard !frame.nodeIDs.isEmpty else { return nil }
-                var inferredSubOwner: String? = nil
+
+                var unionBox: CGRect = .null
                 for nid in frame.nodeIDs {
-                    guard let member = allNodesByID[nid], let mOwner = member.childMindMapOwnerID else {
-                        return nil
-                    }
-                    if let existing = inferredSubOwner {
-                        if existing != mOwner { return nil }
-                    } else {
-                        inferredSubOwner = mOwner
+                    if let r = nodeRects[nid] {
+                        unionBox = unionBox.isNull ? r : unionBox.union(r)
                     }
                 }
-                return inferredSubOwner
-            }()
-
-            guard effectiveOwnerID == activeChildMindMapOwnerID else { continue }
-            if frame.nodeIDs.isEmpty {
-                guard focusedRootNodeID == nil else { continue }
-            } else {
-                guard frame.nodeIDs.allSatisfy({ canvasScopeNodeIDs.contains($0) }) else { continue }
-            }
-
-            var unionBox: CGRect = .null
-            for nid in frame.nodeIDs {
-                if let r = nodeRects[nid] {
-                    unionBox = unionBox.isNull ? r : unionBox.union(r)
+                if !frame.nodeIDs.isEmpty && unionBox.isNull && frameRectOverrides[frame.id] == nil {
+                    continue
                 }
+                let baseRect: CGRect
+                if let overriddenRect = frameRectOverrides[frame.id] {
+                    baseRect = overriddenRect
+                } else if !unionBox.isNull {
+                    baseRect = CGRect(
+                        x: round(unionBox.minX - 14),
+                        y: round(unionBox.minY - 36),
+                        width: max(round(unionBox.width + 28), 172),
+                        height: max(round(unionBox.height + 50), 84)
+                    )
+                } else {
+                    let explicit = frame.rect.cgRect
+                    baseRect = explicit.width > 20 && explicit.height > 20
+                        ? explicit
+                        : CGRect(x: 40, y: 40, width: 320, height: 200)
+                }
+                let trimmedFrameTitle = frame.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let titleText = trimmedFrameTitle.isEmpty ? MarginMN4Strings.MindMap.summaryFrame : trimmedFrameTitle
+                let pillH: CGFloat = 20.0
+                let exactTitleW = MN4NodeCardRenderer.measureSingleLineWidth(titleText, font: frameHeaderFont)
+                let pillW = min(max(48, baseRect.width - 20), max(56, exactTitleW + MarginTokens.Spacing.sm * 2.0 + 4.0))
+                let rawHeaderY = baseRect.minY + 8.0
+                let safeHeaderY = unionBox.isNull ? rawHeaderY : min(rawHeaderY, unionBox.minY - pillH - 8.0)
+                let headerRect = CGRect(x: baseRect.minX + 10.0, y: safeHeaderY, width: pillW, height: pillH)
+                resolvedFrames.append(MindMapResolvedFrame(id: frame.id, frame: frame, worldRect: baseRect, headerRect: headerRect))
             }
-            if !frame.nodeIDs.isEmpty && unionBox.isNull && frameRectOverrides[frame.id] == nil {
-                continue
-            }
-            let baseRect: CGRect
-            if let overriddenRect = frameRectOverrides[frame.id] {
-                baseRect = overriddenRect
-            } else if !unionBox.isNull {
-                baseRect = CGRect(
-                    x: round(unionBox.minX - 14),
-                    y: round(unionBox.minY - 36),
-                    width: max(round(unionBox.width + 28), 172),
-                    height: max(round(unionBox.height + 50), 84)
-                )
-            } else {
-                let explicit = frame.rect.cgRect
-                baseRect = explicit.width > 20 && explicit.height > 20
-                    ? explicit
-                    : CGRect(x: 40, y: 40, width: 320, height: 200)
-            }
-            let trimmedFrameTitle = frame.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let titleText = trimmedFrameTitle.isEmpty ? MarginMN4Strings.MindMap.summaryFrame : trimmedFrameTitle
-            let pillH: CGFloat = 20.0
-            let exactTitleW = MN4NodeCardRenderer.measureSingleLineWidth(titleText, font: frameHeaderFont)
-            let pillW = min(max(48, baseRect.width - 20), max(56, exactTitleW + MarginTokens.Spacing.sm * 2.0 + 4.0))
-            let rawHeaderY = baseRect.minY + 8.0
-            let safeHeaderY = unionBox.isNull ? rawHeaderY : min(rawHeaderY, unionBox.minY - pillH - 8.0)
-            let headerRect = CGRect(x: baseRect.minX + 10.0, y: safeHeaderY, width: pillW, height: pillH)
-            resolvedFrames.append(MindMapResolvedFrame(id: frame.id, frame: frame, worldRect: baseRect, headerRect: headerRect))
         }
 
         // 2. Obstacle-Aware Outward-Arching CrossLinks (`M6_M7_round2.md` #1: >= +68pt outward C-arc & universal label anti-collision)
+        var resolvedLinks: [MindMapResolvedCrossLink] = []
+        if !crossLinks.isEmpty {
         let crossLinkLabelFont = NSFont.systemFont(ofSize: MarginTokens.FontSize.microNumeric, weight: .medium)
         let obstacleRects: [CGRect] = Array(nodeRects.values) + resolvedFrames.map(\.headerRect)
-        var resolvedLinks: [MindMapResolvedCrossLink] = []
         resolvedLinks.reserveCapacity(crossLinks.count)
         var rightArcLaneCount = 0
         var leftArcLaneCount = 0
@@ -1086,6 +1342,7 @@ public enum AdvancedMindMapLayoutEngine {
                 )
             )
         }
+        }
 
         var nodeEntries: [RTreeSpatialIndex<String>.Entry] = []
         nodeEntries.reserveCapacity(visibleNodes.count)
@@ -1224,6 +1481,7 @@ public enum AdvancedMindMapLayoutEngine {
         subtreeFrames: [String: Set<String>],
         crossLinkedPairs: Set<String> = [],
         origin: CGPoint,
+        buildConnectors: Bool = true,
         nodeRects: inout [String: CGRect],
         connectors: inout [MindMapRoutedConnector]
     ) {
@@ -1287,7 +1545,7 @@ public enum AdvancedMindMapLayoutEngine {
                 }
                 let kSubH = subtreeHeights[kid] ?? 84
                 placeSubtree(kid, leftX: childX, topY: childCursorY)
-                if let childRect = nodeRects[kid], let childNode = nodeByID[kid] {
+                if buildConnectors, let childRect = nodeRects[kid], let childNode = nodeByID[kid] {
                     let start = MN4NodeCardRenderer.branchDepartureWorldPoint(for: myRect, layoutStyle: .treeRight)
                     let end = CGPoint(x: childRect.minX, y: childRect.midY)
                     let midX = start.x + (end.x - start.x) * 0.48

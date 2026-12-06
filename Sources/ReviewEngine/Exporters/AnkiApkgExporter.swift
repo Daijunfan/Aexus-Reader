@@ -272,8 +272,9 @@ public enum AnkiApkgExporter {
 
         do {
             try execSQL(db, """
-            PRAGMA journal_mode = DELETE;
-            PRAGMA synchronous = NORMAL;
+            PRAGMA journal_mode = OFF;
+            PRAGMA synchronous = OFF;
+            PRAGMA temp_store = MEMORY;
             PRAGMA encoding = "UTF-8";
 
             CREATE TABLE col (
@@ -344,14 +345,6 @@ public enum AnkiApkgExporter {
                 oid integer not null,
                 type integer not null
             );
-
-            CREATE INDEX ix_notes_usn ON notes (usn);
-            CREATE INDEX ix_cards_usn ON cards (usn);
-            CREATE INDEX ix_revlog_usn ON revlog (usn);
-            CREATE INDEX ix_cards_nid ON cards (nid);
-            CREATE INDEX ix_cards_sched ON cards (did, queue, due);
-            CREATE INDEX ix_revlog_cid ON revlog (cid);
-            CREATE INDEX ix_notes_csum ON notes (csum);
             """)
 
             let confJSON = try serializeJSONString(buildConfObject(activeDeckID: customDeckID, basicModelID: basicModelID))
@@ -405,7 +398,7 @@ public enum AnkiApkgExporter {
                 let linkedExcerpt = (fc.sourceExcerptID ?? linkedNode?.excerptID).flatMap { excerptMap[$0] }
                 let docID = fc.documentID ?? linkedNode?.documentID ?? linkedExcerpt?.documentID
                 let pageIndex = fc.pageIndex ?? linkedNode?.pageIndex ?? linkedExcerpt?.pageIndex
-                let swatch = MarginTokens.swatch(fc.colorIndex)
+                let swatchHeaderHex = Self.swatchHeaderHex(for: fc.colorIndex)
 
                 var mediaHTMLFragments: [String] = []
                 let primaryImgPath = fc.imagePath ?? linkedNode?.imagePath ?? linkedExcerpt?.imagePath
@@ -427,9 +420,9 @@ public enum AnkiApkgExporter {
                     return #"<div class="mn-source">📖 \#(escapeHTML(docTitle)) · p. \#(pageIndex + 1)</div>"#
                 }()
 
-                let rawClozeCandidate: String = {
+                let clozeSource: String = {
                     if !fc.clozeMarkup.isEmpty {
-                        return fc.clozeMarkup
+                        return ProgressiveClozeEngine.normalizeMarkup(fc.clozeMarkup)
                     }
                     let normalizedPrompt = ProgressiveClozeEngine.normalizeMarkup(fc.frontPrompt)
                     if normalizedPrompt.contains("{{c") {
@@ -443,7 +436,6 @@ public enum AnkiApkgExporter {
                     }
                     return ""
                 }()
-                let clozeSource = ProgressiveClozeEngine.normalizeMarkup(rawClozeCandidate)
                 let clozeOrdinals = extractClozeOrdinals(from: clozeSource)
                 let isCloze = !clozeOrdinals.isEmpty
 
@@ -452,7 +444,7 @@ public enum AnkiApkgExporter {
                 let sortFieldText: String
 
                 if isCloze {
-                    let headerPrefix = fc.frontTitle.isEmpty ? "" : #"<div class="mn-title" style="border-left-color:\#(swatch.cardHeader.hexString);">\#(escapeHTML(fc.frontTitle))</div>"#
+                    let headerPrefix = fc.frontTitle.isEmpty ? "" : #"<div class="mn-title" style="border-left-color:\#(swatchHeaderHex);">\#(escapeHTML(fc.frontTitle))</div>"#
                     let clozeHTML = headerPrefix + #"<div class="mn-cloze-body">\#(convertNewlinesAndMathToHTML(clozeSource))</div>"# + mediaHTMLFragments.joined()
                     let extraBody = appendingExcerptComments(
                         to: fc.backContent, primaryExcerptID: linkedExcerpt?.id,
@@ -466,7 +458,7 @@ public enum AnkiApkgExporter {
                     let promptSub = (!fc.frontPrompt.isEmpty && fc.frontPrompt != titleText)
                         ? #"<div class="mn-prompt">\#(convertNewlinesAndMathToHTML(fc.frontPrompt))</div>"#
                         : ""
-                    let frontHTML = #"<div class="mn-title" style="border-left-color:\#(swatch.cardHeader.hexString);">\#(escapeHTML(titleText))</div>"# + promptSub
+                    let frontHTML = #"<div class="mn-title" style="border-left-color:\#(swatchHeaderHex);">\#(escapeHTML(titleText))</div>"# + promptSub
                     let rawBackBody = fc.backContent.isEmpty ? (linkedNode?.bodyText ?? linkedExcerpt?.text ?? "") : fc.backContent
                     let backBody = appendingExcerptComments(
                         to: rawBackBody, primaryExcerptID: linkedExcerpt?.id,
@@ -577,7 +569,16 @@ public enum AnkiApkgExporter {
                 }
             }
 
-            try execSQL(db, "COMMIT;")
+            try execSQL(db, """
+            CREATE INDEX ix_notes_usn ON notes (usn);
+            CREATE INDEX ix_cards_usn ON cards (usn);
+            CREATE INDEX ix_revlog_usn ON revlog (usn);
+            CREATE INDEX ix_cards_nid ON cards (nid);
+            CREATE INDEX ix_cards_sched ON cards (did, queue, due);
+            CREATE INDEX ix_revlog_cid ON revlog (cid);
+            CREATE INDEX ix_notes_csum ON notes (csum);
+            COMMIT;
+            """)
         } catch {
             sqlite3_close(db)
             throw error
@@ -1600,24 +1601,60 @@ public enum AnkiApkgExporter {
         }
     }
 
+    private static let clozeOrdinalRegex = try! NSRegularExpression(pattern: #"\{\{[cC](\d+)::"#)
+    private static let blockDollarMathRegex = try! NSRegularExpression(pattern: #"\$\$([\s\S]+?)\$\$"#)
+    private static let inlineDollarMathRegex = try! NSRegularExpression(pattern: #"(?<!\$)\$([^\$\n]+?)\$(?!\$)"#)
+    private static let htmlTagStripRegex = try! NSRegularExpression(pattern: "<[^>]+>")
+    private static let blockBracketMathRegex = try! NSRegularExpression(pattern: #"\\\[([\s\S]+?)\\\]"#)
+    private static let inlineParenMathRegex = try! NSRegularExpression(pattern: #"\\\(([\s\S]+?)\\\)"#)
+    private static let imgSrcRegex = try! NSRegularExpression(pattern: #"<img[^>]+src=["']([^"']+)["']"#, options: [.caseInsensitive])
+    private static let swatchBorderColorRegex = try! NSRegularExpression(pattern: #"border-left-color:\s*(#[0-9A-Fa-f]{6})"#, options: [.caseInsensitive])
+    private static let ankiGUIDAlphabet: [UInt8] = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+,-./:;<=>?@[]^_`{|}~".utf8)
+    private static let swatchIndexByHex: [String: Int] = Dictionary(
+        MarginTokens.highlightPalette.map { ($0.cardHeader.hexString.uppercased(), $0.index) },
+        uniquingKeysWith: { first, _ in first }
+    )
+
+    private static let swatchHeaderHexByIndex: [String] = MarginTokens.highlightPalette.map(\.cardHeader.hexString)
+    private static func swatchHeaderHex(for colorIndex: Int) -> String {
+        let palette = swatchHeaderHexByIndex
+        guard !palette.isEmpty else { return MarginTokens.swatch(colorIndex).cardHeader.hexString }
+        let idx = ((colorIndex % palette.count) + palette.count) % palette.count
+        return palette[idx]
+    }
+
     private static func extractClozeOrdinals(from text: String) -> [Int] {
-        guard text.contains("{{c") || text.contains("{{C") else { return [] }
-        let pattern = #"\{\{[cC](\d+)::"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let ns = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard text.contains("{{") else { return [] }
+        let bytes = Array(text.utf8)
+        let count = bytes.count
         var set = Set<Int>()
-        for m in matches where m.numberOfRanges >= 2 {
-            let numStr = ns.substring(with: m.range(at: 1))
-            if let n = Int(numStr), n >= 1 {
-                set.insert(n)
+        var i = 0
+        while i + 5 < count {
+            if bytes[i] == 0x7B && bytes[i + 1] == 0x7B && (bytes[i + 2] == 0x63 || bytes[i + 2] == 0x43) {
+                var j = i + 3
+                var num = 0
+                var hasDigits = false
+                while j < count && bytes[j] >= 0x30 && bytes[j] <= 0x39 {
+                    hasDigits = true
+                    if num < 100_000 { num = num * 10 + Int(bytes[j] - 0x30) }
+                    j += 1
+                }
+                if hasDigits && num >= 1 && j + 1 < count && bytes[j] == 0x3A && bytes[j + 1] == 0x3A {
+                    set.insert(num)
+                    i = j + 2
+                    continue
+                }
             }
+            i += 1
         }
         return set.sorted()
     }
 
     private static func computeFieldChecksum(_ strippedFirstField: String) -> Int64 {
-        let digest = Insecure.SHA1.hash(data: Data(strippedFirstField.utf8))
+        var str = strippedFirstField
+        let digest = str.withUTF8 { buf in
+            Insecure.SHA1.hash(data: UnsafeRawBufferPointer(buf))
+        }
         var acc: UInt32 = 0
         for (i, byte) in digest.enumerated() where i < 4 {
             acc = (acc << 8) | UInt32(byte)
@@ -1626,40 +1663,85 @@ public enum AnkiApkgExporter {
     }
 
     private static func makeAnkiGUID(from id: String) -> String {
-        let alphabet = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+,-./:;<=>?@[]^_`{|}~")
-        let digest = Array(Insecure.SHA1.hash(data: Data(id.utf8)))
-        var chars: [Character] = []
+        var copy = id
+        let digest = Array(copy.withUTF8 { buf in
+            Insecure.SHA1.hash(data: UnsafeRawBufferPointer(buf))
+        })
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(10)
+        let count = ankiGUIDAlphabet.count
         for i in 0..<10 {
-            let v = Int(digest[i])
-            chars.append(alphabet[v % alphabet.count])
+            bytes.append(ankiGUIDAlphabet[Int(digest[i]) % count])
         }
-        return String(chars)
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private static func convertNewlinesAndMathToHTML(_ raw: String) -> String {
         var escaped = escapeHTML(raw)
-        if let blockRegex = try? NSRegularExpression(pattern: #"\$\$([\s\S]+?)\$\$"#) {
-            let ns = escaped as NSString
-            escaped = blockRegex.stringByReplacingMatches(in: escaped, range: NSRange(location: 0, length: ns.length), withTemplate: #"\\[$1\\]"#)
+        if escaped.utf8.contains(0x24) {
+            if escaped.contains("$$") {
+                let ns = escaped as NSString
+                escaped = blockDollarMathRegex.stringByReplacingMatches(in: escaped, range: NSRange(location: 0, length: ns.length), withTemplate: #"\\[$1\\]"#)
+            }
+            if escaped.utf8.contains(0x24) {
+                let ns2 = escaped as NSString
+                escaped = inlineDollarMathRegex.stringByReplacingMatches(in: escaped, range: NSRange(location: 0, length: ns2.length), withTemplate: #"\\($1\\)"#)
+            }
         }
-        if let inlineRegex = try? NSRegularExpression(pattern: #"(?<!\$)\$([^\$\n]+?)\$(?!\$)"#) {
-            let ns = escaped as NSString
-            escaped = inlineRegex.stringByReplacingMatches(in: escaped, range: NSRange(location: 0, length: ns.length), withTemplate: #"\\($1\\)"#)
-        }
-        return escaped.replacingOccurrences(of: "\n", with: "<br>")
+        return escaped.utf8.contains(0x0A) ? escaped.replacingOccurrences(of: "\n", with: "<br>") : escaped
     }
 
     private static func escapeHTML(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
+        var needsEscape = false
+        for b in raw.utf8 {
+            if b == 0x26 || b == 0x3C || b == 0x3E || b == 0x22 {
+                needsEscape = true
+                break
+            }
+        }
+        guard needsEscape else { return raw }
+        var out: [UInt8] = []
+        out.reserveCapacity(raw.utf8.count + 16)
+        for b in raw.utf8 {
+            switch b {
+            case 0x26: out.append(contentsOf: [0x26, 0x61, 0x6D, 0x70, 0x3B]) // &amp;
+            case 0x3C: out.append(contentsOf: [0x26, 0x6C, 0x74, 0x3B])       // &lt;
+            case 0x3E: out.append(contentsOf: [0x26, 0x67, 0x74, 0x3B])       // &gt;
+            case 0x22: out.append(contentsOf: [0x26, 0x71, 0x75, 0x6F, 0x74, 0x3B]) // &quot;
+            default: out.append(b)
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     private static func stripHTML(_ html: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: "<[^>]+>") else { return html }
-        let ns = html as NSString
-        return regex.stringByReplacingMatches(in: html, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        let stripped: String
+        if html.utf8.contains(0x3C) {
+            let utf8 = html.utf8
+            var out: [UInt8] = []
+            out.reserveCapacity(utf8.count)
+            var i = utf8.startIndex
+            let end = utf8.endIndex
+            while i < end {
+                if utf8[i] == 0x3C {
+                    var close = utf8.index(after: i)
+                    while close < end && utf8[close] != 0x3E {
+                        utf8.formIndex(after: &close)
+                    }
+                    if close < end && close > utf8.index(after: i) {
+                        i = utf8.index(after: close)
+                        continue
+                    }
+                }
+                out.append(utf8[i])
+                utf8.formIndex(after: &i)
+            }
+            stripped = String(decoding: out, as: UTF8.self)
+        } else {
+            stripped = html
+        }
+        guard stripped.utf8.contains(0x26) else { return stripped.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return stripped
             .replacingOccurrences(of: "&nbsp;", with: " ")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
@@ -1675,13 +1757,13 @@ public enum AnkiApkgExporter {
             .replacingOccurrences(of: "<br />", with: "\n", options: .caseInsensitive)
             .replacingOccurrences(of: "</div>", with: "\n", options: .caseInsensitive)
             .replacingOccurrences(of: "</p>", with: "\n", options: .caseInsensitive)
-        if let blockMath = try? NSRegularExpression(pattern: #"\\\[([\s\S]+?)\\\]"#) {
+        if working.contains(#"\["#) {
             let ns = working as NSString
-            working = blockMath.stringByReplacingMatches(in: working, range: NSRange(location: 0, length: ns.length), withTemplate: "$$$$$1$$$$")
+            working = blockBracketMathRegex.stringByReplacingMatches(in: working, range: NSRange(location: 0, length: ns.length), withTemplate: "$$$$$1$$$$")
         }
-        if let inlineMath = try? NSRegularExpression(pattern: #"\\\(([\s\S]+?)\\\)"#) {
+        if working.contains(#"\("#) {
             let ns = working as NSString
-            working = inlineMath.stringByReplacingMatches(in: working, range: NSRange(location: 0, length: ns.length), withTemplate: "$$$1$$")
+            working = inlineParenMathRegex.stringByReplacingMatches(in: working, range: NSRange(location: 0, length: ns.length), withTemplate: "$$$1$$")
         }
         return stripHTML(working)
     }
@@ -1693,17 +1775,17 @@ public enum AnkiApkgExporter {
     }
 
     private static func extractFirstImageSrc(from html: String) -> String? {
-        let pattern = #"<img[^>]+src=["']([^"']+)["']"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        guard html.range(of: "<img", options: .caseInsensitive) != nil else { return nil }
         let ns = html as NSString
-        guard let m = regex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
+        guard let m = imgSrcRegex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
               m.numberOfRanges >= 2 else { return nil }
         return ns.substring(with: m.range(at: 1))
     }
 
     private static func extractDivText(className: String, from html: String) -> String? {
+        guard html.contains(className) else { return nil }
         let pattern = #"<div[^>]*class=["'][^"']*\#(NSRegularExpression.escapedPattern(for: className))[^"']*["'][^>]*>([\s\S]*?)</div>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        guard let regex = MarginRegexCache.compiled(pattern, options: [.caseInsensitive]) else { return nil }
         let ns = html as NSString
         guard let m = regex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
               m.numberOfRanges >= 2 else { return nil }
@@ -1713,13 +1795,12 @@ public enum AnkiApkgExporter {
     }
 
     private static func matchSwatchIndexFromHTML(_ html: String) -> Int? {
-        let pattern = #"border-left-color:\s*(#[0-9A-Fa-f]{6})"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        guard html.range(of: "border-left-color", options: .caseInsensitive) != nil else { return nil }
         let ns = html as NSString
-        guard let m = regex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
+        guard let m = swatchBorderColorRegex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
               m.numberOfRanges >= 2 else { return nil }
         let hex = ns.substring(with: m.range(at: 1)).uppercased()
-        return MarginTokens.highlightPalette.first(where: { $0.cardHeader.hexString.uppercased() == hex })?.index
+        return swatchIndexByHex[hex]
     }
 
     private static func serializeJSONString(_ obj: Any) throws -> String {
@@ -1740,7 +1821,9 @@ public enum AnkiApkgExporter {
     }
 
     private static func bindUTF8(_ stmt: OpaquePointer?, _ idx: Int32, _ text: String) {
-        sqlite3_bind_text(stmt, idx, (text as NSString).utf8String, -1, ANKI_SQLITE_TRANSIENT)
+        text.withCString { cStr in
+            _ = sqlite3_bind_text(stmt, idx, cStr, -1, ANKI_SQLITE_TRANSIENT)
+        }
     }
 
     private static func lastErr(_ db: OpaquePointer) -> String {

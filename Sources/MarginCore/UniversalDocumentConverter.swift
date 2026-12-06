@@ -163,7 +163,7 @@ public enum UniversalDocumentConverter {
             "sourceExtension": ext, "sourcePath": fileURL.path,
             "renderedFileName": "reader.pdf", "originalFileName": original.lastPathComponent,
             "pageCount": count, "warnings": warnings,
-            "createdAt": ISO8601DateFormatter().string(from: Date())
+            "createdAt": MarginSharedFormatters.iso8601String(from: Date())
         ]
         let manifestData = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
         try manifestData.write(to: staging.appendingPathComponent("conversion.json"), options: .atomic)

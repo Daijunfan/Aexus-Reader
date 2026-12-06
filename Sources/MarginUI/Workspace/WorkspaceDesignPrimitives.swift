@@ -178,47 +178,8 @@ public struct MN4ToolbarVectorIcon: View {
         MarginTokens.IconMetrics.resolveLineWidth(size: size, requested: lineWidth)
     }
 
-    /// Native bitmap names are kept separate from the public semantic cases.
-    /// Unknown references retain their existing vector until visually verified.
-    private var nativeAssetName: String? {
-        switch kind {
-        case .libraryHome: return "shelf"
-        case .backChevron: return "back"
-        case .moreEllipsisCircle: return "other"
-        case .undoCurvedArrow: return "undo2"
-        case .redoCurvedArrow: return "redo2"
-        case .searchMagnifier: return "search36"
-        case .exportShareBox: return "share"
-        case .pageDisplaySliders: return "tune50"
-        case .docTabCloseCross: return "QMBTabViewCloseButton"
-        case .docTabList: return "doclist"
-        case .docTabPlus: return "plus"
-        case .cardInspectorSidebar: return "rightside"
-        case .themeAppearanceSwatch, .biDocComparison: return nil
-        }
-    }
-
-    private var nativeGlyphSize: CGFloat {
-        // QMB's 18px @2x tab close bitmap is a 9pt glyph, with no surrounding
-        // bitmap padding. Keep that optical size inside the existing hit frame.
-        if case .docTabCloseCross = kind { return min(size, 9) }
-        return size
-    }
-
     public var body: some View {
-        if let name = nativeAssetName,
-           let image = MarginMN4NativeAssets.image(named: name) {
-            Image(nsImage: image)
-                .renderingMode(.template)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: nativeGlyphSize, height: nativeGlyphSize)
-                .frame(width: size, height: size)
-                .accessibilityHidden(true)
-        } else {
-            vectorGlyph
-        }
+        vectorGlyph
     }
 
     private var vectorGlyph: some View {

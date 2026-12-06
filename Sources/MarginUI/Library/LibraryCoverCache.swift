@@ -1211,16 +1211,7 @@ public struct MN4VirtualBookCoverView: View {
     }
 
     public var body: some View {
-        if let image = MarginMN4NativeAssets.image(named: "virtualcover") {
-            Image(nsImage: image)
-                .renderingMode(.original)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .accessibilityLabel(title)
-        } else {
-            vectorCover
-        }
+        vectorCover
     }
 
     private var vectorCover: some View {
@@ -1333,16 +1324,7 @@ public struct MN4NotebookCoverView: View {
     }
 
     public var body: some View {
-        if let image = MarginMN4NativeAssets.image(named: "notebookcover") {
-            Image(nsImage: image)
-                .renderingMode(.original)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .accessibilityLabel(title.isEmpty ? "空白学习集" : title)
-        } else {
-            vectorCover
-        }
+        vectorCover
     }
 
     private var vectorCover: some View {
@@ -1522,28 +1504,7 @@ public struct MN4BigFolderCoverView: View {
     }
 
     public var body: some View {
-        if let image = MarginMN4NativeAssets.image(named: "bigfolder") {
-            Image(nsImage: image)
-                .renderingMode(.original)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .overlay {
-                    if isDropTargeted {
-                        Image(nsImage: image)
-                            .renderingMode(.template)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
-                            .foregroundStyle(palette.accent.color.opacity(0.22))
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .accessibilityLabel("文件夹，\(itemCount) 项")
-        } else {
-            vectorCover
-        }
+        vectorCover
     }
 
     private var vectorCover: some View {

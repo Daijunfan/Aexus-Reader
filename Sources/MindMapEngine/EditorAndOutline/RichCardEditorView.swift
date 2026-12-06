@@ -2523,14 +2523,6 @@ public struct RichCardEditorView: View {
         }
     }
 
-    private func toggleReviewDeckMembership(for node: MindMapNode) {
-        if linkedFlashcards.isEmpty {
-            upsertFlashcardFromNode(node)
-        } else {
-            removeFlashcardsForNode(node)
-        }
-    }
-
     private func removeFlashcardsForNode(_ node: MindMapNode) {
         guard currentNode?.id == node.id else { return }
         let cards = linkedFlashcards

@@ -28,31 +28,8 @@ struct MN4ReviewVectorGlyph: View {
     var size: CGFloat = 17.0
     var lineWidth: CGFloat = 1.60
 
-    private var nativeAssetName: String? {
-        switch kind {
-        case .flipCard: return "flip50"
-        case .reviewQueue: return "reviewmenu"
-        case .addReviewCard: return "reviewadd"
-        case .speakerWave: return "speaker"
-        case .undoArc: return "undo2"
-        case .starFilled: return "star"
-        case .deferClock, .splitDualDrawer, .barChart: return nil
-        }
-    }
-
-    @ViewBuilder
     var body: some View {
-        if let name = nativeAssetName, let image = MarginMN4NativeAssets.image(named: name) {
-            Image(nsImage: image)
-                .renderingMode(.template)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: size, height: size)
-                .accessibilityHidden(true)
-        } else {
-            vectorFallback
-        }
+        vectorFallback
     }
 
     private var vectorFallback: some View {

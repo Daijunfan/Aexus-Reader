@@ -534,25 +534,6 @@ extension ReviewStudioView {
 
     // MARK: - 3B. Review Paper Surface
 
-    private func cardHierarchyBreadcrumb(card: Flashcard, linkedNode: MindMapNode?, linkedDoc: MarginDocument?) -> String {
-        let ssTitle = store.studySets.first(where: { $0.id == card.studySetID })?.title ?? card.deckName
-        var parts: [String] = [ssTitle]
-        if let node = linkedNode {
-            let ssNodes = store.nodes.filter { $0.studySetID == card.studySetID }
-            let nodeByID = Dictionary(uniqueKeysWithValues: ssNodes.map { ($0.id, $0) })
-            let ancestors = buildAncestorChain(for: node, nodeByID: nodeByID)
-            for anc in ancestors.suffix(2) {
-                let t = anc.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty && t != ssTitle {
-                    parts.append(t)
-                }
-            }
-        } else if let doc = linkedDoc, doc.title != ssTitle {
-            parts.append(doc.title)
-        }
-        return parts.joined(separator: " › ")
-    }
-
     private func flashcardPaperView(
         card: Flashcard,
         maxCardHeight: CGFloat = 560.0
@@ -1474,31 +1455,6 @@ extension ReviewStudioView {
         case .good:  return "良好"
         case .easy:  return "简单"
         }
-    }
-
-    private func ratingStatusDotColor(_ rating: ReviewRating) -> Color {
-        switch rating {
-        case .again: return MarginTokens.Review.again.color
-        case .hard:  return MarginTokens.Review.hard.color
-        case .good:  return MarginTokens.Review.good.color
-        case .easy:  return MarginTokens.Review.easy.color
-        }
-    }
-
-    private func keycapBadge(_ label: String) -> some View {
-        Text(label)
-            .font(MarginTokens.Typography.microNumeric)
-            .foregroundStyle(palette.mutedText.color)
-            .padding(.horizontal, MarginTokens.Spacing.xs)
-            .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: MarginTokens.Radius.micro, style: .continuous)
-                    .fill(palette.subtleSurface.color)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: MarginTokens.Radius.micro, style: .continuous)
-                    .stroke(palette.divider.color, lineWidth: MarginTokens.Stroke.hairline)
-            )
     }
 
     private var queueCompletedHeroView: some View {

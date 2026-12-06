@@ -11,9 +11,8 @@ enum MarginCLIVersions {
         case "list", "ls":
             guard cmd.positionals.count <= 2 else { throw MarginCLIError.usage("versions list [--studyset <id> | --doc <id>]") }
             let versions = try store.list(owner: owner)
-            let iso = ISO8601DateFormatter()
             try fmt.emitList(versions, quietIds: versions.map(\.id), headers: ["VERSION", "NOTEBOOK", "SAVED", "REASON", "LABEL"],
-                             rows: versions.map { [$0.id, $0.title, iso.string(from: $0.createdAt), $0.reason.rawValue, $0.label ?? ""] },
+                             rows: versions.map { [$0.id, $0.title, MarginSharedFormatters.iso8601String(from: $0.createdAt), $0.reason.rawValue, $0.label ?? ""] },
                              emptyMessage: "No saved notebook versions.")
         case "save", "create":
             guard cmd.positionals.count == 2, let owner else { throw MarginCLIError.usage("Choose a notebook with --studyset or --doc.") }

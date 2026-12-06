@@ -1,11 +1,24 @@
 import SQLite3
 
-/// One connection's prepared statements. The owning database serializes every
-/// operation with its recursive lock; this type never lets an active lease enter
-/// the idle cache, including when the same SQL is prepared recursively.
+/// One connection's prepared statements with O(1) LRU eviction.
+/// The owning database serializes every operation with its recursive lock;
+/// this type never lets an active lease enter the idle cache, including when
+/// the same SQL is prepared recursively.
 final class MarginSQLiteStatementPool {
     private struct Lease {
         let cacheKey: String?
+    }
+
+    private final class LRUNode {
+        let sql: String
+        let statement: OpaquePointer
+        var prev: LRUNode?
+        var next: LRUNode?
+
+        init(sql: String, statement: OpaquePointer) {
+            self.sql = sql
+            self.statement = statement
+        }
     }
 
     // Bound retained SQL as well as entry count. Large dynamic queries still run,
@@ -13,12 +26,16 @@ final class MarginSQLiteStatementPool {
     private static let maximumCacheableSQLBytes = 16_384
     private let capacity: Int
     private var connection: OpaquePointer?
-    private var idle: [String: OpaquePointer] = [:]
-    private var idleOrder: [String] = []
+    private var idleBySQL: [String: LRUNode] = [:]
+    private var lruHead: LRUNode? // oldest
+    private var lruTail: LRUNode? // newest
     private var leased: [OpaquePointer: Lease] = [:]
 
-    init(capacity: Int = 64) {
+    init(capacity: Int = 192) {
         self.capacity = max(0, capacity)
+        if self.capacity > 0 {
+            idleBySQL.reserveCapacity(self.capacity)
+        }
     }
 
     deinit {
@@ -34,12 +51,10 @@ final class MarginSQLiteStatementPool {
             connection = database
         }
 
-        if let cached = idle.removeValue(forKey: sql) {
-            if let index = idleOrder.firstIndex(of: sql) {
-                idleOrder.remove(at: index)
-            }
-            leased[cached] = Lease(cacheKey: sql)
-            statement = cached
+        if let node = idleBySQL.removeValue(forKey: sql) {
+            unlink(node)
+            leased[node.statement] = Lease(cacheKey: sql)
+            statement = node.statement
             return SQLITE_OK
         }
 
@@ -57,38 +72,64 @@ final class MarginSQLiteStatementPool {
     }
 
     func release(_ statement: OpaquePointer?) {
-        // Ignore pointers that are not currently leased by this pool.
         guard let statement, let lease = leased.removeValue(forKey: statement) else { return }
         let resetResult = sqlite3_reset(statement)
         let bindingsResult = sqlite3_clear_bindings(statement)
         guard resetResult == SQLITE_OK, bindingsResult == SQLITE_OK,
-              let sql = lease.cacheKey, idle[sql] == nil else {
+              let sql = lease.cacheKey, idleBySQL[sql] == nil else {
             sqlite3_finalize(statement)
             return
         }
 
-        if idle.count >= capacity, !idleOrder.isEmpty {
-            let oldestSQL = idleOrder.removeFirst()
-            if let oldest = idle.removeValue(forKey: oldestSQL) {
-                sqlite3_finalize(oldest)
-            }
+        if idleBySQL.count >= capacity, let oldest = lruHead {
+            unlink(oldest)
+            idleBySQL.removeValue(forKey: oldest.sql)
+            sqlite3_finalize(oldest.statement)
         }
-        guard idle.count < capacity else {
+        guard idleBySQL.count < capacity else {
             sqlite3_finalize(statement)
             return
         }
-        idle[sql] = statement
-        idleOrder.append(sql)
+        let node = LRUNode(sql: sql, statement: statement)
+        appendTail(node)
+        idleBySQL[sql] = node
     }
 
     /// Teardown only: the owner calls this before sqlite3_close_v2, after all
     /// users have finished. Also reclaim any lease stranded by an early return.
     func finalizeAll() {
-        for statement in idle.values { sqlite3_finalize(statement) }
+        var cursor = lruHead
+        while let node = cursor {
+            cursor = node.next
+            node.prev = nil
+            node.next = nil
+            sqlite3_finalize(node.statement)
+        }
+        lruHead = nil
+        lruTail = nil
+        idleBySQL.removeAll(keepingCapacity: false)
         for statement in leased.keys { sqlite3_finalize(statement) }
-        idle.removeAll()
-        idleOrder.removeAll()
-        leased.removeAll()
+        leased.removeAll(keepingCapacity: false)
         connection = nil
+    }
+
+    private func unlink(_ node: LRUNode) {
+        let p = node.prev
+        let n = node.next
+        if let p { p.next = n } else { lruHead = n }
+        if let n { n.prev = p } else { lruTail = p }
+        node.prev = nil
+        node.next = nil
+    }
+
+    private func appendTail(_ node: LRUNode) {
+        node.prev = lruTail
+        node.next = nil
+        if let tail = lruTail {
+            tail.next = node
+        } else {
+            lruHead = node
+        }
+        lruTail = node
     }
 }

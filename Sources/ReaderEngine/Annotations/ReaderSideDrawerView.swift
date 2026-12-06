@@ -392,13 +392,7 @@ public struct ReaderSideDrawerView: View {
                 store.activeDrawerTab = tab
             }
         } label: {
-            Group {
-                if tab == .annotations, MarginMN4NativeAssets.image(named: "sketch30") != nil {
-                    MarginMN4NativeGlyph(name: "sketch30", size: 17)
-                } else {
-                    MarginMN4Icon(icon, size: 17, lineWidth: 1.50)
-                }
-            }
+            MarginMN4Icon(icon, size: 17, lineWidth: 1.50)
             .foregroundStyle(selected ? palette.primaryText.color : palette.secondaryText.color)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {

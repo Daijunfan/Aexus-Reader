@@ -135,6 +135,13 @@ public enum MindLayout {
         focusID: UUID? = nil,
         expandedTopicIDs: Set<UUID> = []
     ) -> LayoutResult {
+        if let cached = MetricsCache.shared.layoutResult(
+            sheet: sheet,
+            focusID: focusID,
+            expandedTopicIDs: expandedTopicIDs
+        ) {
+            return cached
+        }
         let effectiveSheet: Sheet
         if let focusID, focusID != sheet.root.id, let isolated = sheet.focused(on: focusID) {
             effectiveSheet = isolated
@@ -142,7 +149,14 @@ public enum MindLayout {
             effectiveSheet = sheet
         }
         var solver = Solver(effectiveSheet, expandedTopicIDs: expandedTopicIDs)
-        return solver.solve()
+        let result = solver.solve()
+        MetricsCache.shared.storeLayoutResult(
+            result,
+            sheet: sheet,
+            focusID: focusID,
+            expandedTopicIDs: expandedTopicIDs
+        )
+        return result
     }
 
     /// Formats a 0-based sibling index according to `sheet.numberingStyle`
@@ -247,6 +261,13 @@ public enum MindLayout {
         }
     }
 
+    private struct LayoutCacheEntry: Sendable {
+        let sheet: Sheet
+        let focusID: UUID?
+        let expandedTopicIDs: Set<UUID>
+        let result: LayoutResult
+    }
+
     /// Process-wide, thread-safe memoization of immutable CoreText and formula
     /// measurements. Keys capture every input that affects geometry, guaranteeing
     /// bit-identical frames across warm and cold solves.
@@ -258,9 +279,47 @@ public enum MindLayout {
             var texts = BoundedCache<TextMeasureKey, CGSize>(limit: 24_576)
             var equations = BoundedCache<EquationSizeKey, CGSize>(limit: 2_048)
             var callouts = BoundedCache<String, CGSize>(limit: 2_048)
+            var layouts: [LayoutCacheEntry] = []
         }
 
         private let lock = OSAllocatedUnfairLock(initialState: Storage())
+
+        func layoutResult(
+            sheet: Sheet,
+            focusID: UUID?,
+            expandedTopicIDs: Set<UUID>
+        ) -> LayoutResult? {
+            lock.withLock { storage in
+                for i in stride(from: storage.layouts.count - 1, through: 0, by: -1) {
+                    let entry = storage.layouts[i]
+                    if entry.focusID == focusID
+                        && entry.expandedTopicIDs == expandedTopicIDs
+                        && entry.sheet == sheet {
+                        return entry.result
+                    }
+                }
+                return nil
+            }
+        }
+
+        func storeLayoutResult(
+            _ result: LayoutResult,
+            sheet: Sheet,
+            focusID: UUID?,
+            expandedTopicIDs: Set<UUID>
+        ) {
+            lock.withLock { storage in
+                if storage.layouts.count >= 4 {
+                    storage.layouts.removeFirst()
+                }
+                storage.layouts.append(LayoutCacheEntry(
+                    sheet: sheet,
+                    focusID: focusID,
+                    expandedTopicIDs: expandedTopicIDs,
+                    result: result
+                ))
+            }
+        }
 
         func font(for key: FontCacheKey) -> CachedFont? {
             lock.withLock { $0.fonts.get(key) }

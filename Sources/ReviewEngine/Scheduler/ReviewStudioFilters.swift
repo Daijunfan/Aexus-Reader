@@ -381,17 +381,6 @@ extension ReviewStudioView {
         syncCurrentCardSelection()
     }
 
-    private func reviewChoiceBinding<Value: Equatable>(
-        _ selection: Binding<Value?>, value: Value?
-    ) -> Binding<Bool> {
-        Binding(
-            get: { selection.wrappedValue == value },
-            set: { selected in
-                if selected { selection.wrappedValue = value }
-            }
-        )
-    }
-
     private func reviewFilterRatingTitle(_ rating: ReviewRating) -> String {
         switch rating {
         case .again: return "重复"

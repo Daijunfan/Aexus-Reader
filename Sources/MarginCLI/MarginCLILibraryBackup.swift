@@ -21,7 +21,7 @@ enum MarginCLILibraryBackup {
         }
         func emit(_ report: LibraryBackupReport, title: String, quiet: String) throws {
             var fields = [("Package", report.packagePath), ("Package digest", report.packageDigest), ("Mode", report.mode.rawValue),
-                          ("Created", ISO8601DateFormatter().string(from: report.createdAt)), ("Database bytes", String(report.databaseBytes)),
+                          ("Created", MarginSharedFormatters.iso8601String(from: report.createdAt)), ("Database bytes", String(report.databaseBytes)),
                           ("Total bytes", String(report.totalBytes)), ("Files", String(report.fileCount)),
                           ("Included source documents", String(report.sourceDocumentCount)), ("Omitted source documents", String(report.omittedSourceDocumentCount))]
             if let library = report.libraryPath { fields.append(("Restored library", library)) }
@@ -90,9 +90,8 @@ enum MarginCLILibraryBackup {
             guard cmd.positionals.count == 2 else { throw MarginCLIError.usage("backup history [--folder <backup-directory>]") }
             let folder = try cmd.flag("folder") ?? MarginLocalBackupSchedule.status(for: database()).folder
             let entries = try folder.map { try MarginLocalBackupSchedule.history(in: file($0)) } ?? []
-            let iso = ISO8601DateFormatter()
             try fmt.emitList(entries, quietIds: entries.map(\.packagePath), headers: ["DATE", "MODE", "STATUS", "PACKAGE"],
-                             rows: entries.map { [$0.report.map { iso.string(from: $0.createdAt) } ?? "",
+                             rows: entries.map { [$0.report.map { MarginSharedFormatters.iso8601String(from: $0.createdAt) } ?? "",
                                                   $0.report?.mode.rawValue ?? "", $0.error ?? $0.status, $0.packagePath] },
                              emptyMessage: "No local backups in this folder.")
         case "session":

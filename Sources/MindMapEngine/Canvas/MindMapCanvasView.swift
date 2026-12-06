@@ -1653,22 +1653,6 @@ private struct MN4FloatingNodeActionCapsule: View {
         )
     }
 
-    private func hudActionButton<Content: View>(
-        isHighlighted: Bool = false,
-        tooltip: String,
-        action: @escaping () -> Void,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        MN4DarkHUDActionButton(
-            isHighlighted: isHighlighted,
-            highlightTint: darkSurfaceTokens.accent.color,
-            palette: palette,
-            tooltip: tooltip,
-            action: action,
-            content: content
-        )
-    }
-
     private func performSafeMultiMerge() {
         guard let plan = AdvancedMindMapLayoutEngine.resolveSafeMergePlan(
             selectedIDs: selectedNodeIDs,
@@ -1719,59 +1703,6 @@ private struct MN4DarkHUDIconButton<Icon: View>: View {
                         .fill(
                             isActive
                                 ? palette.darkFloatingHUDText.withOpacity(0.15).color
-                                : (isHovered ? palette.darkFloatingHUDHover.color : Color.clear)
-                        )
-                )
-                .contentShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.micro, style: .continuous))
-        }
-        .buttonStyle(MN4SubtlePressButtonStyle())
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.11)) {
-                isHovered = hovering
-            }
-        }
-        .mn4CanvasPointingHand()
-        .help(tooltip)
-    }
-}
-
-private struct MN4DarkHUDActionButton<Content: View>: View {
-    let isHighlighted: Bool
-    let highlightTint: Color
-    let palette: MarginThemePalette
-    let tooltip: String
-    let action: () -> Void
-    let content: Content
-
-    @State private var isHovered: Bool = false
-
-    init(
-        isHighlighted: Bool,
-        highlightTint: Color,
-        palette: MarginThemePalette,
-        tooltip: String,
-        action: @escaping () -> Void,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.isHighlighted = isHighlighted
-        self.highlightTint = highlightTint
-        self.palette = palette
-        self.tooltip = tooltip
-        self.action = action
-        self.content = content()
-    }
-
-    var body: some View {
-        Button(action: action) {
-            content
-                .foregroundStyle(isHighlighted ? highlightTint : palette.darkFloatingHUDText.color)
-                .padding(.horizontal, 6.5)
-                .frame(height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: MarginTokens.Radius.micro, style: .continuous)
-                        .fill(
-                            isHighlighted
-                                ? palette.darkFloatingHUDText.withOpacity(0.14).color
                                 : (isHovered ? palette.darkFloatingHUDHover.color : Color.clear)
                         )
                 )

@@ -77,7 +77,7 @@ public struct DefaultDocumentFormatProvider: DocumentFormatProvider {
                let opfText = String(data: opfData, encoding: .utf8) ?? String(data: opfData, encoding: .isoLatin1) {
                 let opfDir = (opfPath as NSString).deletingLastPathComponent
                 var manifestHrefs: [String: String] = [:]
-                if let itemRx = try? NSRegularExpression(pattern: #"<item\b([^>]+)/?>"#, options: [.caseInsensitive]) {
+                if let itemRx = MarginRegexCache.compiled(#"<item\b([^>]+)/?>"#, options: [.caseInsensitive]) {
                     let ns = opfText as NSString
                     for match in itemRx.matches(in: opfText, range: NSRange(location: 0, length: ns.length)) {
                         let attrs = ns.substring(with: match.range(at: 1))
@@ -88,7 +88,7 @@ public struct DefaultDocumentFormatProvider: DocumentFormatProvider {
                     }
                 }
                 var spinePaths: [String] = []
-                if let spineRx = try? NSRegularExpression(pattern: #"<itemref\b[^>]*\bidref\s*=\s*["']([^"']+)["']"#, options: [.caseInsensitive]) {
+                if let spineRx = MarginRegexCache.compiled(#"<itemref\b[^>]*\bidref\s*=\s*["']([^"']+)["']"#, options: [.caseInsensitive]) {
                     let ns = opfText as NSString
                     for match in spineRx.matches(in: opfText, range: NSRange(location: 0, length: ns.length)) {
                         let idref = ns.substring(with: match.range(at: 1))
@@ -102,11 +102,9 @@ public struct DefaultDocumentFormatProvider: DocumentFormatProvider {
                 if !spinePaths.isEmpty {
                     pageCount = spinePaths.count
                     let limit = extractPageTextsLimit > 0 ? min(spinePaths.count, extractPageTextsLimit) : spinePaths.count
-                    let blockStripRx = try? NSRegularExpression(
-                        pattern: #"<(head|style|script)\b[^>]*>[\s\S]*?</\1>"#,
-                        options: [.caseInsensitive]
-                    )
-                    let tagStripRx = try? NSRegularExpression(pattern: #"<[^>]+>"#, options: [])
+                    let blockStripRx = MarginRegexCache.compiled(#"<(head|style|script)\b[^>]*>[\s\S]*?</\1>"#, options: [.caseInsensitive])
+                    let tagStripRx = MarginRegexCache.compiled(#"<[^>]+>"#, options: [])
+                    let wsCollapseRx = MarginRegexCache.compiled(#"\s+"#, options: [])
                     for idx in 0..<limit {
                         try Task.checkCancellation()
                         guard let htmlData = try? archive.contents(spinePaths[idx]),
@@ -121,8 +119,11 @@ public struct DefaultDocumentFormatProvider: DocumentFormatProvider {
                             range: NSRange(location: 0, length: (withoutHiddenBlocks as NSString).length),
                             withTemplate: " "
                         ) ?? withoutHiddenBlocks
-                        let compact = stripped.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let compact = (wsCollapseRx?.stringByReplacingMatches(
+                            in: stripped,
+                            range: NSRange(location: 0, length: (stripped as NSString).length),
+                            withTemplate: " "
+                        ) ?? stripped).trimmingCharacters(in: .whitespacesAndNewlines)
                         if !compact.isEmpty {
                             pageTexts.append((idx, compact))
                         }
@@ -143,7 +144,7 @@ public struct DefaultDocumentFormatProvider: DocumentFormatProvider {
 
     private static func extractXMLAttr(_ name: String, from attrs: String) -> String? {
         let pattern = #"\b"# + NSRegularExpression.escapedPattern(for: name) + #"\s*=\s*["']([^"']+)["']"#
-        guard let rx = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        guard let rx = MarginRegexCache.compiled(pattern, options: [.caseInsensitive]) else { return nil }
         let ns = attrs as NSString
         guard let m = rx.firstMatch(in: attrs, range: NSRange(location: 0, length: ns.length)),
               m.numberOfRanges > 1 else { return nil }

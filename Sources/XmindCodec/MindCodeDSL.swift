@@ -744,7 +744,7 @@ public enum MindCodeDSL {
 
     private static func parseMarkdown(_ source: String, baseSheet: Sheet?) -> MindCodeParseResult {
         let normalized = normalizeNewlines(source)
-        let allLines = normalized.components(separatedBy: "\n")
+        let allLines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var diagnostics: [MindCodeDiagnostic] = []
         var directives = ParsedDirectives()
 
@@ -879,7 +879,7 @@ public enum MindCodeDSL {
         var fenceMarker: String? = nil
 
         for (idx, line) in lines.enumerated() {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let trimmed = trimHorizontalWhitespace(line)
             if !inMath {
                 if let activeFence = fenceMarker {
                     if trimmed.hasPrefix(activeFence) {
@@ -894,7 +894,7 @@ public enum MindCodeDSL {
             let inFence = fenceMarker != nil
             if !inFence && trimmed == "$$" { inMath.toggle() }
             if !inFence && !inMath && (trimmed == "---" || trimmed == "***") {
-                if current.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                if current.contains(where: { !trimHorizontalWhitespace($0).isEmpty }) {
                     sections.append(LineSection(lines: current, lineOffset: currentOffset))
                 }
                 current = []
@@ -903,7 +903,7 @@ public enum MindCodeDSL {
                 current.append(line)
             }
         }
-        if current.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+        if current.contains(where: { !trimHorizontalWhitespace($0).isEmpty }) {
             sections.append(LineSection(lines: current, lineOffset: currentOffset))
         }
         return sections
@@ -959,7 +959,7 @@ public enum MindCodeDSL {
 
         for (idx, rawLine) in lines.enumerated() {
             let lineNo = lineOffset + idx + 1
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            let trimmed = trimHorizontalWhitespace(rawLine)
 
             // Fenced code blocks (``` or ~~~) stay inside the current topic's notes
             if let activeFence = fenceMarker {
@@ -1006,13 +1006,13 @@ public enum MindCodeDSL {
             }
 
             // Blockquote (notes or callout: `> **Callout:** ...`, `> [!NOTE] ...`, `> [!TIP] ...`, etc.)
-            if trimmed.hasPrefix(">") {
-                let content = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if trimmed.utf8.first == 0x3E {
+                let content = trimHorizontalWhitespace(String(trimmed.dropFirst()))
                 if content.hasPrefix("**Callout:**") {
                     inCallout = true
-                    let calloutText = String(content.dropFirst("**Callout:**".count)).trimmingCharacters(in: .whitespaces)
+                    let calloutText = trimHorizontalWhitespace(String(content.dropFirst("**Callout:**".count)))
                     if !stack.isEmpty { stack[stack.count - 1].topic.callout = calloutText }
-                } else if let alertText = parseGitHubAlertCallout(content) {
+                } else if content.utf8.first == 0x5B, let alertText = parseGitHubAlertCallout(content) {
                     inCallout = true
                     if !stack.isEmpty {
                         if let existing = stack[stack.count - 1].topic.callout, !existing.isEmpty {
@@ -1031,15 +1031,15 @@ public enum MindCodeDSL {
             inCallout = false
 
             // Plain `Callout: text` line under a topic
-            if !stack.isEmpty && trimmed.lowercased().hasPrefix("callout:") {
-                let text = String(trimmed.dropFirst("callout:".count)).trimmingCharacters(in: .whitespaces)
+            if !stack.isEmpty, let firstB = trimmed.utf8.first, (firstB == 0x63 || firstB == 0x43), trimmed.lowercased().hasPrefix("callout:") {
+                let text = trimHorizontalWhitespace(String(trimmed.dropFirst("callout:".count)))
                 if !text.isEmpty { appendCallout(text) }
                 continue
             }
 
             // ATX heading (# ... ######)
-            if let heading = isATXHeading(trimmed) {
-                listIndentStack.removeAll()
+            if trimmed.utf8.first == 0x23, let heading = isATXHeading(trimmed) {
+                listIndentStack.removeAll(keepingCapacity: true)
                 if heading.text.isEmpty {
                     diagnostics.append(MindCodeDiagnostic(line: lineNo, message: "Empty heading skipped.", isError: false))
                     continue
@@ -1051,7 +1051,7 @@ public enum MindCodeDSL {
 
             // Bullet or numbered list item
             if let listContent = stripMarkdownListPrefix(trimmed) {
-                let cleaned = listContent.trimmingCharacters(in: .whitespaces)
+                let cleaned = trimHorizontalWhitespace(listContent)
                 if cleaned.isEmpty {
                     diagnostics.append(MindCodeDiagnostic(line: lineNo, message: "Empty list item skipped.", isError: false))
                     continue
@@ -1108,17 +1108,17 @@ public enum MindCodeDSL {
     }
 
     private static func parseMarkdownTopicLine(_ raw: String) -> Topic {
-        var text = raw.trimmingCharacters(in: .whitespaces)
+        var text = trimHorizontalWhitespace(raw)
         var task: TaskInfo? = nil
         var markers: [String] = []
 
         // 1. Leading checkbox
         if text.hasPrefix("[x] ") || text.hasPrefix("[X] ") {
             var info = TaskInfo(); info.progress = 100; task = info
-            text = String(text.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+            text = trimHorizontalWhitespace(String(text.dropFirst(4)))
         } else if text.hasPrefix("[ ] ") {
             var info = TaskInfo(); info.progress = 0; task = info
-            text = String(text.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+            text = trimHorizontalWhitespace(String(text.dropFirst(4)))
         }
 
         var link: String? = nil
@@ -1126,36 +1126,36 @@ public enum MindCodeDSL {
 
         // 2. Trailing task bracket like [75%, due: 2026-12-15, @Alice] or [50%]
         // Respect backslash escapes: `\[50%, extra\]` is literal title text, not a task bracket.
-        if text.hasSuffix("]"),
+        if text.utf8.last == 0x5D,
            let lastIdx = text.indices.last,
            !isEscaped(at: lastIdx, in: text),
            let openBracket = findLastUnescapedIndex(of: "[", in: text, before: lastIdx) {
             let inside = String(text[text.index(after: openBracket)..<lastIdx])
-            let parts = inside.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            let parts = inside.split(separator: ",").map { trimHorizontalWhitespace(String($0)) }
             if let first = parts.first, first.hasSuffix("%"), let pct = Int(first.dropLast()) {
                 var info = task ?? TaskInfo()
                 info.progress = max(0, min(100, pct))
                 for part in parts.dropFirst() {
                     if part.lowercased().hasPrefix("due:") {
-                        info.due = String(part.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                        info.due = trimHorizontalWhitespace(String(part.dropFirst(4)))
                     } else if part.hasPrefix("@") {
                         info.assignee = String(part.dropFirst())
                     }
                 }
                 task = info
-                text = String(text[..<openBracket]).trimmingCharacters(in: .whitespaces)
+                text = trimHorizontalWhitespace(String(text[..<openBracket]))
             }
         }
 
         // 3. Extract inline link [Title](url) at start (preserving escaped brackets like \[v2\])
         var trailingRemainder = ""
-        if text.hasPrefix("["), let closeBracket = findUnescapedIndex(of: "]", in: text, from: text.index(after: text.startIndex)) {
+        if text.utf8.first == 0x5B, let closeBracket = findUnescapedIndex(of: "]", in: text, from: text.index(after: text.startIndex)) {
             let afterBracket = text.index(after: closeBracket)
             if afterBracket < text.endIndex && text[afterBracket] == "(",
                let closeParen = findUnescapedIndex(of: ")", in: text, from: text.index(after: afterBracket)) {
                 let labelText = String(text[text.index(after: text.startIndex)..<closeBracket])
                 let url = String(text[text.index(after: afterBracket)..<closeParen])
-                let remainder = String(text[text.index(after: closeParen)...]).trimmingCharacters(in: .whitespaces)
+                let remainder = trimHorizontalWhitespace(String(text[text.index(after: closeParen)...]))
                 link = url
                 text = labelText
                 trailingRemainder = remainder
@@ -1165,54 +1165,60 @@ public enum MindCodeDSL {
         // Helper to extract metadata tokens (`[P1]`..`[P7]`, `due:YYYY-MM-DD`, `@Assignee`, `#tag`, `(tags / due / @assignee)`)
         func extractMetadata(from input: String, allowLeadingParenGroup: Bool) -> String {
             var working = input
-            let originallyEndedWithParen = input.trimmingCharacters(in: .whitespaces).hasSuffix(")")
+            let originallyEndedWithParen = trimHorizontalWhitespace(input).utf8.last == 0x29
             var extractedPriority = false
 
-            // Extract unescaped inline priority markers [P1]..[P7]
-            for level in 1...7 {
-                let pattern = #"(?<!\\)\[[Pp]"# + "\(level)" + #"(?<!\\)\]"#
-                if let regex = try? NSRegularExpression(pattern: pattern) {
-                    let ns = working as NSString
-                    let matches = regex.matches(in: working, range: NSRange(location: 0, length: ns.length))
-                    if !matches.isEmpty {
-                        extractedPriority = true
-                        let markerID = "priority-\(level)"
+            // Extract unescaped inline priority markers [P1]..[P7] in one precompiled pass.
+            if working.utf8.contains(0x5B) {
+                let ns = working as NSString
+                let matches = priorityMarkerRegex.matches(in: working, range: NSRange(location: 0, length: ns.length))
+                if !matches.isEmpty {
+                    extractedPriority = true
+                    for match in matches where match.numberOfRanges > 1 {
+                        let digit = ns.substring(with: match.range(at: 1))
+                        let markerID = "priority-\(digit)"
                         if !markers.contains(markerID) { markers.append(markerID) }
-                        for match in matches.reversed() {
-                            if let swiftRange = Range(match.range, in: working) {
-                                working.replaceSubrange(swiftRange, with: "")
-                            }
+                    }
+                    for match in matches.reversed() {
+                        if let swiftRange = Range(match.range, in: working) {
+                            working.replaceSubrange(swiftRange, with: "")
                         }
                     }
                 }
             }
 
             // Extract inline `due:YYYY-MM-DD` (not escaped as `due\:`, standalone)
-            working = extractRegexTokens(in: working, pattern: #"(?:^|\s)due:(\d{4}-\d{2}-\d{2})(?=$|\s|[,)])"#) { match in
-                var info = task ?? TaskInfo()
-                info.due = match
-                task = info
+            if working.utf8.contains(0x3A) && working.contains("due:") {
+                working = extractRegexTokens(in: working, regex: dueTokenRegex) { match in
+                    var info = task ?? TaskInfo()
+                    info.due = match
+                    task = info
+                }
             }
 
             // Extract inline `@Assignee` (standalone token, not escaped `\@` or email)
-            working = extractRegexTokens(in: working, pattern: #"(?:^|\s)@([A-Za-z0-9_\-\.]+)(?=$|\s|[,)])"#) { match in
-                var info = task ?? TaskInfo()
-                info.assignee = match
-                task = info
+            if working.utf8.contains(0x40) {
+                working = extractRegexTokens(in: working, regex: assigneeTokenRegex) { match in
+                    var info = task ?? TaskInfo()
+                    info.assignee = match
+                    task = info
+                }
             }
 
             // Extract inline `#tag` tokens (standalone, not escaped `\#`, never inside URLs like https://example.com#anchor,
             // and never inside unescaped `(...)` groups such as `(#tag 1, #tag 2)`)
-            working = extractInlineHashTags(in: working) { tag in
-                if !labels.contains(tag) { labels.append(tag) }
+            if working.utf8.contains(0x23) {
+                working = extractInlineHashTags(in: working) { tag in
+                    if !labels.contains(tag) { labels.append(tag) }
+                }
             }
 
-            working = working.trimmingCharacters(in: .whitespaces)
+            working = trimHorizontalWhitespace(working)
 
             // Trailing `(tag1, tag2)`, `(#Needs Review)`, or `(2026-12-15, @Alice)` — respect escaped `\( ... \)`,
             // never strip a lone `(Draft)` into an empty title, and preserve natural parentheticals
             // like `# Product Roadmap (Q3)` or `API Gateway (v2) @Alice due:2026-05-01 #backend`.
-            if working.hasSuffix(")"),
+            if working.utf8.last == 0x29,
                let lastIdx = working.indices.last,
                !isEscaped(at: lastIdx, in: working),
                let openParen = findTrailingParenGroup(in: working),
@@ -1223,7 +1229,7 @@ public enum MindCodeDSL {
                     || findUnescapedIndex(of: ")", in: rawInside, from: rawInside.startIndex) != nil
                 if !rawInside.isEmpty && !hasUnescapedParen {
                     let rawTokens = splitUnescaped(rawInside, separator: ",")
-                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                        .map { trimHorizontalWhitespace($0) }
                         .filter { !$0.isEmpty }
                     let isExplicitMeta: (String) -> Bool = { rawTok in
                         let lower = rawTok.lowercased()
@@ -1241,7 +1247,7 @@ public enum MindCodeDSL {
                             let lower = rawTok.lowercased()
                             if lower.hasPrefix("due:") {
                                 var info = task ?? TaskInfo()
-                                info.due = unescapeMarkdownInline(String(rawTok.dropFirst(4)).trimmingCharacters(in: .whitespaces))
+                                info.due = unescapeMarkdownInline(trimHorizontalWhitespace(String(rawTok.dropFirst(4))))
                                 task = info
                             } else if isISODate(rawTok) {
                                 var info = task ?? TaskInfo()
@@ -1252,19 +1258,22 @@ public enum MindCodeDSL {
                                 info.assignee = unescapeMarkdownInline(String(rawTok.dropFirst()))
                                 task = info
                             } else if rawTok.hasPrefix("#") && rawTok.count > 1 {
-                                let label = unescapeMarkdownInline(String(rawTok.dropFirst()).trimmingCharacters(in: .whitespaces))
+                                let label = unescapeMarkdownInline(trimHorizontalWhitespace(String(rawTok.dropFirst())))
                                 if !label.isEmpty && !labels.contains(label) { labels.append(label) }
                             } else {
                                 let label = unescapeMarkdownInline(rawTok)
                                 if !label.isEmpty && !labels.contains(label) { labels.append(label) }
                             }
                         }
-                        working = String(working[..<openParen]).trimmingCharacters(in: .whitespaces)
+                        working = trimHorizontalWhitespace(String(working[..<openParen]))
                     }
                 }
             }
 
-            return working.replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespaces)
+            if working.contains("  ") {
+                working = working.replacingOccurrences(of: "  ", with: " ")
+            }
+            return trimHorizontalWhitespace(working)
         }
 
         if link != nil {
@@ -1513,8 +1522,16 @@ public enum MindCodeDSL {
 
     // MARK: - Markdown Serializer
 
+    private static let cachedTwoSpaceIndents: [String] = (0..<24).map { String(repeating: "  ", count: $0) }
+
+    @inline(__always)
+    private static func twoSpaceIndent(_ depth: Int) -> String {
+        depth < cachedTwoSpaceIndents.count ? cachedTwoSpaceIndents[depth] : String(repeating: "  ", count: depth)
+    }
+
     private static func serializeMarkdownSheet(_ sheet: Sheet, includeFrontmatter: Bool) -> String {
         var out = ""
+        out.reserveCapacity(4096)
         if includeFrontmatter {
             var fmLines: [String] = []
             let trimmedSheetTitle = sheet.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1549,17 +1566,26 @@ public enum MindCodeDSL {
                 fmLines.append("numbering: \(label)")
             }
             if !fmLines.isEmpty {
-                out += "---\n" + fmLines.joined(separator: "\n") + "\n---\n"
+                out += "---\n"
+                for l in fmLines {
+                    out += l
+                    out += "\n"
+                }
+                out += "---\n"
             }
         }
 
         // Root topic as # Heading
-        out += "# " + formatMarkdownTopic(sheet.root, includeCheckbox: false) + "\n"
+        out += "# "
+        appendFormattedMarkdownTopic(sheet.root, includeCheckbox: false, to: &out)
+        out += "\n"
         appendMarkdownDetails(for: sheet.root, indent: "", to: &out)
 
         // Main topics as ## Headings
         for main in sheet.root.children {
-            out += "\n## " + formatMarkdownTopic(main, includeCheckbox: false) + "\n"
+            out += "\n## "
+            appendFormattedMarkdownTopic(main, includeCheckbox: false, to: &out)
+            out += "\n"
             appendMarkdownDetails(for: main, indent: "", to: &out)
             for child in main.children {
                 emitMarkdownBullet(child, depth: 0, to: &out)
@@ -1572,18 +1598,22 @@ public enum MindCodeDSL {
     }
 
     private static func emitMarkdownBullet(_ topic: Topic, depth: Int, to out: inout String) {
-        let indent = String(repeating: "  ", count: depth)
-        out += indent + "- " + formatMarkdownTopic(topic, includeCheckbox: true) + "\n"
-        appendMarkdownDetails(for: topic, indent: indent + "  ", to: &out)
+        let indent = twoSpaceIndent(depth)
+        out += indent
+        out += "- "
+        appendFormattedMarkdownTopic(topic, includeCheckbox: true, to: &out)
+        out += "\n"
+        if !topic.notes.isEmpty || topic.equation != nil || topic.callout != nil {
+            appendMarkdownDetails(for: topic, indent: twoSpaceIndent(depth + 1), to: &out)
+        }
         for child in topic.children {
             emitMarkdownBullet(child, depth: depth + 1, to: &out)
         }
     }
 
-    private static func formatMarkdownTopic(_ topic: Topic, includeCheckbox: Bool) -> String {
-        var line = ""
+    private static func appendFormattedMarkdownTopic(_ topic: Topic, includeCheckbox: Bool, to out: inout String) {
         if includeCheckbox, let task = topic.task {
-            line += task.progress >= 100 ? "[x] " : "[ ] "
+            out += task.progress >= 100 ? "[x] " : "[ ] "
         }
         let escapedTitle = escapeMarkdownInline(topic.title)
         if let rawLink = topic.link?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLink.isEmpty {
@@ -1591,26 +1621,38 @@ public enum MindCodeDSL {
                 .replacingOccurrences(of: " ", with: "%20")
                 .replacingOccurrences(of: "(", with: "%28")
                 .replacingOccurrences(of: ")", with: "%29")
-            line += "[\(escapedTitle.isEmpty ? "Link" : escapedTitle)](\(safeURL))"
+            out += "["
+            out += escapedTitle.isEmpty ? "Link" : escapedTitle
+            out += "]("
+            out += safeURL
+            out += ")"
         } else {
-            line += escapedTitle
+            out += escapedTitle
         }
         // Priority markers
         for marker in topic.markers {
             if marker.hasPrefix("priority-"), let n = Int(marker.dropFirst("priority-".count)), (1...7).contains(n) {
-                line += " [P\(n)]"
+                out += " [P\(n)]"
             }
         }
         // Labels
         if !topic.labels.isEmpty {
             if topic.labels.count == 1, let single = topic.labels.first {
                 if isSimpleHashTag(single) {
-                    line += " #\(single)"
+                    out += " #"
+                    out += single
                 } else {
-                    line += " (#\(escapeMarkdownLabel(single)))"
+                    out += " (#"
+                    out += escapeMarkdownLabel(single)
+                    out += ")"
                 }
             } else {
-                line += " (" + topic.labels.map(escapeMarkdownLabel).joined(separator: ", ") + ")"
+                out += " ("
+                for (i, label) in topic.labels.enumerated() {
+                    if i > 0 { out += ", " }
+                    out += escapeMarkdownLabel(label)
+                }
+                out += ")"
             }
         }
         // Task metadata
@@ -1626,16 +1668,32 @@ public enum MindCodeDSL {
                 if !assignee.isEmpty {
                     parts.append("@\(escapeMarkdownInline(assignee))")
                 }
-                line += " [" + parts.joined(separator: ", ") + "]"
+                out += " ["
+                out += parts.joined(separator: ", ")
+                out += "]"
             }
         }
-        return line
     }
 
     private static func appendMarkdownDetails(for topic: Topic, indent: String, to out: inout String) {
         if !topic.notes.isEmpty {
-            for line in normalizeNewlines(topic.notes).components(separatedBy: "\n") {
-                out += line.isEmpty ? "\(indent)>\n" : "\(indent)> \(line)\n"
+            let normalizedNotes = normalizeNewlines(topic.notes)
+            if !normalizedNotes.utf8.contains(0x0A) {
+                out += indent
+                out += "> "
+                out += normalizedNotes
+                out += "\n"
+            } else {
+                for line in normalizedNotes.split(separator: "\n", omittingEmptySubsequences: false) {
+                    out += indent
+                    if line.isEmpty {
+                        out += ">\n"
+                    } else {
+                        out += "> "
+                        out += line
+                        out += "\n"
+                    }
+                }
             }
         }
         if let eq = topic.equation?.trimmingCharacters(in: .whitespacesAndNewlines), !eq.isEmpty {
@@ -1643,13 +1701,16 @@ public enum MindCodeDSL {
             out += "\(indent)$$\n\(indent)\(unwrapped)\n\(indent)$$\n"
         }
         if let callout = topic.callout?.trimmingCharacters(in: .whitespacesAndNewlines), !callout.isEmpty {
-            let lines = normalizeNewlines(callout).components(separatedBy: "\n")
+            let lines = normalizeNewlines(callout).split(separator: "\n", omittingEmptySubsequences: false)
             for (idx, line) in lines.enumerated() {
+                out += indent
                 if idx == 0 {
-                    out += "\(indent)> **Callout:** \(line)\n"
+                    out += "> **Callout:** "
                 } else {
-                    out += "\(indent)> \(line)\n"
+                    out += "> "
                 }
+                out += line
+                out += "\n"
             }
         }
     }
@@ -1748,7 +1809,36 @@ public enum MindCodeDSL {
     // MARK: - Low-Level String Utilities
 
     private static func normalizeNewlines(_ input: String) -> String {
-        input.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        guard input.utf8.contains(0x0D) else { return input }
+        return input.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    /// Fast pure-Swift horizontal whitespace trimmer avoiding Foundation CharacterSet bridging on ASCII lines.
+    @inline(__always)
+    private static func trimHorizontalWhitespace(_ s: String) -> String {
+        let utf8 = s.utf8
+        guard let first = utf8.first, let last = utf8.last else { return s }
+        if first > 0x20 && first < 0x80 && last > 0x20 && last < 0x80 {
+            return s
+        }
+        if (first < 0x80 && last < 0x80) {
+            var start = utf8.startIndex
+            var end = utf8.endIndex
+            while start < end && (utf8[start] == 0x20 || utf8[start] == 0x09) {
+                utf8.formIndex(after: &start)
+            }
+            while end > start {
+                let prev = utf8.index(before: end)
+                if utf8[prev] == 0x20 || utf8[prev] == 0x09 {
+                    end = prev
+                } else {
+                    break
+                }
+            }
+            if start == utf8.startIndex && end == utf8.endIndex { return s }
+            return String(s[start..<end])
+        }
+        return s.trimmingCharacters(in: .whitespaces)
     }
 
     private static func stripFrontmatterIfPresent(_ lines: [String]) -> (lines: [String], lineOffset: Int) {
@@ -1866,7 +1956,9 @@ public enum MindCodeDSL {
     }
 
     private static func unescapeMarkdownInline(_ input: String) -> String {
+        guard input.utf8.contains(0x5C) else { return input }
         var result = ""
+        result.reserveCapacity(input.utf8.count)
         var escaping = false
         for c in input {
             if escaping {
@@ -1884,14 +1976,37 @@ public enum MindCodeDSL {
 
     private static func isSimpleHashTag(_ label: String) -> Bool {
         guard !label.isEmpty else { return false }
+        var isASCIIOnly = true
+        for b in label.utf8 {
+            if b >= 0x80 {
+                isASCIIOnly = false
+                break
+            }
+            let valid = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F || b == 0x2D
+            if !valid { return false }
+        }
+        if isASCIIOnly { return true }
         return label.unicodeScalars.allSatisfy { scalar in
             CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-"
         }
     }
 
     private static func escapeMarkdownInline(_ input: String) -> String {
+        // Fast UTF-8 pre-scan: skip Character array allocation when no special character is present.
+        var needsEscape = false
+        for b in input.utf8 {
+            switch b {
+            case 0x0A, 0x0D, 0x23, 0x40, 0x3A, 0x5C, 0x60, 0x2A, 0x5B, 0x5D, 0x28, 0x29, 0x3C, 0x3E, 0x7C:
+                needsEscape = true
+            default:
+                break
+            }
+            if needsEscape { break }
+        }
+        if !needsEscape { return input }
+
         var result = ""
-        result.reserveCapacity(input.count)
+        result.reserveCapacity(input.utf8.count + 4)
         let chars = Array(input)
         var i = 0
         while i < chars.count {
@@ -1908,7 +2023,7 @@ public enum MindCodeDSL {
                 i += 1
                 continue
             }
-            if atWordStart && i + 3 < chars.count {
+            if atWordStart && i + 3 < chars.count && (c == "d" || c == "D") {
                 let slice = String(chars[i..<(i + 4)]).lowercased()
                 if slice == "due:" {
                     result.append(contentsOf: chars[i..<(i + 3)])
@@ -2145,36 +2260,46 @@ public enum MindCodeDSL {
         return parts
     }
 
+    private static let priorityMarkerRegex = try! NSRegularExpression(pattern: #"(?<!\\)\[[Pp]([1-7])(?<!\\)\]"#)
+    private static let dueTokenRegex = try! NSRegularExpression(pattern: #"(?:^|\s)due:(\d{4}-\d{2}-\d{2})(?=$|\s|[,)])"#)
+    private static let assigneeTokenRegex = try! NSRegularExpression(pattern: #"(?:^|\s)@([A-Za-z0-9_\-\.]+)(?=$|\s|[,)])"#)
+    private static let inlineHashTagRegex = try! NSRegularExpression(pattern: #"(?:^|\s)#([\p{L}\p{N}_\-]+)(?=$|\s)"#)
+
     private static func extractInlineHashTags(in input: String, onMatch: (String) -> Void) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"(?:^|\s)#([\p{L}\p{N}_\-]+)(?=$|\s)"#) else {
-            return input
-        }
+        guard input.contains("#") else { return input }
         let ns = input as NSString
-        let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
+        let matches = inlineHashTagRegex.matches(in: input, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return input }
 
         // Compute balanced unescaped `(...)` ranges so `#tag` inside `(#tag 1, #tag 2)` is left for paren metadata parsing.
         var parenRanges: [Range<String.Index>] = []
-        var openStack: [String.Index] = []
-        var idx = input.startIndex
-        var escaping = false
-        while idx < input.endIndex {
-            let c = input[idx]
-            if escaping {
-                escaping = false
-            } else if c == "\\" {
-                escaping = true
-            } else if c == "(" {
-                openStack.append(idx)
-            } else if c == ")", let openIdx = openStack.popLast() {
-                parenRanges.append(openIdx..<input.index(after: idx))
+        if input.contains("(") {
+            var openStack: [String.Index] = []
+            var idx = input.startIndex
+            var escaping = false
+            while idx < input.endIndex {
+                let c = input[idx]
+                if escaping {
+                    escaping = false
+                } else if c == "\\" {
+                    escaping = true
+                } else if c == "(" {
+                    openStack.append(idx)
+                } else if c == ")", let openIdx = openStack.popLast() {
+                    parenRanges.append(openIdx..<input.index(after: idx))
+                }
+                idx = input.index(after: idx)
             }
-            idx = input.index(after: idx)
         }
 
-        let validMatches = matches.filter { match in
-            guard let swiftRange = Range(match.range, in: input) else { return false }
-            return !parenRanges.contains { $0.lowerBound <= swiftRange.lowerBound && swiftRange.upperBound <= $0.upperBound }
+        let validMatches: [NSTextCheckingResult]
+        if parenRanges.isEmpty {
+            validMatches = matches
+        } else {
+            validMatches = matches.filter { match in
+                guard let swiftRange = Range(match.range, in: input) else { return false }
+                return !parenRanges.contains { $0.lowerBound <= swiftRange.lowerBound && swiftRange.upperBound <= $0.upperBound }
+            }
         }
         guard !validMatches.isEmpty else { return input }
 
@@ -2195,8 +2320,7 @@ public enum MindCodeDSL {
         return mutable
     }
 
-    private static func extractRegexTokens(in input: String, pattern: String, onMatch: (String) -> Void) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return input }
+    private static func extractRegexTokens(in input: String, regex: NSRegularExpression, onMatch: (String) -> Void) -> String {
         let ns = input as NSString
         let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return input }

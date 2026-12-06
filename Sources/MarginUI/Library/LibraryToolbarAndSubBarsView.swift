@@ -472,16 +472,6 @@ extension MainLibraryShellView {
         .accessibilityIdentifier("mn4.library.displayOptions")
     }
 
-    private func libraryMenuChoice(_ title: String, icon: MarginMN4IconKind, selected: Bool) -> some View {
-        HStack(spacing: 8) {
-            MarginMN4Icon(icon, size: 16)
-            Text(title)
-            if selected {
-                MarginMN4Icon(.checkmark, size: 12)
-            }
-        }
-    }
-
     @ViewBuilder
     private var headerBreadcrumbTitleView: some View {
         if !store.showingTrash, let folderID = store.selectedFolderID {

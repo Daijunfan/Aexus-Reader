@@ -474,18 +474,7 @@ public struct DocumentReaderWorkspaceView: View {
             Button {
                 store.closeReaderDocument(document.id)
             } label: {
-                Group {
-                    if let image = MarginMN4NativeAssets.image(named: "QMBTabViewCloseButton") {
-                        Image(nsImage: image)
-                            .renderingMode(.template)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
-                            .frame(width: 9, height: 9)
-                    } else {
-                        MarginMN4Icon(.closeCross, size: 9, lineWidth: 1.25)
-                    }
-                }
+                MarginMN4Icon(.closeCross, size: 9, lineWidth: 1.25)
                 .frame(width: 18, height: 18)
                 .background(
                     RoundedRectangle(cornerRadius: 4, style: .continuous)

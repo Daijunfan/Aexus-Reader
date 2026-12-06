@@ -443,14 +443,6 @@ struct V16ChromeImmersiveControls: View {
                 .font(.system(size: 20, weight: .regular))
                 .frame(width: 20, height: 20)
                 .accessibilityHidden(true)
-        } else if let asset, let image = MarginMN4NativeAssets.image(named: asset) {
-            Image(nsImage: image)
-                .renderingMode(.template)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: 20, height: 20)
-                .accessibilityHidden(true)
         } else {
             MarginMN4Icon(kind, size: 20)
         }
