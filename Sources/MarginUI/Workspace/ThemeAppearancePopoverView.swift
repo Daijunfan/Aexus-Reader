@@ -109,13 +109,13 @@ public struct ThemeAppearancePopoverView: View {
                 ScrollView(.vertical, showsIndicators: true) {
                     expandedContent
                 }
-                .frame(maxHeight: isEPUBDocument ? 260 : 340)
+                .frame(maxHeight: isEPUBDocument ? 220 : 280)
                 .transition(.opacity)
             }
         }
         .padding(14)
         .frame(width: 352)
-        .frame(maxHeight: 620)
+        .frame(maxHeight: 540)
         .mn4PopoverChrome(palette: palette)
         // Preserve these identifiers for existing document/study snapshot consumers.
         .accessibilityIdentifier("study.appearance")

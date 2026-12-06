@@ -320,22 +320,9 @@ public struct NativeEPUBRendererView: View {
     }
 
     private func textVerticalInset(for typography: EPUBTypographySettings) -> CGFloat {
-        guard store.isReaderImmersive else {
-            return document.smartCropEnabled ? 24 : max(24, min(56, typography.margin * 0.8))
-        }
-        let normalInset = max(68, typography.margin * 0.8)
-        let effectiveDock = ReaderSnapshotRenderingContext.penBoxDockOverride?.rawValue ?? savedReaderPenBoxDockEdge
-        let showsPalette = annotationSession.isPenBoxPinnedVisible
-            || [.pen, .highlighter, .eraser, .shapeRect, .shapeArrow].contains(store.readerToolMode)
-        guard showsPalette, effectiveDock == "top" else { return normalInset }
-        // ReaderCore places the immersive pen box below its 76pt header clearance.
-        // Its top docking inset is xs; its HUD wrapper adds 5pt on each side.
-        // Keep the first heading below the whole capsule with one md text gap.
-        let headerClearance: CGFloat = 76
-        let capsuleWrapperPadding: CGFloat = 5 * 2
-        let writingInset = headerClearance + MarginTokens.Spacing.xs
-            + MarginTokens.floatingToolCapsuleHeight + capsuleWrapperPadding + MarginTokens.Spacing.md
-        return max(normalInset, writingInset)
+        // Standalone immersive top capsule & pen-box clearance are reserved at the
+        // workspace/split-view container level, so EPUB only needs its own paper margin.
+        return document.smartCropEnabled ? 24 : max(24, min(56, typography.margin * 0.8))
     }
 
     public var body: some View {
@@ -1781,9 +1768,9 @@ public struct NativeEPUBRendererView: View {
                         guard let resized = NativeReaderImageRasterizer.rasterize(nsImg, size: scaledSize),
                               let bitmap = resized.representations.compactMap({ $0 as? NSBitmapImageRep }).first,
                               let raster = bitmap.cgImage else { continue }
-                        let shouldFilterAttachment = theme != .lightWhite
-                            && ((MarginTokens.palette(for: theme).isDark && !preserveImageColors)
-                                || PDFThemeFilterPipeline.hasLightPaperBackground(raster))
+                        let shouldFilterAttachment = PDFThemeFilterPipeline.shouldFilterStandaloneImage(
+                            raster, for: theme, preserveImageColors: preserveImageColors
+                        )
                         let finalRaster = shouldFilterAttachment
                             ? PDFThemeFilterPipeline.filteredCGImage(raster, for: theme, preserveImageColors: preserveImageColors)
                             : raster

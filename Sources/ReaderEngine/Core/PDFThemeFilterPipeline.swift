@@ -609,6 +609,67 @@ public enum PDFThemeFilterPipeline {
         return brightOpaqueOrTransparentCount >= 6
     }
 
+    /// Detects whether an image is predominantly grayscale / monochrome (e.g. B&W scanned text or
+    /// line-art equation) versus a color screenshot, diagram, or photograph.
+    public static func isPredominantlyMonochrome(_ cgImage: CGImage) -> Bool {
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w >= 4, h >= 4 else { return true }
+        let sampleSide = 16
+        var buf = [UInt8](repeating: 0, count: sampleSide * sampleSide * 4)
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &buf,
+            width: sampleSide,
+            height: sampleSide,
+            bitsPerComponent: 8,
+            bytesPerRow: sampleSide * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return true }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSide, height: sampleSide))
+
+        var opaqueCount = 0
+        var colorfulCount = 0
+        for i in 0..<(sampleSide * sampleSide) {
+            let offset = i * 4
+            let a = Int(buf[offset + 3])
+            guard a >= 25 else { continue }
+            opaqueCount += 1
+            let r = Double(buf[offset]) / Double(a)
+            let g = Double(buf[offset + 1]) / Double(a)
+            let b = Double(buf[offset + 2]) / Double(a)
+            let chroma = max(r, g, b) - min(r, g, b)
+            if chroma > 0.14 {
+                colorfulCount += 1
+            }
+        }
+        guard opaqueCount > 0 else { return true }
+        return Double(colorfulCount) / Double(opaqueCount) < 0.05
+    }
+
+    /// Unified standalone/embedded image filter policy:
+    /// When `preserveImageColors` is enabled (default), color photos and color screenshots
+    /// keep their original colors even if they have a white background; only monochrome
+    /// light-paper scans/diagrams adapt to the reading theme.
+    public static func shouldFilterStandaloneImage(
+        _ cgImage: CGImage,
+        for theme: ThemePreset,
+        preserveImageColors: Bool
+    ) -> Bool {
+        guard theme != .lightWhite else { return false }
+        let isDark = MarginTokens.palette(for: theme).isDark
+        if isDark {
+            if !preserveImageColors { return true }
+            return hasLightPaperBackground(cgImage) && isPredominantlyMonochrome(cgImage)
+        }
+        if !preserveImageColors {
+            return hasLightPaperBackground(cgImage)
+        }
+        return hasLightPaperBackground(cgImage) && isPredominantlyMonochrome(cgImage)
+    }
+
     @MainActor
     private static var lastAppliedSignatureByView: [ObjectIdentifier: String] = [:]
 

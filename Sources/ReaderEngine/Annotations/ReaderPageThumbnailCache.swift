@@ -265,6 +265,73 @@ public final class ReaderPageThumbnailCache: ObservableObject {
         return nil
     }
 
+    /// Synchronously decodes and caches a thumbnail when missing (used in headless/snapshot
+    /// surfaces so first-paint thumbnail grids never display blank white placeholder boxes).
+    public func thumbnailSynchronousIfNeeded(
+        for filePath: String,
+        pageIndex: Int,
+        theme: ThemePreset = .lightWhite,
+        preserveImageColors: Bool = true
+    ) -> NSImage? {
+        guard !filePath.isEmpty, pageIndex >= 0 else { return nil }
+        if pageIndex != 0, DocumentFormat.detect(from: URL(fileURLWithPath: filePath)) == .markdown {
+            return nil
+        }
+        lastLookupAt = now()
+        let key = Key(
+            filePath: filePath,
+            pageIndex: pageIndex,
+            theme: theme,
+            preserveImageColors: theme == .lightWhite ? true : preserveImageColors
+        )
+        if var entry = entries[key] {
+            accessSequence &+= 1
+            entry.lastAccess = accessSequence
+            entries[key] = entry
+            return entry.image
+        }
+        let before = ReaderDocumentSourceRevision.read(filePath: filePath)
+        guard let rendered = Self.renderThumbnail(for: key) else {
+            rememberFailure(key)
+            return nil
+        }
+        let after = ReaderDocumentSourceRevision.read(filePath: filePath)
+        guard before == after, case .present = after else {
+            return nil
+        }
+        let raster = Raster(image: rendered.image, sourceRevision: after)
+        rememberSourceRevision(after, for: filePath)
+        if store(raster, for: key) {
+            failures.removeValue(forKey: key)
+            return entries[key]?.image
+        }
+        return nil
+    }
+
+    /// Enqueues background renders for a bounded batch of visible pages so switching to
+    /// the Thumbnails or Bookmarks tab displays bitmaps immediately without waiting.
+    public func prefetch(
+        filePath: String,
+        pageIndices: [Int],
+        theme: ThemePreset = .lightWhite,
+        preserveImageColors: Bool = true
+    ) {
+        guard !filePath.isEmpty, !isMemoryPressureSuspended else { return }
+        let isMarkdown = DocumentFormat.detect(from: URL(fileURLWithPath: filePath)) == .markdown
+        for pageIndex in pageIndices where pageIndex >= 0 {
+            if isMarkdown && pageIndex != 0 { continue }
+            let key = Key(
+                filePath: filePath,
+                pageIndex: pageIndex,
+                theme: theme,
+                preserveImageColors: theme == .lightWhite ? true : preserveImageColors
+            )
+            if entries[key] == nil {
+                requestIfNeeded(key)
+            }
+        }
+    }
+
     /// Explicit invalidation also retires an older source probe for this path.
     /// No filesystem work runs on the main actor or on every cache hit.
     public func invalidate(filePath: String) {
@@ -641,8 +708,9 @@ public final class ReaderPageThumbnailCache: ObservableObject {
             // PDF/image content; full-bleed photos preserve the live reader policy.
             let shouldFilter = key.theme != .lightWhite && (format == .pdf || format == .image) && (
                 format == .pdf
-                    || (MarginTokens.palette(for: key.theme).isDark && !key.preserveImageColors)
-                    || PDFThemeFilterPipeline.hasLightPaperBackground(raw)
+                    || PDFThemeFilterPipeline.shouldFilterStandaloneImage(
+                        raw, for: key.theme, preserveImageColors: key.preserveImageColors
+                    )
             )
             let themed = shouldFilter
                 ? PDFThemeFilterPipeline.filteredCGImage(

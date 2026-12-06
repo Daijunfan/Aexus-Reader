@@ -1322,9 +1322,9 @@ public struct NativeMarkdownReaderView: View {
             kCGImageSourceShouldCacheImmediately: true
         ]
         guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        let shouldFilter = theme != .lightWhite
-            && ((MarginTokens.palette(for: theme).isDark && !preserveImageColors)
-                || PDFThemeFilterPipeline.hasLightPaperBackground(decoded))
+        let shouldFilter = PDFThemeFilterPipeline.shouldFilterStandaloneImage(
+            decoded, for: theme, preserveImageColors: preserveImageColors
+        )
         let rendered = shouldFilter
             ? PDFThemeFilterPipeline.filteredCGImage(decoded, for: theme, preserveImageColors: preserveImageColors)
             : decoded

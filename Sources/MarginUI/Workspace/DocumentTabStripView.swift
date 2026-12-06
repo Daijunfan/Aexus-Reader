@@ -647,17 +647,13 @@ public struct DocumentTabStripView: View {
                         cornerRadius: 1,
                         mediaDirectoryURL: store.database.mediaDirectoryURL
                     )
+                    .colorMultiply(palette.isDark ? Color(white: 0.62) : (store.theme == .softGray ? Color(white: 0.86) : .white))
                     .frame(width: 16, height: 22)
+                    .background(palette.subtleSurface.color)
                     .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
                     .overlay {
-                        if palette.isDark {
-                            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                .fill(Color.black.opacity(0.24))
-                        }
-                    }
-                    .overlay {
                         RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .strokeBorder(palette.divider.color.opacity(0.6), lineWidth: 0.5)
+                            .strokeBorder(palette.cardBorder.color.opacity(0.85), lineWidth: 0.5)
                     }
                     .accessibilityHidden(true)
 
@@ -984,12 +980,14 @@ private struct MN4DocumentTabItemView: View {
                 cornerRadius: 1,
                 mediaDirectoryURL: store.database.mediaDirectoryURL
             )
+            .colorMultiply(palette.isDark ? Color(white: 0.62) : (store.theme == .softGray ? Color(white: 0.86) : .white))
             .frame(width: 13, height: 18)
+            .background(palette.subtleSurface.color)
             .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .strokeBorder(
-                        palette.primaryText.withOpacity(palette.isDark ? 0.22 : 0.14).color,
+                        palette.cardBorder.color.opacity(palette.isDark ? 0.9 : 0.75),
                         lineWidth: MarginTokens.Stroke.hairline
                     )
             }

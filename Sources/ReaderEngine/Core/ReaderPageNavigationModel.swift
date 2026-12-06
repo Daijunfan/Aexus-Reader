@@ -24,6 +24,39 @@ enum ReaderPageNavigationModel {
         return clampedFraction(Double(max(0, pageIndex)) / Double(pageCount - 1))
     }
 
+    /// Formats a 1-based page badge string, showing a spread range (e.g. `1-2 / 3`)
+    /// in two-page mode and a single page (`3 / 3` or `1 / 1`) when a page stands alone.
+    static func pageRangeText(
+        pageIndex: Int,
+        pageCount: Int,
+        isTwoPage: Bool,
+        displaysAsBook: Bool = false
+    ) -> String {
+        let total = max(1, pageCount)
+        let clamped = min(total - 1, max(0, pageIndex))
+        guard isTwoPage, total > 1 else {
+            return "\(clamped + 1) / \(total)"
+        }
+        let spreadStart: Int
+        let spreadEnd: Int
+        if displaysAsBook {
+            if clamped == 0 {
+                spreadStart = 0
+                spreadEnd = 0
+            } else {
+                spreadStart = ((clamped - 1) / 2) * 2 + 1
+                spreadEnd = min(total - 1, spreadStart + 1)
+            }
+        } else {
+            spreadStart = (clamped / 2) * 2
+            spreadEnd = min(total - 1, spreadStart + 1)
+        }
+        if spreadEnd > spreadStart {
+            return "\(spreadStart + 1)-\(spreadEnd + 1) / \(total)"
+        }
+        return "\(spreadStart + 1) / \(total)"
+    }
+
     static func flattenedTOC(_ items: [TOCItem]) -> [TOCItem] {
         var result: [TOCItem] = []
         var pending = Array(items.reversed())

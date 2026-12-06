@@ -51,18 +51,77 @@ struct ReaderProgressRailView<PageJumpContent: View>: View {
         }
         return ReaderPageNavigationModel.chapterTitle(pageIndex: previewPage, toc: controller.currentTOC)
     }
+    static func formattedPageRange(
+        pageIndex: Int,
+        pageCount: Int,
+        isTwoPage: Bool,
+        displaysAsBook: Bool = false
+    ) -> String {
+        let total = max(1, pageCount)
+        let clamped = min(total - 1, max(0, pageIndex))
+        guard isTwoPage, total > 1 else {
+            return "\(clamped + 1) / \(total)"
+        }
+        let spreadStart: Int
+        let spreadEnd: Int
+        if displaysAsBook {
+            if clamped == 0 {
+                spreadStart = 0
+                spreadEnd = 0
+            } else {
+                spreadStart = ((clamped - 1) / 2) * 2 + 1
+                spreadEnd = min(total - 1, spreadStart + 1)
+            }
+        } else {
+            spreadStart = (clamped / 2) * 2
+            spreadEnd = min(total - 1, spreadStart + 1)
+        }
+        if spreadEnd > spreadStart {
+            return "\(spreadStart + 1)-\(spreadEnd + 1) / \(total)"
+        }
+        return "\(spreadStart + 1) / \(total)"
+    }
+
+    private var isPDFTwoPageSpread: Bool {
+        store.readerDisplayMode == .twoPage
+            || (store.readerDisplayMode == .continuous && store.readerTwoPageContinuous)
+    }
+
     private var badgeTitle: String {
         if document.format == .epub {
             if previewFraction != nil { return "\(previewPage + 1) / \(pageCount) · \(Int((displayedFraction * 100).rounded()))%" }
             if let location = epubLocation {
+                if store.readerDisplayMode == .twoPage && location.viewportPageCount > 1 {
+                    let spreadRange = Self.formattedPageRange(
+                        pageIndex: location.viewportPageIndex,
+                        pageCount: location.viewportPageCount,
+                        isTwoPage: true
+                    )
+                    return "\(spreadRange) · \(Int((location.bookProgress * 100).rounded()))%"
+                }
                 return "\(location.sectionIndex + 1) / \(location.sectionCount) · \(Int((location.bookProgress * 100).rounded()))%"
             }
-            return "\(currentPage + 1) / \(pageCount)"
+            return Self.formattedPageRange(
+                pageIndex: currentPage,
+                pageCount: pageCount,
+                isTwoPage: store.readerDisplayMode == .twoPage
+            )
         }
         let number = previewFraction == nil ? currentPage : previewPage
+        let isTwoPage = previewFraction == nil && document.format == .pdf && isPDFTwoPageSpread
+        let displaysAsBook = controller.primaryPDFView?.displaysAsBook ?? false
+        let rangeText = Self.formattedPageRange(
+            pageIndex: number,
+            pageCount: pageCount,
+            isTwoPage: isTwoPage,
+            displaysAsBook: displaysAsBook
+        )
+        if isTwoPage {
+            return rangeText
+        }
         let label = controller.pdfPageLabel(pageIndex: number, documentID: document.id, in: store)
         let prefix = label.flatMap { $0 != String(number + 1) ? "(\($0)) " : nil } ?? ""
-        return "\(prefix)\(number + 1) / \(pageCount)"
+        return "\(prefix)\(rangeText)"
     }
     private var progressAccessibilityValue: String {
         if let location = epubLocation, previewFraction == nil {

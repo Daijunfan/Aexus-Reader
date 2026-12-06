@@ -1307,7 +1307,6 @@ public struct NativeImageDocumentReaderView: View {
         }
         let theme = store.theme
         let preserveColors = store.darkModePreserveImageColors
-        let isDark = store.palette.isDark
         let pageIndex = loadedPageIndex
         let signature = "\(document.id)|\(pageIndex)|\(theme.rawValue)|\(preserveColors)"
         guard themedImageSignature != signature else { return }
@@ -1324,8 +1323,9 @@ public struct NativeImageDocumentReaderView: View {
         let imageSize = source.size
         let renderer = Task.detached(priority: .userInitiated) { () -> NativeImmutableReaderImage? in
             guard !Task.isCancelled else { return nil }
-            let shouldFilter = (isDark && !preserveColors)
-                || PDFThemeFilterPipeline.hasLightPaperBackground(immutableSource.image)
+            let shouldFilter = PDFThemeFilterPipeline.shouldFilterStandaloneImage(
+                immutableSource.image, for: theme, preserveImageColors: preserveColors
+            )
             let rendered = shouldFilter
                 ? PDFThemeFilterPipeline.filteredCGImage(
                     immutableSource.image, for: theme, preserveImageColors: preserveColors

@@ -228,9 +228,9 @@ public struct ReaderCoreSplitView: View {
                        let customBar = ReaderCoreOverlayRegistry.shared.makeFloatingAnnotationToolbar, showsReaderToolPalette {
                         customBar(store, primaryDoc)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .padding(.top, store.isReaderImmersive && readerPenBoxDockEdge == "top" ? 76 : 0)
+                            .padding(.top, store.isReaderImmersive && readerPenBoxDockEdge == "top" ? 4 : 0)
                             .padding(.bottom, readerPenBoxDockEdge == "bottom"
-                                ? (store.isReaderImmersive ? 84 : MarginTokens.readerPageHUDHeight + MarginTokens.Spacing.sm + readerProgressHeight)
+                                ? (store.isReaderImmersive ? 8 : MarginTokens.readerPageHUDHeight + MarginTokens.Spacing.sm + readerProgressHeight)
                                 : 0)
                     } else if primaryDoc.format != .media && showsReaderToolPalette
                         && controller.showFloatingToolCapsule && store.readerToolMode != .selectText {
@@ -433,6 +433,9 @@ public struct ReaderCoreSplitView: View {
         .onChange(of: store.theme) { _, newTheme in
             AsyncPDFTileCache.shared.purgeIfThemeChanged(newTheme)
         }
+        .onChange(of: store.readerZoomScale) { _, newZoom in
+            handleStoreZoomChange(newZoom)
+        }
         .onChange(of: annotationSession.activeMarginExpansion) { _, newExpansion in
             // A document switch can supersede an older compatibility publication in
             // the same SwiftUI update. Only the currently active value may be routed.
@@ -455,6 +458,38 @@ public struct ReaderCoreSplitView: View {
         if annotationSession.activeMarginExpansion != expansion { annotationSession.activeMarginExpansion = expansion }
     }
 
+    private func handleStoreZoomChange(_ newZoom: Double) {
+        let clamped = ReaderZoomLimits.clamp(newZoom)
+        if let pdfView = controller.primaryPDFView as? MarginInteractivePDFView,
+           store.activeDocument?.format == .pdf {
+            if abs(Double(pdfView.scaleFactor) - clamped) > 0.008 {
+                pdfView.applyAnchoredZoom(CGFloat(clamped), at: CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY))
+            }
+            pdfView.syncPrimaryProgressAndTelemetry(force: false, updateProgress: false)
+        } else if let current = MarginLiveTelemetryBridge.shared.currentPublishedViewport(),
+                  current.documentID == store.activeDocument?.id {
+            MarginLiveTelemetryBridge.shared.updateViewport(LiveViewportTelemetry(
+                documentID: current.documentID,
+                format: current.format,
+                pageIndex: current.pageIndex,
+                pageCount: current.pageCount,
+                chapterIndex: current.chapterIndex,
+                chapterTitle: current.chapterTitle,
+                scrollY: current.scrollY,
+                scrollableHeight: current.scrollableHeight,
+                viewportHeight: current.viewportHeight,
+                scrollFraction: current.scrollFraction,
+                visibleTextPreview: current.visibleTextPreview,
+                isAtCover: current.isAtCover,
+                canScrollUp: current.canScrollUp,
+                canScrollDown: current.canScrollDown,
+                zoomScale: clamped,
+                displayMode: store.readerDisplayMode.rawValue,
+                source: current.source
+            ))
+        }
+    }
+
     private var showsReaderProgress: Bool {
         store.readerShowsProgress && !store.isReaderImmersive
     }
@@ -467,34 +502,53 @@ public struct ReaderCoreSplitView: View {
             || [.pen, .highlighter, .eraser, .shapeRect, .shapeArrow].contains(store.readerToolMode)
     }
 
+    private var immersiveTopPenBoxClearance: CGFloat {
+        guard store.isReaderImmersive,
+              store.activeDocument?.format != .media,
+              showsReaderToolPalette,
+              readerPenBoxDockEdge == "top" else { return 0 }
+        return MarginTokens.floatingToolCapsuleHeight + 20
+    }
+
     private func primaryDocumentPane(document: MarginDocument, palette: MarginThemePalette) -> some View {
-        singleDocumentHostPane(document: document, isPrimary: true)
-            .id(document.id)
-            .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .bottom) {
-                if document.format != .media && showsReaderProgress {
-                    readerProgressStrip(for: document, palette: palette)
-                        .transition(.identity)
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if document.format != .media && !store.isReaderImmersive && !showsReaderProgress {
-                    MN4HeadlessCompactHUDHost(palette: palette) {
-                        mn4CornerPageMicroCapsule(for: document, palette: palette)
-                            .padding(3)
+        VStack(spacing: 0) {
+            singleDocumentHostPane(document: document, isPrimary: true)
+                .id(document.id)
+                .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, immersiveTopPenBoxClearance)
+                .overlay(alignment: .bottomTrailing) {
+                    if document.format != .media && !store.isReaderImmersive && !showsReaderProgress {
+                        MN4HeadlessCompactHUDHost(palette: palette) {
+                            mn4CornerPageMicroCapsule(for: document, palette: palette)
+                                .padding(3)
+                        }
+                        .padding(.trailing, MarginTokens.Spacing.md)
+                        .padding(.bottom, MarginTokens.Spacing.sm)
                     }
-                    .padding(.trailing, MarginTokens.Spacing.md)
-                    .padding(.bottom, MarginTokens.Spacing.sm)
                 }
-            }
-            .overlay(alignment: .trailing) {
-                if document.format != .media && store.isReaderImmersive && store.readerShowsProgress {
-                    ReaderImmersivePageLocator(store: store, controller: controller, document: document)
-                        .id(document.id)
-                        .frame(width: 30)
-                        .padding(.trailing, 5)
+                .overlay(alignment: .trailing) {
+                    if document.format != .media && store.isReaderImmersive && store.readerShowsProgress {
+                        ReaderImmersivePageLocator(store: store, controller: controller, document: document)
+                            .id(document.id)
+                            .frame(width: 30)
+                            .padding(.trailing, 5)
+                    }
                 }
+
+            if document.format != .media && showsReaderProgress {
+                VStack(spacing: 0) {
+                    Rectangle()
+                        .fill(palette.divider.color.opacity(0.6))
+                        .frame(height: MarginTokens.Stroke.hairline)
+                    readerProgressStrip(for: document, palette: palette)
+                        .padding(.top, 5)
+                }
+                .background(palette.readerBackdrop.color)
+                .zIndex(2)
+                .transition(.identity)
             }
+        }
+        .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func readerProgressStrip(for document: MarginDocument, palette: MarginThemePalette) -> some View {

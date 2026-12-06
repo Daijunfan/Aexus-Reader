@@ -397,14 +397,19 @@ struct NativeHighPerformancePDFContainer: NSViewRepresentable {
         // 1c. Live Bidirectional Zoom Sync (`Aa` Popover & `⌘+`/`⌘-`/`⌘9` -> `pdfView.scaleFactor`)
         if isPrimary, pdfView.document != nil {
             let targetZoom = ReaderZoomLimits.clamp(store.readerZoomScale)
-            if abs(context.coordinator.lastSyncedStoreZoom - targetZoom) > 0.005
-                && abs(Double(pdfView.scaleFactor) - targetZoom) > 0.008 {
-                context.coordinator.isProgrammaticZoomSync = true
-                context.coordinator.isProgrammaticPageSync = true
-                pdfView.applyAnchoredZoom(CGFloat(targetZoom), at: CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY))
-                context.coordinator.lastSyncedStoreZoom = Double(pdfView.scaleFactor)
-                context.coordinator.isProgrammaticPageSync = false
-                context.coordinator.isProgrammaticZoomSync = false
+            if abs(context.coordinator.lastSyncedStoreZoom - targetZoom) > 0.005 {
+                if abs(Double(pdfView.scaleFactor) - targetZoom) > 0.008 {
+                    context.coordinator.isProgrammaticZoomSync = true
+                    context.coordinator.isProgrammaticPageSync = true
+                    pdfView.applyAnchoredZoom(CGFloat(targetZoom), at: CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY))
+                    context.coordinator.lastSyncedStoreZoom = Double(pdfView.scaleFactor)
+                    context.coordinator.isProgrammaticPageSync = false
+                    context.coordinator.isProgrammaticZoomSync = false
+                } else {
+                    context.coordinator.lastSyncedStoreZoom = Double(pdfView.scaleFactor)
+                }
+                // Programmatic zoom suppresses PDFViewScaleChanged; push fresh zoomScale to live telemetry immediately.
+                pdfView.syncPrimaryProgressAndTelemetry(force: false, updateProgress: false)
             }
         }
 

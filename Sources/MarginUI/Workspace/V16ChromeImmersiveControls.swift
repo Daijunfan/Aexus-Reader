@@ -21,11 +21,22 @@ struct V16ChromeImmersiveControls: View {
         case bottom
     }
 
+    static let topCapsuleHeight: CGFloat = 44
     static let bottomDockHeight: CGFloat = 44
     static let bottomDockPadding: CGFloat = MarginTokens.Motion.immersiveDockBottomPadding
     static let bottomDockSafeContentInset: CGFloat = bottomDockHeight + bottomDockPadding + MarginTokens.Spacing.lg
     static let bottomRevealHoverZoneHeight: CGFloat = MarginTokens.Motion.immersiveDockHoverZoneHeight
     private static let autoHideIdleDelayNanos: UInt64 = 2_200_000_000
+
+    /// Top safe inset below the floating immersive navigation capsule so document headers and
+    /// titles are never clipped by the top capsule in windowed or fullscreen immersive mode.
+    static func topSafeContentInset(isWindowFullScreen: Bool) -> CGFloat {
+        // Top capsule sits at y=38..82 (reading) or y=34..78 (writing).
+        // Windowed mode already reserves a 32pt titlebar rail above ReaderAnnotationWorkbenchView.
+        let capsuleBottomY: CGFloat = 38 + topCapsuleHeight
+        let titlebarOffset: CGFloat = isWindowFullScreen ? 0 : DocumentReaderTopToolbarView.titlebarRailHeight
+        return max(0, capsuleBottomY - titlebarOffset + MarginTokens.Spacing.sm)
+    }
 
     @ObservedObject var store: MarginWorkspaceStore
     let placement: Placement

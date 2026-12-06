@@ -32,6 +32,8 @@ struct VirtualPDFEditorView: View {
         return missingSourceNotes.intersection(pages.map(\.id))
     }
 
+    private var palette: MarginThemePalette { store.palette }
+
     private var heading: String {
         switch request.mode {
         case .create: return "重组为新文档"
@@ -43,91 +45,200 @@ struct VirtualPDFEditorView: View {
     var body: some View {
         let recoverable = recoverablePageIDs
         let selectedOldPages = recoverable.intersection(selectedPageIDs)
-        VStack(alignment: .leading, spacing: 12) {
-            Text(heading).font(.headline)
-            if case .create = request.mode {
-                TextField("文档名称", text: $title)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("virtualPDF.title")
-            } else if let target {
-                Text(target.title).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(heading)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.primaryText.color)
+                if case .create = request.mode {
+                    themedTextField(placeholder: "文档名称", text: $title)
+                        .accessibilityIdentifier("virtualPDF.title")
+                        .padding(.top, 4)
+                } else if let target {
+                    Text(target.title)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.secondaryText.color)
+                        .lineLimit(1)
+                }
             }
 
-            HStack {
-                Picker("来源", selection: $sourceID) {
-                    if sourceID == nil { Text("选择 PDF").tag(nil as String?) }
+            HStack(spacing: 8) {
+                Menu {
                     ForEach(sources) { document in
-                        Text(document.title).tag(Optional(document.id))
+                        Button {
+                            sourceID = document.id
+                        } label: {
+                            if document.id == sourceID {
+                                Label(document.title, systemImage: "checkmark")
+                            } else {
+                                Text(document.title)
+                            }
+                        }
                     }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(source?.title ?? "选择 PDF")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(source == nil ? palette.mutedText.color : palette.primaryText.color)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(palette.secondaryText.color)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(palette.subtleSurface.color, in: RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                            .strokeBorder(palette.cardBorder.color, lineWidth: MarginTokens.Stroke.hairline)
+                    )
                 }
+                .menuStyle(.borderlessButton)
+                .frame(minWidth: 148, maxWidth: .infinity)
+                .accessibilityLabel("来源")
                 .accessibilityIdentifier("virtualPDF.source")
-                TextField("起始页", text: $start).frame(width: 74)
+
+                themedTextField(placeholder: "起始页", text: $start)
+                    .frame(width: 68)
                     .accessibilityIdentifier("virtualPDF.start")
-                TextField("结束页", text: $end).frame(width: 74)
+                themedTextField(placeholder: "结束页", text: $end)
+                    .frame(width: 68)
                     .accessibilityIdentifier("virtualPDF.end")
-                Button("加入清单") { addPages() }
-                    .disabled(source == nil)
-                    .accessibilityIdentifier("virtualPDF.add")
-                Button("加入全篇") {
+
+                themedSecondaryButton("加入清单", disabled: source == nil) {
+                    addPages()
+                }
+                .accessibilityIdentifier("virtualPDF.add")
+
+                themedSecondaryButton("加入全篇", disabled: source == nil) {
                     guard let source, source.pageCount > 0 else { return }
                     add(.init(documentID: source.id, firstPage: 0, lastPage: source.pageCount - 1))
                 }
-                .disabled(source == nil)
             }
             .onChange(of: sourceID) { _, _ in
                 start = "1"
                 end = ""
             }
 
-            if pages.isEmpty {
-                ContentUnavailableView("选择 PDF 书页", systemImage: "doc.on.doc")
-                    .frame(maxWidth: .infinity, minHeight: 200)
-            } else {
-                List(selection: $selectedPageIDs) {
-                    ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
-                        pageRow(page, index: index, canRecover: recoverable.contains(page.id)).tag(page.id)
+            Group {
+                if pages.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 26, weight: .regular))
+                            .foregroundStyle(palette.mutedText.color)
+                        Text("选择 PDF 书页")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(palette.primaryText.color)
+                        Text("可从上方选择页码范围，或直接拖入书页缩略图")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.secondaryText.color)
                     }
+                    .frame(maxWidth: .infinity, minHeight: 220)
+                } else {
+                    List(selection: $selectedPageIDs) {
+                        ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
+                            pageRow(page, index: index, canRecover: recoverable.contains(page.id))
+                                .tag(page.id)
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(EdgeInsets(top: 1, leading: 6, bottom: 1, trailing: 6))
+                                .listRowSeparator(.hidden)
+                        }
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .background(palette.cardBackground.color)
+                    .clipShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.card, style: .continuous))
+                    .frame(minHeight: 210, idealHeight: 285, maxHeight: 380)
+                    .accessibilityIdentifier("virtualPDF.order")
                 }
-                .listStyle(.bordered)
-                .frame(minHeight: 210, idealHeight: 285, maxHeight: 380)
-                .accessibilityIdentifier("virtualPDF.order")
             }
+            .background(palette.cardBackground.color, in: RoundedRectangle(cornerRadius: MarginTokens.Radius.card, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: MarginTokens.Radius.card, style: .continuous)
+                    .strokeBorder(palette.cardBorder.color, lineWidth: MarginTokens.Stroke.hairline)
+            )
+
             if let error {
-                Label(error, systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.red)
-                    .font(.callout)
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.circle")
+                    Text(error)
+                }
+                .foregroundStyle(palette.statusDanger.color)
+                .font(.system(size: 12))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.statusDanger.withOpacity(palette.isDark ? 0.16 : 0.09).color, in: RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous))
             }
+
             if !recoverable.isEmpty {
-                HStack {
-                    Button("补入来源摘录与批注") { save(recovering: recoverablePageIDs.intersection(selectedPageIDs)) }
-                        .keyboardShortcut("r", modifiers: [.command, .option])
-                        .disabled(selectedOldPages.isEmpty || saveTask != nil)
-                        .accessibilityIdentifier("virtualPDF.recoverSourceNotes")
+                HStack(spacing: 10) {
+                    themedSecondaryButton("补入来源摘录与批注", disabled: selectedOldPages.isEmpty || saveTask != nil) {
+                        save(recovering: recoverablePageIDs.intersection(selectedPageIDs))
+                    }
+                    .keyboardShortcut("r", modifiers: [.command, .option])
+                    .accessibilityIdentifier("virtualPDF.recoverSourceNotes")
                     Text(selectedOldPages.isEmpty ? "请先选择标有“可补入来源”的书页。" : "将补入所选 \(selectedOldPages.count) 页的来源内容。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.secondaryText.color)
                 }
             }
-            HStack {
-                Text("\(pages.count) 页").foregroundStyle(.secondary)
+
+            WorkspaceHairline(.horizontal, palette: palette)
+
+            HStack(spacing: 8) {
+                Text("\(pages.count) 页")
+                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(palette.secondaryText.color)
                 if selectedPageIDs.count > 1 {
-                    Button { shift(selectedPageIDs, by: -1) } label: { Image(systemName: "chevron.up") }
-                        .help("上移所选页面").accessibilityLabel("上移所选页面")
-                        .keyboardShortcut(.upArrow, modifiers: [.option, .command])
-                    Button { shift(selectedPageIDs, by: 1) } label: { Image(systemName: "chevron.down") }
-                        .help("下移所选页面").accessibilityLabel("下移所选页面")
-                        .keyboardShortcut(.downArrow, modifiers: [.option, .command])
+                    themedIconButton("chevron.up", disabled: false) {
+                        shift(selectedPageIDs, by: -1)
+                    }
+                    .help("上移所选页面").accessibilityLabel("上移所选页面")
+                    .keyboardShortcut(.upArrow, modifiers: [.option, .command])
+                    themedIconButton("chevron.down", disabled: false) {
+                        shift(selectedPageIDs, by: 1)
+                    }
+                    .help("下移所选页面").accessibilityLabel("下移所选页面")
+                    .keyboardShortcut(.downArrow, modifiers: [.option, .command])
                 }
                 Spacer()
-                if saveTask != nil { ProgressView().controlSize(.small) }
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(confirmTitle) { save() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canSave)
-                    .accessibilityIdentifier("virtualPDF.save")
+                if saveTask != nil {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(palette.accent.color)
+                }
+                themedSecondaryButton("取消", disabled: false) {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button {
+                    save()
+                } label: {
+                    Text(confirmTitle)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.onAccentForeground.color.opacity(canSave ? 1 : 0.55))
+                        .padding(.horizontal, 14)
+                        .frame(height: 30)
+                        .background(
+                            palette.accent.color.opacity(canSave ? 1 : 0.42),
+                            in: RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                        )
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canSave)
+                .workspacePointingHand(canSave)
+                .accessibilityIdentifier("virtualPDF.save")
             }
         }
         .padding(20)
-        .frame(width: 565)
+        .frame(width: 580)
+        .background(palette.cardElevatedBackground.color)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .tint(palette.accent.color)
         .onDrop(of: [VirtualPDFSelection.dragType], isTargeted: nil) { providers in
             guard saveTask == nil else { return false }
             return VirtualPDFSelection.acceptOrderedDrop(providers) { additions in
@@ -146,6 +257,58 @@ struct VirtualPDFEditorView: View {
         .onDisappear { saveTask?.cancel() }
     }
 
+    private func themedTextField(placeholder: String, text: Binding<String>) -> some View {
+        TextField(
+            "",
+            text: text,
+            prompt: Text(placeholder).foregroundStyle(palette.mutedText.color)
+        )
+        .textFieldStyle(.plain)
+        .font(.system(size: 12.5))
+        .foregroundStyle(palette.primaryText.color)
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(palette.subtleSurface.color, in: RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                .strokeBorder(palette.cardBorder.color, lineWidth: MarginTokens.Stroke.hairline)
+        )
+    }
+
+    private func themedSecondaryButton(_ title: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(disabled ? palette.mutedText.color : palette.primaryText.color)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(
+                    palette.subtleSurface.color.opacity(disabled ? 0.65 : 1),
+                    in: RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                        .strokeBorder(palette.cardBorder.color.opacity(disabled ? 0.6 : 1), lineWidth: MarginTokens.Stroke.hairline)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .workspacePointingHand(!disabled)
+    }
+
+    private func themedIconButton(_ systemImage: String, disabled: Bool, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(disabled ? palette.mutedText.color.opacity(0.45) : (tint ?? palette.secondaryText.color))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .workspacePointingHand(!disabled)
+    }
+
     private var confirmTitle: String {
         switch request.mode {
         case .create: return "创建并打开"
@@ -155,43 +318,56 @@ struct VirtualPDFEditorView: View {
     }
 
     private func pageRow(_ page: VirtualPDFPage, index: Int, canRecover: Bool) -> some View {
-        HStack {
+        let isSelected = selectedPageIDs.contains(page.id)
+        return HStack(spacing: 8) {
             Text("\(index + 1)").monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(width: 35, alignment: .trailing)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(isSelected ? palette.accent.color : palette.mutedText.color)
+                .frame(width: 28, alignment: .trailing)
             Text(sources.first { $0.id == page.documentID }?.title ?? "来源不可用")
+                .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                .foregroundStyle(palette.primaryText.color)
                 .lineLimit(1)
             Spacer()
             if canRecover {
-                Text("可补入来源").font(.caption).foregroundStyle(.secondary)
+                Text("可补入来源")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.accent.color)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(palette.selectionFill.color, in: Capsule())
             } else if let kind = page.sourceSelection?.kind, kind != .pages {
-                Text(kind == .selection ? "选区原页" : "原页内容").font(.caption).foregroundStyle(.secondary)
+                Text(kind == .selection ? "选区原页" : "原页内容")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.secondaryText.color)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(palette.subtleSurface.color, in: Capsule())
             }
             Text("原页 \(page.pageIndex + 1)").monospacedDigit()
-                .foregroundStyle(.secondary)
-            Button {
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.secondaryText.color)
+            themedIconButton("chevron.up", disabled: index == 0) {
                 shift(selectedPageIDs.contains(page.id) ? selectedPageIDs : [page.id], by: -1)
-            } label: {
-                Image(systemName: "chevron.up")
             }
-            .disabled(index == 0)
             .accessibilityLabel("上移第 \(index + 1) 页")
-            Button {
+            themedIconButton("chevron.down", disabled: index + 1 == pages.count) {
                 shift(selectedPageIDs.contains(page.id) ? selectedPageIDs : [page.id], by: 1)
-            } label: {
-                Image(systemName: "chevron.down")
             }
-            .disabled(index + 1 == pages.count)
             .accessibilityLabel("下移第 \(index + 1) 页")
-            Button {
+            themedIconButton("minus.circle", disabled: false, tint: palette.statusDanger.color.opacity(0.85)) {
                 pages.removeAll { $0.id == page.id }
-            } label: {
-                Image(systemName: "minus.circle")
+                selectedPageIDs.remove(page.id)
             }
             .accessibilityLabel("移除第 \(index + 1) 页")
         }
-        .buttonStyle(.borderless)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                .fill(isSelected ? palette.selectionFill.color : Color.clear)
+        )
+        .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("virtualPDF.page.\(index + 1)")
         .onDrag {

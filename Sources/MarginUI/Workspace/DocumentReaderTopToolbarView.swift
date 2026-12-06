@@ -14,7 +14,6 @@ public struct DocumentReaderTopToolbarView: View {
     @Environment(\.mn4WindowIsFullScreen) private var isWindowFullScreen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding private var isThemePopoverPresented: Bool
-    @State private var hoveredPrimaryTool: ReaderToolMode?
     private let onAttachToStudySet: () -> Void
     private let isDocumentControls: Bool
 
@@ -327,7 +326,6 @@ public struct DocumentReaderTopToolbarView: View {
         HStack(spacing: 4) {
             ForEach(Self.primaryTools.filter { $0.supports(documentFormat: store.activeDocument?.format) }, id: \.self) { tool in
                 let isSelected = store.readerToolMode == tool
-                let isHovered = hoveredPrimaryTool == tool
                 Button {
                     activate(tool)
                 } label: {
@@ -337,30 +335,10 @@ public struct DocumentReaderTopToolbarView: View {
                         lineWidth: 1.5,
                         isSelected: isSelected
                     )
-                    .frame(width: 34, height: Self.documentControlsHeight)
-                    .foregroundStyle(isSelected ? palette.accent.color : (isHovered ? palette.primaryText.color : palette.secondaryText.color))
-                    .background {
-                        if isHovered && !isSelected {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(palette.hoverFill.color)
-                                .padding(.vertical, 5)
-                        }
-                    }
-                    .overlay(alignment: .bottom) {
-                        if isSelected {
-                            Rectangle()
-                                .fill(palette.accent.color)
-                                .frame(height: 2)
-                        }
-                    }
+                    .frame(width: Self.buttonWidth, height: Self.buttonHeight)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    hoveredPrimaryTool = hovering ? tool : (hoveredPrimaryTool == tool ? nil : hoveredPrimaryTool)
-                }
-                .animation(MarginTokens.Motion.resolve(WorkspaceMotion.microHover, reduceMotion: reduceMotion), value: isHovered)
-                .workspacePointingHand(hasDocument)
+                .buttonStyle(buttonStyle(isSelected: isSelected))
                 .accessibilityLabel(tool.displayTitle)
                 .accessibilityValue(isSelected ? "已选择" : "")
                 .accessibilityIdentifier("document.topbar.tool.\(tool.rawValue)")
@@ -552,8 +530,12 @@ public struct DocumentReaderTopToolbarView: View {
                 .frame(width: Self.buttonWidth, height: Self.buttonHeight)
         }
         .buttonStyle(buttonStyle(isSelected: isThemePopoverPresented))
-        .popover(isPresented: $isThemePopoverPresented, arrowEdge: .bottom) {
-            ThemeAppearancePopoverView(store: store, initiallyExpanded: true)
+        .popover(
+            isPresented: $isThemePopoverPresented,
+            attachmentAnchor: .rect(.bounds),
+            arrowEdge: .bottom
+        ) {
+            ThemeAppearancePopoverView(store: store, initiallyExpanded: false)
                 .onExitCommand { isThemePopoverPresented = false }
         }
         .accessibilityLabel("阅读显示与外观")

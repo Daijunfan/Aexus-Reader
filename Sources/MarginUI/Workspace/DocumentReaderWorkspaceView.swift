@@ -147,6 +147,12 @@ public struct DocumentReaderWorkspaceView: View {
                             ReaderAnnotationWorkbenchView(store: store, includeSideDrawer: false)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .padding(
+                                    .top,
+                                    store.isReaderImmersive
+                                        ? V16ChromeImmersiveControls.topSafeContentInset(isWindowFullScreen: isWindowFullScreen)
+                                        : 0
+                                )
+                                .padding(
                                     .bottom,
                                     (store.isReaderImmersive && isImmersiveBottomDockVisible)
                                         ? V16ChromeImmersiveControls.bottomDockSafeContentInset
@@ -442,12 +448,14 @@ public struct DocumentReaderWorkspaceView: View {
                         palette: palette,
                         mediaDirectoryURL: store.database.mediaDirectoryURL
                     )
+                    .colorMultiply(palette.isDark ? Color(white: 0.62) : (store.theme == .softGray ? Color(white: 0.86) : .white))
                     .frame(width: 16, height: 22)
+                    .background(palette.subtleSurface.color)
                     .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 2, style: .continuous)
                             .strokeBorder(
-                                palette.primaryText.withOpacity(palette.isDark ? 0.22 : 0.14).color,
+                                palette.cardBorder.color.opacity(palette.isDark ? 0.9 : 0.75),
                                 lineWidth: MarginTokens.Stroke.hairline
                             )
                     }

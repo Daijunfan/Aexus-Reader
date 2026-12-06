@@ -543,28 +543,30 @@ public struct ReaderSideDrawerView: View {
                         .fill(drawerInputBackground)
                 )
 
-                Button {
-                    withAnimation(MarginTokens.Motion.resolve(MarginTokens.Motion.quickFade, reduceMotion: reduceMotion)) {
-                        editingTOCItemID = nil
-                        isEditingTOC = false
-                        selectedTOCItemIDs = []
-                        customTOCTitle = ""
-                        showAddTOCBar.toggle()
+                if doc.format == .pdf {
+                    Button {
+                        withAnimation(MarginTokens.Motion.resolve(MarginTokens.Motion.quickFade, reduceMotion: reduceMotion)) {
+                            editingTOCItemID = nil
+                            isEditingTOC = false
+                            selectedTOCItemIDs = []
+                            customTOCTitle = ""
+                            showAddTOCBar.toggle()
+                        }
+                    } label: {
+                        MarginMN4Icon(showAddTOCBar ? .closeCross : .plus, size: 12)
+                            .foregroundStyle(showAddTOCBar ? palette.secondaryText.color : palette.accent.color)
+                            .frame(width: 24, height: 24)
+                            .background(
+                                RoundedRectangle(cornerRadius: MarginTokens.Radius.micro, style: .continuous)
+                                    .fill(drawerInputBackground)
+                            )
                     }
-                } label: {
-                    MarginMN4Icon(showAddTOCBar ? .closeCross : .plus, size: 12)
-                        .foregroundStyle(showAddTOCBar ? palette.secondaryText.color : palette.accent.color)
-                        .frame(width: 24, height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: MarginTokens.Radius.micro, style: .continuous)
-                                .fill(drawerInputBackground)
-                        )
+                    .buttonStyle(.plain)
+                    .mn4ReaderPointingHand(enabled: hasLoadedTOCSource && !isResettingTOC)
+                    .disabled(!hasLoadedTOCSource || isResettingTOC)
+                    .opacity((hasLoadedTOCSource && !isResettingTOC) ? 1.0 : 0.35)
+                    .help(showAddTOCBar ? "关闭目录编辑" : "在当前页 (P.\(store.activePageIndex + 1)) 新增目录项")
                 }
-                .buttonStyle(.plain)
-                .mn4ReaderPointingHand(enabled: doc.format == .pdf && hasLoadedTOCSource && !isResettingTOC)
-                .disabled(doc.format != .pdf || !hasLoadedTOCSource || isResettingTOC)
-                .opacity((doc.format == .pdf && hasLoadedTOCSource && !isResettingTOC) ? 1.0 : 0.35)
-                .help(doc.format != .pdf ? "此格式暂不支持编辑目录" : (showAddTOCBar ? "关闭目录编辑" : "在当前页 (P.\(store.activePageIndex + 1)) 新增目录项"))
             }
 
             if showAddTOCBar {
@@ -1187,7 +1189,16 @@ public struct ReaderSideDrawerView: View {
                         }
                         .padding(MarginTokens.Spacing.sm)
                     }
-                    .onAppear { proxy.scrollTo(store.activePageIndex, anchor: .center) }
+                    .onAppear {
+                        let initialWindow = Array(pages.prefix(8))
+                        thumbCache.prefetch(
+                            filePath: doc.filePath,
+                            pageIndices: initialWindow,
+                            theme: store.theme,
+                            preserveImageColors: store.darkModePreserveImageColors
+                        )
+                        proxy.scrollTo(store.activePageIndex, anchor: .center)
+                    }
                     .onChange(of: store.activePageIndex) { _, newPage in
                         withAnimation(MarginTokens.Motion.resolve(MarginTokens.Motion.segmentEase, reduceMotion: reduceMotion)) {
                             proxy.scrollTo(newPage, anchor: .center)
@@ -1223,12 +1234,19 @@ public struct ReaderSideDrawerView: View {
     ) -> some View {
         let isCurrent = pageIdx == store.activePageIndex
         let paperBg = PDFThemeFilterPipeline.paperBackgroundRGBA(for: store.theme).color
-        let thumbnail = thumbCache.thumbnail(
-            for: doc.filePath,
-            pageIndex: pageIdx,
-            theme: store.theme,
-            preserveImageColors: store.darkModePreserveImageColors
-        )
+        let thumbnail: NSImage? = Self.isHeadlessEnvironment
+            ? thumbCache.thumbnailSynchronousIfNeeded(
+                for: doc.filePath,
+                pageIndex: pageIdx,
+                theme: store.theme,
+                preserveImageColors: store.darkModePreserveImageColors
+            )
+            : thumbCache.thumbnail(
+                for: doc.filePath,
+                pageIndex: pageIdx,
+                theme: store.theme,
+                preserveImageColors: store.darkModePreserveImageColors
+            )
         let paperAspectRatio: CGFloat = {
             guard let thumbnail, thumbnail.size.width > 0, thumbnail.size.height > 0 else { return 0.735 }
             return thumbnail.size.width / thumbnail.size.height
@@ -1601,7 +1619,7 @@ public struct ReaderSideDrawerView: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Button {
                         excerptFilterColor = nil
                     } label: {
@@ -1623,7 +1641,7 @@ public struct ReaderSideDrawerView: View {
                         } label: {
                             MarginMN4SwatchDot(
                                 colorIndex: swatch.index,
-                                size: 14,
+                                size: 13.5,
                                 isSelected: excerptFilterColor == swatch.index,
                                 onDarkSurface: palette.isDark
                             )
@@ -1634,8 +1652,19 @@ public struct ReaderSideDrawerView: View {
                     }
                 }
                 .padding(.vertical, 2)
-                .padding(.trailing, 8)
+                .padding(.trailing, 18)
             }
+            .mask(
+                HStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(
+                        colors: [.black, .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: 18)
+                }
+            )
         }
         .padding(.horizontal, MarginTokens.Spacing.sm)
         .padding(.vertical, MarginTokens.Spacing.sm)
@@ -2516,6 +2545,18 @@ public struct ReaderSideDrawerView: View {
         currentPage: Int,
         visibleItemIDs: Set<String>
     ) -> String? {
+        Self.resolveActiveChapterID(
+            in: items,
+            currentPage: currentPage,
+            visibleItemIDs: visibleItemIDs
+        )
+    }
+
+    static func resolveActiveChapterID(
+        in items: [TOCItem],
+        currentPage: Int,
+        visibleItemIDs: Set<String>
+    ) -> String? {
         var bestID: String?
         var bestPage = Int.min
         var pending: [(item: TOCItem, visibleAncestorID: String?)] = items.reversed().map {
@@ -2524,11 +2565,16 @@ public struct ReaderSideDrawerView: View {
         while let entry = pending.popLast() {
             let item = entry.item
             let visibleID = visibleItemIDs.contains(item.id) ? item.id : entry.visibleAncestorID
-            if item.pageIndex <= currentPage && item.pageIndex >= bestPage {
-                bestPage = item.pageIndex
-                // A collapsed child highlights its visible parent; scrollTo must
-                // never target a row that the LazyVStack did not create.
-                bestID = visibleID
+            if item.pageIndex <= currentPage {
+                let isCloserPage = item.pageIndex > bestPage
+                let isSamePrecedingPage = item.pageIndex == bestPage && bestPage < currentPage
+                let isFirstVisibleOnSamePage = item.pageIndex == bestPage && bestID == nil && visibleID != nil
+                if isCloserPage || isSamePrecedingPage || isFirstVisibleOnSamePage {
+                    bestPage = item.pageIndex
+                    // A collapsed child highlights its visible parent; scrollTo must
+                    // never target a row that the LazyVStack did not create.
+                    bestID = visibleID
+                }
             }
             pending.append(contentsOf: item.children.reversed().map {
                 (item: $0, visibleAncestorID: visibleID)
