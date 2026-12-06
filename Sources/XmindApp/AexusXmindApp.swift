@@ -21,7 +21,15 @@ import XmindUI
         let isHeadless = env["AEXUS_HEADLESS_TEST"] == "1"
             || args.contains("--headless")
             || args.contains("--ui-snapshot")
+            || args.contains("ui-snapshot")
         NSApp.setActivationPolicy(isHeadless ? .prohibited : .regular)
+        if isHeadless {
+            for win in NSApp.windows {
+                win.alphaValue = 0.0
+                win.ignoresMouseEvents = true
+                win.orderOut(nil)
+            }
+        }
         AexusAppearancePreferences.applySavedAppearance()
         // Finder/Dock owns normal activation. A background launch must not take
         // focus from the user's current application.

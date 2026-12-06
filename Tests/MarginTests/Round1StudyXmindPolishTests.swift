@@ -8,6 +8,10 @@ import AppKit
 
 @MainActor
 final class Round1StudyXmindPolishTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        NSApplication.shared.setActivationPolicy(.prohibited)
+    }
 
     // MARK: - 1. StudyTopToolbarView MaxWidthClampedLayout
 
