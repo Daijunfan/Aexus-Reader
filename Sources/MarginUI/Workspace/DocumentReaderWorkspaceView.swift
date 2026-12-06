@@ -842,6 +842,7 @@ enum DocumentReaderSnapshotFactory {
         "document-reader-attach-study-set",
         "document-reader-attach-new-study-set",
         "document-reader-open-document",
+        "document-reader-virtual-pdf-editor",
         "document-reader-library-sidebar"
     ]
 
@@ -861,6 +862,18 @@ enum DocumentReaderSnapshotFactory {
             ))
         case "document-reader-open-document":
             return AnyView(DocumentReaderWorkspaceView.documentPickerSnapshot(store: store))
+        case "document-reader-virtual-pdf-editor":
+            let selection = VirtualPDFSelection(
+                documentID: document.id,
+                firstPage: 0,
+                lastPage: max(0, min(document.pageCount - 1, 2))
+            )
+            return AnyView(
+                VirtualPDFEditorView(
+                    store: store,
+                    request: VirtualPDFEditorRequest(mode: .create, selection: selection)
+                )
+            )
         case "document-reader-library-sidebar":
             return AnyView(DocumentReaderLibrarySidebarView(
                 store: store,

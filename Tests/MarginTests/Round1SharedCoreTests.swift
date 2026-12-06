@@ -96,7 +96,7 @@ final class Round1SharedCoreTests: XCTestCase {
                 .filter { $0.availability == "renderable" }
                 .map(\.scene)
         )
-        for required in ["library-backup", "library-versions", "library-trash", "study-split-livecode", "mindmap-livecode"] {
+        for required in ["library-backup", "library-versions", "library-trash", "study-split-livecode", "mindmap-livecode", "document-reader-virtual-pdf-editor"] {
             XCTAssertTrue(renderable.contains(required), "Missing newly added renderable scene: \(required)")
         }
     }

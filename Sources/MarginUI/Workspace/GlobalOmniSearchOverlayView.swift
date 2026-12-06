@@ -801,18 +801,19 @@ public struct GlobalOmniSearchOverlayView: View {
                             }
                         }
                         .padding(.top, MarginTokens.Spacing.xxs)
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 24)
                     }
                     .overlay(alignment: .bottom) {
                         LinearGradient(
-                            colors: [
-                                palette.cardBackground.color.opacity(0),
-                                palette.cardBackground.color.opacity(0.92)
+                            stops: [
+                                .init(color: palette.cardBackground.color.opacity(0.0), location: 0.0),
+                                .init(color: palette.cardBackground.color.opacity(0.72), location: 0.55),
+                                .init(color: palette.cardBackground.color, location: 1.0)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                        .frame(height: 14)
+                        .frame(height: 24)
                         .allowsHitTesting(false)
                     }
                     .onAppear {
@@ -937,7 +938,7 @@ public struct GlobalOmniSearchOverlayView: View {
                     }
 
                     Self.highlightedText(
-                        from: Self.deduplicatedSnippet(item.snippet, title: item.title),
+                        from: Self.deduplicatedSnippet(item.snippet, title: item.title, query: query),
                         query: query,
                         palette: palette
                     )
@@ -2079,8 +2080,8 @@ public struct GlobalOmniSearchOverlayView: View {
             .sorted { $0.count > $1.count }
     }
 
-    /// Removes raw FTS5 `【`/`】` markers and deduplicates repeated title/body or cloze/original sentences.
-    nonisolated static func deduplicatedSnippet(_ raw: String, title: String = "") -> String {
+    /// Removes raw FTS5 `【`/`】` markers and deduplicates repeated title/body or masked-cloze/original sentences.
+    nonisolated static func deduplicatedSnippet(_ raw: String, title: String = "", query: String = "") -> String {
         let stripped = ClozeMarkupProjection.strip(raw)
             .replacingOccurrences(of: "【", with: "")
             .replacingOccurrences(of: "】", with: "")
@@ -2118,14 +2119,15 @@ public struct GlobalOmniSearchOverlayView: View {
             }
         }
 
-        // Deduplicate repeated sentences separated by Chinese/English sentence terminators.
+        // Split into sentence segments separated by Chinese/English sentence terminators.
         var segments: [String] = []
         var current = ""
         let terminators: Set<Character> = ["。", "！", "？", ";", "；"]
         for ch in joined {
             current.append(ch)
             if terminators.contains(ch) {
-                segments.append(current.trimmingCharacters(in: .whitespaces))
+                let s = current.trimmingCharacters(in: .whitespaces)
+                if !s.isEmpty { segments.append(s) }
                 current = ""
             }
         }
@@ -2133,14 +2135,73 @@ public struct GlobalOmniSearchOverlayView: View {
         if !trailing.isEmpty {
             segments.append(trailing)
         }
+
         if segments.count > 1 {
-            var seenSegs = Set<String>()
+            // Helper: strip masked cloze placeholders `[...]` / `{{...}}` and punctuation/whitespace for fuzzy comparison.
+            func clozeNormalizedSkeleton(_ s: String) -> String {
+                let noBrackets = s
+                    .replacingOccurrences(of: "\\[[^\\]]*\\]", with: "", options: .regularExpression)
+                    .replacingOccurrences(of: "\\{\\{c\\d+::(.*?)(?:::(.*?))?\\}\\}", with: "$1", options: .regularExpression)
+                    .replacingOccurrences(of: "(?:…|\\.\\.\\.)+$", with: "", options: .regularExpression)
+                let filtered = noBrackets.unicodeScalars.filter { scalar in
+                    CharacterSet.alphanumerics.contains(scalar)
+                        || (0x4E00...0x9FFF).contains(scalar.value)
+                        || (0x3400...0x4DBF).contains(scalar.value)
+                }
+                return String(String.UnicodeScalarView(filtered)).lowercased()
+            }
+
+            func bigrams(_ s: String) -> Set<String> {
+                let chars = Array(s)
+                guard chars.count >= 2 else { return chars.isEmpty ? [] : [s] }
+                var set = Set<String>()
+                set.reserveCapacity(chars.count - 1)
+                for idx in 0..<(chars.count - 1) {
+                    set.insert(String(chars[idx...idx + 1]))
+                }
+                return set
+            }
+
+            func commonPrefixLength(_ a: String, _ b: String) -> Int {
+                var count = 0
+                for (ca, cb) in zip(a, b) {
+                    if ca == cb { count += 1 } else { break }
+                }
+                return count
+            }
+
+            func areDuplicateSegments(_ lhs: String, _ rhs: String) -> Bool {
+                let a = clozeNormalizedSkeleton(lhs)
+                let b = clozeNormalizedSkeleton(rhs)
+                guard a.count >= 4, b.count >= 4 else {
+                    return lhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        == rhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                }
+                if a == b { return true }
+                if a.contains(b) || b.contains(a) { return true }
+                if commonPrefixLength(a, b) >= 10 { return true }
+                let bgA = bigrams(a)
+                let bgB = bigrams(b)
+                let inter = bgA.intersection(bgB).count
+                let minCount = max(1, min(bgA.count, bgB.count))
+                return Double(inter) / Double(minCount) >= 0.55
+            }
+
+            let queryTerms = highlightTerms(from: query)
+            func preferenceScore(_ seg: String) -> (Int, Int, Int, Int) {
+                let lower = seg.lowercased()
+                let hits = queryTerms.reduce(0) { $0 + (lower.contains($1.lowercased()) ? 1 : 0) }
+                let hasBracketMask = seg.contains("[") && seg.contains("]") ? 0 : 1
+                let notTruncated = (seg.hasSuffix("...") || seg.hasSuffix("…")) ? 0 : 1
+                return (hits, hasBracketMask, notTruncated, seg.count)
+            }
+
             var dedupedSegs: [String] = []
             for seg in segments {
-                let norm = seg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if norm.count >= 4 {
-                    if seenSegs.insert(norm).inserted {
-                        dedupedSegs.append(seg)
+                if let dupIdx = dedupedSegs.firstIndex(where: { areDuplicateSegments($0, seg) }) {
+                    // Replace with the cleaner/more informative sentence (e.g. unmasked original matching query).
+                    if preferenceScore(seg) > preferenceScore(dedupedSegs[dupIdx]) {
+                        dedupedSegs[dupIdx] = seg
                     }
                 } else {
                     dedupedSegs.append(seg)
@@ -2443,7 +2504,7 @@ private struct OmniSearchRowView: View {
     @State private var isHovered: Bool = false
 
     private var normalizedSnippet: String {
-        GlobalOmniSearchOverlayView.deduplicatedSnippet(item.snippet, title: item.title)
+        GlobalOmniSearchOverlayView.deduplicatedSnippet(item.snippet, title: item.title, query: query)
     }
 
     var body: some View {

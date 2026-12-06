@@ -297,4 +297,51 @@ final class Round1ReviewCLIPolishTests: XCTestCase {
             "install_margin_bundle.py must verify XMIND_CLI symlink"
         )
     }
+
+    // MARK: - Round 2 Polish: V-06 Excerpt Auto-Title Formula Boundary & V-01 Multi-Line Cloze Splitting
+
+    func testDeriveExcerptCardTitleNeverSlicesInsideLatexDelimiters() throws {
+        let sample = "欧拉恒等式 $e^{i\\pi} + 1 = 0$ 与遗忘曲线 $$R(t, S) = (1 + 19/81 \\cdot t / S)^{-0.5}$$ 共同刻画了关键数学关系。"
+        let derived = MarginTokens.deriveExcerptCardTitle(from: sample, pageIndex: 0)
+        // Must never leave an unclosed `$$` or `$`
+        let displayCount = derived.components(separatedBy: "$$").count - 1
+        XCTAssertEqual(displayCount % 2, 0, "Derived title must never cut inside $$...$$: \(derived)")
+        let withoutDisplay = derived.replacingOccurrences(of: "$$", with: "")
+        let inlineCount = withoutDisplay.components(separatedBy: "$").count - 1
+        XCTAssertEqual(inlineCount % 2, 0, "Derived title must never cut inside $...$: \(derived)")
+        XCTAssertTrue(derived.contains("$e^{i\\pi} + 1 = 0$"))
+
+        // Verify via CLI `excerpt create-text --auto-node`
+        let ss = StudySet(title: "公式截断复审集")
+        try db.upsertStudySet(ss)
+        let doc = MarginDocument(title: "Formula.pdf", filePath: tempDir.appendingPathComponent("f.pdf").path, format: .pdf, pageCount: 2)
+        try db.upsertDocument(doc)
+        _ = try runCLI([
+            "excerpt", "create-text",
+            "--doc", doc.id,
+            "--studyset", ss.id,
+            "--page", "1",
+            "--text", sample,
+            "--auto-node",
+            "--offline", "--json"
+        ])
+        let nodes = db.listNodes(studySetID: ss.id)
+        XCTAssertEqual(nodes.count, 1)
+        let nodeTitle = nodes[0].title
+        XCTAssertEqual((nodeTitle.components(separatedBy: "$$").count - 1) % 2, 0, "Auto-node title must never slice $$...$$: \(nodeTitle)")
+        let strippedNode = nodeTitle.replacingOccurrences(of: "$$", with: "")
+        XCTAssertEqual((strippedNode.components(separatedBy: "$").count - 1) % 2, 0, "Auto-node title must never slice $...$: \(nodeTitle)")
+    }
+
+    func testProgressiveClozeSplitSegmentsIntoLinesPreservesExplicitNewlines() {
+        let markup = "第一行：FSRS v5 通过 {{c1::记忆稳定性 S}} 与 {{c2::难度 D}} 建模。\n第二行：预测 {{c3::可提取性 R}} 与最优间隔。"
+        let parsed = ProgressiveClozeEngine.parse(markup)
+        let segments = ProgressiveClozeEngine.buildSegments(from: parsed, mode: .hideAllRevealOne, revealAll: false)
+        let lines = ProgressiveClozeEngine.splitSegmentsIntoLines(segments)
+        XCTAssertEqual(lines.count, 2, "Two-line cloze markup must split into 2 distinct visual lines")
+        let line1Blanks = lines[0].filter { if case .blank = $0 { return true }; return false }
+        let line2Blanks = lines[1].filter { if case .blank = $0 { return true }; return false }
+        XCTAssertEqual(line1Blanks.count, 2)
+        XCTAssertEqual(line2Blanks.count, 1)
+    }
 }

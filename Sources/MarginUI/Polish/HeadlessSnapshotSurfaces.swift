@@ -91,6 +91,7 @@ public enum HeadlessSnapshotCatalog {
         "document-reader-attach-study-set": "DocumentReaderAttachStudySetSheet (existing destination) via DocumentReaderSnapshotFactory.make(sceneID:store:)",
         "document-reader-attach-new-study-set": "DocumentReaderAttachStudySetSheet (new destination) via DocumentReaderSnapshotFactory.make(sceneID:store:)",
         "document-reader-open-document": "DocumentReaderWorkspaceView.documentPicker via DocumentReaderSnapshotFactory.make(sceneID:store:)",
+        "document-reader-virtual-pdf-editor": "VirtualPDFEditorView via DocumentReaderSnapshotFactory.make(sceneID:store:)",
         "document-reader-excerpt-bar": "FloatingExcerptActionBar in ReaderPDFAnnotationSlotOverlayView / DocumentReaderWorkspaceView",
         "review-deck": "ReviewDeckWorkspaceView",
         "review-card": "ReviewDeckWorkspaceView",
@@ -190,7 +191,7 @@ extension HeadlessSnapshotScene {
     public var isProductionSurfaceScene: Bool {
         switch self {
         case .reviewFilters, .libraryNotebookCreation, .exportPageSelection, .documentReaderAppearance, .documentReaderEPUBAppearance, .documentReaderAttachStudySet,
-             .documentReaderAttachNewStudySet, .documentReaderOpenDocument,
+             .documentReaderAttachNewStudySet, .documentReaderOpenDocument, .documentReaderVirtualPDFEditor,
              .libraryCreateFolder, .libraryCreateCategory, .libraryCreateSubcategory, .libraryNewStudySet, .libraryDocumentInfo,
              .libraryStudySetInfo, .libraryFilter, .libraryRenameFolder,
              .libraryEditTags, .libraryAttachDocuments, .libraryMoveFolder,
@@ -240,7 +241,7 @@ enum HeadlessSnapshotSurfaces {
         }
         switch scene {
         case .documentReaderAppearance, .documentReaderAttachStudySet,
-             .documentReaderAttachNewStudySet, .documentReaderOpenDocument:
+             .documentReaderAttachNewStudySet, .documentReaderOpenDocument, .documentReaderVirtualPDFEditor:
             guard let view = DocumentReaderSnapshotFactory.make(sceneID: scene.rawValue, store: store) else {
                 throw missing("an active standalone document route, its untrashed document and the requested production reader content")
             }
@@ -518,7 +519,7 @@ enum HeadlessSnapshotSurfaces {
              .libraryRenameFolder, .libraryRenameDocument, .libraryRenameStudySet,
              .libraryEditTags, .libraryEditStudySetTags, .libraryEditDocumentTagsBatch, .libraryEditStudySetTagsBatch,
              .libraryAttachDocuments, .libraryMoveFolder, .libraryMoveDocuments, .libraryMoveStudySets,
-             .documentReaderAttachStudySet, .documentReaderAttachNewStudySet, .documentReaderOpenDocument,
+             .documentReaderAttachStudySet, .documentReaderAttachNewStudySet, .documentReaderOpenDocument, .documentReaderVirtualPDFEditor,
              .reviewSettings, .reviewStatisticsPanel, .reviewGenerateDeck, .reviewNewCard, .reviewRenameDeck,
              .reviewEditCard, .reviewFilters,
              .exportConfiguration, .exportPageSelection,

@@ -470,7 +470,130 @@ public enum MarginTokens {
     /// Generous multi-line display budget for study mind-map excerpt topics (full text always stays in notes).
     public static let excerptTopicDisplayMaxLength: Int = 240
 
-    /// Derives a clean, word-boundary-respecting card title from excerpt text without mid-word chopping.
+    /// Truncates text to at most `limit` characters without ever splitting inside
+    /// LaTeX math (`$$...$$`, `$...$`) or progressive cloze (`{{cN::...}}`) syntax.
+    public static func smartTruncatePreservingSyntax(_ rawText: String, limit: Int) -> String {
+        let collapsed = rawText
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let safeLimit = max(8, limit)
+        guard collapsed.count > safeLimit else { return collapsed }
+
+        let chars = Array(collapsed)
+        let n = chars.count
+
+        // Collect all closed protected syntax spans: $$...$$, $...$, and {{...}}.
+        var protectedSpans: [(start: Int, end: Int)] = []
+        var i = 0
+        while i < n {
+            if chars[i] == "\\", i + 1 < n {
+                i += 2
+                continue
+            }
+            if chars[i] == "{", i + 1 < n, chars[i + 1] == "{" {
+                var j = i + 2
+                while j + 1 < n {
+                    if chars[j] == "}", chars[j + 1] == "}" {
+                        protectedSpans.append((i, j + 2))
+                        i = j + 2
+                        break
+                    }
+                    j += 1
+                }
+                if j + 1 >= n { i += 2 }
+                continue
+            }
+            if chars[i] == "$", i + 1 < n, chars[i + 1] == "$" {
+                var j = i + 2
+                var closed = false
+                while j + 1 < n {
+                    if chars[j] == "\\", j + 1 < n { j += 2; continue }
+                    if chars[j] == "$", chars[j + 1] == "$" {
+                        protectedSpans.append((i, j + 2))
+                        i = j + 2
+                        closed = true
+                        break
+                    }
+                    j += 1
+                }
+                if !closed { i += 2 }
+                continue
+            }
+            if chars[i] == "$" {
+                var j = i + 1
+                var closed = false
+                while j < n {
+                    if chars[j] == "\\", j + 1 < n { j += 2; continue }
+                    if chars[j] == "$" {
+                        if j > i + 1 {
+                            protectedSpans.append((i, j + 1))
+                        }
+                        i = j + 1
+                        closed = true
+                        break
+                    }
+                    j += 1
+                }
+                if !closed { i += 1 }
+                continue
+            }
+            i += 1
+        }
+
+        var cut = min(safeLimit, n)
+        if let enclosing = protectedSpans.first(where: { $0.start < cut && cut < $0.end }) {
+            let extraTolerance = enclosing.start < 6 ? 48 : 28
+            if enclosing.end <= safeLimit + extraTolerance {
+                // Keep the complete formula/cloze intact when it only modestly exceeds limit.
+                cut = enclosing.end
+            } else if enclosing.start > 0 {
+                // Back up strictly before the opening delimiter so no unclosed formula leaks.
+                cut = enclosing.start
+            } else {
+                // Formula starts at index 0: keep the complete closed formula instead of slicing it in half.
+                cut = enclosing.end
+            }
+        }
+
+        if cut >= n {
+            return collapsed
+        }
+
+        // If cutting inside an ASCII word (outside any protected span), back up to last whitespace.
+        let inProtected = protectedSpans.contains { $0.start < cut && cut < $0.end }
+        if !inProtected, cut > 0, cut < n,
+           chars[cut - 1].isASCII && (chars[cut - 1].isLetter || chars[cut - 1].isNumber),
+           chars[cut].isASCII && (chars[cut].isLetter || chars[cut].isNumber) {
+            var back = cut - 1
+            while back > safeLimit / 2 && !chars[back].isWhitespace {
+                back -= 1
+            }
+            if back > safeLimit / 2 && chars[back].isWhitespace {
+                let backedInProtected = protectedSpans.contains { $0.start < back && back < $0.end }
+                if !backedInProtected {
+                    cut = back
+                }
+            }
+        }
+
+        var prefix = String(chars[0..<cut])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = prefix.last, "，,、:：;-—(".contains(last) {
+            prefix.removeLast()
+            prefix = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // Final safety guard: never emit an unclosed trailing `$` or `$$` or `{{`.
+        if prefix.hasSuffix("$$") && !protectedSpans.contains(where: { $0.end == prefix.count }) {
+            prefix = String(prefix.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if prefix.hasSuffix("$") && !protectedSpans.contains(where: { $0.end == prefix.count }) {
+            prefix = String(prefix.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return prefix.isEmpty ? collapsed : "\(prefix)…"
+    }
+
+    /// Derives a clean, syntax- & word-boundary-respecting card title from excerpt text without mid-formula chopping.
     public static func deriveExcerptCardTitle(
         from rawText: String,
         pageIndex: Int,
@@ -484,15 +607,7 @@ public enum MarginTokens {
             .joined(separator: " ")
         guard !collapsed.isEmpty else { return "\(fallbackPrefix) · P.\(pageIndex + 1)" }
         let limit = max(16, maxLength ?? excerptCardTitleMaxLength)
-        guard collapsed.count > limit else { return collapsed }
-        let slice = String(collapsed.prefix(limit))
-        // If cutting inside an ASCII word, back up to the last whitespace boundary when reasonable.
-        if let lastChar = slice.last, lastChar.isASCII && (lastChar.isLetter || lastChar.isNumber),
-           let spaceIdx = slice.lastIndex(where: { $0.isWhitespace }),
-           slice.distance(from: slice.startIndex, to: spaceIdx) >= limit / 2 {
-            return slice[..<spaceIdx].trimmingCharacters(in: .whitespacesAndNewlines) + "…"
-        }
-        return slice.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        return smartTruncatePreservingSyntax(collapsed, limit: limit)
     }
 
     /// Derives a multi-line study mind-map topic title from excerpt content (up to `excerptTopicDisplayMaxLength`).

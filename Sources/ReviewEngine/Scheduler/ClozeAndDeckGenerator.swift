@@ -618,6 +618,41 @@ public enum ProgressiveClozeEngine {
         return output
     }
 
+    /// Splits a flat segment list into visual lines on `\r\n` / `\n` inside `.text` segments
+    /// so multi-line cloze cards render explicit line breaks instead of collapsing onto one line.
+    public static func splitSegmentsIntoLines(_ segments: [ProgressiveClozeSegment]) -> [[ProgressiveClozeSegment]] {
+        guard !segments.isEmpty else { return [] }
+        var lines: [[ProgressiveClozeSegment]] = [[]]
+        var nextTextID = (segments.map(\.id).max() ?? 0) + 10_000
+        for seg in segments {
+            switch seg {
+            case .text(_, let value):
+                let normalized = value
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                if !normalized.contains("\n") {
+                    if !normalized.isEmpty {
+                        lines[lines.count - 1].append(seg)
+                    }
+                } else {
+                    let parts = normalized.components(separatedBy: "\n")
+                    for (idx, part) in parts.enumerated() {
+                        if idx > 0 {
+                            lines.append([])
+                        }
+                        if !part.isEmpty {
+                            lines[lines.count - 1].append(.text(id: nextTextID, value: part))
+                            nextTextID += 1
+                        }
+                    }
+                }
+            case .blank:
+                lines[lines.count - 1].append(seg)
+            }
+        }
+        return lines
+    }
+
     /// Plain-text masked preview (e.g. `"心理学家 [人物] 提出了 […]"`) for deck lists and CLI output.
     public static func maskedPlainPreview(_ rawInput: String, activeTargetGroup: Int? = nil) -> String {
         let parsed = parse(rawInput)

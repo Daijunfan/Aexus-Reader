@@ -351,55 +351,72 @@ struct NotebookVersionBrowser: View {
             .mn4DialogFieldSurface(palette: palette, isFocused: focusedField == "query")
             .padding([.top, .horizontal], MarginTokens.Spacing.md)
 
-            List(selection: $chosen) {
-                ForEach(choices.filter { query.isEmpty || $0.name.localizedStandardContains(query) }) { item in
-                    HStack(spacing: MarginTokens.Spacing.sm) {
-                        Image(systemName: item.isTrashed ? "trash" : (item.id.kind == .study ? "books.vertical" : "doc.text"))
-                            .foregroundStyle(
-                                item.isTrashed
-                                    ? palette.statusWarning.color
-                                    : (chosen == item.id ? palette.accent.color : palette.secondaryText.color)
-                            )
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name)
-                                .font(MarginTokens.Typography.sidebarRow(selected: chosen == item.id))
-                                .foregroundStyle(
-                                    chosen == item.id
-                                        ? palette.accent.color
-                                        : (item.available ? palette.primaryText.color : palette.secondaryText.color)
-                                )
-                                .lineLimit(1)
-                            if item.isTrashed || !item.available {
-                                Text(item.isTrashed ? "已移入回收站" : "已移除")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(item.isTrashed ? palette.statusWarning.color : palette.mutedText.color)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(
-                                        Capsule()
-                                            .fill(
-                                                item.isTrashed
-                                                    ? palette.statusWarning.withOpacity(0.14).color
-                                                    : palette.subtleSurface.color
-                                            )
+            ScrollView(.vertical, showsIndicators: true) {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(choices.filter { query.isEmpty || $0.name.localizedStandardContains(query) }) { item in
+                        let isSelected = (chosen == item.id)
+                        Button {
+                            chosen = item.id
+                        } label: {
+                            HStack(spacing: MarginTokens.Spacing.sm) {
+                                Image(systemName: item.isTrashed ? "trash" : (item.id.kind == .study ? "books.vertical" : "doc.text"))
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(
+                                        item.isTrashed
+                                            ? palette.statusWarning.color
+                                            : (isSelected ? palette.accent.color : palette.secondaryText.color)
                                     )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.name)
+                                        .font(MarginTokens.Typography.sidebarRow(selected: isSelected))
+                                        .foregroundStyle(
+                                            isSelected
+                                                ? (palette.isDark ? palette.primaryText.color : palette.accent.color)
+                                                : (item.available ? palette.primaryText.color : palette.secondaryText.color)
+                                        )
+                                        .lineLimit(1)
+                                    if item.isTrashed || !item.available {
+                                        Text(item.isTrashed ? "已移入回收站" : "已移除")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(item.isTrashed ? palette.statusWarning.color : palette.mutedText.color)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(
+                                                Capsule()
+                                                    .fill(
+                                                        item.isTrashed
+                                                            ? palette.statusWarning.withOpacity(0.14).color
+                                                            : palette.subtleSurface.color
+                                                    )
+                                            )
+                                    }
+                                }
+                                Spacer(minLength: MarginTokens.Spacing.xs)
+                                let count = rows[item.id]?.count ?? 0
+                                if count > 0 {
+                                    Text("\(count) 个版本")
+                                        .font(MarginTokens.Typography.caption.monospacedDigit())
+                                        .foregroundStyle(isSelected ? palette.accent.color : palette.mutedText.color)
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                }
                             }
+                            .padding(.horizontal, MarginTokens.Spacing.sm + 2)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                                    .fill(isSelected ? palette.selectionFill.color : Color.clear)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous))
                         }
-                        Spacer(minLength: MarginTokens.Spacing.xs)
-                        let count = rows[item.id]?.count ?? 0
-                        if count > 0 {
-                            Text("\(count) 个版本")
-                                .font(MarginTokens.Typography.caption.monospacedDigit())
-                                .foregroundStyle(chosen == item.id ? palette.accent.color : palette.mutedText.color)
-                                .lineLimit(1)
-                                .fixedSize()
-                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
-                    .tag(item.id)
                 }
+                .padding(.horizontal, MarginTokens.Spacing.sm)
+                .padding(.vertical, MarginTokens.Spacing.xs)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
             .accessibilityIdentifier("history.notebooks")
         }
         .background(palette.sidebarBackground.color)

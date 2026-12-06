@@ -996,9 +996,18 @@ extension ReviewStudioView {
                     revealedTokenIDs: revealedClozeTokenIDs,
                     revealAll: showingBack
                 )
-                ClozeWrappingFlowLayout(horizontalSpacing: 0, verticalSpacing: 8) {
-                    ForEach(segments) { seg in
-                        clozeSegmentView(seg, swatch: swatch)
+                let segmentLines = ProgressiveClozeEngine.splitSegmentsIntoLines(segments)
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(segmentLines.enumerated()), id: \.offset) { _, lineSegments in
+                        if lineSegments.isEmpty {
+                            Spacer().frame(height: 6)
+                        } else {
+                            ClozeWrappingFlowLayout(horizontalSpacing: 0, verticalSpacing: 8) {
+                                ForEach(lineSegments) { seg in
+                                    clozeSegmentView(seg, swatch: swatch)
+                                }
+                            }
+                        }
                     }
                 }
             }

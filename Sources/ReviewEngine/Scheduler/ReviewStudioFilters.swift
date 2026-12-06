@@ -59,16 +59,17 @@ extension ReviewStudioView {
                     : (isCharcoalSessionToolbar ? reviewStageForeground : palette.secondaryText.color)
             )
             .padding(.horizontal, activeReviewFilterCount > 0 ? MarginTokens.Spacing.xs : 0)
-            .frame(minWidth: 28, minHeight: 26)
-            .contentShape(Rectangle())
+            .frame(minWidth: 30, minHeight: 26)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(MN4ReviewTactileButtonStyle(
             surface: isCharcoalSessionToolbar
                 ? .stageGhost(foreground: reviewStageForeground, isActive: isReviewFilterPopoverPresented || activeReviewFilterCount > 0)
                 : .ghost(palette: palette, isActive: isReviewFilterPopoverPresented || activeReviewFilterCount > 0),
-            cornerRadius: MarginTokens.Radius.control,
+            cornerRadius: 7,
             pressedScale: 0.94
         ))
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .help("筛选复习卡片；多个条件同时生效")
         .accessibilityLabel("筛选复习卡片")
         .accessibilityValue(activeReviewFilterCount == 0 ? "未筛选" : "\(activeReviewFilterCount) 项条件")

@@ -320,6 +320,20 @@ public struct ShortcutCheatSheetHUDView: View {
                             }
                         }
                         .padding(MarginTokens.Spacing.xl)
+                        .padding(.bottom, 16)
+                    }
+                    .overlay(alignment: .bottom) {
+                        LinearGradient(
+                            stops: [
+                                .init(color: palette.cardBackground.color.opacity(0.0), location: 0.0),
+                                .init(color: palette.cardBackground.color.opacity(0.72), location: 0.55),
+                                .init(color: palette.cardBackground.color, location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 24)
+                        .allowsHitTesting(false)
                     }
                     .background(palette.cardBackground.color)
 

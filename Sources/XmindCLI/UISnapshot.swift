@@ -376,6 +376,7 @@ import XmindUI
         let pitchMotion = flags["pitch-motion-file"].map { _ in PitchMotionCapture() }
         defer { pitchMotion?.end() }
         let host = NSHostingView(rootView:view.environment(\.colorScheme, appearance == "dark" ? .dark : .light)
+            .environment(\.xmindLocalizedChinese, XmindTheme.systemPrefersChinese)
             .environment(\.snapshotGeometryRecorder,recorder).environment(\.pitchMotionCapture,pitchMotion))
         if nativeChrome {
             // This offscreen host owns an explicit full-content viewport. Do not

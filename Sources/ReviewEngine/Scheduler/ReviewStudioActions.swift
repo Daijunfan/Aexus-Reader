@@ -98,7 +98,7 @@ extension ReviewStudioView {
         let parsed = ProgressiveClozeEngine.parse(normalizedCloze)
         let cleanPrompt = newCardPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedTitle = newCardTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? String((parsed.hasCloze ? parsed.plainText : (cleanPrompt.isEmpty ? newCardBack : cleanPrompt)).prefix(32))
+            ? MarginTokens.smartTruncatePreservingSyntax(parsed.hasCloze ? parsed.plainText : (cleanPrompt.isEmpty ? newCardBack : cleanPrompt), limit: 32)
             : newCardTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedPrompt = parsed.hasCloze
             ? ProgressiveClozeEngine.maskedPlainPreview(normalizedCloze)

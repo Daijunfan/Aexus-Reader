@@ -183,7 +183,12 @@ extension ReviewStudioView {
                         MarginMN4Icon(.renamePencil, size: 16)
                     }
                     .disabled(currentCard == nil)
+                    .accessibilityLabel("手写草稿演练")
                     .accessibilityIdentifier("review.workspace.scratch")
+                    .mn4LiveTestableControl(id: "review.toolbar.scratchpad", label: "手写草稿演练") {
+                        guard currentCard != nil else { return }
+                        isScratchPadPresented.toggle()
+                    }
 
                     reviewWorkspaceIcon(
                         isActive: isRightContextOpen,
@@ -200,7 +205,18 @@ extension ReviewStudioView {
                         MarginMN4Icon(.mindMapTree, size: 17)
                     }
                     .disabled(currentCard == nil)
+                    .accessibilityLabel("查看上下文")
                     .accessibilityIdentifier("review.workspace.context")
+                    .mn4LiveTestableControl(id: "review.toolbar.context", label: "查看上下文") {
+                        guard currentCard != nil else { return }
+                        withAnimation(reviewAnimation(MarginTokens.Motion.panelSpring)) {
+                            isRightContextOpen.toggle()
+                            if isRightContextOpen {
+                                isLeftSidebarOpen = false
+                            }
+                        }
+                        if isRightContextOpen { loadSourceCropPreview() }
+                    }
                 }
 
                 reviewWorkspaceIcon(
@@ -309,18 +325,19 @@ extension ReviewStudioView {
         action: @escaping () -> Void,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        Button(action: action) {
+        let buttonCornerRadius: CGFloat = 7
+        return Button(action: action) {
             content()
                 .foregroundStyle(isActive ? palette.accent.color : palette.secondaryText.color)
-                .frame(width: 28, height: 26)
-                .contentShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous))
+                .frame(width: 30, height: 26)
+                .contentShape(RoundedRectangle(cornerRadius: buttonCornerRadius, style: .continuous))
         }
         .buttonStyle(MN4ReviewTactileButtonStyle(
             surface: .ghost(palette: palette, isActive: isActive),
-            cornerRadius: MarginTokens.Radius.control,
+            cornerRadius: buttonCornerRadius,
             pressedScale: 0.94
         ))
-        .clipShape(RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: buttonCornerRadius, style: .continuous))
         .help(help)
     }
 

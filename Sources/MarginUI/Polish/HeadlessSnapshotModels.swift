@@ -49,6 +49,7 @@ public enum HeadlessSnapshotScene: String, CaseIterable, Codable, Sendable {
     case documentReaderAttachStudySet = "document-reader-attach-study-set"
     case documentReaderAttachNewStudySet = "document-reader-attach-new-study-set"
     case documentReaderOpenDocument = "document-reader-open-document"
+    case documentReaderVirtualPDFEditor = "document-reader-virtual-pdf-editor"
     case documentReaderExcerptBar = "document-reader-excerpt-bar"
     case studySplit = "study-split"
     case studySplitInspector = "study-split-inspector"

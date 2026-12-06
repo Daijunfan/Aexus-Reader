@@ -968,8 +968,8 @@ public struct MainLibraryShellView: View {
 
                             if isBatchMode || activeSelectionCount > 0 {
                                 responsiveBatchActionBar(stageWidth: stageWidth)
-                                    .padding(.bottom, MarginTokens.Spacing.xl)
-                                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                                    .padding(.bottom, 18)
+                                    .transition(.opacity)
                             }
                         }
                     }

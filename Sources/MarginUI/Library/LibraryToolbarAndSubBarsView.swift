@@ -915,13 +915,16 @@ extension MainLibraryShellView {
             return store.workspaceMode == .documents ? filteredDocuments.count : filteredStudySets.count
         }()
         let allSelected = totalVisible > 0 && totalSel >= totalVisible
-        let hudText = palette.darkFloatingHUDText.color
+        let hudText = palette.primaryText.color
+        let hudMuted = palette.secondaryText.withOpacity(palette.isDark ? 0.80 : 0.76).color
+        let hudSurface = palette.isDark ? palette.cardElevatedBackground.color : palette.floatingBarBackground.color
+        let hudBorder = palette.cardBorder.withOpacity(palette.isDark ? 0.95 : 0.90).color
         let orderedFolders = flattenedHierarchicalFolders()
 
         return HStack(spacing: MarginTokens.Spacing.md) {
             Text("已选择 \(totalSel) 项")
                 .font(MarginTokens.Typography.shelfItemMeta)
-                .foregroundStyle(hudText)
+                .foregroundStyle(palette.secondaryText.color)
 
             Button(allSelected ? "取消全选" : "全选") {
                 if allSelected {
@@ -947,12 +950,12 @@ extension MainLibraryShellView {
                 }
             }
             .buttonStyle(.plain)
-            .font(MarginTokens.Typography.toolbarItem())
-            .foregroundStyle(palette.darkFloatingHUDText.color)
+            .font(MarginTokens.Typography.toolbarItem(selected: true))
+            .foregroundStyle(palette.accent.color)
             .workspacePointingHand()
 
             Rectangle()
-                .fill(palette.darkFloatingHUDDivider.color)
+                .fill(palette.divider.color)
                 .frame(width: MarginTokens.hairlineWidth, height: 16)
 
             if store.showingTrash {
@@ -998,8 +1001,13 @@ extension MainLibraryShellView {
                         Text("移动")
                             .font(MarginTokens.Typography.toolbarItem())
                     }
-                    .foregroundStyle(hudText.opacity(docSel.isEmpty ? 0.4 : 0.92))
-                    .frame(width: 66, height: 26)
+                    .foregroundStyle(docSel.isEmpty ? hudMuted : hudText)
+                    .padding(.horizontal, MarginTokens.Spacing.sm)
+                    .frame(height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                            .fill(palette.subtleSurface.withOpacity(docSel.isEmpty ? 0.65 : 0.95).color)
+                    )
                 }
                 .accessibilityLabel("移动")
                 .help("移动到文件夹")
@@ -1064,8 +1072,13 @@ extension MainLibraryShellView {
                         Text("移动")
                             .font(MarginTokens.Typography.toolbarItem())
                     }
-                    .foregroundStyle(hudText.opacity(setSel.isEmpty ? 0.4 : 0.92))
-                    .frame(width: 66, height: 26)
+                    .foregroundStyle(setSel.isEmpty ? hudMuted : hudText)
+                    .padding(.horizontal, MarginTokens.Spacing.sm)
+                    .frame(height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
+                            .fill(palette.subtleSurface.withOpacity(setSel.isEmpty ? 0.65 : 0.95).color)
+                    )
                 }
                 .accessibilityLabel("移动")
                 .help("移动到文件夹")
@@ -1099,12 +1112,12 @@ extension MainLibraryShellView {
         .frame(height: MarginTokens.floatingToolCapsuleHeight)
         .background(
             RoundedRectangle(cornerRadius: MarginTokens.Radius.capsule, style: .continuous)
-                .fill(palette.darkFloatingHUD.color)
-                .mn4Shadow(MarginTokens.Elevation.floatingHUD(isDark: palette.isDark))
+                .fill(hudSurface)
+                .mn4Shadow(MarginTokens.Elevation.popover(isDark: palette.isDark))
         )
         .overlay(
             RoundedRectangle(cornerRadius: MarginTokens.Radius.capsule, style: .continuous)
-                .strokeBorder(palette.darkFloatingHUDDivider.color, lineWidth: MarginTokens.Stroke.hairline)
+                .strokeBorder(hudBorder, lineWidth: MarginTokens.Stroke.hairline)
         )
     }
 
@@ -1116,34 +1129,53 @@ extension MainLibraryShellView {
         disabled: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        let hudText = palette.darkFloatingHUDText.color
+        let disabledForeground = palette.secondaryText.withOpacity(palette.isDark ? 0.80 : 0.76).color
+        let enabledForeground: Color = {
+            if destructive { return palette.statusDanger.color }
+            if accent { return palette.accent.color }
+            return palette.primaryText.color
+        }()
+        let fill: Color = {
+            if disabled {
+                return palette.subtleSurface.withOpacity(palette.isDark ? 0.60 : 0.72).color
+            }
+            if destructive {
+                return palette.statusDanger.withOpacity(palette.isDark ? 0.18 : 0.10).color
+            }
+            if accent {
+                return palette.selectionFill.color
+            }
+            return palette.subtleSurface.color
+        }()
+        let stroke: Color = {
+            if disabled {
+                return palette.cardBorder.withOpacity(palette.isDark ? 0.55 : 0.65).color
+            }
+            if destructive {
+                return palette.statusDanger.withOpacity(0.32).color
+            }
+            if accent {
+                return palette.accent.withOpacity(0.35).color
+            }
+            return palette.cardBorder.color
+        }()
+
         return Button(action: action) {
             HStack(spacing: 5) {
                 MarginMN4Icon(icon, size: 15, lineWidth: 1.5)
                 Text(title)
-                    .font(MarginTokens.Typography.toolbarItem())
+                    .font(MarginTokens.Typography.toolbarItem(selected: accent && !disabled))
             }
-            .foregroundStyle(
-                disabled
-                    ? hudText.opacity(0.35)
-                    : (destructive ? MarginTokens.palette(for: .darkBlack).statusDanger.color : hudText)
-            )
+            .foregroundStyle(disabled ? disabledForeground : enabledForeground)
             .padding(.horizontal, MarginTokens.Spacing.md)
             .frame(height: 26)
             .background(
                 RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
-                    .fill(
-                        accent && !disabled
-                            ? palette.darkFloatingHUDHover.withOpacity(0.18).color
-                            : hudText.opacity(disabled ? 0.04 : 0.09)
-                    )
+                    .fill(fill)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: MarginTokens.Radius.control, style: .continuous)
-                    .strokeBorder(
-                        accent && !disabled ? palette.darkFloatingHUDText.withOpacity(0.24).color : Color.clear,
-                        lineWidth: MarginTokens.Stroke.hairline
-                    )
+                    .strokeBorder(stroke, lineWidth: MarginTokens.Stroke.hairline)
             )
         }
         .buttonStyle(.plain)

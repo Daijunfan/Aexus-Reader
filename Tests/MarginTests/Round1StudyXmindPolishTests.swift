@@ -218,4 +218,13 @@ final class Round1StudyXmindPolishTests: XCTestCase {
         XCTAssertFalse(inspectorOpen, "Entering Live Code must auto-collapse the open inspector")
         window.contentView = nil
     }
+
+    func testOmniSearchDeduplicatedSnippetCollapsesMaskedClozeAndOriginalDuplicate() {
+        let raw = "2019 年哈佛大学物理系实验表明：[实验组]组的客观测试得分比传统讲座组高出近一个标准差，而被动听讲容易产生[元认知偏差]。 2019 年哈佛大学物理系实验表明：主动学习组的客观测试得分比传统讲座组高出近一个标准差，而被动听讲容易产生知觉流畅性错觉。"
+        let cleaned = GlobalOmniSearchOverlayView.deduplicatedSnippet(raw, title: "一、流畅性错觉与主动学习实证", query: "主动")
+        let occurrences = cleaned.components(separatedBy: "2019 年哈佛大学物理系实验表明").count - 1
+        XCTAssertEqual(occurrences, 1, "Masked cloze and unmasked original sentence must deduplicate to a single sentence: \(cleaned)")
+        XCTAssertTrue(cleaned.contains("主动学习组"), "Should prefer the unmasked original sentence matching query: \(cleaned)")
+        XCTAssertFalse(cleaned.contains("[实验组]"), "Should drop the redundant masked cloze duplicate: \(cleaned)")
+    }
 }
