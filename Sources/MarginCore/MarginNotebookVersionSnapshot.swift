@@ -433,7 +433,16 @@ private struct VersionRestore {
             let current: MarginDocument
             if var stored = db.getDocument(id: ref.id) {
                 guard stored.format == ref.format else { throw NotebookVersionStateError.conflict("文档格式已改变：\(ref.title)") }
-                if stored.isTrashed && isOwner { stored.isTrashed = false; try db.upsertDocument(stored) }
+                var needsUpsert = false
+                if isOwner && stored.isTrashed {
+                    stored.isTrashed = false
+                    needsUpsert = true
+                }
+                if isOwner && stored.title != ref.title {
+                    stored.title = ref.title
+                    needsUpsert = true
+                }
+                if needsUpsert { try db.upsertDocument(stored) }
                 current = stored
             } else {
                 let candidates = try [ref.file, ref.occurrences == nil ? ref.original : nil].compactMap { $0 }.compactMap { try VersionDocumentRef.resolve($0, in: db) }

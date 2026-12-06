@@ -1964,11 +1964,11 @@ public struct MN4ExtendedActionVectorGlyph: View {
                     ctx.stroke(outerRing, with: .foreground, style: contourStyle)
                     ctx.fill(check, with: .color(pureWhiteColor))
                 } else {
-                    // Keep the hollow regions transparent so the caller's surface and
-                    // foreground remain correct on all five themes and cover images.
-                    ctx.stroke(outerRing, with: .foreground, style: contourStyle)
-                    ctx.stroke(innerRing, with: .foreground, style: contourStyle)
-                    ctx.stroke(check, with: .foreground, style: contourStyle)
+                    // Unselected checkbox must render as a clean, unambiguous hollow circle
+                    // with no inner checkmark so unchecked rows never read as selected.
+                    let emptyRingWidth = max(1.15, min(w, h) * 0.085)
+                    let emptyRingStyle = StrokeStyle(lineWidth: emptyRingWidth, lineCap: .round, lineJoin: .round)
+                    ctx.stroke(innerRing, with: .foreground, style: emptyRingStyle)
                 }
 
             case .ellipsis:

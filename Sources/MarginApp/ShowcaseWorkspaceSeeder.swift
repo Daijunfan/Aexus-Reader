@@ -1134,7 +1134,17 @@ public enum ShowcaseWorkspaceSeeder {
         pages: [(String, String)]
     ) -> URL {
         let fm = FileManager.default
-        if !fm.fileExists(atPath: destinationURL.path) {
+        var isDirectory: ObjCBool = false
+        let exists = fm.fileExists(atPath: destinationURL.path, isDirectory: &isDirectory)
+        let isEmptyFile: Bool = {
+            guard exists && !isDirectory.boolValue else { return false }
+            let attrs = try? fm.attributesOfItem(atPath: destinationURL.path)
+            return ((attrs?[.size] as? NSNumber)?.int64Value ?? 0) == 0
+        }()
+        if !exists || isDirectory.boolValue || isEmptyFile {
+            if exists {
+                try? fm.removeItem(at: destinationURL)
+            }
             synthesizeFallbackPDF(at: destinationURL, title: title, pages: pages)
         }
         return destinationURL

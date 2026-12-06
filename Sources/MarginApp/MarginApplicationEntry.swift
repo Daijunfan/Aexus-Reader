@@ -75,9 +75,11 @@ enum MarginApplicationEntry {
             headlessWindow.isReleasedWhenClosed = false
             headlessWindow.collectionBehavior = [.ignoresCycle, .transient]
             let hostView = NSHostingView(
-                rootView: MarginRootWindowView(store: store)
-                    .ignoresSafeArea(.container, edges: .top)
+                rootView: HeadlessRootHostView(store: store)
             )
+            hostView.safeAreaRegions = []
+            hostView.wantsLayer = true
+            hostView.appearance = NSAppearance(named: store.palette.isDark ? .darkAqua : .aqua)
             hostView.frame = NSRect(origin: .zero, size: offscreenRect.size)
             headlessWindow.contentView = hostView
             headlessWindow.setFrame(offscreenRect, display: false)
@@ -101,5 +103,24 @@ enum MarginApplicationEntry {
             return
         }
         AexusMarginReaderApp.main()
+    }
+}
+
+@MainActor
+private struct HeadlessRootHostView: View {
+    @ObservedObject var store: MarginWorkspaceStore
+
+    var body: some View {
+        MarginRootWindowView(store: store)
+            .background(
+                MN4WindowChromeHost(
+                    isDark: store.palette.isDark,
+                    backgroundColor: (store.isLibraryVisible ? store.palette.libraryShelfBackground : store.palette.windowBackground).nsColor,
+                    isLibraryMode: store.isLibraryVisible
+                )
+            )
+            .environment(\.mn4WindowIsFullScreen, false)
+            .ignoresSafeArea(.container, edges: .top)
+            .preferredColorScheme(store.palette.isDark ? .dark : .light)
     }
 }

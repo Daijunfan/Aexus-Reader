@@ -120,14 +120,14 @@ public enum MarginMN4Strings {
         public static let layoutFreeform = "自由排布"
     }
 
-    // MARK: - 5. Flashcard Review (`复习卡片组` — Official MN4 Localizable.strings: `重复 / 难 / 良好 / 易`)
+    // MARK: - 5. Flashcard Review (`复习卡片组` — Unified 4-Grade Labels: `重来 / 困难 / 良好 / 简单`)
     public enum Review {
         public static let cantRecall = "想不起来？"
         public static let revealAnswer = "显示答案"
-        public static let rateAgain = "重复"
-        public static let rateHard = "难"
+        public static let rateAgain = "重来"
+        public static let rateHard = "困难"
         public static let rateGood = "良好"
-        public static let rateEasy = "易"
+        public static let rateEasy = "简单"
         public static let documentContext = "文档上下文"
         public static let mindMapContext = "选中卡片的脑图上下文"
         public static let cardSourcePrefix = "卡片来自: "

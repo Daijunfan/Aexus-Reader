@@ -27,6 +27,9 @@ extension MarginWorkspaceStore {
                 to: self, records: records, previous: [:], mirrorLegacyUserDefaults: false
             )
         }
+        if values["reader.zoom"] != nil {
+            syncActiveReaderViewportZoom(readerZoomScale)
+        }
         rememberPreferenceRecords(records)
     }
 

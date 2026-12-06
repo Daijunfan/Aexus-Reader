@@ -55,6 +55,11 @@ public enum HeadlessSnapshotCatalog {
 
     private static let sources: [String: String] = [
         "document-reader": "DocumentReaderWorkspaceView",
+        "library-backup": "LibraryBackupWorkspaceView in MainLibraryShellView",
+        "library-versions": "NotebookVersionBrowserView in MainLibraryShellView",
+        "library-trash": "MainLibraryShellView.trash",
+        "study-split-livecode": "StudyXmindWorkspace Live Code in StudyWorkspaceRootView",
+        "mindmap-livecode": "StudyXmindWorkspace Live Code in mindMapOnly StudyWorkspaceRootView",
         "document-reader-epub": "NativeEPUBRendererView in DocumentReaderWorkspaceView",
         "document-reader-epub-paged": "NativeEPUBRendererView measured single-page layout",
         "document-reader-epub-two-page": "NativeEPUBRendererView measured two-page layout",
@@ -373,10 +378,57 @@ enum HeadlessSnapshotSurfaces {
         }
 
         var viewByIdentifier: [String: NSView] = [:]
+        var axRectByIdentifier: [String: CGRect] = [:]
         var mindMapCanvasView: MindMapInfiniteCanvasNSView?
         var xmindCanvasView: NSView?
         var penBoxView: NSView?
 
+        func walkAX(_ obj: AnyObject, depth: Int, visited: inout Set<ObjectIdentifier>) {
+            guard depth < 32 else { return }
+            let oid = ObjectIdentifier(obj)
+            guard visited.insert(oid).inserted else { return }
+            let id: String?
+            let screenFrame: CGRect?
+            let children: [Any]?
+            if let el = obj as? NSAccessibilityElement {
+                let raw = el.accessibilityIdentifier() ?? ""
+                id = raw.isEmpty ? nil : raw
+                screenFrame = el.accessibilityFrame()
+                children = el.accessibilityChildren()
+            } else if let v = obj as? NSView {
+                let raw = v.accessibilityIdentifier()
+                id = raw.isEmpty ? nil : raw
+                screenFrame = v.accessibilityFrame()
+                children = v.accessibilityChildren()
+            } else {
+                return
+            }
+            if let id, axRectByIdentifier[id] == nil,
+               let screenFrame, screenFrame.width >= 4, screenFrame.height >= 4,
+               let window = rootView.window {
+                let rectInWin = window.convertFromScreen(screenFrame)
+                let rectInRoot = rootView.convert(rectInWin, from: nil)
+                let y = rootView.isFlipped ? rectInRoot.minY : (canvasSize.height - rectInRoot.maxY)
+                let candidate = CGRect(x: rectInRoot.minX, y: y, width: rectInRoot.width, height: rectInRoot.height)
+                if candidate.minX.isFinite && candidate.minY.isFinite
+                    && candidate.maxX > 0 && candidate.minX < canvasSize.width
+                    && candidate.maxY > 0 && candidate.minY < canvasSize.height {
+                    axRectByIdentifier[id] = candidate
+                }
+            }
+            for child in children ?? [] {
+                walkAX(child as AnyObject, depth: depth + 1, visited: &visited)
+            }
+        }
+
+        func resolvedAnchorRect(for id: String) -> CGRect? {
+            if let v = viewByIdentifier[id] {
+                return topLeftRect(of: v)
+            }
+            return axRectByIdentifier[id]
+        }
+
+        var visitedAX = Set<ObjectIdentifier>()
         func walk(_ v: NSView) {
             guard !v.isHidden && v.alphaValue > 0.01 else { return }
             if let id = v.identifier?.rawValue, !id.isEmpty, viewByIdentifier[id] == nil {
@@ -386,6 +438,7 @@ enum HeadlessSnapshotSurfaces {
             if !a11yID.isEmpty, viewByIdentifier[a11yID] == nil {
                 viewByIdentifier[a11yID] = v
             }
+            walkAX(v, depth: 0, visited: &visitedAX)
             if mindMapCanvasView == nil, let mm = v as? MindMapInfiniteCanvasNSView {
                 mindMapCanvasView = mm
             }
@@ -474,23 +527,31 @@ enum HeadlessSnapshotSurfaces {
 
         // MARK: Library Anchored Popovers
         case .libraryFilter, .libraryFilterStudySets:
-            let libraryMain = CGRect(x: 244, y: 48, width: max(320, canvasSize.width - 244), height: max(320, canvasSize.height - 48))
-            let anchor = viewByIdentifier["mn4.library.filterButton"].map(topLeftRect(of:))
-                ?? CGRect(x: canvasSize.width - 196, y: 66, width: 72, height: 30)
+            let sidebarW: CGFloat = 280
+            let libraryMain = CGRect(x: sidebarW, y: 64, width: max(320, canvasSize.width - sidebarW), height: max(320, canvasSize.height - 64))
+            let filterMidX = sidebarW + (canvasSize.width - sidebarW) * 0.5
+            let anchor = resolvedAnchorRect(for: "mn4.library.filterButton")
+                ?? CGRect(x: filterMidX - 32, y: 74, width: 64, height: 30)
             return (.anchoredPopover(anchor: anchor, containerBounds: libraryMain, preferredEdge: .bottom, fallbackOrder: [.leading, .top, .trailing]), nil, nil)
 
         case .libraryCreateActionsPanel:
-            let libraryMain = CGRect(x: 244, y: 48, width: max(320, canvasSize.width - 244), height: max(320, canvasSize.height - 48))
-            let anchor = CGRect(x: canvasSize.width - 110, y: 66, width: 88, height: 30)
+            let sidebarW: CGFloat = 280
+            let libraryMain = CGRect(x: sidebarW, y: 64, width: max(320, canvasSize.width - sidebarW), height: max(320, canvasSize.height - 64))
+            let anchor = resolvedAnchorRect(for: "mn4.library.newButton")
+                ?? CGRect(x: canvasSize.width - 110, y: 72, width: 84, height: 34)
             return (.anchoredPopover(anchor: anchor, containerBounds: libraryMain, preferredEdge: .bottom, fallbackOrder: [.leading, .top, .trailing]), nil, nil)
 
         case .libraryReviewOptionsPanel:
-            let libraryMain = CGRect(x: 244, y: 48, width: max(320, canvasSize.width - 244), height: max(320, canvasSize.height - 48))
-            let anchor = CGRect(x: canvasSize.width - 130, y: 66, width: 88, height: 30)
+            let sidebarW: CGFloat = 280
+            let libraryMain = CGRect(x: sidebarW, y: 64, width: max(320, canvasSize.width - sidebarW), height: max(320, canvasSize.height - 64))
+            let anchor = resolvedAnchorRect(for: "mn4.library.newButton")
+                ?? resolvedAnchorRect(for: "mn4.library.displayOptions")
+                ?? CGRect(x: canvasSize.width - 110, y: 72, width: 84, height: 34)
             return (.anchoredPopover(anchor: anchor, containerBounds: libraryMain, preferredEdge: .bottom, fallbackOrder: [.leading, .top, .trailing]), nil, nil)
 
         case .librarySettings:
-            let anchor = CGRect(x: 204, y: 36, width: 28, height: 28)
+            let anchor = resolvedAnchorRect(for: "mn4.sidebar.libraryMenu")
+                ?? CGRect(x: 240, y: 34, width: 28, height: 28)
             return (.anchoredPopover(anchor: anchor, containerBounds: fullBounds.insetBy(dx: 8, dy: 8), preferredEdge: .bottom, fallbackOrder: [.trailing, .top, .leading]), nil, nil)
 
         // MARK: Reader Pen & Toolbar Popovers (Strictly inside Reader pane — NEVER crossing into MindMap!)
@@ -520,7 +581,15 @@ enum HeadlessSnapshotSurfaces {
             return (.anchoredPopover(anchor: anchor, containerBounds: docPane, preferredEdge: .top, fallbackOrder: [.leading, .bottom, .trailing]), nil, nil)
 
         case .documentReaderAppearance, .documentReaderEPUBAppearance, .appearanceExpandedPanel:
-            let anchor = CGRect(x: canvasSize.width - 96, y: 12, width: 32, height: 28)
+            let fallbackY: CGFloat = (scene == .appearanceExpandedPanel)
+                ? 12
+                : (MarginTokens.topToolbarHeight + MarginTokens.docTabBarHeight + 5)
+            let fallbackX: CGFloat = (scene == .appearanceExpandedPanel)
+                ? (canvasSize.width - 96)
+                : (canvasSize.width - 214)
+            let anchor = resolvedAnchorRect(for: "document.topbar.appearance")
+                ?? resolvedAnchorRect(for: "study.topbar.appearance")
+                ?? CGRect(x: fallbackX, y: fallbackY, width: 28, height: 28)
             return (.anchoredPopover(anchor: anchor, containerBounds: fullBounds.insetBy(dx: 8, dy: 8), preferredEdge: .bottom, fallbackOrder: [.leading, .top, .trailing]), nil, nil)
 
         // MARK: Card Editor Popovers (Anchored cleanly beside the card editor toolbar)

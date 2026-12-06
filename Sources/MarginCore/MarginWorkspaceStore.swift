@@ -341,6 +341,7 @@ public final class MarginWorkspaceStore: ObservableObject {
     @Published public var readerZoomScale: Double = 1.0 {
         didSet {
             guard oldValue != readerZoomScale else { return }
+            syncActiveReaderViewportZoom(readerZoomScale)
             defer { syncIPCStatusCache() }
             queueWorkspacePreference("reader.zoom", value: String(readerZoomScale)) { readerZoomScale = oldValue }
         }
@@ -488,6 +489,25 @@ public final class MarginWorkspaceStore: ObservableObject {
         if readerViewportLocations.count > 120 {
             let visible = Set(openReaderDocuments.map(\.id) + mountedDocuments.map(\.id))
             readerViewportLocations = readerViewportLocations.filter { visible.contains($0.key) }
+        }
+    }
+
+    func syncActiveReaderViewportZoom(_ zoom: Double) {
+        let clamped = zoom.isFinite ? min(5, max(0.25, zoom)) : 1.0
+        if let docID = activeDocument?.id, let entry = readerViewportLocations[docID],
+           let existing = entry.viewportAnchor, abs(existing.zoom - clamped) > 0.0001 {
+            let updatedAnchor = ReaderViewportAnchor(kind: existing.kind, x: existing.x, y: existing.y, zoom: clamped)
+            readerViewportLocations[docID] = ReaderHistoryEntry(
+                documentID: entry.documentID,
+                pageIndex: entry.pageIndex,
+                viewportAnchor: updatedAnchor
+            )
+        }
+        if var published = MarginLiveTelemetryBridge.shared.currentPublishedViewport(),
+           published.documentID == activeDocument?.id,
+           abs(published.zoomScale - clamped) > 0.0001 {
+            published.zoomScale = clamped
+            MarginLiveTelemetryBridge.shared.updateViewport(published)
         }
     }
 

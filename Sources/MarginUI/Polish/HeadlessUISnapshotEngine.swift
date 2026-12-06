@@ -258,7 +258,7 @@ public enum HeadlessUISnapshotEngine {
             studySetID: ss.id,
             parentID: n2.id,
             title: "四档评分动态校准下次复习",
-            bodyText: "重复 (1) · 难 (2) · 良好 (3) · 易 (4)",
+            bodyText: "重来 (1) · 困难 (2) · 良好 (3) · 简单 (4)",
             documentID: d1.id,
             pageIndex: 0,
             colorIndex: 8,
@@ -812,6 +812,8 @@ public enum HeadlessUISnapshotEngine {
         // Configure store state cleanly for the requested scene & theme
         store.theme = theme
         store.showingTrash = false
+        store.libraryUtilitySection = nil
+        store.isStudyXmindInspectorOpen = false
         store.selectedFolderID = nil
         store.selectedTag = nil
         store.librarySearchQuery = ""
@@ -1032,6 +1034,17 @@ public enum HeadlessUISnapshotEngine {
                     }
                 } else { contentReadinessIssues.append("progress_hover_event_creation_failed") }
             } else { contentReadinessIssues.append("progress_native_slider_missing_or_disabled") }
+        }
+
+        if scene == .studySplitLiveCode || scene == .mindmapLiveCode {
+            // Switch the embedded Xmind workspace into Live Code mode via its production action bus.
+            NotificationCenter.default.post(name: Notification.Name("AexusXmindAction"), object: "show-code")
+            RunLoop.main.run(until: Date().addingTimeInterval(0.24))
+            hostingView.layoutSubtreeIfNeeded()
+            hostingView.displayIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.10))
+            hostingView.layoutSubtreeIfNeeded()
+            hostingView.displayIfNeeded()
         }
 
         if scene == .researchDrawer {
@@ -1418,6 +1431,27 @@ public enum HeadlessUISnapshotEngine {
             return AnyView(MarginRootWindowView(store: emptyStore)
                 .environment(\.mn4LibraryMetadataSnapshot, try preparedLibraryMetadata(store: emptyStore)))
 
+        case .libraryBackup:
+            store.openLibrary(section: .documents)
+            store.showingTrash = false
+            store.libraryUtilitySection = .backups
+            return AnyView(MarginRootWindowView(store: store)
+                .environment(\.mn4LibraryMetadataSnapshot, try preparedLibraryMetadata(store: store)))
+
+        case .libraryVersions:
+            store.openLibrary(section: .documents)
+            store.showingTrash = false
+            store.libraryUtilitySection = .versions
+            return AnyView(MarginRootWindowView(store: store)
+                .environment(\.mn4LibraryMetadataSnapshot, try preparedLibraryMetadata(store: store)))
+
+        case .libraryTrash:
+            store.openLibrary(section: .documents)
+            store.libraryUtilitySection = nil
+            store.showingTrash = true
+            return AnyView(MarginRootWindowView(store: store)
+                .environment(\.mn4LibraryMetadataSnapshot, try preparedLibraryMetadata(store: store)))
+
         case .documentReaderEPUB, .documentReaderEPUBPaged, .documentReaderEPUBTwoPage, .documentReaderEPUBAppearance,
              .documentReaderEPUBImmersive, .documentReaderEPUBImmersiveWriting,
              .documentReaderEPUBImmersiveRecall, .documentReaderEPUBProgressPreview:
@@ -1523,10 +1557,16 @@ public enum HeadlessUISnapshotEngine {
             if scene == .documentReaderAnnotations { try HeadlessAnnotationFixture.prepare(in: store) }
             return AnyView(MarginRootWindowView(store: store))
 
-        case .studySplit, .studySplitInspector:
+        case .studySplit, .studySplitInspector, .studySplitLiveCode:
             try activatePrimaryStudySet(in: store, viewMode: .splitDocAndMindMap, split: .leftMapRightDoc)
             store.readerToolMode = .selectText
             store.isStudyXmindInspectorOpen = (scene == .studySplitInspector)
+            return AnyView(MarginRootWindowView(store: store))
+
+        case .mindmapLiveCode:
+            try activatePrimaryStudySet(in: store, viewMode: .mindMapOnly, split: .leftMapRightDoc)
+            store.readerToolMode = .selectText
+            store.isStudyXmindInspectorOpen = false
             return AnyView(MarginRootWindowView(store: store))
 
         case .studySplitDocLeft, .studySplitDocTop, .studySplitMapTop:

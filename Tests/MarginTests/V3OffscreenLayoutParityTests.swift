@@ -548,10 +548,10 @@ final class V3OffscreenLayoutParityTests: XCTestCase {
         XCTAssertTrue(["文档", "阅读"].contains(MarginMN4Strings.StudyBar.segmentDocument))
 
         // V-01: Official MarginNote 4 Review 4-grade labels (`重复 / 难 / 良好 / 易`)
-        XCTAssertEqual(MarginMN4Strings.Review.rateAgain, "重复")
-        XCTAssertEqual(MarginMN4Strings.Review.rateHard, "难")
+        XCTAssertEqual(MarginMN4Strings.Review.rateAgain, "重来")
+        XCTAssertEqual(MarginMN4Strings.Review.rateHard, "困难")
         XCTAssertEqual(MarginMN4Strings.Review.rateGood, "良好")
-        XCTAssertEqual(MarginMN4Strings.Review.rateEasy, "易")
+        XCTAssertEqual(MarginMN4Strings.Review.rateEasy, "简单")
 
         // T-01: 5 classic MN4 UI theme names (`白色 / 棕褐色 / 灰色 / 暗黑 / 绿色`)
         XCTAssertEqual(ThemePreset.lightWhite.mn4ShortTitle, "白色")

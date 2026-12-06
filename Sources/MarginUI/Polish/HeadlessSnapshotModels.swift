@@ -11,6 +11,9 @@ public enum HeadlessSnapshotScene: String, CaseIterable, Codable, Sendable {
     case libraryStudySetsList = "library-studysets-list"
     case libraryReview = "library-review"
     case libraryEmpty = "library-empty"
+    case libraryBackup = "library-backup"
+    case libraryVersions = "library-versions"
+    case libraryTrash = "library-trash"
     case documentReader = "document-reader"
     case documentReaderEPUB = "document-reader-epub"
     case documentReaderEPUBPaged = "document-reader-epub-paged"
@@ -49,6 +52,8 @@ public enum HeadlessSnapshotScene: String, CaseIterable, Codable, Sendable {
     case documentReaderExcerptBar = "document-reader-excerpt-bar"
     case studySplit = "study-split"
     case studySplitInspector = "study-split-inspector"
+    case studySplitLiveCode = "study-split-livecode"
+    case mindmapLiveCode = "mindmap-livecode"
     case studyExcerptBar = "study-excerpt-bar"
     case studyPenBox = "study-pen-box"
     case mindmapDetail = "mindmap-detail"
@@ -190,7 +195,7 @@ public enum HeadlessSnapshotScene: String, CaseIterable, Codable, Sendable {
         switch self {
         case .studySplitDocTop, .studySplitMapTop:
             return "stacked"
-        case .studySplit, .studySplitInspector, .studySplitDocLeft, .studyExcerptBar, .studyExcerptPalette,
+        case .studySplit, .studySplitInspector, .studySplitLiveCode, .studySplitDocLeft, .studyExcerptBar, .studyExcerptPalette,
              .studyPenBox, .studyPenBoxLeft, .outline, .cardEditor, .studyDrawer, .studyNavigator,
              .studyThumbnails, .studyBookmarks, .studyExcerpts, .studyAnnotations, .omniSearch,
              .researchDrawer, .shortcutHUD, .appearancePanel, .appearanceExpandedPanel,

@@ -1484,6 +1484,6 @@ public enum MarginTokens {
         .init(category: "脑图与大纲编辑", keys: "⇧⌘J / ⌘.", action: "聚焦当前分支 (Focus) / 折叠与展开子树"),
         .init(category: "脑图与大纲编辑", keys: "⌘L", action: "回源定位至文档对应摘录段落"),
         .init(category: "闪卡复习", keys: "Space", action: "翻转卡片正反面 / 逐项揭示填空"),
-        .init(category: "闪卡复习", keys: "1 / 2 / 3 / 4", action: "记忆评分：重复 / 难 / 良好 / 易")
+        .init(category: "闪卡复习", keys: "1 / 2 / 3 / 4", action: "记忆评分：重来 / 困难 / 良好 / 简单")
     ]
 }

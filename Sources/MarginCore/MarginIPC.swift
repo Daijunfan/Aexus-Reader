@@ -1372,23 +1372,96 @@ public final class MarginLiveTelemetryBridge: @unchecked Sendable {
         let outURL = URL(fileURLWithPath: outputPath)
         try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-        // Capture the REAL .titled + .fullSizeContentView full frame (contentView.superview / NSThemeFrame)
-        // strictly offscreen via cacheDisplay so traffic lights + Row 1 are rendered identically to live macOS.
-        let targetView = window.contentView?.superview ?? window.contentView
-        if let captureView = targetView {
-            captureView.layoutSubtreeIfNeeded()
-            let bounds = captureView.bounds
-            if bounds.width >= 1, bounds.height >= 1,
-               let rep = captureView.bitmapImageRepForCachingDisplay(in: bounds) {
-                captureView.cacheDisplay(in: bounds, to: rep)
-                if let png = rep.representation(using: .png, properties: [:]) {
-                    do {
-                        try png.write(to: outURL)
-                        return (true, wid, "Captured full window #\(wid) (\(Int(bounds.width))x\(Int(bounds.height))) via AppKit cacheDisplay to \(outputPath)")
-                    } catch {
-                        return (false, wid, "Failed to write PNG: \(error.localizedDescription)")
-                    }
+        // Capture `window.contentView` directly rather than `NSThemeFrame` so AppKit's offscreen
+        // `NSTitlebarContainerView` never paints an opaque strip over Row 1 controls, then composite
+        // the real AppKit traffic-light button cells at their live window coordinates.
+        guard let contentView = window.contentView else {
+            return (false, wid, "Live window #\(wid) has no contentView")
+        }
+        contentView.layoutSubtreeIfNeeded()
+        contentView.displayIfNeeded()
+        let bounds = contentView.bounds
+        let scale = max(2.0, window.backingScaleFactor)
+        let pixelW = max(1, Int(round(bounds.width * scale)))
+        let pixelH = max(1, Int(round(bounds.height * scale)))
+        guard bounds.width >= 1, bounds.height >= 1,
+              let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pixelW,
+                pixelsHigh: pixelH,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+              ) else {
+            return (false, wid, "Failed to allocate bitmap for live window #\(wid)")
+        }
+        rep.size = bounds.size
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            window.backgroundColor.setFill()
+            NSBezierPath(rect: bounds).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        contentView.cacheDisplay(in: bounds, to: rep)
+
+        // Composite the real standard traffic light controls onto the top-left titlebar rail.
+        if !window.styleMask.contains(.fullScreen),
+           let outCtx = NSGraphicsContext(bitmapImageRep: rep)?.cgContext {
+            let buttonKinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+            for kind in buttonKinds {
+                guard let button = window.standardWindowButton(kind) else { continue }
+                let s = button.bounds.size
+                guard s.width > 0, s.height > 0,
+                      let btnRep = NSBitmapImageRep(
+                        bitmapDataPlanes: nil,
+                        pixelsWide: max(1, Int(ceil(s.width * scale))),
+                        pixelsHigh: max(1, Int(ceil(s.height * scale))),
+                        bitsPerSample: 8,
+                        samplesPerPixel: 4,
+                        hasAlpha: true,
+                        isPlanar: false,
+                        colorSpaceName: .deviceRGB,
+                        bytesPerRow: 0,
+                        bitsPerPixel: 0
+                      ) else { continue }
+                btnRep.size = s
+                if let ptr = btnRep.bitmapData {
+                    memset(ptr, 0, btnRep.bytesPerRow * btnRep.pixelsHigh)
                 }
+                NSGraphicsContext.saveGraphicsState()
+                if let btnCtx = NSGraphicsContext(bitmapImageRep: btnRep) {
+                    NSGraphicsContext.current = btnCtx
+                    button.cell?.draw(withFrame: button.bounds, in: button)
+                }
+                NSGraphicsContext.restoreGraphicsState()
+                let rectInContent = button.convert(button.bounds, to: contentView)
+                let topLeftY = contentView.isFlipped ? rectInContent.minY : bounds.height - rectInContent.maxY
+                let drawRect = CGRect(
+                    x: rectInContent.minX,
+                    y: bounds.height - (topLeftY + rectInContent.height),
+                    width: rectInContent.width,
+                    height: rectInContent.height
+                )
+                if let btnCG = btnRep.cgImage {
+                    outCtx.saveGState()
+                    outCtx.draw(btnCG, in: drawRect)
+                    outCtx.restoreGState()
+                }
+            }
+        }
+
+        if let png = rep.representation(using: .png, properties: [:]) {
+            do {
+                try png.write(to: outURL)
+                return (true, wid, "Captured full window #\(wid) (\(Int(bounds.width))x\(Int(bounds.height))) via AppKit cacheDisplay to \(outputPath)")
+            } catch {
+                return (false, wid, "Failed to write PNG: \(error.localizedDescription)")
             }
         }
 
@@ -1577,8 +1650,13 @@ public final class MarginIPCStatusCache: @unchecked Sendable {
     private init() {}
 
     public func update(_ response: IPCResponse, socketPath: String = MarginIPC.defaultSocketPath) {
+        // Store only clean lightweight status metadata; never retain transient
+        // liveInspection payloads (e.g. list-controls / screenshot) or command-specific messages.
+        var sanitized = response
+        sanitized.liveInspection = nil
+        sanitized.message = "Aexus MarginReader GUI running"
         lock.lock()
-        latestBySocketPath[socketPath] = response
+        latestBySocketPath[socketPath] = sanitized
         lock.unlock()
     }
 
@@ -1714,7 +1792,9 @@ public final class MarginIPCServer: @unchecked Sendable {
                 return
             }
 
-            if (req.action == .ping || req.action == .status),
+            // Fast-path `.ping` only from the sanitized cache; `.status` always reads
+            // live MainActor state so CLI assertions never observe stale cached metadata.
+            if req.action == .ping,
                let cached = MarginIPCStatusCache.shared.snapshot(forRequestID: req.id, socketPath: sockPath) {
                 Self.writeAndClose(fd: fd, response: cached, encoder: encoder)
                 return
@@ -1722,7 +1802,7 @@ public final class MarginIPCServer: @unchecked Sendable {
 
             Task(priority: .high) {
                 let response = await handlerFn(req)
-                if response.ok {
+                if response.ok && req.liveCommand == nil {
                     MarginIPCStatusCache.shared.update(response, socketPath: sockPath)
                 }
                 let taskEncoder = JSONEncoder()
