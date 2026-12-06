@@ -1365,8 +1365,11 @@ public enum FlashcardDeckGenerator {
                         frontTitle = Self.smartTruncateTitle(parsed.plainText, limit: 32)
                         frontPrompt = ProgressiveClozeEngine.maskedPlainPreview(parsed.rawMarkup)
                         backContent = parsed.plainText
-                    } else if excerpt.isEmphasis && baseText.count > 12 {
-                        let autoCloze = Self.makeSmartClozeFromSentence(baseText)
+                    } else if options.preferredModeForPlainCards != .frontBack,
+                              excerpt.isEmphasis,
+                              baseText.count > 12,
+                              case let autoCloze = Self.makeSmartClozeFromSentence(baseText),
+                              ProgressiveClozeEngine.parse(autoCloze).hasCloze {
                         mode = .cloze
                         clozeMarkup = autoCloze
                         frontTitle = Self.smartTruncateTitle(baseText, limit: 32)
@@ -1953,7 +1956,7 @@ public enum FlashcardDeckGenerator {
         let text = markup.isEmpty ? ocr : markup
         guard !text.isEmpty || excerpt.imagePath != nil else { return nil }
         let parsed = ProgressiveClozeEngine.parse(text)
-        let automatic = excerpt.isEmphasis && text.count > 12 ? makeSmartClozeFromSentence(text) : ""
+        let automatic = (preferredMode != .frontBack && excerpt.isEmphasis && text.count > 12) ? makeSmartClozeFromSentence(text) : ""
         let comment = (excerpt.commentText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let mode: FlashcardQuestionMode
         let title: String

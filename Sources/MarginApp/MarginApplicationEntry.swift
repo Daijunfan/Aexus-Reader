@@ -51,7 +51,7 @@ enum MarginApplicationEntry {
             )
             Darwin.exit(2)
         }
-        if host {
+        if host || environment["AEXUS_HEADLESS_TEST"] == "1" {
             // Configure the lazily initialized shared store and listener before mounting a reader.
             if let path = command?.globals.dbPath { setenv("AEXUS_MARGIN_DB", MarginCLIPaths.expand(path), 1) }
             if let path = command?.globals.sockPath { setenv("AEXUS_MARGIN_SOCK", MarginCLIPaths.expand(path), 1) }

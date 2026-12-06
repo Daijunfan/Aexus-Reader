@@ -81,6 +81,7 @@ final class ExtendedNotePaperTests: XCTestCase {
         store.openDocument(document)
         defer { MarginUndoManager.shared.clearHistory(forDocumentID: document.id) }
         let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
         let note = try store.savePDFExtendedNote(.init(documentID: document.id, pageIndex: 0,
                                                         anchor: .init(x: 0.24, y: 0.82), minimumHeight: 165))
         let frame = CGRect(x: 0, y: 0, width: 720, height: 790)

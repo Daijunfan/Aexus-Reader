@@ -47,6 +47,8 @@ public enum MarginHeadlessRuntime {
             NSWindow.didBecomeKeyNotification,
             NSWindow.didBecomeMainNotification,
             NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.willBeginSheetNotification,
+            NSWindow.didMoveNotification,
             NSPopover.willShowNotification,
             NSPopover.didShowNotification,
             NSApplication.didBecomeActiveNotification
@@ -59,8 +61,23 @@ public enum MarginHeadlessRuntime {
                     if sharedApp.activationPolicy() != .prohibited {
                         sharedApp.setActivationPolicy(.prohibited)
                     }
-                    if let win = note.object as? NSWindow {
+                    if note.name == NSApplication.didBecomeActiveNotification {
+                        sharedApp.deactivate()
+                        Self.suppressAllWindows(in: sharedApp)
+                    } else if let popover = note.object as? NSPopover {
+                        popover.animates = false
+                        if let popWin = popover.contentViewController?.view.window {
+                            Self.suppressWindow(popWin)
+                        }
+                        Self.suppressAllWindows(in: sharedApp)
+                    } else if let win = note.object as? NSWindow {
                         Self.suppressWindow(win)
+                        if (note.name == NSWindow.didBecomeKeyNotification
+                            || note.name == NSWindow.didBecomeMainNotification),
+                           !(win is MarginHeadlessOffscreenWindow),
+                           win.parent == nil {
+                            win.orderOut(nil)
+                        }
                     } else {
                         Self.suppressAllWindows(in: sharedApp)
                     }

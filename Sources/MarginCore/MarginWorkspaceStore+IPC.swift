@@ -24,7 +24,10 @@ extension MarginWorkspaceStore {
         guard nowNs >= lastIPCActivateUptimeNs + 500_000_000 else { return }
         lastIPCActivateUptimeNs = nowNs
         DispatchQueue.main.async {
-            if !MarginHeadlessRuntime.isHeadless && Self.hasBeenUserActivated && !NSApplication.shared.isActive {
+            if !MarginHeadlessRuntime.isHeadless
+                && NSApplication.shared.activationPolicy() != .prohibited
+                && Self.hasBeenUserActivated
+                && !NSApplication.shared.isActive {
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }
         }

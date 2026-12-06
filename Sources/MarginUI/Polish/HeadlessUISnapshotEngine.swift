@@ -19,6 +19,7 @@ public enum HeadlessUISnapshotEngine {
         if NSApplication.shared.activationPolicy() != .prohibited {
             NSApplication.shared.setActivationPolicy(.prohibited)
         }
+        MarginHeadlessRuntime.enforceHeadlessHardLock()
         for win in NSApplication.shared.windows {
             win.orderOut(nil)
         }

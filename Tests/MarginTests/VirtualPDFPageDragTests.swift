@@ -60,6 +60,7 @@ final class VirtualPDFPageDragTests: XCTestCase {
     private func commitEditor(_ request: VirtualPDFEditorRequest, store: MarginWorkspaceStore, title: String,
                               moveLeadingPair: Bool = false,
                               complete: @escaping @MainActor () -> Bool) async throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
         let host = NSHostingView(rootView: VirtualPDFEditorView(store: store, request: request))
         let window = NSWindow(contentRect: .init(x: -24_000, y: -24_000, width: 640, height: 580),
                               styleMask: .borderless, backing: .buffered, defer: false)

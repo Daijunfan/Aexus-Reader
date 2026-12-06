@@ -150,6 +150,7 @@ final class V16InkEPUBSurfaceTests: XCTestCase {
         }
 
         private func mount() {
+            NSApplication.shared.setActivationPolicy(.prohibited)
             let host = NSHostingView(rootView: rootView())
             host.frame = CGRect(origin: .zero, size: viewport)
             let window = NSWindow(

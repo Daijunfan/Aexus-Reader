@@ -443,12 +443,36 @@ public struct DocumentReaderWorkspaceView: View {
                 store.selectReaderDocument(document.id)
             } label: {
                 HStack(spacing: 7) {
-                    LibraryDocumentCoverView(
-                        document: document,
-                        palette: palette,
-                        mediaDirectoryURL: store.database.mediaDirectoryURL
-                    )
-                    .colorMultiply(palette.isDark ? Color(white: 0.62) : (store.theme == .softGray ? Color(white: 0.86) : .white))
+                    Group {
+                        if palette.isDark {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                    .fill(palette.cardElevatedBackground.color)
+                                VStack(alignment: .leading, spacing: 2.5) {
+                                    RoundedRectangle(cornerRadius: 0.75)
+                                        .fill(palette.secondaryText.withOpacity(0.68).color)
+                                        .frame(width: 8, height: 1.5)
+                                    RoundedRectangle(cornerRadius: 0.75)
+                                        .fill(palette.secondaryText.withOpacity(0.45).color)
+                                        .frame(width: 10, height: 1.25)
+                                    RoundedRectangle(cornerRadius: 0.75)
+                                        .fill(palette.secondaryText.withOpacity(0.45).color)
+                                        .frame(width: 7, height: 1.25)
+                                }
+                            }
+                        } else {
+                            LibraryDocumentCoverView(
+                                document: document,
+                                palette: palette,
+                                mediaDirectoryURL: store.database.mediaDirectoryURL
+                            )
+                            .overlay(
+                                store.theme == .softGray
+                                    ? palette.subtleSurface.withOpacity(0.32).color
+                                    : Color.clear
+                            )
+                        }
+                    }
                     .frame(width: 16, height: 22)
                     .background(palette.subtleSurface.color)
                     .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))

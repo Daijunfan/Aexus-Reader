@@ -73,6 +73,7 @@ final class V16InkCaptureFailureTests: XCTestCase {
 
             // The production completion guard requires an attached view, but no visible window.
             // Only the Manager's test execution instantiates this hidden host.
+            NSApplication.shared.setActivationPolicy(.prohibited)
             let window = NSWindow(
                 contentRect: V16InkCaptureFailureTests.canvasFrame,
                 styleMask: [.borderless], backing: .buffered, defer: false

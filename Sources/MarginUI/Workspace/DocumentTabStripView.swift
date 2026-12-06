@@ -974,13 +974,37 @@ private struct MN4DocumentTabItemView: View {
 
     private var tabContentRow: some View {
         HStack(spacing: 6) {
-            LibraryDocumentCoverView(
-                document: document,
-                palette: palette,
-                cornerRadius: 1,
-                mediaDirectoryURL: store.database.mediaDirectoryURL
-            )
-            .colorMultiply(palette.isDark ? Color(white: 0.62) : (store.theme == .softGray ? Color(white: 0.86) : .white))
+            Group {
+                if palette.isDark {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(palette.cardElevatedBackground.color)
+                        VStack(alignment: .leading, spacing: 2) {
+                            RoundedRectangle(cornerRadius: 0.75)
+                                .fill(palette.secondaryText.withOpacity(0.68).color)
+                                .frame(width: 7, height: 1.4)
+                            RoundedRectangle(cornerRadius: 0.75)
+                                .fill(palette.secondaryText.withOpacity(0.45).color)
+                                .frame(width: 8.5, height: 1.2)
+                            RoundedRectangle(cornerRadius: 0.75)
+                                .fill(palette.secondaryText.withOpacity(0.45).color)
+                                .frame(width: 6, height: 1.2)
+                        }
+                    }
+                } else {
+                    LibraryDocumentCoverView(
+                        document: document,
+                        palette: palette,
+                        cornerRadius: 1,
+                        mediaDirectoryURL: store.database.mediaDirectoryURL
+                    )
+                    .overlay(
+                        store.theme == .softGray
+                            ? palette.subtleSurface.withOpacity(0.32).color
+                            : Color.clear
+                    )
+                }
+            }
             .frame(width: 13, height: 18)
             .background(palette.subtleSurface.color)
             .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
