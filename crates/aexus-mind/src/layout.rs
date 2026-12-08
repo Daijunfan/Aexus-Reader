@@ -151,7 +151,7 @@ fn measure_topic(topic: &Topic, depth: usize, compact: bool) -> (f64, f64, f64) 
     let max_text_w = topic.style.fixed_width.unwrap_or(if depth == 0 {
         320.0
     } else {
-        268.0
+        296.0
     });
     let raw_text_w = (visual_units * font_size).max(48.0);
     let text_w = raw_text_w.min(max_text_w);
@@ -784,6 +784,19 @@ impl<'a> PlaceCtx<'a> {
 
                 for (i, child) in parent.children.iter().enumerate() {
                     let b_idx = if depth == 0 { i } else { branch_index };
+                    let starts_boundary = self
+                        .sheet
+                        .boundaries
+                        .iter()
+                        .any(|b| b.topics.first().map(|s| s.as_str()) == Some(child.id.as_str()));
+                    let ends_boundary = self
+                        .sheet
+                        .boundaries
+                        .iter()
+                        .any(|b| b.topics.last().map(|s| s.as_str()) == Some(child.id.as_str()));
+                    if starts_boundary {
+                        cur_y += 38.0;
+                    }
                     let cm = self.cache.get(&child.id).cloned().unwrap();
                     let cx = if dir > 0.0 {
                         trunk_x + indent
@@ -810,7 +823,7 @@ impl<'a> PlaceCtx<'a> {
                     });
 
                     self.place_children(child, depth + 1, b_idx, dir as i32, cx, cy, cm.w, cm.h, c_skel);
-                    cur_y += cm.subtree_h + v_gap;
+                    cur_y += cm.subtree_h + v_gap + if ends_boundary { 18.0 } else { 0.0 };
                 }
             }
 

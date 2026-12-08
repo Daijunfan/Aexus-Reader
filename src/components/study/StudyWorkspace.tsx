@@ -2243,60 +2243,148 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
           )}
         </div>
 
-        {/* Floating Card Inspector Panel (`卡片`, matches WorkspaceFloatingCardEditorPanel) */}
+        {/* Floating Card Editor Window (`WorkspaceFloatingCardEditorPanel`, 412px wide, 38px header, 16-color grid, 34px bottom toolbar) */}
         {cardInspectorOpen && selectedTopic && (
-          <aside
+          <div
+            onClick={(e) => e.stopPropagation()}
             style={{
-              width: 340,
-              background: "var(--sidebar-bg)",
-              borderLeft: "0.5px solid var(--divider)",
+              position: "absolute",
+              top: 28,
+              left: "50%",
+              transform: "translateX(-50%)",
+              width: 412,
+              maxHeight: "calc(100% - 76px)",
+              background: "var(--card-bg)",
+              border: "0.5px solid var(--card-border)",
+              borderRadius: 12,
+              boxShadow: "var(--shadow-popover)",
               display: "flex",
               flexDirection: "column",
-              flexShrink: 0,
+              overflow: "hidden",
+              zIndex: 75,
             }}
           >
-            <div style={{ height: 34, padding: "0 12px", borderBottom: "0.5px solid var(--divider)", display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12.5, fontWeight: 600 }}>
-              <span>卡片编辑器</span>
-              <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => setCardInspectorOpen(false)}>
-                <X size={13} />
+            {/* Top Drag Handle Pill + 38px Header (`笔记卡片` + 16-color swatch dot + collapse) */}
+            <div
+              style={{
+                height: 38,
+                padding: "0 12px",
+                background: "var(--subtle-surface)",
+                borderBottom: "0.5px solid var(--divider)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexShrink: 0,
+              }}
+            >
+              <button
+                onClick={async () => {
+                  const n = await api.syncStudyFlashcards(studySetId);
+                  await refreshLibrary();
+                  showToast(`已同步 ${n} 张复习卡片`);
+                }}
+                style={{ fontSize: 12.5, fontWeight: 600, color: "var(--primary-text)", display: "flex", alignItems: "center", gap: 4 }}
+                title="点击同步最新内容至复习卡片"
+              >
+                <span>笔记卡片</span>
+                <ChevronDown size={11} color="var(--secondary-text)" />
               </button>
+              <div style={{ width: 48, height: 4, borderRadius: 2, background: "var(--divider)" }} />
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: "50%",
+                    background: selectedTopic.style.fill || HIGHLIGHT_PALETTE[activeColorIndex]?.cardHeader || "#458FF4",
+                    border: "1px solid rgba(0,0,0,0.18)",
+                  }}
+                />
+                <button className="icon-btn" style={{ width: 24, height: 24 }} title="收起卡片编辑器" onClick={() => setCardInspectorOpen(false)}>
+                  <ChevronDown size={14} />
+                </button>
+              </div>
             </div>
-            <div style={{ flex: 1, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
-              <div>
-                <div style={{ fontSize: 11, color: "var(--muted-text)", marginBottom: 4 }}>卡片标题</div>
-                <input
-                  value={selectedTopic.title}
-                  onChange={(e) =>
+
+            {/* 16-Color Quick Swatch Strip (8x2 circles) */}
+            <div style={{ padding: "8px 14px", borderBottom: "0.5px solid var(--divider)", display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 6, justifyItems: "center" }}>
+              {HIGHLIGHT_PALETTE.map((sw) => (
+                <button
+                  key={sw.name}
+                  title={sw.name}
+                  onClick={() =>
                     mutateActiveSheet((sh) => {
                       const t = findTopic(sh.root, selectedTopic.id);
-                      if (t) t.title = e.target.value;
+                      if (t) t.style = { ...t.style, fill: sw.cardHeader, border: sw.cardHeader };
                       return sh;
                     })
                   }
-                  style={{ width: "100%", padding: "6px 8px", borderRadius: 6, border: "0.5px solid var(--divider)", background: "var(--subtle-surface)", color: "var(--primary-text)", fontSize: 12.5 }}
+                  style={{
+                    width: 16,
+                    height: 16,
+                    borderRadius: "50%",
+                    background: sw.base,
+                    border: selectedTopic.style.fill === sw.cardHeader ? "2px solid var(--primary-text)" : "0.5px solid rgba(0,0,0,0.18)",
+                  }}
                 />
-              </div>
-              <div>
-                <div style={{ fontSize: 11, color: "var(--muted-text)", marginBottom: 4 }}>摘录正文 / 评论与挖空</div>
-                <textarea
-                  rows={6}
-                  value={selectedTopic.notes}
-                  onChange={(e) =>
-                    mutateActiveSheet((sh) => {
-                      const t = findTopic(sh.root, selectedTopic.id);
-                      if (t) t.notes = e.target.value;
-                      return sh;
-                    })
-                  }
-                  placeholder="输入卡片解析、公式 $...$ 或 {{c1::挖空关键词}}..."
-                  style={{ width: "100%", padding: "7px 8px", borderRadius: 6, border: "0.5px solid var(--divider)", background: "var(--subtle-surface)", color: "var(--primary-text)", fontSize: 12.5, resize: "vertical" }}
-                />
-              </div>
-              <div>
-                <div style={{ fontSize: 11, color: "var(--muted-text)", marginBottom: 4 }}>标签（逗号分隔）</div>
+              ))}
+            </div>
+
+            {/* Continuous Scrollable Paper Stream */}
+            <div style={{ flex: 1, overflowY: "auto", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 }}>
+              <input
+                value={selectedTopic.title}
+                onChange={(e) =>
+                  mutateActiveSheet((sh) => {
+                    const t = findTopic(sh.root, selectedTopic.id);
+                    if (t) t.title = e.target.value;
+                    return sh;
+                  })
+                }
+                placeholder="添加卡片标题…"
+                style={{
+                  width: "100%",
+                  border: "none",
+                  outline: "none",
+                  background: "transparent",
+                  color: "var(--primary-text)",
+                  fontSize: 14,
+                  fontWeight: 600,
+                }}
+              />
+              <div style={{ height: 0.5, background: "var(--divider)" }} />
+              <textarea
+                rows={5}
+                value={selectedTopic.notes}
+                onChange={(e) =>
+                  mutateActiveSheet((sh) => {
+                    const t = findTopic(sh.root, selectedTopic.id);
+                    if (t) t.notes = e.target.value;
+                    return sh;
+                  })
+                }
+                placeholder="输入摘录正文、批注、公式 $...$ 或 {{c1::挖空关键词}}…"
+                style={{
+                  width: "100%",
+                  border: "none",
+                  outline: "none",
+                  background: "transparent",
+                  color: "var(--primary-text)",
+                  fontSize: 12.5,
+                  lineHeight: 1.65,
+                  resize: "vertical",
+                }}
+              />
+              <div style={{ height: 0.5, background: "var(--divider)" }} />
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                {selectedTopic.labels.map((lbl) => (
+                  <span key={lbl} style={{ fontSize: 11.5, color: "var(--accent)", fontWeight: 500 }}>
+                    #{lbl}
+                  </span>
+                ))}
                 <input
-                  value={selectedTopic.labels.join(", ")}
-                  onChange={(e) => {
+                  defaultValue={selectedTopic.labels.join(", ")}
+                  onBlur={(e) => {
                     const labels = e.target.value.split(/[,，\s]+/).map((s) => s.replace(/^#/, "").trim()).filter(Boolean);
                     mutateActiveSheet((sh) => {
                       const t = findTopic(sh.root, selectedTopic.id);
@@ -2304,21 +2392,81 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
                       return sh;
                     });
                   }}
-                  style={{ width: "100%", padding: "6px 8px", borderRadius: 6, border: "0.5px solid var(--divider)", background: "var(--subtle-surface)", color: "var(--primary-text)", fontSize: 12 }}
+                  placeholder="+ 添加标签（逗号分隔）"
+                  style={{
+                    flex: 1,
+                    minWidth: 110,
+                    border: "none",
+                    outline: "none",
+                    background: "transparent",
+                    color: "var(--secondary-text)",
+                    fontSize: 11.5,
+                  }}
                 />
               </div>
-              <button
-                className="pill-btn primary"
-                onClick={async () => {
-                  const n = await api.syncStudyFlashcards(studySetId);
-                  await refreshLibrary();
-                  showToast(`已同步 ${n} 张卡片到 FSRS 复习卡组`);
-                }}
-              >
-                同步全部卡片到复习队列
-              </button>
             </div>
-          </aside>
+
+            {/* Bottom Monochrome 34px Card Action Bar (`RichCardEditorView`) */}
+            <div
+              style={{
+                height: 34,
+                padding: "0 10px",
+                borderTop: "0.5px solid var(--divider)",
+                background: "var(--subtle-surface)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                fontSize: 11.5,
+                flexShrink: 0,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <button
+                  style={{ color: "var(--secondary-text)" }}
+                  onClick={() =>
+                    mutateActiveSheet((sh) => {
+                      const t = findTopic(sh.root, selectedTopic.id);
+                      if (t) t.notes = `${t.notes}${t.notes ? "\n" : ""}{{c1::关键结论}}`;
+                      return sh;
+                    })
+                  }
+                >
+                  + 挖空
+                </button>
+                <button
+                  style={{ color: "var(--secondary-text)" }}
+                  onClick={() =>
+                    mutateActiveSheet((sh) => {
+                      const t = findTopic(sh.root, selectedTopic.id);
+                      if (t) t.notes = `${t.notes}${t.notes ? "\n" : ""}$$R(t, S) = (1 + F \\cdot t/S)^C$$`;
+                      return sh;
+                    })
+                  }
+                >
+                  公式 Σ
+                </button>
+                <button style={{ color: "var(--secondary-text)" }} onClick={handleAddChildTopic}>
+                  + 子卡
+                </button>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                {Boolean(selectedTopic.extras?.aexusDocumentID) && (
+                  <button
+                    style={{ color: "var(--accent)", fontWeight: 500 }}
+                    onClick={() => handleJumpSource(selectedTopic.id)}
+                  >
+                    返回原文 · 第 {Number(selectedTopic.extras?.aexusPageIndex ?? 0) + 1} 页
+                  </button>
+                )}
+                <button
+                  style={{ color: "var(--accent)", fontWeight: 500 }}
+                  onClick={() => setRoute({ kind: "review", studySetId })}
+                >
+                  开始复习
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {/* Right Research & Excerpt Reference Drawer (`ResearchReferenceDrawerView`, 300px) */}

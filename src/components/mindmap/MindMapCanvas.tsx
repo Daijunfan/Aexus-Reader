@@ -195,17 +195,22 @@ export const MindMapCanvas: React.FC<Props> = ({
         ctx.stroke();
         ctx.setLineDash([]);
 
+        // Title pill above top-left border (exact match with AnnotationLayout.swift & hero-study-split.png!)
         if (b.title) {
-          ctx.font = '600 10.5px -apple-system, "PingFang SC", "Segoe UI", sans-serif';
-          const tw = ctx.measureText(b.title).width + 16;
-          const pillX = Math.max(b.x + 8, b.x + b.width - tw - 10);
-          const pillY = b.y - 9;
-          ctx.fillStyle = b.borderColor || "#5B9BF3";
-          roundRectPath(ctx, pillX, pillY, tw, 18, 5);
+          ctx.font = '600 12px -apple-system, "PingFang SC", "Segoe UI", sans-serif';
+          const tw = ctx.measureText(b.title).width + 14;
+          const pillX = b.x + 12;
+          const pillY = b.y - 24;
+          ctx.shadowColor = isDark ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.10)";
+          ctx.shadowBlur = 3;
+          ctx.shadowOffsetY = 1;
+          ctx.fillStyle = b.borderColor || "#6FADE0";
+          roundRectPath(ctx, pillX, pillY, tw, 18, 6);
           ctx.fill();
+          ctx.shadowColor = "transparent";
           ctx.fillStyle = "#FFFFFF";
           ctx.textBaseline = "middle";
-          ctx.fillText(b.title, pillX + 8, pillY + 9.5);
+          ctx.fillText(b.title, pillX + 7, pillY + 9.5);
         }
         ctx.restore();
       }
@@ -365,11 +370,15 @@ export const MindMapCanvas: React.FC<Props> = ({
         ctx.save();
         ctx.globalAlpha = n.fillOpacity ?? 1.0;
 
-        // Soft elevation shadow
-        if (n.depth === 0 || isSelected) {
-          ctx.shadowColor = isDark ? "rgba(0,0,0,0.42)" : "rgba(0,0,0,0.10)";
-          ctx.shadowBlur = isSelected ? 10 : 6;
-          ctx.shadowOffsetY = 2;
+        // Soft elevation shadow (exact MapCanvasTopics.swift:67-78)
+        if (n.depth === 0) {
+          ctx.shadowColor = isDark ? "rgba(0,0,0,0.34)" : "rgba(0,0,0,0.12)";
+          ctx.shadowBlur = 10;
+          ctx.shadowOffsetY = 3;
+        } else if (n.depth === 1 || isSelected) {
+          ctx.shadowColor = isDark ? "rgba(0,0,0,0.24)" : "rgba(0,0,0,0.07)";
+          ctx.shadowBlur = 5;
+          ctx.shadowOffsetY = 1.5;
         }
 
         drawNodeShape(ctx, n.shape, n.x, n.y, n.width, n.height);
@@ -453,21 +462,24 @@ export const MindMapCanvas: React.FC<Props> = ({
           ty += lineH;
         }
 
-        // Labels pills inside card
+        // Labels pills inside card (exact MapCanvasAnnotations.swift:156-186)
         if (hasLabels) {
           ctx.textAlign = "left";
           ctx.font = '500 10px -apple-system, "PingFang SC", "Segoe UI", sans-serif';
           let lx = n.x + padX;
           const ly = ty + 3;
           for (const lbl of n.labels.slice(0, 4)) {
-            const lw = ctx.measureText(lbl).width + 10;
+            const lw = ctx.measureText(lbl).width + 12;
             if (lx + lw > n.x + n.width - 8) break;
-            ctx.fillStyle = "rgba(0,0,0,0.16)";
-            roundRectPath(ctx, lx, ly, lw, 16, 4);
+            ctx.fillStyle = isDark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.06)";
+            roundRectPath(ctx, lx, ly, lw, 16, 4.5);
             ctx.fill();
+            ctx.strokeStyle = isDark ? "rgba(255,255,255,0.22)" : "rgba(0,0,0,0.18)";
+            ctx.lineWidth = 0.7;
+            ctx.stroke();
             ctx.fillStyle = n.effectiveText;
-            ctx.fillText(lbl, lx + 5, ly + 3);
-            lx += lw + 5;
+            ctx.fillText(lbl, lx + 6, ly + 3);
+            lx += lw + 4;
           }
         }
 
@@ -489,8 +501,8 @@ export const MindMapCanvas: React.FC<Props> = ({
           ctx.globalAlpha = 1.0;
         }
 
-        // Collapse / Expand circular indicator
-        if (n.childCount > 0) {
+        // Collapse / Expand circular indicator (exact MapCanvasTopics.swift:442: hidden at rest when expanded; shown ONLY when collapsed, selected, or hovered!)
+        if (n.childCount > 0 && (n.collapsed || isSelected || isHovered)) {
           const bx = n.depth === 0 ? n.x + n.width / 2 : n.side < 0 ? n.x - 10 : n.x + n.width + 10;
           const by = n.depth === 0 ? n.y + n.height + 10 : n.y + n.height / 2;
           ctx.fillStyle = isDark ? "#2A2A2E" : "#FFFFFF";

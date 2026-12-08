@@ -37,6 +37,7 @@ import {
   type BackupScheduleConfig,
   type Flashcard,
   type NotebookVersionInfo,
+  type SheetLayout,
   type ThemePreset,
 } from "../../types/aexus";
 import { ThemePopover } from "../common/ThemePopover";
@@ -108,6 +109,7 @@ export const LibraryWorkspace: React.FC = () => {
   const [tagEditorDoc, setTagEditorDoc] = useState<AexusDocument | null>(null);
   const [tagEditorDraft, setTagEditorDraft] = useState("");
   const [allReviewCards, setAllReviewCards] = useState<Flashcard[]>([]);
+  const [studyLayouts, setStudyLayouts] = useState<Record<string, SheetLayout>>({});
   const [selectedVersionOwnerId, setSelectedVersionOwnerId] = useState<string>("all");
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
   const [versionDiffText, setVersionDiffText] = useState<string>("");
@@ -225,8 +227,22 @@ export const LibraryWorkspace: React.FC = () => {
         .listFlashcards(null, false)
         .then(setAllReviewCards)
         .catch(() => {});
+    } else if (section === "studySets") {
+      const dark = theme === "darkBlack" || theme === "softGray";
+      activeStudies.forEach((st) => {
+        if (studyLayouts[st.id]) return;
+        api
+          .getStudyWorkbook(st.id)
+          .then(async (env) => {
+            const sh = env.workbook.sheets[0];
+            if (!sh) return;
+            const lay = await api.computeMindmapLayout(sh, dark);
+            setStudyLayouts((prev) => ({ ...prev, [st.id]: lay }));
+          })
+          .catch(() => {});
+      });
     }
-  }, [section]);
+  }, [section, activeStudies.length, theme]);
 
   useEffect(() => {
     if (!selectedVersionId || section !== "versions") return;
@@ -2032,192 +2048,343 @@ export const LibraryWorkspace: React.FC = () => {
             </>
           )}
 
-          {/* SECTION 2: STUDY SETS (190x176px 2px-radius mosaic cover cards matching LibraryStudySetGridCard!) */}
+          {/* SECTION 2: STUDY SETS (1:1 LibraryStudySetGridCard + real LibraryMindMapContactPreview from workbook!) */}
           {section === "studySets" && (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 28 }}>
-              {activeStudies
-                .filter((s) => !searchText.trim() || s.title.toLowerCase().includes(searchText.toLowerCase()))
-                .map((study) => {
-                  const firstDocId = study.documentIDs[0];
-                  const firstCover = firstDocId ? coverDataUrls[firstDocId] : undefined;
-                  return (
-                    <div
-                      key={study.id}
-                      onClick={() => openStudySet(study.id)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setOpenCardMenuId(`study:${study.id}`);
-                      }}
-                      style={{
-                        width: 190,
-                        height: 176,
-                        background: "var(--card-bg)",
-                        border: "0.5px solid var(--card-border)",
-                        borderRadius: 2,
-                        cursor: "pointer",
-                        boxShadow: "var(--shadow-card)",
-                        display: "flex",
-                        flexDirection: "column",
-                        position: "relative",
-                      }}
-                    >
-                      {/* Top 112px Mosaic Stage: 44% Document Cover + 56% Mini MindMap Vector Preview */}
+            <>
+              {!activeTag && childFoldersOfCurrent.length > 0 && (
+                <section style={{ marginBottom: 28 }}>
+                  <div style={{ fontSize: 12.5, color: "var(--secondary-text)", marginBottom: 14, fontWeight: 400 }}>
+                    文件夹 · {childFoldersOfCurrent.length}
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 28 }}>
+                    {childFoldersOfCurrent.map((folder) => (
                       <div
+                        key={folder.id}
+                        onClick={() => setActiveFolderId(folder.id)}
                         style={{
-                          height: 112,
-                          padding: 8,
+                          width: 160,
+                          height: 200,
+                          background: "var(--card-bg)",
+                          border: "0.5px solid var(--card-border)",
+                          borderRadius: 2,
+                          cursor: "pointer",
+                          boxShadow: "var(--shadow-card)",
                           display: "flex",
-                          gap: 6,
-                          background: "var(--subtle-surface)",
-                          borderBottom: "0.5px solid var(--divider)",
+                          flexDirection: "column",
                         }}
                       >
-                        <div
-                          style={{
-                            width: "44%",
-                            height: "100%",
-                            borderRadius: 2,
-                            background: "#FFFFFF",
-                            border: "0.5px solid rgba(0,0,0,0.12)",
-                            overflow: "hidden",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                          }}
-                        >
-                          {firstCover ? (
-                            <img src={firstCover} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }} />
-                          ) : (
-                            <BookOpen size={20} color="#94A3B5" />
-                          )}
-                        </div>
-                        <div
-                          style={{
-                            flex: 1,
-                            height: "100%",
-                            borderRadius: 2,
-                            background: "var(--card-bg)",
-                            border: "0.5px solid var(--divider)",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            padding: 4,
-                          }}
-                        >
-                          <svg width="84" height="72" viewBox="0 0 84 72">
-                            <rect x="4" y="28" width="24" height="14" rx="3" fill="#233754" />
-                            <path d="M28 35 C38 35 38 14 48 14" stroke="#E06C75" strokeWidth="1.4" fill="none" />
-                            <path d="M28 35 C38 35 38 35 48 35" stroke="#458FF4" strokeWidth="1.4" fill="none" />
-                            <path d="M28 35 C38 35 38 56 48 56" stroke="#3BB273" strokeWidth="1.4" fill="none" />
-                            <rect x="48" y="8" width="32" height="11" rx="2.5" fill="#4EB467" opacity="0.88" />
-                            <rect x="48" y="30" width="32" height="11" rx="2.5" fill="#4F8EEA" opacity="0.88" />
-                            <rect x="48" y="51" width="32" height="11" rx="2.5" fill="#9C78C8" opacity="0.88" />
+                        <div style={{ height: 140, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                          <svg width="80" height="74" viewBox="0 0 160 148">
+                            <defs>
+                              <linearGradient id={`sfld-${folder.id}`} x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stopColor="#94A3B5" />
+                                <stop offset="100%" stopColor="#B8C4D1" />
+                              </linearGradient>
+                            </defs>
+                            <polygon points="9,0 150,0 145,64 14,64" fill="#8998AA" />
+                            <polygon points="23,12 137,12 143,65 17,65" fill="#FFFFFF" opacity="0.65" />
+                            <polygon points="20,18 140,18 143,65 17,65" fill="#FFFFFF" opacity="0.82" />
+                            <polygon points="17,26 143,26 143,65 17,65" fill="#FFFFFF" />
+                            <polygon points="0,36 63,36 75,48 160,48 153,148 7,148" fill={`url(#sfld-${folder.id})`} />
+                            <polygon points="0,36 63,36 75,48 160,48 159.4,56 0.8,56" fill="#7D8C9E" />
                           </svg>
                         </div>
+                        <div style={{ height: 38, padding: "0 10px", fontSize: 13, textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--primary-text)" }}>
+                          {folder.name}
+                        </div>
+                        <div style={{ height: 22 }} />
                       </div>
-                      <div
-                        style={{
-                          height: 42,
-                          padding: "0 10px",
-                          fontSize: 13,
-                          fontWeight: 400,
-                          textAlign: "center",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          color: "var(--primary-text)",
-                        }}
-                      >
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>
-                          {study.title}
-                        </span>
-                      </div>
-                      <div
-                        style={{
-                          height: 22,
-                          paddingLeft: 8,
-                          paddingRight: 4,
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          fontSize: 10,
-                          color: "var(--secondary-text)",
-                          position: "relative",
-                        }}
-                      >
-                        <span>{study.documentIDs.length} 份文档</span>
-                        <button
-                          className="icon-btn"
-                          style={{ width: 24, height: 20 }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setOpenCardMenuId((cur) => (cur === `study:${study.id}` ? null : `study:${study.id}`));
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              <section>
+                <div style={{ fontSize: 12.5, color: "var(--secondary-text)", marginBottom: 14, fontWeight: 400 }}>
+                  全部 · {activeStudies.filter((s) => !searchText.trim() || s.title.toLowerCase().includes(searchText.toLowerCase())).length} 个学习集
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 28 }}>
+                  {activeStudies
+                    .filter((s) => !searchText.trim() || s.title.toLowerCase().includes(searchText.toLowerCase()))
+                    .map((study) => {
+                      const firstDocId = study.documentIDs[0];
+                      const firstDoc = firstDocId ? activeDocs.find((d) => d.id === firstDocId) : undefined;
+                      const firstCover = firstDocId ? coverDataUrls[firstDocId] : undefined;
+                      const firstMd = firstDocId ? mdPreviews[firstDocId] : undefined;
+                      const realLayout = studyLayouts[study.id];
+                      const hasNodes = Boolean(realLayout && realLayout.nodes.length > 0);
+                      const footerCategory =
+                        (study.folderID ? folderNameMap[study.folderID] : undefined) ??
+                        study.tags[0] ??
+                        (firstDoc?.folderID ? folderNameMap[firstDoc.folderID] : "") ??
+                        "";
+                      return (
+                        <div
+                          key={study.id}
+                          onClick={() => openStudySet(study.id)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setOpenCardMenuId(`study:${study.id}`);
+                          }}
+                          style={{
+                            width: 190,
+                            height: 176,
+                            background: "var(--card-bg)",
+                            border: "0.5px solid var(--card-border)",
+                            borderRadius: 2,
+                            cursor: "pointer",
+                            boxShadow: "var(--shadow-card)",
+                            display: "flex",
+                            flexDirection: "column",
+                            position: "relative",
                           }}
                         >
-                          <MoreHorizontal size={14} />
-                        </button>
-                        {openCardMenuId === `study:${study.id}` && (
+                          {/* Top 112px Mosaic Stage: pure cardBackground, 10px 9px padding, 3px gap (exact LibraryStudySetMosaicCoverView!) */}
                           <div
-                            onClick={(e) => e.stopPropagation()}
                             style={{
-                              position: "absolute",
-                              bottom: 24,
-                              right: 4,
-                              width: 164,
-                              background: "var(--card-elevated)",
-                              border: "0.5px solid var(--card-border)",
-                              borderRadius: 8,
-                              boxShadow: "var(--shadow-popover)",
-                              padding: 5,
-                              zIndex: 500,
+                              height: 112,
+                              padding: "10px 9px",
+                              display: "flex",
+                              gap: 3,
+                              background: "var(--card-bg)",
                             }}
                           >
-                            <button
-                              onClick={() => {
-                                setOpenCardMenuId(null);
-                                openStudySet(study.id);
-                              }}
-                              style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12 }}
-                            >
-                              打开学习集
-                            </button>
-                            <button
-                              onClick={() => {
-                                setOpenCardMenuId(null);
-                                setRoute({ kind: "review", studySetId: study.id });
-                              }}
-                              style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12 }}
-                            >
-                              开始复习
-                            </button>
-                            <button
-                              onClick={() => {
-                                setOpenCardMenuId(null);
-                                setRenameTarget({ kind: "study", id: study.id, name: study.title });
-                              }}
-                              style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12 }}
-                            >
-                              重命名…
-                            </button>
-                            <div style={{ height: 0.5, background: "var(--divider)", margin: "4px 2px" }} />
-                            <button
-                              onClick={async () => {
-                                setOpenCardMenuId(null);
-                                await api.deleteStudySet(study.id, false);
-                                await refreshLibrary();
-                                showToast(`已将学习集「${study.title}」移入回收站`);
-                              }}
-                              style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12, color: "var(--status-danger)" }}
-                            >
-                              移入回收站
-                            </button>
+                            {firstDoc ? (
+                              <div
+                                style={{
+                                  width: hasNodes ? "44%" : "100%",
+                                  height: "100%",
+                                  borderRadius: 1,
+                                  background: "#FFFFFF",
+                                  border: "0.5px solid rgba(0,0,0,0.12)",
+                                  overflow: "hidden",
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {firstCover ? (
+                                  <img src={firstCover} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }} />
+                                ) : firstDoc.format === "markdown" ? (
+                                  <div style={{ width: "100%", height: "100%", padding: "6px 5px", background: "#FFFFFF", color: "#1C1D20", overflow: "hidden", textAlign: "left" }}>
+                                    <div style={{ fontSize: 5.2, fontWeight: 700, lineHeight: 1.3, marginBottom: 3 }}>
+                                      {firstMd?.title || firstDoc.title}
+                                    </div>
+                                    <div style={{ height: 0.5, background: "#E4E4E4", marginBottom: 3 }} />
+                                    <div style={{ fontSize: 4, lineHeight: 1.45, color: "#606367", wordBreak: "break-word" }}>
+                                      {firstMd?.body || ""}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div style={{ width: "100%", height: "100%", display: "flex", background: "#F7F8FA" }}>
+                                    <div style={{ width: 10, background: "#DCE3EE", height: "100%" }} />
+                                    <div style={{ flex: 1, padding: "8px 5px", display: "flex", flexDirection: "column", gap: 3 }}>
+                                      <div style={{ height: 2, width: "75%", background: "#C4CDD8", borderRadius: 1 }} />
+                                      <div style={{ height: 1.5, width: "55%", background: "#D5DCE5", borderRadius: 1 }} />
+                                      <div style={{ height: 1.5, width: "65%", background: "#D5DCE5", borderRadius: 1 }} />
+                                    </div>
+                                    <div style={{ width: 4, background: "#458FF4", height: "100%", opacity: 0.85 }} />
+                                  </div>
+                                )}
+                              </div>
+                            ) : null}
+
+                            {hasNodes && realLayout ? (
+                              <div
+                                style={{
+                                  flex: 1,
+                                  height: "100%",
+                                  background: "var(--card-bg)",
+                                  overflow: "hidden",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                }}
+                              >
+                                <svg
+                                  width="100%"
+                                  height="100%"
+                                  viewBox={`${realLayout.boundsMinX - 18} ${realLayout.boundsMinY - 18} ${Math.max(120, realLayout.boundsMaxX - realLayout.boundsMinX + 36)} ${Math.max(100, realLayout.boundsMaxY - realLayout.boundsMinY + 36)}`}
+                                  preserveAspectRatio="xMidYMid meet"
+                                >
+                                  {realLayout.edges.map((e, ei) => {
+                                    const pts = e.points;
+                                    if (!pts || pts.length < 2) return null;
+                                    const d =
+                                      pts.length === 4
+                                        ? `M ${pts[0].x} ${pts[0].y} C ${pts[1].x} ${pts[1].y}, ${pts[2].x} ${pts[2].y}, ${pts[3].x} ${pts[3].y}`
+                                        : `M ${pts[0].x} ${pts[0].y} ` + pts.slice(1).map((p) => `L ${p.x} ${p.y}`).join(" ");
+                                    return (
+                                      <path
+                                        key={ei}
+                                        d={d}
+                                        stroke={e.color || "#8E9AAF"}
+                                        strokeWidth={Math.max(4, e.width * 2)}
+                                        strokeOpacity={0.75}
+                                        fill="none"
+                                      />
+                                    );
+                                  })}
+                                  {realLayout.nodes.map((n) => (
+                                    <g key={n.id}>
+                                      <rect
+                                        x={n.x}
+                                        y={n.y}
+                                        width={n.width}
+                                        height={n.height}
+                                        rx={6}
+                                        fill={n.effectiveFill || "#FFFFFF"}
+                                        stroke={n.effectiveBorder || "#458FF4"}
+                                        strokeWidth={3}
+                                      />
+                                      <text
+                                        x={n.x + n.width / 2}
+                                        y={n.y + n.height / 2 + 4}
+                                        textAnchor="middle"
+                                        fontSize={Math.max(11, n.fontSize * 0.85)}
+                                        fill={n.effectiveText || "#1C1D20"}
+                                      >
+                                        {n.title.slice(0, 10)}
+                                      </text>
+                                    </g>
+                                  ))}
+                                </svg>
+                              </div>
+                            ) : !firstDoc ? (
+                              /* Empty StudySet Spiral Notebook (`ReaderNotebookCoverView`, 138x176 ratio) */
+                              <div style={{ flex: 1, height: "100%", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                <svg width="72" height="92" viewBox="0 0 138 176">
+                                  <defs>
+                                    <linearGradient id={`nb-${study.id}`} x1="0" y1="0" x2="0" y2="1">
+                                      <stop offset="0%" stopColor="rgba(69,143,244,0.46)" />
+                                      <stop offset="100%" stopColor="rgba(69,143,244,0.34)" />
+                                    </linearGradient>
+                                  </defs>
+                                  <rect x="6" y="0" width="130" height="176" rx="3" fill="#FFFFFF" />
+                                  <rect x="6" y="0" width="130" height="176" rx="3" fill={`url(#nb-${study.id})`} />
+                                  <rect x="6" y="0" width="8" height="176" fill="rgba(0,0,0,0.12)" />
+                                  {[8, 21, 34, 47, 60, 73, 86, 99, 112, 125, 138, 151, 164].map((ry) => (
+                                    <rect key={ry} x="0" y={ry - 1} width="13" height="3" rx="1" fill="rgba(96,99,103,0.72)" />
+                                  ))}
+                                  <rect x="38" y="26" width="72" height="24" fill="rgba(255,255,255,0.26)" />
+                                  <rect x="78" y="128" width="32" height="8" fill="rgba(255,255,255,0.26)" />
+                                  <rect x="78" y="144" width="32" height="8" fill="rgba(255,255,255,0.26)" />
+                                </svg>
+                              </div>
+                            ) : null}
                           </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-            </div>
+
+                          {/* Title (42px, 13px regular centered, top-aligned matching LibraryStudySetGridCard) */}
+                          <div
+                            style={{
+                              height: 42,
+                              padding: "2px 9px 0",
+                              fontSize: 13,
+                              fontWeight: 400,
+                              lineHeight: 1.32,
+                              textAlign: "center",
+                              display: "flex",
+                              alignItems: "flex-start",
+                              justifyContent: "center",
+                              color: "var(--primary-text)",
+                            }}
+                          >
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>
+                              {study.title}
+                            </span>
+                          </div>
+
+                          {/* Footer (22px: category/tag left + ⋯ right) */}
+                          <div
+                            style={{
+                              height: 22,
+                              paddingLeft: 8,
+                              paddingRight: 4,
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              fontSize: 10,
+                              color: "var(--secondary-text)",
+                              position: "relative",
+                            }}
+                          >
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {footerCategory}
+                            </span>
+                            <button
+                              className="icon-btn"
+                              style={{ width: 24, height: 20 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenCardMenuId((cur) => (cur === `study:${study.id}` ? null : `study:${study.id}`));
+                              }}
+                            >
+                              <MoreHorizontal size={14} />
+                            </button>
+                            {openCardMenuId === `study:${study.id}` && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                style={{
+                                  position: "absolute",
+                                  bottom: 24,
+                                  right: 4,
+                                  width: 164,
+                                  background: "var(--card-elevated)",
+                                  border: "0.5px solid var(--card-border)",
+                                  borderRadius: 8,
+                                  boxShadow: "var(--shadow-popover)",
+                                  padding: 5,
+                                  zIndex: 500,
+                                }}
+                              >
+                                <button
+                                  onClick={() => {
+                                    setOpenCardMenuId(null);
+                                    openStudySet(study.id);
+                                  }}
+                                  style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12 }}
+                                >
+                                  打开学习集
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setOpenCardMenuId(null);
+                                    setRoute({ kind: "review", studySetId: study.id });
+                                  }}
+                                  style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12 }}
+                                >
+                                  开始复习
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setOpenCardMenuId(null);
+                                    setRenameTarget({ kind: "study", id: study.id, name: study.title });
+                                  }}
+                                  style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12 }}
+                                >
+                                  重命名…
+                                </button>
+                                <div style={{ height: 0.5, background: "var(--divider)", margin: "4px 2px" }} />
+                                <button
+                                  onClick={async () => {
+                                    setOpenCardMenuId(null);
+                                    await api.deleteStudySet(study.id, false);
+                                    await refreshLibrary();
+                                    showToast(`已将学习集「${study.title}」移入回收站`);
+                                  }}
+                                  style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12, color: "var(--status-danger)" }}
+                                >
+                                  移入回收站
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </section>
+            </>
           )}
 
           {/* SECTION 3: REVIEW DECKS (190x176px 3-Card Stack Preview + Red Due Pill Badge matching ReviewDeckShelfCard!) */}

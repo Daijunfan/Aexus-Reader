@@ -444,9 +444,13 @@ export const DocumentReaderPane: React.FC<Props> = ({
         matchedSpans.length > 0
           ? matchedSpans.map((s) => s.text).join(" ").trim()
           : `P.${currentPage + 1} 框选摘录片段`;
+      const finalRects: CodableRect[] =
+        toolMode === "selectText" && matchedSpans.length > 0
+          ? matchedSpans.map((s) => ({ x: s.x, y: s.y, width: s.width, height: s.height, isNormalized: true }))
+          : [normRect];
       setPendingExcerpt({
         text,
-        rects: [normRect],
+        rects: finalRects,
         screenX: e.clientX,
         screenY: e.clientY,
         kind: toolMode === "rectExcerpt" ? "rectImage" : "text",
@@ -1004,22 +1008,64 @@ export const DocumentReaderPane: React.FC<Props> = ({
                   )}
                 </svg>
 
-                {/* Live Drag Selection Rectangle */}
-                {dragBox && (
-                  <div
-                    style={{
-                      position: "absolute",
-                      left: `${Math.min(dragBox.startX, dragBox.curX) * 100}%`,
-                      top: `${Math.min(dragBox.startY, dragBox.curY) * 100}%`,
-                      width: `${Math.abs(dragBox.curX - dragBox.startX) * 100}%`,
-                      height: `${Math.abs(dragBox.curY - dragBox.startY) * 100}%`,
-                      border: "1.5px dashed var(--accent)",
-                      background: "rgba(69, 143, 244, 0.16)",
-                      borderRadius: 3,
-                      pointerEvents: "none",
-                    }}
-                  />
-                )}
+                {/* Live Drag Selection: real per-line PDFium span highlights for `selectText`, viewfinder L-ticks for `rectExcerpt`/`ocrBox`! */}
+                {dragBox &&
+                  (() => {
+                    const rx = Math.min(dragBox.startX, dragBox.curX);
+                    const ry = Math.min(dragBox.startY, dragBox.curY);
+                    const rw = Math.abs(dragBox.curX - dragBox.startX);
+                    const rh = Math.abs(dragBox.curY - dragBox.startY);
+                    const sw = HIGHLIGHT_PALETTE[activeColorIndex] ?? HIGHLIGHT_PALETTE[1];
+                    if (toolMode === "selectText" && pdfSpans.length > 0) {
+                      const hits = pdfSpans.filter(
+                        (sp) => sp.x + sp.width >= rx && sp.x <= rx + rw && sp.y + sp.height >= ry && sp.y <= ry + rh
+                      );
+                      if (hits.length > 0) {
+                        return (
+                          <>
+                            {hits.map((sp, i) => (
+                              <div
+                                key={i}
+                                style={{
+                                  position: "absolute",
+                                  left: `${sp.x * 100}%`,
+                                  top: `${sp.y * 100}%`,
+                                  width: `${sp.width * 100}%`,
+                                  height: `${sp.height * 100}%`,
+                                  background: sw.base,
+                                  opacity: 0.42,
+                                  mixBlendMode: isDark ? "screen" : "multiply",
+                                  borderRadius: 2.5,
+                                  pointerEvents: "none",
+                                }}
+                              />
+                            ))}
+                          </>
+                        );
+                      }
+                    }
+                    const accentCol = toolMode === "ocrBox" ? "var(--accent)" : sw.cardHeader;
+                    return (
+                      <div
+                        style={{
+                          position: "absolute",
+                          left: `${rx * 100}%`,
+                          top: `${ry * 100}%`,
+                          width: `${rw * 100}%`,
+                          height: `${rh * 100}%`,
+                          border: `1.6px dashed ${accentCol}`,
+                          background: toolMode === "ocrBox" ? "rgba(69, 143, 244, 0.14)" : `${sw.base}24`,
+                          borderRadius: 2,
+                          pointerEvents: "none",
+                        }}
+                      >
+                        <span style={{ position: "absolute", top: -1, left: -1, width: 9, height: 9, borderTop: `2.4px solid ${accentCol}`, borderLeft: `2.4px solid ${accentCol}` }} />
+                        <span style={{ position: "absolute", top: -1, right: -1, width: 9, height: 9, borderTop: `2.4px solid ${accentCol}`, borderRight: `2.4px solid ${accentCol}` }} />
+                        <span style={{ position: "absolute", bottom: -1, left: -1, width: 9, height: 9, borderBottom: `2.4px solid ${accentCol}`, borderLeft: `2.4px solid ${accentCol}` }} />
+                        <span style={{ position: "absolute", bottom: -1, right: -1, width: 9, height: 9, borderBottom: `2.4px solid ${accentCol}`, borderRight: `2.4px solid ${accentCol}` }} />
+                      </div>
+                    );
+                  })()}
               </div>
 
               {/* Second Page in Two-Page Spread Mode */}
