@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Crosshair, Maximize2, Minus, Plus, Scan } from "lucide-react";
+import { ChevronDown, Crosshair, Map as MapIcon, Maximize2, Minus, Plus } from "lucide-react";
 import type { LayoutNode, Sheet, SheetLayout } from "../../types/aexus";
 
 interface Props {
@@ -13,6 +13,12 @@ interface Props {
   onToggleCollapse: (id: string) => void;
   onJumpSource?: (topicId: string) => void;
   onReparentTopic?: (topicId: string, newParentId: string) => void;
+  onAddChild?: () => void;
+  onAddSibling?: () => void;
+  onDeleteTopic?: () => void;
+  onAddBoundary?: () => void;
+  onAddSummary?: () => void;
+  onAddRelationship?: () => void;
   canvasRefOut?: React.MutableRefObject<HTMLCanvasElement | null>;
 }
 
@@ -27,6 +33,12 @@ export const MindMapCanvas: React.FC<Props> = ({
   onToggleCollapse,
   onJumpSource,
   onReparentTopic,
+  onAddChild,
+  onAddSibling,
+  onDeleteTopic,
+  onAddBoundary,
+  onAddSummary,
+  onAddRelationship,
   canvasRefOut,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -35,6 +47,9 @@ export const MindMapCanvas: React.FC<Props> = ({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
+  const [showMinimap, setShowMinimap] = useState(false);
+  const [showZoomMenu, setShowZoomMenu] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; nodeId: string | null } | null>(null);
   const [dragState, setDragState] = useState<{
     kind: "pan" | "node";
     startX: number;
@@ -371,11 +386,20 @@ export const MindMapCanvas: React.FC<Props> = ({
         if (n.shape !== "none") ctx.stroke();
         ctx.setLineDash([]);
 
-        // Selection ring (blue halo matching v3)
-        if (isSelected || isHovered) {
-          ctx.strokeStyle = isSelected ? "#458FF4" : "rgba(69,143,244,0.45)";
-          ctx.lineWidth = isSelected ? 2.4 : 1.4;
+        // Selection ring (2pt core + 5.5pt soft outer halo matching CanvasTokens.Selection)
+        if (isSelected) {
+          ctx.strokeStyle = "rgba(69,143,244,0.18)";
+          ctx.lineWidth = 5.5;
           roundRectPath(ctx, n.x - 3, n.y - 3, n.width + 6, n.height + 6, 11);
+          ctx.stroke();
+          ctx.strokeStyle = "#458FF4";
+          ctx.lineWidth = 2.0;
+          roundRectPath(ctx, n.x - 2.5, n.y - 2.5, n.width + 5, n.height + 5, 10.5);
+          ctx.stroke();
+        } else if (isHovered) {
+          ctx.strokeStyle = "rgba(69,143,244,0.42)";
+          ctx.lineWidth = 1.4;
+          roundRectPath(ctx, n.x - 2.5, n.y - 2.5, n.width + 5, n.height + 5, 10.5);
           ctx.stroke();
         }
 
@@ -639,13 +663,234 @@ export const MindMapCanvas: React.FC<Props> = ({
         overflow: "hidden",
         cursor: dragState?.kind === "pan" ? "grabbing" : hoveredId ? "pointer" : "grab",
       }}
-      onMouseDown={handleMouseDown}
+      onMouseDown={(e) => {
+        if (ctxMenu) setCtxMenu(null);
+        if (showZoomMenu) setShowZoomMenu(false);
+        handleMouseDown(e);
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        const w = screenToWorld(e.clientX, e.clientY);
+        const hit = hitTestNode(w.x, w.y);
+        if (hit) onSelectTopic(hit.id);
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (rect) {
+          setCtxMenu({
+            x: Math.min(rect.width - 196, Math.max(8, e.clientX - rect.left)),
+            y: Math.min(rect.height - 290, Math.max(8, e.clientY - rect.top)),
+            nodeId: hit?.id ?? null,
+          });
+        }
+      }}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
       onDoubleClick={handleDoubleClick}
     >
       <canvas ref={canvasRef} style={{ display: "block" }} />
+
+      {/* Right-Click Context Menu on MindMap Nodes & Canvas */}
+      {ctxMenu && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            position: "absolute",
+            left: ctxMenu.x,
+            top: ctxMenu.y,
+            width: 186,
+            background: "var(--card-elevated)",
+            border: "0.5px solid var(--card-border)",
+            borderRadius: 9,
+            boxShadow: "var(--shadow-popover)",
+            padding: 5,
+            zIndex: 80,
+          }}
+        >
+          {ctxMenu.nodeId ? (
+            <>
+              {onAddChild && (
+                <button
+                  onClick={() => {
+                    setCtxMenu(null);
+                    onAddChild();
+                  }}
+                  style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12, display: "flex", justifyContent: "space-between" }}
+                >
+                  <span>新建子主题</span>
+                  <span style={{ color: "var(--muted-text)", fontSize: 11 }}>Tab</span>
+                </button>
+              )}
+              {onAddSibling && (
+                <button
+                  onClick={() => {
+                    setCtxMenu(null);
+                    onAddSibling();
+                  }}
+                  style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12, display: "flex", justifyContent: "space-between" }}
+                >
+                  <span>新建同级主题</span>
+                  <span style={{ color: "var(--muted-text)", fontSize: 11 }}>↵</span>
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  const node = layout?.nodes.find((n) => n.id === ctxMenu.nodeId);
+                  setCtxMenu(null);
+                  if (node) {
+                    setEditingId(node.id);
+                    setEditText(node.title);
+                  }
+                }}
+                style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12 }}
+              >
+                重命名主题…
+              </button>
+              <button
+                onClick={() => {
+                  const id = ctxMenu.nodeId!;
+                  setCtxMenu(null);
+                  onToggleCollapse(id);
+                }}
+                style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12 }}
+              >
+                折叠 / 展开分支
+              </button>
+              <div style={{ height: 0.5, background: "var(--divider)", margin: "4px 2px" }} />
+              {onAddBoundary && (
+                <button
+                  onClick={() => {
+                    setCtxMenu(null);
+                    onAddBoundary();
+                  }}
+                  style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12 }}
+                >
+                  添加分组外框
+                </button>
+              )}
+              {onAddSummary && (
+                <button
+                  onClick={() => {
+                    setCtxMenu(null);
+                    onAddSummary();
+                  }}
+                  style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12 }}
+                >
+                  添加分支概要
+                </button>
+              )}
+              {onAddRelationship && (
+                <button
+                  onClick={() => {
+                    setCtxMenu(null);
+                    onAddRelationship();
+                  }}
+                  style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12 }}
+                >
+                  添加跨节点联系
+                </button>
+              )}
+              {onJumpSource && layout?.nodes.find((n) => n.id === ctxMenu.nodeId)?.hasSource && (
+                <button
+                  onClick={() => {
+                    const id = ctxMenu.nodeId!;
+                    setCtxMenu(null);
+                    onJumpSource(id);
+                  }}
+                  style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12, color: "var(--accent)" }}
+                >
+                  回源定位原书
+                </button>
+              )}
+              {onDeleteTopic && ctxMenu.nodeId !== sheet.root.id && (
+                <>
+                  <div style={{ height: 0.5, background: "var(--divider)", margin: "4px 2px" }} />
+                  <button
+                    onClick={() => {
+                      setCtxMenu(null);
+                      onDeleteTopic();
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12, color: "var(--status-danger)" }}
+                  >
+                    删除主题
+                  </button>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                onClick={() => {
+                  setCtxMenu(null);
+                  fitToView();
+                }}
+                style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12 }}
+              >
+                适应画布 (⌘0)
+              </button>
+              <button
+                onClick={() => {
+                  setCtxMenu(null);
+                  setZoom(1.0);
+                }}
+                style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12 }}
+              >
+                实际大小 (100%)
+              </button>
+              <button
+                onClick={() => {
+                  setCtxMenu(null);
+                  setShowMinimap((v) => !v);
+                }}
+                style={{ width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: 5, fontSize: 12 }}
+              >
+                {showMinimap ? "隐藏导航小地图" : "显示导航小地图"}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Interactive 168x114 Minimap Overlay (matches MapCanvasTopics.swift:1391-1474) */}
+      {showMinimap && layout && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            position: "absolute",
+            bottom: 54,
+            right: 16,
+            width: 168,
+            height: 114,
+            borderRadius: 8,
+            background: "var(--floating-bar-bg)",
+            border: "0.5px solid var(--card-border)",
+            boxShadow: "var(--shadow-popover)",
+            padding: 8,
+            zIndex: 12,
+          }}
+        >
+          <svg
+            width="152"
+            height="98"
+            viewBox={`${layout.boundsMinX - 20} ${layout.boundsMinY - 20} ${Math.max(100, layout.boundsMaxX - layout.boundsMinX + 40)} ${Math.max(100, layout.boundsMaxY - layout.boundsMinY + 40)}`}
+            style={{ width: "100%", height: "100%", cursor: "pointer" }}
+            onClick={fitToView}
+          >
+            {layout.nodes.map((n) => (
+              <rect
+                key={n.id}
+                x={n.x}
+                y={n.y}
+                width={n.width}
+                height={n.height}
+                rx={6}
+                fill={n.id === selectedTopicId ? "#458FF4" : n.effectiveFill}
+                stroke={n.effectiveBorder}
+                strokeWidth={2}
+              />
+            ))}
+          </svg>
+        </div>
+      )}
 
       {/* Inline Floating Editor on Double-Click */}
       {editingNode && (
@@ -683,7 +928,7 @@ export const MindMapCanvas: React.FC<Props> = ({
         />
       )}
 
-      {/* Bottom Floating Centered Zoom Capsule (exact match with hero-study-split.png) */}
+      {/* Bottom Floating Zoom Capsule (exact 1:1 with Workspace.swift & hero-study-split.png) */}
       <div
         style={{
           position: "absolute",
@@ -691,53 +936,121 @@ export const MindMapCanvas: React.FC<Props> = ({
           right: 16,
           display: "flex",
           alignItems: "center",
-          gap: 4,
-          height: 32,
-          padding: "0 8px",
-          borderRadius: 16,
+          gap: 3,
+          height: 34,
+          padding: "0 7px",
+          borderRadius: 17,
           background: "var(--floating-bar-bg)",
-          border: "1px solid var(--card-border)",
+          border: "0.5px solid var(--card-border)",
           boxShadow: "var(--shadow-hud)",
           zIndex: 10,
         }}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <button className="icon-btn" title="定位中心主题" onClick={fitToView}>
+        <button className="icon-btn" style={{ width: 26, height: 26 }} title="定位中心主题" onClick={fitToView}>
           <Crosshair size={14} />
         </button>
-        <button className="icon-btn" title="适配画布" onClick={fitToView}>
-          <Scan size={14} />
-        </button>
-        <div style={{ width: 1, height: 14, background: "var(--divider)", margin: "0 2px" }} />
         <button
           className="icon-btn"
+          style={{
+            width: 26,
+            height: 26,
+            background: showMinimap ? "var(--selection-fill)" : "transparent",
+            color: showMinimap ? "var(--accent)" : undefined,
+          }}
+          title="导航小地图"
+          onClick={() => setShowMinimap((v) => !v)}
+        >
+          <MapIcon size={13.5} />
+        </button>
+        <div style={{ width: 0.5, height: 14, background: "var(--divider)", margin: "0 2px" }} />
+        <button
+          className="icon-btn"
+          style={{ width: 24, height: 26 }}
           title="缩小"
           onClick={() => setZoom((z) => Math.max(0.25, +(z - 0.12).toFixed(2)))}
         >
           <Minus size={13} />
         </button>
-        <span
-          style={{
-            minWidth: 42,
-            textAlign: "center",
-            fontSize: 11.5,
-            fontWeight: 500,
-            fontVariantNumeric: "tabular-nums",
-            cursor: "pointer",
-          }}
-          title="重置 100%"
-          onClick={() => setZoom(1.0)}
-        >
-          {Math.round(zoom * 100)}%
-        </span>
+        <div style={{ position: "relative" }}>
+          <button
+            onClick={() => setShowZoomMenu((v) => !v)}
+            style={{
+              height: 26,
+              minWidth: 54,
+              padding: "0 5px",
+              borderRadius: 6,
+              fontSize: 11.5,
+              fontWeight: 500,
+              fontVariantNumeric: "tabular-nums",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 2,
+              color: "var(--primary-text)",
+            }}
+            title="缩放预设"
+          >
+            <span>{Math.round(zoom * 100)}%</span>
+            <ChevronDown size={10} color="var(--secondary-text)" />
+          </button>
+          {showZoomMenu && (
+            <div
+              style={{
+                position: "absolute",
+                bottom: 34,
+                left: "50%",
+                transform: "translateX(-50%)",
+                width: 118,
+                background: "var(--card-elevated)",
+                border: "0.5px solid var(--card-border)",
+                borderRadius: 8,
+                boxShadow: "var(--shadow-popover)",
+                padding: 4,
+                zIndex: 60,
+              }}
+            >
+              {[0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((preset) => (
+                <button
+                  key={preset}
+                  onClick={() => {
+                    setZoom(preset);
+                    setShowZoomMenu(false);
+                  }}
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    padding: "5px 8px",
+                    borderRadius: 5,
+                    fontSize: 11.5,
+                    color: Math.abs(zoom - preset) < 0.03 ? "var(--accent)" : "var(--primary-text)",
+                  }}
+                >
+                  {Math.round(preset * 100)}%
+                </button>
+              ))}
+              <div style={{ height: 0.5, background: "var(--divider)", margin: "3px 2px" }} />
+              <button
+                onClick={() => {
+                  fitToView();
+                  setShowZoomMenu(false);
+                }}
+                style={{ width: "100%", textAlign: "left", padding: "5px 8px", borderRadius: 5, fontSize: 11.5, color: "var(--accent)" }}
+              >
+                适应画布 ⌘0
+              </button>
+            </div>
+          )}
+        </div>
         <button
           className="icon-btn"
+          style={{ width: 24, height: 26 }}
           title="放大"
           onClick={() => setZoom((z) => Math.min(3.0, +(z + 0.12).toFixed(2)))}
         >
           <Plus size={13} />
         </button>
-        <button className="icon-btn" title="全览画布" onClick={fitToView}>
+        <button className="icon-btn" style={{ width: 26, height: 26 }} title="适应画布" onClick={fitToView}>
           <Maximize2 size={13} />
         </button>
       </div>

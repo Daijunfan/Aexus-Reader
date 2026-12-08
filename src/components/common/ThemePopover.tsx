@@ -1,130 +1,124 @@
 import React from "react";
+import { Check, Command } from "lucide-react";
 import { useAexusStore } from "../../store/useAexusStore";
-import { THEME_OPTIONS } from "../../types/aexus";
-import { Check, Moon, ShieldCheck } from "lucide-react";
+import { THEME_OPTIONS, type ThemePreset } from "../../types/aexus";
 
 interface Props {
   onClose: () => void;
+  anchor?: "left" | "right";
 }
 
-export const ThemePopover: React.FC<Props> = ({ onClose }) => {
-  const { theme, setTheme, settings, setSetting, pdfiumAvailable, appVersion, platform } =
-    useAexusStore();
-  const preserveImg = (settings["reader.preserve-image-colors"] ?? "true") === "true";
-  const algorithm = settings["review.algorithm"] ?? "fsrs";
+export const ThemePopover: React.FC<Props> = ({ onClose, anchor = "left" }) => {
+  const { theme, setTheme, settings, setSetting, setShowShortcuts } = useAexusStore();
+  const preserveColor = settings["reader.preserve-color-in-dark"] !== "false";
+  const algo = settings["review.algorithm"] || "fsrs";
 
   return (
     <div
       style={{
         position: "fixed",
-        top: 44,
-        left: 16,
-        width: 276,
+        top: 66,
+        ...(anchor === "right" ? { right: 20 } : { left: 16 }),
+        width: 256,
         background: "var(--card-elevated)",
-        border: "1px solid var(--card-border)",
-        borderRadius: 12,
+        border: "0.5px solid var(--card-border)",
+        borderRadius: 10,
         boxShadow: "var(--shadow-popover)",
-        padding: 14,
+        padding: 12,
         zIndex: 800,
       }}
       onClick={(e) => e.stopPropagation()}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-        <span style={{ fontWeight: 600, fontSize: 13 }}>护眼阅读主题</span>
-        <button className="icon-btn" onClick={onClose} style={{ fontSize: 11 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--primary-text)" }}>界面主题与设置</span>
+        <button onClick={onClose} style={{ fontSize: 12, color: "var(--accent)", fontWeight: 500 }}>
           完成
         </button>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8, marginBottom: 14 }}>
+      {/* 5 Vertical Theme Rows with 20x14 Rounded Swatches + Checkmark (matches LibrarySettingsPopoverView) */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 2, marginBottom: 10 }}>
         {THEME_OPTIONS.map((opt) => {
           const active = theme === opt.preset;
           return (
             <button
               key={opt.preset}
-              onClick={() => setTheme(opt.preset)}
+              onClick={() => setTheme(opt.preset as ThemePreset)}
               style={{
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                gap: 5,
-                padding: "4px 2px",
-                borderRadius: 8,
+                height: 30,
+                padding: "0 8px",
+                borderRadius: 6,
                 background: active ? "var(--selection-fill)" : "transparent",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                fontSize: 12.5,
+                color: active ? "var(--accent)" : "var(--primary-text)",
+                fontWeight: active ? 500 : 400,
               }}
-              title={opt.label}
             >
-              <span
-                style={{
-                  width: 30,
-                  height: 30,
-                  borderRadius: "50%",
-                  background: opt.fill,
-                  border: active ? "2px solid var(--accent)" : `1.5px solid ${opt.border}`,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  boxShadow: "0 1px 3px rgba(0,0,0,0.12)",
-                }}
-              >
-                {active && (
-                  <Check
-                    size={14}
-                    color={opt.preset === "darkBlack" ? "#FFFFFF" : "#458FF4"}
-                    strokeWidth={2.5}
-                  />
-                )}
+              <span style={{ display: "flex", alignItems: "center", gap: 9 }}>
+                <span
+                  style={{
+                    width: 20,
+                    height: 14,
+                    borderRadius: 3,
+                    background: opt.fill,
+                    border: "0.5px solid rgba(128,128,128,0.4)",
+                  }}
+                />
+                <span>{opt.label}</span>
               </span>
-              <span style={{ fontSize: 11, color: active ? "var(--accent)" : "var(--secondary-text)" }}>
-                {opt.label}
-              </span>
+              {active && <Check size={13} color="var(--accent)" />}
             </button>
           );
         })}
       </div>
 
-      <div style={{ height: 1, background: "var(--divider)", margin: "10px 0" }} />
+      <div style={{ height: 0.5, background: "var(--divider)", margin: "8px 0" }} />
 
-      <label
+      {/* Custom Circle Toggle matching native LibrarySettingsPopoverView */}
+      <button
+        onClick={() => setSetting("reader.preserve-color-in-dark", preserveColor ? "false" : "true")}
         style={{
+          width: "100%",
+          padding: "5px 4px",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          padding: "6px 2px",
-          cursor: "pointer",
           fontSize: 12,
+          color: "var(--primary-text)",
+          marginBottom: 8,
         }}
       >
-        <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <Moon size={13} />
-          暗黑模式下保留彩图原色
+        <span>暗黑模式下保留彩图原色</span>
+        <span
+          style={{
+            width: 16,
+            height: 16,
+            borderRadius: "50%",
+            border: preserveColor ? "none" : "1px solid var(--divider)",
+            background: preserveColor ? "var(--accent)" : "transparent",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {preserveColor && <Check size={10} color="#FFFFFF" strokeWidth={2.5} />}
         </span>
-        <input
-          type="checkbox"
-          checked={preserveImg}
-          onChange={(e) => setSetting("reader.preserve-image-colors", e.target.checked ? "true" : "false")}
-        />
-      </label>
+      </button>
 
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          padding: "8px 2px 4px",
-          fontSize: 12,
-        }}
-      >
-        <span>复习算法</span>
-        <div className="segmented">
+      <div style={{ marginBottom: 10 }}>
+        <div style={{ fontSize: 11.5, color: "var(--secondary-text)", marginBottom: 5 }}>间隔复习调度算法</div>
+        <div className="segmented" style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}>
           <button
-            className={algorithm === "fsrs" ? "active" : ""}
+            className={algo === "fsrs" ? "active" : ""}
             onClick={() => setSetting("review.algorithm", "fsrs")}
           >
             FSRS v5
           </button>
           <button
-            className={algorithm === "sm2" ? "active" : ""}
+            className={algo === "sm2" ? "active" : ""}
             onClick={() => setSetting("review.algorithm", "sm2")}
           >
             SM-2
@@ -132,17 +126,32 @@ export const ThemePopover: React.FC<Props> = ({ onClose }) => {
         </div>
       </div>
 
-      <div style={{ height: 1, background: "var(--divider)", margin: "10px 0 8px" }} />
+      <div style={{ height: 0.5, background: "var(--divider)", margin: "8px 0" }} />
 
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "var(--muted-text)" }}>
-        <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-          <ShieldCheck size={12} color="var(--status-success)" />
-          PDFium {pdfiumAvailable ? "已就绪" : "回退模式"}
+      <button
+        onClick={() => {
+          onClose();
+          setShowShortcuts(true);
+        }}
+        style={{
+          width: "100%",
+          height: 28,
+          padding: "0 6px",
+          borderRadius: 6,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          fontSize: 12,
+          color: "var(--secondary-text)",
+        }}
+        onMouseEnter={(e) => (e.currentTarget.style.background = "var(--hover-fill)")}
+        onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+      >
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <Command size={13} /> 快捷键列表
         </span>
-        <span>
-          v{appVersion} · {platform}
-        </span>
-      </div>
+        <span style={{ fontSize: 11, color: "var(--muted-text)" }}>⌘/</span>
+      </button>
     </div>
   );
 };

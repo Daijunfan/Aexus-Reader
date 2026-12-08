@@ -1,20 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
+  BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Columns,
+  Copy,
   FileText,
   FoldVertical,
   Highlighter,
   Layers,
   List,
   MessageSquarePlus,
+  Network,
+  PanelRight,
   PenTool,
   Play,
   ScanText,
   Scissors,
   Trash2,
+  Undo2,
   X,
 } from "lucide-react";
 import { marked } from "marked";
@@ -49,6 +54,8 @@ interface Props {
   targetParentTopicId?: string | null;
   sheetIndex?: number;
   headerCenter?: React.ReactNode;
+  headerRightExtra?: React.ReactNode;
+  onFocusTopic?: (topicId: string) => void;
 }
 
 export const DocumentReaderPane: React.FC<Props> = ({
@@ -64,6 +71,8 @@ export const DocumentReaderPane: React.FC<Props> = ({
   targetParentTopicId,
   sheetIndex = 0,
   headerCenter,
+  headerRightExtra,
+  onFocusTopic,
 }) => {
   const { theme, showToast, settings, setSetting } = useAexusStore();
   const isDark = theme === "darkBlack" || theme === "softGray";
@@ -101,6 +110,12 @@ export const DocumentReaderPane: React.FC<Props> = ({
     kind?: "text" | "ocrText" | "rectImage";
   } | null>(null);
   const [pulseExcerptId, setPulseExcerptId] = useState<string | null>(null);
+  const [selectedExcerptHud, setSelectedExcerptHud] = useState<{ excerpt: Excerpt; x: number; y: number } | null>(null);
+  const [showAll16Colors, setShowAll16Colors] = useState(false);
+  const [showReaderDisplayMenu, setShowReaderDisplayMenu] = useState(false);
+  const [showPageJump, setShowPageJump] = useState(false);
+  const [pageJumpInput, setPageJumpInput] = useState("");
+  const [penWidth, setPenWidth] = useState<number>(2.5);
 
   // Media clip state
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -379,7 +394,7 @@ export const DocumentReaderPane: React.FC<Props> = ({
         points: pts,
         rect: { x: 0, y: 0, width: 1, height: 1, isNormalized: true },
         colorIndex: activeColorIndex,
-        lineWidth: toolMode === "highlighter" ? 14 : 2.5,
+        lineWidth: toolMode === "highlighter" ? Math.max(12, penWidth * 4) : penWidth,
         opacity: toolMode === "highlighter" ? 0.42 : 0.92,
         createdAt: Date.now(),
         inkLayerID: "default",
@@ -486,58 +501,38 @@ export const DocumentReaderPane: React.FC<Props> = ({
         overflow: "hidden",
       }}
     >
-      {/* Reader Sub-toolbar (34px aligned with mindmap sub-toolbar) */}
+      {/* Reader Sub-toolbar (34px exact 1:1 with DocumentTabStripView.swift & hero-study-split.png) */}
       <div
         style={{
           height: 34,
-          padding: "0 10px",
+          padding: "0 8px",
           background: "var(--doc-tab-bg)",
           borderBottom: "0.5px solid var(--divider)",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 8,
+          gap: 6,
           flexShrink: 0,
+          position: "relative",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
           <button
             className={`icon-btn ${drawerOpen ? "active" : ""}`}
+            style={{ width: 26, height: 26 }}
             title="目录 / 书签 / 摘录 / 标注侧栏"
             onClick={() => setDrawerOpen((v) => !v)}
           >
-            <List size={14} />
+            <BookOpen size={14} strokeWidth={1.55} />
           </button>
-          {doc.format === "pdf" && (
-            <button
-              className={`icon-btn ${displayMode === "twoPage" ? "active" : ""}`}
-              title="切换单页 / 双页阅读"
-              onClick={() => setDisplayMode((m) => (m === "single" ? "twoPage" : "single"))}
-            >
-              <Columns size={14} />
-            </button>
-          )}
           <button
-            className={`icon-btn ${doc.bookmarks.includes(currentPage) ? "active" : ""}`}
-            title="添加 / 取消本页书签"
-            onClick={handleToggleBookmark}
+            className={`icon-btn ${displayMode === "twoPage" ? "active" : ""}`}
+            style={{ width: 26, height: 26 }}
+            title="切换单页 / 双页阅读"
+            onClick={() => setDisplayMode((m) => (m === "single" ? "twoPage" : "single"))}
           >
-            <Bookmark size={14} />
+            <List size={14} strokeWidth={1.55} />
           </button>
-          {doc.format === "pdf" && (
-            <>
-              <button
-                className={`icon-btn ${showExtendedMargin ? "active" : ""}`}
-                title="页边扩展笔记"
-                onClick={() => setShowExtendedMargin((v) => !v)}
-              >
-                <MessageSquarePlus size={14} />
-              </button>
-              <button className="icon-btn" title="折叠当前书页次要区域" onClick={handleAddFold}>
-                <FoldVertical size={14} />
-              </button>
-            </>
-          )}
         </div>
 
         {headerCenter ? (
@@ -561,37 +556,103 @@ export const DocumentReaderPane: React.FC<Props> = ({
           </div>
         )}
 
-        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-          {doc.format === "epub" && (
-            <>
+        <div style={{ display: "flex", alignItems: "center", gap: 3, position: "relative" }}>
+          {headerRightExtra}
+          <button
+            className="icon-btn"
+            style={{ height: 26, padding: "0 5px", gap: 2 }}
+            title="页面显示、书签、页边扩展笔记与书页折叠"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowReaderDisplayMenu((v) => !v);
+            }}
+          >
+            <PanelRight size={14} strokeWidth={1.55} />
+            <ChevronDown size={10} />
+          </button>
+
+          {showReaderDisplayMenu && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: "absolute",
+                top: 32,
+                right: 0,
+                width: 214,
+                background: "var(--card-elevated)",
+                border: "0.5px solid var(--card-border)",
+                borderRadius: 10,
+                boxShadow: "var(--shadow-popover)",
+                padding: 8,
+                zIndex: 700,
+              }}
+            >
+              {doc.format === "pdf" && (
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 6px", marginBottom: 6 }}>
+                  <span style={{ fontSize: 12, color: "var(--secondary-text)" }}>页面缩放</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))}>
+                      −
+                    </button>
+                    <span style={{ fontSize: 11.5, minWidth: 36, textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
+                      {Math.round(zoom * 100)}%
+                    </span>
+                    <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => setZoom((z) => Math.min(2.4, +(z + 0.15).toFixed(2)))}>
+                      +
+                    </button>
+                  </div>
+                </div>
+              )}
+              {doc.format === "epub" && (
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 6px", marginBottom: 6 }}>
+                  <span style={{ fontSize: 12, color: "var(--secondary-text)" }}>EPUB 字号</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <button className="icon-btn" style={{ width: 24, height: 22 }} onClick={() => setSetting("reader.epub-font-size", String(Math.max(12, epubFontSize - 2)))}>
+                      A-
+                    </button>
+                    <span style={{ fontSize: 11.5 }}>{epubFontSize}</span>
+                    <button className="icon-btn" style={{ width: 24, height: 22 }} onClick={() => setSetting("reader.epub-font-size", String(Math.min(32, epubFontSize + 2)))}>
+                      A+
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div style={{ height: 0.5, background: "var(--divider)", margin: "4px 2px" }} />
               <button
-                className="icon-btn"
-                title="缩小字号"
-                onClick={() => setSetting("reader.epub-font-size", String(Math.max(12, epubFontSize - 2)))}
+                onClick={() => {
+                  setShowReaderDisplayMenu(false);
+                  handleToggleBookmark();
+                }}
+                style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
               >
-                A-
+                <Bookmark size={13} color={doc.bookmarks.includes(currentPage) ? "var(--accent)" : "var(--secondary-text)"} />
+                {doc.bookmarks.includes(currentPage) ? "取消本页书签" : "添加本页书签"}
               </button>
-              <button
-                className="icon-btn"
-                title="放大字号"
-                onClick={() => setSetting("reader.epub-font-size", String(Math.min(32, epubFontSize + 2)))}
-              >
-                A+
-              </button>
-            </>
-          )}
-          {doc.format === "pdf" && (
-            <>
-              <button className="icon-btn" onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))}>
-                −
-              </button>
-              <span style={{ fontSize: 11, minWidth: 36, textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
-                {Math.round(zoom * 100)}%
-              </span>
-              <button className="icon-btn" onClick={() => setZoom((z) => Math.min(2.4, +(z + 0.15).toFixed(2)))}>
-                +
-              </button>
-            </>
+              {doc.format === "pdf" && (
+                <>
+                  <button
+                    onClick={() => {
+                      setShowReaderDisplayMenu(false);
+                      setShowExtendedMargin((v) => !v);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
+                  >
+                    <MessageSquarePlus size={13} color={showExtendedMargin ? "var(--accent)" : "var(--secondary-text)"} />
+                    {showExtendedMargin ? "收起页边扩展笔记" : "开启页边扩展笔记"}
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowReaderDisplayMenu(false);
+                      handleAddFold();
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
+                  >
+                    <FoldVertical size={13} color="var(--secondary-text)" />
+                    折叠当前书页次要区域
+                  </button>
+                </>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -822,14 +883,19 @@ export const DocumentReaderPane: React.FC<Props> = ({
                   </div>
                 )}
 
-                {/* 16-Color Excerpt Highlights with multiply/screen blend */}
+                {/* 16-Color Excerpt Highlights (clickable to inspect, recolor, jump to MindMap, or delete!) */}
                 {pageExcerpts.map((ex) => {
                   const sw = HIGHLIGHT_PALETTE[ex.colorIndex] ?? HIGHLIGHT_PALETTE[0];
                   const isPulsing = pulseExcerptId === ex.id;
                   return ex.rects.map((r, ri) => (
                     <div
                       key={`${ex.id}-${ri}`}
-                      title={ex.text}
+                      title={`点击操作摘录：${ex.text}`}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedExcerptHud({ excerpt: ex, x: e.clientX, y: e.clientY });
+                      }}
                       style={{
                         position: "absolute",
                         left: `${r.x * 100}%`,
@@ -841,7 +907,7 @@ export const DocumentReaderPane: React.FC<Props> = ({
                         mixBlendMode: isDark ? "screen" : "multiply",
                         borderRadius: 3,
                         outline: isPulsing ? "2.5px solid var(--accent)" : "none",
-                        pointerEvents: "none",
+                        cursor: "pointer",
                       }}
                     />
                   ));
@@ -1228,74 +1294,284 @@ export const DocumentReaderPane: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Floating Excerpt Action HUD (dark capsule matching v3 ExcerptHUD) */}
-      {pendingExcerpt && (
+      {/* Floating Pen-Box Capsule (36px tall, shown when pen/highlighter/eraser active, matches AnnotationToolbarCapsule) */}
+      {(toolMode === "pen" || toolMode === "highlighter" || toolMode === "eraser") && (
         <div
+          onClick={(e) => e.stopPropagation()}
           style={{
-            position: "fixed",
-            left: Math.max(16, Math.min(window.innerWidth - 340, pendingExcerpt.screenX - 150)),
-            top: Math.max(56, pendingExcerpt.screenY - 52),
-            background: "rgba(44, 45, 50, 0.96)",
-            color: "#FFFFFF",
-            borderRadius: 9,
-            padding: "6px 10px",
+            position: "absolute",
+            top: 44,
+            left: "50%",
+            transform: "translateX(-50%)",
+            height: 36,
+            padding: "0 12px",
+            borderRadius: 18,
+            background: "var(--floating-bar-bg)",
+            border: "0.5px solid var(--card-border)",
             boxShadow: "var(--shadow-hud)",
             display: "flex",
             alignItems: "center",
-            gap: 8,
-            zIndex: 600,
+            gap: 10,
+            zIndex: 55,
           }}
         >
-          {QUICK_SWATCH_INDICES.map((ci) => {
-            const sw = HIGHLIGHT_PALETTE[ci];
-            return (
+          <span style={{ fontSize: 11.5, fontWeight: 500, color: "var(--secondary-text)" }}>
+            {toolMode === "pen" ? "钢笔" : toolMode === "highlighter" ? "荧光笔" : "橡皮擦"}
+          </span>
+          <div style={{ width: 0.5, height: 14, background: "var(--divider)" }} />
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            {[1.5, 2.5, 5.0].map((w) => (
+              <button
+                key={w}
+                onClick={() => setPenWidth(w)}
+                title={`线宽 ${w}pt`}
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: "50%",
+                  background: penWidth === w ? "var(--selection-fill)" : "transparent",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <span
+                  style={{
+                    width: w * 2 + 2,
+                    height: w * 2 + 2,
+                    borderRadius: "50%",
+                    background: penWidth === w ? "var(--accent)" : "var(--primary-text)",
+                  }}
+                />
+              </button>
+            ))}
+          </div>
+          <div style={{ width: 0.5, height: 14, background: "var(--divider)" }} />
+          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+            {QUICK_SWATCH_INDICES.map((ci) => (
               <button
                 key={ci}
-                title={`以${sw.name}摘录`}
-                onClick={() => {
-                  onSelectColor?.(ci);
-                  commitExcerpt(pendingExcerpt.text, pendingExcerpt.rects, ci, pendingExcerpt.kind);
-                }}
+                onClick={() => onSelectColor?.(ci)}
                 style={{
-                  width: 18,
-                  height: 18,
+                  width: 16,
+                  height: 16,
                   borderRadius: "50%",
-                  background: sw.base,
-                  border: activeColorIndex === ci ? "2px solid #FF80FF" : "1px solid rgba(255,255,255,0.4)",
+                  background: HIGHLIGHT_PALETTE[ci].base,
+                  border: activeColorIndex === ci ? "2px solid var(--primary-text)" : "0.5px solid rgba(0,0,0,0.2)",
                 }}
               />
-            );
-          })}
-          <div style={{ width: 1, height: 16, background: "rgba(255,255,255,0.22)" }} />
+            ))}
+          </div>
+          <div style={{ width: 0.5, height: 14, background: "var(--divider)" }} />
           <button
-            style={{ fontSize: 11.5, fontWeight: 600, color: "#6EB5FF" }}
-            onClick={() =>
-              commitExcerpt(
-                pendingExcerpt.text,
-                pendingExcerpt.rects,
-                activeColorIndex,
-                pendingExcerpt.kind
-              )
-            }
-          >
-            摘录
-          </button>
-          <button
-            style={{ fontSize: 11.5, color: "#D8D8D8" }}
-            onClick={() => {
-              const cloze = `{{c1::${pendingExcerpt.text}}}`;
-              commitExcerpt(cloze, pendingExcerpt.rects, activeColorIndex, pendingExcerpt.kind);
+            className="icon-btn"
+            style={{ width: 24, height: 24 }}
+            title="撤销最后一笔"
+            onClick={async () => {
+              const last = annotations[annotations.length - 1];
+              if (!last) return;
+              await api.deleteAnnotation(last.id);
+              setAnnotations((prev) => prev.slice(0, -1));
             }}
           >
-            挖空
-          </button>
-          <button style={{ color: "#AAA" }} onClick={() => setPendingExcerpt(null)}>
-            <X size={13} />
+            <Undo2 size={13} />
           </button>
         </div>
       )}
 
-      {/* Bottom Floating Page Progress Rail (matches hero-study-split.png) */}
+      {/* Existing Excerpt Action Popover (when clicking any existing highlight on PDF!) */}
+      {selectedExcerptHud && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: "fixed",
+            left: Math.max(16, Math.min(window.innerWidth - 360, selectedExcerptHud.x - 160)),
+            top: Math.max(56, selectedExcerptHud.y - 58),
+            background: "rgba(38, 40, 46, 0.96)",
+            color: "#FFFFFF",
+            borderRadius: 9,
+            padding: "7px 10px",
+            boxShadow: "var(--shadow-hud)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            zIndex: 620,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              style={{ fontSize: 11.5, color: "#D8DCE5", display: "inline-flex", alignItems: "center", gap: 3 }}
+              onClick={() => {
+                navigator.clipboard?.writeText(selectedExcerptHud.excerpt.text);
+                showToast("已复制摘录内容");
+                setSelectedExcerptHud(null);
+              }}
+            >
+              <Copy size={12} /> 复制
+            </button>
+            {selectedExcerptHud.excerpt.linkedNodeID && onFocusTopic && (
+              <button
+                style={{ fontSize: 11.5, color: "#6EB5FF", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 3 }}
+                onClick={() => {
+                  onFocusTopic(selectedExcerptHud.excerpt.linkedNodeID!);
+                  setSelectedExcerptHud(null);
+                }}
+              >
+                <Network size={12} /> 定位脑图
+              </button>
+            )}
+            <div style={{ width: 0.5, height: 14, background: "rgba(255,255,255,0.22)" }} />
+            <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              {QUICK_SWATCH_INDICES.map((ci) => (
+                <button
+                  key={ci}
+                  onClick={async () => {
+                    const updated = await api.updateExcerpt({
+                      ...selectedExcerptHud.excerpt,
+                      colorIndex: ci,
+                    });
+                    setExcerpts((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+                    setSelectedExcerptHud(null);
+                  }}
+                  style={{
+                    width: 15,
+                    height: 15,
+                    borderRadius: "50%",
+                    background: HIGHLIGHT_PALETTE[ci].base,
+                    border: selectedExcerptHud.excerpt.colorIndex === ci ? "2px solid #FFF" : "1px solid rgba(255,255,255,0.35)",
+                  }}
+                />
+              ))}
+            </div>
+            <div style={{ width: 0.5, height: 14, background: "rgba(255,255,255,0.22)" }} />
+            <button
+              style={{ color: "#FF7875", display: "inline-flex", alignItems: "center" }}
+              title="删除此摘录"
+              onClick={async () => {
+                await api.deleteExcerpt(selectedExcerptHud.excerpt.id);
+                setExcerpts((prev) => prev.filter((x) => x.id !== selectedExcerptHud.excerpt.id));
+                setSelectedExcerptHud(null);
+                showToast("已删除摘录");
+              }}
+            >
+              <Trash2 size={13} />
+            </button>
+            <button style={{ color: "#AAA" }} onClick={() => setSelectedExcerptHud(null)}>
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Excerpt Action HUD (dark capsule with Copy + 16-Color Palette + Excerpt + Cloze) */}
+      {pendingExcerpt && (
+        <div
+          style={{
+            position: "fixed",
+            left: Math.max(16, Math.min(window.innerWidth - 360, pendingExcerpt.screenX - 160)),
+            top: Math.max(56, pendingExcerpt.screenY - 56),
+            background: "rgba(40, 42, 48, 0.96)",
+            color: "#FFFFFF",
+            borderRadius: 9,
+            padding: "7px 10px",
+            boxShadow: "var(--shadow-hud)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            zIndex: 600,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+            <button
+              style={{ fontSize: 11.5, color: "#D8DCE5", display: "inline-flex", alignItems: "center", gap: 3 }}
+              onClick={() => {
+                navigator.clipboard?.writeText(pendingExcerpt.text);
+                showToast("已复制选中文本");
+                setPendingExcerpt(null);
+              }}
+            >
+              <Copy size={11.5} /> 复制
+            </button>
+            <div style={{ width: 0.5, height: 14, background: "rgba(255,255,255,0.22)" }} />
+            {QUICK_SWATCH_INDICES.map((ci) => {
+              const sw = HIGHLIGHT_PALETTE[ci];
+              return (
+                <button
+                  key={ci}
+                  title={`以${sw.name}摘录`}
+                  onClick={() => {
+                    onSelectColor?.(ci);
+                    commitExcerpt(pendingExcerpt.text, pendingExcerpt.rects, ci, pendingExcerpt.kind);
+                  }}
+                  style={{
+                    width: 17,
+                    height: 17,
+                    borderRadius: "50%",
+                    background: sw.base,
+                    border: activeColorIndex === ci ? "2px solid #FFFFFF" : "1px solid rgba(255,255,255,0.38)",
+                  }}
+                />
+              );
+            })}
+            <button
+              style={{ fontSize: 10.5, color: "#C5CBD6", padding: "0 3px" }}
+              title="展开全部 16 色"
+              onClick={() => setShowAll16Colors((v) => !v)}
+            >
+              16色
+            </button>
+            <div style={{ width: 0.5, height: 14, background: "rgba(255,255,255,0.22)" }} />
+            <button
+              style={{ fontSize: 11.5, fontWeight: 600, color: "#6EB5FF" }}
+              onClick={() =>
+                commitExcerpt(
+                  pendingExcerpt.text,
+                  pendingExcerpt.rects,
+                  activeColorIndex,
+                  pendingExcerpt.kind
+                )
+              }
+            >
+              摘录
+            </button>
+            <button
+              style={{ fontSize: 11.5, color: "#D8D8D8" }}
+              onClick={() => {
+                const cloze = `{{c1::${pendingExcerpt.text}}}`;
+                commitExcerpt(cloze, pendingExcerpt.rects, activeColorIndex, pendingExcerpt.kind);
+              }}
+            >
+              挖空
+            </button>
+            <button style={{ color: "#AAA" }} onClick={() => setPendingExcerpt(null)}>
+              <X size={13} />
+            </button>
+          </div>
+          {showAll16Colors && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 6, paddingTop: 4, borderTop: "0.5px solid rgba(255,255,255,0.16)" }}>
+              {HIGHLIGHT_PALETTE.map((sw, ci) => (
+                <button
+                  key={sw.name}
+                  title={sw.name}
+                  onClick={() => {
+                    onSelectColor?.(ci);
+                    commitExcerpt(pendingExcerpt.text, pendingExcerpt.rects, ci, pendingExcerpt.kind);
+                  }}
+                  style={{
+                    width: 18,
+                    height: 18,
+                    borderRadius: "50%",
+                    background: sw.base,
+                    border: activeColorIndex === ci ? "2px solid #FFF" : "1px solid rgba(255,255,255,0.35)",
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Bottom Floating Page Progress Rail (clickable `1 / 3` PageJumpPopover matching ReaderProgressRailView.swift!) */}
       {doc.pageCount > 1 && (
         <div
           style={{
@@ -1311,20 +1587,86 @@ export const DocumentReaderPane: React.FC<Props> = ({
             pointerEvents: "none",
           }}
         >
-          <div
-            style={{
-              padding: "2px 18px",
-              borderRadius: 7,
-              background: isDark ? "rgba(61, 63, 70, 0.95)" : "rgba(110, 114, 122, 0.94)",
-              color: "#FFFFFF",
-              fontSize: 11.5,
-              fontWeight: 500,
-              fontVariantNumeric: "tabular-nums",
-              boxShadow: "0 1px 4px rgba(0,0,0,0.18)",
-              pointerEvents: "auto",
-            }}
-          >
-            {currentPage + 1} / {doc.pageCount}
+          <div style={{ position: "relative", pointerEvents: "auto" }}>
+            {showPageJump && (
+              <div
+                style={{
+                  position: "absolute",
+                  bottom: 28,
+                  left: "50%",
+                  transform: "translateX(-50%)",
+                  width: 150,
+                  padding: 8,
+                  borderRadius: 8,
+                  background: "var(--card-elevated)",
+                  border: "0.5px solid var(--card-border)",
+                  boxShadow: "var(--shadow-popover)",
+                  display: "flex",
+                  gap: 6,
+                  alignItems: "center",
+                  zIndex: 60,
+                }}
+              >
+                <input
+                  autoFocus
+                  type="number"
+                  min={1}
+                  max={doc.pageCount}
+                  value={pageJumpInput}
+                  onChange={(e) => setPageJumpInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      const n = Math.max(1, Math.min(doc.pageCount, Number(pageJumpInput) || 1));
+                      setCurrentPage(n - 1);
+                      setShowPageJump(false);
+                    } else if (e.key === "Escape") {
+                      setShowPageJump(false);
+                    }
+                  }}
+                  placeholder={`1–${doc.pageCount}`}
+                  style={{
+                    width: 68,
+                    padding: "3px 6px",
+                    borderRadius: 5,
+                    border: "0.5px solid var(--divider)",
+                    background: "var(--subtle-surface)",
+                    color: "var(--primary-text)",
+                    fontSize: 12,
+                  }}
+                />
+                <button
+                  className="pill-btn primary"
+                  style={{ height: 24, fontSize: 11.5, padding: "0 8px" }}
+                  onClick={() => {
+                    const n = Math.max(1, Math.min(doc.pageCount, Number(pageJumpInput) || 1));
+                    setCurrentPage(n - 1);
+                    setShowPageJump(false);
+                  }}
+                >
+                  跳转
+                </button>
+              </div>
+            )}
+            <button
+              onClick={() => {
+                setPageJumpInput(String(currentPage + 1));
+                setShowPageJump((v) => !v);
+              }}
+              title="点击输入页码快速跳转"
+              style={{
+                padding: "2px 18px",
+                height: 22,
+                borderRadius: 6,
+                background: isDark ? "rgba(61, 63, 70, 0.95)" : "rgba(110, 114, 122, 0.94)",
+                color: "#FFFFFF",
+                fontSize: 11.5,
+                fontWeight: 500,
+                fontVariantNumeric: "tabular-nums",
+                boxShadow: "0 1px 4px rgba(0,0,0,0.18)",
+              }}
+            >
+              {currentPage + 1} / {doc.pageCount}
+            </button>
           </div>
           <div
             style={{

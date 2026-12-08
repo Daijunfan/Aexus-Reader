@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Copy, Download, FileCode2, Image as ImageIcon } from "lucide-react";
+import { ChevronDown, Copy, Download, Image as ImageIcon } from "lucide-react";
 import { api } from "../../api/tauri";
 import type { Sheet } from "../../types/aexus";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -9,6 +9,7 @@ interface Props {
   onSheetFromCode: (next: Sheet) => void;
   onCopyPng: () => void;
   onExportCode: (format: "markdown" | "mermaid") => void;
+  onToggleInspector?: () => void;
 }
 
 export const LiveCodeSplit: React.FC<Props> = ({
@@ -16,11 +17,13 @@ export const LiveCodeSplit: React.FC<Props> = ({
   onSheetFromCode,
   onCopyPng,
   onExportCode,
+  onToggleInspector,
 }) => {
   const { showToast } = useAexusStore();
   const [format, setFormat] = useState<"markdown" | "mermaid">("markdown");
   const [code, setCode] = useState("");
   const [synced, setSynced] = useState(true);
+  const [showTplMenu, setShowTplMenu] = useState(false);
   const [templates, setTemplates] = useState<
     { id: string; name: string; format: "markdown" | "mermaid"; code: string }[]
   >([]);
@@ -111,31 +114,61 @@ export const LiveCodeSplit: React.FC<Props> = ({
             </button>
           </div>
 
-          <select
-            value=""
-            onChange={(e) => {
-              const tpl = templates.find((t) => t.id === e.target.value);
-              if (tpl) {
-                setFormat(tpl.format);
-                handleCodeChange(tpl.code);
-              }
-            }}
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "var(--secondary-text)",
-              fontSize: 11.5,
-              cursor: "pointer",
-              maxWidth: 74,
-            }}
-          >
-            <option value="">示例</option>
-            {templates.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
+          <div style={{ position: "relative" }}>
+            <button
+              onClick={() => setShowTplMenu((v) => !v)}
+              style={{
+                height: 22,
+                padding: "0 6px",
+                borderRadius: 4,
+                color: "var(--secondary-text)",
+                fontSize: 11.5,
+                display: "flex",
+                alignItems: "center",
+                gap: 3,
+              }}
+            >
+              <span>示例</span>
+              <ChevronDown size={10} />
+            </button>
+            {showTplMenu && (
+              <div
+                style={{
+                  position: "absolute",
+                  top: 26,
+                  left: 0,
+                  width: 156,
+                  background: "var(--card-elevated)",
+                  border: "0.5px solid var(--card-border)",
+                  borderRadius: 8,
+                  boxShadow: "var(--shadow-popover)",
+                  padding: 5,
+                  zIndex: 600,
+                }}
+              >
+                {templates.map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => {
+                      setShowTplMenu(false);
+                      setFormat(t.format);
+                      handleCodeChange(t.code);
+                    }}
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "6px 8px",
+                      borderRadius: 5,
+                      fontSize: 11.5,
+                      color: "var(--primary-text)",
+                    }}
+                  >
+                    {t.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         <span
@@ -192,7 +225,9 @@ export const LiveCodeSplit: React.FC<Props> = ({
               fontSize: 12,
               lineHeight: "20px",
               fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
-              whiteSpace: "pre",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+              overflowWrap: "anywhere",
               overflow: "hidden",
               pointerEvents: "none",
             }}
@@ -226,7 +261,9 @@ export const LiveCodeSplit: React.FC<Props> = ({
               fontSize: 12,
               lineHeight: "20px",
               fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
-              whiteSpace: "pre",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+              overflowWrap: "anywhere",
               overflow: "auto",
             }}
           />
@@ -263,6 +300,15 @@ export const LiveCodeSplit: React.FC<Props> = ({
           >
             <ImageIcon size={11} /> PNG
           </button>
+          {onToggleInspector && (
+            <button
+              className="pill-btn subtle"
+              style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+              onClick={onToggleInspector}
+            >
+              格式 <ChevronDown size={10} />
+            </button>
+          )}
         </div>
         <button
           className="pill-btn subtle"

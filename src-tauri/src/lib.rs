@@ -25,10 +25,20 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
         .quit()
         .build()?;
 
-    // 2. 文件 (File)
+    // 2. 文件 (File) — includes Export StudySet submenu matching AexusMainMenuCommands.swift
+    let export_submenu = SubmenuBuilder::new(app, "导出学习集")
+        .item(&MenuItemBuilder::with_id("export.md", "导出到 Markdown / Obsidian (.md)…").build(app)?)
+        .item(&MenuItemBuilder::with_id("export.apkg", "导出卡片到 Anki (.apkg)…").build(app)?)
+        .item(&MenuItemBuilder::with_id("export.opml", "导出到 OPML 大纲 (.opml)…").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("export.xmind", "导出脑图工作簿 (.xmind)…").build(app)?)
+        .item(&MenuItemBuilder::with_id("export.svg", "导出矢量脑图 (.svg)…").build(app)?)
+        .item(&MenuItemBuilder::with_id("export.opkg", "导出开放学习包 (.opkg)…").build(app)?)
+        .build()?;
+
     let file_submenu = SubmenuBuilder::new(app, "文件")
         .item(
-            &MenuItemBuilder::with_id("file.new_study", "新建学习集…")
+            &MenuItemBuilder::with_id("file.new_study", "新建脑图笔记本…")
                 .accelerator("CmdOrCtrl+N")
                 .build(app)?,
         )
@@ -50,6 +60,8 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
                 .build(app)?,
         )
         .separator()
+        .item(&export_submenu)
+        .separator()
         .close_window()
         .build()?;
 
@@ -64,7 +76,21 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
         .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
         .build()?;
 
-    // 4. 显示 (View)
+    // 4. 显示 (View — includes 5 Color Themes matching AexusMainMenuCommands.swift:345-375!)
+    let theme_picker_submenu = SubmenuBuilder::new(app, "界面模板")
+        .item(&MenuItemBuilder::with_id("theme.lightWhite", "浅白").build(app)?)
+        .item(&MenuItemBuilder::with_id("theme.warmPaper", "暖纸").build(app)?)
+        .item(&MenuItemBuilder::with_id("theme.eyeGreen", "护眼绿").build(app)?)
+        .item(&MenuItemBuilder::with_id("theme.softGray", "柔灰").build(app)?)
+        .item(&MenuItemBuilder::with_id("theme.darkBlack", "暗黑").build(app)?)
+        .separator()
+        .item(
+            &MenuItemBuilder::with_id("theme.cycle", "切换界面模板")
+                .accelerator("CmdOrCtrl+Shift+T")
+                .build(app)?,
+        )
+        .build()?;
+
     let view_submenu = SubmenuBuilder::new(app, "显示")
         .item(
             &MenuItemBuilder::with_id("nav.documents", "文档")
@@ -92,6 +118,13 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
                 .build(app)?,
         )
         .separator()
+        .item(&theme_picker_submenu)
+        .item(
+            &MenuItemBuilder::with_id("study.toggle_inspector", "格式与骨架检查器")
+                .accelerator("CmdOrCtrl+I")
+                .build(app)?,
+        )
+        .item(&MenuItemBuilder::with_id("study.cycle_split", "切换四向分屏方向").build(app)?)
         .item(
             &MenuItemBuilder::with_id("view.toggle_sidebar", "显示 / 隐藏左侧栏")
                 .accelerator("CmdOrCtrl+\\")
@@ -107,53 +140,50 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
         .separator()
         .item(&MenuItemBuilder::with_id("study.add_boundary", "添加分组外框").build(app)?)
         .item(&MenuItemBuilder::with_id("study.add_summary", "添加分支概要").build(app)?)
-        .item(&MenuItemBuilder::with_id("study.add_relationship", "添加关系连线").build(app)?)
-        .separator()
-        .item(
-            &MenuItemBuilder::with_id("study.toggle_inspector", "格式与骨架检查器")
-                .accelerator("CmdOrCtrl+I")
-                .build(app)?,
-        )
-        .item(&MenuItemBuilder::with_id("study.cycle_split", "切换四向分屏方向").build(app)?)
+        .item(&MenuItemBuilder::with_id("study.add_relationship", "添加跨节点联系").build(app)?)
         .build()?;
 
     // 6. 复习与搜索 (Review & Search)
     let review_submenu = SubmenuBuilder::new(app, "复习与搜索")
         .item(
-            &MenuItemBuilder::with_id("search.omni", "全局全文闪搜")
+            &MenuItemBuilder::with_id("search.omni", "全库闪搜")
                 .accelerator("CmdOrCtrl+K")
                 .build(app)?,
         )
         .separator()
         .item(&MenuItemBuilder::with_id("review.start_all", "开始 FSRS 科学复习").build(app)?)
-        .build()?;
-
-    // 7. 主题 (Theme)
-    let theme_submenu = SubmenuBuilder::new(app, "主题")
-        .item(&MenuItemBuilder::with_id("theme.lightWhite", "浅白").build(app)?)
-        .item(&MenuItemBuilder::with_id("theme.warmPaper", "暖纸").build(app)?)
-        .item(&MenuItemBuilder::with_id("theme.eyeGreen", "护眼绿").build(app)?)
-        .item(&MenuItemBuilder::with_id("theme.softGray", "柔灰").build(app)?)
-        .item(&MenuItemBuilder::with_id("theme.darkBlack", "暗黑").build(app)?)
         .separator()
         .item(
-            &MenuItemBuilder::with_id("theme.cycle", "轮换护眼主题")
-                .accelerator("CmdOrCtrl+Shift+T")
+            &MenuItemBuilder::with_id("help.shortcuts", "快捷键指南")
+                .accelerator("CmdOrCtrl+/")
                 .build(app)?,
         )
+        .build()?;
+
+    // 7. 主题 (MindMap Topic — matches AexusMindApp.swift:434-472!)
+    let topic_submenu = SubmenuBuilder::new(app, "主题")
+        .item(&MenuItemBuilder::with_id("study.add_sibling", "新建同级主题").build(app)?)
+        .item(&MenuItemBuilder::with_id("study.add_child", "新建子主题").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("study.add_relationship", "联系").build(app)?)
+        .item(&MenuItemBuilder::with_id("study.add_boundary", "外框").build(app)?)
+        .item(&MenuItemBuilder::with_id("study.add_summary", "概要").build(app)?)
         .build()?;
 
     // 8. 思维导图 (MindMap Modes)
     let mind_modes_submenu = SubmenuBuilder::new(app, "思维导图")
         .item(&MenuItemBuilder::with_id("mind.mode_map", "思维导图画布").build(app)?)
-        .item(&MenuItemBuilder::with_id("mind.mode_code", "Markdown / Mermaid 实时代码").build(app)?)
         .item(&MenuItemBuilder::with_id("mind.mode_outline", "大纲视图").build(app)?)
         .item(&MenuItemBuilder::with_id("mind.mode_tasks", "任务看板").build(app)?)
+        .item(
+            &MenuItemBuilder::with_id("mind.mode_code", "Markdown / Mermaid 实时代码")
+                .accelerator("CmdOrCtrl+M")
+                .build(app)?,
+        )
         .build()?;
 
-    // 9. 窗口 (Window)
+    // 9. 窗口 (Window — never hijacks Cmd+M!)
     let window_submenu = SubmenuBuilder::new(app, "窗口")
-        .item(&PredefinedMenuItem::minimize(app, Some("最小化窗口"))?)
         .item(&PredefinedMenuItem::maximize(app, Some("缩放窗口"))?)
         .build()?;
 
@@ -176,7 +206,7 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
         .item(&view_submenu)
         .item(&mind_submenu)
         .item(&review_submenu)
-        .item(&theme_submenu)
+        .item(&topic_submenu)
         .item(&mind_modes_submenu)
         .item(&window_submenu)
         .item(&help_submenu)
