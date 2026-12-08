@@ -1,0 +1,94 @@
+name: Release (macOS DMG & Windows MSI/EXE)
+
+on:
+  push:
+    tags:
+      - "v4.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: darwin
+            arch: arm64
+            target_label: macOS-arm64
+          - os: windows-latest
+            platform: win32
+            arch: x64
+            target_label: Windows-x64
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Fetch platform PDFium binary
+        run: node scripts/fetch-pdfium.mjs ${{ matrix.platform }} ${{ matrix.arch }}
+
+      - name: Build Tauri installers (macOS DMG / Windows MSI & NSIS EXE)
+        run: npx tauri build
+
+      - name: Build dual CLIs (aexus-reader & aexus-mind)
+        run: cargo build --release --bin aexus-reader --bin aexus-mind
+
+      - name: Stage release artifacts
+        shell: bash
+        run: |
+          mkdir -p release-artifacts
+          if [ "${{ matrix.platform }}" = "darwin" ]; then
+            cp target/release/bundle/dmg/*.dmg "release-artifacts/Aexus-Reader-cross-${{ matrix.target_label }}.dmg"
+            tar -czf "release-artifacts/aexus-cli-${{ matrix.target_label }}.tar.gz" -C target/release aexus-reader aexus-mind
+          else
+            cp target/release/bundle/msi/*.msi "release-artifacts/Aexus-Reader-cross-${{ matrix.target_label }}.msi"
+            cp target/release/bundle/nsis/*-setup.exe "release-artifacts/Aexus-Reader-cross-${{ matrix.target_label }}-setup.exe"
+            pwsh -Command "Compress-Archive -Path target/release/aexus-reader.exe,target/release/aexus-mind.exe -DestinationPath release-artifacts/aexus-cli-${{ matrix.target_label }}.zip"
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aexus-reader-${{ matrix.target_label }}
+          path: release-artifacts/*
+
+  publish:
+    needs: build-release
+    if: startsWith(github.ref, 'refs/tags/v4.')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist-all
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist-all/*

@@ -1,0 +1,62 @@
+name: CI (macOS & Windows)
+
+on:
+  push:
+    branches: [v4]
+  pull_request:
+    branches: [v4]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: darwin
+            arch: arm64
+          - os: windows-latest
+            platform: win32
+            arch: x64
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Brand & path hygiene check
+        run: npm run check:brand
+
+      - name: Fetch platform PDFium binary
+        run: node scripts/fetch-pdfium.mjs ${{ matrix.platform }} ${{ matrix.arch }}
+
+      - name: TypeScript check & production frontend build
+        run: npm run build
+
+      - name: Run Rust workspace unit & integration tests
+        run: cargo test --workspace
+
+      - name: Build dual CLIs & run selftest
+        shell: bash
+        run: |
+          cargo build --release --bin aexus-reader --bin aexus-mind
+          ./target/release/aexus-reader selftest --json
+          ./target/release/aexus-mind skeletons --json

@@ -1,0 +1,38 @@
+{
+  "name": "aexus-reader",
+  "private": true,
+  "version": "4.0.0",
+  "description": "Aexus Reader v4 — Cross-Platform Deep Reading, Multi-Skeleton Mind Map, Live Code & FSRS v5 Study Workbench",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "fetch-pdfium": "node scripts/fetch-pdfium.mjs",
+    "test:rust": "cargo test --workspace",
+    "check:brand": "node scripts/check-brand-hygiene.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@tauri-apps/plugin-fs": "^2.2.0",
+    "@tauri-apps/plugin-shell": "^2.2.0",
+    "katex": "^0.16.21",
+    "lucide-react": "^0.469.0",
+    "marked": "^15.0.6",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.7",
+    "@types/katex": "^0.16.7",
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.0.2",
+    "@types/react-dom": "^19.0.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6"
+  }
+}

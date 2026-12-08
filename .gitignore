@@ -22,3 +22,9 @@ src-tauri/gen/
 *.sqlite-wal
 *.sqlite-shm
 *.log
+
+# Downloaded native PDFium binaries (fetched automatically by scripts/fetch-pdfium.mjs)
+src-tauri/resources/pdfium/*.dylib
+src-tauri/resources/pdfium/*.dll
+src-tauri/resources/pdfium/*.so
+
