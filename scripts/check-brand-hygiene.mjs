@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const IGNORE_DIRS = new Set([".git", "node_modules", "target", "dist", "gen", ".vite", "icons"]);
+const IGNORE_DIRS = new Set([".git", "Discussion", "node_modules", "target", "dist", "gen", ".vite", "icons"]);
 const ALLOWED_EXT_CONTEXT = [
   /\.xmind\b/i,
   /\.marginnotes\b/i,
@@ -27,17 +27,19 @@ function scan(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (IGNORE_DIRS.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
-    const rel = path.relative(ROOT, full);
+    const rel = path.relative(ROOT, full).split(path.sep).join("/");
     if (entry.isDirectory()) {
       scan(full);
       continue;
     }
-    if (rel === "scripts/check-brand-hygiene.mjs" || rel.endsWith(".png") || rel.endsWith(".icns") || rel.endsWith(".ico") || rel.endsWith(".dylib") || rel.endsWith(".dll")) {
+    if (rel === "scripts/check-brand-hygiene.mjs" || rel.endsWith(".png") || rel.endsWith(".icns") || rel.endsWith(".ico") || /\.(?:pdf|epub|apkg|opkg|zip)$/i.test(rel) || rel.endsWith(".dylib") || rel.endsWith(".dll")) {
       continue;
     }
     let text;
     try {
-      text = fs.readFileSync(full, "utf8");
+      const bytes = fs.readFileSync(full);
+      if (bytes.subarray(0, 8192).includes(0)) continue;
+      text = bytes.toString("utf8");
     } catch {
       continue;
     }

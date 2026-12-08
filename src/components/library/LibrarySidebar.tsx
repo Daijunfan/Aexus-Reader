@@ -1,0 +1,87 @@
+import { useState, type ReactNode, type MouseEvent } from "react";
+import { ChevronDown, ChevronRight, Folder, Folders, HardDrive, Hash, History, Menu, MoreHorizontal, PanelLeft, Plus, Trash2 } from "lucide-react";
+import { LibraryGlyph } from "./LibraryGlyph";
+import { useText } from "../../store/i18n";
+import { useAexusStore, type AppRoute } from "../../store/useAexusStore";
+import type { CategoryFolder, LibraryCategory } from "../../types/aexus";
+export type LibSection = Extract<AppRoute,{kind:"library"}>["section"];
+
+interface Props {
+  categories:LibraryCategory[];
+  section: LibSection; menuOpen:boolean; toggle: () => void; showMenu: (anchor: DOMRect) => void;
+  nav: (section: LibSection, folder?: string | null, tag?: string) => void;
+  newCategory:(parentName:string|null)=>void; categoryMenu:(parentName:string,anchor:DOMRect)=>void; newFolder: () => void; folderMenu: (id: string, rect: DOMRect) => void; onMove: (docId:string, folderId:string) => void;
+}
+export function LibrarySidebar({ section, categories, menuOpen, toggle, showMenu, nav, newFolder, newCategory, categoryMenu, folderMenu, onMove }: Props) {
+  const t = useText();
+  const { platform, folders, activeFolderId, activeTag, studySets, documents, stats, setRoute } = useAexusStore();
+  const [fold, setFold] = useState({ recent:false, folders:false, tags:false });
+  const [closed, setClosed] = useState<string[]>([]);
+  const recent = studySets.filter(s => !s.isTrashed).sort((a,b) => b.updatedAt - a.updatedAt).slice(0,2);
+  const trash = documents.filter(d => d.isTrashed).length + studySets.filter(s => s.isTrashed).length;
+  const counts = stats?.tagCounts ?? {};
+  const names = new Set([...Object.keys(counts),...categories.map(category=>category.name)]);
+  const parents = new Map(categories.map(category=>[category.name,category.parentName]));
+  const children = new Map<string|null,string[]>();
+  for(const name of [...names].sort((a,b)=>a < b ? -1 : a > b ? 1 : 0)){
+    const candidate = parents.get(name);
+    const parent = candidate && names.has(candidate) && candidate !== name ? candidate : null;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(name); children.set(parent,siblings);
+  }
+  const tags:{name:string;depth:number}[]=[];
+  const seen = new Set<string>();
+  function addTag(name:string,depth:number) {
+    if(seen.has(name))return;
+    seen.add(name);tags.push({name,depth});
+    for(const child of children.get(name) ?? []) addTag(child,depth+1);
+  }
+  for(const name of children.get(null) ?? []) addTag(name,0);
+  for(const name of names) if(!seen.has(name)) addTag(name,0);
+  const row = (title:string, icon:ReactNode, action:()=>void, active=false, depth=0, count?:number, controlId?:string, context?:(event:MouseEvent<HTMLElement>)=>void, indent=depth ? 32+(depth-1)*14 : 20) =>
+    <button type="button" key={controlId ?? title} data-control-id={controlId} className={"al-nav-row" + (active ? " al-active" : "")} aria-current={active ? "page" : undefined} style={{paddingLeft:indent}} onClick={action} onContextMenu={context}><span>{icon}</span><b>{title}</b>{count !== undefined && <small>{count}</small>}</button>;
+  function folderRows(parent: string | null, ancestors: Set<string>): ReactNode {
+    return folders.filter(f => (f.parentID ?? null) === parent && !ancestors.has(f.id)).map((f: CategoryFolder) => {
+      const hasChildren = folders.some(child => child.parentID === f.id);
+      const expanded = !closed.includes(f.id);
+      return <div key={f.id} data-library-folder={f.id} onDragOver={e => { if (e.dataTransfer.types.includes("application/x-aexus-document")) e.preventDefault(); }}
+        onDrop={e => { const id=e.dataTransfer.getData("application/x-aexus-document"); if(id){e.preventDefault(); e.stopPropagation(); onMove(id,f.id);} }}
+        onContextMenu={e => { e.preventDefault(); e.stopPropagation(); folderMenu(f.id,new DOMRect(e.clientX,e.clientY,0,0)); }}>
+        <div className="al-folder-row" style={{paddingLeft:14 + ancestors.size*14}}>{hasChildren && <button className="al-icon" aria-label={f.name} aria-expanded={expanded} onClick={() => setClosed(expanded ? [...closed,f.id] : closed.filter(id => id !== f.id))}>{expanded ? <ChevronDown/> : <ChevronRight/>}</button>}
+        <button className={"al-nav-row" + (section === "documents" && activeFolderId === f.id ? " al-active" : "")} onClick={() => nav("documents",f.id)}><span><LibraryGlyph name="folder" size={15}/></span><b>{f.name}</b></button></div>
+        {hasChildren && expanded && folderRows(f.id,new Set([...ancestors,f.id]))}
+      </div>;
+    });
+  }
+  function selectCategory(name:string) {
+    const base:LibSection = section === "studySets" || section === "review" ? section : "documents";
+    if(activeTag === name){nav(base);return;}
+    if(base !== "review"){nav(base,null,name);return;}
+    const descendants=new Set([name]);
+    for(const parent of descendants) for(const child of children.get(parent) ?? []) descendants.add(child);
+    const hasDocument=documents.some(record=>!record.isTrashed && record.tags.some(tag=>descendants.has(tag)));
+    nav(hasDocument ? "documents" : "studySets",null,name);
+  }
+  function disclosure(key: keyof typeof fold, label:string) {
+    return <button className="al-disclosure" data-control-id={{recent:"reader.sidebar.row.recent", folders:"reader.sidebar.section.folders", tags:"reader.sidebar.section.tags"}[key]} aria-expanded={!fold[key]} onClick={() => setFold({...fold,[key]:!fold[key]})}>{fold[key] ? <ChevronRight size={13}/> : <ChevronDown size={13}/>} {label}</button>;
+  }
+  return <aside className="al-sidebar" data-control-id="reader.library.sidebar">
+    {platform === "macos" && <div className="al-safe" data-tauri-drag-region/>}
+    <div className="al-nav-head" data-tauri-drag-region><button className="al-icon" data-control-id="reader.sidebar.toggle" aria-label={t("收起侧栏","Hide sidebar")} onClick={toggle}><PanelLeft/></button><button className="al-icon" data-control-id="reader.sidebar.libraryMenu" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={t("文库菜单","Library menu")} onClick={e => showMenu(e.currentTarget.getBoundingClientRect())}><Menu/></button></div>
+    <nav aria-label={t("资料库","Library")}><h2>{t("学习集","Study sets")}</h2>
+      {row(t("学习集库","Study set library"),<LibraryGlyph name="study"/>,() => nav("studySets"),section === "studySets",0,undefined,"reader.sidebar.row.studysets")}
+      {recent.length > 0 && <>{disclosure("recent",t("最近","Recent"))}{!fold.recent && recent.map(s => row(s.title,<LibraryGlyph name="study" size={15}/>,() => setRoute({kind:"study",studySetId:s.id}),false,1))}</>}
+      <h2>{t("文档","Documents")}</h2>{row(t("分类","Categories"),<LibraryGlyph name="document"/>,() => nav("documents"),section === "documents" && !activeFolderId && !activeTag,0,undefined,"reader.sidebar.row.documents")}
+      <div className="al-nav-section">{disclosure("folders",t("文件夹","Folders"))}<button className="al-icon" data-control-id="reader.sidebar.folder.createButton" aria-label={t("新建文件夹","New folder")} onClick={newFolder}><Plus size={14}/></button><button className="al-icon" aria-label={t("文件夹操作","Folder actions")} onClick={e => { if(activeFolderId) folderMenu(activeFolderId,e.currentTarget.getBoundingClientRect()); else showMenu(e.currentTarget.getBoundingClientRect()); }}><MoreHorizontal size={14}/></button></div>
+      {!fold.folders && folderRows(null,new Set())}
+      <h2 className="al-review-label">{t("复习","Review")}</h2>{row(t("复习卡片组","Review decks"),<LibraryGlyph name="review"/>,() => nav("review"),section === "review",0,undefined,"reader.sidebar.row.review")}
+      <hr/>{row(t("版本库","Version history"),<History/>,() => nav("versions"),section === "versions",0,undefined,"library.sidebar.versions")}{row(t("备份与恢复","Backup and restore"),<HardDrive/>,() => nav("backup"),section === "backup",0,undefined,"library.sidebar.backups")}
+      {(trash > 0 || section === "trash") && row(t("回收站","Trash"),<Trash2/>,() => nav("trash"),section === "trash",0,trash,"reader.sidebar.row.trash")}
+      <div className="al-nav-section al-tag-head">{disclosure("tags",t("标签","Tags"))}<button className="al-icon" data-control-id="library.category.createButton" aria-label={t("新建分类","New category")} onClick={()=>{setFold({...fold,tags:false});newCategory(null);}}><Plus size={12}/></button>{activeTag && <button className="al-clear-category" onClick={()=>selectCategory(activeTag)}>{t("清除","Clear")}</button>}</div>
+      {!fold.tags && !tags.length && <div className="al-no-categories"><Hash size={15}/>{t("暂无标签","No tags")}</div>}
+      {!fold.tags && tags.map(({name,depth}) => row(name,<Hash size={14.5}/>,() => selectCategory(name),activeTag === name,depth,counts[name] ?? 0,undefined,event=>{
+        event.preventDefault();categoryMenu(name,new DOMRect(event.clientX,event.clientY,0,0));
+      },20+Math.min(depth,12)*12))}
+    </nav>
+  </aside>;
+}

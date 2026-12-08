@@ -1,1771 +1,750 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Bookmark,
-  BookOpen,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  FileText,
-  FoldVertical,
-  Highlighter,
-  Layers,
-  List,
-  MessageSquarePlus,
-  Network,
-  PanelRight,
-  PenTool,
-  Play,
-  ScanText,
-  Scissors,
-  Trash2,
-  Undo2,
-  X,
-} from "lucide-react";
-import { marked } from "marked";
-import katex from "katex";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import type { ReactNode } from "react";
+import { Bookmark, BookOpen, Check, ChevronDown, Copy, FileText, Layers, Link2, List, Minus, Plus, Trash2, X } from "lucide-react";
 import { api } from "../../api/tauri";
+import { finishPresentation } from "../../store/presentationAck";
+import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
-import {
-  HIGHLIGHT_PALETTE,
-  QUICK_SWATCH_INDICES,
-  type AexusDocument,
-  type CodablePoint,
-  type CodableRect,
-  type Excerpt,
-  type PageAnnotation,
-  type ParsedEpub,
-  type PdfExtendedNote,
-  type PdfRenderedTile,
-  type PdfTextSpan,
-  type ReaderToolMode,
-} from "../../types/aexus";
+import { HIGHLIGHT_PALETTE } from "../../types/aexus";
+import type { AexusDocument, CodableRect, Excerpt, PageAnnotation, ParsedEpub, PdfExtendedNote, ReaderToolMode } from "../../types/aexus";
+import { NotePaper, type PaperNote } from "./NotePaper";
+import type { OrganizerMode,SourcePageSelection } from "./virtualPageOrder";
+import { VirtualPages } from "./VirtualPages";
+import { dispatchLiveCommand, useLiveCommands } from "../../store/liveCommands";
+import { joinedSourceRects, readJumpRect, resolveSourcePage, visibleSource } from "./readerSourceJump";
+import { projectQuotes } from "./pageGeometry";
+import { readerFrame, useReaderLiveControls } from "./readerLiveControls";
+import { displayForFormat, moveTextViewport, persistReaderDisplay, useTextPageWheel, type ReaderDisplay as Display } from "./readerDisplay";
+import { ReaderSheet } from "./ReaderSheet";
+import { PdfScrollbars } from "./PdfScrollbars";
+import { scrollToReaderSheet } from "./readerContinuousViewport";
+import { updateStudy } from "../study/StudyControls";
+import { useExcerptToolbar } from "./excerptToolbar";
+import { ReaderPenBox } from "./ReaderPenBox";
+import { ReaderProgressRail } from "./ReaderProgressRail";
+import { ReaderNavigator } from "./ReaderNavigator";
+import { ReaderArticle } from "./ReaderArticle";
+import type { ExcerptDraft } from "./ReaderPage";
+import { editDocument,savePosition,waitForReaderWrites } from "./readerPersistence";
+import "./ReaderPane.css";
 
+export interface DirectReaderActions {
+  navigatorOpen:boolean; navigatorTab:number; penOpen:boolean; displayOpen:boolean;
+  toggleNavigator:()=>void; selectNavigatorTab:(index:number)=>void;
+  togglePen:()=>void; toggleDisplay:()=>void;
+}
 interface Props {
-  document: AexusDocument;
-  studySetId: string;
-  toolMode: ReaderToolMode;
-  activeColorIndex: number;
-  initialPage?: number;
-  jumpRequest?: { pageIndex: number; excerptId?: string; nonce: number } | null;
-  onExcerptCreated?: (ex: Excerpt, linkedTopicId?: string | null) => void;
-  onSelectColor?: (idx: number) => void;
-  onDocumentUpdated?: (doc: AexusDocument) => void;
-  targetParentTopicId?: string | null;
-  sheetIndex?: number;
-  headerCenter?: React.ReactNode;
-  headerRightExtra?: React.ReactNode;
-  onFocusTopic?: (topicId: string) => void;
+  role?:"primary"|"reference";
+  document:AexusDocument; studySetId:string; toolMode:ReaderToolMode; activeColorIndex:number;
+  initialPage?:number; jumpRequest?:{pageIndex:number;excerptId?:string;rects?:CodableRect[];mediaRange?:{startMs:number;endMs:number}|null;sourceDocumentId?:string;nonce:number}|null;
+  committedExcerpts?:ReadonlyMap<string,Excerpt>;
+  onExcerptChanged?:()=>void | Promise<void>;
+  onExcerptCreated?:(item:Excerpt,linkedTopicId?:string|null)=>void;
+  onToolChange?:(tool:ReaderToolMode)=>void;
+  onSelectColor?:(index:number)=>void; onDocumentUpdated?:(doc:AexusDocument)=>void;
+  targetParentTopicId?:string|null; sheetIndex?:number; headerCenter?:ReactNode;headerRightExtra?:ReactNode;
+  directToolbar?:(actions:DirectReaderActions)=>ReactNode;
+  directMoreItems?:(dismiss:()=>void)=>ReactNode;
+  controlsBelowHeader?:ReactNode;immersive?:boolean;onFocusTopic?:(id:string)=>void;
+  getInsertionTarget?:()=>{sheetIndex:number;topicId:string|null};
+  getFocusedTopicId?:()=>string|null;
+  autoAddToMindMap?:boolean;beforeCreateExcerpt?:()=>Promise<boolean>;
+}
+export function supportedReaderTools(format:AexusDocument["format"]):ReaderToolMode[]{
+  if(format==="media")return [];
+  const tools:ReaderToolMode[]=["hand","selectText","extendNote","pen","highlighter","eraser","shapeRect","shapeArrow","textbox"];
+  return format==="pdf"||format==="image"?[...tools,"rectExcerpt","lassoExcerpt","ocrBox"]:tools;
+}
+export function DocumentReaderPane(props:Props) {
+  return <ReaderSession key={(props.role??"primary")+"|"+props.studySetId+"|"+props.document.id} {...props}/>;
+}
+// A study recolor transaction increments each affected excerpt's updatedAt. A delayed
+// page read must not restore an older color or replace a newer reader-side edit.
+function currentExcerpt(row:Excerpt,committed?:ReadonlyMap<string,Excerpt>) {
+  const saved=committed?.get(row.id);
+  return saved && saved.studySetID===row.studySetID && saved.documentID===row.documentID && saved.updatedAt>row.updatedAt ? saved : row;
+}
+type Menu="display"|"pen"|"jump"|null;
+const bounded=(page:number,count:number)=>Math.max(0,Math.min(Math.max(0,count-1),Math.trunc(page)||0));
+function ReaderSession(props:Props){
+  const t=useText(), {document:input,studySetId:study,toolMode,activeColorIndex:color}=props;
+  const [doc,setDoc]=useState(input);
+  useEffect(()=>{setDoc(prev=>prev.updatedAt>input.updatedAt?prev:input);},[input]);
+  const [page,setPage]=useState(()=>bounded(props.initialPage??doc.currentPage,doc.virtualPDF?.pages.length??doc.pageCount));
+  const [paperWidth,setPaperWidth]=useState<number>(0),[viewportWidth,setViewportWidth]=useState(0);
+  const [zoom,setZoom]=useState(1);
+  const pendingBox=useRef<{id:string;open:boolean}|null>(null);
+  const [boxVersion,refreshBox]=useState(0);
+  const [menu,setMenu]=useState<Menu>(null),[nav,setNav]=useState(false);
+  const [error,setError]=useState(""),[reload,setReload]=useState(0),[contentReady,setContentReady]=useState(doc.format==="pdf");
+  const [navTab,setNavTab]=useState(0);
+  const [contentGeneration,setContentGeneration]=useState(-1),[rowsGeneration,setRowsGeneration]=useState(-1);
+  const reloadError=useRef<{generation:number;reason:unknown}|null>(null),reloading=useRef(false);
+  const persistedNote=useRef<PaperNote|null>(null);
+  function openSavedNote(value:PaperNote){persistedNote.current=value;setNote(value);}
+  function failRead(generation:number,reason:unknown){reloadError.current={generation,reason};report(reason);}
+  const [epub,setEpub]=useState<ParsedEpub|null>(null),[source,setSource]=useState("");
+  const [storedExcerpts,setExcerpts]=useState<Excerpt[]>([]),[ink,setInk]=useState<PageAnnotation[]>([]),[notes,setNotes]=useState<PdfExtendedNote[]>([]);
+  const [loaded,setLoaded]=useState(false);
+  const [draft,setDraft]=useState<ExcerptDraft|null>(null),[storedPick,setPick]=useState<Excerpt|null>(null);
+  const excerpts=useMemo(()=>props.committedExcerpts ? storedExcerpts.map(row=>currentExcerpt(row,props.committedExcerpts)) : storedExcerpts,[storedExcerpts,props.committedExcerpts]);
+  const pick=storedPick ? currentExcerpt(storedPick,props.committedExcerpts) : null;
+  const hud=useRef<HTMLElement>(null),[fullPalette,setFullPalette]=useState(false),[moreExcerpt,setMoreExcerpt]=useState(false);
+  const [storedFocus,setFocus]=useState<{page:number;rects:CodableRect[];nonce:number;colorIndex?:number}|null>(null);
+  const liveJump=useRef(false);
+  const [conflict,setConflict]=useState<{id:string;latest?:PdfExtendedNote}|null>(null);
+  const [note,setNote]=useState<PaperNote|null>(null),[fold,setFold]=useState(false);
+  const [active,setActive]=useState<string|undefined>(props.jumpRequest?.excerptId);
+  const focus=useMemo(()=>{
+    const row=storedFocus && active ? excerpts.find(item=>item.id===active) : undefined;
+    return storedFocus && row && row.colorIndex!==storedFocus.colorIndex ? {...storedFocus,colorIndex:row.colorIndex} : storedFocus;
+  },[active,excerpts,storedFocus]);
+  const [clipStart,setClipStart]=useState<number|null>(null);
+  const [virtual,setVirtual]=useState<{mode:OrganizerMode;selection?:SourcePageSelection}|null>(null),[virtualDirty,setVirtualDirty]=useState(false);
+  const [textbox,setTextbox]=useState<PageAnnotation|null>(null);
+  const [busy,setBusy]=useState(false),busyRef=useRef(false),alive=useRef(true);
+  const [mediaDuration,setMediaDuration]=useState(0);
+  const root=useRef<HTMLElement>(null),port=useRef<HTMLDivElement>(null),media=useRef<HTMLMediaElement>(null);
+  const clipPlayback=useRef<{startMs:number;endMs:number}|null>(null), lastMediaCheckpoint=useRef(0);
+  const mediaSeek=useRef<number|null>(doc.mediaPositionMilliseconds??null);
+  const anchor=useRef<string|undefined>(undefined);
+  const settings=useAexusStore(s=>s.settings),setSetting=useAexusStore(s=>s.setSetting);
+  const mode=displayForFormat(doc.format,settings["reader.display-mode"]??settings["reader.display_mode"]);
+  const continuousSpread=doc.format==="pdf" && mode==="continuous" && (settings["reader.two-page-continuous"]??settings["reader.two_page_continuous"])==="true";
+  const penWidth=toolMode==="highlighter"?Number(settings["reader.highlighter-width"])||14:Number(settings["reader.pen-width"])||2.6;
+  const currentStudy=useAexusStore(s=>s.studySets.find(st=>st.id===study));
+  useEffect(()=>{setFullPalette(false);setMoreExcerpt(false);},[pick?.id,draft]);
+  useExcerptToolbar(root,hud,pick?.id,pick?.pageIndex??draft?.page,(pick??draft)?.rects[0],fullPalette||moreExcerpt);
+  const toast=useAexusStore(s=>s.showToast);
+  const count=doc.format==="epub"&&epub?epub.chapters.length:doc.format==="markdown"||doc.format==="image"||doc.format==="media"?1:doc.virtualPDF?.pages.length??doc.pageCount;
+  const textSize=Math.max(10,Math.min(40,Number(settings["reader.epub-font-size"]??settings["reader.epub_font_size"])||16));
+  const leading=Math.max(1,Math.min(2.4,Number(settings["reader.epub-line-spacing"]??settings["reader.epub_line_spacing"])||1.5));
+  const report=useCallback((reason:unknown)=>{if(alive.current)setError(reason instanceof Error?reason.message:String(reason));},[]);
+  useLayoutEffect(()=>{
+    const el=port.current;if(!el)return;
+    const measure=()=>setViewportWidth(doc.format==="pdf"?el.getBoundingClientRect().width:el.clientWidth);
+    measure();
+    const observer=new ResizeObserver(measure);observer.observe(el);return()=>observer.disconnect();
+  },[doc.format]);
+  useLayoutEffect(()=>{
+    const viewport=port.current;
+    if(!viewport || !contentReady || (doc.format!=="pdf"&&doc.format!=="epub")) return;
+    if(mode!=="continuous"){
+      viewport.scrollTo({left:0,top:0,behavior:"instant"});
+      return;
+    }
+    scrollToReaderSheet(viewport,page);
+  },[mode,continuousSpread,contentReady,doc.id]);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+  const change=async(fn:(d:AexusDocument)=>AexusDocument)=>{
+    try{const updated=await editDocument(doc.id,fn);
+      if(alive.current){setDoc(updated);props.onDocumentUpdated?.(updated);}
+    }catch(e){report(e);}
+  };
+  useEffect(()=>{
+    let current=true;if(!reload){setError("");setContentReady(doc.format==="pdf");}
+    async function load(){
+      if(doc.format==="epub"){const value=await api.getEpubContent(doc.id);if(current)setEpub(value);}
+      else if(doc.format==="markdown"){const value=await api.getMarkdownContent(doc.id);if(current)setSource(value);}
+      else if(doc.format==="media"){if(!doc.filePath)throw new Error(t("媒体没有可读取的文件路径","The media file path is missing"));if(current)setSource(convertFileSrc(doc.filePath));}
+      else if(doc.format==="image"){
+        if(!doc.filePath)throw new Error(t("图像没有可读取的文件路径","The image file path is missing"));
+        const url=new URL(convertFileSrc(doc.filePath));if(reload)url.searchParams.set("readerReload",String(reload));if(current)setSource(url.href);
+      }
+      if(current){setContentReady(true);setContentGeneration(reload);}
+    }
+    void load().catch(e=>{if(current)failRead(reload,e);});
+    return()=>{current=false;};
+  },[doc.id,doc.format,doc.filePath,reload,report]);
+  useEffect(()=>{
+    let current=true;if(!reload)setLoaded(false);
+    const load=async()=>{
+      const [items,annotations,pageNotes]=await Promise.all([
+        api.listExcerpts(study,doc.id),api.listAnnotations(study,doc.id,null),api.listExtendedNotes(study,doc.id)]);
+      if(current){
+        setExcerpts(items);setInk(annotations);setNotes(pageNotes);setLoaded(true);
+        setPick(old=>old?items.find(e=>e.id===old.id)??null:old);
+        const baseline=persistedNote.current;
+        if(baseline&&baseline.revision>0){
+          const fresh=pageNotes.find(n=>n.id===baseline.id)??null;
+          setNote(old=>old===baseline?fresh:old);persistedNote.current=fresh;
+        }
+        setRowsGeneration(reload);
+      }
+    };
+    void load().catch(e=>{if(current)failRead(reload,e);});return()=>{current=false;};
+  },[doc.id,study,reload,report]);
+  const position=useRef<{page:number;progress:number;ms?:number}|null>(null);
+  const timer=useRef<number|undefined>(undefined);
+  const flush=useCallback(()=>{
+    window.clearTimeout(timer.current);
+    const value=position.current;position.current=null;
+    if(value)void savePosition(doc.id,value.page,value.progress,value.ms).catch(e=>toast(String(e)));
+  },[doc.id,toast]);
+  useEffect(()=>()=>flush(),[flush]);
+  function remember(p:number,ms?:number,duration?:number){
+    position.current={page:p,progress:duration && ms!==undefined?Math.min(1,ms/duration):count>1?p/(count-1):1,ms};
+    window.clearTimeout(timer.current);timer.current=window.setTimeout(flush,360);
+  }
+  function go(value:number,scroll=true){
+    if(!count)return;
+    const next=bounded(value,count);
+    if(next!==page){if(scroll)readerControls.recordLocation();setFocus(null);setPage(next);remember(next);setDraft(null);setPick(null);}
+    if(scroll){
+      if(mode==="continuous"){if(port.current)scrollToReaderSheet(port.current,next);}
+      else port.current?.scrollTo(0,0);
+    }
+  }
+  const readerControls=useReaderLiveControls({reference:props.role==="reference",port:port.current,getPort:()=>port.current,doc,study,page,count,zoom,paperWidth,display:mode,tool:toolMode,
+    supported:supportedReaderTools(doc.format),epub,go,setZoom,setDisplay:persistReaderDisplay,setTool:props.onToolChange});
+  const turnMarkdown=useCallback((forward:boolean)=>{if(port.current)moveTextViewport(port.current,forward?1:-1);},[]);
+  useTextPageWheel(port,doc.format==="markdown" && mode==="single",turnMarkdown);
+  useEffect(()=>{if(page!==bounded(page,count))setPage(bounded(page,count));},[page,count]);
+  function showSource(destination:number,rects:CodableRect[],nonce:number,excerptID?:string,range?:Excerpt["mediaRange"],swatch?:number){
+    setActive(excerptID);setFocus(rects.length||excerptID?{page:destination,rects,nonce,colorIndex:swatch}:null);
+    if(range){
+      clipPlayback.current=range;mediaSeek.current=range.startMs;
+      if(media.current?.readyState)media.current.currentTime=range.startMs/1000;
+    }
+  }
+  useEffect(()=>{
+    const req=props.jumpRequest;
+    if(!req)return;
+    const occurrences=doc.virtualPDF?.pages??[];
+    const explicitId=req.excerptId;
+    const candidates=explicitId?occurrences.flatMap((p,i)=>p.sourceExcerptIds?.includes(explicitId)?[i]:[]):[];
+    const hit=candidates.includes(req.pageIndex)?req.pageIndex:candidates.includes(page)?page:candidates[0]??-1;
+    const physical=req.sourceDocumentId?occurrences.findIndex(p=>p.documentID===req.sourceDocumentId && p.pageIndex===req.pageIndex):-1;
+    const local=excerpts.find(ex=>ex.id===explicitId);
+    const resolved=local?.pageIndex??(hit>=0?hit:physical>=0?physical:req.pageIndex);
+    if(resolved<0 || resolved>=count)return;
+    go(resolved);showSource(resolved,local?.rects.length?local.rects:req.rects??[],req.nonce,explicitId,local?.mediaRange??req.mediaRange,local?.colorIndex);
+  },[props.jumpRequest?.nonce,loaded,count]);
+  useLayoutEffect(()=>{
+    if(anchor.current){port.current?.querySelector('[data-reader-sheet="'+page+'"] #'+CSS.escape("reader-anchor-"+anchor.current))?.scrollIntoView({block:"nearest"});anchor.current=undefined;}
+  },[page,epub,source]);
+  useEffect(()=>{
+    if(!active || !loaded)return;
+    const ex=excerpts.find(x=>x.id===active);
+    if(ex?.mediaRange){clipPlayback.current=ex.mediaRange;mediaSeek.current=ex.mediaRange.startMs;if(media.current?.readyState)media.current.currentTime=ex.mediaRange.startMs/1000;}
+
+  },[active,excerpts,loaded,page]);
+  useEffect(()=>{
+    if(props.role==="reference")return;
+    const handler=(e:Event)=>{
+      const detail=(e as CustomEvent<{id?:string;surface:string;isPresented:boolean;documentID?:string;studySetID?:string}>).detail;
+      if(detail?.surface==="reader-pen-box" && (!detail.documentID||detail.documentID===doc.id) && (!detail.studySetID||detail.studySetID===study)){
+        const previous=pendingBox.current;
+        if(previous && previous.id!==detail.id)reportBox(previous.id,false,"Superseded by a newer presentation request");
+        pendingBox.current=detail.id?{id:detail.id,open:detail.isPresented}:null;
+        setMenu(previous=>detail.isPresented?"pen":previous==="pen"?null:previous);refreshBox(n=>n+1);
+      }
+    };
+    window.addEventListener("aexus-presentation",handler);return()=>{window.removeEventListener("aexus-presentation",handler);if(pendingBox.current){reportBox(pendingBox.current.id,false,"Reader closed");pendingBox.current=null;}};
+  },[doc.id,study]);
+  useLayoutEffect(()=>{
+    const request=pendingBox.current;if(!request)return;
+    const element=root.current?.querySelector<HTMLElement>("[data-reader-pen-box]");
+    const visible=Boolean(element && element.offsetWidth && element.offsetHeight);
+    if(visible===request.open){pendingBox.current=null;reportBox(request.id,true);}
+    else if(menu==="pen" || !request.open){pendingBox.current=null;reportBox(request.id,false,"Reader pen box is unavailable");}
+  },[boxVersion,menu]);
+  useEffect(()=>{
+    if(!menu||menu==="pen")return;
+    const close=(e:PointerEvent)=>{if(!(e.target as Element).closest(".ar-reader-pop,.ar-menu-trigger"))setMenu(null);};
+    window.addEventListener("pointerdown",close);return()=>window.removeEventListener("pointerdown",close);
+  },[menu]);
+  async function exclusive(action:()=>Promise<void>){
+    if(busyRef.current)return;
+    busyRef.current=true;setBusy(true);
+    try{await action();}catch(e){report(e);}finally{busyRef.current=false;if(alive.current)setBusy(false);}
+  }
+  async function createFromDraft(d:ExcerptDraft,swatch:number,autoAdd=props.autoAddToMindMap??true,signal?:AbortSignal){
+      if(!loaded || !d.text.trim())throw new Error(t("摘录尚未就绪","Excerpt source is not ready"));
+      if(props.beforeCreateExcerpt && !await props.beforeCreateExcerpt())throw new Error(t("请先完成脑图编辑","Finish the pending map edit first"));
+      if(!alive.current || signal?.aborted)throw new Error("Reader was closed or request expired");
+      const target=props.getInsertionTarget?.();
+      const input={studySetId:study,documentId:doc.id,pageIndex:d.page,text:d.text.trim(),rects:d.rects,
+        kind:d.kind,colorIndex:swatch,mediaRange:d.mediaRange??null,imagePngBase64:d.imagePngBase64,
+        autoAddToMindMap:!!study&&autoAdd,targetParentTopicId:target?target.topicId:props.targetParentTopicId??null,sheetIndex:target?.sheetIndex??props.sheetIndex??0};
+      const result=await api.createExcerpt(input);
+      if(alive.current){
+        setExcerpts(prev=>[...prev,result.excerpt]);setDraft(null);setClipStart(null);setActive(result.excerpt.id);
+        window.getSelection()?.removeAllRanges();await props.onExcerptCreated?.(result.excerpt,result.linkedTopicId);
+      }
+      return result.excerpt;
+  }
+  async function commitDraft(d:ExcerptDraft,swatch:number){await exclusive(async()=>{await createFromDraft(d,swatch);});}
+
+
+  useLiveCommands(req=>{
+    if(props.role==="reference")return undefined;
+    if(req.command!=="reader.crop" && req.command!=="reader.sidebar")return undefined;
+    const route=useAexusStore.getState().route;
+    if(route.kind!=="study" && route.kind!=="document" || !port.current?.offsetWidth || (req.documentID && req.documentID!==doc.id) || (req.studySetID && req.studySetID!==study))return undefined;
+    return (async()=>{
+      const value=req.args.value??(req.command==="reader.crop"?"toggle":""),deadline=performance.now()+4250;
+      const valid=()=>{if(!alive.current||req.signal?.aborted||performance.now()>deadline)throw new Error("Reader controls expired or changed");};
+      async function waitFor(test:()=>boolean){for(;;){valid();if(test())return;await readerFrame(req.signal,deadline);}}
+      if(req.command==="reader.crop"){
+        if(doc.format!=="pdf")throw new Error("Smart crop requires a PDF document");
+        if(!["true","on","1","false","off","0","toggle"].includes(value))throw new Error("Invalid crop setting");
+        const next=value==="toggle"?!doc.smartCropEnabled:["true","on","1"].includes(value);
+        const updated=await editDocument(doc.id,d=>({...d,smartCropEnabled:next}));valid();setDoc(updated);props.onDocumentUpdated?.(updated);
+        await waitFor(()=>{
+          const sheet=port.current?.querySelector('[data-reader-sheet="'+page+'"]'),image=sheet?.querySelector<HTMLImageElement>(".ar-reader-page>img");
+          return sheet?.getAttribute("data-crop-state")===(next?"applied":"off") && Boolean(image?.complete&&image.naturalWidth || sheet.querySelector(".ar-fold-band")&&!image);
+        });
+        return {documentID:doc.id,pageIndex:page,smartCropEnabled:next};
+      }
+      if(props.immersive)throw new Error("The reader navigator is unavailable during immersive reading");
+      const tabs=["toc","bookmarks","excerpts","annotations","folds","thumbnails"], index=tabs.indexOf(value);
+      if(!value)return {documentID:doc.id,navigatorVisible:Boolean(root.current?.querySelector<HTMLElement>(".ar-reader-nav")?.offsetWidth),navigatorTab:tabs[navTab]};
+      if(index<0 && !["true","on","1","false","off","0","toggle"].includes(value))throw new Error("Invalid sidebar value");
+      const next=index>=0|| (value==="toggle"?!nav:["true","on","1"].includes(value));
+      if(index>=0)setNavTab(index);setNav(next);
+      await waitFor(()=>{
+        const aside=root.current?.querySelector<HTMLElement>(".ar-reader-nav");
+        return next?Boolean(aside?.offsetWidth&&(index<0||aside.querySelector("select")?.value===String(index))):!aside;
+      });
+      return {documentID:doc.id,navigatorVisible:next,navigatorTab:tabs[index>=0?index:navTab]};
+    })();
+  });
+  useLiveCommands(req=>{
+    if(props.role==="reference")return undefined;
+    const route=useAexusStore.getState().route;
+    const workspaceReload=req.command==="workspace.reload"&&route.kind==="document"&&route.documentId===doc.id;
+    if(!workspaceReload&&req.command!=="reader.reload-data")return undefined;
+    if(route.kind!=="document"&&route.kind!=="study" || req.documentID&&req.documentID!==doc.id || req.studySetID&&req.studySetID!==study)return undefined;
+    if(reloading.current||busyRef.current||liveJump.current)throw new Error("Reader is applying another edit");
+    return (async()=>{
+      reloading.current=true;
+      const generation=reload+1,deadline=performance.now()+4400;
+      try{
+        const record=(await api.listDocuments(true)).find(d=>d.id===doc.id&&!d.isTrashed);
+        if(req.signal?.aborted||!alive.current)throw new Error("Reader reload was cancelled");
+        if(!record){
+          if(root.current?.dataset.readerPendingEdit==="true")throw new Error("The document was removed; the open editor contains an unsaved draft");
+          if(workspaceReload)return {scopeUnavailable:true,documentID:doc.id,studySetID:study||null};
+          throw new Error("The requested document has been removed");
+        }
+        reloadError.current=null;setDoc(record);setReload(generation);
+        for(;;){
+          if(req.signal?.aborted||!alive.current||performance.now()>=deadline)throw new Error("Reader reload did not finish before the request expired");
+          const failure=reloadError.current as {generation:number;reason:unknown}|null;
+          if(failure?.generation===generation)throw new Error(String(failure.reason));
+          const owner=root.current,host=port.current;
+          if(owner?.dataset.rowsGeneration===String(generation)&&owner.dataset.contentGeneration===String(generation)&&host){
+            const sheet=host.querySelector<HTMLElement>('[data-reader-sheet="'+page+'"]');
+            const surfaces=Array.from(sheet?.querySelectorAll<HTMLElement>(".ar-reader-page")??[]);
+            let rendered=false,complete=true;
+            if(doc.format==="pdf"&&count){
+              if(!surfaces.length && sheet?.querySelector(".ar-fold-band")){
+                const physical=doc.filePath?undefined:doc.virtualPDF?.pages[page];
+                const ownerID=physical?.documentID??doc.id,index=physical?.pageIndex??page;
+                const [tile]=await Promise.all([api.renderPdfPage(ownerID,index,.5,useAexusStore.getState().theme),api.getPdfTextSpans(ownerID,index)]);
+                const proof=new Image();proof.src="data:image/png;base64,"+tile.pngBase64;await proof.decode();
+              }else{
+                complete=surfaces.length>0&&surfaces.every(surface=>{
+                  if(surface.dataset.tileGeneration===String(generation)&&surface.dataset.tileError)throw new Error(surface.dataset.tileError);
+                  if(surface.dataset.textGeneration===String(generation)&&surface.dataset.textStatus==="error")throw new Error("Failed to reload PDF text");
+                  const image=surface.querySelector<HTMLImageElement>(":scope > img");
+                  return surface.dataset.tileGeneration===String(generation)&&surface.dataset.textGeneration===String(generation)&&surface.dataset.textStatus==="ready"&&Boolean(image?.complete&&image.naturalWidth);
+                });
+                rendered=complete&&Boolean(sheet?.getBoundingClientRect().width&&host.offsetWidth&&host.offsetHeight);
+              }
+            }else if(doc.format==="image"){
+              const image=sheet?.querySelector<HTMLImageElement>(".ar-reader-page>img");
+              if(image?.complete&&!image.naturalWidth)throw new Error("Image could not be decoded");
+              complete=Boolean(image?.complete&&image.naturalWidth);rendered=complete&&Boolean(host.offsetWidth&&host.offsetHeight);
+            }else rendered=Boolean(host.offsetWidth&&host.offsetHeight&&host.querySelector(".ar-reader-article,audio,video"));
+            if(complete){
+              if(req.signal?.aborted||!alive.current||performance.now()>=deadline)throw new Error("Reader reload expired");
+              return {documentID:doc.id,studySetID:study||null,pageIndex:page,reloadGeneration:generation,rendered,
+                excerptCount:Number(owner.dataset.readerExcerptCount),annotationCount:Number(owner.dataset.readerAnnotationCount),noteCount:Number(owner.dataset.readerNoteCount)};
+            }
+          }
+          await readerFrame(req.signal,deadline);
+        }
+      }finally{reloading.current=false;}
+    })();
+  });
+  useLiveCommands(req=>{
+    if(props.role==="reference")return undefined;
+    if(!["reader.goto","reader.jump","reader.focus"].includes(req.command))return undefined;
+    const args=req.args,documentID=req.documentID??args.documentID,studySetID=req.studySetID??args.studySetID;
+    const route=useAexusStore.getState().route;
+    if(route.kind!=="document"&&route.kind!=="study" || documentID!==doc.id || studySetID&&studySetID!==study || !port.current?.offsetWidth)return undefined;
+    if(liveJump.current)throw new Error("Another reader source jump is still applying");
+    const nodeID=req.nodeID??args.nodeID??null;
+    if(req.command==="reader.focus"&&!nodeID)throw new Error("A source focus requires its originating node");
+    return (async()=>{
+      liveJump.current=true;
+      const deadline=performance.now()+4250;
+      const check=()=>{if(!alive.current||req.signal?.aborted||performance.now()>=deadline)throw new Error("Reader source request expired");};
+      try{
+        const raw=args.pageIndex??args.page,requested=raw===undefined?undefined:Number(raw);
+        if(raw!==undefined&&(!/^\d+$/.test(raw)||!Number.isSafeInteger(requested)))throw new Error("Expected a zero-based page index");
+        const explicit=readJumpRect(args.rect??args.highlightRect,args.rectNormalized??args.normalized);
+        const excerptID=args.excerptID??args.excerptId,sourceID=args.sourceDocumentID;
+        let excerpt=excerptID?excerpts.find(e=>e.id===excerptID):undefined;
+        if(excerptID&&!excerpt){
+          const occurrence=doc.virtualPDF?.pages.find(p=>p.sourceExcerptIds?.includes(excerptID));
+          const owner=sourceID??occurrence?.documentID??doc.id;
+          excerpt=(await api.listExcerpts(occurrence?null:study,owner)).find(e=>e.id===excerptID);
+          if(!excerpt)throw new Error("Excerpt not found in the requested source context");
+        }
+        check();
+        const destination=resolveSourcePage(doc,requested,sourceID,excerpt,page);
+        if(draft&&destination!==page)throw new Error("Save or dismiss the active excerpt draft before leaving its page");
+        const result=await dispatchLiveCommand({...req,command:"reader.page",args:{value:String(destination)}});
+        if(!result.viewport)throw new Error("Source page did not render");check();
+        const sheet=port.current?.querySelector<HTMLElement>('[data-reader-sheet="'+destination+'"]');
+        const surface=sheet?.querySelector<HTMLElement>(".ar-reader-page");
+        const sameSource=excerpt&&(excerpt.documentID===doc.id?destination===excerpt.pageIndex:doc.virtualPDF?.pages[destination]?.pageIndex===excerpt.pageIndex);
+        const rects=sameSource&&excerpt?excerpt.rects:[];
+        let rect=explicit??joinedSourceRects(rects);
+        if(!explicit&&sameSource&&excerpt&&surface&&["epub","markdown"].includes(doc.format))rect=joinedSourceRects(projectQuotes(surface,[excerpt]).get(excerpt.id)??[])??rect;
+        if(doc.format==="media" && explicit)throw new Error("Media source jumps use a time range");
+        if(!rect&&(excerptID||nodeID)&&doc.format!=="media"){
+          const box=surface?.getBoundingClientRect(),width=Number(surface?.dataset.paperWidth);
+          const physicalHeight=box?.width&&width>0?box.height*width/box.width:0;
+          const h=physicalHeight>0?Math.min(.2,48/physicalHeight):.08;
+          rect={x:.12,y:(1-h)/2,width:.76,height:h,isNormalized:true};
+        }
+        const range=sameSource?excerpt?.mediaRange:null,nonce=performance.now();
+        showSource(destination,rect?[rect]:[],nonce,excerptID,range,excerpt?.colorIndex);
+        if(range && media.current){
+          while(media.current.seeking || Math.abs(media.current.currentTime-range.startMs/1000)>.15){check();await readerFrame(req.signal,deadline);}
+        }
+        const pulse=await visibleSource(()=>port.current,destination,nonce,Boolean(rect),doc.format==="media",req.signal,deadline);
+        const measured=await dispatchLiveCommand({...req,command:"reader.viewport",args:{}});check();
+        const viewport=measured.viewport as {documentID?:string;pageIndex?:number}|undefined;
+        if(viewport?.documentID!==doc.id||viewport.pageIndex!==destination)throw new Error("Source document changed before the jump was presented");
+        return {documentID:doc.id,studySetID:study||null,pageIndex:destination,excerptID:excerptID??null,nodeID,pulse,viewport,
+          ...(range?{mediaPositionMilliseconds:Math.round((media.current?.currentTime??0)*1000)}:{})};
+      }finally{liveJump.current=false;}
+    })();
+  });
+  const displayedRows=useRef(excerpts);useLayoutEffect(()=>{displayedRows.current=excerpts;},[excerpts]);
+  useLiveCommands(req=>{
+    if(props.role==="reference")return undefined;
+    const aliases:Record<string,string>={"app.highlight":"create","reader.highlight":"create","highlight":"create","excerpt-create":"create",
+      "app.recolor":"recolor","reader.excerpt-recolor":"recolor","excerpt-recolor":"recolor",
+      "app.delete-highlight":"delete","reader.excerpt-delete":"delete","excerpt-delete":"delete"};
+    const cmd=aliases[req.command];
+    if(!cmd || !port.current?.offsetWidth || (req.documentID && req.documentID!==doc.id) || (req.studySetID && req.studySetID!==study))return undefined;
+    const route=useAexusStore.getState().route;if(route.kind!=="document" && route.kind!=="study")return undefined;
+    if(busyRef.current||!loaded)throw new Error("Reader is busy");
+    return (async()=>{
+      busyRef.current=true;setBusy(true);
+      try{
+        const check=()=>{if(req.signal?.aborted||!alive.current)throw new Error("Reader command expired");};
+        check();
+        const args=req.args,idx=args.color===undefined?color:Number(args.color);
+        if(!Number.isInteger(idx)||idx<0||idx>15)throw new Error("Invalid highlight color");
+        let changed:Excerpt;
+        if(cmd==="create"){
+          const quote=args.text?.trim(),p=args.page===undefined?page:Number(args.page);
+          if(!quote || !Number.isInteger(p) || p<0||p>=count)throw new Error("Invalid highlight text or page index");
+          const viewport=await dispatchLiveCommand({...req,command:"reader.page",args:{value:String(p)}});
+          if(!viewport.viewport)throw new Error("Reader has not reached the requested page");
+          check();
+          let rects:CodableRect[];
+          if(args.rect){
+            const coords=args.rect.split(",").map(Number),[x,y,width,height]=coords;
+            if(coords.length!==4 || !coords.every(Number.isFinite)||width<=0||height<=0||x<0||y<0)throw new Error("Invalid excerpt bounds");
+            rects=[{x,y,width,height,isNormalized:x+width<=1.00001&&y+height<=1.00001}];
+          }else{
+            const selector='[data-reader-sheet="'+p+'"] .ar-reader-page',deadline=performance.now()+3500;
+            let surface=port.current?.querySelector<HTMLElement>(selector);
+            while(surface?.dataset.textStatus==="loading"){
+              check();if(performance.now()>=deadline)throw new Error("PDF text is still loading");
+              await readerFrame(req.signal,deadline);surface=port.current?.querySelector<HTMLElement>(selector);
+            }
+            rects=surface?projectQuotes(surface,[{id:"requested",text:quote,rects:[]}]).get("requested")??[]:[];
+            if(!rects.length)throw new Error("The quoted text was not located on the mounted page; supply exact region bounds");
+          }
+          if(args.autoAdd!==undefined&&!["true","false"].includes(args.autoAdd))throw new Error("Invalid autoAdd value");
+          changed=await createFromDraft({page:p,text:quote,rects,kind:"text"},idx,args.autoAdd===undefined?undefined:args.autoAdd==="true",req.signal);
+        }else{
+          const saved=displayedRows.current.find(x=>x.id===args.excerptID);
+          if(!saved)throw new Error("Excerpt not found in the mounted document");
+          if(cmd==="delete"){
+            if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())throw new Error("Pending map edit prevented deletion");
+            check();await api.deleteExcerpt(saved.id);changed=saved;
+            if(alive.current){setPick(null);setActive(undefined);setExcerpts(await api.listExcerpts(study,doc.id));}
+          }else{
+            changed=await api.updateExcerpt({...saved,colorIndex:idx});
+            if(alive.current){setExcerpts(xs=>xs.map(x=>x.id===changed.id?changed:x));setPick(changed);setActive(changed.id);}
+          }
+          await props.onExcerptChanged?.();
+        }
+        const deadline=performance.now()+1200;
+        for(;;){
+          check();const found=displayedRows.current.find(x=>x.id===changed.id);
+          if(cmd==="delete"?!found:found?.colorIndex===idx)break;
+          if(performance.now()>deadline)throw new Error("Reader did not publish the excerpt change");
+          await readerFrame(req.signal,deadline);
+        }
+        return {excerptID:changed.id,linkedNodeID:changed.linkedNodeID??null,documentID:doc.id,pageIndex:changed.pageIndex,deleted:cmd==="delete",colorIndex:changed.colorIndex};
+      }finally{busyRef.current=false;if(alive.current)setBusy(false);}
+    })();
+  });
+  function openNote(p:number,y:number,x:number){
+    openSavedNote({id:crypto.randomUUID(),documentID:doc.id,studySetID:study,pageIndex:p,anchorY:y,anchorX:x,minimumHeight:96,strokes:[],displayMode:(settings["reader.extended-note-mode"]??settings["reader.extended_note_mode"])==="margin"?"margin":"embedded",sourceExcerptID:null,
+      blocks:[{id:crypto.randomUUID(),kind:"markdown",content:"",drawingStrokes:[],createdAt:Date.now()}],revision:0,updatedAt:Date.now()});
+  }
+  async function saveInk(a:PageAnnotation){
+    if(!loaded)return;
+    try{if(study&&settings["excerpt.bind-ink-to-card"]==="true"&&props.getFocusedTopicId)a={...a,linkedNodeID:props.getFocusedTopicId()};const saved=await api.saveAnnotation(a);if(alive.current)setInk(prev=>[...prev,saved]);}catch(e){report(e);}
+  }
+  async function erase(id:string){
+    try{await api.deleteAnnotation(id);if(alive.current)setInk(prev=>prev.filter(a=>a.id!==id));}catch(e){report(e);}
+  }
+  const notePageWidth=paperWidth>0?paperWidth:612;
+  const preferredNoteWidth=Number(settings["reader.extended-note-margin-width"]??settings["reader.extended_note_margin_width"])||0;
+  const noteEditorWidth=note?.displayMode==="margin"?(preferredNoteWidth>0?preferredNoteWidth:Math.min(320,Math.max(180,notePageWidth*.45))):notePageWidth;
+  const bookmark=()=>void change(d=>({...d,bookmarks:d.bookmarks.includes(page)?d.bookmarks.filter(p=>p!==page):[...d.bookmarks,page].sort((a,b)=>a-b)}));
+  function select(ex:Excerpt){go(ex.pageIndex);showSource(ex.pageIndex,ex.rects,performance.now(),ex.id,ex.mediaRange,ex.colorIndex);setPick(ex);setDraft(null);}
+  const popup=(m:Menu)=>setMenu(old=>old===m?null:m);
+  const label=(zh:string,en:string)=>t(zh,en);
+  const renderPage=(p:number)=>{
+    const state=doc.inkLayers;
+    const hidden=new Set(state?.customLayers.filter(l=>!l.visible).map(l=>l.id));
+    return <ReaderSheet key={p} doc={doc} index={p} epubSpread={doc.format==="epub"&&mode==="spread"} contentGeneration={reload} rowsGeneration={rowsGeneration} study={study} tool={toolMode} color={color} penWidth={penWidth}
+      layerId={state?.activeID} annotations={ink.filter(a=>a.pageIndex===p&&!hidden.has(a.inkLayerID??""))} excerpts={excerpts.filter(a=>a.pageIndex===p)}
+      notes={notes.filter(n=>n.pageIndex===p)} onEditNote={n=>{openSavedNote(n);go(n.pageIndex);}}
+      onRatio={(_,w)=>{if(p===page)setPaperWidth(w);}} activeExcerpt={active} onPick={select} onDraft={d=>{if(loaded){setPick(null);setDraft(d);if(settings["excerpt.continuous"]==="true"&&["rectImage","lassoImage","ocrText"].includes(d.kind))void commitDraft(d,color);}}} onTextbox={setTextbox} onInk={saveInk} onErase={erase}
+      onNote={openNote} onError={report} imageUrl={doc.format==="image"?source:undefined}
+      focus={focus?.page===p?focus:undefined} activePage={p===page} continuous={mode==="continuous" && (doc.format==="pdf" || doc.format==="epub")} onView={v=>{if(!continuousSpread)go(v,false);else if(Math.floor(v/2)!==Math.floor(page/2))go(v-v%2,false);}}
+      onExpand={id=>void change(d=>({...d,pdfReadingFolds:d.pdfReadingFolds?.map(f=>f.id===id?{...f,collapsed:false}:f)}))}>
+      {(doc.format==="markdown"||doc.format==="epub") && <ReaderArticle source={doc.format==="markdown"?source:epub?.chapters[p]?.html||epub?.chapters[p]?.plainText||""}
+        markdown={doc.format==="markdown"} fontSize={textSize*zoom} lineHeight={leading}
+        family={settings["reader.epub-font"]??settings["reader.epub_font"]??"system"}
+        margin={Number(settings["reader.epub-margin"]??settings["reader.epub_margin"]??52)}
+        paragraphSpacing={Number(settings["reader.epub-paragraph-spacing"]??settings["reader.epub_paragraph_spacing"]??.6)}
+        justified={(settings["reader.epub-justified"]??settings["reader.epub_justified"])!=="false"} chapters={epub?.chapters} index={p} onNavigate={(to,id)=>{
+          if(to===p && id){port.current?.querySelector('[data-reader-sheet="'+p+'"] #'+CSS.escape("reader-anchor-"+id))?.scrollIntoView({block:"nearest"});return;}
+          anchor.current=id;go(to);
+        }}/>}
+    </ReaderSheet>;
+  };
+  const mime=doc.mediaInfo?.mimeType??"";
+  const audioOnly=doc.mediaInfo?.hasVideo===false || mime.startsWith("audio/") || /\.(mp3|wav|flac|aac|m4a|oga|opus|aiff?)$/i.test(doc.filePath);
+  const MediaTag=audioOnly?"audio":"video";
+  const paperPages=mode==="continuous"&&(doc.format==="pdf"||doc.format==="epub")?Array.from({length:count},(_,i)=>i):
+    mode==="spread"&&doc.format==="pdf"?[Math.floor(page/2)*2,Math.floor(page/2)*2+1].filter(n=>n<count):[page];
+  useEffect(()=>{
+    const openJump=(event:Event)=>{if(props.role==="reference")return;const id=(event as CustomEvent<{documentID?:string}>).detail?.documentID;
+      if((!id||id===doc.id)&&!props.immersive && doc.format!=="media" && root.current?.offsetWidth)setMenu("jump");};
+    window.addEventListener("aexus-reader-jump",openJump);return()=>window.removeEventListener("aexus-reader-jump",openJump);
+  },[doc.id,doc.format,props.immersive]);
+  const keyDown=(e:React.KeyboardEvent)=>{
+    if(e.nativeEvent.isComposing || e.nativeEvent.keyCode===229 || e.altKey||e.defaultPrevented)return;
+    if((e.ctrlKey||e.metaKey) && !e.shiftKey && ["[","]"].includes(e.key) && !(e.target as Element).closest("input,textarea,[contenteditable=true]")){
+      e.preventDefault();if(e.key==="["?readerControls.canGoBack:readerControls.canGoForward)void readerControls.run("history",e.key==="["?"back":"forward").catch(report);return;
+    }
+    if((e.ctrlKey||e.metaKey)&&!e.shiftKey && e.key.toLowerCase()==="g" && !props.immersive && doc.format!=="media"){
+      const target=e.target as Element;
+      if(target.closest(".ar-jump")){e.preventDefault();return;}
+      if(e.repeat||target.closest('input,textarea,select,[contenteditable="true"],[role="menu"],[role="dialog"]'))return;
+      e.preventDefault();setMenu("jump");return;
+    }
+    if(e.ctrlKey||e.metaKey)return;
+    if(e.key==="Escape"){
+      if(!busy){setMenu(null);setDraft(null);setPick(null);setNote(null);setFold(false);setVirtual(null);}
+      return;
+    }
+    if((e.target as Element).closest("input,textarea,button,select,video,[contenteditable=true],[role=dialog],[role=menu]"))return;
+    if(doc.format==="markdown"){
+      const selected=Boolean(window.getSelection()?.toString());
+      const forward=e.key==="PageDown"&&!e.shiftKey || !selected&&(e.key===" "&&!e.shiftKey || mode==="single"&&e.key==="ArrowRight"&&!e.shiftKey);
+      const backward=e.key==="PageUp"&&!e.shiftKey || !selected&&(e.key===" "&&e.shiftKey || mode==="single"&&e.key==="ArrowLeft"&&!e.shiftKey);
+      if(forward||backward){e.preventDefault();turnMarkdown(forward);}
+      return;
+    }
+    if(doc.format==="epub" && ["ArrowRight","ArrowLeft","PageDown","PageUp"].includes(e.key)){
+      e.preventDefault();void readerControls.run("page",e.key==="ArrowRight"||e.key==="PageDown"?"next":"prev").catch(report);return;
+    }
+    const step=mode==="spread"||continuousSpread?2:1;
+    if(e.key==="ArrowRight" || e.key==="PageDown"){e.preventDefault();go(page+step);}
+    if(e.key==="ArrowLeft" || e.key==="PageUp"){e.preventDefault();go(page-step);}
+  };
+  const layerControls=<>
+    <label>{t("笔迹图层","Ink layer")}<select value={doc.inkLayers?.activeID??"default"} onChange={e=>{
+      const activeID=e.target.value;
+      void change(d=>({...d,inkLayers:{customLayers:[],bindsTextboxes:false,...d.inkLayers,activeID}}));
+    }}><option value="default">{t("默认","Default")}</option>{(doc.inkLayers?.customLayers??[]).map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label>
+    {(doc.inkLayers?.customLayers??[]).map(l=><label key={l.id}><input type="checkbox" checked={l.visible} onChange={()=>void change(d=>({...d,inkLayers:d.inkLayers&&{...d.inkLayers,customLayers:d.inkLayers.customLayers.map(v=>v.id===l.id?{...v,visible:!v.visible}:v)}}))}/>{l.name}</label>)}
+    <form onSubmit={e=>{e.preventDefault();const f=e.currentTarget,name=String(new FormData(f).get("layer")??"").trim();if(!name)return;
+      const id=crypto.randomUUID();void change(d=>({...d,inkLayers:{bindsTextboxes:false,...d.inkLayers,activeID:id,customLayers:[...(d.inkLayers?.customLayers??[]),{id,name,visible:true}]}}));f.reset();
+    }}><input aria-label={t("新图层名称","New layer name")} name="layer" placeholder={t("新图层","New layer")} maxLength={120} required/><button title={t("添加图层","Add layer")}><Plus size={13}/></button></form>
+  </>;
+  const editedNote=note && ((note.revision===0 && Boolean(note.strokes?.length||note.blocks.some(b=>b.content.trim()||b.imagePath||b.drawingStrokes?.length))) ||
+    (note!==persistedNote.current && JSON.stringify(note)!==JSON.stringify(persistedNote.current)));
+  const directDocument=useAexusStore(s=>s.route.kind==="document" && s.route.documentId===doc.id) && props.role!=="reference";
+  const progressRail=!props.immersive && ((settings["reader.shows-progress"]??settings["reader.shows_progress"])!=="false" || menu==="jump") && doc.format!=="media" && count>0 &&
+      <ReaderProgressRail doc={doc} epub={epub} page={page} count={count} display={mode} continuousSpread={continuousSpread} port={port} controls={readerControls}
+        open={menu==="jump"} setOpen={yes=>setMenu(yes?"jump":null)} onError={report}/>;
+  return <section ref={root} data-reader-role={props.role??"primary"} data-document-id={doc.id} data-reader-document-id={doc.id} data-reader-pending-edit={Boolean(editedNote||draft||busy||virtualDirty||textbox&&(textbox.textContent??"").trim()!==(ink.find(a=>a.id===textbox.id)?.textContent??"").trim()||clipStart!==null)}
+    data-committed-page-index={page} data-navigator-enabled={nav} data-navigator-tab={["toc","bookmarks","excerpts","annotations","folds","thumbnails"][navTab]}
+    data-reader-load-error={reloadError.current?.generation===reload?String(reloadError.current.reason):undefined}
+    data-reader-load-error-generation={reloadError.current?.generation===reload?reload:undefined}
+    data-content-generation={contentGeneration} data-rows-generation={rowsGeneration} data-reader-excerpt-count={excerpts.length}
+    data-reader-annotation-count={ink.length} data-reader-note-count={notes.length} className={"ar-reader"+(props.role==="reference"?" ar-reader-reference":"")} tabIndex={0} onKeyDown={keyDown} aria-label={t("文档阅读器","Document reader")}>
+    {!props.immersive && <><header className="ar-reader-header">
+      {!props.directToolbar && <><button type="button" title={t("文档导航","Document navigator")} aria-expanded={nav} onClick={()=>setNav(!nav)}><List size={16}/></button>
+      <button className="ar-menu-trigger" title={t("阅读显示","Reader display")} aria-expanded={menu==="display"} onClick={()=>popup("display")}><BookOpen size={15}/></button></>}
+      <div className="ar-reader-tabs">{props.headerCenter??<span title={doc.title}><FileText size={13}/>{doc.title}</span>}</div>
+      {props.headerRightExtra}
+    </header>{props.directToolbar ? props.directToolbar({
+      navigatorOpen:nav,navigatorTab:navTab,penOpen:menu==="pen",displayOpen:menu==="display",
+      toggleNavigator:()=>{setMenu(null);setNav(value=>!value);},selectNavigatorTab:index=>{setMenu(null);setNavTab(index);setNav(true);},
+      togglePen:()=>popup("pen"),toggleDisplay:()=>popup("display"),
+    }) : props.controlsBelowHeader}</>}
+    {menu==="display" && <div className="ar-reader-pop ar-reader-settings" role="dialog" aria-label={t("阅读设置","Reader settings")}>
+      <div className="ar-pop-head"><strong>{t("阅读显示","Reader display")}</strong><button onClick={()=>setMenu(null)} title={t("关闭","Close")}><X size={14}/></button></div>
+      {menu==="display" && <>
+        {props.directMoreItems?.(()=>setMenu(null))}
+        {(doc.format==="pdf" || doc.format==="epub" || doc.format==="markdown") && <label>{t("翻页方式","Page layout")}<select value={mode} onChange={e=>{
+          const next=e.target.value as Display;void persistReaderDisplay(next).then(()=>setMenu(null)).catch(report);
+        }}>
+          <option value="single">{t("单页","Single page")}</option>{doc.format!=="markdown"&&<option value="spread">{t("对开","Facing pages")}</option>}<option value="continuous">{t("连续","Continuous")}</option>
+        </select></label>}
+        {doc.format!=="media" && <div className="ar-setting-row">{t("缩放","Zoom")}<span/><button title={t("缩小","Zoom out")} disabled={zoom<=.5} onClick={()=>setZoom(v=>Math.max(.5,v-.1))}><Minus size={13}/></button>
+          <button title={t("适宽","Fit width")} onClick={()=>setZoom(1)}>{Math.round(zoom*100)}%</button><button disabled={zoom>=3} title={t("放大","Zoom in")} onClick={()=>setZoom(v=>Math.min(3,v+.1))}><Plus size={13}/></button></div>}
+        {(doc.format==="epub"||doc.format==="markdown") && <><label>{t("字号","Type size")}<input type="number" min="10" max="40" value={textSize} onChange={e=>void setSetting("reader.epub-font-size",String(Math.min(40,Math.max(10,Number(e.target.value)))))} /></label>
+          <label>{t("行距","Line height")}<input type="number" min="1" max="2.4" step=".1" value={leading} onChange={e=>void setSetting("reader.epub-line-spacing",String(Math.min(2.4,Math.max(1,Number(e.target.value)))))} /></label></>}
+        {doc.format==="pdf" && <button aria-pressed={doc.smartCropEnabled} onClick={()=>void change(d=>({...d,smartCropEnabled:!d.smartCropEnabled}))}>{t("智能裁边","Smart crop")}</button>}
+        {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"create"});}}>{t("组合虚拟 PDF","Assemble virtual PDF")}</button>}
+        {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"append"});}}>{t("追加书页","Append pages")}</button>}
+        {doc.virtualPDF && <button onClick={()=>{setMenu(null);setVirtual({mode:"edit"});}}>{t("重组书页","Organize pages")}</button>}
+        {doc.virtualPDF?.pages[page] && <button onClick={()=>void exclusive(async()=>{
+          if(props.beforeCreateExcerpt && !await props.beforeCreateExcerpt())return;
+          const ref=doc.virtualPDF!.pages[page];useAexusStore.getState().setRoute({kind:"document",documentId:ref.documentID,initialPage:ref.pageIndex});
+        })}>{t("打开来源页","Open source page")}</button>}
+        <button onClick={bookmark}><Bookmark size={14}/>{doc.bookmarks.includes(page)?t("移除书签","Remove bookmark"):t("添加书签","Add bookmark")}</button>
+        <button onClick={()=>setMenu("pen")}><Layers size={14}/>{t("画笔及图层","Pen and layers")}</button>
+      </>}
+    </div>}
+    {menu==="pen" && <ReaderPenBox tool={toolMode} tools={supportedReaderTools(doc.format)} color={color} onTool={props.onToolChange} onColor={props.onSelectColor} close={()=>setMenu(null)} layers={layerControls} studyRules={currentStudy&&<>{(["autoAddToMindMap","autoInsertAsChild","autoOcr"] as const).map((key,i)=><label key={key}><input type="checkbox" checked={currentStudy[key]} onChange={()=>void updateStudy(study,latest=>({[key]:!latest[key]})).then(()=>useAexusStore.getState().refreshLibrary()).catch(report)}/>{t(["自动加入脑图","插入为子主题","自动识别选区文字"][i],["Add to mind map","Insert as child","Recognize selected text"][i])}</label>)}{props.getFocusedTopicId&&<label><input type="checkbox" checked={settings["excerpt.bind-ink-to-card"]==="true"} onChange={e=>void setSetting("excerpt.bind-ink-to-card",String(e.target.checked))}/>{t("手写笔迹绑定焦点卡片","Link ink to focused card")}</label>}</>}/>}
+    {error && <div role="alert" className="ar-reader-error"><span>{error}</span><button onClick={()=>{setError("");setReload(n=>n+1);}}>{t("重试","Retry")}</button><button onClick={()=>setError("")} title={t("关闭","Close")}><X size={12}/></button></div>}
+    <div className="ar-reader-body">
+      {nav && !props.immersive && <ReaderNavigator doc={doc} tab={navTab} setTab={setNavTab} toc={doc.customToc?.length?doc.customToc:epub?.toc??[]} page={page}
+        excerpts={excerpts} ink={ink} notes={notes} go={go} pick={select} toggleBookmark={bookmark} removeInk={erase}
+        editNote={n=>{go(n.pageIndex);openSavedNote(n);}} addFold={()=>setFold(true)}
+        removeFold={id=>void change(d=>({...d,pdfReadingFolds:d.pdfReadingFolds?.filter(f=>f.id!==id)}))}/>}
+      <div className="ar-reader-viewport-column" data-pdf-viewport={doc.format==="pdf"} data-overlays-progress={directDocument}>
+      <div className="ar-reader-scroll" ref={port} tabIndex={0} style={{filter:Number(settings["reader.brightness"]??1)<1?"brightness("+Math.max(.25,Number(settings["reader.brightness"]))+")":undefined}}>
+        {!contentReady && !error && <div className="ar-reader-message" role="status">{t("正在打开文档…","Opening document…")}</div>}
+        {contentReady && count===0 && <div className="ar-reader-message">{t("这份文档没有可阅读的页面","This document contains no pages")}</div>}
+        {contentReady && doc.format==="media" && <div className="ar-reader-media">
+          <MediaTag ref={(el:HTMLMediaElement|null)=>{media.current=el;}} src={source} controls preload="metadata" onError={()=>report(t("无法解码此媒体","Unable to decode this media"))}
+            onLoadedMetadata={e=>{const el=e.currentTarget;setMediaDuration(Number.isFinite(el.duration)?el.duration:0);
+              if(mediaSeek.current!==null)el.currentTime=Math.min(el.duration||Infinity,mediaSeek.current/1000);}}
+            onTimeUpdate={e=>{const el=e.currentTarget;if(el.paused || !Number.isFinite(el.duration) || el.duration<=0)return;
+              const ms=Math.round(el.currentTime*1000),range=clipPlayback.current;
+              if(range && ms>=range.endMs){clipPlayback.current=null;el.pause();el.currentTime=range.endMs/1000;}
+              position.current={page:0,progress:el.currentTime/el.duration,ms:Math.round(el.currentTime*1000)};
+              if(performance.now()-lastMediaCheckpoint.current>=10000){lastMediaCheckpoint.current=performance.now();flush();}
+            }}
+            onPause={e=>{const el=e.currentTarget;if(el.duration)remember(0,Math.round(el.currentTime*1000),el.duration*1000);}}
+            onSeeked={e=>{const el=e.currentTarget,range=clipPlayback.current;if(range && (el.currentTime*1000<range.startMs-50 || el.currentTime*1000>range.endMs+50))clipPlayback.current=null;if(el.duration)remember(0,Math.round(el.currentTime*1000),el.duration*1000);}}/>
+          <div><button disabled={!mediaDuration} onClick={()=>setClipStart(Math.round((media.current?.currentTime??0)*1000))}>{t("标记起点","Mark start")} {clipStart!==null?formatTime(clipStart):""}</button>
+            <button disabled={clipStart===null||!loaded} onClick={()=>{const end=Math.round((media.current?.currentTime??0)*1000);if(clipStart===null)return;
+              if(end<=clipStart){report(t("终点必须晚于起点","The clip must end after its start"));return;}
+              setDraft({kind:"mediaClip",page:0,text:doc.title+" · "+formatTime(clipStart)+"–"+formatTime(end),rects:[],mediaRange:{startMs:clipStart,endMs:end}});
+            }}>{t("摘录至当前位置","Excerpt to current time")}</button></div>
+        </div>}
+        {contentReady && count>0 && doc.format!=="media" && <div className={"ar-page-stack ar-mode-"+mode+(continuousSpread?" ar-pdf-continuous-spread":"")+(doc.format==="epub"&&mode==="spread"?" ar-epub-spread":"")} style={{width:doc.format==="pdf" && viewportWidth ? Math.min(viewportWidth-(viewportWidth>=980?32:0),mode!=="spread"&&!continuousSpread&&paperWidth>=420?paperWidth*1.32:Infinity)*zoom : ((doc.format==="epub"||doc.format==="markdown"?1:zoom)*100)+"%"}}>
+          {paperPages.map(renderPage)}
+        </div>}
+      </div>
+      {doc.format==="pdf" && <PdfScrollbars port={port} documentId={doc.id}/>}
+      {directDocument && progressRail}
+      </div>
+      {note && <aside className="ar-note-editor" role="dialog" aria-label={t("页边笔记","Margin note")}>
+        <div className="ar-pop-head"><strong>{t("页边笔记","Margin note")} · {note.pageIndex+1}</strong><button title={t("关闭","Close")} onClick={()=>setNote(null)}><X size={14}/></button></div>
+        <NotePaper key={note.id} note={note} widthPt={noteEditorWidth} disabled={busy} update={edit=>setNote(current=>current && current.id===note.id?edit(current):current)}/>
+        {conflict?.id===note.id && <div className="ar-note-conflict" role="status">
+          <p>{conflict.latest?t("另一个窗口已修改笔记；此处保留了你的编辑。","The note changed in another window. Your edits are preserved here."):
+            t("原笔记已在另一处删除；此处保留了你的编辑。","The original note was deleted. Your edits are preserved here.")}</p>
+          {conflict.latest && <button onClick={()=>{openSavedNote(conflict.latest!);setConflict(null);}}>{t("载入最新版本","Load latest revision")}</button>}
+          <button onClick={()=>{setNote({...note,id:crypto.randomUUID(),revision:0,sourceExcerptID:null,strokes:note.strokes?.map(s=>({...s,id:crypto.randomUUID()})),blocks:note.blocks.map(b=>({...b,id:crypto.randomUUID()}))});setConflict(null);}}>
+            {t("将此草稿另存为新笔记","Keep draft as a new note")}</button>
+        </div>}
+        <button disabled={busy || conflict?.id===note.id || (!note.strokes?.some(s=>s.points.length) && !note.blocks.some(b=>b.content.trim()||b.imagePath||b.drawingStrokes?.length))} onClick={()=>void exclusive(async()=>{
+          try{
+            const saved=await api.saveExtendedNote({...note,updatedAt:Date.now()});
+            if(alive.current){setNotes(ns=>[...ns.filter(n=>n.id!==saved.id),saved]);setConflict(null);setNote(null);}
+          }catch(error){
+            if(note.revision>0){
+              const snapshots=await api.listExtendedNotes(study,doc.id);
+              const latest=snapshots.find(n=>n.id===note.id);
+              if(alive.current && (!latest || latest.revision!==note.revision)){setNotes(snapshots);setConflict({id:note.id,latest});}
+            }
+            throw error;
+          }
+        })}>{t("保存笔记","Save note")}</button>
+        {notes.some(n=>n.id===note.id) && <button disabled={busy || conflict?.id===note.id} onClick={()=>void exclusive(async()=>{await api.deleteExtendedNote(note.id,note.revision);if(alive.current){setNotes(ns=>ns.filter(n=>n.id!==note.id));setNote(null);}})}>{t("删除笔记","Delete note")}</button>}
+      </aside>}
+    </div>
+    {!directDocument && progressRail}
+    {(pick||draft) && <section ref={hud} className="ar-reader-pop ar-excerpt-hud" role="dialog" aria-label={t("摘录","Excerpt")} onPointerDown={e=>{if((e.target as HTMLElement).closest("button"))e.preventDefault();}}>
+      <div className="ar-pop-head"><strong>{pick?t("摘录详情","Excerpt details"):t("创建摘录","Create excerpt")}</strong><button title={t("关闭","Close")} onClick={()=>{setDraft(null);setPick(null);}}><X size={14}/></button></div>
+      {draft?.imagePngBase64 && <img alt={t("摘录选区","Selected region")} src={"data:image/png;base64,"+draft.imagePngBase64}/>}
+      <blockquote>{(pick??draft)?.text}</blockquote>
+      <div className="ar-swatches" data-excerpt-palette={fullPalette}>{(fullPalette?HIGHLIGHT_PALETTE:HIGHLIGHT_PALETTE.slice(0,4)).map(sw=><button key={sw.index} disabled={busy}
+        aria-label={t(sw.name,"Highlight color "+(sw.index+1))} style={{background:sw.base}} aria-pressed={sw.index===(pick?.colorIndex??color)} onClick={()=>{
+          props.onSelectColor?.(sw.index);
+          if(draft)void commitDraft(draft,sw.index);
+          else if(pick)void exclusive(async()=>{const updated=await api.updateExcerpt({...pick,colorIndex:sw.index});if(alive.current){setExcerpts(xs=>xs.map(x=>x.id===updated.id?updated:x));setPick(updated);await props.onExcerptChanged?.();}});
+        }}>{sw.index===(pick?.colorIndex??color)&&<Check size={12}/>}</button>)}</div>
+      <div className="ar-excerpt-actions"><button type="button" data-excerpt-action="palette" aria-expanded={fullPalette} onClick={()=>{setFullPalette(v=>!v);setMoreExcerpt(false);}}>{t("色板","Colors")}</button>
+        <button type="button" data-excerpt-action="overflow" aria-expanded={moreExcerpt} onClick={()=>{setMoreExcerpt(v=>!v);setFullPalette(false);}}>{t("更多","More")}</button>
+        {draft && <button disabled={busy} onClick={()=>void commitDraft(draft,color)}><Check size={14}/>{t("摘录","Save excerpt")}</button>}
+        </div>{moreExcerpt && <div className="ar-excerpt-actions" data-excerpt-overflow="true"><button onClick={()=>void navigator.clipboard.writeText((pick??draft)?.text??"").catch(report)}><Copy size={13}/>{t("复制","Copy")}</button>
+        {pick&&doc.format==="pdf"&&<button onClick={()=>{setVirtual({mode:"create",selection:{documentID:doc.id,firstPage:pick.pageIndex,lastPage:pick.pageIndex,kind:"selection",excerptIDs:[pick.id]}});setPick(null);}}>{t("从摘录重组文档","Create document from excerpt")}</button>}
+        {pick?.mediaRange && <button onClick={()=>{const el=media.current,range=pick.mediaRange;if(!el||!range)return;clipPlayback.current=range;el.currentTime=range.startMs/1000;void el.play().catch(report);setPick(null);}}>{t("播放片段","Play clip")}</button>}
+        {pick?.linkedNodeID && props.onFocusTopic && <button onClick={()=>{props.onFocusTopic?.(pick.linkedNodeID!);setPick(null);}}><Link2 size={14}/>{t("脑图","Mind map")}</button>}
+        {pick && <button disabled={busy} onClick={()=>void exclusive(async()=>{if(props.beforeCreateExcerpt && !await props.beforeCreateExcerpt())return;
+          await api.deleteExcerpt(pick.id);
+          if(alive.current){setPick(null);setActive(undefined);setExcerpts(xs=>xs.filter(x=>x.id!==pick.id));
+            const fresh=await api.listExcerpts(study,doc.id);if(alive.current)setExcerpts(fresh);
+            await props.onExcerptChanged?.();}})}><Trash2 size={14}/>{t("删除","Delete")}</button>}
+      </div>}
+    </section>}
+    {textbox && <form className="ar-reader-pop ar-reader-settings" role="dialog" aria-label={t("文本框批注","Text annotation")} onSubmit={e=>{e.preventDefault();if(!textbox.textContent?.trim())return;void exclusive(async()=>{const saved=await api.saveAnnotation(textbox);if(alive.current){setInk(prev=>[...prev.filter(a=>a.id!==saved.id),saved]);setTextbox(null);}});}}>
+      <label>{t("文本框批注","Text annotation")}<textarea autoFocus required value={textbox.textContent??""} onChange={e=>setTextbox({...textbox,textContent:e.target.value})}/></label><div><button type="button" disabled={busy} onClick={()=>setTextbox(null)}>{t("取消","Cancel")}</button><button disabled={busy||!textbox.textContent?.trim()}>{t("保存","Save")}</button></div></form>}
+    {virtual && <VirtualPages doc={doc} page={page} mode={virtual.mode} study={study} selection={virtual.selection} onPending={setVirtualDirty} close={()=>setVirtual(null)} beforeSave={async()=>{
+      if(editedNote||draft||textbox||busyRef.current)throw new Error(t("请先完成当前编辑","Finish the current reader edit first"));
+      if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())return false;
+      flush();await waitForReaderWrites(doc.id);return alive.current;
+    }} onSaved={async(updated,open)=>{
+      if(!alive.current)return;
+      useAexusStore.setState(state=>({documents:[...state.documents.filter(d=>d.id!==updated.id),updated]}));
+      if(updated.id===doc.id){setDoc(updated);setPage(bounded(updated.currentPage,updated.pageCount));setFocus(null);setPick(null);setActive(undefined);setReload(n=>n+1);props.onDocumentUpdated?.(updated);}
+      if(study&&open&&updated.id!==doc.id)await updateStudy(study,()=>({activeDocumentID:updated.id}));
+      await useAexusStore.getState().refreshLibrary();await props.onExcerptChanged?.();
+      if(open&&updated.id!==doc.id&&alive.current)useAexusStore.getState().setRoute(study?{kind:"study",studySetId:study,initialDocId:updated.id,initialPage:updated.currentPage}:{kind:"document",documentId:updated.id,initialPage:updated.currentPage});
+    }}/>}
+    {fold && <form className="ar-reader-pop ar-fold-editor" role="dialog" aria-label={t("创建页面折叠","Create page fold")} onSubmit={e=>{
+      e.preventDefault();const form=new FormData(e.currentTarget);const from=Number(form.get("from"))/100,to=Number(form.get("to"))/100;
+      if(to-from<.005){report(t("结束位置必须晚于开始位置","The end must follow the start"));return;}
+      const title=String(form.get("title")||"").trim() || t("页面折叠","Page fold");
+      void change(d=>({...d,pdfReadingFolds:[...(d.pdfReadingFolds??[]),{id:crypto.randomUUID(),title,bands:[{pageIndex:page,from,to}],collapsed:true}]}));setFold(false);
+    }}><div className="ar-pop-head"><strong>{t("创建折叠","Create fold")} · p.{page+1}</strong><button type="button" onClick={()=>setFold(false)}><X size={14}/></button></div>
+      <input name="title" autoFocus placeholder={t("折叠名称","Fold title")}/><label>{t("起点 %","Start %")}<input name="from" type="number" min="0" max="99.5" step=".5" required/></label>
+      <label>{t("终点 %","End %")}<input name="to" type="number" min=".5" max="100" step=".5" required/></label><button>{t("折叠","Fold")}</button></form>}
+  </section>;
+}
+function formatTime(ms:number){
+  const s=Math.floor(Math.max(0,ms)/1000);
+  return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+"."+String(Math.floor(ms%1000)).padStart(3,"0");
 }
 
-export const DocumentReaderPane: React.FC<Props> = ({
-  document: doc,
-  studySetId,
-  toolMode,
-  activeColorIndex,
-  initialPage = 0,
-  jumpRequest,
-  onExcerptCreated,
-  onSelectColor,
-  onDocumentUpdated,
-  targetParentTopicId,
-  sheetIndex = 0,
-  headerCenter,
-  headerRightExtra,
-  onFocusTopic,
-}) => {
-  const { theme, showToast, settings, setSetting } = useAexusStore();
-  const isDark = theme === "darkBlack" || theme === "softGray";
-
-  const [currentPage, setCurrentPage] = useState(initialPage || doc.currentPage || 0);
-  const [zoom, setZoom] = useState(1.15);
-  const [displayMode, setDisplayMode] = useState<"single" | "twoPage">("single");
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<"toc" | "bookmarks" | "excerpts" | "annotations" | "folds">("toc");
-
-  // Format-specific payloads
-  const [pdfTile, setPdfTile] = useState<PdfRenderedTile | null>(null);
-  const [pdfTileRight, setPdfTileRight] = useState<PdfRenderedTile | null>(null);
-  const [pdfError, setPdfError] = useState<string | null>(null);
-  const [pdfSpans, setPdfSpans] = useState<PdfTextSpan[]>([]);
-  const [epubData, setEpubData] = useState<ParsedEpub | null>(null);
-  const [mdContent, setMdContent] = useState<string>("");
-  const [mediaSrc, setMediaSrc] = useState<string>("");
-  const handPanRef = useRef<{ x: number; y: number; scrollLeft: number; scrollTop: number; el: HTMLElement } | null>(null);
-
-  // Annotations / Excerpts / Extended Notes
-  const [excerpts, setExcerpts] = useState<Excerpt[]>([]);
-  const [annotations, setAnnotations] = useState<PageAnnotation[]>([]);
-  const [extendedNotes, setExtendedNotes] = useState<PdfExtendedNote[]>([]);
-  const [showExtendedMargin, setShowExtendedMargin] = useState(false);
-
-  // Interactive selection / OCR / drawing
-  const [dragBox, setDragBox] = useState<{ startX: number; startY: number; curX: number; curY: number } | null>(null);
-  const [activeStroke, setActiveStroke] = useState<CodablePoint[]>([]);
-  const [pendingExcerpt, setPendingExcerpt] = useState<{
-    text: string;
-    rects: CodableRect[];
-    screenX: number;
-    screenY: number;
-    kind?: "text" | "ocrText" | "rectImage";
-  } | null>(null);
-  const [pulseExcerptId, setPulseExcerptId] = useState<string | null>(null);
-  const [selectedExcerptHud, setSelectedExcerptHud] = useState<{ excerpt: Excerpt; x: number; y: number } | null>(null);
-  const [showAll16Colors, setShowAll16Colors] = useState(false);
-  const [showReaderDisplayMenu, setShowReaderDisplayMenu] = useState(false);
-  const [showPageJump, setShowPageJump] = useState(false);
-  const [pageJumpInput, setPageJumpInput] = useState("");
-  const [penWidth, setPenWidth] = useState<number>(2.5);
-
-  // Media clip state
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [clipStartMs, setClipStartMs] = useState<number>(0);
-
-  // EPUB typography settings
-  const epubFontSize = Number(settings["reader.epub-font-size"] ?? "16") || 16;
-  const epubLineHeight = Number(settings["reader.epub-line-spacing"] ?? "1.65") || 1.65;
-
-  const pageBoxRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setCurrentPage(Math.min(Math.max(0, initialPage || doc.currentPage || 0), Math.max(0, doc.pageCount - 1)));
-  }, [doc.id]);
-
-  useEffect(() => {
-    if (jumpRequest) {
-      setCurrentPage(Math.max(0, Math.min(doc.pageCount - 1, jumpRequest.pageIndex)));
-      if (jumpRequest.excerptId) {
-        setPulseExcerptId(jumpRequest.excerptId);
-        window.setTimeout(() => setPulseExcerptId(null), 1800);
-      }
-    }
-  }, [jumpRequest?.nonce]);
-
-  // Load excerpts, annotations, extended notes
-  useEffect(() => {
-    api.listExcerpts(studySetId || null, doc.id).then(setExcerpts).catch(() => {});
-    api.listAnnotations(studySetId, doc.id, null).then(setAnnotations).catch(() => {});
-    api.listExtendedNotes(studySetId, doc.id).then(setExtendedNotes).catch(() => {});
-  }, [doc.id, studySetId]);
-
-  // Persist reading page & progress (debounced)
-  useEffect(() => {
-    if (currentPage === doc.currentPage) return;
-    const timer = window.setTimeout(() => {
-      const prog = doc.pageCount > 1 ? currentPage / (doc.pageCount - 1) : 1;
-      api.updateDocument({ ...doc, currentPage, readingProgress: prog }).catch(() => {});
-    }, 650);
-    return () => window.clearTimeout(timer);
-  }, [currentPage, doc.id]);
-
-  // Render PDF tile via Rust PDFium
-  useEffect(() => {
-    if (doc.format !== "pdf") return;
-    let cancelled = false;
-    setPdfError(null);
-    api
-      .renderPdfPage(doc.id, currentPage, zoom * 1.45, theme)
-      .then((tile) => {
-        if (!cancelled) {
-          setPdfTile(tile);
-          setPdfError(null);
-        }
-      })
-      .catch((e) => {
-        if (!cancelled) setPdfError(String(e));
-      });
-    api
-      .getPdfTextSpans(doc.id, currentPage)
-      .then((spans) => {
-        if (!cancelled) setPdfSpans(spans);
-      })
-      .catch(() => {});
-
-    if (displayMode === "twoPage" && currentPage + 1 < doc.pageCount) {
-      api
-        .renderPdfPage(doc.id, currentPage + 1, zoom * 1.25, theme)
-        .then((tile) => {
-          if (!cancelled) setPdfTileRight(tile);
-        })
-        .catch(() => {});
-    } else {
-      setPdfTileRight(null);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [doc.id, doc.format, currentPage, zoom, theme, displayMode]);
-
-  // Load EPUB / Markdown / Image / Media content
-  useEffect(() => {
-    if (doc.format === "epub") {
-      api.getEpubContent(doc.id).then(setEpubData).catch(() => {});
-    } else if (doc.format === "markdown") {
-      api.getMarkdownContent(doc.id).then(setMdContent).catch(() => {});
-    } else if (doc.format === "image" || doc.format === "media") {
-      api.readMediaBase64(doc.filePath).then(setMediaSrc).catch(() => {});
-    }
-  }, [doc.id, doc.format, doc.filePath]);
-
-  const pageExcerpts = useMemo(
-    () => excerpts.filter((e) => e.pageIndex === currentPage),
-    [excerpts, currentPage]
-  );
-  const pageAnnotations = useMemo(
-    () => annotations.filter((a) => a.pageIndex === currentPage),
-    [annotations, currentPage]
-  );
-  const pageNotes = useMemo(
-    () => extendedNotes.filter((n) => n.pageIndex === currentPage),
-    [extendedNotes, currentPage]
-  );
-  const pageFolds = useMemo(
-    () => (doc.pdfReadingFolds ?? []).filter((f) => f.bands.some((b) => b.pageIndex === currentPage)),
-    [doc.pdfReadingFolds, currentPage]
-  );
-
-  const commitExcerpt = async (
-    text: string,
-    rects: CodableRect[],
-    colorIdx: number,
-    kind: "text" | "ocrText" | "rectImage" | "mediaClip" = "text",
-    mediaRange?: { startMilliseconds: number; endMilliseconds: number } | null
-  ) => {
-    if (!text.trim()) return;
-    try {
-      const res = await api.createExcerpt({
-        studySetId,
-        documentId: doc.id,
-        pageIndex: currentPage,
-        text: text.trim(),
-        colorIndex: colorIdx,
-        rects,
-        kind,
-        mediaRange: mediaRange ?? null,
-        autoAddToMindMap: !!studySetId,
-        targetParentTopicId: targetParentTopicId ?? null,
-        sheetIndex,
-      });
-      setExcerpts((prev) => [...prev, res.excerpt]);
-      setPendingExcerpt(null);
-      onExcerptCreated?.(res.excerpt, res.linkedTopicId);
-      showToast(studySetId ? "已摘录高亮并同步至脑图" : "已创建高亮摘录");
-    } catch (e) {
-      showToast(`摘录失败：${String(e)}`);
-    }
-  };
-
-  const handleToggleBookmark = async () => {
-    const exists = doc.bookmarks.includes(currentPage);
-    const nextBm = exists
-      ? doc.bookmarks.filter((p) => p !== currentPage)
-      : [...doc.bookmarks, currentPage].sort((a, b) => a - b);
-    const updated = await api.updateDocument({ ...doc, bookmarks: nextBm });
-    onDocumentUpdated?.(updated);
-    showToast(exists ? `已取消第 ${currentPage + 1} 页书签` : `已添加第 ${currentPage + 1} 页书签`);
-  };
-
-  const handleAddFold = async () => {
-    const fold = {
-      id: crypto.randomUUID(),
-      title: `第 ${currentPage + 1} 页折叠段`,
-      bands: [{ pageIndex: currentPage, from: 0.45, to: 0.72 }],
-      collapsed: true,
-    };
-    const nextFolds = [...(doc.pdfReadingFolds ?? []), fold];
-    const updated = await api.updateDocument({ ...doc, pdfReadingFolds: nextFolds });
-    onDocumentUpdated?.(updated);
-    showToast("已创建书页折叠区域（可随时展开或取消）");
-  };
-
-  const handleAddExtendedNote = async (anchorY = 0.25) => {
-    const note: PdfExtendedNote = {
-      id: crypto.randomUUID(),
-      documentID: doc.id,
-      studySetID: studySetId,
-      pageIndex: currentPage,
-      anchorY,
-      displayMode: "margin",
-      blocks: [
-        {
-          id: crypto.randomUUID(),
-          kind: "markdown",
-          content: "在此输入页边扩展笔记，支持 Markdown 与 $LaTeX$ 公式...",
-          drawingStrokes: [],
-          createdAt: Date.now(),
-        },
-      ],
-      revision: 0,
-      updatedAt: Date.now(),
-    };
-    const saved = await api.saveExtendedNote(note);
-    setExtendedNotes((prev) => [...prev, saved]);
-    setShowExtendedMargin(true);
-    showToast("已在页边创建扩展笔记");
-  };
-
-  const eraseNearPoint = async (nx: number, ny: number) => {
-    const hit = pageAnnotations.find((ann) =>
-      ann.points.some((p) => Math.hypot(p.x - nx, p.y - ny) < 0.035)
-    );
-    if (hit) {
-      setAnnotations((prev) => prev.filter((a) => a.id !== hit.id));
-      await api.deleteAnnotation(hit.id).catch(() => {});
-    }
-  };
-
-  // Mouse handlers on PDF / Image overlay for hand pan, eraser, rect excerpt, OCR, ink pen & highlighter
-  const handlePageMouseDown = (e: React.MouseEvent) => {
-    const box = pageBoxRef.current?.getBoundingClientRect();
-    if (!box) return;
-    const nx = (e.clientX - box.left) / box.width;
-    const ny = (e.clientY - box.top) / box.height;
-
-    if (toolMode === "hand") {
-      const scroller = pageBoxRef.current?.parentElement?.parentElement;
-      if (scroller) {
-        handPanRef.current = {
-          x: e.clientX,
-          y: e.clientY,
-          scrollLeft: scroller.scrollLeft,
-          scrollTop: scroller.scrollTop,
-          el: scroller,
-        };
-      }
-      return;
-    }
-    if (toolMode === "eraser") {
-      eraseNearPoint(nx, ny);
-      return;
-    }
-    if (toolMode === "extendNote") {
-      handleAddExtendedNote(Math.max(0.05, Math.min(0.9, ny)));
-      return;
-    }
-    if (toolMode === "pen" || toolMode === "highlighter") {
-      setActiveStroke([{ x: nx, y: ny }]);
-      return;
-    }
-    if (toolMode === "rectExcerpt" || toolMode === "ocrBox" || toolMode === "selectText") {
-      setPendingExcerpt(null);
-      setDragBox({ startX: nx, startY: ny, curX: nx, curY: ny });
-    }
-  };
-
-  const handlePageMouseMove = (e: React.MouseEvent) => {
-    if (handPanRef.current) {
-      const h = handPanRef.current;
-      h.el.scrollLeft = h.scrollLeft - (e.clientX - h.x);
-      h.el.scrollTop = h.scrollTop - (e.clientY - h.y);
-      return;
-    }
-    const box = pageBoxRef.current?.getBoundingClientRect();
-    if (!box) return;
-    const nx = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
-    const ny = Math.max(0, Math.min(1, (e.clientY - box.top) / box.height));
-    if (toolMode === "eraser" && e.buttons === 1) {
-      eraseNearPoint(nx, ny);
-      return;
-    }
-    if (activeStroke.length > 0) {
-      setActiveStroke((prev) => [...prev, { x: nx, y: ny }]);
-    } else if (dragBox) {
-      setDragBox((prev) => (prev ? { ...prev, curX: nx, curY: ny } : null));
-    }
-  };
-
-  const handlePageMouseUp = async (e: React.MouseEvent) => {
-    if (handPanRef.current) {
-      handPanRef.current = null;
-      return;
-    }
-    const box = pageBoxRef.current?.getBoundingClientRect();
-    if (!box) return;
-
-    if (activeStroke.length > 1) {
-      const pts = activeStroke;
-      setActiveStroke([]);
-      const ann: PageAnnotation = {
-        id: crypto.randomUUID(),
-        studySetID: studySetId,
-        documentID: doc.id,
-        pageIndex: currentPage,
-        kind: toolMode === "highlighter" ? "highlighterStroke" : "inkPen",
-        points: pts,
-        rect: { x: 0, y: 0, width: 1, height: 1, isNormalized: true },
-        colorIndex: activeColorIndex,
-        lineWidth: toolMode === "highlighter" ? Math.max(12, penWidth * 4) : penWidth,
-        opacity: toolMode === "highlighter" ? 0.42 : 0.92,
-        createdAt: Date.now(),
-        inkLayerID: "default",
-      };
-      const saved = await api.saveAnnotation(ann);
-      setAnnotations((prev) => [...prev, saved]);
-      return;
-    }
-
-    if (dragBox) {
-      const rx = Math.min(dragBox.startX, dragBox.curX);
-      const ry = Math.min(dragBox.startY, dragBox.curY);
-      const rw = Math.abs(dragBox.curX - dragBox.startX);
-      const rh = Math.abs(dragBox.curY - dragBox.startY);
-      setDragBox(null);
-      if (rw < 0.015 || rh < 0.01) return;
-
-      const normRect: CodableRect = { x: rx, y: ry, width: rw, height: rh, isNormalized: true };
-
-      if (toolMode === "ocrBox") {
-        showToast("正在运行系统原生离线 OCR 识别...");
-        try {
-          const ocr = await api.runOcrOnRegion(doc.id, currentPage, normRect);
-          const txt = ocr.text || `离线 OCR 区域摘录 (P.${currentPage + 1})`;
-          setPendingExcerpt({
-            text: txt,
-            rects: [normRect],
-            screenX: e.clientX,
-            screenY: e.clientY,
-            kind: "ocrText",
-          });
-        } catch (err) {
-          showToast(`离线 OCR：${String(err)}`);
-        }
-        return;
-      }
-
-      // Extract overlapping PDFium text spans inside drag rectangle
-      const matchedSpans = pdfSpans.filter(
-        (sp) =>
-          sp.x + sp.width >= rx &&
-          sp.x <= rx + rw &&
-          sp.y + sp.height >= ry &&
-          sp.y <= ry + rh
-      );
-      const text =
-        matchedSpans.length > 0
-          ? matchedSpans.map((s) => s.text).join(" ").trim()
-          : `P.${currentPage + 1} 框选摘录片段`;
-      const finalRects: CodableRect[] =
-        toolMode === "selectText" && matchedSpans.length > 0
-          ? matchedSpans.map((s) => ({ x: s.x, y: s.y, width: s.width, height: s.height, isNormalized: true }))
-          : [normRect];
-      setPendingExcerpt({
-        text,
-        rects: finalRects,
-        screenX: e.clientX,
-        screenY: e.clientY,
-        kind: toolMode === "rectExcerpt" ? "rectImage" : "text",
-      });
-    }
-  };
-
-  // Native DOM text selection for Markdown & EPUB
-  const handleRichTextMouseUp = (e: React.MouseEvent) => {
-    const sel = window.getSelection()?.toString().trim();
-    if (sel && sel.length >= 2) {
-      setPendingExcerpt({
-        text: sel,
-        rects: [],
-        screenX: e.clientX,
-        screenY: e.clientY,
-        kind: "text",
-      });
-    }
-  };
-
-  const renderedMarkdownHtml = useMemo(() => {
-    if (doc.format !== "markdown" || !mdContent) return "";
-    // Render $$...$$ and $...$ via KaTeX before marked
-    const withMath = mdContent
-      .replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => {
-        try {
-          return katex.renderToString(tex.trim(), { displayMode: true, throwOnError: false });
-        } catch {
-          return tex;
-        }
-      })
-      .replace(/\$([^$\n]+?)\$/g, (_, tex) => {
-        try {
-          return katex.renderToString(tex.trim(), { displayMode: false, throwOnError: false });
-        } catch {
-          return tex;
-        }
-      });
-    return marked.parse(withMath) as string;
-  }, [doc.format, mdContent]);
-
-  return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        width: "100%",
-        height: "100%",
-        background: "var(--reader-backdrop)",
-        position: "relative",
-        overflow: "hidden",
-      }}
-    >
-      {/* Reader Sub-toolbar (34px exact 1:1 with DocumentTabStripView.swift & hero-study-split.png) */}
-      <div
-        style={{
-          height: 34,
-          padding: "0 8px",
-          background: "var(--doc-tab-bg)",
-          borderBottom: "0.5px solid var(--divider)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 6,
-          flexShrink: 0,
-          position: "relative",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
-          <button
-            className={`icon-btn ${drawerOpen ? "active" : ""}`}
-            style={{ width: 26, height: 26 }}
-            title="目录 / 书签 / 摘录 / 标注侧栏"
-            onClick={() => setDrawerOpen((v) => !v)}
-          >
-            <BookOpen size={14} strokeWidth={1.55} />
-          </button>
-          <button
-            className={`icon-btn ${displayMode === "twoPage" ? "active" : ""}`}
-            style={{ width: 26, height: 26 }}
-            title="切换单页 / 双页阅读"
-            onClick={() => setDisplayMode((m) => (m === "single" ? "twoPage" : "single"))}
-          >
-            <List size={14} strokeWidth={1.55} />
-          </button>
-        </div>
-
-        {headerCenter ? (
-          <div style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", alignItems: "flex-end", gap: 4, overflowX: "auto" }}>
-            {headerCenter}
-          </div>
-        ) : (
-          <div
-            style={{
-              fontSize: 12,
-              fontWeight: 500,
-              color: "var(--primary-text)",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-              flex: 1,
-              textAlign: "center",
-            }}
-          >
-            {doc.title}
-          </div>
-        )}
-
-        <div style={{ display: "flex", alignItems: "center", gap: 3, position: "relative" }}>
-          {headerRightExtra}
-          <button
-            className="icon-btn"
-            style={{ height: 26, padding: "0 5px", gap: 2 }}
-            title="页面显示、书签、页边扩展笔记与书页折叠"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowReaderDisplayMenu((v) => !v);
-            }}
-          >
-            <PanelRight size={14} strokeWidth={1.55} />
-            <ChevronDown size={10} />
-          </button>
-
-          {showReaderDisplayMenu && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                position: "absolute",
-                top: 32,
-                right: 0,
-                width: 214,
-                background: "var(--card-elevated)",
-                border: "0.5px solid var(--card-border)",
-                borderRadius: 10,
-                boxShadow: "var(--shadow-popover)",
-                padding: 8,
-                zIndex: 700,
-              }}
-            >
-              {doc.format === "pdf" && (
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 6px", marginBottom: 6 }}>
-                  <span style={{ fontSize: 12, color: "var(--secondary-text)" }}>页面缩放</span>
-                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                    <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))}>
-                      −
-                    </button>
-                    <span style={{ fontSize: 11.5, minWidth: 36, textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
-                      {Math.round(zoom * 100)}%
-                    </span>
-                    <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => setZoom((z) => Math.min(2.4, +(z + 0.15).toFixed(2)))}>
-                      +
-                    </button>
-                  </div>
-                </div>
-              )}
-              {doc.format === "epub" && (
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 6px", marginBottom: 6 }}>
-                  <span style={{ fontSize: 12, color: "var(--secondary-text)" }}>EPUB 字号</span>
-                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                    <button className="icon-btn" style={{ width: 24, height: 22 }} onClick={() => setSetting("reader.epub-font-size", String(Math.max(12, epubFontSize - 2)))}>
-                      A-
-                    </button>
-                    <span style={{ fontSize: 11.5 }}>{epubFontSize}</span>
-                    <button className="icon-btn" style={{ width: 24, height: 22 }} onClick={() => setSetting("reader.epub-font-size", String(Math.min(32, epubFontSize + 2)))}>
-                      A+
-                    </button>
-                  </div>
-                </div>
-              )}
-              <div style={{ height: 0.5, background: "var(--divider)", margin: "4px 2px" }} />
-              <button
-                onClick={() => {
-                  setShowReaderDisplayMenu(false);
-                  handleToggleBookmark();
-                }}
-                style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
-              >
-                <Bookmark size={13} color={doc.bookmarks.includes(currentPage) ? "var(--accent)" : "var(--secondary-text)"} />
-                {doc.bookmarks.includes(currentPage) ? "取消本页书签" : "添加本页书签"}
-              </button>
-              {doc.format === "pdf" && (
-                <>
-                  <button
-                    onClick={() => {
-                      setShowReaderDisplayMenu(false);
-                      setShowExtendedMargin((v) => !v);
-                    }}
-                    style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
-                  >
-                    <MessageSquarePlus size={13} color={showExtendedMargin ? "var(--accent)" : "var(--secondary-text)"} />
-                    {showExtendedMargin ? "收起页边扩展笔记" : "开启页边扩展笔记"}
-                  </button>
-                  <button
-                    onClick={() => {
-                      setShowReaderDisplayMenu(false);
-                      handleAddFold();
-                    }}
-                    style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
-                  >
-                    <FoldVertical size={13} color="var(--secondary-text)" />
-                    折叠当前书页次要区域
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Main Reader Body + Optional Navigator Drawer + Optional Extended Margin Notes */}
-      <div style={{ flex: 1, display: "flex", minHeight: 0, overflow: "hidden" }}>
-        {/* Left/Side Navigator Drawer */}
-        {drawerOpen && (
-          <div
-            style={{
-              width: 236,
-              background: "var(--sidebar-bg)",
-              borderRight: "1px solid var(--divider)",
-              display: "flex",
-              flexDirection: "column",
-              flexShrink: 0,
-            }}
-          >
-            <div style={{ display: "flex", borderBottom: "1px solid var(--divider)", padding: 4, gap: 2 }}>
-              {(
-                [
-                  ["toc", "目录"],
-                  ["excerpts", "摘录"],
-                  ["bookmarks", "书签"],
-                  ["annotations", "手写"],
-                ] as const
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  onClick={() => setDrawerTab(k)}
-                  style={{
-                    flex: 1,
-                    height: 24,
-                    borderRadius: 5,
-                    fontSize: 11,
-                    fontWeight: drawerTab === k ? 600 : 400,
-                    background: drawerTab === k ? "var(--selection-fill)" : "transparent",
-                    color: drawerTab === k ? "var(--accent)" : "var(--secondary-text)",
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div style={{ flex: 1, overflowY: "auto", padding: 8 }}>
-              {drawerTab === "toc" && (
-                (doc.customToc ?? epubData?.toc ?? []).length > 0 ? (
-                  (doc.customToc ?? epubData?.toc ?? []).map((item) => (
-                    <button
-                      key={item.id}
-                      onClick={() => setCurrentPage(item.pageIndex)}
-                      style={{
-                        width: "100%",
-                        textAlign: "left",
-                        padding: "6px 8px",
-                        borderRadius: 6,
-                        fontSize: 12,
-                        color: currentPage === item.pageIndex ? "var(--accent)" : "var(--primary-text)",
-                        background: currentPage === item.pageIndex ? "var(--selection-fill)" : "transparent",
-                        marginBottom: 2,
-                      }}
-                    >
-                      {item.title}
-                      <span style={{ float: "right", color: "var(--muted-text)", fontSize: 11 }}>
-                        P.{item.pageIndex + 1}
-                      </span>
-                    </button>
-                  ))
-                ) : (
-                  <div style={{ padding: 12, color: "var(--muted-text)", fontSize: 12 }}>暂无目录项</div>
-                )
-              )}
-
-              {drawerTab === "excerpts" && (
-                excerpts.length > 0 ? (
-                  excerpts.map((ex) => {
-                    const sw = HIGHLIGHT_PALETTE[ex.colorIndex] ?? HIGHLIGHT_PALETTE[0];
-                    return (
-                      <div
-                        key={ex.id}
-                        onClick={() => setCurrentPage(ex.pageIndex)}
-                        style={{
-                          padding: 8,
-                          borderRadius: 7,
-                          borderLeft: `3px solid ${sw.cardHeader}`,
-                          background: "var(--subtle-surface)",
-                          marginBottom: 8,
-                          cursor: "pointer",
-                          fontSize: 12,
-                        }}
-                      >
-                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, color: "var(--muted-text)", marginBottom: 4 }}>
-                          <span>P.{ex.pageIndex + 1}</span>
-                          <button
-                            className="icon-btn"
-                            style={{ width: 18, height: 18 }}
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              await api.deleteExcerpt(ex.id);
-                              setExcerpts((prev) => prev.filter((x) => x.id !== ex.id));
-                            }}
-                          >
-                            <Trash2 size={11} />
-                          </button>
-                        </div>
-                        <div style={{ lineHeight: 1.4 }}>{ex.text}</div>
-                      </div>
-                    );
-                  })
-                ) : (
-                  <div style={{ padding: 12, color: "var(--muted-text)", fontSize: 12 }}>在正文拖选即可创建 16 色摘录</div>
-                )
-              )}
-
-              {drawerTab === "bookmarks" && (
-                doc.bookmarks.length > 0 ? (
-                  doc.bookmarks.map((p) => (
-                    <button
-                      key={p}
-                      onClick={() => setCurrentPage(p)}
-                      style={{
-                        width: "100%",
-                        textAlign: "left",
-                        padding: "7px 8px",
-                        borderRadius: 6,
-                        fontSize: 12,
-                      }}
-                    >
-                      第 {p + 1} 页书签
-                    </button>
-                  ))
-                ) : (
-                  <div style={{ padding: 12, color: "var(--muted-text)", fontSize: 12 }}>暂无书签</div>
-                )
-              )}
-
-              {drawerTab === "annotations" && (
-                <div>
-                  <div style={{ fontSize: 11, color: "var(--muted-text)", marginBottom: 8 }}>
-                    当前页共 {pageAnnotations.length} 条手写/标注
-                  </div>
-                  {pageAnnotations.map((a) => (
-                    <div
-                      key={a.id}
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        padding: "5px 6px",
-                        borderRadius: 6,
-                        background: "var(--subtle-surface)",
-                        marginBottom: 4,
-                        fontSize: 11.5,
-                      }}
-                    >
-                      <span>{a.kind} ({a.points.length} 点)</span>
-                      <button
-                        className="icon-btn"
-                        style={{ width: 20, height: 20 }}
-                        onClick={async () => {
-                          await api.deleteAnnotation(a.id);
-                          setAnnotations((prev) => prev.filter((x) => x.id !== a.id));
-                        }}
-                      >
-                        <Trash2 size={11} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Document Viewport */}
-        <div
-          style={{
-            flex: 1,
-            overflowY: "auto",
-            overflowX: "auto",
-            padding: "20px 24px 68px",
-            display: "flex",
-            justifyContent: "center",
-            alignItems: "flex-start",
-            gap: 16,
-          }}
-        >
-          {/* PDFium High-DPI Tile Viewer */}
-          {doc.format === "pdf" && (
-            <div style={{ display: "flex", gap: 16, alignItems: "flex-start" }}>
-              <div
-                ref={pageBoxRef}
-                onMouseDown={handlePageMouseDown}
-                onMouseMove={handlePageMouseMove}
-                onMouseUp={handlePageMouseUp}
-                style={{
-                  position: "relative",
-                  background: "var(--reader-paper-bg)",
-                  boxShadow: "var(--shadow-paper)",
-                  borderRadius: 4,
-                  overflow: "hidden",
-                  width: pdfTile ? Math.round(pdfTile.pageWidthPt * zoom) : Math.round(595 * zoom),
-                  minHeight: pdfTile ? Math.round(pdfTile.pageHeightPt * zoom) : Math.round(842 * zoom),
-                  cursor:
-                    toolMode === "hand"
-                      ? "grab"
-                      : toolMode === "eraser"
-                        ? "cell"
-                        : toolMode === "pen" || toolMode === "highlighter" || toolMode === "ocrBox" || toolMode === "rectExcerpt"
-                          ? "crosshair"
-                          : "text",
-                }}
-              >
-                {pdfTile ? (
-                  <img
-                    src={`data:image/png;base64,${pdfTile.pngBase64}`}
-                    alt={`Page ${currentPage + 1}`}
-                    draggable={false}
-                    style={{ width: "100%", height: "auto", display: "block", pointerEvents: "none" }}
-                  />
-                ) : pdfError ? (
-                  <div style={{ padding: 48, textAlign: "center", color: "var(--status-danger)", fontSize: 13 }}>
-                    PDF 渲染失败：{pdfError}
-                  </div>
-                ) : (
-                  <div style={{ padding: 48, textAlign: "center", color: "var(--muted-text)" }}>
-                    正在由 PDFium 离屏渲染第 {currentPage + 1} 页...
-                  </div>
-                )}
-
-                {/* 16-Color Excerpt Highlights (clickable to inspect, recolor, jump to MindMap, or delete!) */}
-                {pageExcerpts.map((ex) => {
-                  const sw = HIGHLIGHT_PALETTE[ex.colorIndex] ?? HIGHLIGHT_PALETTE[0];
-                  const isPulsing = pulseExcerptId === ex.id;
-                  return ex.rects.map((r, ri) => (
-                    <div
-                      key={`${ex.id}-${ri}`}
-                      title={`点击操作摘录：${ex.text}`}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedExcerptHud({ excerpt: ex, x: e.clientX, y: e.clientY });
-                      }}
-                      style={{
-                        position: "absolute",
-                        left: `${r.x * 100}%`,
-                        top: `${r.y * 100}%`,
-                        width: `${r.width * 100}%`,
-                        height: `${r.height * 100}%`,
-                        background: sw.base,
-                        opacity: isDark ? 0.34 : 0.48,
-                        mixBlendMode: isDark ? "screen" : "multiply",
-                        borderRadius: 3,
-                        outline: isPulsing ? "2.5px solid var(--accent)" : "none",
-                        cursor: "pointer",
-                      }}
-                    />
-                  ));
-                })}
-
-                {/* Page Folds Overlay */}
-                {pageFolds.map((fold) =>
-                  fold.bands
-                    .filter((b) => b.pageIndex === currentPage)
-                    .map((b, bi) => (
-                      <div
-                        key={`${fold.id}-${bi}`}
-                        style={{
-                          position: "absolute",
-                          left: 0,
-                          right: 0,
-                          top: `${b.from * 100}%`,
-                          height: fold.collapsed ? 28 : `${(b.to - b.from) * 100}%`,
-                          background: isDark ? "rgba(40,44,52,0.92)" : "rgba(235,241,250,0.94)",
-                          borderTop: "1.5px dashed var(--accent)",
-                          borderBottom: "1.5px dashed var(--accent)",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          padding: "0 14px",
-                          fontSize: 11.5,
-                          color: "var(--accent)",
-                          zIndex: 8,
-                        }}
-                        onMouseDown={(e) => e.stopPropagation()}
-                      >
-                        <span>已折叠：{fold.title}</span>
-                        <div style={{ display: "flex", gap: 8 }}>
-                          <button
-                            onClick={async () => {
-                              const next = (doc.pdfReadingFolds ?? []).map((f) =>
-                                f.id === fold.id ? { ...f, collapsed: !f.collapsed } : f
-                              );
-                              const updated = await api.updateDocument({ ...doc, pdfReadingFolds: next });
-                              onDocumentUpdated?.(updated);
-                            }}
-                          >
-                            {fold.collapsed ? "展开" : "收起"}
-                          </button>
-                          <button
-                            onClick={async () => {
-                              const next = (doc.pdfReadingFolds ?? []).filter((f) => f.id !== fold.id);
-                              const updated = await api.updateDocument({ ...doc, pdfReadingFolds: next });
-                              onDocumentUpdated?.(updated);
-                            }}
-                          >
-                            移除
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                )}
-
-                {/* SVG Ink Layer (Saved + Live Drawing) */}
-                <svg
-                  viewBox="0 0 1000 1000"
-                  preserveAspectRatio="none"
-                  style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}
-                >
-                  {pageAnnotations.map((a) => {
-                    const sw = HIGHLIGHT_PALETTE[a.colorIndex] ?? HIGHLIGHT_PALETTE[7];
-                    const d = a.points
-                      .map((p, i) => `${i === 0 ? "M" : "L"} ${(p.x * 1000).toFixed(1)} ${(p.y * 1000).toFixed(1)}`)
-                      .join(" ");
-                    return (
-                      <path
-                        key={a.id}
-                        d={d}
-                        fill="none"
-                        stroke={sw.cardHeader}
-                        strokeWidth={a.lineWidth * 1.4}
-                        strokeOpacity={a.opacity}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    );
-                  })}
-                  {activeStroke.length > 1 && (
-                    <path
-                      d={activeStroke
-                        .map((p, i) => `${i === 0 ? "M" : "L"} ${(p.x * 1000).toFixed(1)} ${(p.y * 1000).toFixed(1)}`)
-                        .join(" ")}
-                      fill="none"
-                      stroke={HIGHLIGHT_PALETTE[activeColorIndex]?.cardHeader ?? "#458FF4"}
-                      strokeWidth={toolMode === "highlighter" ? 18 : 3.5}
-                      strokeOpacity={toolMode === "highlighter" ? 0.42 : 0.9}
-                      strokeLinecap="round"
-                    />
-                  )}
-                </svg>
-
-                {/* Live Drag Selection: real per-line PDFium span highlights for `selectText`, viewfinder L-ticks for `rectExcerpt`/`ocrBox`! */}
-                {dragBox &&
-                  (() => {
-                    const rx = Math.min(dragBox.startX, dragBox.curX);
-                    const ry = Math.min(dragBox.startY, dragBox.curY);
-                    const rw = Math.abs(dragBox.curX - dragBox.startX);
-                    const rh = Math.abs(dragBox.curY - dragBox.startY);
-                    const sw = HIGHLIGHT_PALETTE[activeColorIndex] ?? HIGHLIGHT_PALETTE[1];
-                    if (toolMode === "selectText" && pdfSpans.length > 0) {
-                      const hits = pdfSpans.filter(
-                        (sp) => sp.x + sp.width >= rx && sp.x <= rx + rw && sp.y + sp.height >= ry && sp.y <= ry + rh
-                      );
-                      if (hits.length > 0) {
-                        return (
-                          <>
-                            {hits.map((sp, i) => (
-                              <div
-                                key={i}
-                                style={{
-                                  position: "absolute",
-                                  left: `${sp.x * 100}%`,
-                                  top: `${sp.y * 100}%`,
-                                  width: `${sp.width * 100}%`,
-                                  height: `${sp.height * 100}%`,
-                                  background: sw.base,
-                                  opacity: 0.42,
-                                  mixBlendMode: isDark ? "screen" : "multiply",
-                                  borderRadius: 2.5,
-                                  pointerEvents: "none",
-                                }}
-                              />
-                            ))}
-                          </>
-                        );
-                      }
-                    }
-                    const accentCol = toolMode === "ocrBox" ? "var(--accent)" : sw.cardHeader;
-                    return (
-                      <div
-                        style={{
-                          position: "absolute",
-                          left: `${rx * 100}%`,
-                          top: `${ry * 100}%`,
-                          width: `${rw * 100}%`,
-                          height: `${rh * 100}%`,
-                          border: `1.6px dashed ${accentCol}`,
-                          background: toolMode === "ocrBox" ? "rgba(69, 143, 244, 0.14)" : `${sw.base}24`,
-                          borderRadius: 2,
-                          pointerEvents: "none",
-                        }}
-                      >
-                        <span style={{ position: "absolute", top: -1, left: -1, width: 9, height: 9, borderTop: `2.4px solid ${accentCol}`, borderLeft: `2.4px solid ${accentCol}` }} />
-                        <span style={{ position: "absolute", top: -1, right: -1, width: 9, height: 9, borderTop: `2.4px solid ${accentCol}`, borderRight: `2.4px solid ${accentCol}` }} />
-                        <span style={{ position: "absolute", bottom: -1, left: -1, width: 9, height: 9, borderBottom: `2.4px solid ${accentCol}`, borderLeft: `2.4px solid ${accentCol}` }} />
-                        <span style={{ position: "absolute", bottom: -1, right: -1, width: 9, height: 9, borderBottom: `2.4px solid ${accentCol}`, borderRight: `2.4px solid ${accentCol}` }} />
-                      </div>
-                    );
-                  })()}
-              </div>
-
-              {/* Second Page in Two-Page Spread Mode */}
-              {displayMode === "twoPage" && pdfTileRight && (
-                <div
-                  style={{
-                    background: "var(--reader-paper-bg)",
-                    boxShadow: "var(--shadow-paper)",
-                    borderRadius: 4,
-                    overflow: "hidden",
-                    width: Math.round(pdfTileRight.pageWidthPt * zoom),
-                  }}
-                >
-                  <img
-                    src={`data:image/png;base64,${pdfTileRight.pngBase64}`}
-                    alt={`Page ${currentPage + 2}`}
-                    draggable={false}
-                    style={{ width: "100%", height: "auto", display: "block" }}
-                  />
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* EPUB Reader with Independent Typography Engine */}
-          {doc.format === "epub" && (
-            <div
-              className="selectable-text"
-              onMouseUp={handleRichTextMouseUp}
-              style={{
-                width: "100%",
-                maxWidth: 740,
-                background: "var(--reader-paper-bg)",
-                color: "var(--reader-paper-ink)",
-                boxShadow: "var(--shadow-paper)",
-                borderRadius: 8,
-                padding: "36px 44px",
-                fontSize: epubFontSize,
-                lineHeight: epubLineHeight,
-              }}
-              dangerouslySetInnerHTML={{
-                __html: epubData?.chapters[currentPage]?.html ?? "<p>正在解析 EPUB 章节...</p>",
-              }}
-            />
-          )}
-
-          {/* Markdown / Office Reader with KaTeX Math */}
-          {doc.format === "markdown" && (
-            <article
-              className="selectable-text"
-              onMouseUp={handleRichTextMouseUp}
-              style={{
-                width: "100%",
-                maxWidth: 760,
-                background: "var(--reader-paper-bg)",
-                color: "var(--reader-paper-ink)",
-                boxShadow: "var(--shadow-paper)",
-                borderRadius: 8,
-                padding: "36px 44px",
-                fontSize: 15,
-                lineHeight: 1.75,
-              }}
-              dangerouslySetInnerHTML={{ __html: renderedMarkdownHtml }}
-            />
-          )}
-
-          {/* Image Reader with Excerpt / Ink / OCR Overlays */}
-          {doc.format === "image" && (
-            <div
-              ref={pageBoxRef}
-              onMouseDown={handlePageMouseDown}
-              onMouseMove={handlePageMouseMove}
-              onMouseUp={handlePageMouseUp}
-              style={{
-                position: "relative",
-                maxWidth: "90%",
-                cursor: toolMode === "hand" ? "grab" : "crosshair",
-              }}
-            >
-              {mediaSrc && (
-                <img
-                  src={mediaSrc}
-                  alt={doc.title}
-                  draggable={false}
-                  style={{ maxWidth: "100%", display: "block", borderRadius: 6, boxShadow: "var(--shadow-paper)" }}
-                />
-              )}
-              {pageExcerpts.map((ex) => {
-                const sw = HIGHLIGHT_PALETTE[ex.colorIndex] ?? HIGHLIGHT_PALETTE[0];
-                return ex.rects.map((r, ri) => (
-                  <div
-                    key={`img-${ex.id}-${ri}`}
-                    title={ex.text}
-                    style={{
-                      position: "absolute",
-                      left: `${r.x * 100}%`,
-                      top: `${r.y * 100}%`,
-                      width: `${r.width * 100}%`,
-                      height: `${r.height * 100}%`,
-                      background: sw.base,
-                      opacity: 0.42,
-                      border: `1.5px solid ${sw.cardHeader}`,
-                      borderRadius: 3,
-                      pointerEvents: "none",
-                    }}
-                  />
-                ));
-              })}
-              {dragBox && (
-                <div
-                  style={{
-                    position: "absolute",
-                    left: `${Math.min(dragBox.startX, dragBox.curX) * 100}%`,
-                    top: `${Math.min(dragBox.startY, dragBox.curY) * 100}%`,
-                    width: `${Math.abs(dragBox.curX - dragBox.startX) * 100}%`,
-                    height: `${Math.abs(dragBox.curY - dragBox.startY) * 100}%`,
-                    background: "rgba(69, 143, 244, 0.16)",
-                    border: "1.5px dashed var(--accent)",
-                    borderRadius: 3,
-                    pointerEvents: "none",
-                  }}
-                />
-              )}
-            </div>
-          )}
-
-          {/* Audio / Video Reader with Millisecond Clip Excerpting */}
-          {doc.format === "media" && (
-            <div
-              style={{
-                width: "100%",
-                maxWidth: 760,
-                background: "var(--card-bg)",
-                border: "1px solid var(--divider)",
-                borderRadius: 10,
-                padding: 20,
-              }}
-            >
-              {mediaSrc && (
-                <video
-                  ref={videoRef}
-                  src={mediaSrc}
-                  controls
-                  style={{ width: "100%", borderRadius: 8, background: "#000", maxHeight: 420 }}
-                />
-              )}
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 14 }}>
-                <button
-                  className="pill-btn subtle"
-                  onClick={() => {
-                    const ms = Math.round((videoRef.current?.currentTime ?? 0) * 1000);
-                    setClipStartMs(ms);
-                    showToast(`已标记片段起点：${(ms / 1000).toFixed(2)}s`);
-                  }}
-                >
-                  <Play size={13} /> 标记起点 ({(clipStartMs / 1000).toFixed(1)}s)
-                </button>
-                <button
-                  className="pill-btn primary"
-                  onClick={() => {
-                    const endMs = Math.round((videoRef.current?.currentTime ?? 0) * 1000);
-                    const label = `音视频片段 [${(clipStartMs / 1000).toFixed(2)}s – ${(endMs / 1000).toFixed(2)}s]`;
-                    commitExcerpt(label, [], activeColorIndex, "mediaClip", {
-                      startMilliseconds: Math.min(clipStartMs, endMs),
-                      endMilliseconds: Math.max(clipStartMs, endMs),
-                    });
-                  }}
-                >
-                  <Scissors size={13} /> 摘录此时间片段至脑图
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Right Margin Extended Notes Column */}
-        {showExtendedMargin && (
-          <div
-            style={{
-              width: 264,
-              background: "var(--sidebar-bg)",
-              borderLeft: "1px solid var(--divider)",
-              display: "flex",
-              flexDirection: "column",
-              flexShrink: 0,
-            }}
-          >
-            <div
-              style={{
-                padding: "10px 12px",
-                borderBottom: "1px solid var(--divider)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-              }}
-            >
-              <span style={{ fontWeight: 600, fontSize: 12.5 }}>页边扩展笔记 (P.{currentPage + 1})</span>
-              <div style={{ display: "flex", gap: 4 }}>
-                <button className="icon-btn" title="新增扩展笔记" onClick={() => handleAddExtendedNote(0.25)}>
-                  <MessageSquarePlus size={14} />
-                </button>
-                <button className="icon-btn" onClick={() => setShowExtendedMargin(false)}>
-                  <X size={14} />
-                </button>
-              </div>
-            </div>
-            <div style={{ flex: 1, overflowY: "auto", padding: 10, display: "flex", flexDirection: "column", gap: 10 }}>
-              {pageNotes.length === 0 ? (
-                <div style={{ fontSize: 12, color: "var(--muted-text)", padding: 12 }}>
-                  本页暂无扩展笔记，点击右上角图标即可在页边记录推导、公式或批注。
-                </div>
-              ) : (
-                pageNotes.map((note) => (
-                  <div
-                    key={note.id}
-                    style={{
-                      background: "var(--card-bg)",
-                      border: "1px solid var(--card-border)",
-                      borderRadius: 8,
-                      padding: 10,
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6, fontSize: 11, color: "var(--muted-text)" }}>
-                      <span>锚点 {Math.round(note.anchorY * 100)}%</span>
-                      <button
-                        className="icon-btn"
-                        style={{ width: 18, height: 18 }}
-                        onClick={async () => {
-                          await api.deleteExtendedNote(note.id);
-                          setExtendedNotes((prev) => prev.filter((x) => x.id !== note.id));
-                        }}
-                      >
-                        <Trash2 size={11} />
-                      </button>
-                    </div>
-                    <textarea
-                      value={note.blocks[0]?.content ?? ""}
-                      onChange={async (e) => {
-                        const updated: PdfExtendedNote = {
-                          ...note,
-                          blocks: [
-                            {
-                              ...(note.blocks[0] ?? {
-                                id: crypto.randomUUID(),
-                                kind: "markdown",
-                                drawingStrokes: [],
-                                createdAt: Date.now(),
-                              }),
-                              content: e.target.value,
-                            },
-                          ],
-                        };
-                        setExtendedNotes((prev) => prev.map((x) => (x.id === note.id ? updated : x)));
-                        await api.saveExtendedNote(updated);
-                      }}
-                      rows={4}
-                      style={{
-                        width: "100%",
-                        border: "none",
-                        background: "transparent",
-                        color: "var(--primary-text)",
-                        fontSize: 12,
-                        resize: "vertical",
-                        outline: "none",
-                      }}
-                    />
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Floating Pen-Box Capsule (36px tall, shown when pen/highlighter/eraser active, matches AnnotationToolbarCapsule) */}
-      {(toolMode === "pen" || toolMode === "highlighter" || toolMode === "eraser") && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            position: "absolute",
-            top: 44,
-            left: "50%",
-            transform: "translateX(-50%)",
-            height: 36,
-            padding: "0 12px",
-            borderRadius: 18,
-            background: "var(--floating-bar-bg)",
-            border: "0.5px solid var(--card-border)",
-            boxShadow: "var(--shadow-hud)",
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            zIndex: 55,
-          }}
-        >
-          <span style={{ fontSize: 11.5, fontWeight: 500, color: "var(--secondary-text)" }}>
-            {toolMode === "pen" ? "钢笔" : toolMode === "highlighter" ? "荧光笔" : "橡皮擦"}
-          </span>
-          <div style={{ width: 0.5, height: 14, background: "var(--divider)" }} />
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            {[1.5, 2.5, 5.0].map((w) => (
-              <button
-                key={w}
-                onClick={() => setPenWidth(w)}
-                title={`线宽 ${w}pt`}
-                style={{
-                  width: 22,
-                  height: 22,
-                  borderRadius: "50%",
-                  background: penWidth === w ? "var(--selection-fill)" : "transparent",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <span
-                  style={{
-                    width: w * 2 + 2,
-                    height: w * 2 + 2,
-                    borderRadius: "50%",
-                    background: penWidth === w ? "var(--accent)" : "var(--primary-text)",
-                  }}
-                />
-              </button>
-            ))}
-          </div>
-          <div style={{ width: 0.5, height: 14, background: "var(--divider)" }} />
-          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            {QUICK_SWATCH_INDICES.map((ci) => (
-              <button
-                key={ci}
-                onClick={() => onSelectColor?.(ci)}
-                style={{
-                  width: 16,
-                  height: 16,
-                  borderRadius: "50%",
-                  background: HIGHLIGHT_PALETTE[ci].base,
-                  border: activeColorIndex === ci ? "2px solid var(--primary-text)" : "0.5px solid rgba(0,0,0,0.2)",
-                }}
-              />
-            ))}
-          </div>
-          <div style={{ width: 0.5, height: 14, background: "var(--divider)" }} />
-          <button
-            className="icon-btn"
-            style={{ width: 24, height: 24 }}
-            title="撤销最后一笔"
-            onClick={async () => {
-              const last = annotations[annotations.length - 1];
-              if (!last) return;
-              await api.deleteAnnotation(last.id);
-              setAnnotations((prev) => prev.slice(0, -1));
-            }}
-          >
-            <Undo2 size={13} />
-          </button>
-        </div>
-      )}
-
-      {/* Existing Excerpt Action Popover (when clicking any existing highlight on PDF!) */}
-      {selectedExcerptHud && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            position: "fixed",
-            left: Math.max(16, Math.min(window.innerWidth - 360, selectedExcerptHud.x - 160)),
-            top: Math.max(56, selectedExcerptHud.y - 58),
-            background: "rgba(38, 40, 46, 0.96)",
-            color: "#FFFFFF",
-            borderRadius: 9,
-            padding: "7px 10px",
-            boxShadow: "var(--shadow-hud)",
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            zIndex: 620,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <button
-              style={{ fontSize: 11.5, color: "#D8DCE5", display: "inline-flex", alignItems: "center", gap: 3 }}
-              onClick={() => {
-                navigator.clipboard?.writeText(selectedExcerptHud.excerpt.text);
-                showToast("已复制摘录内容");
-                setSelectedExcerptHud(null);
-              }}
-            >
-              <Copy size={12} /> 复制
-            </button>
-            {selectedExcerptHud.excerpt.linkedNodeID && onFocusTopic && (
-              <button
-                style={{ fontSize: 11.5, color: "#6EB5FF", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 3 }}
-                onClick={() => {
-                  onFocusTopic(selectedExcerptHud.excerpt.linkedNodeID!);
-                  setSelectedExcerptHud(null);
-                }}
-              >
-                <Network size={12} /> 定位脑图
-              </button>
-            )}
-            <div style={{ width: 0.5, height: 14, background: "rgba(255,255,255,0.22)" }} />
-            <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-              {QUICK_SWATCH_INDICES.map((ci) => (
-                <button
-                  key={ci}
-                  onClick={async () => {
-                    const updated = await api.updateExcerpt({
-                      ...selectedExcerptHud.excerpt,
-                      colorIndex: ci,
-                    });
-                    setExcerpts((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
-                    setSelectedExcerptHud(null);
-                  }}
-                  style={{
-                    width: 15,
-                    height: 15,
-                    borderRadius: "50%",
-                    background: HIGHLIGHT_PALETTE[ci].base,
-                    border: selectedExcerptHud.excerpt.colorIndex === ci ? "2px solid #FFF" : "1px solid rgba(255,255,255,0.35)",
-                  }}
-                />
-              ))}
-            </div>
-            <div style={{ width: 0.5, height: 14, background: "rgba(255,255,255,0.22)" }} />
-            <button
-              style={{ color: "#FF7875", display: "inline-flex", alignItems: "center" }}
-              title="删除此摘录"
-              onClick={async () => {
-                await api.deleteExcerpt(selectedExcerptHud.excerpt.id);
-                setExcerpts((prev) => prev.filter((x) => x.id !== selectedExcerptHud.excerpt.id));
-                setSelectedExcerptHud(null);
-                showToast("已删除摘录");
-              }}
-            >
-              <Trash2 size={13} />
-            </button>
-            <button style={{ color: "#AAA" }} onClick={() => setSelectedExcerptHud(null)}>
-              <X size={13} />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Floating Excerpt Action HUD (dark capsule with Copy + 16-Color Palette + Excerpt + Cloze) */}
-      {pendingExcerpt && (
-        <div
-          style={{
-            position: "fixed",
-            left: Math.max(16, Math.min(window.innerWidth - 360, pendingExcerpt.screenX - 160)),
-            top: Math.max(56, pendingExcerpt.screenY - 56),
-            background: "rgba(40, 42, 48, 0.96)",
-            color: "#FFFFFF",
-            borderRadius: 9,
-            padding: "7px 10px",
-            boxShadow: "var(--shadow-hud)",
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            zIndex: 600,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-            <button
-              style={{ fontSize: 11.5, color: "#D8DCE5", display: "inline-flex", alignItems: "center", gap: 3 }}
-              onClick={() => {
-                navigator.clipboard?.writeText(pendingExcerpt.text);
-                showToast("已复制选中文本");
-                setPendingExcerpt(null);
-              }}
-            >
-              <Copy size={11.5} /> 复制
-            </button>
-            <div style={{ width: 0.5, height: 14, background: "rgba(255,255,255,0.22)" }} />
-            {QUICK_SWATCH_INDICES.map((ci) => {
-              const sw = HIGHLIGHT_PALETTE[ci];
-              return (
-                <button
-                  key={ci}
-                  title={`以${sw.name}摘录`}
-                  onClick={() => {
-                    onSelectColor?.(ci);
-                    commitExcerpt(pendingExcerpt.text, pendingExcerpt.rects, ci, pendingExcerpt.kind);
-                  }}
-                  style={{
-                    width: 17,
-                    height: 17,
-                    borderRadius: "50%",
-                    background: sw.base,
-                    border: activeColorIndex === ci ? "2px solid #FFFFFF" : "1px solid rgba(255,255,255,0.38)",
-                  }}
-                />
-              );
-            })}
-            <button
-              style={{ fontSize: 10.5, color: "#C5CBD6", padding: "0 3px" }}
-              title="展开全部 16 色"
-              onClick={() => setShowAll16Colors((v) => !v)}
-            >
-              16色
-            </button>
-            <div style={{ width: 0.5, height: 14, background: "rgba(255,255,255,0.22)" }} />
-            <button
-              style={{ fontSize: 11.5, fontWeight: 600, color: "#6EB5FF" }}
-              onClick={() =>
-                commitExcerpt(
-                  pendingExcerpt.text,
-                  pendingExcerpt.rects,
-                  activeColorIndex,
-                  pendingExcerpt.kind
-                )
-              }
-            >
-              摘录
-            </button>
-            <button
-              style={{ fontSize: 11.5, color: "#D8D8D8" }}
-              onClick={() => {
-                const cloze = `{{c1::${pendingExcerpt.text}}}`;
-                commitExcerpt(cloze, pendingExcerpt.rects, activeColorIndex, pendingExcerpt.kind);
-              }}
-            >
-              挖空
-            </button>
-            <button style={{ color: "#AAA" }} onClick={() => setPendingExcerpt(null)}>
-              <X size={13} />
-            </button>
-          </div>
-          {showAll16Colors && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 6, paddingTop: 4, borderTop: "0.5px solid rgba(255,255,255,0.16)" }}>
-              {HIGHLIGHT_PALETTE.map((sw, ci) => (
-                <button
-                  key={sw.name}
-                  title={sw.name}
-                  onClick={() => {
-                    onSelectColor?.(ci);
-                    commitExcerpt(pendingExcerpt.text, pendingExcerpt.rects, ci, pendingExcerpt.kind);
-                  }}
-                  style={{
-                    width: 18,
-                    height: 18,
-                    borderRadius: "50%",
-                    background: sw.base,
-                    border: activeColorIndex === ci ? "2px solid #FFF" : "1px solid rgba(255,255,255,0.35)",
-                  }}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Bottom Floating Page Progress Rail (clickable `1 / 3` PageJumpPopover matching ReaderProgressRailView.swift!) */}
-      {doc.pageCount > 1 && (
-        <div
-          style={{
-            position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: 0,
-            padding: "0 16px 10px",
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            gap: 6,
-            pointerEvents: "none",
-          }}
-        >
-          <div style={{ position: "relative", pointerEvents: "auto" }}>
-            {showPageJump && (
-              <div
-                style={{
-                  position: "absolute",
-                  bottom: 28,
-                  left: "50%",
-                  transform: "translateX(-50%)",
-                  width: 150,
-                  padding: 8,
-                  borderRadius: 8,
-                  background: "var(--card-elevated)",
-                  border: "0.5px solid var(--card-border)",
-                  boxShadow: "var(--shadow-popover)",
-                  display: "flex",
-                  gap: 6,
-                  alignItems: "center",
-                  zIndex: 60,
-                }}
-              >
-                <input
-                  autoFocus
-                  type="number"
-                  min={1}
-                  max={doc.pageCount}
-                  value={pageJumpInput}
-                  onChange={(e) => setPageJumpInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      const n = Math.max(1, Math.min(doc.pageCount, Number(pageJumpInput) || 1));
-                      setCurrentPage(n - 1);
-                      setShowPageJump(false);
-                    } else if (e.key === "Escape") {
-                      setShowPageJump(false);
-                    }
-                  }}
-                  placeholder={`1–${doc.pageCount}`}
-                  style={{
-                    width: 68,
-                    padding: "3px 6px",
-                    borderRadius: 5,
-                    border: "0.5px solid var(--divider)",
-                    background: "var(--subtle-surface)",
-                    color: "var(--primary-text)",
-                    fontSize: 12,
-                  }}
-                />
-                <button
-                  className="pill-btn primary"
-                  style={{ height: 24, fontSize: 11.5, padding: "0 8px" }}
-                  onClick={() => {
-                    const n = Math.max(1, Math.min(doc.pageCount, Number(pageJumpInput) || 1));
-                    setCurrentPage(n - 1);
-                    setShowPageJump(false);
-                  }}
-                >
-                  跳转
-                </button>
-              </div>
-            )}
-            <button
-              onClick={() => {
-                setPageJumpInput(String(currentPage + 1));
-                setShowPageJump((v) => !v);
-              }}
-              title="点击输入页码快速跳转"
-              style={{
-                padding: "2px 18px",
-                height: 22,
-                borderRadius: 6,
-                background: isDark ? "rgba(61, 63, 70, 0.95)" : "rgba(110, 114, 122, 0.94)",
-                color: "#FFFFFF",
-                fontSize: 11.5,
-                fontWeight: 500,
-                fontVariantNumeric: "tabular-nums",
-                boxShadow: "0 1px 4px rgba(0,0,0,0.18)",
-              }}
-            >
-              {currentPage + 1} / {doc.pageCount}
-            </button>
-          </div>
-          <div
-            style={{
-              width: "100%",
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              pointerEvents: "auto",
-            }}
-          >
-            <button
-              onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
-              disabled={currentPage === 0}
-              style={{
-                width: 22,
-                height: 22,
-                borderRadius: "50%",
-                background: isDark ? "rgba(86,89,97,0.85)" : "rgba(180,184,192,0.85)",
-                color: "#FFFFFF",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <ChevronLeft size={13} />
-            </button>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(0, doc.pageCount - 1)}
-              value={currentPage}
-              onChange={(e) => setCurrentPage(Number(e.target.value))}
-              style={{ flex: 1, accentColor: "var(--primary-text)", height: 3 }}
-            />
-            <button
-              onClick={() => setCurrentPage((p) => Math.min(doc.pageCount - 1, p + 1))}
-              disabled={currentPage >= doc.pageCount - 1}
-              style={{
-                width: 22,
-                height: 22,
-                borderRadius: "50%",
-                background: isDark ? "rgba(86,89,97,0.85)" : "rgba(180,184,192,0.85)",
-                color: "#FFFFFF",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <ChevronRight size={13} />
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
+function reportBox(id:string,applied:boolean,error?:string){
+  finishPresentation({id},applied,error);
+}

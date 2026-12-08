@@ -1,97 +1,62 @@
 #!/usr/bin/env node
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import https from "node:https";
-import { execSync } from "node:child_process";
 
-const ROOT = path.resolve(import.meta.dirname, "..");
-const OUT_DIR = path.join(ROOT, "src-tauri", "resources", "pdfium");
-fs.mkdirSync(OUT_DIR, { recursive: true });
-
-const platform = process.argv[2] || process.platform;
-const arch = process.argv[3] || process.arch;
-
-const ASSET_MAP = {
-  "darwin-arm64": {
-    asset: "pdfium-mac-arm64.tgz",
-    libSrc: "lib/libpdfium.dylib",
-    libDst: "libpdfium.dylib",
-  },
-  "darwin-x64": {
-    asset: "pdfium-mac-x64.tgz",
-    libSrc: "lib/libpdfium.dylib",
-    libDst: "libpdfium.dylib",
-  },
-  "win32-x64": {
-    asset: "pdfium-win-x64.tgz",
-    libSrc: "bin/pdfium.dll",
-    libDst: "pdfium.dll",
-  },
-  "win32-arm64": {
-    asset: "pdfium-win-arm64.tgz",
-    libSrc: "bin/pdfium.dll",
-    libDst: "pdfium.dll",
-  },
+const revision = "7543"; // ABI selected by pdfium-render 0.8.37 in Cargo.lock.
+const targets = {
+  "darwin-arm64": ["pdfium-mac-arm64.tgz", "lib/libpdfium.dylib", "41c269723b4711793de70ff34e65c00fa79907d6c023741837579e906b846faa"],
+  "darwin-x64": ["pdfium-mac-x64.tgz", "lib/libpdfium.dylib", "2510460ac106f14b884598a0da3f53a99e23d79512acf027c5e101c2bb2f26cb"],
+  "win32-arm64": ["pdfium-win-arm64.tgz", "bin/pdfium.dll", "bb4a00113494e25bbee52d3d63b7f4ecf0de2d277b7de75ba9a1d5b987a74509"],
+  "win32-x64": ["pdfium-win-x64.tgz", "bin/pdfium.dll", "0b08b606792a6cc593426efdefc6622611bce446d9e0270743846956ea1554ca"],
 };
-
-const key = `${platform}-${arch}`;
-const spec = ASSET_MAP[key];
-if (!spec) {
-  console.error(`Unsupported platform/arch for PDFium: ${key}`);
-  process.exit(1);
+const key = [process.argv[2] || process.platform, process.argv[3] || process.arch].join("-");
+if (!Object.hasOwn(targets, key)) throw new Error(`Unsupported PDFium target: ${key}`);
+const [asset, library, archiveDigest] = targets[key];
+const directory = process.argv[4] ? path.resolve(process.argv[4]) : path.resolve(import.meta.dirname, "../src-tauri/resources/pdfium");
+fs.mkdirSync(directory, { recursive: true });
+const destination = path.join(directory, path.basename(library));
+const receipt = path.join(directory, `.${path.basename(library)}.json`);
+const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+if (fs.existsSync(receipt) && fs.existsSync(destination)) {
+  let recorded;
+  try { recorded = JSON.parse(fs.readFileSync(receipt, "utf8")); } catch { /* refetch */ }
+  if (recorded?.archive === archiveDigest && recorded.library === hash(fs.readFileSync(destination))) {
+    console.log(`PDFium ${revision} verified for ${key}`);
+    process.exit(0);
+  }
 }
 
-const dstPath = path.join(OUT_DIR, spec.libDst);
-if (fs.existsSync(dstPath) && fs.statSync(dstPath).size > 1_000_000) {
-  console.log(`PDFium already present at ${dstPath}`);
-  process.exit(0);
-}
-
-const url = `https://github.com/bblanchon/pdfium-binaries/releases/latest/download/${spec.asset}`;
-const tmpDir = fs.mkdtempSync(path.join(OUT_DIR, ".tmp-"));
-const tgzPath = path.join(tmpDir, spec.asset);
-
-function download(targetUrl, dest, redirects = 0) {
-  return new Promise((resolve, reject) => {
-    if (redirects > 8) return reject(new Error("Too many redirects"));
-    https
-      .get(targetUrl, { headers: { "User-Agent": "Aexus-Reader-Build" } }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          return resolve(download(res.headers.location, dest, redirects + 1));
-        }
-        if (res.statusCode !== 200) {
-          res.resume();
-          return reject(new Error(`HTTP ${res.statusCode} downloading ${targetUrl}`));
-        }
-        const file = fs.createWriteStream(dest);
-        res.pipe(file);
-        file.on("finish", () => file.close(resolve));
-        file.on("error", reject);
-      })
-      .on("error", reject);
-  });
-}
-
+const temporary = fs.mkdtempSync(path.join(directory, ".fetch-"));
 try {
-  console.log(`Downloading PDFium (${key}) from ${url} ...`);
-  await download(url, tgzPath);
+  const url = `https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/${revision}/${asset}`;
+  const archive = path.join(temporary, asset);
+  const curl = process.platform === "win32" ? "curl.exe" : "curl";
   try {
-    execSync(`tar -xzf "${tgzPath}" -C "${tmpDir}"`, { stdio: "inherit" });
-  } catch {
-    console.log("System tar unavailable; falling back to Python tarfile...");
-    const pyBin = process.platform === "win32" ? "python" : "python3";
-    execSync(
-      `${pyBin} -c "import tarfile, sys; tarfile.open(sys.argv[1]).extractall(sys.argv[2])" "${tgzPath}" "${tmpDir}"`,
-      { stdio: "inherit" }
-    );
+    execFileSync(curl, ["--fail", "--location", "--silent", "--show-error", "--retry", "1",
+      "--connect-timeout", "10", "--max-time", "55", "--proto", "=https", "--output", archive, url],
+      { stdio: "inherit" });
+  } catch (downloadError) {
+    // GitHub's asset API also works on networks that block the public release redirect.
+    fs.rmSync(archive, { force: true });
+    try {
+      execFileSync("gh", ["release", "download", "chromium/" + revision, "--repo", "bblanchon/pdfium-binaries",
+        "--pattern", asset, "--output", archive], { stdio: "inherit", env: { ...process.env, GH_PROMPT_DISABLED: "1" } });
+    } catch (apiError) {
+      throw new AggregateError([downloadError, apiError], "Unable to download " + asset);
+    }
   }
-  const extracted = path.join(tmpDir, spec.libSrc);
-  if (!fs.existsSync(extracted)) {
-    throw new Error(`Expected ${spec.libSrc} in archive`);
-  }
-  fs.copyFileSync(extracted, dstPath);
-  console.log(`Installed PDFium binary to ${dstPath}`);
+  if (hash(fs.readFileSync(archive)) !== archiveDigest) throw new Error(`SHA-256 mismatch for ${asset}`);
+  const entries = execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).split(/\r?\n/);
+  const entry = entries.find((name) => name.replace(/^\.\//, "") === library);
+  if (!entry) throw new Error(`Missing ${library} in ${asset}`);
+  execFileSync("tar", ["-xzf", archive, "-C", temporary, entry]);
+  const extracted = path.join(temporary, library);
+  const libraryDigest = hash(fs.readFileSync(extracted));
+  fs.renameSync(extracted, destination);
+  fs.writeFileSync(receipt, JSON.stringify({ revision, archive: archiveDigest, library: libraryDigest }));
+  console.log(`Installed PDFium ${revision} for ${key}: ${destination}`);
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(temporary, { recursive: true, force: true });
 }

@@ -241,6 +241,8 @@ pub struct TopicStyle {
     pub shadow: Option<bool>,
     #[serde(default)]
     pub quick_style: Option<String>,
+    #[serde(default, flatten)]
+    pub native_fields: HashMap<String, JsonValue>,
 }
 
 fn default_shape() -> String {
@@ -258,6 +260,7 @@ fn default_line_style() -> String {
 impl Default for TopicStyle {
     fn default() -> Self {
         Self {
+            native_fields: HashMap::new(),
             shape: default_shape(),
             fill: None,
             border: None,
@@ -323,6 +326,8 @@ impl TopicStyle {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskInfo {
+    #[serde(default, flatten)]
+    pub native_fields: HashMap<String, JsonValue>,
     #[serde(default)]
     pub start: Option<String>,
     #[serde(default)]
@@ -371,11 +376,14 @@ pub struct Topic {
     pub foreign_id: Option<String>,
     #[serde(default)]
     pub extras: HashMap<String, JsonValue>,
+    #[serde(default, flatten)]
+    pub native_fields: HashMap<String, JsonValue>,
 }
 
 impl Topic {
     pub fn new(title: impl Into<String>) -> Self {
         Self {
+            native_fields: HashMap::new(),
             id: Uuid::new_v4().to_string().to_uppercase(),
             title: title.into(),
             children: Vec::new(),
@@ -441,8 +449,10 @@ impl Topic {
         color_index: Option<i32>,
     ) {
         if let Some(eid) = excerpt_id {
-            self.extras
-                .insert("aexusExcerptID".to_string(), JsonValue::String(eid.to_string()));
+            self.extras.insert(
+                "aexusExcerptID".to_string(),
+                JsonValue::String(eid.to_string()),
+            );
         }
         if let Some(did) = document_id {
             self.extras.insert(
@@ -527,7 +537,7 @@ impl Topic {
     }
 
     pub fn word_count(&self) -> usize {
-        let own = self.title.chars().filter(|c| !c.is_whitespace()).count();
+        let own = self.title.split_whitespace().count() + self.notes.split_whitespace().count();
         own + self.children.iter().map(|c| c.word_count()).sum::<usize>()
     }
 
@@ -563,23 +573,30 @@ pub struct Relationship {
     pub start_arrow: Option<String>,
     #[serde(default)]
     pub end_arrow: Option<String>,
+    #[serde(default, flatten)]
+    pub native_fields: HashMap<String, JsonValue>,
 }
 
 impl Relationship {
-    pub fn new(source: impl Into<String>, target: impl Into<String>, title: impl Into<String>) -> Self {
+    pub fn new(
+        source: impl Into<String>,
+        target: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Self {
         Self {
+            native_fields: HashMap::new(),
             id: Uuid::new_v4().to_string().to_uppercase(),
             source: source.into(),
             target: target.into(),
             title: title.into(),
             control1: None,
             control2: None,
-            line_style: Some("dashed".to_string()),
-            line_shape: Some("curved".to_string()),
-            line_width: Some(1.6),
-            line_color: Some("#E06C75".to_string()),
-            start_arrow: Some("none".to_string()),
-            end_arrow: Some("arrow".to_string()),
+            line_style: None,
+            line_shape: None,
+            line_width: None,
+            line_color: None,
+            start_arrow: None,
+            end_arrow: None,
         }
     }
 }
@@ -602,19 +619,30 @@ pub struct Boundary {
     pub border_color: Option<String>,
     #[serde(default)]
     pub border_width: Option<f64>,
+    #[serde(default, flatten)]
+    pub native_fields: HashMap<String, JsonValue>,
 }
 
 impl Boundary {
+    /// Explicit logical canvas bounds for a native free-standing Reader frame.
+    pub fn fixed_rect(&self) -> Option<[f64; 4]> {
+        let v = self.native_fields.get("aexus.margin.frameRect")?;
+        let [x,y,w,h] = [v["x"].as_f64()?,v["y"].as_f64()?,v["width"].as_f64()?,v["height"].as_f64()?];
+        (x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()
+            && w > 0.0 && h > 0.0 && (x+w).is_finite() && (y+h).is_finite()).then_some([x,y,w,h])
+    }
+
     pub fn new(topics: Vec<String>, title: impl Into<String>) -> Self {
         Self {
+            native_fields: HashMap::new(),
             id: Uuid::new_v4().to_string().to_uppercase(),
             topics,
             title: title.into(),
-            line_style: Some("dashed".to_string()),
-            shape: Some("rounded".to_string()),
-            fill_color: Some("rgba(91, 155, 243, 0.08)".to_string()),
-            border_color: Some("#609CEB".to_string()),
-            border_width: Some(1.4),
+            line_style: None,
+            shape: None,
+            fill_color: None,
+            border_color: None,
+            border_width: None,
         }
     }
 }
@@ -633,16 +661,19 @@ pub struct Summary {
     pub line_color: Option<String>,
     #[serde(default)]
     pub topic_style: Option<TopicStyle>,
+    #[serde(default, flatten)]
+    pub native_fields: HashMap<String, JsonValue>,
 }
 
 impl Summary {
     pub fn new(topics: Vec<String>, title: impl Into<String>) -> Self {
         Self {
+            native_fields: HashMap::new(),
             id: Uuid::new_v4().to_string().to_uppercase(),
             topics,
             title: title.into(),
-            brace_shape: Some("curly".to_string()),
-            line_color: Some("#5B9BF3".to_string()),
+            brace_shape: None,
+            line_color: None,
             topic_style: None,
         }
     }
@@ -663,6 +694,8 @@ pub struct MapOptions {
     pub compact: bool,
     #[serde(default)]
     pub numbering: bool,
+    #[serde(default, flatten)]
+    pub native_fields: HashMap<String, JsonValue>,
 }
 
 fn default_true() -> bool {
@@ -672,6 +705,7 @@ fn default_true() -> bool {
 impl Default for MapOptions {
     fn default() -> Self {
         Self {
+            native_fields: HashMap::new(),
             background: None,
             rainbow: true,
             auto_balance: true,
@@ -717,6 +751,8 @@ pub struct Sheet {
     pub foreign_id: Option<String>,
     #[serde(default)]
     pub extras: HashMap<String, JsonValue>,
+    #[serde(default, flatten)]
+    pub native_fields: HashMap<String, JsonValue>,
 }
 
 fn default_sheet_title() -> String {
@@ -724,18 +760,19 @@ fn default_sheet_title() -> String {
 }
 
 fn default_theme() -> String {
-    "classic".to_string()
+    "aurora".to_string()
 }
 
 impl Sheet {
     pub fn new(title: impl Into<String>, root: Topic) -> Self {
         Self {
+            native_fields: HashMap::new(),
             id: Uuid::new_v4().to_string().to_uppercase(),
             title: title.into(),
             root,
             floating: Vec::new(),
-            skeleton: Skeleton::Tree,
-            theme: "classic".to_string(),
+            skeleton: Skeleton::Mindmap,
+            theme: default_theme(),
             options: MapOptions::default(),
             relationships: Vec::new(),
             boundaries: Vec::new(),
@@ -744,7 +781,7 @@ impl Sheet {
             global_font: None,
             allow_overlap: false,
             show_legend: false,
-            tapered_default: false,
+            tapered_default: true,
             foreign_id: None,
             extras: HashMap::new(),
         }
@@ -756,14 +793,15 @@ impl Sheet {
             (1..=4)
                 .map(|i| {
                     let mut t = Topic::new(format!("分支主题 {i}"));
-                    t.style.font_size = Some(15.0);
+                    t.style.font_size = Some(18.0);
                     t
                 })
                 .collect(),
         );
-        root.style.font_size = Some(22.0);
+        root.style.font_size = Some(28.0);
         let mut sheet = Self::new(title, root);
         sheet.skeleton = Skeleton::Mindmap;
+        sheet.theme = "classic".to_string();
         sheet
     }
 
@@ -798,16 +836,24 @@ impl Sheet {
     }
 
     pub fn add_sibling(&mut self, target_id: &str, sibling: Topic) -> bool {
-        if self.root.id.eq_ignore_ascii_case(target_id) {
+        let Some(target) = self.find(target_id) else {
+            return false;
+        };
+        let target_id = target.id.clone();
+        if let Some(index) = self.floating.iter().position(|t| t.id == target_id) {
+            self.floating.insert(index + 1, sibling);
+            return true;
+        }
+        if self.root.id.eq_ignore_ascii_case(&target_id) {
             self.root.children.push(sibling);
             return true;
         }
-        if let Some(parent_id) = self.parent_of(target_id) {
+        if let Some(parent_id) = self.parent_of(&target_id) {
             if let Some(parent) = self.find_mut(&parent_id) {
                 let idx = parent
                     .children
                     .iter()
-                    .position(|c| c.id.eq_ignore_ascii_case(target_id))
+                    .position(|c| c.id.eq_ignore_ascii_case(&target_id))
                     .map(|i| i + 1)
                     .unwrap_or(parent.children.len());
                 parent.children.insert(idx, sibling);
@@ -818,6 +864,8 @@ impl Sheet {
     }
 
     pub fn remove_topic(&mut self, id: &str) -> Option<Topic> {
+        let canonical = self.find(id)?.id.clone();
+        let id = canonical.as_str();
         if self.root.id.eq_ignore_ascii_case(id) {
             return None;
         }
@@ -839,7 +887,7 @@ impl Sheet {
                 .retain(|r| !gone.contains(&r.source) && !gone.contains(&r.target));
             self.boundaries.retain_mut(|b| {
                 b.topics.retain(|tid| !gone.contains(tid));
-                !b.topics.is_empty()
+                !b.topics.is_empty() || b.fixed_rect().is_some()
             });
             self.summaries.retain_mut(|s| {
                 s.topics.retain(|tid| !gone.contains(tid));
@@ -849,7 +897,17 @@ impl Sheet {
         removed
     }
 
-    pub fn move_topic(&mut self, topic_id: &str, new_parent_id: &str, index: Option<usize>) -> bool {
+    pub fn move_topic(
+        &mut self,
+        topic_id: &str,
+        new_parent_id: &str,
+        index: Option<usize>,
+    ) -> bool {
+        let Some(source) = self.find(topic_id) else {
+            return false;
+        };
+        let source_id = source.id.clone();
+        let topic_id = source_id.as_str();
         if topic_id.eq_ignore_ascii_case(&self.root.id)
             || topic_id.eq_ignore_ascii_case(new_parent_id)
         {
@@ -883,7 +941,9 @@ impl Sheet {
         };
         detached.position = None;
         if let Some(parent) = self.find_mut(new_parent_id) {
-            let dst = index.unwrap_or(parent.children.len()).min(parent.children.len());
+            let dst = index
+                .unwrap_or(parent.children.len())
+                .min(parent.children.len());
             parent.children.insert(dst, detached);
             parent.collapsed = false;
             return true;
@@ -908,6 +968,10 @@ pub struct Workbook {
     pub metadata: HashMap<String, JsonValue>,
     #[serde(default)]
     pub manifest: HashMap<String, JsonValue>,
+    #[serde(default, flatten)]
+    pub native_fields: HashMap<String, JsonValue>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub resources: HashMap<String, String>,
 }
 
 impl Workbook {
@@ -918,6 +982,8 @@ impl Workbook {
             sheets
         };
         Self {
+            native_fields: HashMap::new(),
+            resources: HashMap::new(),
             sheets,
             metadata: HashMap::new(),
             manifest: HashMap::new(),

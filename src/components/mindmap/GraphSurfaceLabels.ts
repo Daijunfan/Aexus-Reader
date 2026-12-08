@@ -1,0 +1,29 @@
+import type {LayoutRelationship} from "../../types/aexus";
+import type {Box,Point} from "./GraphSurfaceGeometry";
+export const systemFont='-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif';
+export const labelFont=(weight:number)=>weight+" 12px "+systemFont;
+let measureContext:CanvasRenderingContext2D|null=null;
+export function labelContext(){return measureContext??=document.createElement("canvas").getContext("2d");}
+function measure(ctx:CanvasRenderingContext2D|null,text:string,weight:number){
+  if(!ctx)return {width:[...text].length*12,height:14};
+  ctx.save();ctx.font=labelFont(weight);const m=ctx.measureText(text);ctx.restore();
+  const height=m.fontBoundingBoxAscent+m.fontBoundingBoxDescent;
+  return {width:m.width,height:Number.isFinite(height)&&height>0?height:14};
+}
+export function labelRect(ctx:CanvasRenderingContext2D|null,text:string,p:Point,weight=550):Box {
+  const size=measure(ctx,text,weight),width=size.width+16,height=size.height+7;
+  return {x:p.x-width/2,y:p.y-height/2,width,height};
+}
+export function boundaryLabelRect(ctx:CanvasRenderingContext2D|null,b:Box&{title:string}):Box{
+  const size=measure(ctx,b.title.trim(),600),width=Math.ceil(size.width)+14,height=Math.max(18,Math.ceil(size.height)+6);
+  return {x:b.x+5,y:b.y-height-6,width,height};
+}
+export function relationPoint(r:LayoutRelationship,straight:boolean,t:number):Point {
+  const u=1-t;
+  if(straight)return {x:u*r.p0.x+t*r.p3.x,y:u*r.p0.y+t*r.p3.y};
+  return {x:u*u*u*r.p0.x+3*u*u*t*r.c1.x+3*u*t*t*r.c2.x+t*t*t*r.p3.x,y:u*u*u*r.p0.y+3*u*u*t*r.c1.y+3*u*t*t*r.c2.y+t*t*t*r.p3.y};
+}
+export function relationshipAnchor(ctx:CanvasRenderingContext2D|null,r:LayoutRelationship,straight:boolean):Box {
+  const p=relationPoint(r,straight,.5);
+  return r.title?labelRect(ctx,r.title,p,500):{x:p.x-18,y:p.y-12,width:36,height:24};
+}

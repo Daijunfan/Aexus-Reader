@@ -1,0 +1,19 @@
+{
+  "build": {
+    "beforeBuildCommand": "npm run build && node scripts/stage-macos.mjs"
+  },
+  "bundle": {
+    "targets": [
+      "app"
+    ],
+    "macOS": {
+      "files": {
+        "MacOS/aexus-reader": "resources/cli/aexus-reader",
+        "MacOS/aexus-mind": "resources/cli/aexus-mind"
+      }
+    },
+    "resources": {
+      "resources/native-pdfium/": "resources/pdfium/"
+    }
+  }
+}

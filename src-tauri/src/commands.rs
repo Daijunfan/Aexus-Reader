@@ -1,7 +1,7 @@
 use crate::AppState;
 use aexus_core::backup::{
     export_library_backup, inspect_library_backup, list_backup_history, load_backup_schedule,
-    restore_backup_to_directory, save_backup_schedule as core_save_backup_schedule, BackupManifest,
+    restore_backup_to_directory, BackupManifest,
     BackupScheduleConfig, LibraryBackupMode,
 };
 use aexus_core::epub_engine::{parse_epub, ParsedEpub};
@@ -18,7 +18,7 @@ use aexus_core::pdf_engine::{
     PdfTextSpan,
 };
 use aexus_core::preferences::PreferenceCatalog;
-use aexus_core::tokens::{highlight_palette, theme_palette};
+use aexus_core::tokens::theme_palette;
 use aexus_core::versions::{
     compact_versions as core_compact_versions, delete_version as core_delete_version,
     list_versions as core_list_versions, preview_version_restore,
@@ -26,12 +26,12 @@ use aexus_core::versions::{
     VersionPreviewDiff, VersionStorageStats,
 };
 use aexus_mind::{
-    compute_sheet_layout, parse_live_code, serialize_live_code, write_xmind_file, LiveCodeFormat,
+    compute_sheet_layout_for_surface, parse_live_code, serialize_live_code, write_xmind_file, LiveCodeFormat,
     LiveCodeResult, Sheet, SheetLayout, Skeleton, Topic, Workbook, LIVE_CODE_TEMPLATES,
     MIND_MAP_THEMES,
 };
 use aexus_review::{
-    compute_review_stats, export_apkg, ApkgExportOptions, FSRSv5Scheduler, Flashcard,
+    compute_review_stats, FSRSv5Scheduler, Flashcard,
     ReviewAlgorithm, ReviewRating, ReviewSchedulePreview, ReviewStats,
 };
 use base64::Engine as _;
@@ -73,7 +73,7 @@ pub struct SkeletonDescriptor {
 #[tauri::command]
 pub fn get_bootstrap_state(state: State<'_, AppState>) -> CmdResult<BootstrapState> {
     let db = &state.db;
-    let settings = db.list_all_kv().map_err(map_err)?;
+    let settings = PreferenceCatalog::values(db).map_err(map_err)?;
     let theme = settings
         .get("theme")
         .and_then(|s| ThemePreset::from_str_loose(s))
@@ -207,6 +207,29 @@ pub fn rename_folder(
 }
 
 #[tauri::command]
+pub fn patch_flashcard_text(
+    state: State<'_, AppState>, card_id: String, expected: serde_json::Map<String,serde_json::Value>,
+    changes: serde_json::Map<String,serde_json::Value>,
+) -> CmdResult<Flashcard> {
+    state.db.patch_flashcard_text(&card_id, &expected, &changes).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn encode_mindmap_file(workbook: Workbook, sheet_id: String, format: String, dark_mode: bool) -> CmdResult<String> {
+    let sheet = workbook.sheets.iter().find(|s| s.id == sheet_id).ok_or("找不到工作表")?;
+    match format.as_str() {
+        "svg" => Ok(aexus_mind::export_workbook_sheet_svg(&workbook, sheet, &aexus_mind::SvgExportOptions { dark_mode, ..Default::default() })),
+        "xmind" => Ok(base64::engine::general_purpose::STANDARD.encode(aexus_mind::write_xmind_bytes(&workbook).map_err(map_err)?)),
+        _ => Err("不支持的脑图文件格式".into()),
+    }
+}
+
+#[tauri::command]
+pub fn move_folder(state: State<'_, AppState>, id: String, parent_id: Option<String>) -> CmdResult<CategoryFolder> {
+    state.db.move_folder(&id, parent_id.as_deref()).map_err(map_err)
+}
+
+#[tauri::command]
 pub fn delete_folder(state: State<'_, AppState>, id: String) -> CmdResult<()> {
     state.db.delete_folder(&id).map_err(map_err)
 }
@@ -231,7 +254,6 @@ pub fn create_study_set(
 ) -> CmdResult<StudySet> {
     let mut study = StudySet::new(title.clone(), document_ids);
     study.folder_id = folder_id;
-    state.db.upsert_study_set(&study).map_err(map_err)?;
     let mut root = Topic::new(&title);
     root.style.font_size = Some(20.0);
     root.style.fill = Some("#1E304B".to_string());
@@ -241,7 +263,7 @@ pub fn create_study_set(
     sheet.skeleton = Skeleton::Tree;
     state
         .db
-        .save_study_workbook(&study.id, &Workbook::single_sheet(sheet), None)
+        .create_study_with_workbook(&study, &Workbook::single_sheet(sheet))
         .map_err(map_err)?;
     Ok(study)
 }
@@ -285,11 +307,8 @@ pub fn render_pdf_page(
         .ok_or_else(|| "document not found".to_string())?;
     let pal = theme_palette(theme);
     let paper_rgb = parse_hex_rgb(pal.reader_paper_background);
-    let preserve_images = state
-        .db
-        .get_kv("reader.preserve-image-colors")
-        .ok()
-        .flatten()
+    let preserve_images = PreferenceCatalog::get(&state.db, "reader.preserve-image-colors")
+        .map_err(map_err)?
         .map(|v| v != "false")
         .unwrap_or(true);
     render_pdf_page_png_with_options(
@@ -345,48 +364,31 @@ pub fn get_markdown_content(state: State<'_, AppState>, document_id: String) -> 
 
 #[tauri::command]
 pub fn run_ocr_on_region(
-    state: State<'_, AppState>,
-    document_id: String,
-    page_index: i32,
-    rect: CodableRect,
+    state: State<'_, AppState>, document_id: String, page_index: i32, rect: CodableRect,
 ) -> CmdResult<OcrResult> {
-    let doc = state
-        .db
-        .get_document(&document_id)
-        .map_err(map_err)?
-        .ok_or_else(|| "document not found".to_string())?;
-    let tmp = tempfile::Builder::new()
-        .suffix(".png")
-        .tempfile()
-        .map_err(map_err)?;
-
-    if doc.format == DocumentFormat::Image {
-        let img = image::open(&doc.file_path).map_err(map_err)?;
-        let (w, h) = (img.width(), img.height());
-        let x = ((rect.x.clamp(0.0, 1.0)) * w as f64) as u32;
-        let y = ((rect.y.clamp(0.0, 1.0)) * h as f64) as u32;
-        let cw = ((rect.width.clamp(0.02, 1.0)) * w as f64).max(16.0) as u32;
-        let ch = ((rect.height.clamp(0.02, 1.0)) * h as f64).max(16.0) as u32;
-        img.crop_imm(x, y, cw.min(w - x), ch.min(h - y))
-            .save(tmp.path())
-            .map_err(map_err)?;
-    } else {
-        let tile = render_pdf_page_png(&PathBuf::from(&doc.file_path), page_index, 2.5, false, None)
-            .map_err(map_err)?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&tile.png_base64)
-            .map_err(map_err)?;
-        let img = image::load_from_memory(&bytes).map_err(map_err)?;
-        let (w, h) = (img.width(), img.height());
-        let x = ((rect.x.clamp(0.0, 1.0)) * w as f64) as u32;
-        let y = ((rect.y.clamp(0.0, 1.0)) * h as f64) as u32;
-        let cw = ((rect.width.clamp(0.02, 1.0)) * w as f64).max(16.0) as u32;
-        let ch = ((rect.height.clamp(0.02, 1.0)) * h as f64).max(16.0) as u32;
-        img.crop_imm(x, y, cw.min(w - x), ch.min(h - y))
-            .save(tmp.path())
-            .map_err(map_err)?;
-    }
-    run_offline_ocr(tmp.path()).map_err(map_err)
+    let doc = state.db.get_document(&document_id).map_err(map_err)?.ok_or("找不到文档")?;
+    if page_index < 0 || page_index >= doc.page_count { return Err("页码超出范围".into()); }
+    if ![rect.x, rect.y, rect.width, rect.height].iter().all(|v| v.is_finite()) ||
+        rect.width <= 0.0 || rect.height <= 0.0 { return Err("请选择有效的 OCR 区域".into()); }
+    let image = match doc.format {
+        DocumentFormat::Image => image::open(&doc.file_path).map_err(map_err)?,
+        DocumentFormat::Pdf => {
+            let tile = render_pdf_page_png(std::path::Path::new(&doc.file_path), page_index, 2.0, false, None).map_err(map_err)?;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(&tile.png_base64).map_err(map_err)?;
+            image::load_from_memory(&bytes).map_err(map_err)?
+        }
+        _ => return Err("当前文档格式没有可框选的 OCR 页面".into()),
+    };
+    let (w,h) = (image.width() as f64, image.height() as f64);
+    let x = (rect.x.clamp(0.0,1.0) * w).floor() as u32;
+    let y = (rect.y.clamp(0.0,1.0) * h).floor() as u32;
+    let right = ((rect.x+rect.width).clamp(0.0,1.0) * w).ceil() as u32;
+    let bottom = ((rect.y+rect.height).clamp(0.0,1.0) * h).ceil() as u32;
+    if right <= x || bottom <= y { return Err("OCR 区域在页面之外".into()); }
+    let directory = tempfile::tempdir().map_err(map_err)?;
+    let path = directory.path().join("selection.png");
+    image.crop_imm(x, y, right-x, bottom-y).save(&path).map_err(map_err)?;
+    run_offline_ocr(&path).map_err(map_err)
 }
 
 #[tauri::command]
@@ -413,6 +415,7 @@ pub struct CreateExcerptInput {
     pub kind: Option<ExcerptKind>,
     pub media_range: Option<MediaTimeRange>,
     pub auto_add_to_mind_map: Option<bool>,
+    pub image_png_base64: Option<String>,
     pub target_parent_topic_id: Option<String>,
     pub sheet_index: Option<usize>,
 }
@@ -429,80 +432,48 @@ pub fn create_excerpt(
     state: State<'_, AppState>,
     input: CreateExcerptInput,
 ) -> CmdResult<CreateExcerptOutput> {
-    let mut ex = Excerpt::new(
-        &input.study_set_id,
-        &input.document_id,
-        input.page_index,
-        &input.text,
-        input.color_index,
-    );
+    if !(0..16).contains(&input.color_index) || input.page_index < 0 {
+        return Err("页码或摘录颜色无效".into());
+    }
+    let mut ex = Excerpt::new(&input.study_set_id, &input.document_id, input.page_index, &input.text, input.color_index);
     ex.rects = input.rects;
-    if let Some(k) = input.kind {
-        ex.kind = k;
+    if let Some(kind) = input.kind { ex.kind = kind; }
+    if let Some(range) = &input.media_range {
+        if range.start_ms < 0 || range.end_ms <= range.start_ms { return Err("无效媒体时间范围".into()); }
     }
     ex.media_range = input.media_range;
-
-    let mut linked_topic_id = None;
-    if !input.study_set_id.is_empty() && input.auto_add_to_mind_map.unwrap_or(true) {
-        if let Some((rev, mut wb)) = state
-            .db
-            .get_study_workbook(&input.study_set_id)
-            .map_err(map_err)?
-        {
-            let sheet_idx = input
-                .sheet_index
-                .unwrap_or(0)
-                .min(wb.sheets.len().saturating_sub(1));
-            if let Some(sheet) = wb.sheets.get_mut(sheet_idx) {
-                let sw = &highlight_palette()[(ex.color_index.clamp(0, 15)) as usize];
-                let short_title: String = ex.text.chars().take(48).collect();
-                let mut topic = Topic::new(short_title);
-                topic.notes = ex.text.clone();
-                topic.style.fill = Some(sw.card_header.to_string());
-                topic.style.border = Some(sw.branch_wire.to_string());
-                topic.style.text_color = Some("#101820".to_string());
-                topic.set_source_metadata(
-                    Some(&ex.id),
-                    Some(&ex.document_id),
-                    Some(ex.page_index),
-                    Some(ex.color_index),
-                );
-                let tid = topic.id.clone();
-                let pid = input
-                    .target_parent_topic_id
-                    .unwrap_or_else(|| {
-                        sheet
-                            .root
-                            .children
-                            .first()
-                            .map(|c| c.id.clone())
-                            .unwrap_or_else(|| sheet.root.id.clone())
-                    });
-                if !sheet.add_child(&pid, topic.clone()) {
-                    sheet.root.children.push(topic);
-                }
-                state
-                    .db
-                    .save_study_workbook(&input.study_set_id, &wb, Some(rev))
-                    .map_err(map_err)?;
-                ex.linked_node_id = Some(tid.clone());
-                linked_topic_id = Some(tid);
-            }
+    let image_file = if let Some(encoded) = input.image_png_base64 {
+        let data = encoded.strip_prefix("data:image/png;base64,").unwrap_or(&encoded);
+        if data.len() > 24 * 1024 * 1024 { return Err("摘录图像过大".into()); }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(map_err)?;
+        if image::guess_format(&bytes).map_err(map_err)? != image::ImageFormat::Png {
+            return Err("摘录图片需要 PNG 格式".into());
+        }
+        let reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+        let (w, h) = reader.into_dimensions().map_err(map_err)?;
+        if w == 0 || h == 0 || w > 8192 || h > 8192 || u64::from(w) * u64::from(h) > 16_777_216 {
+            return Err("摘录图片尺寸超出限制".into());
+        }
+        let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(map_err)?;
+        let mut file = tempfile::Builder::new().prefix("excerpt-").suffix(".png")
+            .tempfile_in(state.db.media_dir()).map_err(map_err)?;
+        decoded.write_to(file.as_file_mut(), image::ImageFormat::Png).map_err(map_err)?;
+        ex.image_path = Some(file.path().to_string_lossy().into_owned());
+        Some(file.into_temp_path())
+    } else { None };
+    let saved_image = image_file.map(|file| file.keep()).transpose().map_err(map_err)?;
+    match state.db.capture_excerpt(ex, input.auto_add_to_mind_map, input.sheet_index.unwrap_or(0), input.target_parent_topic_id.as_deref()) {
+        Ok(excerpt) => Ok(CreateExcerptOutput { linked_topic_id: excerpt.linked_node_id.clone(), excerpt }),
+        Err(error) => {
+            if let Some(path) = saved_image { let _ = std::fs::remove_file(path); }
+            Err(map_err(error))
         }
     }
-
-    state.db.upsert_excerpt(&ex).map_err(map_err)?;
-    Ok(CreateExcerptOutput {
-        excerpt: ex,
-        linked_topic_id,
-    })
 }
 
 #[tauri::command]
-pub fn update_excerpt(state: State<'_, AppState>, mut excerpt: Excerpt) -> CmdResult<Excerpt> {
-    excerpt.updated_at = now_millis();
-    state.db.upsert_excerpt(&excerpt).map_err(map_err)?;
-    Ok(excerpt)
+pub fn update_excerpt(state: State<'_, AppState>, excerpt: Excerpt, expected: Option<Excerpt>) -> CmdResult<Excerpt> {
+    state.db.save_excerpt_changes(&excerpt,expected.as_ref()).map_err(map_err)
 }
 
 #[tauri::command]
@@ -552,17 +523,14 @@ pub fn list_extended_notes(
 #[tauri::command]
 pub fn save_extended_note(
     state: State<'_, AppState>,
-    mut note: PdfExtendedNote,
+    note: PdfExtendedNote,
 ) -> CmdResult<PdfExtendedNote> {
-    note.revision += 1;
-    note.updated_at = now_millis();
-    state.db.upsert_extended_note(&note).map_err(map_err)?;
-    Ok(note)
+    state.db.save_extended_note_checked(note).map_err(map_err)
 }
 
 #[tauri::command]
-pub fn delete_extended_note(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    state.db.delete_extended_note(&id).map_err(map_err)
+pub fn delete_extended_note(state: State<'_, AppState>, id: String, expected_revision: Option<i32>) -> CmdResult<()> {
+    state.db.delete_extended_note_if_revision(&id, expected_revision).map_err(map_err)
 }
 
 #[tauri::command]
@@ -599,32 +567,9 @@ pub struct WorkbookEnvelope {
 }
 
 #[tauri::command]
-pub fn get_study_workbook(
-    state: State<'_, AppState>,
-    study_set_id: String,
-) -> CmdResult<WorkbookEnvelope> {
-    if let Some((revision, workbook)) = state
-        .db
-        .get_study_workbook(&study_set_id)
-        .map_err(map_err)?
-    {
-        return Ok(WorkbookEnvelope { revision, workbook });
-    }
-    let title = state
-        .db
-        .get_study_set(&study_set_id)
-        .map_err(map_err)?
-        .map(|s| s.title)
-        .unwrap_or_else(|| "中心主题".to_string());
-    let wb = Workbook::single_sheet(Sheet::blank_mind_map(&title, &title));
-    let rev = state
-        .db
-        .save_study_workbook(&study_set_id, &wb, None)
-        .map_err(map_err)?;
-    Ok(WorkbookEnvelope {
-        revision: rev,
-        workbook: wb,
-    })
+pub fn get_study_workbook(state: State<'_, AppState>, study_set_id: String) -> CmdResult<WorkbookEnvelope> {
+    let (revision, workbook) = state.db.load_or_create_workbook(&study_set_id).map_err(map_err)?;
+    Ok(WorkbookEnvelope { revision, workbook })
 }
 
 #[tauri::command]
@@ -641,8 +586,20 @@ pub fn save_study_workbook(
 }
 
 #[tauri::command]
-pub fn compute_mindmap_layout(sheet: Sheet, is_dark_host: bool) -> CmdResult<SheetLayout> {
-    Ok(compute_sheet_layout(&sheet, is_dark_host))
+pub fn compute_mindmap_layout(
+    sheet: Sheet,
+    is_dark_host: bool,
+    resources: Option<HashMap<String, String>>,
+    host_paper: Option<String>,
+    host_ink: Option<String>,
+) -> CmdResult<SheetLayout> {
+    Ok(compute_sheet_layout_for_surface(
+        &sheet,
+        is_dark_host,
+        resources.as_ref(),
+        host_paper.as_deref(),
+        host_ink.as_deref(),
+    ))
 }
 
 #[tauri::command]
@@ -702,15 +659,11 @@ pub fn preview_flashcard_ratings(
         .get_flashcard(&card_id)
         .map_err(map_err)?
         .ok_or_else(|| "flashcard not found".to_string())?;
-    let algo = state
-        .db
-        .get_kv("review.algorithm")
+    let algo = PreferenceCatalog::get(&state.db, "review.algorithm")
         .map_err(map_err)?
         .and_then(|s| ReviewAlgorithm::from_str_opt(&s))
         .unwrap_or(ReviewAlgorithm::Fsrs);
-    let retention = state
-        .db
-        .get_kv("review.desired-retention")
+    let retention = PreferenceCatalog::get(&state.db, "review.desired-retention")
         .map_err(map_err)?
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or(0.90);
@@ -733,9 +686,67 @@ pub fn rate_flashcard(
 }
 
 #[tauri::command]
+pub fn undo_flashcard_rating(state: State<'_, AppState>, review_log_id: String) -> CmdResult<Flashcard> {
+    state.db.undo_flashcard_rating(&review_log_id).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn patch_document_progress(
+    state: State<'_, AppState>, document_id: String, current_page: i32, reading_progress: f64,
+    media_position_milliseconds: Option<i64>,
+) -> CmdResult<AexusDocument> {
+    state.db.patch_document_progress(&document_id, current_page, reading_progress, media_position_milliseconds).map_err(map_err)
+}
+
+#[derive(Serialize)]
+pub struct FileWorkbook {
+    workbook: Workbook,
+    revision: String,
+}
+
+#[tauri::command]
+pub fn open_workbook_file(path: String) -> CmdResult<FileWorkbook> {
+    let (workbook, revision) = aexus_core::exporters::open_workbook_file(std::path::Path::new(&path)).map_err(map_err)?;
+    Ok(FileWorkbook { workbook, revision })
+}
+
+#[tauri::command]
+pub fn save_workbook_file(path: String, workbook: Workbook, expected_revision: String) -> CmdResult<String> {
+    aexus_core::exporters::save_workbook_file(std::path::Path::new(&path), &workbook, &expected_revision).map_err(map_err)
+}
+
+#[tauri::command]
 pub fn update_flashcard(state: State<'_, AppState>, card: Flashcard) -> CmdResult<Flashcard> {
     state.db.upsert_flashcard(&card).map_err(map_err)?;
     Ok(card)
+}
+
+#[tauri::command]
+pub fn list_library_categories(state: State<'_, AppState>) -> CmdResult<Vec<aexus_core::db::categories::LibraryCategory>> {
+    state.db.list_library_categories().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn create_library_category(state: State<'_, AppState>,name:String,parent_name:Option<String>) -> CmdResult<aexus_core::db::categories::LibraryCategory> {
+    state.db.create_library_category(&name,parent_name.as_deref()).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn apply_library_category_assignments(state: State<'_, AppState>,kind:String,ids:Vec<String>,changes:std::collections::BTreeMap<String,bool>) -> CmdResult<usize> {
+    state.db.apply_library_category_assignments(&kind,&ids,&changes).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_review_logs(state: State<'_, AppState>, study_set_id: Option<String>) -> CmdResult<Vec<aexus_review::ReviewLog>> {
+    state.db.list_review_logs(study_set_id.as_deref()).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn acknowledge_review_ui<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>, state: State<'_, AppState>, expected_command: String, applied_state: serde_json::Value,
+) -> CmdResult<bool> {
+    if !crate::presentation::trusted_main(&window) { return Ok(false); }
+    state.db.acknowledge_review_ui(&expected_command, &applied_state).map_err(map_err)
 }
 
 #[tauri::command]
@@ -827,11 +838,12 @@ pub fn export_backup(
     mode: LibraryBackupMode,
     out_path: String,
 ) -> CmdResult<BackupManifest> {
-    let manifest = export_library_backup(&state.db, mode, &PathBuf::from(&out_path)).map_err(map_err)?;
-    let mut cfg = load_backup_schedule(&state.db).map_err(map_err)?;
-    cfg.last_backup_at = Some(manifest.created_at.clone());
-    cfg.last_backup_path = Some(out_path);
-    let _ = core_save_backup_schedule(&state.db, &cfg);
+    let path = PathBuf::from(&out_path);
+    let final_path = if path.extension().and_then(|v| v.to_str()).is_some_and(|v| v.eq_ignore_ascii_case("aexusbackup")) {
+        path
+    } else { path.with_extension("aexusbackup") };
+    let manifest = export_library_backup(&state.db, mode, &final_path).map_err(map_err)?;
+    aexus_core::backup::record_backup_success(&state.db, &final_path, &manifest.created_at).map_err(map_err)?;
     Ok(manifest)
 }
 
@@ -878,7 +890,7 @@ pub fn save_backup_schedule(
     config: BackupScheduleConfig,
 ) -> CmdResult<BackupScheduleConfig> {
     aexus_core::backup::save_backup_schedule(&state.db, &config).map_err(map_err)?;
-    Ok(config)
+    load_backup_schedule(&state.db).map_err(map_err)
 }
 
 #[tauri::command]
@@ -904,29 +916,41 @@ pub fn export_study_file(
             write_xmind_file(&wb, &out).map_err(map_err)?;
         }
         "apkg" | "anki" => {
-            let study = state
-                .db
-                .get_study_set(&study_set_id)
-                .map_err(map_err)?
-                .ok_or_else(|| "study set not found".to_string())?;
-            let cards = state
-                .db
-                .list_flashcards(Some(&study_set_id), None)
-                .map_err(map_err)?;
-            export_apkg(
-                &cards,
-                &out,
-                &ApkgExportOptions {
-                    deck_name: study.title,
-                    ..Default::default()
-                },
-            )
-            .map_err(map_err)?;
+            aexus_core::exporters::export_study_apkg(&state.db,&study_set_id,&out).map_err(map_err)?;
         }
         "opkg" => export_study_opkg(&state.db, &study_set_id, &out).map_err(map_err)?,
         other => return Err(format!("unsupported export format: {other}")),
     }
     Ok(out_path)
+}
+
+#[tauri::command]
+pub async fn export_document_pdf(state: State<'_, AppState>, document_id: Option<String>,
+    study_set_id: Option<String>, output_path: String, options: Option<aexus_core::pdf_engine::PdfExportOptions>)
+    -> CmdResult<aexus_core::pdf_engine::PdfExportSummary> {
+    let db=std::sync::Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || aexus_core::pdf_engine::export_document_pdf(
+        &db,document_id.as_deref(),study_set_id.as_deref(),std::path::Path::new(&output_path),&options.unwrap_or_default()
+    )).await.map_err(map_err)?.map_err(map_err)
+}
+
+#[tauri::command]
+pub fn export_notebook_file(state: State<'_,AppState>, study_set_id:Option<String>, document_id:Option<String>,
+    include_documents:bool, include_history:bool, output_path:String) -> CmdResult<()> {
+    aexus_core::exporters::export_notebook_package(&state.db,study_set_id.as_deref(),document_id.as_deref(),
+        include_documents,include_history,std::path::Path::new(&output_path)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn import_notebook_file(state: State<'_,AppState>, path:String) -> CmdResult<aexus_core::exporters::ImportedNotebookPackage> {
+    use aexus_core::exporters::{import_notebook_package,ImportedNotebookPackage};
+    let path=PathBuf::from(path);
+    let ext=path.extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "xmind"=>import_xmind_as_study(&state.db,&path).map(ImportedNotebookPackage::Study),
+        "marginnotes"=>import_legacy_marginnotes_sqlite(&state.db,&path).map(ImportedNotebookPackage::Study),
+        _=>import_notebook_package(&state.db,&path),
+    }.map_err(map_err)
 }
 
 #[tauri::command]
@@ -946,58 +970,62 @@ pub fn import_package_file(state: State<'_, AppState>, path: String) -> CmdResul
 
 #[tauri::command]
 pub fn get_setting(state: State<'_, AppState>, key: String) -> CmdResult<Option<String>> {
-    let val = state.db.get_kv(&key).map_err(map_err)?;
-    Ok(val.or_else(|| PreferenceCatalog::default_for(&key).map(|s| s.to_string())))
+    PreferenceCatalog::get(&state.db, &key).map_err(map_err)
 }
 
 #[tauri::command]
-pub fn set_setting(
+pub fn set_setting<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     key: String,
     value: String,
 ) -> CmdResult<String> {
     let validated = PreferenceCatalog::validate(&key, &value).map_err(map_err)?;
-    state.db.set_kv(&key, &validated).map_err(map_err)?;
-    Ok(validated)
+    if key == "language" {
+        let menu = crate::build_native_menu(&app, &validated).map_err(map_err)?;
+        app.set_menu(menu).map_err(map_err)?;
+    }
+    PreferenceCatalog::set(&state.db, &key, &validated).map_err(map_err)
 }
 
 #[tauri::command]
 pub fn list_settings(state: State<'_, AppState>) -> CmdResult<HashMap<String, String>> {
-    let mut map = HashMap::new();
-    for def in PreferenceCatalog::ALL {
-        map.insert(def.key.to_string(), def.default_value.to_string());
-    }
-    for (k, v) in state.db.list_all_kv().map_err(map_err)? {
-        map.insert(k, v);
-    }
-    Ok(map)
+    PreferenceCatalog::values(&state.db).map_err(map_err)
 }
 
 #[tauri::command]
-pub fn read_media_base64(path: String) -> CmdResult<String> {
-    let p = PathBuf::from(&path);
-    let bytes = std::fs::read(&p).map_err(map_err)?;
-    let ext = p
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("png")
-        .to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "svg" => "image/svg+xml",
-        "mp4" | "m4v" => "video/mp4",
-        "mov" => "video/quicktime",
-        "mp3" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "wav" => "audio/wav",
-        _ => "image/png",
+pub fn read_media_base64(state: State<'_, AppState>, path: String) -> CmdResult<String> {
+    let file = std::path::Path::new(&path).canonicalize().map_err(map_err)?;
+    let owned = [state.db.managed_documents_dir(), state.db.media_dir()].iter()
+        .filter_map(|root| root.canonicalize().ok()).any(|root| file.starts_with(root));
+    if !owned {
+        // Native imports may still point to an external document or its registered cover.
+        let documents = state.db.list_documents(true).map_err(map_err)?;
+        let registered = documents.iter().flat_map(|d| std::iter::once(&d.file_path).chain(d.cover_image_path.as_ref()))
+            .any(|name| std::path::Path::new(name).canonicalize().is_ok_and(|p| p == file));
+        if !registered { return Err("文件不属于当前资料库".into()); }
+    }
+    let metadata = std::fs::metadata(&file).map_err(map_err)?;
+    if !metadata.is_file() || metadata.len() > 48 * 1024 * 1024 {
+        return Err("媒体预览超出大小限制，请使用原文播放器".into());
+    }
+    let bytes = std::fs::read(&file).map_err(map_err)?;
+    let ext = file.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    let mime = match image::guess_format(&bytes).ok() {
+        Some(image::ImageFormat::Png) => "image/png",
+        Some(image::ImageFormat::Jpeg) => "image/jpeg",
+        Some(image::ImageFormat::Gif) => "image/gif",
+        Some(image::ImageFormat::WebP) => "image/webp",
+        Some(image::ImageFormat::Bmp) => "image/bmp",
+        Some(image::ImageFormat::Tiff) => "image/tiff",
+        _ => match ext.as_str() {
+            "mp4" | "m4v" => "video/mp4", "mov" => "video/quicktime", "webm" => "video/webm",
+            "mp3" => "audio/mpeg", "m4a" => "audio/mp4", "wav" => "audio/wav", "ogg" => "audio/ogg",
+            "heic" => "image/heic",
+            _ => return Err("不支持的媒体内容".into()),
+        },
     };
-    Ok(format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    Ok(format!("data:{mime};base64,{}",base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {

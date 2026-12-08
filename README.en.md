@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/app-icon.png" width="96" height="96" alt="Aexus Reader v4" />
+<img src="assets/app-icon.png" width="96" height="96" alt="Aexus-Reader-cross" />
 
-<h1>Aexus Reader v4</h1>
+<h1>Aexus-Reader-cross</h1>
 
 <p><strong>Cross-Platform Deep Reading (macOS &amp; Windows) · 23-Skeleton Canvas 2D Mind Map · Real-Time Markdown/Mermaid Live Code · FSRS v5 Spaced Repetition</strong></p>
 
@@ -24,7 +24,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0d9488?style=flat-square" alt="MIT License" /></a>
 </p>
 
-<sub>100% Local-First · Zero Subscription · Identical UX across macOS &amp; Windows · Full Data Format Interoperability · Dual Native CLIs (<code>aexus-reader</code> &amp; <code>aexus-mind</code>)</sub>
+<sub>Local library for macOS and Windows · SQLite, PDFium and offline backups · Includes <code>aexus-reader</code> and <code>aexus-mind</code></sub>
 
 </div>
 
@@ -32,22 +32,18 @@
 
 ## Overview
 
-**Aexus Reader v4** is a lightweight, high-performance, local-first study workbench built with **Rust + Tauri v2 + TypeScript / React + Canvas 2D + PDFium**. All heavy workloads—PDFium offscreen tile rasterization, 23-skeleton mind map layout & `.xmind` codecs, SQLite WAL/FTS5 full-text indexing, FSRS v5 & SM-2 scheduling, content-deduplicated local version history, and `.aexusbackup` whole-library backups—run natively in Rust.
+**Aexus-Reader-cross** is a lightweight, high-performance, local-first study workbench built with **Rust + Tauri v2 + TypeScript / React + Canvas 2D + PDFium**. All heavy workloads—PDFium offscreen tile rasterization, 23-skeleton mind map layout & `.xmind` codecs, SQLite WAL/FTS5 full-text indexing, FSRS v5 & SM-2 scheduling, content-deduplicated local version history, and `.aexusbackup` whole-library backups—run natively in Rust.
 
 ## Installation
 
 ### macOS (Apple Silicon / Intel)
-1. Download **`Aexus-Reader-cross-macOS-arm64.dmg`** from [Releases](https://github.com/Daijunfan/Aexus-Reader/releases).
-2. Open the DMG and drag **`Aexus-Reader-cross.app`** to **`Applications`** (named `Aexus-Reader-cross` so it coexists cleanly with the Swift v3 macOS app from `main`).
-3. For unsigned open-source community builds on first launch:
-   ```bash
-   xattr -cr "/Applications/Aexus-Reader-cross.app"
-   ```
+The Apple Silicon native build is available as `Aexus-Reader-3.12.1-macOS-arm64.dmg` on [v3.12.1](https://github.com/Daijunfan/Aexus-Reader/releases/tag/v3.12.1). To run the macOS build from this branch, install its build dependencies and run `npx tauri build --bundles app`. The build fetches PDFium for the target architecture and places both CLI tools in the application’s `Contents/MacOS/` directory.
 
 ### Windows (Windows 10 / 11 x64)
-1. Download **`Aexus-Reader-cross-Windows-x64-setup.exe`** or **`Aexus-Reader-cross-Windows-x64.msi`** from [Releases](https://github.com/Daijunfan/Aexus-Reader/releases).
-2. Run the installer (reuses system Microsoft Edge WebView2 for a compact footprint).
-3. Optional: extract `aexus-reader.exe` and `aexus-mind.exe` from `aexus-cli-Windows-x64.zip` onto your PATH.
+
+1. Download `Aexus-Reader-cross-Windows-x64-setup.exe` and `SHA256SUMS-Windows-x64.txt` from [v3.12.1](https://github.com/Daijunfan/Aexus-Reader/releases/tag/v3.12.1).
+2. Run `Get-FileHash .\Aexus-Reader-cross-Windows-x64-setup.exe -Algorithm SHA256` in PowerShell and compare the result with the Windows checksum file.
+3. Run the NSIS installer. The application uses Microsoft Edge WebView2. The installation directory also contains `aexus-reader.exe` and `aexus-mind.exe`. Run them there or add that directory to PATH.
 
 ## Key Features
 
@@ -56,7 +52,7 @@
 - **Deep Reading & Annotation**: 16-color highlights (`multiply`/`screen` blending), margin extended notes with KaTeX math, page folding, virtual PDF reorganization, vector blank/dotted/grid/ruled notebooks, multi-layer ink drawing, and native offline OCR (macOS Apple Vision & Windows WinRT OCR).
 - **4-Way Split Study Workbench & 23-Skeleton Canvas 2D Mind Map**: High-FPS pure Canvas 2D renderer with all 23 structural skeletons, per-node mixed sub-skeletons, floating Format Inspector, boundaries, summaries, cross-node relationships, and real-time bidirectional Markdown / Mermaid Live Code.
 - **FSRS v5 & SM-2 Review Studio**: Progressive cloze (`{{c1::answer::hint}}`), 4-grade real-time interval predictions, side-by-side original PDF source reference, scratchpad handwriting, 365-day review heatmap, and Anki `.apkg` export.
-- **100% Data Sovereignty & Interoperability**: Full schema compatibility with `reader.sqlite`, `.aexusbackup`, `.opkg`, `.xmind`, `.apkg`, and legacy `.marginnotes`/`.marginpkg` imports.
+- **Local file formats.** The application stores its library in SQLite and supports local backups, study packages, XMind workbooks and Anki decks.
 
 ## CLI & AI Agent Automation
 

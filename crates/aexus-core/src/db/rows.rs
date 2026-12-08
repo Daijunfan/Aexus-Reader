@@ -1,0 +1,511 @@
+use super::*;
+
+/// Metadata updates can originate from an older window. Only the reorganization
+/// transaction may publish a new physical PDF or change an existing occurrence order.
+pub(super) fn write_typed_document(conn:&Connection,doc:&AexusDocument)->Result<()> {
+    let previous:Option<String>=conn.query_row("SELECT payload_json FROM documents WHERE id=?",[&doc.id],|r|r.get(0)).optional()?;
+    if let Some(raw)=previous{
+        let previous:AexusDocument=serde_json::from_str(&raw)?;
+        if let Some(old)=previous.virtual_pdf.as_ref(){
+            let fresh=doc.virtual_pdf.as_ref().is_some_and(|layout|
+                layout.pages.len()==old.pages.len()&&old.pages.iter().zip(&layout.pages).all(|(a,b)|
+                a.id.eq_ignore_ascii_case(&b.id) && a.document_id==b.document_id && a.page_index==b.page_index));
+            anyhow::ensure!(fresh&&doc.file_path==previous.file_path&&doc.page_count==previous.page_count&&doc.format==previous.format,
+                "虚拟文档已重新发布；请刷新后再修改笔记或书签");
+        }
+    }
+    write_document(conn,doc)
+}
+
+pub(crate) fn write_document(conn: &Connection, doc: &AexusDocument) -> Result<()> {
+    let previous_title: Option<String> = conn.query_row("SELECT title FROM documents WHERE id=?", [&doc.id], |row| row.get(0)).optional()?;
+    let json = stored_payload(conn, "documents", &doc.id, doc)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO documents (id, folder_id, title, file_path, format, is_trashed, updated_at, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            doc.id,
+            doc.folder_id,
+            doc.title,
+            doc.file_path,
+            doc.format.as_str(),
+            if doc.is_trashed { 1 } else { 0 },
+            doc.updated_at,
+            json
+        ],
+    )?;
+    if previous_title.as_deref().is_some_and(|previous| previous != doc.title) {
+        super::metadata::retitle_pages(conn, &doc.id, &doc.title)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_page(
+    conn: &Connection,
+    document_id: &str,
+    page_index: i32,
+    title: &str,
+    raw_text: &str,
+    ocr_text: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO document_pages (document_id, page_index, raw_text, ocr_text)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![document_id, page_index, raw_text, ocr_text],
+    )?;
+    index_page(conn, document_id, page_index, title, raw_text, ocr_text)
+}
+
+pub(super) fn index_page(conn: &Connection, document_id: &str, page_index: i32, title: &str, raw_text: &str, ocr_text: &str) -> Result<()> {
+    let entity_id = format!("{document_id}:p{page_index}");
+    conn.execute(
+        "DELETE FROM aexus_fts WHERE entity_kind = 'documentPage' AND entity_id = ?1",
+        params![entity_id],
+    )?;
+    let combined = format!("{raw_text}\n{ocr_text}");
+    if !combined.trim().is_empty() {
+        conn.execute(
+            "INSERT INTO aexus_fts (entity_kind, entity_id, study_set_id, document_id, page_index, title, body, tags)
+             VALUES ('documentPage', ?1, '', ?2, ?3, ?4, ?5, '')",
+            params![entity_id, document_id, page_index, title, combined],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_study(conn: &Connection, study: &StudySet) -> Result<()> {
+    let json = stored_payload(conn, "study_sets", &study.id, study)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO study_sets (id, folder_id, title, is_trashed, updated_at, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            study.id,
+            study.folder_id,
+            study.title,
+            if study.is_trashed { 1 } else { 0 },
+            study.updated_at,
+            json
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn write_workbook(
+    conn: &Connection,
+    study_set_id: &str,
+    workbook: &Workbook,
+    expected_revision: Option<i64>,
+) -> Result<i64> {
+    let current: Option<i64> = conn
+        .query_row(
+            "SELECT revision FROM study_mind_maps WHERE study_set_id = ?1",
+            params![study_set_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(exp) = expected_revision {
+        let cur = current.unwrap_or(0);
+        if cur != exp {
+            return Err(anyhow!(
+                "revision conflict: expected {exp}, actual {cur}"
+            ));
+        }
+    }
+    anyhow::ensure!(!workbook.sheets.is_empty(), "工作簿至少包含一张工作表");
+    let previous = read_stored_workbook(conn, study_set_id)?;
+    let previous_book = previous.as_ref().map(|(_, w)| w);
+    let merged=super::rich_cards::mirror::persist(conn,study_set_id,current,previous_book,workbook)?;
+    let workbook=merged.as_ref();
+    let json=serde_json::to_string(workbook)?;
+    super::native::frames::mirror(conn,study_set_id,previous_book,workbook)?;
+    sync_excerpt_links(conn, study_set_id, previous_book, workbook)?;
+    sync_card_sources(conn, study_set_id, previous_book, workbook)?;
+    let next_rev = current.unwrap_or(0) + 1;
+    conn.execute(
+        "INSERT OR REPLACE INTO study_mind_maps (study_set_id, revision, payload_json) VALUES (?1, ?2, ?3)",
+        params![study_set_id, next_rev, json],
+    )?;
+    // Re-index mind map topics into FTS5
+    conn.execute(
+        "DELETE FROM aexus_fts WHERE entity_kind = 'mindMapNode' AND study_set_id = ?1",
+        params![study_set_id],
+    )?;
+    for sheet in &workbook.sheets {
+        index_topic_fts(conn, study_set_id, &sheet.root)?;
+        for f in &sheet.floating {
+            index_topic_fts(conn, study_set_id, f)?;
+        }
+    }
+    Ok(next_rev)
+}
+
+pub(crate) fn write_excerpt(conn: &Connection, excerpt: &Excerpt) -> Result<()> {
+    write_excerpt_row(conn, excerpt)?;
+    crate::document_ops::sync_virtual_excerpt_in(conn, excerpt)
+}
+
+pub(crate) fn write_excerpt_row(conn: &Connection, excerpt: &Excerpt) -> Result<()> {
+    let json = stored_payload(conn, "excerpts", &excerpt.id, excerpt)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO excerpts (id, study_set_id, document_id, page_index, color_index, created_at, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            excerpt.id,
+            excerpt.study_set_id,
+            excerpt.document_id,
+            excerpt.page_index,
+            excerpt.color_index,
+            excerpt.created_at,
+            json
+        ],
+    )?;
+    index_excerpt(conn, excerpt)
+}
+
+pub(super) fn index_excerpt(conn: &Connection, excerpt: &Excerpt) -> Result<()> {
+    conn.execute(
+        "DELETE FROM aexus_fts WHERE entity_kind = 'excerpt' AND entity_id = ?1",
+        params![excerpt.id],
+    )?;
+    let body = format!(
+        "{} {} {}",
+        excerpt.text,
+        excerpt.ocr_text.as_deref().unwrap_or(""),
+        excerpt.comment_text.as_deref().unwrap_or("")
+    );
+    conn.execute(
+        "INSERT INTO aexus_fts (entity_kind, entity_id, study_set_id, document_id, page_index, title, body, tags)
+         VALUES ('excerpt', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            excerpt.id,
+            excerpt.study_set_id,
+            excerpt.document_id,
+            excerpt.page_index,
+            excerpt.text.chars().take(60).collect::<String>(),
+            body,
+            excerpt.tags.join(" ")
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn write_annotation(conn: &Connection, ann: &PageAnnotation) -> Result<()> {
+    let json = stored_payload(conn, "page_annotations", &ann.id, ann)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO page_annotations (id, study_set_id, document_id, page_index, created_at, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            ann.id,
+            ann.study_set_id,
+            ann.document_id,
+            ann.page_index,
+            ann.created_at,
+            json
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn write_note(conn: &Connection, note: &PdfExtendedNote) -> Result<()> {
+    let prepared = super::extended_notes::prepare(conn,note)?;
+    let json = stored_payload(conn, "pdf_extended_notes", &note.id, &prepared)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO pdf_extended_notes (id, document_id, study_set_id, page_index, revision, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            note.id,
+            note.document_id,
+            note.study_set_id,
+            note.page_index,
+            note.revision,
+            json
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn write_card(conn: &Connection, card: &Flashcard) -> Result<()> {
+    let json = stored_payload(conn, "flashcards", &card.id, card)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO flashcards (id, study_set_id, deck_name, due_at, state, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            card.id,
+            card.study_set_id,
+            card.deck_name,
+            card.due_at,
+            card.state.raw_value(),
+            json
+        ],
+    )?;
+    index_card(conn, card)
+}
+
+pub(super) fn index_card(conn: &Connection, card: &Flashcard) -> Result<()> {
+    conn.execute(
+        "DELETE FROM aexus_fts WHERE entity_kind = 'flashcard' AND entity_id = ?1",
+        params![card.id],
+    )?;
+    let body = format!("{} {} {}", card.front_prompt, card.back_content, card.cloze_markup);
+    conn.execute(
+        "INSERT INTO aexus_fts (entity_kind, entity_id, study_set_id, document_id, page_index, title, body, tags)
+         VALUES ('flashcard', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            card.id,
+            card.study_set_id,
+            card.document_id.as_deref().unwrap_or(""),
+            card.page_index.unwrap_or(0),
+            card.front_title,
+            body,
+            card.tags.join(" ")
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn write_log(conn: &Connection, log: &ReviewLog) -> Result<()> {
+    let json = stored_payload(conn, "review_logs", &log.id, log)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO review_logs (id, card_id, study_set_id, reviewed_at, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![log.id, log.card_id, log.study_set_id, log.reviewed_at, json],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn read_workbook(conn: &Connection, study_set_id: &str) -> Result<Option<(i64, Workbook)>> {
+    let mut result=read_stored_workbook(conn,study_set_id)?;
+    if let Some((revision,book))=result.as_mut(){super::rich_cards::mirror::hydrate(conn,study_set_id,*revision,book)?;}
+    Ok(result)
+}
+
+fn read_stored_workbook(conn: &Connection, study_set_id: &str) -> Result<Option<(i64, Workbook)>> {
+    let row: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT revision, payload_json FROM study_mind_maps WHERE study_set_id = ?1",
+            params![study_set_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match row {
+        Some((rev, s)) => {
+            let mut book=serde_json::from_str(&s)?;
+            super::native::frames::hydrate(conn,study_set_id,&mut book)?;
+            Ok(Some((rev,book)))
+        },
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn read_study(conn: &Connection, id: &str) -> Result<Option<StudySet>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT payload_json FROM study_sets WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match raw {
+        Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn read_card(conn: &Connection, id: &str) -> Result<Option<Flashcard>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT payload_json FROM flashcards WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match raw {
+        Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn read_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT value FROM app_kv WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn source_links(workbook: &Workbook) -> HashMap<String, Vec<String>> {
+    let mut by_excerpt: HashMap<String, Vec<String>> = HashMap::new();
+    for sheet in &workbook.sheets {
+        let mut topics = vec![&sheet.root];
+        topics.extend(&sheet.floating);
+        while let Some(topic) = topics.pop() {
+            let ids = topic.excerpt_id().into_iter()
+                .chain(topic.extras.get("aexus.margin.excerptIDs").and_then(|v| v.as_array())
+                       .into_iter().flatten().filter_map(|v| v.as_str()))
+                .chain(topic.extras.get("aexusMergedExcerptIDs").and_then(|v| v.as_array())
+                       .into_iter().flatten().filter_map(|v| v.as_str()))
+                .chain(topic.extras.get("aexusSources").and_then(|v| v.as_array())
+                       .into_iter().flatten().filter_map(|v| v.get("excerptID")?.as_str()));
+            for id in ids {
+                let targets = by_excerpt.entry(id.to_owned()).or_default();
+                if !targets.contains(&topic.id) { targets.push(topic.id.clone()); }
+            }
+            topics.extend(topic.children.iter().rev());
+        }
+    }
+    by_excerpt
+}
+
+fn sync_excerpt_links(conn: &Connection, study: &str, before: Option<&Workbook>, after: &Workbook) -> Result<()> {
+    let old = before.map(source_links).unwrap_or_default();
+    let new = source_links(after);
+    let ids: std::collections::BTreeSet<_> = old.keys().chain(new.keys()).collect();
+    let mut lookup = conn.prepare("SELECT json_extract(payload_json,'$.linkedNodeID') FROM excerpts WHERE id=?1 AND study_set_id=?2")?;
+    let mut save = conn.prepare("UPDATE excerpts SET payload_json=json_set(payload_json,'$.linkedNodeID',?1,'$.updatedAt',
+        max(COALESCE(json_extract(payload_json,'$.updatedAt'),0)+1,?4)) WHERE id=?2 AND study_set_id=?3")?;
+    for id in ids {
+        if old.get(id) == new.get(id) { continue; }
+        let Some(current) = lookup.query_row(params![id, study], |r| r.get::<_, Option<String>>(0)).optional()? else { continue; };
+        let targets = new.get(id);
+        // Copies can still carry foreign source IDs. Prefer the live owner when it survives.
+        let next = targets.and_then(|nodes| current.as_ref().filter(|old| nodes.contains(old)).or_else(|| nodes.first()));
+        if next != current.as_ref() {
+            save.execute(params![next, id, study, now_millis()])?;
+        }
+    }
+    Ok(())
+}
+
+fn topic_aliases(workbook: &Workbook) -> HashMap<String, String> {
+    let mut aliases = HashMap::new();
+    for sheet in &workbook.sheets {
+        let mut pending = vec![&sheet.root];
+        pending.extend(&sheet.floating);
+        while let Some(topic) = pending.pop() {
+            aliases.insert(topic.id.clone(), topic.id.clone());
+            for alias in [topic.foreign_id.as_deref(),topic.extras.get("aexus.margin.legacyNodeID").and_then(|v| v.as_str())].into_iter().flatten() {
+                aliases.entry(alias.into()).or_insert_with(|| topic.id.clone());
+            }
+            for merged in topic.extras.get("aexusMergedTopics").and_then(|v| v.as_array()).into_iter().flatten() {
+                for field in [merged.get("id"),merged.get("foreignID"),merged.pointer("/extras/aexus.margin.legacyNodeID")].into_iter().flatten() {
+                    if let Some(id) = field.as_str() { aliases.entry(id.into()).or_insert_with(|| topic.id.clone()); }
+                }
+            }
+            pending.extend(&topic.children);
+        }
+    }
+    aliases
+}
+
+fn sync_card_sources(conn: &Connection, study: &str, previous: Option<&Workbook>, book: &Workbook) -> Result<()> {
+    let old = previous.map(topic_aliases).unwrap_or_default();
+    let owners = topic_aliases(book);
+    let links = source_links(book);
+    let mut q = conn.prepare("SELECT c.id,json_extract(c.payload_json,'$.sourceNodeID'),json_extract(c.payload_json,'$.sourceExcerptID'),o.original_node_id
+        FROM flashcards c LEFT JOIN card_link_origins o ON o.card_id=c.id AND o.study_set_id=c.study_set_id WHERE c.study_set_id=?1")?;
+    let rows = q.query_map([study], |r| Ok((r.get::<_,String>(0)?, r.get::<_,Option<String>>(1)?, r.get::<_,Option<String>>(2)?, r.get::<_,Option<String>>(3)?)))?;
+    for row in rows {
+        let (id, current, excerpt, origin) = row?;
+        let original = origin.as_ref().or(current.as_ref());
+        let by_excerpt = excerpt.as_ref().and_then(|id| links.get(id)).and_then(|nodes|
+            current.as_ref().filter(|c| nodes.contains(c)).or_else(|| nodes.first()));
+        let by_node = original.and_then(|tid| owners.get(tid));
+        let next = by_excerpt.or(by_node);
+        if next == current.as_ref() { continue; }
+        if next.is_none() && !current.as_ref().is_some_and(|id| old.contains_key(id)) { continue; }
+        if let Some(original) = original {
+            conn.execute("INSERT OR IGNORE INTO card_link_origins(card_id,study_set_id,original_node_id) VALUES (?1,?2,?3)",params![id,study,original])?;
+        }
+        conn.execute("UPDATE flashcards SET payload_json=json_set(payload_json,'$.sourceNodeID',?1) WHERE id=?2 AND study_set_id=?3",params![next,id,study])?;
+    }
+    Ok(())
+}
+
+fn stored_payload<T: serde::Serialize>(conn: &Connection, table: &'static str, id: &str, record: &T) -> Result<String> {
+    let old: Option<String> = conn.query_row(&format!("SELECT payload_json FROM {table} WHERE id=?1"), [id], |r| r.get::<_,Option<String>>(0)).optional()?.flatten();
+    let mut next = serde_json::to_value(record)?;
+    let old=old.as_deref().map(serde_json::from_str::<serde_json::Value>).transpose()?;
+    if table=="documents"{
+        validate_virtual_occurrences(old.as_ref().unwrap_or(&serde_json::Value::Null),&next)?;
+    }
+    if let Some(old)=old.as_ref(){
+        if matches!(table,"excerpts"|"page_annotations")
+            && next.get("textGeometryAnchor").is_none() && old.get("textGeometryAnchor").is_some()
+            && ["documentID","pageIndex","kind","points","rect","rects"].iter().any(|key|old.get(*key)!=next.get(*key)) {
+            // A legacy writer changed the geometry without supplying a replacement text anchor.
+            next["textGeometryAnchor"]=serde_json::Value::Null;
+        }
+        retain_extension_fields(old,&mut next);
+    }
+    if matches!(table, "documents" | "study_sets" | "excerpts") {
+        crate::models::native_reader_fields(&mut next);
+    }
+    Ok(serde_json::to_string(&next)?)
+}
+
+fn record_id(id:&str)->std::borrow::Cow<'_,str>{
+    // Swift UUIDs are commonly uppercase. App-defined identifiers stay case-sensitive.
+    match uuid::Uuid::parse_str(id){
+        Ok(uuid)=>std::borrow::Cow::Owned(uuid.hyphenated().to_string()),
+        Err(_)=>std::borrow::Cow::Borrowed(id),
+    }
+}
+fn validate_virtual_occurrences(old:&serde_json::Value,new:&serde_json::Value)->Result<()> {
+    let Some(incoming)=new.pointer("/virtualPDF/pages").and_then(serde_json::Value::as_array)else{return Ok(())};
+    let mut existing=HashMap::new();
+    for page in old.pointer("/virtualPDF/pages").and_then(serde_json::Value::as_array).into_iter().flatten(){
+        let id=page["id"].as_str().context("虚拟页缺少 occurrence ID")?;
+        anyhow::ensure!(existing.insert(record_id(id),page).is_none(),"已存虚拟页标识重复");
+    }
+    let mut seen=std::collections::HashSet::new();
+    for page in incoming{
+        let id=record_id(page["id"].as_str().context("虚拟页缺少 occurrence ID")?);
+        anyhow::ensure!(seen.insert(id.clone()),"虚拟页标识重复");
+        if let Some(previous)=existing.get(&id){
+            anyhow::ensure!(page["documentID"]==previous["documentID"]&&page["pageIndex"]==previous["pageIndex"],
+                "同一虚拟 occurrence 不可替换其物理原页");
+        }
+    }
+    Ok(())
+}
+pub(super) fn retain_extension_fields(previous: &serde_json::Value, next: &mut serde_json::Value) {
+    use serde_json::Value;
+    match (previous,next) {
+        (Value::Object(old),Value::Object(new)) => {
+            for (key, value) in old {
+                if let Some(current) = new.get_mut(key) {
+                    retain_extension_fields(value, current);
+                } else {
+                    // Preserve native fields beyond the v4 editing schema; omit historical
+                    // aliases where the canonical key was already emitted by Serde.
+                    let canonical = match key.as_str() {
+                        "autoOCR" => "autoOcr", "startMilliseconds" => "startMs",
+                        "endMilliseconds" => "endMs", "displayMode" => "mode", _ => "",
+                    };
+                    if canonical.is_empty() || !new.contains_key(canonical) {
+                        new.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (Value::Array(old),Value::Array(new)) => {
+            let by_id: HashMap<_,_> = old.iter().filter_map(|v| Some((record_id(v.get("id")?.as_str()?),v))).collect();
+            for (index,item) in new.iter_mut().enumerate() {
+                if let Some(id) = item.get("id").and_then(Value::as_str) {
+                    if let Some(previous)=by_id.get(&record_id(id)){
+                        retain_extension_fields(previous,item);
+                    }
+                } else if let Some(previous)=old.get(index).filter(|p|p.get("id").is_none()) {
+                    // Swift geometry arrays have no IDs. Retain extra point attributes on unchanged paths.
+                    if (item.is_array() && previous.is_array()) || (item.get("x").is_some() && item.get("y").is_some()
+                        && item.get("x")==previous.get("x") && item.get("y")==previous.get("y")) {
+                        retain_extension_fields(previous,item);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}

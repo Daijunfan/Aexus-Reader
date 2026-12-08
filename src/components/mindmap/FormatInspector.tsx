@@ -1,650 +1,193 @@
-import React, { useMemo, useState } from "react";
-import {
-  AlignCenter,
-  AlignLeft,
-  AlignRight,
-  Bold,
-  Check,
-  Italic,
-  RotateCcw,
-  Search,
-  Strikethrough,
-  Underline,
-} from "lucide-react";
+import { useInspectorText } from "./InspectorStrings";
+import { useMemo, useState } from "react";
+import { AlignCenter, AlignLeft, AlignRight, Bold, Italic, Strikethrough, Underline } from "lucide-react";
+import type { LayoutNode, Sheet, SheetLayout, Topic, TopicStyle } from "../../types/aexus";
 import { useAexusStore } from "../../store/useAexusStore";
-import type { Sheet, SkeletonKey, Topic, TopicStyle } from "../../types/aexus";
+import { ColorRow, Menu, Row, Section, ShapeGrid, TextField, Toggle, type Options } from "./InspectorControls";
+import { fontChoices, MapSettings, StructureSettings, themeFor, useNativeThemeCatalog, type NativeTheme } from "./InspectorMap";
+import { entries } from "./workbookEditing";
+import "./Inspector.css";
 
 interface Props {
+  initialTab?:"style"|"map"|"structure"|"theme";
   sheet: Sheet;
   selectedTopic: Topic | null;
+  layout?: SheetLayout | null;
   onUpdateTopic: (topicId: string, patch: Partial<Topic>) => void;
   onUpdateTopicStyle: (topicId: string, patch: Partial<TopicStyle>) => void;
   onUpdateSheet: (patch: Partial<Sheet>) => void;
 }
 
-const SHAPES: { id: string; label: string; svg: React.ReactNode }[] = [
-  { id: "rounded", label: "圆角矩形", svg: <rect x="3" y="5" width="18" height="10" rx="3" fill="none" stroke="currentColor" strokeWidth="1.4" /> },
-  { id: "rectangle", label: "矩形", svg: <rect x="3" y="5" width="18" height="10" rx="0.5" fill="none" stroke="currentColor" strokeWidth="1.4" /> },
-  { id: "ellipse", label: "椭圆", svg: <ellipse cx="12" cy="10" rx="9" ry="5" fill="none" stroke="currentColor" strokeWidth="1.4" /> },
-  { id: "diamond", label: "菱形", svg: <polygon points="12,4 21,10 12,16 3,10" fill="none" stroke="currentColor" strokeWidth="1.4" /> },
-  { id: "pill", label: "胶囊", svg: <rect x="3" y="5" width="18" height="10" rx="5" fill="none" stroke="currentColor" strokeWidth="1.4" /> },
-  { id: "parallelogram", label: "平行四边形", svg: <polygon points="6,5 21,5 18,15 3,15" fill="none" stroke="currentColor" strokeWidth="1.4" /> },
-  { id: "hexagon", label: "六边形", svg: <polygon points="6,5 18,5 21,10 18,15 6,15 3,10" fill="none" stroke="currentColor" strokeWidth="1.4" /> },
-  { id: "cloud", label: "云朵", svg: <path d="M6.5 14.5H17.5A3 3 0 0 0 18 8.7A4.2 4.2 0 0 0 10.2 6.8A3.2 3.2 0 0 0 6.5 14.5Z" fill="none" stroke="currentColor" strokeWidth="1.35" /> },
-  { id: "bracket", label: "括号", svg: <path d="M8 5H5V15H8M16 5H19V15H16" fill="none" stroke="currentColor" strokeWidth="1.4" /> },
-  { id: "callout", label: "对话框", svg: <path d="M4 5H20V13H11L7.5 16V13H4Z" fill="none" stroke="currentColor" strokeWidth="1.35" /> },
-  { id: "underline", label: "下划线", svg: <><line x1="7" y1="9" x2="17" y2="9" stroke="currentColor" strokeWidth="1.2" opacity="0.55" /><line x1="4" y1="14" x2="20" y2="14" stroke="currentColor" strokeWidth="1.5" /></> },
-  { id: "none", label: "无边框", svg: <><line x1="6" y1="8.5" x2="18" y2="8.5" stroke="currentColor" strokeWidth="1.3" /><line x1="8" y1="12" x2="16" y2="12" stroke="currentColor" strokeWidth="1.3" opacity="0.6" /></> },
+type Tab = "style" | "map" | "structure";
+const quickStyles = [
+  {id:"veryImportant", label:"紧急", patch:{fill:"#E64733",border:"#C93524",textColor:"#FFFFFF",bold:true,strikethrough:false}},
+  {id:"important", label:"重要", patch:{fill:"#F59E0A",border:"#D98600",textColor:"#17171C",bold:true,strikethrough:false}},
+  {id:"crossOut", label:"删除线", patch:{fill:"#E5E7EB",border:"#9CA3AF",textColor:"#6B7280",strikethrough:true}},
+] as const;
+const defaultStyle: TopicStyle = {shape:"rounded", lineWidth:2,lineStyle:"curve",tapered:false,handDrawn:false};
+const traits = [
+  ["bold","加粗",Bold], ["italic","斜体",Italic], ["underline","下划线",Underline], ["strikethrough","删除线",Strikethrough],
+] as const;
+const alignments = [["left","左对齐",AlignLeft],["center","居中对齐",AlignCenter],["right","右对齐",AlignRight]] as const;
+const cases = [["","Aa","常规大小写"],["uppercase","AA","全部大写"],["lowercase","aa","全部小写"]] as const;
+const weights: Options = [["","自动"],["light","细体"],["regular","常规"],["medium","中等"],["semibold","半粗"],["bold","粗体"],["heavy","特粗"]];
+const patterns: Options = [["","自动"],["solid","实线"],["dashed","虚线"],["dotted","点线"]];
+const lengths = [0.5,1,1.5,2,3,4,6,8];
+const numeric = (values: number[], unit = "", auto = true): Options => [
+  ...(auto ? [["","自动"] as const] : []),
+  ...values.map(v => [String(v),v+unit] as const),
 ];
+const fonts: Options = [["","系统默认"], ...fontChoices.map(font => [font,font] as const)];
+const opacity: Options = [["","自动"], ...[0,0.1,0.25,0.5,0.75,0.9,1].map(v=>[String(v),Math.round(v*100)+"%"] as const)];
+const optionalNumber = (value: string) => value === "" ? null : Number(value);
+const list = (value: string) => [...new Set(value.split(/[,，、\n]/).map(text=>text.trim()).filter(Boolean))];
 
-const MAP_THEMES = [
-  { id: "classic", name: "经典蓝韵", bg: "#F5F6F8", root: "#1E304B", branches: ["#E06C75", "#458FF4", "#3BB273"] },
-  { id: "aurora", name: "极光青蓝", bg: "#F2F7FA", root: "#0F3D5E", branches: ["#0EA5E9", "#14B8A6", "#6366F1"] },
-  { id: "forest", name: "松林护眼", bg: "#EEF5EC", root: "#1E4620", branches: ["#2E7D32", "#558B2F", "#00796B"] },
-  { id: "business", name: "商务石墨", bg: "#F4F4F5", root: "#27272A", branches: ["#52525B", "#6366F1", "#0F766E"] },
-  { id: "warm", name: "暖纸书卷", bg: "#FAF4E8", root: "#5C3D2E", branches: ["#C85A32", "#B7791F", "#744210"] },
-];
-
-function skeletonCategory(key: string): string {
-  if (key.includes("fishbone")) return "因果鱼骨";
-  if (key.includes("timeline")) return "时间轴";
-  if (key.includes("matrix") || key.includes("table")) return "矩阵表格";
-  if (key.includes("org") || key.includes("tree") || key.includes("bracket") || key.includes("logic")) return "层级结构";
-  return "思维导图";
-}
-
-function renderSkeletonDiagram(key: string): React.ReactNode {
-  if (key.includes("org")) {
-    return (
-      <svg width="46" height="28" viewBox="0 0 46 28">
-        <rect x="17" y="2" width="12" height="6" rx="1.5" fill="currentColor" opacity="0.85" />
-        <path d="M23 8 V13 M9 13 H37 M9 13 V18 M23 13 V18 M37 13 V18" stroke="currentColor" strokeWidth="1.1" fill="none" opacity="0.55" />
-        <rect x="4" y="18" width="10" height="6" rx="1.5" fill="currentColor" opacity="0.4" />
-        <rect x="18" y="18" width="10" height="6" rx="1.5" fill="currentColor" opacity="0.4" />
-        <rect x="32" y="18" width="10" height="6" rx="1.5" fill="currentColor" opacity="0.4" />
-      </svg>
-    );
-  }
-  if (key.includes("fishbone")) {
-    return (
-      <svg width="46" height="28" viewBox="0 0 46 28">
-        <line x1="6" y1="14" x2="36" y2="14" stroke="currentColor" strokeWidth="1.4" opacity="0.8" />
-        <polygon points="36,10 43,14 36,18" fill="currentColor" opacity="0.85" />
-        <line x1="16" y1="14" x2="11" y2="5" stroke="currentColor" strokeWidth="1.1" opacity="0.55" />
-        <line x1="27" y1="14" x2="22" y2="5" stroke="currentColor" strokeWidth="1.1" opacity="0.55" />
-        <line x1="16" y1="14" x2="11" y2="23" stroke="currentColor" strokeWidth="1.1" opacity="0.55" />
-        <line x1="27" y1="14" x2="22" y2="23" stroke="currentColor" strokeWidth="1.1" opacity="0.55" />
-      </svg>
-    );
-  }
-  if (key.includes("timeline")) {
-    return (
-      <svg width="46" height="28" viewBox="0 0 46 28">
-        <line x1="4" y1="14" x2="42" y2="14" stroke="currentColor" strokeWidth="1.3" opacity="0.7" />
-        <circle cx="11" cy="14" r="2.2" fill="currentColor" />
-        <circle cx="23" cy="14" r="2.2" fill="currentColor" />
-        <circle cx="35" cy="14" r="2.2" fill="currentColor" />
-        <rect x="7" y="4" width="8" height="5" rx="1" fill="currentColor" opacity="0.4" />
-        <rect x="19" y="19" width="8" height="5" rx="1" fill="currentColor" opacity="0.4" />
-        <rect x="31" y="4" width="8" height="5" rx="1" fill="currentColor" opacity="0.4" />
-      </svg>
-    );
-  }
-  if (key.includes("matrix") || key.includes("table")) {
-    return (
-      <svg width="46" height="28" viewBox="0 0 46 28">
-        <rect x="5" y="4" width="36" height="20" rx="2" fill="none" stroke="currentColor" strokeWidth="1.1" opacity="0.7" />
-        <line x1="5" y1="10" x2="41" y2="10" stroke="currentColor" strokeWidth="1" opacity="0.5" />
-        <line x1="5" y1="17" x2="41" y2="17" stroke="currentColor" strokeWidth="1" opacity="0.4" />
-        <line x1="17" y1="4" x2="17" y2="24" stroke="currentColor" strokeWidth="1" opacity="0.5" />
-        <line x1="29" y1="4" x2="29" y2="24" stroke="currentColor" strokeWidth="1" opacity="0.4" />
-      </svg>
-    );
-  }
-  if (key.includes("tree") || key.includes("logic") || key.includes("bracket")) {
-    return (
-      <svg width="46" height="28" viewBox="0 0 46 28">
-        <rect x="4" y="10" width="11" height="8" rx="2" fill="currentColor" opacity="0.85" />
-        <path d="M15 14 H22 M22 6 V22 M22 6 H28 M22 14 H28 M22 22 H28" stroke="currentColor" strokeWidth="1.1" fill="none" opacity="0.55" />
-        <rect x="28" y="3.5" width="13" height="5" rx="1.5" fill="currentColor" opacity="0.4" />
-        <rect x="28" y="11.5" width="13" height="5" rx="1.5" fill="currentColor" opacity="0.4" />
-        <rect x="28" y="19.5" width="13" height="5" rx="1.5" fill="currentColor" opacity="0.4" />
-      </svg>
-    );
-  }
-  return (
-    <svg width="46" height="28" viewBox="0 0 46 28">
-      <rect x="17" y="10" width="12" height="8" rx="2.5" fill="currentColor" opacity="0.85" />
-      <path d="M17 14 C13 14 13 7 9 7 M17 14 C13 14 13 21 9 21 M29 14 C33 14 33 7 37 7 M29 14 C33 14 33 21 37 21" stroke="currentColor" strokeWidth="1.1" fill="none" opacity="0.55" />
-      <rect x="2" y="4.5" width="8" height="5" rx="1.5" fill="currentColor" opacity="0.4" />
-      <rect x="2" y="18.5" width="8" height="5" rx="1.5" fill="currentColor" opacity="0.4" />
-      <rect x="36" y="4.5" width="8" height="5" rx="1.5" fill="currentColor" opacity="0.4" />
-      <rect x="36" y="18.5" width="8" height="5" rx="1.5" fill="currentColor" opacity="0.4" />
-    </svg>
-  );
-}
-
-export const FormatInspector: React.FC<Props> = ({
-  sheet,
-  selectedTopic,
-  onUpdateTopic,
-  onUpdateTopicStyle,
-  onUpdateSheet,
-}) => {
-  const { skeletons, showToast } = useAexusStore();
-  const [tab, setTab] = useState<"style" | "map" | "structure">("style");
-  const [structureScope, setStructureScope] = useState<"map" | "branch">("map");
-  const [structureSearch, setStructureSearch] = useState("");
-  const [copiedStyle, setCopiedStyle] = useState<TopicStyle | null>(null);
-  const [textCase, setTextCase] = useState<"normal" | "upper" | "lower">("normal");
-  const target = selectedTopic ?? sheet.root;
-
-  const applyQuickStyle = (preset: "veryImportant" | "important" | "crossOut" | "default") => {
-    if (preset === "veryImportant") {
-      onUpdateTopicStyle(target.id, { fill: "#E64733", border: "#C93524", textColor: "#FFFFFF", bold: true, strikethrough: false });
-    } else if (preset === "important") {
-      onUpdateTopicStyle(target.id, { fill: "#F59E0A", border: "#D98600", textColor: "#17171C", bold: true, strikethrough: false });
-    } else if (preset === "crossOut") {
-      onUpdateTopicStyle(target.id, { fill: "#E5E7EB", border: "#9CA3AF", textColor: "#6B7280", strikethrough: true });
-    } else {
-      onUpdateTopicStyle(target.id, { fill: null, border: null, textColor: null, bold: null, italic: null, underline: null, strikethrough: null, lineStyle: "curve", tapered: false, handDrawn: false });
+function TopicSettings({ sheet, topic, styleChange, change, copiedStyle, setCopiedStyle, updateSheet, palette, layoutNode }: {
+  sheet: Sheet; topic: Topic; styleChange: (patch: Partial<TopicStyle>)=>void; change: (patch: Partial<Topic>)=>void;
+  updateSheet: (patch: Partial<Sheet>) => void;
+  palette?: NativeTheme; layoutNode?: LayoutNode;
+  copiedStyle: TopicStyle | null; setCopiedStyle: (value: TopicStyle)=>void;
+}) {
+  const tr = useInspectorText();
+  const s = topic.style;
+  const root = topic.id === sheet.root.id;
+  const rows = useMemo(() => entries(sheet), [sheet]);
+  const inherited = useMemo(() => {
+    const byId = new Map(rows.map(row => [row.topic.id, row]));
+    let row = byId.get(topic.id);
+    while (row) {
+      if (row.topic.skeleton) return row.topic.skeleton;
+      row = row.parent ? byId.get(row.parent.id) : undefined;
     }
+    return sheet.skeleton;
+  }, [rows, sheet.skeleton, topic.id]);
+  const branch = inherited;
+  const skeletons = useAexusStore(state=>state.skeletons);
+  const supportsTapered = skeletons.find(item=>item.key===branch)?.supportsTapered ?? false;
+  const main = layoutNode?.depth === 1 || sheet.root.children.some(child=>child.id===topic.id);
+  const automaticFill = layoutNode?.effectiveFill || (root ? palette?.rootFill : main ? palette?.mainFill : palette?.subFill) || "#808080";
+  const automaticBorder = layoutNode?.effectiveBorder || (root ? palette?.rootBorder : main ? palette?.mainBorder : palette?.subBorder) || automaticFill;
+  const automaticText = layoutNode?.effectiveText || (root ? palette?.rootText : main ? palette?.mainText : palette?.subText) || "#808080";
+  const automaticBranch = layoutNode?.branchColor || palette?.rainbow?.[0] || automaticBorder;
+  const [dateError, setDateError] = useState("");
+  const task = topic.task;
+  const progress = useMemo(() => {
+    const subtree = entries({...sheet, root:topic, floating:[]});
+    const hasTrackedDescendant = new Set<string>();
+    let sum = 0, count = 0;
+    for (const {topic:item,parent} of subtree.reverse()) {
+      const below = hasTrackedDescendant.has(item.id);
+      if (item.task && !below) { sum += item.task.progress; count++; }
+      if (parent && (below || item.task)) hasTrackedDescendant.add(parent.id);
+    }
+    return count ? Math.floor(sum/count) : 0;
+  }, [sheet, topic]);
+  const changeProgress = (value: number) => {
+    if (!task) return;
+    const subtree = structuredClone(topic);
+    for (const {topic:item} of entries({...sheet,root:subtree,floating:[]})) {
+      if (item.task) item.task.progress = value;
+    }
+    change({task:subtree.task,children:subtree.children});
+  };
+  const setLevelStyle = () => {
+    const copy = structuredClone(sheet);
+    const all = entries(copy);
+    // Floating topics are first-level peers in the format inspector.
+    const levels = new Map<string,number>();
+    for (const {topic:item,parent} of all) {
+      levels.set(item.id, parent ? (levels.get(parent.id) ?? 0) + 1 : Number(item.id !== copy.root.id));
+    }
+    const level = levels.get(topic.id);
+    for (const {topic:item} of all) if (levels.get(item.id) === level) item.style = {...s};
+    updateSheet({root:copy.root,floating:copy.floating});
+  };
+  const updateDate = (field: "start" | "due", value: string) => {
+    if (!task) return;
+    const next = {...task, [field]:value || null};
+    if (next.start && next.due && next.start > next.due) {
+      setDateError("截止日期不能早于开始日期。"); return;
+    }
+    setDateError(""); change({task:next});
   };
 
-  const groupedSkeletons = useMemo(() => {
-    const q = structureSearch.trim().toLowerCase();
-    const groups = new Map<string, typeof skeletons>();
-    ["思维导图", "层级结构", "时间轴", "因果鱼骨", "矩阵表格"].forEach((g) => groups.set(g, []));
-    skeletons
-      .filter((sk) => !q || sk.title.toLowerCase().includes(q) || sk.key.toLowerCase().includes(q))
-      .forEach((sk) => {
-        const g = skeletonCategory(sk.key);
-        groups.get(g)?.push(sk);
-      });
-    return Array.from(groups.entries()).filter(([, list]) => list.length > 0);
-  }, [skeletons, structureSearch]);
+  return <>
+    <section className="mi-heading"><small>{tr(root ? "中心主题" : "主题")}</small><strong>{topic.title || tr("未命名主题")}</strong></section>
+    <Section title="快捷样式"><div className="mi-quick">
+      {quickStyles.map(p=><button key={p.id} data-preset={p.id} aria-pressed={s.quickStyle === p.id} onClick={()=>styleChange({...p.patch,quickStyle:p.id})}>{tr(p.label)}</button>)}
+      <button aria-pressed={!s.quickStyle} onClick={()=>change({style:{...defaultStyle}})}>{tr("默认")}</button>
+    </div></Section>
+    <Section title="形状"><ShapeGrid shape={s.shape} onChange={shape=>styleChange({shape})}/>
+      <ColorRow title="填充" value={s.fill} fallback={automaticFill} onChange={fill=>styleChange({fill})}/>
+      <Row title="不透明度"><Menu label="填充不透明度" value={s.fillOpacity} options={opacity} onChange={v=>styleChange({fillOpacity:optionalNumber(v)})}/></Row>
+      <ColorRow title="边框" value={s.border} fallback={automaticBorder} onChange={border=>styleChange({border})}/>
+      <Row title="线宽"><Menu label="边框线宽" value={s.borderWidth} options={numeric([0,...lengths]," pt")} onChange={v=>styleChange({borderWidth:optionalNumber(v)})}/></Row>
+      <Row title="线型"><Menu label="边框线型" value={s.borderDash} options={patterns} onChange={v=>styleChange({borderDash:v || null})}/></Row>
+      <Toggle label="固定宽度" checked={s.fixedWidth != null} onChange={checked=>styleChange({fixedWidth:checked ? 180 : null})}/>
+      {s.fixedWidth != null && <Row title="主题宽度"><Menu label="主题宽度" value={s.fixedWidth} options={numeric([80,120,160,180,200,240,320,480]," pt",false)} onChange={v=>styleChange({fixedWidth:Number(v)})}/></Row>}
+    </Section>
+    <Section title="文字"><div className="mi-font">
+      <Menu label="字体" value={s.fontName} options={fonts} onChange={v=>styleChange({fontName:v || null})}/>
+      <Menu label="字号" value={s.fontSize} options={numeric([9,10,11,12,13,14,16,18,20,24,28,32,36,48,64])} onChange={v=>styleChange({fontSize:optionalNumber(v)})}/>
+    </div>
+      <Row title="字重"><Menu label="字重" value={s.fontWeight} options={weights} onChange={v=>styleChange({fontWeight:v || null})}/></Row>
+      <div className="mi-traits">{traits.map(([key,label,Icon])=><button key={key} aria-label={tr(label)} title={tr(label)} aria-pressed={Boolean(s[key])} onClick={()=>styleChange({[key]:!s[key]})}><Icon size={16}/></button>)}</div>
+      <Row title="对齐"><div className="mi-inline">{alignments.map(([key,label,Icon])=><button key={key} aria-label={tr(label)} title={tr(label)} aria-pressed={(s.textAlignment || "center") === key} onClick={()=>styleChange({textAlignment:key})}><Icon size={15}/></button>)}</div></Row>
+      <Row title="大小写"><div className="mi-inline">{cases.map(([key,text,label])=><button key={key} aria-label={tr(label)} title={tr(label)} aria-pressed={(s.textCase || "") === key} onClick={()=>styleChange({textCase:key || null})}>{text}</button>)}</div></Row>
+      <ColorRow title="文字颜色" value={s.textColor} fallback={automaticText} onChange={textColor=>styleChange({textColor})}/>
+    </Section>
+    <Section title="分支"><div className="mi-lines">{[["curve","曲线","M2 18C22 18 18 4 38 4"],["elbow","折线","M2 18h18V4h18"],["straight","直线","M2 18 38 4"]].map(([key,label,d])=>
+      <button key={key} aria-pressed={s.lineStyle === key} onClick={()=>styleChange({lineStyle:key})}><svg width="31" height="16" viewBox="0 0 40 22" aria-hidden="true"><path d={d} stroke="currentColor" strokeWidth="2" fill="none"/></svg>{tr(label)}</button>)}</div>
+      <ColorRow title="分支颜色" value={s.branchColor} fallback={automaticBranch} onChange={branchColor=>styleChange({branchColor})}/>
+      <Row title="线宽"><Menu label="分支线宽" value={s.lineWidth} options={numeric(lengths," pt",false)} onChange={v=>styleChange({lineWidth:Number(v)})}/></Row>
+      <Row title="线型"><Menu label="分支线型" value={s.branchDash} options={patterns} onChange={v=>styleChange({branchDash:v || null})}/></Row>
+      <Toggle label="渐细分支" checked={s.tapered} disabled={!supportsTapered} onChange={tapered=>styleChange({tapered})}/>
+      <Toggle label="手绘风格" checked={s.handDrawn} onChange={handDrawn=>styleChange({handDrawn})}/>
+    </Section>
+    <details className="mi-group"><summary>{tr("详情")}</summary>
+      <TextField label="标题" value={topic.title} onCommit={v=>change({title:v.trim()})} required/>
+      <TextField label="标签" value={topic.labels.join("，")} onCommit={v=>change({labels:list(v)})}/>
+      <TextField label="标记" value={topic.markers.join("，")} onCommit={v=>change({markers:list(v)})}/>
+      <TextField label="链接" value={topic.link ?? ""} onCommit={v=>change({link:v.trim() || null})}/>
+      <TextField label="公式" value={topic.equation ?? ""} onCommit={v=>change({equation:v || null})}/>
+      <TextField label="批注框" value={topic.callout ?? ""} onCommit={v=>change({callout:v || null})}/>
+      <TextField label="备注" multiline value={topic.notes} onCommit={notes=>change({notes})}/>
+    </details>
+    <Section title="任务"><Toggle label="启用任务" checked={Boolean(task)} onChange={enabled=>change({task:enabled ? {assignee:"",progress:0} : null})}/>
+      {task && <><TextField label="负责人" value={task.assignee} onCommit={assignee=>change({task:{...task,assignee}})}/>
+        <Row title="进度"><Menu label="任务进度" value={progress} options={numeric(Array.from({length:21},(_,i)=>i*5),"%",false)} onChange={v=>changeProgress(Number(v))}/></Row>
+        <Row title="开始日期"><input type="date" aria-label={tr("开始日期")} max={task.due || undefined} value={task.start ?? ""} onChange={e=>updateDate("start",e.currentTarget.value)}/></Row>
+        <Row title="截止日期"><input type="date" aria-label={tr("截止日期")} min={task.start || undefined} value={task.due ?? ""} onChange={e=>updateDate("due",e.currentTarget.value)}/></Row>
+        {dateError && <p role="alert">{tr(dateError)}</p>}</>}
+    </Section>
+    <div className="mi-group mi-pair"><button onClick={()=>setCopiedStyle({...s})}>{tr("复制样式")}</button><button disabled={!copiedStyle} onClick={()=>{if(copiedStyle)change({style:{...copiedStyle}});}}>{tr("粘贴样式")}</button><button className="mi-wide" onClick={setLevelStyle}>{tr("更新同级样式")}</button></div>
+  </>;
+}
 
-  const inputStyle: React.CSSProperties = {
-    height: 24,
-    borderRadius: 6,
-    border: "0.5px solid var(--card-border)",
-    background: "var(--subtle-surface)",
-    color: "var(--primary-text)",
-    fontSize: 11.5,
-    padding: "0 6px",
+export function FormatInspector({initialTab="style",sheet,layout,selectedTopic,onUpdateSheet,onUpdateTopic,onUpdateTopicStyle}: Props) {
+  const tr = useInspectorText();
+  const catalog = useNativeThemeCatalog();
+  const layoutNode = layout?.sheetId === sheet.id ? layout.nodes.find(n=>n.id===selectedTopic?.id) : undefined;
+  const [tab,setTab] = useState<Tab>(initialTab==="theme"?"map":initialTab);
+  const [themesOnly,setThemesOnly]=useState(initialTab==="theme");
+  const [branchScope,setBranchScope] = useState(false);
+  const [copied,setCopied] = useState<TopicStyle | null>(null);
+  const skeletons = useAexusStore(state=>state.skeletons);
+  const choose = (next: Tab) => {
+    setThemesOnly(false);
+    if (next === "structure" && tab !== "structure") setBranchScope(Boolean(selectedTopic && selectedTopic.id !== sheet.root.id));
+    setTab(next);
   };
-
-  return (
-    <aside
-      style={{
-        position: "absolute",
-        top: 10,
-        right: 10,
-        bottom: 52,
-        width: 264,
-        background: "var(--card-elevated)",
-        border: "0.5px solid var(--card-border)",
-        borderRadius: 12,
-        boxShadow: "var(--shadow-popover)",
-        display: "flex",
-        flexDirection: "column",
-        overflow: "hidden",
-        zIndex: 30,
-      }}
-      onMouseDown={(e) => e.stopPropagation()}
-    >
-      {/* Top 3-Segment Control: 样式 | 导图 | 结构 (exact match with mindmap-inspector.png) */}
-      <div style={{ padding: "10px 12px 8px", borderBottom: "0.5px solid var(--divider)" }}>
-        <div className="segmented" style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr 1fr" }}>
-          <button className={tab === "style" ? "active" : ""} onClick={() => setTab("style")}>
-            样式
-          </button>
-          <button className={tab === "map" ? "active" : ""} onClick={() => setTab("map")}>
-            导图
-          </button>
-          <button className={tab === "structure" ? "active" : ""} onClick={() => setTab("structure")}>
-            结构
-          </button>
-        </div>
-      </div>
-
-      <div style={{ flex: 1, overflowY: "auto", padding: "12px 13px 16px" }}>
-        {tab === "style" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
-            <div>
-              <div style={{ fontSize: 11, color: "var(--muted-text)" }}>
-                {target.id === sheet.root.id ? "中心主题" : "选中主题"}
-              </div>
-              <div style={{ fontSize: 13, fontWeight: 600, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {target.title}
-              </div>
-            </div>
-
-            {/* Quick Styles */}
-            <div>
-              <div style={{ fontSize: 11.5, color: "var(--secondary-text)", marginBottom: 6 }}>快捷样式</div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5 }}>
-                <button onClick={() => applyQuickStyle("veryImportant")} style={{ height: 26, borderRadius: 6, background: "#E64733", color: "#FFF", fontSize: 11.5, fontWeight: 600 }}>
-                  紧急
-                </button>
-                <button onClick={() => applyQuickStyle("important")} style={{ height: 26, borderRadius: 6, background: "#F59E0A", color: "#17171C", fontSize: 11.5, fontWeight: 600 }}>
-                  重要
-                </button>
-                <button onClick={() => applyQuickStyle("crossOut")} style={{ height: 26, borderRadius: 6, background: "var(--subtle-surface)", color: "var(--muted-text)", fontSize: 11, textDecoration: "line-through", border: "0.5px solid var(--divider)" }}>
-                  删除线
-                </button>
-                <button onClick={() => applyQuickStyle("default")} style={{ height: 26, borderRadius: 6, background: "var(--selection-fill)", color: "var(--accent)", fontSize: 11.5, fontWeight: 600, border: "1px solid var(--accent)" }}>
-                  默认
-                </button>
-              </div>
-            </div>
-
-            {/* 12 Shapes 4x3 Vector Grid */}
-            <div>
-              <div style={{ fontSize: 11.5, color: "var(--secondary-text)", marginBottom: 6 }}>形状</div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5 }}>
-                {SHAPES.map((s) => {
-                  const active = (target.style.shape || "rounded") === s.id;
-                  return (
-                    <button
-                      key={s.id}
-                      title={s.label}
-                      onClick={() => onUpdateTopicStyle(target.id, { shape: s.id })}
-                      style={{
-                        height: 28,
-                        borderRadius: 6,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        background: active ? "var(--selection-fill)" : "var(--subtle-surface)",
-                        border: active ? "1.5px solid var(--accent)" : "0.5px solid var(--divider)",
-                        color: active ? "var(--accent)" : "var(--primary-text)",
-                      }}
-                    >
-                      <svg width="24" height="20" viewBox="0 0 24 20">{s.svg}</svg>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Fill, Opacity, Border, Width, Dash */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
-                <span>填充</span>
-                <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                  <input type="color" value={target.style.fill || "#1E304B"} onChange={(e) => onUpdateTopicStyle(target.id, { fill: e.target.value })} style={{ width: 58, height: 23, border: "0.5px solid var(--divider)", borderRadius: 5, background: "transparent", cursor: "pointer", padding: 1 }} />
-                  <button className="icon-btn" style={{ width: 20, height: 20 }} title="重置填充" onClick={() => onUpdateTopicStyle(target.id, { fill: null })}><RotateCcw size={11.5} /></button>
-                </div>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
-                <span>不透明度</span>
-                <select value={target.style.fillOpacity ?? ""} onChange={(e) => onUpdateTopicStyle(target.id, { fillOpacity: e.target.value ? Number(e.target.value) : null })} style={{ ...inputStyle, width: 88 }}>
-                  <option value="">自动</option>
-                  <option value="1">100%</option>
-                  <option value="0.85">85%</option>
-                  <option value="0.65">65%</option>
-                  <option value="0.4">40%</option>
-                </select>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
-                <span>边框</span>
-                <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                  <input type="color" value={target.style.border || "#458FF4"} onChange={(e) => onUpdateTopicStyle(target.id, { border: e.target.value })} style={{ width: 58, height: 23, border: "0.5px solid var(--divider)", borderRadius: 5, background: "transparent", cursor: "pointer", padding: 1 }} />
-                  <button className="icon-btn" style={{ width: 20, height: 20 }} title="重置边框" onClick={() => onUpdateTopicStyle(target.id, { border: null })}><RotateCcw size={11.5} /></button>
-                </div>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
-                <span>线宽</span>
-                <select value={target.style.borderWidth ?? ""} onChange={(e) => onUpdateTopicStyle(target.id, { borderWidth: e.target.value ? Number(e.target.value) : null })} style={{ ...inputStyle, width: 88 }}>
-                  <option value="">自动</option>
-                  <option value="1">1 pt</option>
-                  <option value="2">2 pt</option>
-                  <option value="3">3 pt</option>
-                  <option value="4">4 pt</option>
-                </select>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
-                <span>线型</span>
-                <select value={target.style.borderDash ?? ""} onChange={(e) => onUpdateTopicStyle(target.id, { borderDash: e.target.value || null })} style={{ ...inputStyle, width: 88 }}>
-                  <option value="">自动</option>
-                  <option value="solid">实线</option>
-                  <option value="dashed">虚线</option>
-                  <option value="dotted">点线</option>
-                </select>
-              </div>
-            </div>
-
-            <div style={{ height: 0.5, background: "var(--divider)" }} />
-
-            {/* Typography Section (exact 1:1 with mindmap-inspector.png!) */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ fontSize: 11.5, color: "var(--secondary-text)" }}>文字</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 74px", gap: 6 }}>
-                <select value={target.style.fontName ?? ""} onChange={(e) => onUpdateTopicStyle(target.id, { fontName: e.target.value || null })} style={inputStyle}>
-                  <option value="">系统默认</option>
-                  <option value="PingFang SC">苹方黑体</option>
-                  <option value="Songti SC">宋体衬线</option>
-                  <option value="Menlo">等宽代码</option>
-                </select>
-                <select value={target.style.fontSize ?? ""} onChange={(e) => onUpdateTopicStyle(target.id, { fontSize: e.target.value ? Number(e.target.value) : null })} style={inputStyle}>
-                  <option value="">自动</option>
-                  {[11, 12, 13, 14, 16, 18, 20, 24, 28].map((sz) => (
-                    <option key={sz} value={sz}>{sz} pt</option>
-                  ))}
-                </select>
-              </div>
-
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5 }}>
-                <button className={`icon-btn ${target.style.bold ? "active" : ""}`} style={{ height: 28, border: "0.5px solid var(--divider)" }} onClick={() => onUpdateTopicStyle(target.id, { bold: !target.style.bold })}><Bold size={13} /></button>
-                <button className={`icon-btn ${target.style.italic ? "active" : ""}`} style={{ height: 28, border: "0.5px solid var(--divider)" }} onClick={() => onUpdateTopicStyle(target.id, { italic: !target.style.italic })}><Italic size={13} /></button>
-                <button className={`icon-btn ${target.style.underline ? "active" : ""}`} style={{ height: 28, border: "0.5px solid var(--divider)" }} onClick={() => onUpdateTopicStyle(target.id, { underline: !target.style.underline })}><Underline size={13} /></button>
-                <button className={`icon-btn ${target.style.strikethrough ? "active" : ""}`} style={{ height: 28, border: "0.5px solid var(--divider)" }} onClick={() => onUpdateTopicStyle(target.id, { strikethrough: !target.style.strikethrough })}><Strikethrough size={13} /></button>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
-                <span>对齐</span>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 30px)", gap: 4 }}>
-                  {(["left", "center", "right"] as const).map((al) => (
-                    <button key={al} className={`icon-btn ${(target.style.textAlignment ?? "left") === al ? "active" : ""}`} style={{ height: 26, border: "0.5px solid var(--divider)" }} onClick={() => onUpdateTopicStyle(target.id, { textAlignment: al })}>
-                      {al === "left" ? <AlignLeft size={12.5} /> : al === "center" ? <AlignCenter size={12.5} /> : <AlignRight size={12.5} />}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
-                <span>大小写</span>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 30px)", gap: 4 }}>
-                  {(
-                    [
-                      ["normal", "Aa"],
-                      ["upper", "AA"],
-                      ["lower", "aa"],
-                    ] as const
-                  ).map(([c, lbl]) => (
-                    <button
-                      key={c}
-                      onClick={() => {
-                        setTextCase(c);
-                        if (c === "upper") onUpdateTopic(target.id, { title: target.title.toUpperCase() });
-                        else if (c === "lower") onUpdateTopic(target.id, { title: target.title.toLowerCase() });
-                      }}
-                      style={{
-                        height: 26,
-                        borderRadius: 5,
-                        fontSize: 11,
-                        border: textCase === c ? "1px solid var(--accent)" : "0.5px solid var(--divider)",
-                        background: textCase === c ? "var(--selection-fill)" : "var(--subtle-surface)",
-                        color: textCase === c ? "var(--accent)" : "var(--primary-text)",
-                      }}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
-                <span>文字颜色</span>
-                <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                  <input type="color" value={target.style.textColor || "#1C1C1E"} onChange={(e) => onUpdateTopicStyle(target.id, { textColor: e.target.value })} style={{ width: 58, height: 23, border: "0.5px solid var(--divider)", borderRadius: 5, background: "transparent", cursor: "pointer", padding: 1 }} />
-                  <button className="icon-btn" style={{ width: 20, height: 20 }} title="重置文字色" onClick={() => onUpdateTopicStyle(target.id, { textColor: null })}><RotateCcw size={11.5} /></button>
-                </div>
-              </div>
-            </div>
-
-            <div style={{ height: 0.5, background: "var(--divider)" }} />
-
-            {/* Branch Section (`分支` from Inspector.swift:406-447!) */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-              <div style={{ fontSize: 11.5, color: "var(--secondary-text)" }}>分支</div>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
-                <span>连线形状</span>
-                <select value={target.style.lineStyle || "curve"} onChange={(e) => onUpdateTopicStyle(target.id, { lineStyle: e.target.value })} style={{ ...inputStyle, width: 88 }}>
-                  <option value="curve">平滑曲线</option>
-                  <option value="elbow">直角折线</option>
-                  <option value="straight">直线</option>
-                </select>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
-                <span>分支线宽</span>
-                <select value={target.style.lineWidth ?? 2} onChange={(e) => onUpdateTopicStyle(target.id, { lineWidth: Number(e.target.value) })} style={{ ...inputStyle, width: 88 }}>
-                  <option value="1">1 pt</option>
-                  <option value="2">2 pt</option>
-                  <option value="3">3 pt</option>
-                  <option value="4">4 pt</option>
-                </select>
-              </div>
-              <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, cursor: "pointer" }}>
-                <span>渐细分支</span>
-                <input type="checkbox" checked={Boolean(target.style.tapered)} onChange={(e) => onUpdateTopicStyle(target.id, { tapered: e.target.checked })} />
-              </label>
-              <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, cursor: "pointer" }}>
-                <span>手绘风格</span>
-                <input type="checkbox" checked={Boolean(target.style.handDrawn)} onChange={(e) => onUpdateTopicStyle(target.id, { handDrawn: e.target.checked })} />
-              </label>
-            </div>
-
-            <div style={{ height: 0.5, background: "var(--divider)" }} />
-
-            {/* Details: Notes & Style Clipboard Actions */}
-            <div>
-              <div style={{ fontSize: 11.5, color: "var(--secondary-text)", marginBottom: 4 }}>卡片批注 / 摘录正文</div>
-              <textarea
-                value={target.notes}
-                onChange={(e) => onUpdateTopic(target.id, { notes: e.target.value })}
-                rows={3}
-                placeholder="输入批注、挖空 {{c1::关键词}} 或公式..."
-                style={{ width: "100%", borderRadius: 6, border: "0.5px solid var(--card-border)", background: "var(--subtle-surface)", color: "var(--primary-text)", padding: 7, fontSize: 12, resize: "vertical" }}
-              />
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-              <button
-                className="pill-btn subtle"
-                style={{ height: 26, fontSize: 11.5, justifyContent: "center" }}
-                onClick={() => {
-                  setCopiedStyle({ ...target.style });
-                  showToast("已复制当前主题样式");
-                }}
-              >
-                复制样式
-              </button>
-              <button
-                disabled={!copiedStyle}
-                className="pill-btn subtle"
-                style={{ height: 26, fontSize: 11.5, justifyContent: "center" }}
-                onClick={() => {
-                  if (!copiedStyle) return;
-                  onUpdateTopicStyle(target.id, copiedStyle);
-                  showToast("已粘贴样式");
-                }}
-              >
-                粘贴样式
-              </button>
-            </div>
-            <button
-              className="pill-btn subtle"
-              style={{ height: 26, fontSize: 11.5, justifyContent: "center", width: "100%" }}
-              onClick={() => applyQuickStyle("default")}
-            >
-              重置默认样式
-            </button>
-          </div>
-        )}
-
-        {tab === "map" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
-            <div>
-              <div style={{ fontSize: 11.5, color: "var(--secondary-text)", marginBottom: 8 }}>导图配色方案</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                {MAP_THEMES.map((t) => {
-                  const active = sheet.theme === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      onClick={() => onUpdateSheet({ theme: t.id })}
-                      style={{
-                        borderRadius: 8,
-                        overflow: "hidden",
-                        border: active ? "1.5px solid var(--accent)" : "0.5px solid var(--divider)",
-                        background: "var(--subtle-surface)",
-                        padding: 0,
-                        position: "relative",
-                      }}
-                    >
-                      <div style={{ height: 48, background: t.bg, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                        <svg width="86" height="38" viewBox="0 0 86 38">
-                          <rect x="6" y="13" width="24" height="12" rx="3" fill={t.root} />
-                          <path d="M30 19 C40 19 40 7 50 7" stroke={t.branches[0]} strokeWidth="1.5" fill="none" />
-                          <path d="M30 19 H50" stroke={t.branches[1]} strokeWidth="1.5" fill="none" />
-                          <path d="M30 19 C40 19 40 31 50 31" stroke={t.branches[2]} strokeWidth="1.5" fill="none" />
-                          <rect x="50" y="3" width="28" height="8" rx="2" fill={t.branches[0]} opacity="0.88" />
-                          <rect x="50" y="15" width="28" height="8" rx="2" fill={t.branches[1]} opacity="0.88" />
-                          <rect x="50" y="27" width="28" height="8" rx="2" fill={t.branches[2]} opacity="0.88" />
-                        </svg>
-                      </div>
-                      <div style={{ padding: "5px 6px", fontSize: 11, fontWeight: active ? 600 : 400, color: active ? "var(--accent)" : "var(--primary-text)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                        <span>{t.name}</span>
-                        {active && <Check size={11} color="var(--accent)" />}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div style={{ height: 0.5, background: "var(--divider)" }} />
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, cursor: "pointer" }}>
-                <span>彩虹分支配色</span>
-                <input type="checkbox" checked={sheet.options.rainbow} onChange={(e) => onUpdateSheet({ options: { ...sheet.options, rainbow: e.target.checked } })} />
-              </label>
-              <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, cursor: "pointer" }}>
-                <span>自动平衡布局</span>
-                <input type="checkbox" checked={sheet.options.autoBalance} onChange={(e) => onUpdateSheet({ options: { ...sheet.options, autoBalance: e.target.checked } })} />
-              </label>
-              <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, cursor: "pointer" }}>
-                <span>紧凑间距导图</span>
-                <input type="checkbox" checked={sheet.options.compact} onChange={(e) => onUpdateSheet({ options: { ...sheet.options, compact: e.target.checked } })} />
-              </label>
-              <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, cursor: "pointer" }}>
-                <span>渐细锥形分支</span>
-                <input type="checkbox" checked={sheet.taperedDefault} onChange={(e) => onUpdateSheet({ taperedDefault: e.target.checked })} />
-              </label>
-              <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, cursor: "pointer" }}>
-                <span>自动层级编号</span>
-                <input type="checkbox" checked={sheet.options.numbering} onChange={(e) => onUpdateSheet({ options: { ...sheet.options, numbering: e.target.checked } })} />
-              </label>
-              <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, cursor: "pointer" }}>
-                <span>允许主题重叠</span>
-                <input type="checkbox" checked={sheet.allowOverlap} onChange={(e) => onUpdateSheet({ allowOverlap: e.target.checked })} />
-              </label>
-            </div>
-
-            <div style={{ height: 0.5, background: "var(--divider)" }} />
-
-            <div>
-              <div style={{ fontSize: 11, color: "var(--muted-text)", marginBottom: 4 }}>画布名称</div>
-              <input
-                value={sheet.title}
-                onChange={(e) => onUpdateSheet({ title: e.target.value })}
-                style={{ ...inputStyle, width: "100%", height: 28 }}
-              />
-            </div>
-          </div>
-        )}
-
-        {tab === "structure" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {/* Scope Segmented Toggle: 全图 | 当前分支 (`Inspector.swift:1374-1544`) */}
-            <div className="segmented" style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}>
-              <button className={structureScope === "map" ? "active" : ""} onClick={() => setStructureScope("map")}>
-                全图骨架
-              </button>
-              <button
-                className={structureScope === "branch" ? "active" : ""}
-                disabled={!selectedTopic || selectedTopic.id === sheet.root.id}
-                onClick={() => setStructureScope("branch")}
-              >
-                当前分支
-              </button>
-            </div>
-
-            {/* Search Skeletons */}
-            <div style={{ display: "flex", alignItems: "center", gap: 6, height: 26, padding: "0 8px", borderRadius: 6, background: "var(--subtle-surface)", border: "0.5px solid var(--divider)" }}>
-              <Search size={12} color="var(--muted-text)" />
-              <input
-                value={structureSearch}
-                onChange={(e) => setStructureSearch(e.target.value)}
-                placeholder="搜索 23 种结构…"
-                style={{ flex: 1, border: "none", background: "transparent", outline: "none", fontSize: 11.5, color: "var(--primary-text)" }}
-              />
-            </div>
-
-            {structureScope === "branch" && selectedTopic && selectedTopic.id !== sheet.root.id && (
-              <button
-                className="pill-btn subtle"
-                style={{ height: 26, fontSize: 11.5, justifyContent: "center" }}
-                onClick={() => onUpdateTopic(selectedTopic.id, { skeleton: null })}
-              >
-                继承父级骨架
-              </button>
-            )}
-
-            {/* 5 Grouped Categories with 2-Column Visual Schematic Thumbnails! */}
-            {groupedSkeletons.map(([cat, list]) => (
-              <div key={cat}>
-                <div style={{ fontSize: 11, fontWeight: 600, color: "var(--muted-text)", marginBottom: 5 }}>
-                  {cat}
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                  {list.map((sk) => {
-                    const active =
-                      structureScope === "branch" && selectedTopic
-                        ? selectedTopic.skeleton === sk.key
-                        : sheet.skeleton === sk.key;
-                    return (
-                      <button
-                        key={sk.key}
-                        onClick={() => {
-                          if (structureScope === "branch" && selectedTopic && selectedTopic.id !== sheet.root.id) {
-                            onUpdateTopic(selectedTopic.id, { skeleton: sk.key as SkeletonKey });
-                          } else {
-                            onUpdateSheet({ skeleton: sk.key as SkeletonKey });
-                          }
-                        }}
-                        style={{
-                          padding: "6px 5px",
-                          borderRadius: 7,
-                          display: "flex",
-                          flexDirection: "column",
-                          alignItems: "center",
-                          gap: 4,
-                          background: active ? "var(--selection-fill)" : "var(--subtle-surface)",
-                          border: active ? "1.5px solid var(--accent)" : "0.5px solid var(--divider)",
-                          color: active ? "var(--accent)" : "var(--primary-text)",
-                        }}
-                      >
-                        {renderSkeletonDiagram(sk.key)}
-                        <span style={{ fontSize: 10.5, fontWeight: active ? 600 : 400, textAlign: "center", lineHeight: 1.2 }}>
-                          {sk.title}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </aside>
-  );
-};
+  return <aside className="mi-panel" data-map-inspector={themesOnly?"theme":tab} aria-label={tr("格式检查器")} onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}>
+    <div className="mi-header"><div className="mi-tabs" aria-label={tr("检查器页面")}>
+      {([["style","样式"],["map","导图"],["structure","结构"]] as const).map(([id,label])=><button key={id} aria-pressed={tab === id} onClick={()=>choose(id)}>{tr(label)}</button>)}
+    </div></div>
+    <div className="mi-scroll" key={sheet.id+"/"+tab}>
+      {tab === "style" && (selectedTopic ? <TopicSettings key={selectedTopic.id} sheet={sheet} topic={selectedTopic} palette={themeFor(catalog.themes,sheet.theme)} layoutNode={layoutNode} copiedStyle={copied} setCopiedStyle={setCopied} updateSheet={onUpdateSheet}
+        change={patch=>onUpdateTopic(selectedTopic.id,patch)} styleChange={patch=>onUpdateTopicStyle(selectedTopic.id,patch)}/> : <p className="mi-empty">{tr("选择一个主题以编辑样式")}</p>)}
+      {tab === "map" && <MapSettings sheet={sheet} update={onUpdateSheet} catalog={catalog} themesOnly={themesOnly}/>}
+      {tab === "structure" && <StructureSettings sheet={sheet} topic={selectedTopic} skeletons={skeletons} branch={branchScope}
+        setBranch={setBranchScope} updateSheet={onUpdateSheet} updateTopic={onUpdateTopic}/>}
+    </div>
+  </aside>;
+}

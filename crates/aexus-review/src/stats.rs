@@ -1,5 +1,5 @@
 use crate::fsrs::{FSRSv5Scheduler, Flashcard, FlashcardState, ReviewLog, ReviewRating};
-use chrono::{Duration, TimeZone, Utc};
+use chrono::{Duration, Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -44,7 +44,7 @@ pub fn compute_review_stats(
     let mut difficulty_sum = 0.0;
 
     for c in cards {
-        if c.due_at <= now_ms || c.state == FlashcardState::New {
+        if c.due_at <= now_ms {
             due_cards += 1;
         }
         match c.state {
@@ -53,26 +53,23 @@ pub fn compute_review_stats(
             FlashcardState::Review => review_cards += 1,
             FlashcardState::Relearning => relearning_cards += 1,
         }
-        if c.stability > 0.0 {
-            stability_sum += c.stability;
+        if c.state != FlashcardState::New {
+            stability_sum += if c.stability > 0.0 { c.stability } else { c.sm2_interval.max(0.2) };
+            difficulty_sum += FSRSv5Scheduler::clamp_difficulty(c.difficulty);
             stability_n += 1;
         }
-        difficulty_sum += FSRSv5Scheduler::clamp_difficulty(c.difficulty);
     }
 
-    let now_dt = Utc
+    let now_dt = Local
         .timestamp_millis_opt(now_ms as i64)
         .single()
-        .unwrap_or_else(Utc::now);
+        .unwrap_or_else(Local::now).date_naive();
     let today_str = now_dt.format("%Y-%m-%d").to_string();
 
     let mut day_counts: HashMap<String, usize> = HashMap::new();
     let mut passed = 0usize;
     for l in logs {
-        let dt = Utc
-            .timestamp_millis_opt(l.reviewed_at as i64)
-            .single()
-            .unwrap_or(now_dt);
+        let Some(dt) = Local.timestamp_millis_opt(l.reviewed_at as i64).single() else { continue };
         let key = dt.format("%Y-%m-%d").to_string();
         *day_counts.entry(key).or_insert(0) += 1;
         if l.rating != ReviewRating::Again {
@@ -87,7 +84,14 @@ pub fn compute_review_stats(
         passed as f64 / logs.len() as f64
     };
 
-    // Build 365-day heatmap ending today
+    // Adapt intensity to the user's own non-zero daily counts over the displayed year.
+    let mut active: Vec<_> = (0..365).filter_map(|i| {
+        day_counts.get(&(now_dt - Duration::days(i)).format("%Y-%m-%d").to_string()).copied()
+    }).collect();
+    active.sort_unstable();
+    let q1 = active.get(active.len() / 4).copied().unwrap_or(2);
+    let q2 = active.get(active.len() / 2).copied().unwrap_or(6).max(q1 + 1);
+    let q3 = active.get(active.len() * 3 / 4).copied().unwrap_or(15).max(q2 + 1);
     let mut heatmap = Vec::with_capacity(365);
     for offset in (0..365).rev() {
         let day = now_dt - Duration::days(offset);
@@ -95,9 +99,9 @@ pub fn compute_review_stats(
         let count = *day_counts.get(&key).unwrap_or(&0);
         let level = match count {
             0 => 0,
-            1..=4 => 1,
-            5..=14 => 2,
-            15..=29 => 3,
+            n if n <= q1 => 1,
+            n if n <= q2 => 2,
+            n if n <= q3 => 3,
             _ => 4,
         };
         heatmap.push(HeatmapDay {
@@ -110,7 +114,7 @@ pub fn compute_review_stats(
     // Streak days ending today (or yesterday if not reviewed today yet)
     let mut streak_days = 0usize;
     let start_offset = if reviewed_today > 0 { 0 } else { 1 };
-    for offset in start_offset..365 {
+    for offset in start_offset.. {
         let day = now_dt - Duration::days(offset);
         let key = day.format("%Y-%m-%d").to_string();
         if *day_counts.get(&key).unwrap_or(&0) > 0 {
@@ -135,10 +139,10 @@ pub fn compute_review_stats(
         } else {
             0.0
         },
-        average_difficulty: if cards.is_empty() {
+        average_difficulty: if stability_n == 0 {
             5.0
         } else {
-            difficulty_sum / cards.len() as f64
+            difficulty_sum / stability_n as f64
         },
         streak_days,
         heatmap,

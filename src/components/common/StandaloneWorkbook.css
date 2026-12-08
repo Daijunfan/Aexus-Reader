@@ -1,0 +1,73 @@
+.workbook-window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  color: var(--primary-text);
+  background: var(--window-bg);
+}
+.workbook-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 39px;
+  padding: 0 10px;
+  background: var(--toolbar-bg);
+  border-bottom: 1px solid var(--divider);
+}
+.workbook-header[data-platform=macos] { padding-left: 77px; }
+.workbook-window[data-shell-page=documents]:has(.workbook-editor:not([hidden]) .mm-zen, .workbook-editor:not([hidden]) .mp-stage[open]) > .workbook-header { display: none; }
+.workbook-header > i { flex: 1; align-self: stretch; }
+.wb-tab-strip { display: flex; align-self: stretch; align-items: stretch; gap: 3px; min-width: 0; max-width: 70%; overflow-x: auto; scrollbar-width: thin; }
+.wb-tab-group { display: flex; align-items: center; flex: 0 0 auto; max-width: min(230px, 35vw); gap: 2px; margin-top: 3px; padding: 0 5px; border-radius: 7px 7px 0 0; }
+.wb-tab-group[data-active=true] { background: var(--card-elevated); }
+.wb-tab-group button { display: inline-flex; align-items: center; gap: 5px; min-width: 0; border: 0; border-radius: 5px; background: transparent; color: var(--primary-text); font: inherit; padding: 5px; }
+.wb-tab-group button:hover { background: var(--hover-fill); }
+.wb-close-tab { opacity: .55; }
+.wb-tab-group:hover .wb-close-tab, .wb-close-tab:focus-visible { opacity: 1; }
+.wb-doc-tab span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-doc-tab b { color: var(--accent); }
+.workbook-header > button[aria-pressed=true] { background: var(--card-elevated); box-shadow: 0 1px 3px rgb(0 0 0 / 9%); }
+.workbook-header > button, .workbook-error button, .workbook-leave-dialog button {
+  display: inline-flex; align-items: center; gap: 5px; font: inherit;
+  padding: 5px 10px; border: 0; border-radius: 6px;
+  color: var(--primary-text); background: var(--subtle-surface); cursor: pointer;
+}
+.workbook-header > button:hover, .workbook-error button:hover, .workbook-leave-dialog button:hover {
+  background: var(--hover-fill);
+}
+.workbook-window button:disabled { opacity: .5; cursor: default; }
+.workbook-error {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 8px 14px; border-bottom: 1px solid var(--divider); color: var(--status-danger);
+}
+.workbook-error span { overflow-wrap: anywhere; }
+.workbook-loading { align-self: center; color: var(--secondary-text); }
+.workbook-editor { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.workbook-editor[hidden] { display: none; }
+.wb-navigation-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 4; }
+.wb-navigation-layer canvas { position: absolute; display: block; pointer-events: none; }
+.workbook-home-page { position: relative; flex: 1; min-width: 0; min-height: 0; }
+.wb-home nav button span { display: inline-flex; align-items: center; gap: 9px; }
+.wb-home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 18px; }
+.wb-home-list { display: flex; flex-direction: column; gap: 4px; }
+.wb-home .wb-home-file { display: flex; align-items: flex-start; min-width: 0; border: 1px solid var(--divider); background: var(--subtle-surface); }
+.wb-home-grid .wb-home-file { flex-direction: column; min-height: 108px; padding: 14px 16px; }
+.wb-home-list .wb-home-file { justify-content: flex-start; align-items: center; padding: 10px 12px; }
+.wb-home-file small, .wb-home-file strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-home-file > svg { color: var(--accent); }
+.wb-home footer > i { flex: 1; }
+.wb-home .wb-home-file[aria-pressed=true] { border-color: var(--accent); }
+.workbook-leave-dialog {
+  width: min(420px, 90vw); padding: 20px; border: 1px solid var(--divider);
+  border-radius: 12px; color: var(--primary-text); background: var(--card-elevated);
+  box-shadow: var(--shadow-popover); margin: auto;
+}
+.workbook-leave-dialog::backdrop { background: rgb(0 0 0 / 22%); }
+.workbook-leave-dialog h2 { font-size: 16px; margin: 0; }
+.workbook-leave-dialog p { overflow-wrap: anywhere; color: var(--secondary-text); }
+.workbook-leave-dialog footer { display: flex; justify-content: flex-end; gap: 8px; }
+.workbook-leave-dialog .workbook-primary, .workbook-leave-dialog .workbook-primary:hover {
+  color: white; background: var(--accent);
+}

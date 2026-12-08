@@ -1,0 +1,379 @@
+.ar-reader { position:relative; display:flex; flex:1 1 auto; flex-direction:column; min-width:0; min-height:0; height:100%; overflow:hidden; color:var(--primary-text); background:var(--reader-backdrop); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+.ar-reader:focus:not(:focus-visible), .ar-reader-scroll:focus:not(:focus-visible){outline:none}
+.ar-reader button {font:inherit; color:inherit; cursor:pointer; border:0; background:transparent; border-radius:5px; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:4px 6px; transition:background-color 110ms}
+.ar-reader button:hover{background:var(--hover-fill)}
+.ar-reader button:disabled{cursor:default;opacity:.38}
+.ar-reader :is(button,input,textarea,select):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ar-reader :is(select,input:not([type=range]):not([type=checkbox]),textarea){font:inherit;color:var(--primary-text);background:var(--card-bg);border:1px solid var(--divider);border-radius:5px;min-width:0;padding:4px 6px}
+.ar-reader-header { display:flex; align-items:center; gap:2px; flex:none; height:34px; padding:0 5px; border-bottom:.5px solid var(--divider); background:var(--doc-tab-bg); user-select:none; }
+.ar-reader-header>button {flex:none;height:25px;min-width:25px;color:var(--secondary-text)}
+.ar-reader-tabs {flex:1;align-self:stretch;display:flex;align-items:center;min-width:0;overflow:hidden}
+.ar-reader-tabs>span {display:flex;align-items:center;gap:6px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:12px;font-weight:600}
+.ar-reader-body{display:flex;position:relative;flex:1;min-height:0;min-width:0;overflow:hidden}
+.ar-reader-scroll{flex:1 1 0;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;position:relative}
+.ar-page-stack {min-height:100%;margin-inline:auto}
+.ar-mode-spread {display:flex;align-items:flex-start;gap:1px}
+.ar-mode-spread>.ar-reader-sheet{width:calc(50% - .5px)}
+.ar-reader-sheet {position:relative;margin-inline:auto;min-width:0;overflow:hidden}
+.ar-mode-continuous>.ar-reader-sheet + .ar-reader-sheet{margin-top:6px}
+.ar-page-stack.ar-pdf-continuous-spread {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  align-content:start;
+  align-items:start;
+  gap:4px 1px;
+}
+.ar-pdf-continuous-spread>.ar-reader-sheet{width:100%;margin:0}
+.ar-pdf-continuous-spread>.ar-reader-sheet + .ar-reader-sheet{margin-top:0}
+.ar-reader-page {position:relative;isolation:isolate;background:var(--reader-paper-bg);color:var(--reader-paper-ink);width:100%;overflow:hidden;line-height:1}
+.ar-reader-page>img{width:100%;height:auto;display:block;pointer-events:none;user-select:none}
+.ar-tool-hand{cursor:grab;touch-action:none}.ar-tool-hand:active{cursor:grabbing}
+.ar-reader-page:not(.ar-tool-selectText){user-select:none;-webkit-user-select:none;touch-action:none}
+.ar-tool-selectText,.ar-reader-article,.ar-pdf-text {user-select:text;-webkit-user-select:text}
+.ar-tool-pen,.ar-tool-highlighter,.ar-tool-rectExcerpt,.ar-tool-lassoExcerpt,.ar-tool-ocrBox,.ar-tool-eraser{cursor:crosshair}
+.ar-pdf-text,.ar-ink {position:absolute;inset:0;width:100%;height:100%}
+.ar-pdf-text span {position:absolute;color:transparent;white-space:pre;font-family:sans-serif;font-weight:normal;line-height:1;transform-origin:top left;cursor:text;}
+.ar-pdf-text span::selection {background:color-mix(in srgb,var(--accent) 36%, transparent);color:transparent}
+.ar-reader .ar-highlight {position:absolute;border-radius:3px;border:0;padding:0;min-height:0;min-width:0;box-shadow:none;mix-blend-mode:var(--highlight-blend)}
+.ar-reader .ar-highlight-current{outline:2px solid var(--accent);outline-offset:1px}
+.ar-ink {pointer-events:none;overflow:hidden}
+.ar-region {stroke:var(--accent);stroke-width:1.25;fill:var(--selection-fill);stroke-dasharray:4 2;vector-effect:non-scaling-stroke}
+.ar-reader-message{padding:34px 20px;min-height:70px;line-height:1.5;display:flex;align-items:center;justify-content:center;gap:10px;color:var(--secondary-text);overflow-wrap:anywhere}
+.ar-reader-error{background:var(--card-bg);border-left:3px solid var(--status-danger);padding:5px 8px;font-size:12px;display:flex;align-items:center;gap:5px}
+.ar-reader-error>span{flex:1;overflow-wrap:anywhere}
+.ar-reader-article {color:var(--reader-paper-ink);font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;max-width:75ch;margin:auto;min-height:50vh;padding:clamp(18px,7%,62px);overflow-wrap:anywhere;box-sizing:border-box}
+.ar-reader-article pre{white-space:pre-wrap;background:var(--subtle-surface);padding:12px}
+.ar-reader-article img,.ar-reader-article table {max-width:100%}
+.ar-reader-article blockquote{margin-inline:0;padding-inline-start:1em;border-left:3px solid var(--accent)}
+.ar-reader-article td,.ar-reader-article th {border:1px solid var(--divider);padding:.3em}
+.ar-reader-article a{color:var(--accent);text-decoration:underline}
+.ar-reader-footer {
+  --rail-badge: rgb(110 114 122 / 95%);
+  --rail-badge-hover: rgb(95 99 107 / 98%);
+  --rail-badge-edge: rgb(0 0 0 / 12%);
+  --rail-badge-shadow: rgb(0 0 0 / 14%);
+  --rail-circle: rgb(115 120 130 / 88%);
+  --rail-circle-hover: rgb(90 95 104 / 88%);
+  --rail-circle-disabled: rgb(198 200 205 / 68%);
+  --rail-icon-disabled: rgb(255 255 255 / 85%);
+  --rail-line: color-mix(in srgb, var(--secondary-text) 45%, transparent);
+  --rail-thumb: color-mix(in srgb, var(--secondary-text) 85%, transparent);
+  position: relative;
+  flex: none;
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  padding: 5px 12px 8px;
+  box-sizing: border-box;
+  border-top: .5px solid color-mix(in srgb, var(--divider) 60%, transparent);
+  background: var(--reader-backdrop);
+}
+:is([data-theme="darkBlack"], [data-theme="softGray"]) .ar-reader-footer {
+  --rail-badge: rgb(61 63 70 / 95%);
+  --rail-badge-hover: rgb(84 87 95 / 98%);
+  --rail-badge-edge: rgb(255 255 255 / 16%);
+  --rail-badge-shadow: rgb(0 0 0 / 34%);
+  --rail-circle: rgb(86 89 97 / 92%);
+  --rail-circle-hover: rgb(108 111 120 / 92%);
+  --rail-circle-disabled: rgb(58 60 66 / 62%);
+  --rail-icon-disabled: rgb(255 255 255 / 55%);
+  --rail-line: color-mix(in srgb, var(--secondary-text) 52%, transparent);
+  --rail-thumb: color-mix(in srgb, var(--secondary-text) 90%, transparent);
+}
+.ar-reader button.ar-page-counter {
+  width: min(184px, 100%);
+  height: 22px;
+  padding-inline: 14px;
+  font: 500 11.5px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: white;
+  background: var(--rail-badge);
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 .5px var(--rail-badge-edge), 0 1px 3px var(--rail-badge-shadow);
+}
+.ar-reader button.ar-page-counter:hover { background: var(--rail-badge-hover); }
+.ar-page-track { display: flex; align-items: center; gap: 10px; width: 100%; height: 26px; }
+.ar-reader .ar-page-track button {
+  position: relative;
+  flex: 0 0 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgb(255 255 255 / 96%);
+}
+.ar-page-track button::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--rail-circle);
+}
+.ar-page-track button:hover:not(:disabled)::before { background: var(--rail-circle-hover); }
+.ar-reader .ar-page-track button:disabled { opacity: 1; color: var(--rail-icon-disabled); }
+.ar-page-track button:disabled::before { background: var(--rail-circle-disabled); }
+.ar-page-track button svg { position: relative; width: 12px; height: 12px; stroke-width: 2.5; }
+.ar-page-track input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.ar-page-track input::-webkit-slider-runnable-track { height: 1px; background: var(--rail-line); }
+.ar-page-track input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: -7px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--rail-thumb);
+}
+.ar-page-track input:disabled::-webkit-slider-thumb { opacity: .45; }
+.ar-page-track input::-moz-range-track { height: 1px; background: var(--rail-line); }
+.ar-page-track input::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--rail-thumb);
+}
+.ar-page-track input:disabled::-moz-range-thumb { opacity: .45; }
+.ar-reader-nav,.ar-note-editor{background:var(--sidebar-bg);width:min(230px,49%);box-sizing:border-box;min-width:0;flex:none;overflow:auto;padding:10px;border-right:.5px solid var(--divider);display:flex;flex-direction:column;gap:7px}
+.ar-note-editor{border-right:0;border-left:.5px solid var(--divider)}
+.ar-note-editor textarea{min-height:150px;resize:vertical;width:100%;box-sizing:border-box}
+.ar-nav-list{overflow:auto;display:grid;gap:3px}
+.ar-nav-list button{justify-content:flex-start;text-align:left;min-width:0}
+.ar-nav-list span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ar-nav-list svg,.ar-nav-list small{flex:none}
+.ar-nav-list small{margin-left:auto;color:var(--muted-text)}.ar-nav-list p{padding:4px;font-size:12px;color:var(--secondary-text)}
+.ar-nav-line,.ar-setting-row,.ar-pop-head,.ar-excerpt-actions,.ar-reader-pop form{display:flex;align-items:center;gap:6px}
+.ar-nav-line>:first-child,.ar-setting-row>span,.ar-pop-head>strong,.ar-reader-pop form input{flex:1;min-width:0}
+.ar-reader-pop {position:absolute;z-index:10;background:var(--floating-bar-bg);color:var(--primary-text);border:.5px solid var(--divider);box-shadow:var(--shadow-popover);border-radius:10px;display:flex;flex-direction:column;gap:7px;padding:10px;min-width:0;max-height:calc(100% - 48px);overflow:auto;box-sizing:border-box}
+.ar-reader-pop label{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.ar-reader-pop input[type=range]{width:76px;accent-color:var(--accent)}
+.ar-reader-pop input[type=number]{width:64px}
+.ar-reader-settings{top:35px;left:6px;width:min(260px,calc(100% - 12px))}
+.ar-reader-settings>button{justify-content:flex-start}
+/* While open, use the reader as the containing block so a short split pane can scroll the jump panel. */
+.ar-reader-footer:has(> .ar-jump) { position: static; }
+.ar-reader-footer:has(> .ar-jump)::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 62px;
+  z-index: 11;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+  transform: translateX(-50%) rotate(45deg);
+  border-right: .5px solid var(--divider);
+  border-bottom: .5px solid var(--divider);
+  background: var(--card-elevated);
+}
+.ar-reader .ar-jump {
+  bottom: 67px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(300px, calc(100% - 12px));
+  max-height: calc(100% - 76px);
+  gap: 12px;
+  padding: 14px;
+  background: var(--card-elevated);
+  overscroll-behavior: contain;
+}
+.ar-jump-heading, .ar-jump-entry, .ar-jump-turn, .ar-jump-marks {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ar-jump-heading, .ar-jump-turn { justify-content: space-between; }
+.ar-jump-heading strong { font-size: 12.5px; font-weight: 600; }
+.ar-jump-heading small { font-size: 11px; color: var(--secondary-text); font-variant-numeric: tabular-nums; }
+.ar-jump > small { font-size: 10.5px; color: var(--muted-text); }
+.ar-reader .ar-jump .ar-jump-entry input {
+  flex: 1;
+  width: 0;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: .5px solid var(--divider);
+  background: var(--subtle-surface);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.ar-reader .ar-jump-entry button {
+  height: 30px;
+  padding-inline: 13px;
+  font-size: 12px;
+  font-weight: 600;
+  color: white;
+  background: var(--accent);
+}
+.ar-jump-turn button { font-size: 11.5px; color: var(--accent); }
+.ar-jump-turn svg { width: 10px; height: 10px; }
+.ar-jump-thumbs {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 6px;
+}
+.ar-reader .ar-jump-thumbs button {
+  display: flex;
+  flex: 0 1 49px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  color: var(--secondary-text);
+}
+.ar-reader-footer .ar-thumb-image {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  border: .5px solid var(--divider);
+  border-radius: 3px;
+  background: var(--reader-paper-bg);
+  color: var(--muted-text);
+}
+.ar-reader-footer .ar-thumb-image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.ar-jump-thumbs .ar-thumb-image { height: 68px; }
+.ar-jump-thumbs small { font-size: 10px; font-variant-numeric: tabular-nums; }
+.ar-reader .ar-jump-thumbs button[aria-current="page"] { color: var(--accent); }
+.ar-jump-thumbs button[aria-current="page"] .ar-thumb-image { border: 1.5px solid var(--accent); }
+.ar-jump-marks, .ar-jump-chapters { border-top: .5px solid var(--divider); padding-top: 10px; }
+.ar-jump-marks { gap: 7px; flex-wrap: wrap; color: var(--secondary-text); }
+.ar-jump-marks > svg { width: 13px; height: 13px; }
+.ar-reader .ar-jump-marks button {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  background: var(--subtle-surface);
+}
+.ar-jump-chapters { max-height: 138px; overflow: auto; flex: 0 0 auto; }
+.ar-reader .ar-jump-chapters button {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+  padding-block: 7px;
+  font-size: 11.5px;
+  text-align: start;
+}
+.ar-jump-chapters button[aria-current="page"] { color: var(--accent); }
+.ar-jump-chapters button span {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ar-jump-chapters small { flex: none; color: var(--muted-text); font-variant-numeric: tabular-nums; }
+.ar-rail-preview {
+  position: absolute;
+  top: -110.5px;
+  z-index: 9;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: min(164px, calc(100% - 12px));
+  padding: 8px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  border: .5px solid var(--divider);
+  border-radius: 7px;
+  background: var(--card-elevated);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 16%);
+  text-align: center;
+}
+:is([data-theme="darkBlack"], [data-theme="softGray"]) .ar-rail-preview { box-shadow: 0 2px 6px rgb(0 0 0 / 35%); }
+.ar-reader-footer:has(> .ar-jump) > .ar-rail-preview { display: none; }
+.ar-rail-preview .ar-thumb-image { height: min(160px, 29vh); }
+.ar-rail-preview strong, .ar-rail-preview small { font-size: 10.5px; font-weight: 500; }
+.ar-rail-preview strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ar-rail-preview small { color: var(--secondary-text); font-variant-numeric: tabular-nums; }
+.ar-excerpt-hud,.ar-fold-editor{bottom:min(68px,10%);left:50%;transform:translateX(-50%);width:min(322px,calc(100% - 16px))}
+.ar-excerpt-hud img{max-width:100%;max-height:115px;object-fit:contain}
+.ar-excerpt-hud blockquote{margin:0;border-left:2px solid var(--accent);padding:1px 7px;color:var(--secondary-text);max-height:5.6em;overflow:auto;white-space:pre-wrap}
+.ar-swatches{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:5px}
+.ar-reader .ar-swatches button{border-radius:50%;width:20px;height:20px;margin:auto;border:1px solid #5555;padding:0;color:#222}
+.ar-reader .ar-swatches button[aria-pressed=true]{box-shadow:0 0 0 2px var(--accent)}
+.ar-excerpt-actions{justify-content:flex-end;font-size:12px}
+.ar-reader-media {display:grid;gap:16px;place-items:center;min-height:100%;align-content:center;padding:16px;box-sizing:border-box}
+.ar-reader-media video{width:100%;max-height:64vh}
+.ar-page-slice{position:relative;overflow:hidden}
+.ar-reader button.ar-fold-band{width:100%;border-block:1px dashed var(--divider);border-radius:0;color:var(--secondary-text);background:var(--subtle-surface);padding:1px 6px;font-size:11px}
+
+.ar-virtual-pages{top:38px;left:50%;transform:translateX(-50%);width:min(380px,calc(100% - 16px))}
+.ar-virtual-pages select{max-width:75%}.ar-virtual-pages ol{padding:0;margin:0;max-height:34vh;overflow:auto}.ar-virtual-pages li{display:flex;align-items:center;gap:3px}.ar-virtual-pages li span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.ar-reader button.ar-note-pin{position:absolute;inset-inline-end:1%;z-index:1;min-width:19px;height:21px;border:1px solid var(--divider);border-radius:4px;background:var(--card-elevated);color:var(--accent);font-size:14px;padding:0 2px}
+.ar-note-asset{display:block;width:100%;max-height:50vh;object-fit:contain}
+
+.ar-jump-marker{pointer-events:none;position:absolute;z-index:1;outline:1.5px solid var(--accent);border-radius:2px;animation:ar-reader-pulse 1.4s ease-out forwards}
+@keyframes ar-reader-pulse{0%,45%{opacity:1;box-shadow:0 0 0 3px var(--selection-fill)}100%{opacity:0;box-shadow:none}}
+@media (prefers-reduced-motion:reduce){.ar-jump-marker{animation:none;outline-width:1px}}
+.ar-note-conflict{font-size:12px;padding:6px;border:1px solid var(--status-warning);border-radius:5px}
+
+.doc-ws .ar-reader-nav{order:1;width:min(248px,49%);border-right:0;border-left:.5px solid var(--divider)}
+.ar-reader-media audio{width:min(100%,520px)}
+
+.ar-reader-article p{margin-block:0 var(--ar-paragraph-spacing,.6em)}
+.ar-reader .ar-nav-thumb{min-height:72px;align-items:center}.ar-nav-thumb img{width:62px;height:auto;box-shadow:var(--shadow-paper)}
+
+.ar-reader-viewport-column { display: contents; }
+.ar-reader-viewport-column:is([data-overlays-progress="true"],[data-pdf-viewport="true"]) {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.ar-reader-viewport-column:is([data-overlays-progress="true"],[data-pdf-viewport="true"]) > .ar-reader-scroll {
+  position: absolute;
+  inset: 0;
+}
+/* PDFKit fits within the complete host. Prefer native overlay bars, with real native scrollers
+   positioned over the paper on systems whose ordinary bars reserve a layout gutter. */
+.ar-reader-viewport-column[data-pdf-viewport="true"] > :is(.ar-reader-scroll,.ar-pdf-scrollbar) {
+  scrollbar-width: thin;
+  scrollbar-gutter: auto;
+}
+/* Older WebKit ignores scrollbar-width. Restore UA metrics and painting locally in that engine. */
+.ar-reader-viewport-column[data-pdf-viewport="true"] > :is(.ar-reader-scroll,.ar-pdf-scrollbar)::-webkit-scrollbar,
+.ar-reader-viewport-column[data-pdf-viewport="true"] > :is(.ar-reader-scroll,.ar-pdf-scrollbar)::-webkit-scrollbar-track,
+.ar-reader-viewport-column[data-pdf-viewport="true"] > :is(.ar-reader-scroll,.ar-pdf-scrollbar)::-webkit-scrollbar-thumb { all: revert; }
+.ar-reader-viewport-column[data-pdf-viewport="true"] > .ar-reader-scroll.ar-pdf-overlay-host { scrollbar-width: none; }
+.ar-reader-viewport-column[data-pdf-viewport="true"] > .ar-reader-scroll.ar-pdf-overlay-host::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.ar-pdf-scrollbar { position: absolute; z-index: 2; padding: 0; border: 0; overscroll-behavior: contain; background: transparent; }
+.ar-pdf-scrollbar[hidden] { display: none; }
+.ar-pdf-scrollbar-y { inset-block: 0; inset-inline-end: 0; overflow-x: hidden; overflow-y: scroll; }
+.ar-pdf-scrollbar-x { inset-inline: 0; bottom: 0; overflow-x: scroll; overflow-y: hidden; }
+.ar-pdf-scrollbar-y > div { width: 1px; }
+.ar-pdf-scrollbar-x > div { height: 1px; }
+.ar-reader-viewport-column[data-overlays-progress="true"] > .ar-reader-footer {
+  margin-top: auto;
+  z-index: 3;
+  pointer-events: none;
+  border-color: transparent;
+  background: transparent;
+}
+.ar-reader-viewport-column[data-overlays-progress="true"] > .ar-reader-footer :is(button, input, .ar-jump) {
+  pointer-events: auto;
+}

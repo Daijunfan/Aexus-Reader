@@ -30,6 +30,9 @@ export type ReaderToolMode =
   | "pen"
   | "highlighter"
   | "eraser"
+  | "shapeRect"
+  | "shapeArrow"
+  | "textbox"
   | "hand";
 
 export type MindMapViewTab = "map" | "outline" | "tasks" | "code";
@@ -131,6 +134,9 @@ export interface AexusDocument {
   id: string;
   title: string;
   filePath: string;
+  conversionWarnings?: string[] | null;
+  mediaInfo?: { durationMs: number; hasVideo: boolean; mimeType?: string | null } | null;
+  mediaPositionMilliseconds?: number | null;
   originalFilePath?: string | null;
   coverImagePath?: string | null;
   format: DocumentFormat;
@@ -154,6 +160,8 @@ export interface AexusDocument {
 }
 
 export interface StudySet {
+  inkLayersByDocument?: Record<string, ReaderInkLayerState> | null;
+  attachedNotebooks?: { id: string; sourceDocumentID: string; notebookDocumentID: string; pageOffset: number }[] | null;
   id: string;
   title: string;
   documentIDs: string[];
@@ -173,7 +181,26 @@ export interface StudySet {
   updatedAt: number;
 }
 
+export type ImportedNotebookPackage =
+  | { kind: "study"; value: StudySet }
+  | { kind: "document"; value: AexusDocument };
+
+export type NotebookExportRequest = (
+  | { studySetId: string; documentId?: null }
+  | { documentId: string; studySetId?: null }
+) & {
+  includeDocuments: boolean;
+  includeHistory: boolean;
+  outputPath: string;
+};
+
+export interface MediaTimeRange {
+  startMs: number;
+  endMs: number;
+}
+
 export interface Excerpt {
+  clozeSpans?: { id: string; clozeIndex: number; location: number; length: number; answerText: string; hint?: string | null }[];
   id: string;
   studySetID: string;
   documentID: string;
@@ -190,10 +217,28 @@ export interface Excerpt {
   createdAt: number;
   updatedAt: number;
   commentText?: string | null;
-  mediaRange?: { startMs: number; endMs: number } | null;
+  mediaRange?: MediaTimeRange | null;
+  textGeometryAnchor?: ReaderTextGeometryAnchor | null;
+}
+
+/** UTF-16 character position plus the displacement measured in the source line's height. */
+export interface ReaderTextAnchorPoint {
+  utf16Offset: number;
+  dxInLineHeights: number;
+  dyInLineHeights: number;
+}
+
+export interface ReaderTextGeometryAnchor {
+  schemaVersion: number;
+  sectionIndex: number;
+  utf16Length: number;
+  sourceTextDigest: string;
+  points: ReaderTextAnchorPoint[];
+  rectCorners: ReaderTextAnchorPoint[][];
 }
 
 export interface PageAnnotation {
+  textGeometryAnchor?: ReaderTextGeometryAnchor | null;
   id: string;
   studySetID: string;
   documentID: string;
@@ -225,7 +270,12 @@ export interface PdfExtendedNote {
   studySetID: string;
   pageIndex: number;
   sourceExcerptID?: string | null;
+  // Anchors use the displayed page's normalized, top-left coordinates.
+  anchorX?: number;
   anchorY: number;
+  minimumHeight?: number;
+  // Ink points are on the note paper, independent of page rotation or anchor.
+  strokes?: { id: string; points: CodablePoint[]; colorIndex: number; width: number }[];
   displayMode: "embedded" | "margin" | "collapsed";
   blocks: CommentBlock[];
   revision: number;
@@ -267,7 +317,16 @@ export interface TaskInfo {
   assignee: string;
 }
 
+export interface TopicImageReference {
+  src?: string | null;
+  width?: number | string;
+  height?: number | string;
+  [property: string]: unknown;
+}
+
 export interface Topic {
+  image?: string | TopicImageReference | null;
+  imagePlacement?: string | null;
   id: string;
   title: string;
   children: Topic[];
@@ -280,6 +339,7 @@ export interface Topic {
   equation?: string | null;
   task?: TaskInfo | null;
   callout?: string | null;
+  calloutOffset?: CodablePoint | null;
   sticker?: string | null;
   collapsed: boolean;
   position?: CodablePoint | null;
@@ -292,6 +352,7 @@ export interface Relationship {
   source: string;
   target: string;
   title: string;
+  lineShape?: string | null;
   control1?: CodablePoint | null;
   control2?: CodablePoint | null;
   lineStyle?: string | null;
@@ -313,6 +374,7 @@ export interface Boundary {
 }
 
 export interface Summary {
+  topicStyle?: TopicStyle | null;
   id: string;
   topics: string[];
   title: string;
@@ -321,6 +383,8 @@ export interface Summary {
 }
 
 export interface Sheet {
+  foreignID?: string | null;
+  numberingStyle?: string | null;
   id: string;
   title: string;
   root: Topic;
@@ -345,13 +409,36 @@ export interface Sheet {
   extras: Record<string, unknown>;
 }
 
+export interface LibraryCategory {
+  name: string;
+  parentName?: string;
+}
+
+export interface MindMapTemplateInfo {
+  id: string;
+  name: string;
+  category: string;
+  subtitle: string;
+  skeleton: SkeletonKey;
+  theme: string;
+  sheetCount: number;
+  topicCount: number;
+  searchIndex?: string;
+}
+
 export interface Workbook {
+  resources?: Record<string, string>;
   sheets: Sheet[];
   metadata: Record<string, unknown>;
   manifest: Record<string, unknown>;
 }
 
+export type LayoutRect = Pick<CodableRect, "x" | "y" | "width" | "height">;
+
 export interface LayoutNode {
+  titleWidthScale?: number | null;
+  imageRect?: LayoutRect | null;
+  textContentRect?: LayoutRect | null;
   id: string;
   parentId?: string | null;
   depth: number;
@@ -441,6 +528,8 @@ export interface LayoutRelationship {
 }
 
 export interface SheetLayout {
+  /** Older layouts omit the sheet's resolved paper, ink and host-paper eligibility. */
+  canvasPalette?: { paper: string; ink: string; usesHostPaper: boolean };
   sheetId: string;
   skeleton: SkeletonKey;
   nodes: LayoutNode[];
@@ -457,6 +546,9 @@ export interface SheetLayout {
 }
 
 export interface Flashcard {
+  imagePath?: string | null;
+  highlightRect?: CodableRect | null;
+  isQuestionManuallyEdited?: boolean | null;
   id: string;
   studySetID: string;
   deckName: string;
@@ -486,7 +578,24 @@ export interface Flashcard {
   createdAt: number;
 }
 
+export interface ReviewLog {
+  id: string;
+  cardID: string;
+  studySetID: string;
+  rating: number;
+  algorithm: "fsrs" | "sm2";
+  stateBefore: number;
+  stabilityBefore: number;
+  stabilityAfter: number;
+  difficultyBefore: number;
+  difficultyAfter: number;
+  scheduledDays: number;
+  durationMs: number;
+  reviewedAt: number;
+}
+
 export interface ReviewSchedulePreview {
+  reviewLog: ReviewLog;
   rating: number;
   algorithm: "fsrs" | "sm2";
   updatedCard: Flashcard;
@@ -547,7 +656,8 @@ export interface BackupManifest {
   mode: "full" | "studyDocuments" | "notesOnly" | "notesAndHistory";
   createdAt: string;
   counts: Record<string, number>;
-  entries: { path: string; size: number; sha256: string }[];
+  createdAtMicroseconds: number;
+  entries: { path: string; kind: string; size: number; sha256: string }[];
 }
 
 export interface BackupScheduleConfig {
@@ -578,6 +688,34 @@ export interface SkeletonDescriptor {
   supportsTapered: boolean;
 }
 
+export interface PdfExportOptions {
+  mode?: "flattened" | "editable" | "source";
+  pages?: string;
+  marginColumn?: boolean;
+  marginWidth?: number;
+  includeExcerpts?: boolean;
+  includeAnnotations?: boolean;
+  includePopupNotes?: boolean;
+  theme?: string;
+}
+
+export interface PdfExportRequest {
+  documentId?: string | null;
+  studySetId?: string | null;
+  outputPath: string;
+  options?: PdfExportOptions | null;
+}
+
+export interface PdfExportSummary {
+  outputPath: string;
+  sourceDocumentTitle: string;
+  exportedPageCount: number;
+  bakedExcerptCount: number;
+  bakedStrokeCount: number;
+  includedMarginColumn: boolean;
+  byteSize: number;
+}
+
 export interface PdfRenderedTile {
   pageIndex: number;
   widthPx: number;
@@ -588,6 +726,9 @@ export interface PdfRenderedTile {
 }
 
 export interface PdfTextSpan {
+  /** Optional typographic line bounds in the same top-left normalized bitmap coordinates as the ink. */
+  lineBounds?: Pick<CodableRect, "x" | "y" | "width" | "height"> | null;
+  writingDirection?: "horizontal" | "vertical" | null;
   text: string;
   x: number;
   y: number;

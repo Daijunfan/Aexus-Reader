@@ -1,0 +1,71 @@
+.sgo-panel {
+  position: fixed;
+  z-index: 32;
+  box-sizing: border-box;
+  width: min(260px, calc(100vw - 8px));
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+  padding: 0 0 6px;
+  color: var(--primary-text);
+  background: var(--card-elevated);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-card), 0 8px 24px rgba(0,0,0,.16);
+  font: 12px/1.25 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  text-align: start;
+}
+.sgo-panel:focus { outline: none; }
+.sgo-panel button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
+}
+.sgo-panel button:not(:disabled):hover { background: var(--hover-fill); }
+.sgo-panel button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sgo-panel button:disabled { opacity: .43; cursor: default; }
+.sgo-panel header {
+  display: grid;
+  grid-template-columns: 28px 1fr 28px;
+  align-items: center;
+  padding: 0 6px;
+  height: 34px;
+  border-bottom: 1px solid var(--divider);
+}
+.sgo-panel header strong { font-weight: 600; text-align: center; }
+.sgo-panel header button { width: 28px; height: 28px; }
+.sgo-panel .sgo-command {
+  display: flex;
+  width: 100%;
+  min-height: 30px;
+  justify-content: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 3px 12px;
+  border-radius: 0;
+  text-align: start;
+}
+.sgo-command > span { flex: 1; }
+.sgo-command > svg { flex: none; }
+.sgo-command > svg:first-child { box-sizing: content-box; padding-inline: 1px; }
+.sgo-command[aria-pressed=true] > svg:last-child { color: var(--accent); }
+.sgo-panel hr { height: 1px; border: 0; margin: 0; background: var(--divider); }
+.sgo-panel p { margin: 7px 12px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.sgo-panel [role=alert] { color: var(--primary-text); border-inline-start: 2px solid var(--accent); padding-inline-start: 8px; }
+.sgo-hierarchy { width: min(280px, calc(100vw - 8px)); padding-bottom: 0; }
+.sgo-hierarchy header { height: 38px; padding-inline: 8px; background: var(--subtle-surface); }
+.sgo-hierarchy-list { max-height: 320px; overflow-y: auto; padding-block: 4px; }
+.sgo-hierarchy-row { display: flex; min-height: 36px; align-items: center; padding: 0 8px; gap: 2px; }
+.sgo-hierarchy-row button:first-child { flex: 1; gap: 8px; justify-content: flex-start; min-height: 34px; padding: 0 4px; }
+.sgo-hierarchy-row button[aria-current=page] { color: var(--accent); }
+.sgo-hierarchy-row button:last-child { width: 28px; height: 28px; color: var(--secondary-text); }
+.sgo-hierarchy-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sgo-row-options { width: min(220px, calc(100vw - 8px)); padding: 6px 0; }

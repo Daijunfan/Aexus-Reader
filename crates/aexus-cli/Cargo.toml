@@ -13,6 +13,12 @@ name = "aexus-mind"
 path = "src/bin/aexus_mind.rs"
 
 [dependencies]
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
+png = "0.18"
+resvg = "0.45"
+image.workspace = true
+lopdf.workspace = true
 aexus-core = { path = "../aexus-core" }
 aexus-mind = { path = "../aexus-mind" }
 aexus-review = { path = "../aexus-review" }

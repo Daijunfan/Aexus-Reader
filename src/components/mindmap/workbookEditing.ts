@@ -1,0 +1,72 @@
+import type { Boundary, CodableRect, Sheet, Topic } from "../../types/aexus";
+
+export function newTopic(title: string): Topic {
+  return { id: crypto.randomUUID(), title, children: [], style: {shape:"rounded", lineWidth:2, lineStyle:"curve", tapered:false, handDrawn:false}, notes:"", labels:[], markers:[], collapsed:false, extras:{} };
+}
+
+export function newSheet(title: string): Sheet {
+  return {id:crypto.randomUUID(), title, root:newTopic(title), floating:[], skeleton:"tree", theme:"classic",
+    options:{rainbow:true,autoBalance:true,freePosition:false,compact:false,numbering:false},
+    relationships:[], boundaries:[], summaries:[], allowOverlap:false,showLegend:false,taperedDefault:false,extras:{}};
+}
+
+export type Entry = { topic:Topic; parent:Topic|null; depth:number };
+export function entries(sheet: Sheet): Entry[] {
+  const result: Entry[] = [], seen = new Set<string>();
+  const pending: Entry[] = [sheet.root, ...sheet.floating].reverse().map(topic => ({topic,parent:null,depth:0}));
+  while (pending.length) {
+    const item = pending.pop()!;
+    if (seen.has(item.topic.id)) continue;
+    seen.add(item.topic.id);
+    result.push(item);
+    for (let i=item.topic.children.length-1;i>=0;i--) pending.push({topic:item.topic.children[i],parent:item.topic,depth:item.depth+1});
+  }
+  return result;
+}
+
+export function fixedBoundaryRect(boundary:Boundary):CodableRect|undefined {
+  const rect=(boundary as Boundary & {["aexus.margin.frameRect"]?:Partial<CodableRect>})["aexus.margin.frameRect"];
+  if(!rect||typeof rect!=="object")return;
+  const {x,y,width,height}=rect;
+  if(typeof x==="number"&&typeof y==="number"&&typeof width==="number"&&typeof height==="number"&&[x,y,width,height].every(Number.isFinite)&&width>0&&height>0)return {x,y,width,height};
+}
+
+export function removeBranches(sheet:Sheet, ids:string[]) {
+  const removed = new Set<string>();
+  const selected = new Set(ids.filter(id=>id!==sheet.root.id));
+  for (const {topic,parent} of entries(sheet)) {
+    if (selected.has(topic.id) || (parent && removed.has(parent.id))) {
+      removed.add(topic.id);
+      const siblings = parent?.children ?? sheet.floating;
+      const index = siblings.findIndex(t=>t.id===topic.id);
+      if(index>=0) siblings.splice(index,1);
+    }
+  }
+  sheet.boundaries = sheet.boundaries.map(b=>({...b,topics:b.topics.filter(t=>!removed.has(t))})).filter(b=>b.topics.length||!!fixedBoundaryRect(b));
+  sheet.summaries = sheet.summaries.map(s=>({...s,topics:s.topics.filter(t=>!removed.has(t))})).filter(s=>s.topics.length);
+  sheet.relationships = sheet.relationships.filter(r=>!removed.has(r.source)&&!removed.has(r.target));
+}
+
+export function moveTopic(sheet:Sheet, id:string, target:string) {
+  const rows = entries(sheet), byId = new Map(rows.map(row=>[row.topic.id,row]));
+  const moving = byId.get(id), next = byId.get(target);
+  if (!moving || !next || id===sheet.root.id || moving.parent?.id===target) return;
+  for(let check: Entry|undefined=next;check;check=check.parent?byId.get(check.parent.id):undefined) if(check.topic.id===id)return;
+  const from=moving.parent?.children??sheet.floating;
+  from.splice(from.indexOf(moving.topic),1);
+  next.topic.children.push(moving.topic);
+  next.topic.collapsed=false;
+  moving.topic.position=null;
+}
+
+export function reorderTopic(sheet:Sheet,id:string,anchor:string,placement:"before"|"after") {
+  const all=entries(sheet),lookup=new Map(all.map(r=>[r.topic.id,r]));
+  const moving=lookup.get(id), target=lookup.get(anchor);
+  if(!moving||!target||id===sheet.root.id||id===anchor||anchor===sheet.root.id)return;
+  for(let p=target.parent;p;p=lookup.get(p.id)?.parent??null)if(p.id===id)return;
+  const from=moving.parent?.children??sheet.floating;
+  const dest=target.parent?.children??sheet.floating;
+  from.splice(from.indexOf(moving.topic),1);
+  dest.splice(dest.indexOf(target.topic)+(placement==="after"?1:0),0,moving.topic);
+  if(target.parent)moving.topic.position=null;
+}

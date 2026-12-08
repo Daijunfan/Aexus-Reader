@@ -11,6 +11,8 @@ env:
 
 jobs:
   verify:
+    env:
+      AEXUS_PDFIUM_PATH: ${{ github.workspace }}/src-tauri/resources/pdfium
     strategy:
       fail-fast: false
       matrix:
@@ -35,6 +37,8 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo artifacts
         uses: swatinem/rust-cache@v2
@@ -46,13 +50,24 @@ jobs:
         run: npm run check:brand
 
       - name: Fetch platform PDFium binary
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/fetch-pdfium.mjs ${{ matrix.platform }} ${{ matrix.arch }}
 
       - name: TypeScript check & production frontend build
         run: npm run build
 
       - name: Run Rust workspace unit & integration tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
+
+      - name: Lint all Rust targets
+        run: cargo clippy --workspace --all-targets --locked
+
+      - name: Render and select text with packaged PDFium
+        run: cargo test -p aexus-core --locked --test pdfium_bundle -- --ignored
+
+      - name: Restore page order and source bookmarks from a portable backup
+        run: cargo test -p aexus-core --locked --lib -- --ignored
 
       - name: Build dual CLIs & run selftest
         shell: bash

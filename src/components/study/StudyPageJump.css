@@ -1,0 +1,12 @@
+.study-popup:has(.study-workspace-jump) {width:min(268px,calc(100vw - 16px));padding:12px}
+.study-workspace-jump {display:flex;flex-direction:column;gap:9px;font-size:12px;color:var(--primary-text)}
+.study-workspace-jump header,.study-workspace-jump form,.study-jump-steps,.study-jump-marks > div {display:flex;align-items:center;gap:5px}
+.study-workspace-jump header {justify-content:space-between}
+.study-workspace-jump small,.study-workspace-jump form span {color:var(--secondary-text)}
+.study-workspace-jump form label {display:flex;align-items:center;gap:4px;flex:1;min-width:0;margin:0}
+.study-workspace-jump form input {width:100%;min-width:0;text-align:start}
+.study-workspace-jump form button {background:var(--accent);color:white}
+.study-jump-steps button {flex:1;min-width:0}
+.study-jump-marks {border-top:.5px solid var(--divider);padding-top:6px}
+.study-jump-marks > div {overflow-x:auto;max-width:100%}
+.study-workspace-jump p {margin:0;font-size:12px;overflow-wrap:anywhere}

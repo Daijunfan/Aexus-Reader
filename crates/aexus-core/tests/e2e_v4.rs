@@ -31,8 +31,8 @@ fn full_cross_platform_lifecycle_e2e() {
     // 1. Seed rich demo library & verify FTS5 boolean search
     assert!(seed_demo_workspace_if_empty(&db).unwrap());
     let stats = db.library_stats().unwrap();
-    assert_eq!(stats.document_count, 4);
-    assert_eq!(stats.study_set_count, 2);
+    assert_eq!(stats.document_count, 7);
+    assert_eq!(stats.study_set_count, 3);
     assert!(stats.flashcard_count >= 3);
 
     let hits = db.search_full_text("FSRS AND (记忆 OR 遗忘)", 20).unwrap();
@@ -97,12 +97,14 @@ fn full_cross_platform_lifecycle_e2e() {
 
     // 5. FSRS v5 & SM-2 review + Anki .apkg + .opkg + Markdown + OPML + SVG export
     let cards = db.list_flashcards(Some(study_id), None).unwrap();
+    let existing_logs = db.list_review_logs(Some(study_id)).unwrap();
+    let today_before = compute_review_stats(&cards, &existing_logs, now_millis()).reviewed_today;
     let card_id = &cards[0].id;
     let preview = db.rate_flashcard(card_id, ReviewRating::Good, 1400).unwrap();
     assert!(preview.interval_seconds > 0.0);
     let logs = db.list_review_logs(Some(study_id)).unwrap();
     let review_stats = compute_review_stats(&cards, &logs, now_millis());
-    assert_eq!(review_stats.reviewed_today, 1);
+    assert_eq!(review_stats.reviewed_today, today_before + 1);
     assert_eq!(review_stats.heatmap.len(), 365);
 
     let sm2 = FSRSv5Scheduler::new(ReviewAlgorithm::Sm2, 0.90);

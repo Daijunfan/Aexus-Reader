@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+plist = "1.10.5"
+ttf-parser = "0.25.1"
+unicode-segmentation = "1"
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

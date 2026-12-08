@@ -27,4 +27,9 @@ src-tauri/gen/
 src-tauri/resources/pdfium/*.dylib
 src-tauri/resources/pdfium/*.dll
 src-tauri/resources/pdfium/*.so
+src-tauri/resources/pdfium/.*.json
+src-tauri/resources/cli/
+src-tauri/release-resources.json
 
+src-tauri/resources/native-pdfium/*.dylib
+src-tauri/resources/native-pdfium/.*.json

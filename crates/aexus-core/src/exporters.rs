@@ -1,15 +1,28 @@
+mod anki;
+mod outline;
+pub use outline::{export_study_outline_configured,export_study_outline_scoped,scoped_study_workbook};
+mod markdown;
+mod markdown_media;
+mod marginnotes;
+mod opml;
+mod package;
+mod workbook_json;
+pub use workbook_json::{read as decode_workbook_json, encode as encode_workbook_json};
+mod workbook_create;
+mod xmind_import;
+pub use workbook_create::{create_outline_json,create_workbook_archive,create_workbook_file};
+pub use anki::{export_study_apkg, export_study_apkg_with_options, AnkiStudyExportOptions};
+pub use package::{export_notebook_package, export_study_opkg_with_options, import_notebook_package, import_notebook_package_with_options, verify_export_package, ImportedNotebookPackage};
 use crate::db::AexusDatabase;
 use crate::models::{AexusDocument, Excerpt, StudySet};
-use aexus_mind::{export_sheet_svg, serialize_live_code, write_xmind_bytes, LiveCodeFormat, Sheet, SvgExportOptions, Topic, Workbook};
-use aexus_review::{export_apkg, ApkgExportOptions, Flashcard};
+use aexus_mind::{export_workbook_sheet_svg, write_xmind_bytes, SvgExportOptions, Workbook};
+use aexus_review::Flashcard;
 use anyhow::{anyhow, Context, Result};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
-use zip::write::SimpleFileOptions;
-use zip::{ZipArchive, ZipWriter};
+use sha2::{Digest, Sha256};
+use std::fs::OpenOptions;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,57 +37,54 @@ pub struct AexusPackageBundle {
     pub workbook: Option<Workbook>,
 }
 
-/// Exports a study set's mind map and excerpts as clean Markdown.
-pub fn export_study_markdown(db: &AexusDatabase, study_set_id: &str, out_path: &Path) -> Result<()> {
-    let study = db
-        .get_study_set(study_set_id)?
-        .ok_or_else(|| anyhow!("study set not found"))?;
-    let mut md = format!("# {}\n\n", study.title);
-    if let Some((_, wb)) = db.get_study_workbook(study_set_id)? {
-        for sheet in &wb.sheets {
-            md.push_str(&serialize_live_code(sheet, LiveCodeFormat::Markdown));
-            md.push_str("\n\n");
-        }
-    }
-    let excerpts = db.list_excerpts(Some(study_set_id), None)?;
-    if !excerpts.is_empty() {
-        md.push_str("## 原文摘录索引\n\n");
-        for ex in &excerpts {
-            md.push_str(&format!("- [P.{}] {}\n", ex.page_index + 1, ex.text));
-        }
-    }
-    std::fs::write(out_path, md)?;
-    Ok(())
-}
-
-/// Exports a study set's mind map as standard OPML 2.0 XML.
-pub fn export_study_opml(db: &AexusDatabase, study_set_id: &str, out_path: &Path) -> Result<()> {
-    let study = db
-        .get_study_set(study_set_id)?
-        .ok_or_else(|| anyhow!("study set not found"))?;
-    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n");
-    xml.push_str(&format!("  <head><title>{}</title></head>\n  <body>\n", esc(&study.title)));
-    if let Some((_, wb)) = db.get_study_workbook(study_set_id)? {
-        for sheet in &wb.sheets {
-            write_opml_topic(&mut xml, &sheet.root, 2);
-        }
-    }
-    xml.push_str("  </body>\n</opml>\n");
-    std::fs::write(out_path, xml)?;
-    Ok(())
-}
-
-fn write_opml_topic(out: &mut String, topic: &Topic, indent: usize) {
-    let pad = "  ".repeat(indent);
-    if topic.children.is_empty() {
-        out.push_str(&format!("{pad}<outline text=\"{}\" />\n", esc(&topic.title)));
+/// Read and hash exactly the bytes decoded, so a concurrently replaced file cannot
+/// yield a revision belonging to a different workbook.
+pub fn open_workbook_file(path: &Path) -> Result<(Workbook, String)> {
+    let bytes = std::fs::read(path).with_context(|| format!("打开 {}", path.display()))?;
+    let revision = hex::encode(Sha256::digest(&bytes));
+    let workbook = if path.extension().is_some_and(|s|s.eq_ignore_ascii_case("json")) {
+        workbook_json::read(&bytes)?
     } else {
-        out.push_str(&format!("{pad}<outline text=\"{}\">\n", esc(&topic.title)));
-        for c in &topic.children {
-            write_opml_topic(out, c, indent + 1);
-        }
-        out.push_str(&format!("{pad}</outline>\n"));
+        aexus_mind::read_xmind_bytes(&bytes)?
+    };
+    anyhow::ensure!(!workbook.sheets.is_empty(),"workbook contains no sheets");
+    Ok((workbook, revision))
+}
+
+pub fn save_workbook_file(path: &Path, workbook: &Workbook, expected_revision: &str) -> Result<String> {
+    let canonical = path.canonicalize()?;
+    let parent = canonical.parent().context("工作簿目录不可用")?;
+    let bytes = if path.extension().is_some_and(|s|s.eq_ignore_ascii_case("json")) {
+        workbook_json::encode(workbook)?
+    } else {
+        write_xmind_bytes(workbook)?
+    };
+    let new_revision = hex::encode(Sha256::digest(&bytes));
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    staged.write_all(&bytes)?;
+    staged.as_file().sync_all()?;
+    // An adjacent stable inode also serializes CLI and desktop processes across atomic replacements.
+    let mut lock_name = std::ffi::OsString::from(".");
+    lock_name.push(canonical.file_name().context("找不到工作簿文件名")?);
+    lock_name.push(".aexus-lock");
+    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(parent.join(lock_name))?;
+    lock.lock()?;
+    let original = std::fs::read(&canonical)?;
+    if hex::encode(Sha256::digest(&original)) != expected_revision {
+        return Err(anyhow!("revision conflict: 其他窗口或应用已修改此文件"));
     }
+    staged.as_file().set_permissions(std::fs::metadata(&canonical)?.permissions())?;
+    staged.persist(&canonical)?;
+    Ok(new_revision)
+}
+
+/// Export the study, its source citations and associated media from one consistent snapshot.
+pub fn export_study_markdown(db: &AexusDatabase, study_set_id: &str, out_path: &Path) -> Result<()> {
+    markdown::export(db, study_set_id, out_path)
+}
+
+pub fn export_study_opml(db: &AexusDatabase, study_set_id: &str, out_path: &Path) -> Result<()> {
+    opml::export(db, study_set_id, out_path)
 }
 
 /// Exports a study set's active mind map sheet as crisp SVG vector graphics.
@@ -88,8 +98,8 @@ pub fn export_study_svg(
         .get_study_workbook(study_set_id)?
         .ok_or_else(|| anyhow!("study workbook not found"))?;
     let sheet = wb.sheets.first().ok_or_else(|| anyhow!("empty workbook"))?;
-    let svg = export_sheet_svg(
-        sheet,
+    let svg = export_workbook_sheet_svg(
+        &wb, sheet,
         &SvgExportOptions {
             dark_mode,
             ..Default::default()
@@ -101,96 +111,12 @@ pub fn export_study_svg(
 
 /// Exports a study set as an Open Study Package (`.opkg`) combining native bundle + `.xmind` + Anki `.apkg` payload.
 pub fn export_study_opkg(db: &AexusDatabase, study_set_id: &str, out_path: &Path) -> Result<()> {
-    let study = db
-        .get_study_set(study_set_id)?
-        .ok_or_else(|| anyhow!("study set not found"))?;
-    let mut docs = Vec::new();
-    for did in &study.document_ids {
-        if let Some(d) = db.get_document(did)? {
-            docs.push(d);
-        }
-    }
-    let excerpts = db.list_excerpts(Some(study_set_id), None)?;
-    let flashcards = db.list_flashcards(Some(study_set_id), None)?;
-    let workbook = db.get_study_workbook(study_set_id)?.map(|(_, w)| w);
-
-    let bundle = AexusPackageBundle {
-        format_version: 1,
-        exported_at: Utc::now().to_rfc3339(),
-        app_version: crate::models::APP_VERSION.to_string(),
-        study_set: study.clone(),
-        documents: docs,
-        excerpts,
-        flashcards: flashcards.clone(),
-        workbook: workbook.clone(),
-    };
-
-    let f = File::create(out_path).with_context(|| format!("create {}", out_path.display()))?;
-    let mut zip = ZipWriter::new(f);
-    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-    let opkg_manifest = serde_json::json!({
-        "packageFormat": "aexus-opkg",
-        "formatVersion": 1,
-        "exportedAt": Utc::now().to_rfc3339(),
-        "studySetID": study.id,
-        "title": study.title
-    });
-    zip.start_file("opkg-manifest.json", opts)?;
-    zip.write_all(serde_json::to_string_pretty(&opkg_manifest)?.as_bytes())?;
-
-    zip.start_file("studyset.json", opts)?;
-    zip.write_all(serde_json::to_string_pretty(&bundle)?.as_bytes())?;
-
-    if let Some(ref wb) = workbook {
-        let xmind_bytes = write_xmind_bytes(wb)?;
-        zip.start_file("mindmap.xmind", opts)?;
-        zip.write_all(&xmind_bytes)?;
-    }
-
-    if !flashcards.is_empty() {
-        let tmp = tempfile::NamedTempFile::new()?;
-        let _ = export_apkg(
-            &flashcards,
-            tmp.path(),
-            &ApkgExportOptions {
-                deck_name: study.title.clone(),
-                ..Default::default()
-            },
-        );
-        let apkg_bytes = std::fs::read(tmp.path())?;
-        zip.start_file("flashcards.apkg", opts)?;
-        zip.write_all(&apkg_bytes)?;
-    }
-
-    zip.finish()?;
-    Ok(())
+    package::export_package(db, study_set_id, out_path)
 }
 
 /// Imports a `.opkg` or `.marginpkg` archive into the active library database.
 pub fn import_study_package(db: &AexusDatabase, pkg_path: &Path) -> Result<StudySet> {
-    let f = File::open(pkg_path).with_context(|| format!("open {}", pkg_path.display()))?;
-    let mut archive = ZipArchive::new(f).context("open package zip")?;
-    let mut json_s = String::new();
-    archive
-        .by_name("studyset.json")
-        .context("package missing studyset.json")?
-        .read_to_string(&mut json_s)?;
-    let bundle: AexusPackageBundle = serde_json::from_str(&json_s)?;
-    db.upsert_study_set(&bundle.study_set)?;
-    for d in &bundle.documents {
-        db.upsert_document(d)?;
-    }
-    for ex in &bundle.excerpts {
-        db.upsert_excerpt(ex)?;
-    }
-    for c in &bundle.flashcards {
-        db.upsert_flashcard(c)?;
-    }
-    if let Some(ref wb) = bundle.workbook {
-        db.save_study_workbook(&bundle.study_set.id, wb, None)?;
-    }
-    Ok(bundle.study_set)
+    package::import_package(db, pkg_path)
 }
 
 /// Imports a `.xmind` file directly as a new StudySet in the database.
@@ -208,55 +134,16 @@ pub fn import_xmind_as_study(db: &AexusDatabase, xmind_path: &Path) -> Result<St
                 .unwrap_or("导入脑图")
                 .to_string()
         });
-    let study = StudySet::new(title, Vec::new());
-    db.upsert_study_set(&study)?;
-    db.save_study_workbook(&study.id, &wb, None)?;
-    Ok(study)
+    xmind_import::import(db, wb, title)
 }
 
 /// Imports a legacy `.marginnotes` SQLite export into a new StudySet.
 pub fn import_legacy_marginnotes_sqlite(db: &AexusDatabase, sqlite_path: &Path) -> Result<StudySet> {
-    let src = rusqlite::Connection::open_with_flags(
-        sqlite_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    let title = sqlite_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("导入笔记库")
-        .to_string();
-    let study = StudySet::new(title.clone(), Vec::new());
-    let mut root = Topic::new(title);
-    if let Ok(mut stmt) = src.prepare("SELECT ZNOTETITLE, ZEXCERPTTEXT FROM ZBOOKNOTE LIMIT 500") {
-        if let Ok(rows) = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-            ))
-        }) {
-            for row in rows.flatten() {
-                let t_title = if !row.0.trim().is_empty() {
-                    row.0
-                } else {
-                    row.1.chars().take(48).collect()
-                };
-                if !t_title.trim().is_empty() {
-                    let mut topic = Topic::new(t_title);
-                    topic.notes = row.1;
-                    root.children.push(topic);
-                }
-            }
-        }
-    }
-    let sheet = Sheet::new(&study.title, root);
-    db.upsert_study_set(&study)?;
-    db.save_study_workbook(&study.id, &Workbook::single_sheet(sheet), None)?;
-    Ok(study)
+    import_legacy_marginnotes_sqlite_with_options(db,sqlite_path,None,None)
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+pub fn import_legacy_marginnotes_sqlite_with_options(
+    db:&AexusDatabase,path:&Path,folder_id:Option<&str>,title:Option<&str>
+)->Result<StudySet>{
+    marginnotes::import(db,path,package::Destination::new(folder_id,title))
 }

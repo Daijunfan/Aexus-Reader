@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/app-icon.png" width="96" height="96" alt="Aexus Reader v4" />
+<img src="assets/app-icon.png" width="96" height="96" alt="Aexus-Reader-cross" />
 
-<h1>Aexus Reader v4</h1>
+<h1>Aexus-Reader-cross</h1>
 
 <p><strong>macOS &amp; Windows 跨平台深度精读 · 23 骨架 Canvas 2D 脑图 · Markdown/Mermaid 实时双向代码 · FSRS v5 科学复习</strong></p>
 
@@ -24,18 +24,18 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0d9488?style=flat-square" alt="MIT License" /></a>
 </p>
 
-<sub>100% 本地优先 · 零订阅零云锁 · macOS &amp; Windows 双端完全一致体验 · 数据格式 100% 跨端互通 · 内置 <code>aexus-reader</code> 与 <code>aexus-mind</code> 双 CLI</sub>
+<sub>本地文库 · macOS 与 Windows · SQLite、PDFium 与离线备份 · 内置 <code>aexus-reader</code> 和 <code>aexus-mind</code></sub>
 
 </div>
 
 ---
 
-## 为什么选择 Aexus Reader v4？
+## 为什么选择 Aexus-Reader-cross？
 
-**Aexus Reader v4** 以 **Rust 核心 + Tauri v2 + TypeScript / React + 纯 Canvas 2D + PDFium** 打造真正跨 **macOS** 与 **Windows** 的本地优先知识工作台：重计算（PDFium 离屏瓦片渲染、23 骨架脑图确定性布局与编解码、SQLite WAL/FTS5 全文检索、FSRS v5 & SM-2 调度、SHA-256 版本库与整库备份）全部沉淀在原生 Rust 引擎层，前端使用纯 Canvas 2D 高帧率渲染，确保大体积文档与数千节点脑图同样丝滑流畅、内存克制、安装包轻量。
+**Aexus-Reader-cross** 以 **Rust 核心 + Tauri v2 + TypeScript / React + 纯 Canvas 2D + PDFium** 打造真正跨 **macOS** 与 **Windows** 的本地优先知识工作台：重计算（PDFium 离屏瓦片渲染、23 骨架脑图确定性布局与编解码、SQLite WAL/FTS5 全文检索、FSRS v5 & SM-2 调度、SHA-256 版本库与整库备份）全部沉淀在原生 Rust 引擎层，前端使用纯 Canvas 2D 高帧率渲染，确保大体积文档与数千节点脑图同样丝滑流畅、内存克制、安装包轻量。
 
-- **双端 100% 体验与视觉一致**：五套全局护眼主题（纯白 / 暖纸 / 护眼绿 / 柔灰 / 暗黑）、四向分屏学习集、16 色摘录高亮、悬浮样式检查器、实时双向 Live Code 与 FSRS v5 复习工作室在 macOS 与 Windows 上保持像素级一致。
-- **100% 数据跨端互通**：与 `reader.sqlite`、`.aexusbackup`、`.opkg`、`.xmind` 及 Anki `.apkg` 完全兼容，macOS 与 Windows 之间可直接复制或备份恢复无缝衔接。
+- **阅读与脑图**。五套主题覆盖纯白、暖纸、护眼绿、柔灰和暗黑。学习集支持分屏精读、16 色高亮、格式检查器、Markdown/Mermaid 编辑与 FSRS 复习。
+- **本地文件格式**。文库使用 SQLite。备份使用 <code>.aexusbackup</code>，学习集可导出 <code>.opkg</code>，脑图可读写 <code>.xmind</code>，复习卡可导出到 Anki。
 - **零风险本地托管**：导入文档自动复制托管至 `ManagedDocuments/`，彻底删除仅清理托管副本，绝不误删磁盘原始文件。
 
 ---
@@ -44,18 +44,13 @@
 
 ### macOS (Apple Silicon / Intel)
 
-1. 从 [Releases](https://github.com/Daijunfan/Aexus-Reader/releases) 下载 **`Aexus-Reader-cross-macOS-arm64.dmg`**（以及可选的双 CLI 压缩包 `aexus-cli-macOS-arm64.tar.gz`）。
-2. 双击挂载 `.dmg`，将 **`Aexus-Reader-cross.app`** 拖入 **`Applications`**（独立命名为 `Aexus-Reader-cross`，可与主分支纯原生 Swift 版并存安装）。
-3. 首次打开社区自签开源版本时，如系统拦截未公证应用，执行标准解除隔离命令即可启动：
-   ```bash
-   xattr -cr "/Applications/Aexus-Reader-cross.app"
-   ```
+v3.12.1 的 Apple Silicon 原生版本可从 [v3.12.1](https://github.com/Daijunfan/Aexus-Reader/releases/tag/v3.12.1) 下载 `Aexus-Reader-3.12.1-macOS-arm64.dmg`。要运行本分支的 macOS 跨端版本，请在本机安装下文所列依赖，执行 `npx tauri build --bundles app`。打包流程会获取目标架构的 PDFium，并把 `aexus-reader` 与 `aexus-mind` 放入应用的 `Contents/MacOS/`。
 
 ### Windows (Windows 10 / 11 x64)
 
-1. 从 [Releases](https://github.com/Daijunfan/Aexus-Reader/releases) 下载 **`Aexus-Reader-cross-Windows-x64-setup.exe`** 或 **`Aexus-Reader-cross-Windows-x64.msi`**（以及可选的 `aexus-cli-Windows-x64.zip`）。
-2. 双击安装包按向导完成安装（自动检测并复用系统自带的 Microsoft Edge WebView2 运行时，体积轻量）。
-3. 可选：将 `aexus-reader.exe` 与 `aexus-mind.exe` 解压至 PATH 目录（如 `%USERPROFILE%\.local\bin`），即可在 PowerShell / Terminal 中直接驱动资料库与脑图引擎。
+1. 从 [v3.12.1](https://github.com/Daijunfan/Aexus-Reader/releases/tag/v3.12.1) 下载 `Aexus-Reader-cross-Windows-x64-setup.exe` 与 `SHA256SUMS-Windows-x64.txt`。
+2. 在 PowerShell 执行 `Get-FileHash .\Aexus-Reader-cross-Windows-x64-setup.exe -Algorithm SHA256`，与 Windows 校验文件中的值比对。
+3. 运行 NSIS 安装程序。程序通过 Microsoft Edge WebView2 显示界面。安装目录同时包含 `aexus-reader.exe` 与 `aexus-mind.exe`，可在该目录运行，也可将该目录加入 PATH。
 
 ---
 
@@ -162,7 +157,7 @@ npm run check:brand
 # 4. 启动本地开发模式
 npx tauri dev
 
-# 5. 构建正式跨平台安装包（macOS 生成 .app/.dmg，Windows 生成 .msi/.exe）与双 CLI
+# 5. 构建正式跨平台安装包（macOS 生成 .app，Windows 生成 NSIS .exe）与双 CLI
 npx tauri build
 cargo build --release --bin aexus-reader --bin aexus-mind
 ```

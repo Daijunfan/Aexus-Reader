@@ -1,157 +1,243 @@
 use crate::db::AexusDatabase;
-use crate::epub_engine::parse_epub;
+use crate::epub_engine::parse_epub_with_cover;
 use crate::models::{AexusDocument, DocumentFormat};
 use crate::pdf_engine::{generate_pdf_cover_thumbnail, inspect_pdf};
-use anyhow::{anyhow, Context, Result};
+use anyhow::{ensure, Context, Result};
+use std::fs;
 use std::path::Path;
 use uuid::Uuid;
 
-/// Imports a local file into Aexus Reader's managed storage (`ManagedDocuments/<docID>/`),
-/// extracts text into FTS5, and generates a native cover thumbnail when possible.
+mod media;
+mod text;
+
+pub use text::read_office_or_text;
+
+fn copy_original(source: &Path, destination: &Path) -> Result<()> {
+    let meta = fs::metadata(source)?;
+    if meta.is_file() {
+        ensure!(meta.len() > 0, "empty source file");
+        fs::copy(source, destination)?;
+        return Ok(());
+    }
+    ensure!(meta.is_dir(), "invalid source file");
+    let input = source.canonicalize()?;
+    let output_parent = destination
+        .parent()
+        .context("invalid package destination")?
+        .canonicalize()?;
+    ensure!(
+        !output_parent.starts_with(&input),
+        "managed destination lies inside source package"
+    );
+    fs::create_dir(destination)?;
+    for entry in walkdir::WalkDir::new(&input)
+        .min_depth(1)
+        .follow_links(false)
+    {
+        let entry = entry?;
+        let relative = entry.path().strip_prefix(&input)?;
+        let out = destination.join(relative);
+        if entry.file_type().is_dir() {
+            fs::create_dir(&out)?;
+        } else if entry.file_type().is_file() {
+            fs::copy(entry.path(), &out)?;
+        } else {
+            anyhow::bail!("document package contains an unsupported link or special entry");
+        }
+    }
+    Ok(())
+}
+
+/// Stage the retained source and any locally converted reading PDF before publishing the database record.
 pub fn import_local_document(
     db: &AexusDatabase,
     source_path: &Path,
     folder_id: Option<String>,
 ) -> Result<AexusDocument> {
-    if !source_path.exists() {
-        return Err(anyhow!("source file not found: {}", source_path.display()));
-    }
-    let file_name = source_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Untitled")
-        .to_string();
+    import_local_document_with_options(db,source_path,folder_id,None,&[],None)
+}
+
+pub fn import_local_document_with_options(
+    db:&AexusDatabase,source_path:&Path,folder_id:Option<String>,title:Option<&str>,
+    tags:&[String],study_id:Option<&str>,
+)->Result<AexusDocument>{
+    let requested_title=title.map(str::trim);
+    ensure!(requested_title.is_none_or(|s|!s.is_empty()),"document title cannot be empty");
+    let name = source_path.file_name().context("missing source filename")?;
     let ext = source_path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let title = source_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&file_name)
-        .to_string();
-    let format = DocumentFormat::detect_from_ext(&ext);
-    let doc_id = Uuid::new_v4().to_string().to_uppercase();
-
-    let managed_dir = db.managed_documents_dir().join(&doc_id);
-    std::fs::create_dir_all(&managed_dir)?;
-    let managed_path = managed_dir.join(&file_name);
-    std::fs::copy(source_path, &managed_path)
-        .with_context(|| format!("copy {} to managed library", source_path.display()))?;
-    let file_size = std::fs::metadata(&managed_path)?.len() as i64;
-
-    let mut doc = AexusDocument::new(
-        title.clone(),
-        managed_path.to_string_lossy().to_string(),
-        format,
-        1,
-        file_size,
+    let converted = crate::document_ops::requires_conversion(&ext);
+    let format = if converted {
+        DocumentFormat::Pdf
+    } else {
+        DocumentFormat::detect_from_ext(&ext)
+    };
+    ensure!(
+        converted || format != DocumentFormat::Pdf || ext == "pdf",
+        "unsupported document extension: {ext}"
     );
-    doc.id = doc_id.clone();
-    doc.original_file_path = Some(source_path.to_string_lossy().to_string());
-    doc.folder_id = folder_id;
-
+    if source_path.is_dir() {
+        ensure!(
+            matches!(ext.as_str(), "rtfd" | "pages" | "numbers" | "key"),
+            "not a document package"
+        );
+    }
+    let id = Uuid::new_v4().to_string().to_uppercase();
+    let root = db.managed_documents_dir();
+    fs::create_dir_all(&root)?;
+    let dir = root.join(&id);
+    fs::create_dir(&dir)?;
+    let cover = db.media_dir().join(format!("cover_{id}.png"));
+    let result = (|| -> Result<AexusDocument> {
+        let original = dir.join(name);
+        copy_original(source_path, &original)?;
+        let mut warnings = None;
+        let reading = if converted {
+            let pdf = dir.join("reader.pdf");
+            // Offline HTML resolves relative image paths at its original directory, just as a reader opening the source would.
+            let conversion_input = if matches!(ext.as_str(), "html" | "htm") {
+                source_path
+            } else {
+                &original
+            };
+            let report = crate::document_ops::convert_document(conversion_input, &pdf)?;
+            if matches!(ext.as_str(), "html" | "htm") {
+                ensure!(
+                    fs::read(source_path)? == fs::read(&original)?,
+                    "HTML source changed during import"
+                );
+            }
+            warnings = report
+                .get("warnings")
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()?;
+            pdf
+        } else {
+            original.clone()
+        };
+        let mut doc = AexusDocument::new(
+            source_path
+                .file_stem()
+                .context("missing document title")?
+                .to_string_lossy(),
+            reading.to_string_lossy(),
+            format,
+            1,
+            i64::try_from(fs::metadata(&reading)?.len())?,
+        );
+        doc.id = id.clone();
+        doc.folder_id = folder_id;
+        doc.conversion_warnings = warnings;
+        doc.original_file_path = Some(if converted {
+            original.to_string_lossy().into_owned()
+        } else {
+            source_path.to_string_lossy().into_owned()
+        });
+        if let Some(title)=requested_title {doc.title=title.to_owned();}
+        let pages = inspect_managed_document(db, &mut doc)?;
+        db.commit_import(&mut doc,&pages,tags,study_id)?;
+        Ok(doc)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(cover);
+        let _ = fs::remove_dir_all(dir);
+    }
+    result
+}
+/// Inspect a managed file independently of SQL so callers can commit document, pages and
+/// higher-level records together. Caller-supplied native IDs, titles and valid covers survive.
+pub(crate) fn inspect_managed_document(
+    db: &AexusDatabase,
+    doc: &mut AexusDocument,
+) -> Result<Vec<(i32, String, String)>> {
+    let file_path = std::path::PathBuf::from(&doc.file_path);
+    let path = file_path.as_path();
+    let ext = path
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let format = doc.format;
+    let has_cover = doc
+        .cover_image_path
+        .as_ref()
+        .is_some_and(|v| Path::new(v).is_file());
+    let cover_path = db.media_dir().join(format!("cover_{}.png", doc.id));
+    let mut pages = Vec::new();
     match format {
         DocumentFormat::Pdf => {
-            if let Ok((page_count, _infos, toc, texts)) = inspect_pdf(&managed_path) {
-                doc.page_count = page_count.max(1);
-                if !toc.is_empty() {
-                    doc.custom_toc = Some(toc);
-                }
-                for (i, t) in texts.iter().enumerate() {
-                    let _ = db.upsert_document_page(&doc.id, i as i32, &doc.title, t, "");
+            let (count, _, toc, texts) = inspect_pdf(&path)?;
+            doc.page_count = count;
+            if doc.custom_toc.is_none() && !toc.is_empty() {
+                doc.custom_toc = Some(toc);
+            }
+            for (index, value) in texts.into_iter().enumerate() {
+                if !value.is_empty() {
+                    pages.push((i32::try_from(index)?, doc.title.clone(), value));
                 }
             }
-            let cover_path = db.media_dir().join(format!("cover_{}.png", doc.id));
-            if generate_pdf_cover_thumbnail(&managed_path, &cover_path).is_ok() {
-                doc.cover_image_path = Some(cover_path.to_string_lossy().to_string());
+            if !has_cover && generate_pdf_cover_thumbnail(path, &cover_path).is_ok() {
+                doc.cover_image_path = Some(cover_path.to_string_lossy().into_owned());
             }
         }
         DocumentFormat::Epub => {
-            if let Ok(parsed) = parse_epub(&managed_path) {
-                if !parsed.title.is_empty() {
-                    doc.title = parsed.title;
-                }
-                doc.page_count = parsed.chapters.len().max(1) as i32;
-                doc.custom_toc = Some(parsed.toc);
-                for ch in &parsed.chapters {
-                    let _ = db.upsert_document_page(
-                        &doc.id,
-                        ch.index,
-                        &format!("{} · {}", doc.title, ch.title),
-                        &ch.plain_text,
-                        "",
-                    );
-                }
+            let (publication, cover) = parse_epub_with_cover(&path)?;
+            doc.page_count = i32::try_from(publication.chapters.len())?;
+            if doc.title.is_empty() && !publication.title.trim().is_empty() {
+                doc.title = publication.title;
+            }
+            if doc.custom_toc.is_none() {
+                doc.custom_toc = Some(publication.toc);
+            }
+            for chapter in publication.chapters {
+                pages.push((
+                    chapter.index,
+                    format!("{} · {}", doc.title, chapter.title),
+                    chapter.plain_text,
+                ));
+            }
+            if let Some(image) = cover
+                .filter(|_| !has_cover)
+                .and_then(|bytes| image::load_from_memory(&bytes).ok())
+            {
+                fs::create_dir_all(db.media_dir())?;
+                image.thumbnail(320, 440).save(&cover_path)?;
+                doc.cover_image_path = Some(cover_path.to_string_lossy().into_owned());
             }
         }
         DocumentFormat::Markdown => {
-            let text = read_office_or_text(&managed_path, &ext)?;
-            let sections = (text.len() / 2400).max(1) as i32;
-            doc.page_count = sections;
-            let _ = db.upsert_document_page(&doc.id, 0, &doc.title, &text, "");
+            let value = read_office_or_text(&path, &ext)?;
+            // A reflowable source is one logical page unless it includes explicit form feeds.
+            let sections: Vec<_> = value.split('\u{c}').collect();
+            doc.page_count = i32::try_from(sections.len())?;
+            for (index, part) in sections.into_iter().enumerate() {
+                pages.push((i32::try_from(index)?, doc.title.clone(), part.to_string()));
+            }
         }
         DocumentFormat::Image => {
-            doc.page_count = 1;
-            doc.cover_image_path = Some(managed_path.to_string_lossy().to_string());
-        }
-        DocumentFormat::Media => {
-            doc.page_count = 1;
-            doc.media_info = Some(crate::models::MediaDocumentInfo {
-                duration_ms: 0,
-                has_video: matches!(ext.as_str(), "mp4" | "mov" | "m4v" | "webm"),
-                mime_type: Some(match ext.as_str() {
-                    "mp3" => "audio/mpeg",
-                    "m4a" => "audio/mp4",
-                    "wav" => "audio/wav",
-                    "mov" => "video/quicktime",
-                    _ => "video/mp4",
+            if matches!(ext.as_str(), "heic" | "heif") {
+                let img = crate::document_ops::read_image(path)?;
+                ensure!(img.width() > 0 && img.height() > 0, "empty image");
+                if !has_cover {
+                    fs::create_dir_all(db.media_dir())?;
+                    img.thumbnail(320, 440).save(&cover_path)?;
+                    doc.cover_image_path = Some(cover_path.to_string_lossy().into_owned());
                 }
-                .to_string()),
-            });
-        }
-    }
-
-    db.upsert_document(&doc)?;
-    Ok(doc)
-}
-
-/// Extracts readable text from Markdown/TXT/HTML/RTF/DOCX/PPTX/XLSX for universal reading & FTS5 indexing.
-pub fn read_office_or_text(path: &Path, ext: &str) -> Result<String> {
-    match ext {
-        "docx" | "pptx" | "xlsx" => extract_ooxml_text(path),
-        _ => Ok(std::fs::read_to_string(path)
-            .unwrap_or_else(|_| String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).to_string())),
-    }
-}
-
-fn extract_ooxml_text(path: &Path) -> Result<String> {
-    use std::io::Read;
-    let f = std::fs::File::open(path)?;
-    let mut archive = zip::ZipArchive::new(f)?;
-    let tag_re = regex::Regex::new(r"<[^>]+>").unwrap();
-    let mut parts = Vec::new();
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        let name = entry.name().to_string();
-        if (name.starts_with("word/document")
-            || name.starts_with("ppt/slides/slide")
-            || name.starts_with("xl/sharedStrings"))
-            && name.ends_with(".xml")
-        {
-            let mut xml = String::new();
-            if entry.read_to_string(&mut xml).is_ok() {
-                let plain = tag_re
-                    .replace_all(&xml, " ")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if !plain.is_empty() {
-                    parts.push(plain);
+            } else {
+                let (w, h) = image::image_dimensions(path)
+                    .context("read image dimensions or unsupported image codec")?;
+                ensure!(w > 0 && h > 0, "empty image");
+                if !has_cover {
+                    doc.cover_image_path = Some(path.to_string_lossy().into_owned());
                 }
             }
         }
+        DocumentFormat::Media => {
+            doc.media_info = media::inspect(&path, &ext)?;
+        }
     }
-    Ok(parts.join("\n\n"))
+    Ok(pages)
 }

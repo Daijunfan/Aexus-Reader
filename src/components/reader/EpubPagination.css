@@ -1,0 +1,8 @@
+.ar-page-stack.ar-epub-spread{display:block;width:100%;min-height:100%}
+.ar-page-stack.ar-epub-spread>.ar-reader-sheet{width:100%;overflow:visible}
+.ar-epub-spread .ar-reader-page.ar-epub-flow{width:var(--epub-flow-width,100%);height:var(--epub-port-height,100%);overflow:visible;
+  background:repeating-linear-gradient(90deg,var(--reader-paper-bg) 0, var(--reader-paper-bg) calc(var(--epub-port-width)/2 - 2px),var(--divider) calc(var(--epub-port-width)/2 - 1px),var(--reader-paper-bg) calc(var(--epub-port-width)/2))}
+.ar-epub-flow>.ar-reader-article{width:var(--epub-port-width);height:var(--epub-port-height);max-width:none;min-height:0;
+  margin:0;column-count:2;column-gap:var(--epub-column-gap);column-fill:auto;overflow:visible}
+.ar-epub-flow .ar-reader-article :is(img,table,figure,pre){break-inside:avoid;max-height:calc(var(--epub-port-height) - 80px);object-fit:contain}
+.ar-epub-leaf{pointer-events:none;position:absolute;inset-block:0}
