@@ -1,0 +1,24 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Rust / Cargo
+/target/
+**/target/
+*.rs.bk
+
+# Node / Frontend / Tauri
+node_modules/
+dist/
+build/
+.vite/
+src-tauri/target/
+src-tauri/gen/
+
+# Local test databases & logs
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
