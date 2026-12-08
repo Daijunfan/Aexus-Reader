@@ -108,9 +108,9 @@ export async function verifyLiveCode(page, readWorkbook) {
     await eventually(async () => (await currentRoot()).title === root.title && (await readSource()) === original, "Source undo failed");
     await editor.press(mod + "+Shift+z");
     await eventually(async () => (await currentRoot()).title === title && (await readSource()) === canonical, "Source redo failed");
-    await page.getByRole("button", {name: /^MMD$/}).click();
+    await page.getByRole("group", {name: /^(代码语言|Code language)$/}).getByTitle("Mermaid",{exact:true}).click();
     await eventually(async () => (await readSource()) === mermaid && mermaid.includes(title), "Mermaid lost the edited root");
-    await page.getByRole("button", {name: /^MD$/}).click();
+    await page.getByRole("group", {name: /^(代码语言|Code language)$/}).getByTitle("Markdown",{exact:true}).click();
     await eventually(async () => (await readSource()) === canonical, "Markdown did not round-trip");
     const spanBox = await editor.evaluate(el => {
       const heading = [...el.querySelectorAll(".lc-line")].find(line => line.textContent.trimStart().startsWith("# "));

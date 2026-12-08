@@ -26,6 +26,8 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Verify embedded document sizes after Windows checkout
         shell: pwsh
         run: |
@@ -113,43 +115,25 @@ jobs:
               $g = Get-Content -Raw -LiteralPath $bounds | ConvertFrom-Json
               if ($g.scene -ne $scene -or $g.mode -ne 'code' -or $g.geometry.namedElements.'livecode.pane'.width -le 0 -or $g.geometry.namedElements.canvas.width -le 0 -or $g.topicCount -lt 1 -or $g.pixelWidth -ne 2640 -or $g.pixelHeight -ne 1680 -or $g.imageSHA256 -ne (Get-FileHash $png -Algorithm SHA256).Hash) { throw "Invalid installed scene receipt: $scene" }
             }
-            $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
-            $listener.Start()
-            $debugPort = $listener.LocalEndpoint.Port
-            $listener.Stop()
-            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$debugPort --remote-debugging-address=127.0.0.1"
-            $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'aexus-webview-test-profile'
-            $desktop = Start-Process -FilePath (Join-Path $install 'aexus-reader-app.exe') -ArgumentList '--smoke-test-hidden' -PassThru
-            try {
-              $ready = $false
-              for ($attempt = 0; $attempt -lt 15; $attempt++) {
-                if ($desktop.HasExited) { throw "Installed desktop exited with $($desktop.ExitCode)" }
-                $reply = & (Join-Path $install 'aexus-reader.exe') app ping --json 2>$null
-                if ($LASTEXITCODE -eq 0) {
-                  $state = ($reply -join [Environment]::NewLine) | ConvertFrom-Json
-                  if ($state.activeRoute.kind -eq 'library') { $ready = $true; break }
-                }
-                Start-Sleep -Seconds 2
-              }
-              if (!$ready) { throw 'Installed WebView2 did not acknowledge the library route' }
-              $opened = (& $reader app open --studyset $study.id --json | Out-String) | ConvertFrom-Json
-              if ($LASTEXITCODE -ne 0 -or $opened.activeStudySetID -ne $study.id) { throw 'Installed WebView2 failed to open the selected study' }
-              $rendered = $false
-              for ($attempt = 0; $attempt -lt 12; $attempt++) {
-                $reply = & $reader reader viewport --json 2>$null
-                if ($LASTEXITCODE -eq 0) {
-                  $view = (($reply -join [Environment]::NewLine) | ConvertFrom-Json).viewport
-                  if ($view.source -eq 'renderer' -and $view.format -eq 'pdf' -and $view.pageCount -gt 1 -and $view.viewportWidth -gt 0) { $rendered = $true; break }
-                }
-                Start-Sleep -Seconds 1
-              }
-              if (!$rendered) { throw 'The installed WebView2 did not display a page rendered by the bundled PDFium DLL' }
-              $driver = Join-Path $env:GITHUB_WORKSPACE 'scripts/verify-live-code.mjs'
-              & node $driver "http://127.0.0.1:$debugPort" $env:AEXUS_READER_DB $study.id
-              if ($LASTEXITCODE -ne 0) { throw 'Installed WebView2 failed the editor input and SQLite round-trip check' }
-            } finally {
-              if (!$desktop.HasExited) { Stop-Process -Id $desktop.Id -Force; $desktop.WaitForExit() }
+            # WebView2 restricts remote debugging in elevated hosts. Exercise the
+            # installed binary at the same integrity level as an ordinary user.
+            $gsudo = Get-Command gsudo.exe -ErrorAction SilentlyContinue
+            if (!$gsudo) {
+              choco install gsudo --yes --no-progress
+              if ($LASTEXITCODE -ne 0) { throw 'Could not install the standard-user process launcher' }
+              $gsudo = Get-Command gsudo.exe -ErrorAction Stop
             }
+            $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $scope = Split-Path -Parent $env:AEXUS_READER_DB
+            icacls $scope /grant "*${sid}:(OI)(CI)M" /T /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not grant the runner account access to its test database' }
+            icacls $install /grant "*${sid}:(OI)(CI)RX" /T /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not read the test installation as the runner account' }
+            $smoke = Join-Path $env:GITHUB_WORKSPACE 'scripts/verify-installed-reader.ps1'
+            $pwshPath = (Get-Process -Id $PID).Path
+            $nodePath = (Get-Command node.exe).Source
+            & $gsudo.Source --integrity Medium --wait $pwshPath -NoProfile -NonInteractive -File $smoke -install $install -database $env:AEXUS_READER_DB -studyID $study.id -nodePath $nodePath
+            if ($LASTEXITCODE -ne 0) { throw 'Installed standard-user desktop and editor verification failed' }
           } finally { Pop-Location }
           $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $stage $name)).Hash.ToLowerInvariant()
           "$hash  $name" | Set-Content -Encoding ascii (Join-Path $stage 'SHA256SUMS-Windows-x64.txt')
