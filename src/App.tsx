@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { useAexusStore } from "./store/useAexusStore";
-import { THEME_OPTIONS } from "./types/aexus";
+import { THEME_OPTIONS, type ThemePreset } from "./types/aexus";
 import { LibraryWorkspace } from "./components/library/LibraryWorkspace";
 import { StudyWorkspace } from "./components/study/StudyWorkspace";
 import { DocumentWorkspace } from "./components/reader/DocumentWorkspace";
@@ -24,6 +25,43 @@ export const App: React.FC = () => {
   useEffect(() => {
     bootstrap();
   }, [bootstrap]);
+
+  // Listen to native macOS / Windows menu bar commands from Tauri backend
+  useEffect(() => {
+    const hasTauri = typeof window !== "undefined" && Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+    if (!hasTauri) return;
+    let unlisten: (() => void) | null = null;
+    listen<string>("aexus://menu", (event) => {
+      const id = event.payload;
+      if (id === "nav.documents") setRoute({ kind: "library", section: "documents" });
+      else if (id === "nav.study_sets") setRoute({ kind: "library", section: "studySets" });
+      else if (id === "nav.review") setRoute({ kind: "library", section: "review" });
+      else if (id === "nav.versions") setRoute({ kind: "library", section: "versions" });
+      else if (id === "nav.backup") setRoute({ kind: "library", section: "backup" });
+      else if (id === "search.omni") setShowOmniSearch(true);
+      else if (id === "help.shortcuts") setShowShortcuts(true);
+      else if (id === "review.start_all") setRoute({ kind: "review", studySetId: null });
+      else if (id.startsWith("theme.")) {
+        const key = id.slice("theme.".length);
+        if (key === "cycle") {
+          const cur = useAexusStore.getState().theme;
+          const idx = THEME_OPTIONS.findIndex((o) => o.preset === cur);
+          setTheme(THEME_OPTIONS[(idx + 1) % THEME_OPTIONS.length].preset);
+        } else {
+          setTheme(key as ThemePreset);
+        }
+      } else {
+        window.dispatchEvent(new CustomEvent("aexus-menu-action", { detail: id }));
+      }
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [setRoute, setTheme, setShowOmniSearch, setShowShortcuts]);
 
   // Global cross-platform keyboard shortcuts (macOS Cmd / Windows Ctrl)
   useEffect(() => {
@@ -51,6 +89,15 @@ export const App: React.FC = () => {
       } else if (key === "3") {
         e.preventDefault();
         setRoute({ kind: "library", section: "review" });
+      } else if (key === "4") {
+        e.preventDefault();
+        setRoute({ kind: "library", section: "versions" });
+      } else if (key === "5") {
+        e.preventDefault();
+        setRoute({ kind: "library", section: "backup" });
+      } else if (key === "\\") {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("aexus-menu-action", { detail: "view.toggle_sidebar" }));
       }
     };
     window.addEventListener("keydown", onKeyDown);

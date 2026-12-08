@@ -61,6 +61,24 @@ export const LibraryWorkspace: React.FC = () => {
   const [selectMode, setSelectMode] = useState(false);
   const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(new Set());
   const [coverDataUrls, setCoverDataUrls] = useState<Record<string, string>>({});
+  const [mdPreviews, setMdPreviews] = useState<Record<string, { title: string; body: string }>>({});
+  const [foldersExpanded, setFoldersExpanded] = useState(true);
+  const [recentExpanded, setRecentExpanded] = useState(true);
+  const [tagsExpanded, setTagsExpanded] = useState(true);
+  const [showSidebarMenu, setShowSidebarMenu] = useState(false);
+  const [showDisplayMenu, setShowDisplayMenu] = useState(false);
+  const [showFormatMenu, setShowFormatMenu] = useState(false);
+  const [viewStyle, setViewStyle] = useState<"grid" | "list">("grid");
+  const [recentOpenedStudyIds, setRecentOpenedStudyIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem("aexus_recent_studies");
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [openCardMenuId, setOpenCardMenuId] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ kind: "folder" | "doc"; id: string; name: string } | null>(null);
 
   // Modals
   const [showNewFolder, setShowNewFolder] = useState(false);
@@ -91,8 +109,27 @@ export const LibraryWorkspace: React.FC = () => {
   const trashedDocs = useMemo(() => documents.filter((d) => d.isTrashed), [documents]);
   const activeStudies = useMemo(() => studySets.filter((s) => !s.isTrashed), [studySets]);
   const trashedStudies = useMemo(() => studySets.filter((s) => s.isTrashed), [studySets]);
+  const recentOpenedStudies = useMemo(
+    () =>
+      recentOpenedStudyIds
+        .map((id) => activeStudies.find((s) => s.id === id))
+        .filter((s): s is NonNullable<typeof s> => Boolean(s))
+        .slice(0, 3),
+    [recentOpenedStudyIds, activeStudies]
+  );
 
-  // Load real cover PNG previews lazily
+  const openStudySet = (id: string) => {
+    setRecentOpenedStudyIds((prev) => {
+      const next = [id, ...prev.filter((x) => x !== id)].slice(0, 5);
+      try {
+        localStorage.setItem("aexus_recent_studies", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    setRoute({ kind: "study", studySetId: id });
+  };
+
+  // Load real cover PNG previews & miniature Markdown text previews lazily (1:1 parity with LibraryCoverCache.swift)
   useEffect(() => {
     let cancelled = false;
     activeDocs.forEach((doc) => {
@@ -103,6 +140,23 @@ export const LibraryWorkspace: React.FC = () => {
             if (!cancelled) {
               setCoverDataUrls((prev) => ({ ...prev, [doc.id]: url }));
             }
+          })
+          .catch(() => {});
+      }
+      if (doc.format === "markdown" && !mdPreviews[doc.id]) {
+        api
+          .getMarkdownContent(doc.id)
+          .then((raw) => {
+            if (cancelled) return;
+            const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+            const firstHeading = lines[0]?.replace(/^#+\s*/, "") || doc.title;
+            const body = lines
+              .slice(1)
+              .join(" ")
+              .replace(/[#>*`$\\]/g, "")
+              .replace(/\s+/g, " ")
+              .slice(0, 260);
+            setMdPreviews((prev) => ({ ...prev, [doc.id]: { title: firstHeading, body } }));
           })
           .catch(() => {});
       }
@@ -282,64 +336,192 @@ export const LibraryWorkspace: React.FC = () => {
               : "回收站";
 
   const isMac = platform === "macos";
+  const safeTopHeight = isMac ? 32 : 0;
+  const trashTotalCount = trashedDocs.length + trashedStudies.length;
+
+  useEffect(() => {
+    const onMenu = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (id === "view.toggle_sidebar") setSidebarOpen((v) => !v);
+      else if (id === "file.new_folder") setShowNewFolder(true);
+      else if (id === "file.new_notebook") setShowNewNotebook(true);
+      else if (id === "file.new_study") {
+        setNewStudyTitle("");
+        setNewStudyDocIds(activeDocs.slice(0, 1).map((d) => d.id));
+        setShowNewStudy(true);
+      } else if (id === "file.import_docs" || id === "file.import_pkg") {
+        handleImportFile();
+      }
+    };
+    window.addEventListener("aexus-menu-action", onMenu);
+    return () => window.removeEventListener("aexus-menu-action", onMenu);
+  });
+
+  const closeAllMenus = () => {
+    if (showThemeMenu) setShowThemeMenu(false);
+    if (showSidebarMenu) setShowSidebarMenu(false);
+    if (showDisplayMenu) setShowDisplayMenu(false);
+    if (showFormatMenu) setShowFormatMenu(false);
+    if (showCreateMenu) setShowCreateMenu(false);
+    if (openCardMenuId) setOpenCardMenuId(null);
+  };
 
   return (
-    <div style={{ display: "flex", width: "100%", height: "100%", background: "var(--shelf-bg)" }} onClick={() => showThemeMenu && setShowThemeMenu(false)}>
+    <div style={{ display: "flex", width: "100%", height: "100%", background: "var(--shelf-bg)" }} onClick={closeAllMenus}>
       {showThemeMenu && <ThemePopover onClose={() => setShowThemeMenu(false)} />}
 
-      {/* Left Sidebar (256px, exact match with library-home.png) */}
+      {/* Left Sidebar (280px, exact 1:1 pixel match with LibrarySidebarView.swift & LibraryChromeTokens) */}
       {sidebarOpen && (
         <aside
           style={{
-            width: 256,
+            width: 280,
             flexShrink: 0,
             background: "var(--sidebar-bg)",
-            borderRight: "1px solid var(--divider)",
+            borderRight: "0.5px solid var(--divider)",
             display: "flex",
             flexDirection: "column",
             height: "100%",
+            position: "relative",
           }}
         >
-          {/* Top macOS traffic-light clearance + sidebar controls */}
+          {/* Native Traffic Light Safe Rail (32px on macOS) + 32px Sidebar Control Row */}
           <div
-            data-tauri-drag-region
             style={{
-              height: isMac ? 42 : 38,
-              paddingTop: isMac ? 10 : 0,
-              paddingLeft: isMac ? 76 : 12,
-              paddingRight: 12,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
               flexShrink: 0,
+              background: "var(--sidebar-bg)",
+              borderBottom: "0.5px solid var(--divider)",
             }}
           >
-            <button
-              className="icon-btn"
-              title="收起侧栏"
-              onClick={() => setSidebarOpen(false)}
-            >
-              <PanelLeft size={16} />
-            </button>
-            <button
-              className="icon-btn"
-              title="护眼主题与设置"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowThemeMenu((v) => !v);
+            {safeTopHeight > 0 && (
+              <div data-tauri-drag-region style={{ height: safeTopHeight, width: "100%" }} />
+            )}
+            <div
+              data-tauri-drag-region
+              style={{
+                height: 32,
+                padding: "0 12px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                position: "relative",
               }}
             >
-              <Menu size={16} />
-            </button>
+              <button
+                className="icon-btn"
+                style={{ width: 30, height: 28 }}
+                title="收起边栏"
+                onClick={() => setSidebarOpen(false)}
+              >
+                <PanelLeft size={18} strokeWidth={1.5} />
+              </button>
+              <button
+                className="icon-btn"
+                style={{ width: 28, height: 28 }}
+                title="书库菜单"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowSidebarMenu((v) => !v);
+                  setShowThemeMenu(false);
+                }}
+              >
+                <Menu size={18} strokeWidth={1.5} />
+              </button>
+
+              {showSidebarMenu && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    position: "absolute",
+                    top: 34,
+                    right: 10,
+                    width: 210,
+                    background: "var(--card-elevated)",
+                    border: "0.5px solid var(--card-border)",
+                    borderRadius: 10,
+                    boxShadow: "var(--shadow-popover)",
+                    padding: 6,
+                    zIndex: 700,
+                  }}
+                >
+                  <button
+                    onClick={() => {
+                      setShowSidebarMenu(false);
+                      setNewStudyTitle("");
+                      setNewStudyDocIds(activeDocs.slice(0, 1).map((d) => d.id));
+                      setShowNewStudy(true);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12.5, display: "flex", alignItems: "center", gap: 8 }}
+                  >
+                    <Network size={14} color="var(--secondary-text)" /> 新建学习集…
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowSidebarMenu(false);
+                      handleImportFile();
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12.5, display: "flex", alignItems: "center", gap: 8 }}
+                  >
+                    <Upload size={14} color="var(--secondary-text)" /> 导入本地文档…
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowSidebarMenu(false);
+                      setShowNewNotebook(true);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12.5, display: "flex", alignItems: "center", gap: 8 }}
+                  >
+                    <Sparkles size={14} color="var(--secondary-text)" /> 新建空白笔记本…
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowSidebarMenu(false);
+                      setShowNewFolder(true);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12.5, display: "flex", alignItems: "center", gap: 8 }}
+                  >
+                    <FolderPlus size={14} color="var(--secondary-text)" /> 新建文件夹…
+                  </button>
+                  <div style={{ height: 0.5, background: "var(--divider)", margin: "5px 4px" }} />
+                  <button
+                    onClick={() => {
+                      setShowSidebarMenu(false);
+                      setRoute({ kind: "library", section: "trash" });
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12.5, display: "flex", alignItems: "center", gap: 8 }}
+                  >
+                    <Trash2 size={14} color="var(--secondary-text)" /> 回收站 {trashTotalCount > 0 ? `(${trashTotalCount})` : ""}
+                  </button>
+                  <div style={{ height: 0.5, background: "var(--divider)", margin: "5px 4px" }} />
+                  <button
+                    onClick={() => {
+                      setShowSidebarMenu(false);
+                      setShowThemeMenu(true);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12.5, display: "flex", alignItems: "center", gap: 8 }}
+                  >
+                    <Sparkles size={14} color="var(--accent)" /> 界面主题与设置…
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowSidebarMenu(false);
+                      setShowShortcuts(true);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12.5, display: "flex", alignItems: "center", justifyContent: "space-between" }}
+                  >
+                    <span>快捷键指南</span>
+                    <span style={{ fontSize: 11, color: "var(--muted-text)" }}>⌘/</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Scrollable navigation sections */}
-          <div style={{ flex: 1, overflowY: "auto", padding: "6px 10px 16px" }}>
-            <SidebarSectionLabel label="学习集" />
+          {/* Scrollable navigation sections (full-bleed edge-to-edge rows, zero counts on primary/utility rows) */}
+          <div style={{ flex: 1, overflowY: "auto", padding: "18px 0 16px" }}>
+            <SidebarSectionLabel label="学习集" style={{ marginBottom: 12 }} />
             <SidebarItem
-              icon={<Network size={15} />}
+              icon={<Network size={16.5} strokeWidth={1.6} />}
               label="学习集库"
-              badge={activeStudies.length}
               active={section === "studySets"}
               onClick={() => {
                 setActiveFolderId(null);
@@ -348,41 +530,62 @@ export const LibraryWorkspace: React.FC = () => {
               }}
             />
 
-            <div style={{ marginTop: 6, marginBottom: 10 }}>
-              <div style={{ fontSize: 11, color: "var(--muted-text)", padding: "4px 10px", display: "flex", alignItems: "center", gap: 4 }}>
-                <ChevronDown size={11} /> 最近
-              </div>
-              {activeStudies.slice(0, 4).map((st) => (
+            {recentOpenedStudies.length > 0 && (
+              <div style={{ marginTop: 8 }}>
                 <button
-                  key={st.id}
-                  onClick={() => setRoute({ kind: "study", studySetId: st.id })}
+                  onClick={() => setRecentExpanded((v) => !v)}
                   style={{
                     width: "100%",
+                    height: 40,
+                    padding: "0 20px",
                     display: "flex",
                     alignItems: "center",
                     gap: 8,
-                    padding: "6px 12px",
-                    borderRadius: 7,
-                    fontSize: 12.5,
+                    fontSize: 15,
                     color: "var(--primary-text)",
                     textAlign: "left",
                   }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "var(--hover-fill)")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                 >
-                  <BookOpen size={13} color="var(--secondary-text)" style={{ flexShrink: 0 }} />
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {st.title}
-                  </span>
+                  <ChevronDown
+                    size={12}
+                    color="var(--secondary-text)"
+                    style={{ transform: recentExpanded ? "rotate(0deg)" : "rotate(-90deg)", transition: "transform 140ms" }}
+                  />
+                  <span>最近</span>
                 </button>
-              ))}
-            </div>
+                {recentExpanded &&
+                  recentOpenedStudies.map((st) => (
+                    <button
+                      key={st.id}
+                      onClick={() => openStudySet(st.id)}
+                      style={{
+                        width: "100%",
+                        height: 40,
+                        paddingLeft: 32,
+                        paddingRight: 20,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        fontSize: 14,
+                        color: "var(--primary-text)",
+                        textAlign: "left",
+                      }}
+                      onMouseEnter={(e) => (e.currentTarget.style.background = "var(--hover-fill)")}
+                      onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+                    >
+                      <BookOpen size={15} color="var(--secondary-text)" style={{ flexShrink: 0 }} />
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {st.title}
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            )}
 
-            <SidebarSectionLabel label="文档" />
+            <SidebarSectionLabel label="文档" style={{ marginTop: 36 }} />
             <SidebarItem
-              icon={<BookOpen size={15} />}
+              icon={<BookOpen size={16.5} strokeWidth={1.6} />}
               label="分类"
-              badge={activeDocs.length}
               active={section === "documents" && !activeFolderId && !activeTag}
               onClick={() => {
                 setActiveFolderId(null);
@@ -391,154 +594,294 @@ export const LibraryWorkspace: React.FC = () => {
               }}
             />
 
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 10px 4px" }}>
-              <span style={{ fontSize: 11.5, color: "var(--secondary-text)", fontWeight: 500, display: "flex", alignItems: "center", gap: 4 }}>
-                <ChevronDown size={11} /> 文件夹
-              </span>
+            <div
+              style={{
+                height: 40,
+                padding: "0 20px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
               <button
-                className="icon-btn"
-                style={{ width: 22, height: 22 }}
-                title="新建文件夹"
-                onClick={() => setShowNewFolder(true)}
+                onClick={() => setFoldersExpanded((v) => !v)}
+                style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15, color: "var(--primary-text)" }}
               >
-                <Plus size={13} />
+                <ChevronDown
+                  size={12}
+                  color="var(--secondary-text)"
+                  style={{ transform: foldersExpanded ? "rotate(0deg)" : "rotate(-90deg)", transition: "transform 140ms" }}
+                />
+                <span>文件夹</span>
               </button>
-            </div>
-            {folders.map((f) => (
-              <SidebarItem
-                key={f.id}
-                icon={<Folder size={14} />}
-                label={f.name}
-                active={section === "documents" && activeFolderId === f.id}
-                onClick={() => {
-                  setActiveFolderId(f.id);
-                  setRoute({ kind: "library", section: "documents" });
-                }}
-              />
-            ))}
-
-            <SidebarSectionLabel label="复习" style={{ marginTop: 12 }} />
-            <SidebarItem
-              icon={<Layers size={15} />}
-              label="复习卡片组"
-              badge={stats?.dueFlashcardCount}
-              active={section === "review"}
-              onClick={() => setRoute({ kind: "library", section: "review" })}
-            />
-
-            <div style={{ height: 1, background: "var(--divider)", margin: "10px 8px" }} />
-
-            <SidebarItem
-              icon={<History size={15} />}
-              label="版本库"
-              badge={stats?.versionCount}
-              active={section === "versions"}
-              onClick={() => setRoute({ kind: "library", section: "versions" })}
-            />
-            <SidebarItem
-              icon={<HardDriveDownload size={15} />}
-              label="备份与恢复"
-              active={section === "backup"}
-              onClick={() => setRoute({ kind: "library", section: "backup" })}
-            />
-            <SidebarItem
-              icon={<Trash2 size={15} />}
-              label="回收站"
-              badge={trashedDocs.length > 0 ? trashedDocs.length : undefined}
-              active={section === "trash"}
-              onClick={() => setRoute({ kind: "library", section: "trash" })}
-            />
-
-            {/* Tags section */}
-            <div style={{ marginTop: 14 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 10px" }}>
-                <span style={{ fontSize: 11.5, color: "var(--muted-text)", fontWeight: 500 }}>标签</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <button
+                  className="icon-btn"
+                  style={{ width: 22, height: 22 }}
+                  title="新建文件夹"
+                  onClick={() => setShowNewFolder(true)}
+                >
+                  <Plus size={13} />
+                </button>
+                <button
+                  className="icon-btn"
+                  style={{ width: 24, height: 26 }}
+                  title="展开 / 折叠文件夹"
+                  onClick={() => setFoldersExpanded((v) => !v)}
+                >
+                  <MoreHorizontal size={14} />
+                </button>
               </div>
-              {sortedTags.map(([tag, count]) => (
+            </div>
+            {foldersExpanded &&
+              folders.map((f) => (
                 <SidebarItem
-                  key={tag}
-                  icon={<Hash size={13} />}
-                  label={tag}
-                  badge={count}
-                  active={section === "documents" && activeTag === tag}
+                  key={f.id}
+                  icon={<Folder size={15} strokeWidth={1.55} />}
+                  label={f.name}
+                  indent={32}
+                  subRow
+                  active={section === "documents" && activeFolderId === f.id}
                   onClick={() => {
-                    setActiveTag(tag);
+                    setActiveFolderId(f.id);
                     setRoute({ kind: "library", section: "documents" });
                   }}
                 />
               ))}
+
+            <SidebarSectionLabel label="复习" style={{ marginTop: 20 }} />
+            <SidebarItem
+              icon={<Layers size={16.5} strokeWidth={1.6} />}
+              label="复习卡片组"
+              active={section === "review"}
+              onClick={() => setRoute({ kind: "library", section: "review" })}
+            />
+
+            <div style={{ height: 0.5, background: "var(--divider)", margin: "8px 22px" }} />
+
+            <SidebarItem
+              icon={<History size={15} strokeWidth={1.55} />}
+              label="版本库"
+              active={section === "versions"}
+              onClick={() => setRoute({ kind: "library", section: "versions" })}
+            />
+            <SidebarItem
+              icon={<HardDriveDownload size={15} strokeWidth={1.55} />}
+              label="备份与恢复"
+              active={section === "backup"}
+              onClick={() => setRoute({ kind: "library", section: "backup" })}
+            />
+
+            {/* Collapsible Tags section (only section displaying right-aligned monospaced counts!) */}
+            <div style={{ marginTop: 24 }}>
+              <div
+                style={{
+                  height: 24,
+                  padding: "0 22px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  marginBottom: 4,
+                }}
+              >
+                <button
+                  onClick={() => setTagsExpanded((v) => !v)}
+                  style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 15, fontWeight: 600, color: "var(--secondary-text)" }}
+                >
+                  <ChevronDown
+                    size={11}
+                    style={{ transform: tagsExpanded ? "rotate(0deg)" : "rotate(-90deg)", transition: "transform 140ms" }}
+                  />
+                  <span>标签</span>
+                </button>
+                <button
+                  className="icon-btn"
+                  style={{ width: 22, height: 22 }}
+                  title="新建标签筛选"
+                  onClick={() => setShowOmniSearch(true)}
+                >
+                  <Plus size={12.5} />
+                </button>
+              </div>
+              {tagsExpanded &&
+                sortedTags.map(([tag, count]) => (
+                  <SidebarItem
+                    key={tag}
+                    icon={<Hash size={14} strokeWidth={1.6} />}
+                    label={tag}
+                    badge={count}
+                    tagRow
+                    active={section === "documents" && activeTag === tag}
+                    onClick={() => {
+                      setActiveTag(tag);
+                      setRoute({ kind: "library", section: "documents" });
+                    }}
+                  />
+                ))}
             </div>
           </div>
+
+          {/* Trash pinned at bottom ONLY when trash has items or currently viewing trash (matches LibrarySidebarView.swift:227) */}
+          {(section === "trash" || trashTotalCount > 0) && (
+            <div style={{ flexShrink: 0, background: "var(--sidebar-bg)" }}>
+              <div style={{ height: 0.5, background: "var(--divider)", margin: "0 22px" }} />
+              <div style={{ padding: "4px 0" }}>
+                <SidebarItem
+                  icon={<Trash2 size={15} />}
+                  label="回收站"
+                  badge={trashTotalCount > 0 ? trashTotalCount : undefined}
+                  active={section === "trash"}
+                  onClick={() => setRoute({ kind: "library", section: "trash" })}
+                />
+              </div>
+            </div>
+          )}
         </aside>
       )}
 
       {/* Main Content Stage */}
-      <main style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, height: "100%" }}>
-        {/* Row 1: Window Header */}
+      <main style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, height: "100%", background: "var(--shelf-bg)" }}>
+        {/* Row 1: Top Mode Header (32px safe rail + 32px header row = 64px on macOS, bottom hairline inset 28px) */}
         <header
-          data-tauri-drag-region
           style={{
-            height: 44,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "0 20px",
             flexShrink: 0,
+            background: "var(--shelf-bg)",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 6, width: 120 }}>
-            {!sidebarOpen && (
-              <>
-                <button className="icon-btn" onClick={() => setSidebarOpen(true)} title="展开侧栏">
-                  <PanelLeft size={16} />
+          {safeTopHeight > 0 && (
+            <div data-tauri-drag-region style={{ height: safeTopHeight, width: "100%" }} />
+          )}
+          <div
+            data-tauri-drag-region
+            style={{
+              height: 32,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              padding: "0 28px",
+              position: "relative",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 6, width: 100 }}>
+              {!sidebarOpen && (
+                <button className="icon-btn" style={{ width: 28, height: 28 }} onClick={() => setSidebarOpen(true)} title="展开边栏">
+                  <PanelLeft size={18} strokeWidth={1.5} />
                 </button>
-                <button
-                  className="icon-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowThemeMenu((v) => !v);
+              )}
+            </div>
+            <div style={{ fontSize: 16, fontWeight: 500, color: "var(--primary-text)" }}>{sectionTitle}</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, width: 100, justifyContent: "flex-end", position: "relative" }}>
+              <button
+                className="icon-btn"
+                style={{ width: 28, height: 28 }}
+                title="书库显示选项"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowDisplayMenu((v) => !v);
+                }}
+              >
+                <MoreHorizontal size={18} strokeWidth={1.5} />
+              </button>
+              <button
+                className="icon-btn"
+                style={{ width: 28, height: 28 }}
+                title="快捷键与操作帮助 (⌘/)"
+                onClick={() => setShowShortcuts(true)}
+              >
+                <HelpCircle size={18} strokeWidth={1.5} />
+              </button>
+
+              {showDisplayMenu && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    position: "absolute",
+                    top: 34,
+                    right: 0,
+                    width: 196,
+                    background: "var(--card-elevated)",
+                    border: "0.5px solid var(--card-border)",
+                    borderRadius: 10,
+                    boxShadow: "var(--shadow-popover)",
+                    padding: 6,
+                    zIndex: 700,
                   }}
-                  title="护眼主题"
                 >
-                  <Menu size={16} />
-                </button>
-              </>
-            )}
+                  <button
+                    onClick={() => {
+                      setViewStyle("grid");
+                      setShowDisplayMenu(false);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "6px 10px", borderRadius: 6, fontSize: 12.5, fontWeight: viewStyle === "grid" ? 600 : 400, color: viewStyle === "grid" ? "var(--accent)" : "var(--primary-text)" }}
+                  >
+                    {viewStyle === "grid" ? "✓ " : ""}封面网格
+                  </button>
+                  <button
+                    onClick={() => {
+                      setViewStyle("list");
+                      setShowDisplayMenu(false);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "6px 10px", borderRadius: 6, fontSize: 12.5, fontWeight: viewStyle === "list" ? 600 : 400, color: viewStyle === "list" ? "var(--accent)" : "var(--primary-text)" }}
+                  >
+                    {viewStyle === "list" ? "✓ " : ""}详细列表
+                  </button>
+                  <div style={{ height: 0.5, background: "var(--divider)", margin: "5px 4px" }} />
+                  <button
+                    onClick={() => {
+                      setShowDisplayMenu(false);
+                      setShowOmniSearch(true);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "6px 10px", borderRadius: 6, fontSize: 12.5 }}
+                  >
+                    全局全文闪搜 (⌘K)
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowDisplayMenu(false);
+                      setShowThemeMenu(true);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "6px 10px", borderRadius: 6, fontSize: 12.5 }}
+                  >
+                    护眼阅读主题…
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
-          <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: "0.01em" }}>{sectionTitle}</div>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, width: 120, justifyContent: "flex-end" }}>
-            <button className="icon-btn" title="全局闪搜 (⌘K / Ctrl+K)" onClick={() => setShowOmniSearch(true)}>
-              <Search size={15} />
-            </button>
-            <button className="icon-btn" title="快捷键指南 (⌘/ / Ctrl+/)" onClick={() => setShowShortcuts(true)}>
-              <HelpCircle size={15} />
-            </button>
-          </div>
+          <div style={{ height: 0.5, background: "var(--divider)", margin: "0 28px" }} />
         </header>
 
-        {/* Row 2: Action & Filter Bar (only for documents / studySets) */}
+        {/* Row 2: Action & Filter Bar (50px quiet row, exact match with LibraryToolbarAndSubBarsView.swift) */}
         {(section === "documents" || section === "studySets") && (
           <div
             style={{
-              height: 44,
+              height: 50,
               padding: "0 28px",
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              gap: 12,
+              position: "relative",
               flexShrink: 0,
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 28 }}>
               {section === "documents" && (
                 <button
-                  className="pill-btn subtle"
                   onClick={() => {
                     setSelectMode((v) => !v);
                     setSelectedDocIds(new Set());
                   }}
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: 500,
+                    color: selectMode ? "var(--accent)" : "var(--secondary-text)",
+                    minWidth: 30,
+                    height: 30,
+                    background: "transparent",
+                    border: "none",
+                  }}
                 >
-                  {selectMode ? "取消选择" : "选择"}
+                  {selectMode ? "完成" : "选择"}
                 </button>
               )}
               {selectMode && selectedDocIds.size > 0 && (
@@ -552,15 +895,15 @@ export const LibraryWorkspace: React.FC = () => {
                     display: "flex",
                     alignItems: "center",
                     gap: 6,
-                    background: "var(--card-bg)",
-                    border: "1px solid var(--divider)",
-                    borderRadius: 7,
-                    padding: "0 10px",
-                    height: 28,
-                    width: 200,
+                    background: "var(--subtle-surface)",
+                    border: "0.5px solid var(--accent)",
+                    borderRadius: 6,
+                    padding: "0 8px",
+                    height: 30,
+                    width: 184,
                   }}
                 >
-                  <Search size={13} color="var(--muted-text)" />
+                  <Search size={15} color="var(--secondary-text)" />
                   <input
                     autoFocus
                     value={searchText}
@@ -573,7 +916,7 @@ export const LibraryWorkspace: React.FC = () => {
                       border: "none",
                       background: "transparent",
                       outline: "none",
-                      fontSize: 12,
+                      fontSize: 12.5,
                       color: "var(--primary-text)",
                       width: "100%",
                     }}
@@ -582,53 +925,120 @@ export const LibraryWorkspace: React.FC = () => {
               ) : (
                 <button
                   className="icon-btn"
+                  style={{ width: 28, height: 28 }}
                   title="筛选文档或标签"
                   onClick={() => setShowInlineSearch(true)}
                 >
-                  <Search size={15} />
+                  <Search size={18} strokeWidth={1.55} />
                 </button>
               )}
             </div>
 
             {section === "documents" && (
-              <select
-                value={formatFilter}
-                onChange={(e) => setFormatFilter(e.target.value)}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  color: "var(--primary-text)",
-                  fontSize: 12.5,
-                  fontWeight: 500,
-                  cursor: "pointer",
-                }}
-              >
-                <option value="all">全部</option>
-                <option value="pdf">PDF</option>
-                <option value="epub">EPUB</option>
-                <option value="markdown">Markdown / Office</option>
-                <option value="image">图片</option>
-                <option value="media">音视频</option>
-              </select>
+              <div style={{ position: "absolute", left: "50%", transform: "translateX(-50%)" }}>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowFormatMenu((v) => !v);
+                  }}
+                  style={{
+                    height: 30,
+                    padding: "0 8px",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                    background: "transparent",
+                    border: "none",
+                    color: formatFilter === "all" ? "var(--secondary-text)" : "var(--accent)",
+                    fontSize: 13.5,
+                    fontWeight: 400,
+                    cursor: "pointer",
+                  }}
+                >
+                  <span>
+                    {formatFilter === "all"
+                      ? "全部"
+                      : formatFilter === "pdf"
+                        ? "PDF"
+                        : formatFilter === "epub"
+                          ? "EPUB"
+                          : formatFilter === "markdown"
+                            ? "Markdown / Office"
+                            : formatFilter === "image"
+                              ? "图片"
+                              : "音视频"}
+                  </span>
+                  <ChevronDown size={11} strokeWidth={1.8} />
+                </button>
+                {showFormatMenu && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      position: "absolute",
+                      top: 34,
+                      left: "50%",
+                      transform: "translateX(-50%)",
+                      width: 164,
+                      background: "var(--card-elevated)",
+                      border: "0.5px solid var(--card-border)",
+                      borderRadius: 10,
+                      boxShadow: "var(--shadow-popover)",
+                      padding: 5,
+                      zIndex: 700,
+                    }}
+                  >
+                    {(
+                      [
+                        ["all", "全部"],
+                        ["pdf", "PDF"],
+                        ["epub", "EPUB"],
+                        ["markdown", "Markdown / Office"],
+                        ["image", "图片"],
+                        ["media", "音视频"],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        onClick={() => {
+                          setFormatFilter(k);
+                          setShowFormatMenu(false);
+                        }}
+                        style={{
+                          width: "100%",
+                          textAlign: "left",
+                          padding: "6px 10px",
+                          borderRadius: 6,
+                          fontSize: 12.5,
+                          fontWeight: formatFilter === k ? 600 : 400,
+                          color: formatFilter === k ? "var(--accent)" : "var(--primary-text)",
+                        }}
+                      >
+                        {formatFilter === k ? "✓ " : ""}{lbl}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
 
-            <div style={{ display: "flex", alignItems: "center", gap: 6, position: "relative" }}>
+            <div style={{ display: "flex", alignItems: "center", position: "relative" }}>
               <button
-                className="icon-btn"
-                title="新建学习集 / 空白笔记本"
+                className="pill-btn primary"
+                style={{
+                  minWidth: 74,
+                  height: 34,
+                  padding: "0 14px",
+                  borderRadius: 6,
+                  fontSize: 13.5,
+                  fontWeight: 500,
+                  gap: 6,
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   setShowCreateMenu((v) => !v);
                 }}
               >
-                <MoreHorizontal size={15} />
-              </button>
-              <button
-                className="pill-btn primary"
-                style={{ height: 30, padding: "0 16px", borderRadius: 8, fontWeight: 600 }}
-                onClick={handleImportFile}
-              >
-                <Plus size={14} /> 导入
+                <Plus size={16} strokeWidth={1.8} /> {section === "studySets" ? "新建" : "导入"}
               </button>
 
               {showCreateMenu && (
@@ -636,17 +1046,26 @@ export const LibraryWorkspace: React.FC = () => {
                   onClick={(e) => e.stopPropagation()}
                   style={{
                     position: "absolute",
-                    top: 36,
+                    top: 40,
                     right: 0,
-                    width: 190,
+                    width: 204,
                     background: "var(--card-elevated)",
-                    border: "1px solid var(--card-border)",
+                    border: "0.5px solid var(--card-border)",
                     borderRadius: 10,
                     boxShadow: "var(--shadow-popover)",
                     padding: 6,
-                    zIndex: 600,
+                    zIndex: 700,
                   }}
                 >
+                  <button
+                    onClick={() => {
+                      setShowCreateMenu(false);
+                      handleImportFile();
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12.5, display: "flex", alignItems: "center", gap: 8 }}
+                  >
+                    <Upload size={14} color="var(--accent)" /> 导入本地文档 / 学习包…
+                  </button>
                   <button
                     onClick={() => {
                       setShowCreateMenu(false);
@@ -654,27 +1073,27 @@ export const LibraryWorkspace: React.FC = () => {
                       setNewStudyDocIds(activeDocs.slice(0, 1).map((d) => d.id));
                       setShowNewStudy(true);
                     }}
-                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12.5, display: "flex", alignItems: "center", gap: 8 }}
                   >
-                    <Network size={13} color="var(--accent)" /> 新建分屏学习集
+                    <Network size={14} color="var(--accent)" /> 新建分屏学习集…
                   </button>
                   <button
                     onClick={() => {
                       setShowCreateMenu(false);
                       setShowNewNotebook(true);
                     }}
-                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12.5, display: "flex", alignItems: "center", gap: 8 }}
                   >
-                    <Sparkles size={13} color="var(--accent)" /> 新建空白笔记本
+                    <Sparkles size={14} color="var(--accent)" /> 新建空白笔记本…
                   </button>
                   <button
                     onClick={() => {
                       setShowCreateMenu(false);
                       setShowNewFolder(true);
                     }}
-                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12.5, display: "flex", alignItems: "center", gap: 8 }}
                   >
-                    <FolderPlus size={13} color="var(--accent)" /> 新建分类文件夹
+                    <FolderPlus size={14} color="var(--accent)" /> 新建分类文件夹…
                   </button>
                 </div>
               )}
@@ -683,67 +1102,128 @@ export const LibraryWorkspace: React.FC = () => {
         )}
 
         {/* Main Scrollable Area */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "12px 28px 36px" }}>
+        <div style={{ flex: 1, overflowY: "auto", padding: "18px 28px 36px" }}>
           {/* SECTION 1: DOCUMENTS */}
           {section === "documents" && (
             <>
               {!activeFolderId && !activeTag && folders.length > 0 && (
-                <section style={{ marginBottom: 24 }}>
-                  <div style={{ fontSize: 12, color: "var(--secondary-text)", marginBottom: 12, fontWeight: 500 }}>
+                <section style={{ marginBottom: 28 }}>
+                  <div style={{ fontSize: 12.5, color: "var(--secondary-text)", marginBottom: 14, fontWeight: 400 }}>
                     文件夹 · {folders.length}
                   </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 18 }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 28 }}>
                     {folders.map((folder) => (
                       <div
                         key={folder.id}
                         onClick={() => setActiveFolderId(folder.id)}
                         style={{
-                          width: 162,
+                          width: 160,
+                          height: 200,
                           background: "var(--card-bg)",
-                          border: "1px solid var(--divider)",
-                          borderRadius: 8,
-                          padding: "18px 14px 12px",
+                          border: "0.5px solid var(--card-border)",
+                          borderRadius: 2,
                           cursor: "pointer",
                           boxShadow: "var(--shadow-card)",
                           display: "flex",
                           flexDirection: "column",
-                          alignItems: "center",
-                          transition: "transform 120ms ease, box-shadow 120ms ease",
+                          position: "relative",
+                          transition: "border-color 120ms ease",
                         }}
-                        onMouseEnter={(e) => (e.currentTarget.style.transform = "translateY(-1px)")}
-                        onMouseLeave={(e) => (e.currentTarget.style.transform = "none")}
                       >
-                        {/* Layered blue-gray folder with peeking white pages (exact match with library-home.png) */}
-                        <svg width="82" height="72" viewBox="0 0 82 72" style={{ marginBottom: 12 }}>
-                          <rect x="11" y="4" width="60" height="34" rx="2.5" fill="var(--folder-back)" opacity="0.82" />
-                          <rect x="15" y="10" width="52" height="24" rx="1.5" fill="#FFFFFF" opacity="0.96" />
-                          <path
-                            d="M6 19H28L33 24H76L73 64C72.8 66.2 71 68 68.8 68H13.2C11 68 9.2 66.2 9 64L6 19Z"
-                            fill="var(--folder-front-top)"
-                          />
-                          <path
-                            d="M7 24H75L73 64C72.8 66.2 71 68 68.8 68H13.2C11 68 9.2 66.2 9 64L7 24Z"
-                            fill="var(--folder-front-bottom)"
-                            opacity="0.35"
-                          />
-                        </svg>
-                        <div style={{ fontSize: 12.5, fontWeight: 500, textAlign: "center", marginBottom: 8 }}>
-                          {folder.name}
+                        {/* Top 140px stage with exact ReaderBigFolderCoverView 80x74 polygon vector */}
+                        <div style={{ height: 140, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                          <svg width="80" height="74" viewBox="0 0 160 148">
+                            <defs>
+                              <linearGradient id={`fld-${folder.id}`} x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stopColor="#94A3B5" />
+                                <stop offset="100%" stopColor="#B8C4D1" />
+                              </linearGradient>
+                            </defs>
+                            <polygon points="9,0 150,0 145,64 14,64" fill="#8998AA" />
+                            <polygon points="23,12 137,12 143,65 17,65" fill="#FFFFFF" opacity="0.65" />
+                            <polygon points="20,18 140,18 143,65 17,65" fill="#FFFFFF" opacity="0.82" />
+                            <polygon points="17,26 143,26 143,65 17,65" fill="#FFFFFF" />
+                            <polygon points="0,36 63,36 75,48 160,48 153,148 7,148" fill={`url(#fld-${folder.id})`} />
+                            <polygon points="0,36 63,36 75,48 160,48 159.4,56 0.8,56" fill="#7D8C9E" />
+                          </svg>
                         </div>
-                        <div style={{ width: "100%", display: "flex", justifyContent: "flex-end" }}>
+                        <div
+                          style={{
+                            height: 38,
+                            padding: "0 10px",
+                            fontSize: 13,
+                            fontWeight: 400,
+                            textAlign: "center",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            color: "var(--primary-text)",
+                          }}
+                        >
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>
+                            {folder.name}
+                          </span>
+                        </div>
+                        <div style={{ height: 22, padding: "0 5px", display: "flex", alignItems: "center", justifyContent: "flex-end", position: "relative" }}>
                           <button
                             className="icon-btn"
-                            style={{ width: 22, height: 22 }}
-                            title="删除文件夹"
-                            onClick={async (e) => {
+                            style={{ width: 24, height: 20 }}
+                            title="文件夹操作"
+                            onClick={(e) => {
                               e.stopPropagation();
-                              await api.deleteFolder(folder.id);
-                              await refreshLibrary();
-                              showToast(`已删除文件夹「${folder.name}」`);
+                              setOpenCardMenuId((cur) => (cur === `folder:${folder.id}` ? null : `folder:${folder.id}`));
                             }}
                           >
-                            <MoreHorizontal size={13} />
+                            <MoreHorizontal size={14} />
                           </button>
+                          {openCardMenuId === `folder:${folder.id}` && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              style={{
+                                position: "absolute",
+                                bottom: 24,
+                                right: 4,
+                                width: 150,
+                                background: "var(--card-elevated)",
+                                border: "0.5px solid var(--card-border)",
+                                borderRadius: 8,
+                                boxShadow: "var(--shadow-popover)",
+                                padding: 5,
+                                zIndex: 500,
+                              }}
+                            >
+                              <button
+                                onClick={() => {
+                                  setOpenCardMenuId(null);
+                                  setActiveFolderId(folder.id);
+                                }}
+                                style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12 }}
+                              >
+                                打开文件夹
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setOpenCardMenuId(null);
+                                  setRenameTarget({ kind: "folder", id: folder.id, name: folder.name });
+                                }}
+                                style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12 }}
+                              >
+                                重命名…
+                              </button>
+                              <div style={{ height: 0.5, background: "var(--divider)", margin: "4px 2px" }} />
+                              <button
+                                onClick={async () => {
+                                  setOpenCardMenuId(null);
+                                  await api.deleteFolder(folder.id);
+                                  await refreshLibrary();
+                                  showToast(`已删除文件夹「${folder.name}」`);
+                                }}
+                                style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12, color: "var(--status-danger)" }}
+                              >
+                                删除文件夹
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -752,40 +1232,87 @@ export const LibraryWorkspace: React.FC = () => {
               )}
 
               <section>
-                <div style={{ fontSize: 12, color: "var(--secondary-text)", marginBottom: 12, fontWeight: 500 }}>
+                <div style={{ fontSize: 12.5, color: "var(--secondary-text)", marginBottom: 14, fontWeight: 400 }}>
                   全部 · {filteredDocs.length} 个文档
                 </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 18 }}>
-                  {filteredDocs.map((doc) => (
-                    <DocumentCard
-                      key={doc.id}
-                      doc={doc}
-                      coverUrl={coverDataUrls[doc.id]}
-                      folderName={doc.folderID ? folderNameMap[doc.folderID] : undefined}
-                      selectMode={selectMode}
-                      selected={selectedDocIds.has(doc.id)}
-                      onToggleSelect={() => {
-                        setSelectedDocIds((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(doc.id)) next.delete(doc.id);
-                          else next.add(doc.id);
-                          return next;
-                        });
-                      }}
-                      onOpen={() => setRoute({ kind: "document", documentId: doc.id })}
-                      onDelete={async () => {
-                        await api.deleteDocument(doc.id, false);
-                        await refreshLibrary();
-                        showToast(`已将「${doc.title}」移入回收站`);
-                      }}
-                    />
-                  ))}
-                  {filteredDocs.length === 0 && (
-                    <div style={{ padding: 40, color: "var(--muted-text)", fontSize: 13 }}>
-                      暂无匹配文档，点击右上角「+ 导入」添加 PDF、EPUB、Markdown、Office、图片或音视频。
-                    </div>
-                  )}
-                </div>
+                {viewStyle === "list" ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {filteredDocs.map((doc) => (
+                      <div
+                        key={doc.id}
+                        onClick={() => setRoute({ kind: "document", documentId: doc.id })}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          padding: "10px 14px",
+                          background: "var(--card-bg)",
+                          border: "0.5px solid var(--card-border)",
+                          borderRadius: 4,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                          <span style={{ fontSize: 10, fontWeight: 700, color: doc.format === "pdf" ? "#D94842" : "#458FF4", width: 34 }}>
+                            {doc.format === "markdown" ? "MD" : doc.format.toUpperCase()}
+                          </span>
+                          <span style={{ fontSize: 13.5, fontWeight: 500 }}>{doc.title}</span>
+                        </div>
+                        <span style={{ fontSize: 12, color: "var(--muted-text)" }}>
+                          {doc.folderID ? folderNameMap[doc.folderID] : "资料库"} · {doc.pageCount} 页
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 28 }}>
+                    {filteredDocs.map((doc) => (
+                      <DocumentCard
+                        key={doc.id}
+                        doc={doc}
+                        coverUrl={coverDataUrls[doc.id]}
+                        mdPreview={mdPreviews[doc.id]}
+                        folderName={doc.folderID ? folderNameMap[doc.folderID] : undefined}
+                        selectMode={selectMode}
+                        selected={selectedDocIds.has(doc.id)}
+                        menuOpen={openCardMenuId === `doc:${doc.id}`}
+                        onToggleMenu={() =>
+                          setOpenCardMenuId((cur) => (cur === `doc:${doc.id}` ? null : `doc:${doc.id}`))
+                        }
+                        onToggleSelect={() => {
+                          setSelectedDocIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(doc.id)) next.delete(doc.id);
+                            else next.add(doc.id);
+                            return next;
+                          });
+                        }}
+                        onOpen={() => setRoute({ kind: "document", documentId: doc.id })}
+                        onOpenNewStudy={() => {
+                          setOpenCardMenuId(null);
+                          setNewStudyTitle(`${doc.title} · 学习集`);
+                          setNewStudyDocIds([doc.id]);
+                          setShowNewStudy(true);
+                        }}
+                        onRename={() => {
+                          setOpenCardMenuId(null);
+                          setRenameTarget({ kind: "doc", id: doc.id, name: doc.title });
+                        }}
+                        onDelete={async () => {
+                          setOpenCardMenuId(null);
+                          await api.deleteDocument(doc.id, false);
+                          await refreshLibrary();
+                          showToast(`已将「${doc.title}」移入回收站`);
+                        }}
+                      />
+                    ))}
+                    {filteredDocs.length === 0 && (
+                      <div style={{ padding: 40, color: "var(--muted-text)", fontSize: 13 }}>
+                        暂无匹配文档，点击右上角「+ 导入」添加 PDF、EPUB、Markdown、Office、图片或音视频。
+                      </div>
+                    )}
+                  </div>
+                )}
               </section>
             </>
           )}
@@ -796,7 +1323,7 @@ export const LibraryWorkspace: React.FC = () => {
               {activeStudies.map((study) => (
                 <div
                   key={study.id}
-                  onClick={() => setRoute({ kind: "study", studySetId: study.id })}
+                  onClick={() => openStudySet(study.id)}
                   style={{
                     width: 248,
                     background: "var(--card-bg)",
@@ -1465,6 +1992,64 @@ export const LibraryWorkspace: React.FC = () => {
           </div>
         </div>
       )}
+      {/* Modal: Rename Folder or Document */}
+      {renameTarget && (
+        <div className="modal-backdrop" onClick={() => setRenameTarget(null)}>
+          <div className="modal-card" style={{ width: 360, padding: 18 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 12 }}>
+              重命名{renameTarget.kind === "folder" ? "文件夹" : "文档"}
+            </div>
+            <input
+              autoFocus
+              value={renameTarget.name}
+              onChange={(e) => setRenameTarget({ ...renameTarget, name: e.target.value })}
+              onKeyDown={async (e) => {
+                if (e.key === "Enter" && renameTarget.name.trim()) {
+                  if (renameTarget.kind === "folder") {
+                    await api.renameFolder(renameTarget.id, renameTarget.name.trim());
+                  } else {
+                    const target = documents.find((d) => d.id === renameTarget.id);
+                    if (target) await api.updateDocument({ ...target, title: renameTarget.name.trim() });
+                  }
+                  setRenameTarget(null);
+                  await refreshLibrary();
+                  showToast("已更新名称");
+                }
+              }}
+              style={{
+                width: "100%",
+                height: 34,
+                borderRadius: 6,
+                border: "1px solid var(--card-border)",
+                background: "var(--subtle-surface)",
+                color: "var(--primary-text)",
+                padding: "0 10px",
+                marginBottom: 14,
+              }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button className="pill-btn subtle" onClick={() => setRenameTarget(null)}>取消</button>
+              <button
+                className="pill-btn primary"
+                onClick={async () => {
+                  if (!renameTarget.name.trim()) return;
+                  if (renameTarget.kind === "folder") {
+                    await api.renameFolder(renameTarget.id, renameTarget.name.trim());
+                  } else {
+                    const target = documents.find((d) => d.id === renameTarget.id);
+                    if (target) await api.updateDocument({ ...target, title: renameTarget.name.trim() });
+                  }
+                  setRenameTarget(null);
+                  await refreshLibrary();
+                  showToast("已更新名称");
+                }}
+              >
+                确定
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1472,10 +2057,14 @@ export const LibraryWorkspace: React.FC = () => {
 const SidebarSectionLabel: React.FC<{ label: string; style?: React.CSSProperties }> = ({ label, style }) => (
   <div
     style={{
-      fontSize: 11,
-      fontWeight: 600,
+      fontSize: 15,
+      fontWeight: 400,
+      height: 30,
+      display: "flex",
+      alignItems: "center",
       color: "var(--muted-text)",
-      padding: "6px 10px 4px",
+      opacity: 0.62,
+      padding: "0 22px",
       ...style,
     }}
   >
@@ -1488,22 +2077,26 @@ const SidebarItem: React.FC<{
   label: string;
   badge?: number;
   active?: boolean;
+  indent?: number;
+  subRow?: boolean;
+  tagRow?: boolean;
   onClick: () => void;
-}> = ({ icon, label, badge, active, onClick }) => (
+}> = ({ icon, label, badge, active, indent, subRow, tagRow, onClick }) => (
   <button
     onClick={onClick}
     style={{
       width: "100%",
+      height: tagRow ? 32 : 40,
       display: "flex",
       alignItems: "center",
       justifyContent: "space-between",
-      padding: "7px 10px",
-      borderRadius: 7,
+      paddingLeft: indent ?? 20,
+      paddingRight: 20,
+      borderRadius: 0,
       background: active ? "var(--sidebar-selection)" : "transparent",
       color: active ? "var(--accent)" : "var(--primary-text)",
-      fontWeight: active ? 600 : 400,
-      fontSize: 13,
-      marginBottom: 2,
+      fontWeight: active ? 500 : 400,
+      fontSize: tagRow ? 12.5 : subRow ? 14 : 15,
       transition: "background 100ms",
     }}
     onMouseEnter={(e) => {
@@ -1513,12 +2106,14 @@ const SidebarItem: React.FC<{
       if (!active) e.currentTarget.style.background = "transparent";
     }}
   >
-    <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-      <span style={{ color: active ? "var(--accent)" : "var(--secondary-text)", display: "flex" }}>{icon}</span>
+    <span style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+      <span style={{ color: active ? "var(--accent)" : "var(--secondary-text)", display: "flex", width: 18, justifyContent: "center" }}>
+        {icon}
+      </span>
       <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
     </span>
-    {badge !== undefined && badge > 0 && (
-      <span style={{ fontSize: 11, color: "var(--muted-text)", fontVariantNumeric: "tabular-nums" }}>
+    {badge !== undefined && (
+      <span style={{ fontSize: 11, fontWeight: 500, color: "var(--muted-text)", fontVariantNumeric: "tabular-nums" }}>
         {badge}
       </span>
     )}
@@ -1528,18 +2123,37 @@ const SidebarItem: React.FC<{
 const DocumentCard: React.FC<{
   doc: AexusDocument;
   coverUrl?: string;
+  mdPreview?: { title: string; body: string };
   folderName?: string;
   selectMode: boolean;
   selected: boolean;
+  menuOpen: boolean;
+  onToggleMenu: () => void;
   onToggleSelect: () => void;
   onOpen: () => void;
+  onOpenNewStudy: () => void;
+  onRename: () => void;
   onDelete: () => void;
-}> = ({ doc, coverUrl, folderName, selectMode, selected, onToggleSelect, onOpen, onDelete }) => {
+}> = ({
+  doc,
+  coverUrl,
+  mdPreview,
+  folderName,
+  selectMode,
+  selected,
+  menuOpen,
+  onToggleMenu,
+  onToggleSelect,
+  onOpen,
+  onOpenNewStudy,
+  onRename,
+  onDelete,
+}) => {
   const badgeColor =
     doc.format === "pdf"
       ? "#D94842"
       : doc.format === "epub"
-        ? "#8B5CF6"
+        ? "#9C78C8"
         : doc.format === "markdown"
           ? "#458FF4"
           : doc.format === "media"
@@ -1551,88 +2165,167 @@ const DocumentCard: React.FC<{
     <div
       onClick={() => (selectMode ? onToggleSelect() : onOpen())}
       style={{
-        width: 162,
+        width: 160,
+        height: 200,
         background: "var(--card-bg)",
-        border: selected ? "2px solid var(--accent)" : "1px solid var(--divider)",
-        borderRadius: 8,
-        padding: "10px 12px 10px",
+        border: selected ? "1.75px solid var(--accent)" : "0.5px solid var(--card-border)",
+        borderRadius: 2,
         cursor: "pointer",
         boxShadow: "var(--shadow-card)",
         display: "flex",
         flexDirection: "column",
         position: "relative",
-        transition: "transform 120ms ease",
+        transition: "border-color 120ms ease",
       }}
-      onMouseEnter={(e) => (e.currentTarget.style.transform = "translateY(-1px)")}
-      onMouseLeave={(e) => (e.currentTarget.style.transform = "none")}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-        <span style={{ fontSize: 10, fontWeight: 700, color: badgeColor, letterSpacing: "0.03em" }}>
-          {badgeLabel}
-        </span>
-        <span style={{ fontSize: 10.5, color: "var(--muted-text)", fontVariantNumeric: "tabular-nums" }}>
-          {doc.pageCount}
-        </span>
-      </div>
-
-      {/* Cover Thumbnail */}
+      {/* Top 140px Stage (LibraryCardTokens: 92x120 portrait page centered with 10px top pad + overlay badges) */}
       <div
         style={{
-          height: 112,
-          borderRadius: 4,
-          background: "var(--reader-paper-bg)",
-          border: "1px solid var(--divider)",
-          overflow: "hidden",
+          height: 140,
+          position: "relative",
+          display: "flex",
+          alignItems: "flex-start",
+          justifyContent: "center",
+          paddingTop: 10,
+        }}
+      >
+        {/* Top overlay bar: format badge left, page count right */}
+        <div
+          style={{
+            position: "absolute",
+            top: 9,
+            left: 6,
+            right: 6,
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            pointerEvents: "none",
+          }}
+        >
+          <span style={{ fontSize: 9, fontWeight: 600, color: badgeColor, letterSpacing: "0.02em" }}>
+            {badgeLabel}
+          </span>
+          {doc.pageCount > 0 && doc.format !== "image" && (
+            <span style={{ fontSize: 10, fontWeight: 600, color: "var(--muted-text)", fontVariantNumeric: "tabular-nums" }}>
+              {doc.pageCount}
+            </span>
+          )}
+        </div>
+
+        {/* 92 x 120px Portrait A4 Miniature Page (exact LibraryCardTokens.documentCoverWidth x Height) */}
+        <div
+          style={{
+            width: 92,
+            height: 120,
+            borderRadius: 1,
+            background: "#FFFFFF",
+            border: "0.5px solid rgba(0, 0, 0, 0.14)",
+            boxShadow: "0 1px 3px rgba(0, 0, 0, 0.08)",
+            overflow: "hidden",
+            display: "flex",
+            flexDirection: "column",
+            position: "relative",
+          }}
+        >
+          {coverUrl ? (
+            <img
+              src={coverUrl}
+              alt={doc.title}
+              style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }}
+            />
+          ) : doc.format === "markdown" ? (
+            <div
+              style={{
+                width: "100%",
+                height: "100%",
+                padding: "9px 8px 6px",
+                background: "#FFFFFF",
+                color: "#1C1D20",
+                display: "flex",
+                flexDirection: "column",
+                overflow: "hidden",
+                textAlign: "left",
+              }}
+            >
+              <div
+                style={{
+                  fontSize: 6.2,
+                  fontWeight: 700,
+                  lineHeight: 1.35,
+                  color: "#1C1D20",
+                  marginBottom: 4,
+                  overflow: "hidden",
+                  display: "-webkit-box",
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: "vertical",
+                }}
+              >
+                {mdPreview?.title || doc.title}
+              </div>
+              <div style={{ height: 0.5, background: "#E4E4E4", marginBottom: 4, flexShrink: 0 }} />
+              <div
+                style={{
+                  fontSize: 4.7,
+                  lineHeight: 1.5,
+                  color: "#606367",
+                  overflow: "hidden",
+                  flex: 1,
+                  wordBreak: "break-word",
+                }}
+              >
+                {mdPreview?.body || "正在加载正文微缩预览..."}
+              </div>
+              <div style={{ fontSize: 4.5, color: "#747378", opacity: 0.65, textAlign: "center", marginTop: 2 }}>
+                1
+              </div>
+            </div>
+          ) : (
+            <div style={{ width: "100%", height: "100%", display: "flex", background: "#F7F8FA" }}>
+              <div style={{ width: 14, background: "#DCE3EE", height: "100%" }} />
+              <div style={{ flex: 1, padding: "10px 6px", display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={{ fontSize: 6.2, fontWeight: 700, color: "#1C1D20", lineHeight: 1.3 }}>
+                  {doc.title}
+                </div>
+                <div style={{ height: 1.5, width: 18, background: badgeColor }} />
+              </div>
+              <div style={{ width: 5, background: badgeColor, height: "100%", opacity: 0.85 }} />
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Title (38px height, centered, 13px regular matching LibraryDocumentGridCard) */}
+      <div
+        style={{
+          height: 38,
+          padding: "0 9px",
+          fontSize: 13,
+          fontWeight: 400,
+          lineHeight: 1.32,
+          textAlign: "center",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          marginBottom: 10,
+          color: "var(--primary-text)",
         }}
       >
-        {coverUrl ? (
-          <img
-            src={coverUrl}
-            alt={doc.title}
-            style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }}
-          />
-        ) : (
-          <div style={{ padding: 10, color: "var(--secondary-text)", fontSize: 10, textAlign: "left", width: "100%", height: "100%", background: "var(--reader-paper-bg)" }}>
-            <div style={{ fontWeight: 700, fontSize: 10.5, marginBottom: 4, color: "var(--reader-paper-ink)", overflow: "hidden", textOverflow: "ellipsis", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>
-              {doc.title}
-            </div>
-            <div style={{ height: 2, width: 28, background: badgeColor, marginBottom: 6 }} />
-            <div style={{ height: 4, background: "var(--divider)", borderRadius: 2, marginBottom: 4 }} />
-            <div style={{ height: 4, background: "var(--divider)", borderRadius: 2, width: "80%", marginBottom: 4 }} />
-            <div style={{ height: 4, background: "var(--divider)", borderRadius: 2, width: "65%" }} />
-          </div>
-        )}
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>
+          {doc.title}
+        </span>
       </div>
 
+      {/* Footer (22px height, category left + ellipsis popover menu right) */}
       <div
         style={{
-          fontSize: 12.5,
-          fontWeight: 500,
-          lineHeight: 1.35,
-          textAlign: "center",
-          minHeight: 34,
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          display: "-webkit-box",
-          WebkitLineClamp: 2,
-          WebkitBoxOrient: "vertical",
-        }}
-      >
-        {doc.title}
-      </div>
-
-      <div
-        style={{
+          height: 22,
+          paddingLeft: 8,
+          paddingRight: 4,
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          marginTop: 8,
-          fontSize: 10.5,
-          color: "var(--muted-text)",
+          fontSize: 10,
+          color: "var(--secondary-text)",
+          position: "relative",
         }}
       >
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -1640,15 +2333,62 @@ const DocumentCard: React.FC<{
         </span>
         <button
           className="icon-btn"
-          style={{ width: 20, height: 20 }}
-          title="移入回收站"
+          style={{ width: 24, height: 20 }}
+          title="文档操作"
           onClick={(e) => {
             e.stopPropagation();
-            onDelete();
+            onToggleMenu();
           }}
         >
-          <MoreHorizontal size={13} />
+          <MoreHorizontal size={14} />
         </button>
+
+        {menuOpen && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute",
+              bottom: 24,
+              right: 4,
+              width: 168,
+              background: "var(--card-elevated)",
+              border: "0.5px solid var(--card-border)",
+              borderRadius: 8,
+              boxShadow: "var(--shadow-popover)",
+              padding: 5,
+              zIndex: 500,
+            }}
+          >
+            <button
+              onClick={() => {
+                onToggleMenu();
+                onOpen();
+              }}
+              style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12 }}
+            >
+              打开阅读
+            </button>
+            <button
+              onClick={onOpenNewStudy}
+              style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12 }}
+            >
+              在新学习集中打开…
+            </button>
+            <button
+              onClick={onRename}
+              style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12 }}
+            >
+              重命名…
+            </button>
+            <div style={{ height: 0.5, background: "var(--divider)", margin: "4px 2px" }} />
+            <button
+              onClick={onDelete}
+              style={{ width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 5, fontSize: 12, color: "var(--status-danger)" }}
+            >
+              移入回收站
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

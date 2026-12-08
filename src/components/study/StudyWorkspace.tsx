@@ -105,6 +105,7 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
   const [showThemeMenu, setShowThemeMenu] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showStudyMenu, setShowStudyMenu] = useState(false);
+  const [showViewModeMenu, setShowViewModeMenu] = useState(false);
   const [jumpReq, setJumpReq] = useState<{ pageIndex: number; excerptId?: string; nonce: number } | null>(
     initialPage !== undefined ? { pageIndex: initialPage, nonce: 1 } : null
   );
@@ -347,6 +348,26 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
+  // Wire native menu bar study/mindmap commands
+  useEffect(() => {
+    const onMenu = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (id === "study.add_child") handleAddChildTopic();
+      else if (id === "study.add_sibling") handleAddSiblingTopic();
+      else if (id === "study.add_boundary") handleAddBoundary();
+      else if (id === "study.add_summary") handleAddSummary();
+      else if (id === "study.add_relationship") handleAddRelationship();
+      else if (id === "study.toggle_inspector") setInspectorOpen((v) => !v);
+      else if (id === "study.cycle_split") cycleOrientation();
+      else if (id === "mind.mode_map") setMindTab("map");
+      else if (id === "mind.mode_code") setMindTab("code");
+      else if (id === "mind.mode_outline") setMindTab("outline");
+      else if (id === "mind.mode_tasks") setMindTab("tasks");
+    };
+    window.addEventListener("aexus-menu-action", onMenu);
+    return () => window.removeEventListener("aexus-menu-action", onMenu);
+  });
+
   // Cycle 4-way split orientation
   const cycleOrientation = async () => {
     const order: SplitOrientation[] = [
@@ -455,13 +476,13 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
 
   const mindPane = (
     <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", minWidth: 0, minHeight: 0, position: "relative" }}>
-      {/* MindMap Sub-toolbar (34px, matches hero-study-split.png) */}
+      {/* MindMap Sub-toolbar (34px, exact 1:1 match with hero-study-split.png & mindmap-inspector.png) */}
       <div
         style={{
           height: 34,
           padding: "0 10px",
           background: "var(--mindmap-subbar-bg)",
-          borderBottom: "1px solid var(--divider)",
+          borderBottom: "0.5px solid var(--divider)",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
@@ -469,48 +490,107 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
           flexShrink: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <select
-            value={mindTab}
-            onChange={(e) => setMindTab(e.target.value as MindMapViewTab)}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, position: "relative" }}>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowViewModeMenu((v) => !v);
+            }}
             style={{
               height: 24,
-              borderRadius: 6,
-              border: "none",
-              background: "transparent",
+              padding: "0 8px",
+              borderRadius: 5,
+              background: "var(--subtle-surface)",
+              border: "0.5px solid var(--divider)",
               color: "var(--primary-text)",
               fontSize: 12,
-              fontWeight: 600,
-              padding: "0 4px",
-              cursor: "pointer",
+              fontWeight: 500,
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
             }}
           >
-            <option value="map">导图</option>
-            <option value="code">代码</option>
-            <option value="outline">大纲</option>
-            <option value="tasks">任务</option>
-          </select>
+            <span>{mindTab === "map" ? "导图" : mindTab === "code" ? "代码" : mindTab === "outline" ? "大纲" : "任务"}</span>
+            <ChevronDown size={11} color="var(--secondary-text)" />
+          </button>
 
-          <button className="icon-btn" style={{ gap: 4, fontSize: 11.5, padding: "0 7px" }} onClick={handleAddSiblingTopic} title="同级主题 (Return)">
+          {showViewModeMenu && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: "absolute",
+                top: 30,
+                left: 0,
+                width: 124,
+                background: "var(--card-elevated)",
+                border: "0.5px solid var(--card-border)",
+                borderRadius: 8,
+                boxShadow: "var(--shadow-popover)",
+                padding: 5,
+                zIndex: 700,
+              }}
+            >
+              {(
+                [
+                  ["map", "导图"],
+                  ["code", "代码"],
+                  ["outline", "大纲"],
+                  ["tasks", "任务"],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  onClick={() => {
+                    setMindTab(k);
+                    setShowViewModeMenu(false);
+                  }}
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    padding: "6px 8px",
+                    borderRadius: 5,
+                    fontSize: 12,
+                    fontWeight: mindTab === k ? 600 : 400,
+                    color: mindTab === k ? "var(--accent)" : "var(--primary-text)",
+                    background: mindTab === k ? "var(--selection-fill)" : "transparent",
+                  }}
+                >
+                  {mindTab === k ? "✓ " : ""}{lbl}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div style={{ width: 0.5, height: 14, background: "var(--divider)", margin: "0 2px" }} />
+
+          <button className="icon-btn" style={{ gap: 4, fontSize: 11.5, padding: "0 7px", height: 26 }} onClick={handleAddSiblingTopic} title="同级主题 (Return)">
             <Plus size={12} /> 同级
           </button>
-          <button className="icon-btn" style={{ gap: 4, fontSize: 11.5, padding: "0 7px" }} onClick={handleAddChildTopic} title="子主题 (Tab)">
+          <button className="icon-btn" style={{ gap: 4, fontSize: 11.5, padding: "0 7px", height: 26 }} onClick={handleAddChildTopic} title="子主题 (Tab)">
             <GitBranch size={12} /> 子主题
-          </button>
-          <button className="icon-btn" style={{ gap: 4, fontSize: 11.5, padding: "0 7px" }} onClick={handleAddBoundary} title="添加分组外框">
-            外框
-          </button>
-          <button className="icon-btn" style={{ gap: 4, fontSize: 11.5, padding: "0 7px" }} onClick={handleAddSummary} title="添加分支概要">
-            概要
-          </button>
-          <button className="icon-btn" style={{ gap: 4, fontSize: 11.5, padding: "0 7px" }} onClick={handleAddRelationship} title="添加跨节点关系连线">
-            关系
           </button>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button className="icon-btn" style={{ fontSize: 11.5, padding: "0 6px", height: 26 }} onClick={handleAddRelationship} title="添加跨节点关系连线">
+            关系
+          </button>
+          <button className="icon-btn" style={{ fontSize: 11.5, padding: "0 6px", height: 26 }} onClick={handleAddSummary} title="添加分支概要">
+            概要
+          </button>
+          <button className="icon-btn" style={{ fontSize: 11.5, padding: "0 6px", height: 26 }} onClick={handleAddBoundary} title="添加分组外框">
+            外框
+          </button>
+          <div style={{ width: 0.5, height: 14, background: "var(--divider)", margin: "0 2px" }} />
           <button
             className={`icon-btn ${inspectorOpen ? "active" : ""}`}
+            style={{
+              width: 26,
+              height: 26,
+              borderRadius: 6,
+              background: inspectorOpen ? "var(--selection-fill)" : undefined,
+              color: inspectorOpen ? "var(--accent)" : undefined,
+            }}
             title="样式与 23 骨架检查器 (⌘I / Ctrl+I)"
             onClick={() => setInspectorOpen((v) => !v)}
           >
@@ -740,15 +820,17 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
               key={d.id}
               onClick={() => setActiveDocId(d.id)}
               style={{
-                height: 24,
+                height: active ? 30 : 26,
                 maxWidth: 168,
-                padding: "0 8px",
-                borderRadius: 6,
-                background: active ? "var(--card-elevated)" : "transparent",
-                border: active ? "1px solid var(--divider)" : "1px solid transparent",
+                padding: "0 10px",
+                borderRadius: active ? "6px 6px 0 0" : 6,
+                background: active ? "var(--reader-paper-bg)" : "transparent",
+                border: active ? "0.5px solid var(--divider)" : "0.5px solid transparent",
+                borderBottom: active ? "none" : "0.5px solid transparent",
+                marginBottom: active ? -1 : 3,
                 display: "flex",
                 alignItems: "center",
-                gap: 5,
+                gap: 6,
                 cursor: "pointer",
                 fontSize: 11.5,
                 fontWeight: active ? 600 : 400,
@@ -817,61 +899,69 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
         showThemeMenu && setShowThemeMenu(false);
         showExportMenu && setShowExportMenu(false);
         showStudyMenu && setShowStudyMenu(false);
+        showViewModeMenu && setShowViewModeMenu(false);
       }}
     >
       {showThemeMenu && <ThemePopover onClose={() => setShowThemeMenu(false)} />}
 
-      {/* Row 1: Unified Study Workspace Top Toolbar (40px, matches hero-study-split.png) */}
+      {/* Row 1: Unified Study Workspace Top Toolbar (32px macOS safe rail + 32px control bar, 1:1 with hero-study-split.png) */}
       <header
-        data-tauri-drag-region
         style={{
-          height: 40,
-          paddingLeft: isMac ? 76 : 12,
-          paddingRight: 12,
           background: "var(--toolbar-bg)",
-          borderBottom: "1px solid var(--divider)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
+          borderBottom: "0.5px solid var(--divider)",
           flexShrink: 0,
         }}
       >
+        {isMac && <div data-tauri-drag-region style={{ height: 32, width: "100%" }} />}
+        <div
+          data-tauri-drag-region
+          style={{
+            height: 32,
+            padding: "0 12px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+          }}
+        >
         {/* Left: Home, Theme, Undo/Redo, Pane toggles, Reader Tools */}
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
           <button
             className="icon-btn"
+            style={{ width: 28, height: 28 }}
             title="返回资料库主页"
             onClick={() => setRoute({ kind: "library", section: "documents" })}
           >
-            <Home size={15} />
+            <Home size={15} strokeWidth={1.55} />
           </button>
           <button
             className="icon-btn"
+            style={{ width: 28, height: 28 }}
             title="护眼主题与设置"
             onClick={(e) => {
               e.stopPropagation();
               setShowThemeMenu((v) => !v);
             }}
           >
-            <Menu size={15} />
+            <Menu size={15} strokeWidth={1.55} />
           </button>
-          <button className="icon-btn" title="撤销 (⌘Z)" disabled={undoStack.length === 0} onClick={handleUndo}>
-            <Undo2 size={14} />
+          <button className="icon-btn" style={{ width: 26, height: 28 }} title="撤销 (⌘Z)" disabled={undoStack.length === 0} onClick={handleUndo}>
+            <Undo2 size={14} strokeWidth={1.55} />
           </button>
-          <button className="icon-btn" title="重做 (⇧⌘Z)" disabled={redoStack.length === 0} onClick={handleRedo}>
-            <Redo2 size={14} />
+          <button className="icon-btn" style={{ width: 26, height: 28 }} title="重做 (⇧⌘Z)" disabled={redoStack.length === 0} onClick={handleRedo}>
+            <Redo2 size={14} strokeWidth={1.55} />
           </button>
 
           <div style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: 4 }}>
             <button
               onClick={() => setShowDocPane((v) => (v && !showMapPane ? true : !v))}
               style={{
-                height: 26,
+                minWidth: 46,
+                height: 28,
                 padding: "0 10px",
                 borderRadius: 6,
-                fontSize: 12,
-                fontWeight: showDocPane ? 600 : 500,
+                fontSize: 12.5,
+                fontWeight: showDocPane ? 500 : 400,
                 background: showDocPane ? "var(--selection-fill)" : "transparent",
                 color: showDocPane ? "var(--accent)" : "var(--secondary-text)",
               }}
@@ -881,11 +971,12 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
             <button
               onClick={() => setShowMapPane((v) => (v && !showDocPane ? true : !v))}
               style={{
-                height: 26,
+                minWidth: 46,
+                height: 28,
                 padding: "0 10px",
                 borderRadius: 6,
-                fontSize: 12,
-                fontWeight: showMapPane ? 600 : 500,
+                fontSize: 12.5,
+                fontWeight: showMapPane ? 500 : 400,
                 background: showMapPane ? "var(--selection-fill)" : "transparent",
                 color: showMapPane ? "var(--accent)" : "var(--secondary-text)",
               }}
@@ -894,9 +985,9 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
             </button>
           </div>
 
-          <div style={{ width: 1, height: 16, background: "var(--divider)", margin: "0 4px" }} />
+          <div style={{ width: 0.5, height: 16, background: "var(--divider)", margin: "0 4px" }} />
 
-          {/* Reader Annotation Tool Group */}
+          {/* Reader Annotation Tool Group with 24x2px bottom accent indicator matching StudyTopToolbarView.swift */}
           {(
             [
               ["hand", Hand, "抓手浏览"],
@@ -908,16 +999,40 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
               ["eraser", Eraser, "橡皮擦"],
               ["ocrBox", ScanText, "离线 OCR 框选识别"],
             ] as const
-          ).map(([id, IconComp, title]) => (
-            <button
-              key={id}
-              className={`icon-btn ${toolMode === id ? "active" : ""}`}
-              title={title}
-              onClick={() => setToolMode(id)}
-            >
-              <IconComp size={14} />
-            </button>
-          ))}
+          ).map(([id, IconComp, title]) => {
+            const active = toolMode === id;
+            return (
+              <button
+                key={id}
+                className="icon-btn"
+                style={{
+                  width: 28,
+                  height: 28,
+                  position: "relative",
+                  color: active ? "var(--accent)" : "var(--secondary-text)",
+                  background: "transparent",
+                }}
+                title={title}
+                onClick={() => setToolMode(id)}
+              >
+                <IconComp size={14.5} strokeWidth={1.55} />
+                {active && (
+                  <span
+                    style={{
+                      position: "absolute",
+                      bottom: 1,
+                      left: "50%",
+                      transform: "translateX(-50%)",
+                      width: 24,
+                      height: 2,
+                      borderRadius: 1,
+                      background: "var(--accent)",
+                    }}
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
 
         {/* Center: Interactive Study Set Switcher */}
@@ -1040,13 +1155,14 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
           </button>
           <button
             className="icon-btn"
-            title="导出学习集（.xmind / .opkg / Anki .apkg / SVG / Markdown / OPML）"
+            style={{ width: 28, height: 28 }}
+            title="导出学习集与版本快照"
             onClick={(e) => {
               e.stopPropagation();
               setShowExportMenu((v) => !v);
             }}
           >
-            <Download size={15} />
+            <MoreHorizontal size={16} strokeWidth={1.55} />
           </button>
 
           {showExportMenu && (
@@ -1104,6 +1220,7 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
               </button>
             </div>
           )}
+        </div>
         </div>
       </header>
 

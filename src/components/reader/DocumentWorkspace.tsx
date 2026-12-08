@@ -49,39 +49,45 @@ export const DocumentWorkspace: React.FC<{ documentId: string; initialPage?: num
       {showThemeMenu && <ThemePopover onClose={() => setShowThemeMenu(false)} />}
 
       <header
-        data-tauri-drag-region
         style={{
-          height: 40,
-          paddingLeft: platform === "macos" ? 76 : 12,
-          paddingRight: 12,
           background: "var(--toolbar-bg)",
-          borderBottom: "1px solid var(--divider)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
+          borderBottom: "0.5px solid var(--divider)",
           flexShrink: 0,
         }}
       >
+        {platform === "macos" && <div data-tauri-drag-region style={{ height: 32, width: "100%" }} />}
+        <div
+          data-tauri-drag-region
+          style={{
+            height: 32,
+            padding: "0 12px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+          }}
+        >
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
           <button
             className="icon-btn"
+            style={{ width: 28, height: 28 }}
             title="返回资料库"
             onClick={() => setRoute({ kind: "library", section: "documents" })}
           >
-            <Home size={15} />
+            <Home size={15} strokeWidth={1.55} />
           </button>
           <button
             className="icon-btn"
+            style={{ width: 28, height: 28 }}
             title="五套护眼主题"
             onClick={(e) => {
               e.stopPropagation();
               setShowThemeMenu((v) => !v);
             }}
           >
-            <Menu size={15} />
+            <Menu size={15} strokeWidth={1.55} />
           </button>
-          <div style={{ width: 1, height: 16, background: "var(--divider)", margin: "0 4px" }} />
+          <div style={{ width: 0.5, height: 16, background: "var(--divider)", margin: "0 4px" }} />
           {(
             [
               ["hand", Hand, "抓手浏览"],
@@ -93,25 +99,50 @@ export const DocumentWorkspace: React.FC<{ documentId: string; initialPage?: num
               ["eraser", Eraser, "橡皮擦"],
               ["ocrBox", ScanText, "离线 OCR 框选识别"],
             ] as const
-          ).map(([id, IconComp, title]) => (
-            <button
-              key={id}
-              className={`icon-btn ${toolMode === id ? "active" : ""}`}
-              title={title}
-              onClick={() => setToolMode(id)}
-            >
-              <IconComp size={14} />
-            </button>
-          ))}
+          ).map(([id, IconComp, title]) => {
+            const active = toolMode === id;
+            return (
+              <button
+                key={id}
+                className="icon-btn"
+                style={{
+                  width: 28,
+                  height: 28,
+                  position: "relative",
+                  color: active ? "var(--accent)" : "var(--secondary-text)",
+                  background: "transparent",
+                }}
+                title={title}
+                onClick={() => setToolMode(id)}
+              >
+                <IconComp size={14.5} strokeWidth={1.55} />
+                {active && (
+                  <span
+                    style={{
+                      position: "absolute",
+                      bottom: 1,
+                      left: "50%",
+                      transform: "translateX(-50%)",
+                      width: 24,
+                      height: 2,
+                      borderRadius: 1,
+                      background: "var(--accent)",
+                    }}
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
 
-        <div style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <div style={{ fontSize: 13, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {doc.title}
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <button
             className="pill-btn subtle"
+            style={{ height: 26, fontSize: 12 }}
             onClick={async () => {
               const st = await api.createStudySet(`${doc.title} · 精读学习集`, [doc.id], doc.folderID);
               await refreshLibrary();
@@ -121,9 +152,10 @@ export const DocumentWorkspace: React.FC<{ documentId: string; initialPage?: num
           >
             <Network size={13} /> 转为分屏学习集
           </button>
-          <button className="icon-btn" title="全局搜索" onClick={() => setShowOmniSearch(true)}>
+          <button className="icon-btn" style={{ width: 28, height: 28 }} title="全局搜索" onClick={() => setShowOmniSearch(true)}>
             <Search size={15} />
           </button>
+        </div>
         </div>
       </header>
 

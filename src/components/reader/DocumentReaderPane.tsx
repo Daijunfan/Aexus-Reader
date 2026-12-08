@@ -492,7 +492,7 @@ export const DocumentReaderPane: React.FC<Props> = ({
           height: 34,
           padding: "0 10px",
           background: "var(--doc-tab-bg)",
-          borderBottom: "1px solid var(--divider)",
+          borderBottom: "0.5px solid var(--divider)",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
@@ -541,7 +541,7 @@ export const DocumentReaderPane: React.FC<Props> = ({
         </div>
 
         {headerCenter ? (
-          <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 4, overflowX: "auto" }}>
+          <div style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", alignItems: "flex-end", gap: 4, overflowX: "auto" }}>
             {headerCenter}
           </div>
         ) : (

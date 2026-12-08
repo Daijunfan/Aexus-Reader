@@ -1,10 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
+  BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
-  Menu,
+  List,
+  MessageSquare,
+  MoreHorizontal,
+  PenLine,
   PenTool,
   RotateCcw,
   Star,
@@ -262,70 +267,112 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
       onClick={() => showThemeMenu && setShowThemeMenu(false)}
     >
       {showThemeMenu && <ThemePopover onClose={() => setShowThemeMenu(false)} />}
-      {/* Top Bar (matches review-fsrs.png) */}
+      {/* Two-Tier Native Review Top Bar (28px title drag rail + 32px control bar, exact 1:1 with review-fsrs.png) */}
       <header
-        data-tauri-drag-region
         style={{
-          height: 44,
-          paddingLeft: platform === "macos" ? 76 : 14,
-          paddingRight: 14,
           background: "var(--toolbar-bg)",
-          borderBottom: "1px solid var(--divider)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
+          borderBottom: "0.5px solid var(--divider)",
           flexShrink: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <button
-            className="icon-btn"
-            style={{ gap: 4, fontSize: 12.5, padding: "0 8px" }}
-            onClick={() =>
-              studySetId
-                ? setRoute({ kind: "study", studySetId })
-                : setRoute({ kind: "library", section: "review" })
-            }
-          >
-            <ChevronLeft size={15} /> 复习
-          </button>
+        <div
+          data-tauri-drag-region
+          style={{
+            height: platform === "macos" ? 28 : 22,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            fontSize: 11.5,
+            fontWeight: 500,
+            color: "var(--secondary-text)",
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
+          复习 · {cards.length > 0 ? `${idx + 1} / ${cards.length}` : "0 / 0"}
         </div>
-
-        <div style={{ textAlign: "center" }}>
-          <div style={{ fontSize: 11, color: "var(--muted-text)" }}>
-            复习 · {cards.length > 0 ? `${idx + 1} / ${cards.length}` : "0 / 0"}
+        <div
+          data-tauri-drag-region
+          style={{
+            height: 32,
+            padding: "0 12px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 6, width: 160 }}>
+            <button
+              className="icon-btn"
+              style={{ gap: 3, fontSize: 12.5, fontWeight: 500, padding: "0 6px", height: 26, color: "var(--primary-text)" }}
+              onClick={() =>
+                studySetId
+                  ? setRoute({ kind: "study", studySetId })
+                  : setRoute({ kind: "library", section: "review" })
+              }
+            >
+              <ChevronLeft size={14} strokeWidth={1.7} /> 复习
+            </button>
+            <button
+              className="icon-btn"
+              style={{ width: 26, height: 26 }}
+              title="卡组与队列统计"
+              onClick={() => setShowStatsModal(true)}
+            >
+              <List size={14.5} strokeWidth={1.55} />
+            </button>
           </div>
-          <div style={{ fontSize: 13.5, fontWeight: 600 }}>{activeStudy?.title ?? "全部到期卡组"}</div>
-        </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <button
-            className="icon-btn"
-            title="护眼主题与设置"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowThemeMenu((v) => !v);
-            }}
-          >
-            <Menu size={15} />
-          </button>
-          <button className="icon-btn" title="本地语音朗读" onClick={handleSpeak}>
-            <Volume2 size={15} />
-          </button>
-          <button
-            className={`icon-btn ${showScratchpad ? "active" : ""}`}
-            title="草稿纸手写演算"
-            onClick={() => setShowScratchpad((v) => !v)}
-          >
-            <PenTool size={15} />
-          </button>
-          <button
-            className="icon-btn"
-            title="年度复习热力图与记忆统计"
-            onClick={() => setShowStatsModal(true)}
-          >
-            <BarChart3 size={15} />
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 13, fontWeight: 500, color: "var(--primary-text)" }}>
+            <span>{activeStudy?.title ?? "全部到期卡组"}</span>
+            <ChevronDown size={11} color="var(--secondary-text)" />
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 4, width: 160, justifyContent: "flex-end" }}>
+            <button className="icon-btn" style={{ width: 26, height: 26 }} title="本地语音朗读" onClick={handleSpeak}>
+              <Volume2 size={14.5} strokeWidth={1.55} />
+            </button>
+            <button
+              className={`icon-btn ${showScratchpad ? "active" : ""}`}
+              style={{ width: 26, height: 26 }}
+              title="草稿纸手写演算"
+              onClick={() => setShowScratchpad((v) => !v)}
+            >
+              <PenTool size={14} strokeWidth={1.55} />
+            </button>
+            <button
+              className="icon-btn"
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 6,
+                background: perspective === "document" || perspective === "dual" ? "var(--selection-fill)" : "transparent",
+                color: perspective === "document" || perspective === "dual" ? "var(--accent)" : "var(--secondary-text)",
+              }}
+              title="开关右侧原文对照抽屉"
+              onClick={() => setPerspective((p) => (p === "document" || p === "dual" ? "card" : "document"))}
+            >
+              <BookOpen size={14} strokeWidth={1.55} />
+            </button>
+            <button
+              className="icon-btn"
+              style={{ width: 26, height: 26 }}
+              title="年度复习热力图与记忆统计"
+              onClick={() => setShowStatsModal(true)}
+            >
+              <BarChart3 size={14.5} strokeWidth={1.55} />
+            </button>
+            <button
+              className="icon-btn"
+              style={{ width: 26, height: 26 }}
+              title="护眼主题与设置"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowThemeMenu((v) => !v);
+              }}
+            >
+              <MoreHorizontal size={15} strokeWidth={1.55} />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -392,19 +439,21 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
               style={{
                 flex: 1,
                 background: "var(--card-elevated)",
-                border: "1px solid var(--card-border)",
-                borderRadius: 12,
+                border: "0.5px solid var(--card-border)",
+                borderRadius: 6,
                 boxShadow: "var(--shadow-card)",
-                padding: "24px 30px",
+                padding: "14px 26px 20px",
                 display: "flex",
                 flexDirection: "column",
                 cursor: "pointer",
                 overflowY: "auto",
               }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+              <div style={{ height: 34, display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
                 <button
                   className="icon-btn"
+                  style={{ width: 28, height: 28 }}
+                  title={currentCard.isStarred ? "取消星标" : "标记重点星标"}
                   onClick={async (e) => {
                     e.stopPropagation();
                     const updated = await api.updateFlashcard({
@@ -415,31 +464,44 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
                   }}
                 >
                   <Star
-                    size={16}
+                    size={15}
                     fill={currentCard.isStarred ? "#F0922B" : "none"}
-                    color={currentCard.isStarred ? "#F0922B" : "var(--muted-text)"}
+                    color={currentCard.isStarred ? "#F0922B" : "var(--secondary-text)"}
                   />
                 </button>
-                <span style={{ fontSize: 11.5, color: "var(--muted-text)" }}>
-                  稳定性 S = {currentCard.stability.toFixed(1)}d · 难度 D = {currentCard.difficulty.toFixed(1)} · 复习 {currentCard.reps} 次
-                </span>
+                <button
+                  className="icon-btn"
+                  style={{ width: 28, height: 28 }}
+                  title={`稳定性 S = ${currentCard.stability.toFixed(1)}d · 难度 D = ${currentCard.difficulty.toFixed(1)} · 复习 ${currentCard.reps} 次`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowScratchpad((v) => !v);
+                  }}
+                >
+                  <PenLine size={14.5} color="var(--secondary-text)" />
+                </button>
               </div>
 
-              <h2 style={{ fontSize: 19, fontWeight: 700, marginBottom: 16 }}>{currentCard.frontTitle}</h2>
+              <h2 style={{ fontSize: 18, fontWeight: 600, marginBottom: 14, color: "var(--primary-text)" }}>{currentCard.frontTitle}</h2>
 
               <div
-                style={{ fontSize: 15.5, lineHeight: 1.75, marginBottom: 18 }}
+                style={{ fontSize: 15, lineHeight: 1.75, marginBottom: 16 }}
                 dangerouslySetInnerHTML={{
                   __html: renderRichPrompt(currentCard.clozeMarkup || currentCard.frontPrompt),
                 }}
               />
 
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
-                {currentCard.tags.map((t) => (
-                  <span key={t} style={{ fontSize: 12, color: "var(--accent)", fontWeight: 500 }}>
-                    #{t}
-                  </span>
-                ))}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 4 }}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {currentCard.tags.map((t) => (
+                    <span key={t} style={{ fontSize: 12, color: "var(--accent)", fontWeight: 500 }}>
+                      #{t}
+                    </span>
+                  ))}
+                </div>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11.5, color: "var(--muted-text)" }}>
+                  <MessageSquare size={12} /> 批注
+                </span>
               </div>
 
               {revealed && currentCard.backContent && currentCard.backContent !== currentCard.frontPrompt && (
@@ -480,9 +542,9 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
             </div>
           )}
 
-          {/* Bottom 4 Equal-Width Colored FSRS Rating Buttons (exact match with review-fsrs.png) */}
+          {/* Bottom 4 Equal-Width Colored FSRS Rating Buttons (exact 34px/6px match with review-fsrs.png) */}
           {currentCard && !sessionDone && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginTop: 16 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10, marginTop: 14 }}>
               {ratingButtons.map((btn, i) => {
                 const preview = previews[i];
                 return (
@@ -490,24 +552,23 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
                     key={btn.grade}
                     onClick={() => handleRate(btn.grade)}
                     style={{
-                      height: 44,
-                      borderRadius: 9,
+                      height: 36,
+                      borderRadius: 6,
                       background: btn.bg,
                       color: "#FFFFFF",
-                      fontWeight: 600,
-                      fontSize: 13.5,
+                      fontWeight: 500,
+                      fontSize: 13,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      gap: 8,
-                      boxShadow: "0 2px 6px rgba(0,0,0,0.12)",
+                      gap: 6,
                     }}
                   >
                     <kbd
                       style={{
-                        fontSize: 11,
-                        padding: "1px 5px",
-                        borderRadius: 4,
+                        fontSize: 10.5,
+                        padding: "0px 4px",
+                        borderRadius: 3,
                         background: "rgba(255,255,255,0.22)",
                       }}
                     >
@@ -569,13 +630,13 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
           </aside>
         )}
 
-        {/* Right Drawer: Original Document Reference (matches review-fsrs.png) */}
+        {/* Right Drawer: Original Document Reference (320px, exact 1:1 match with review-fsrs.png) */}
         {(perspective === "document" || perspective === "dual") && sourceDoc && (
           <aside
             style={{
-              width: 340,
+              width: 320,
               background: "var(--sidebar-bg)",
-              borderLeft: "1px solid var(--divider)",
+              borderLeft: "0.5px solid var(--divider)",
               display: "flex",
               flexDirection: "column",
               flexShrink: 0,
@@ -583,14 +644,14 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
           >
             <div
               style={{
-                height: 36,
+                height: 34,
                 padding: "0 12px",
-                borderBottom: "1px solid var(--divider)",
+                borderBottom: "0.5px solid var(--divider)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
                 fontSize: 12.5,
-                fontWeight: 600,
+                fontWeight: 500,
               }}
             >
               <span>原文对照</span>
