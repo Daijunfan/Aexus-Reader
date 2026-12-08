@@ -46,6 +46,7 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
   const [sourceTextHtml, setSourceTextHtml] = useState<string>("");
   const [sourceImgSrc, setSourceImgSrc] = useState<string>("");
   const [sourcePage, setSourcePage] = useState(0);
+  const [sourceZoom, setSourceZoom] = useState(1.0);
   const [reviewSheet, setReviewSheet] = useState<Sheet | null>(null);
   const [reviewLayout, setReviewLayout] = useState<SheetLayout | null>(null);
   const [sessionDone, setSessionDone] = useState(false);
@@ -433,11 +434,19 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
                 }}
               />
 
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+                {currentCard.tags.map((t) => (
+                  <span key={t} style={{ fontSize: 12, color: "var(--accent)", fontWeight: 500 }}>
+                    #{t}
+                  </span>
+                ))}
+              </div>
+
               {revealed && currentCard.backContent && currentCard.backContent !== currentCard.frontPrompt && (
                 <div
                   style={{
-                    marginTop: 12,
-                    paddingTop: 16,
+                    marginTop: 14,
+                    paddingTop: 14,
                     borderTop: "1px dashed var(--divider)",
                     fontSize: 14,
                     color: "var(--secondary-text)",
@@ -447,14 +456,7 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
                 />
               )}
 
-              <div style={{ marginTop: "auto", paddingTop: 16, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  {currentCard.tags.map((t) => (
-                    <span key={t} style={{ fontSize: 12, color: "var(--accent)", fontWeight: 500 }}>
-                      #{t}
-                    </span>
-                  ))}
-                </div>
+              <div style={{ marginTop: "auto", paddingTop: 16, display: "flex", justifyContent: "flex-end", alignItems: "center" }}>
                 {!revealed && (
                   <span style={{ fontSize: 11.5, color: "var(--muted-text)" }}>点击卡片或按 Space 揭示答案</span>
                 )}
@@ -625,14 +627,14 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
                 color: "var(--secondary-text)",
               }}
             >
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 165 }}>
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 112 }}>
                 {sourceDoc.title}
               </span>
-              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 3, flexShrink: 0 }}>
                 <button className="icon-btn" onClick={() => setSourcePage((p) => Math.max(0, p - 1))}>
                   <ChevronLeft size={12} />
                 </button>
-                <span>
+                <span style={{ color: "var(--accent)", fontWeight: 500, whiteSpace: "nowrap" }}>
                   p.{sourcePage + 1}/{sourceDoc.pageCount}
                 </span>
                 <button
@@ -641,15 +643,24 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
                 >
                   <ChevronRight size={12} />
                 </button>
+                <button className="icon-btn" title="缩小原文" onClick={() => setSourceZoom((z) => Math.max(0.7, +(z - 0.15).toFixed(2)))}>
+                  −
+                </button>
+                <button className="icon-btn" style={{ fontSize: 11, padding: "0 4px", whiteSpace: "nowrap" }} title="重置适宽" onClick={() => setSourceZoom(1.0)}>
+                  适宽
+                </button>
+                <button className="icon-btn" title="放大原文" onClick={() => setSourceZoom((z) => Math.min(1.8, +(z + 0.15).toFixed(2)))}>
+                  +
+                </button>
               </div>
             </div>
 
-            <div style={{ flex: 1, overflowY: "auto", padding: 12, background: "var(--reader-backdrop)" }}>
+            <div style={{ flex: 1, overflow: "auto", padding: 12, background: "var(--reader-backdrop)" }}>
               {sourceTile ? (
                 <img
                   src={`data:image/png;base64,${sourceTile.pngBase64}`}
                   alt="原文页"
-                  style={{ width: "100%", borderRadius: 4, boxShadow: "var(--shadow-paper)" }}
+                  style={{ width: `${Math.round(sourceZoom * 100)}%`, borderRadius: 4, boxShadow: "var(--shadow-paper)", display: "block" }}
                 />
               ) : sourceImgSrc ? (
                 <img

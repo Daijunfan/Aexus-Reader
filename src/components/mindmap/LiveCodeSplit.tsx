@@ -159,9 +159,10 @@ export const LiveCodeSplit: React.FC<Props> = ({
         </span>
       </div>
 
-      {/* Line-numbered Code Editor */}
+      {/* Line-numbered Syntax-Highlighted Code Editor (matches livecode-bidirectional-dark.png) */}
       <div style={{ flex: 1, display: "flex", overflow: "hidden", position: "relative" }}>
         <div
+          id="livecode-gutter"
           style={{
             width: 34,
             padding: "10px 6px 10px 0",
@@ -179,25 +180,57 @@ export const LiveCodeSplit: React.FC<Props> = ({
             <div key={i}>{i + 1}</div>
           ))}
         </div>
-        <textarea
-          value={code}
-          onChange={(e) => handleCodeChange(e.target.value)}
-          spellCheck={false}
-          style={{
-            flex: 1,
-            padding: "10px 10px",
-            border: "none",
-            outline: "none",
-            resize: "none",
-            background: "transparent",
-            color: "var(--primary-text)",
-            fontSize: 12,
-            lineHeight: "20px",
-            fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
-            whiteSpace: "pre",
-            overflow: "auto",
-          }}
-        />
+        <div style={{ flex: 1, position: "relative", overflow: "hidden" }}>
+          <pre
+            id="livecode-highlight"
+            aria-hidden="true"
+            style={{
+              position: "absolute",
+              inset: 0,
+              margin: 0,
+              padding: "10px 10px",
+              fontSize: 12,
+              lineHeight: "20px",
+              fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+              whiteSpace: "pre",
+              overflow: "hidden",
+              pointerEvents: "none",
+            }}
+            dangerouslySetInnerHTML={{ __html: highlightLiveCode(code, format) }}
+          />
+          <textarea
+            value={code}
+            onChange={(e) => handleCodeChange(e.target.value)}
+            onScroll={(e) => {
+              const ta = e.currentTarget;
+              const hi = document.getElementById("livecode-highlight");
+              const gt = document.getElementById("livecode-gutter");
+              if (hi) {
+                hi.scrollTop = ta.scrollTop;
+                hi.scrollLeft = ta.scrollLeft;
+              }
+              if (gt) gt.scrollTop = ta.scrollTop;
+            }}
+            spellCheck={false}
+            style={{
+              position: "relative",
+              width: "100%",
+              height: "100%",
+              padding: "10px 10px",
+              border: "none",
+              outline: "none",
+              resize: "none",
+              background: "transparent",
+              color: "transparent",
+              caretColor: "var(--accent)",
+              fontSize: 12,
+              lineHeight: "20px",
+              fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+              whiteSpace: "pre",
+              overflow: "auto",
+            }}
+          />
+        </div>
       </div>
 
       {/* Bottom Action Bar: 复制 | PNG | 导出 */}
@@ -242,3 +275,35 @@ export const LiveCodeSplit: React.FC<Props> = ({
     </div>
   );
 };
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function highlightLiveCode(raw: string, format: "markdown" | "mermaid"): string {
+  return raw
+    .split("\n")
+    .map((line) => {
+      const esc = escapeHtml(line);
+      if (format === "mermaid") {
+        if (/^\s*%%/.test(line)) return `<span style="color:#8E95A6;font-style:italic">${esc}</span>`;
+        if (/^\s*mindmap\b/.test(line)) return `<span style="color:#C678DD;font-weight:600">${esc}</span>`;
+        if (/^\s*root\(\(/.test(line)) return `<span style="color:#E06C75;font-weight:600">${esc}</span>`;
+        return `<span style="color:#61AFEF">${esc}</span>`;
+      }
+      if (/^---\s*$/.test(line)) return `<span style="color:#7F8796">${esc}</span>`;
+      if (/^(skeleton|theme|layout|tapered):/.test(line)) {
+        const idx = esc.indexOf(":");
+        return `<span style="color:#C678DD">${esc.slice(0, idx + 1)}</span><span style="color:#61AFEF">${esc.slice(idx + 1)}</span>`;
+      }
+      if (/^#\s+/.test(line)) return `<span style="color:#E06C75;font-weight:700">${esc}</span>`;
+      if (/^##+\s+/.test(line)) return `<span style="color:#61AFEF;font-weight:600">${esc}</span>`;
+      if (/^\s*&gt;/.test(esc)) return `<span style="color:#8E95A6;font-style:italic">${esc}</span>`;
+      if (/^\s*-\s+/.test(line)) {
+        const tagged = esc.replace(/(\([^()]+\))\s*$/, '<span style="color:#C678DD">$1</span>');
+        return `<span style="color:#79C0FF">${tagged}</span>`;
+      }
+      return `<span style="color:var(--primary-text)">${esc}</span>`;
+    })
+    .join("\n") + "\n";
+}

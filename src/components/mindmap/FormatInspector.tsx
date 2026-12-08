@@ -11,19 +11,67 @@ interface Props {
   onUpdateSheet: (patch: Partial<Sheet>) => void;
 }
 
-const SHAPES = [
-  { id: "rounded", label: "圆角" },
-  { id: "rectangle", label: "矩形" },
-  { id: "ellipse", label: "椭圆" },
-  { id: "diamond", label: "菱形" },
-  { id: "pill", label: "胶囊" },
-  { id: "parallelogram", label: "平行四边形" },
-  { id: "hexagon", label: "六边形" },
-  { id: "cloud", label: "云朵" },
-  { id: "bracket", label: "括号" },
-  { id: "callout", label: "对话" },
-  { id: "underline", label: "下划线" },
-  { id: "none", label: "无框" },
+const SHAPES: { id: string; label: string; svg: React.ReactNode }[] = [
+  {
+    id: "rounded",
+    label: "圆角矩形",
+    svg: <rect x="3" y="5" width="18" height="10" rx="3" fill="none" stroke="currentColor" strokeWidth="1.4" />,
+  },
+  {
+    id: "rectangle",
+    label: "矩形",
+    svg: <rect x="3" y="5" width="18" height="10" rx="0.5" fill="none" stroke="currentColor" strokeWidth="1.4" />,
+  },
+  {
+    id: "ellipse",
+    label: "椭圆",
+    svg: <ellipse cx="12" cy="10" rx="9" ry="5" fill="none" stroke="currentColor" strokeWidth="1.4" />,
+  },
+  {
+    id: "diamond",
+    label: "菱形",
+    svg: <polygon points="12,4 21,10 12,16 3,10" fill="none" stroke="currentColor" strokeWidth="1.4" />,
+  },
+  {
+    id: "pill",
+    label: "胶囊",
+    svg: <rect x="3" y="5" width="18" height="10" rx="5" fill="none" stroke="currentColor" strokeWidth="1.4" />,
+  },
+  {
+    id: "parallelogram",
+    label: "平行四边形",
+    svg: <polygon points="6,5 21,5 18,15 3,15" fill="none" stroke="currentColor" strokeWidth="1.4" />,
+  },
+  {
+    id: "hexagon",
+    label: "六边形",
+    svg: <polygon points="6,5 18,5 21,10 18,15 6,15 3,10" fill="none" stroke="currentColor" strokeWidth="1.4" />,
+  },
+  {
+    id: "cloud",
+    label: "云朵",
+    svg: <path d="M6.5 14.5H17.5A3 3 0 0 0 18 8.7A4.2 4.2 0 0 0 10.2 6.8A3.2 3.2 0 0 0 6.5 14.5Z" fill="none" stroke="currentColor" strokeWidth="1.35" />,
+  },
+  {
+    id: "bracket",
+    label: "括号",
+    svg: <path d="M8 5H5V15H8M16 5H19V15H16" fill="none" stroke="currentColor" strokeWidth="1.4" />,
+  },
+  {
+    id: "callout",
+    label: "对话框",
+    svg: <path d="M4 5H20V13H11L7.5 16V13H4Z" fill="none" stroke="currentColor" strokeWidth="1.35" />,
+  },
+  {
+    id: "underline",
+    label: "下划线",
+    svg: <><line x1="7" y1="9" x2="17" y2="9" stroke="currentColor" strokeWidth="1.2" opacity="0.55" /><line x1="4" y1="14" x2="20" y2="14" stroke="currentColor" strokeWidth="1.5" /></>,
+  },
+  {
+    id: "none",
+    label: "无边框",
+    svg: <><line x1="6" y1="8.5" x2="18" y2="8.5" stroke="currentColor" strokeWidth="1.3" /><line x1="8" y1="12" x2="16" y2="12" stroke="currentColor" strokeWidth="1.3" opacity="0.6" /></>,
+  },
 ];
 
 const MAP_THEMES = [
@@ -159,7 +207,7 @@ export const FormatInspector: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* 12 Shapes 4x3 Grid */}
+            {/* 12 Shapes 4x3 Vector Icon Grid (exact match with mindmap-inspector.png) */}
             <div>
               <div style={{ fontSize: 11.5, color: "var(--secondary-text)", marginBottom: 6 }}>形状</div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
@@ -168,24 +216,29 @@ export const FormatInspector: React.FC<Props> = ({
                   return (
                     <button
                       key={s.id}
+                      title={s.label}
                       onClick={() => onUpdateTopicStyle(target.id, { shape: s.id })}
                       style={{
-                        height: 28,
+                        height: 30,
                         borderRadius: 6,
-                        fontSize: 10.5,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
                         background: active ? "var(--selection-fill)" : "var(--subtle-surface)",
                         border: active ? "1.5px solid var(--accent)" : "1px solid var(--divider)",
                         color: active ? "var(--accent)" : "var(--primary-text)",
                       }}
                     >
-                      {s.label}
+                      <svg width="24" height="20" viewBox="0 0 24 20">
+                        {s.svg}
+                      </svg>
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            {/* Fill & Border */}
+            {/* Fill, Opacity, Border, LineWidth, LineStyle (matches mindmap-inspector.png) */}
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
                 <span>填充</span>
@@ -194,12 +247,40 @@ export const FormatInspector: React.FC<Props> = ({
                     type="color"
                     value={target.style.fill || "#1E304B"}
                     onChange={(e) => onUpdateTopicStyle(target.id, { fill: e.target.value })}
-                    style={{ width: 42, height: 24, border: "none", background: "transparent", cursor: "pointer" }}
+                    style={{ width: 54, height: 24, border: "1px solid var(--divider)", borderRadius: 6, background: "transparent", cursor: "pointer", padding: 1 }}
                   />
                   <button className="icon-btn" title="重置填充" onClick={() => onUpdateTopicStyle(target.id, { fill: null })}>
                     <RotateCcw size={12} />
                   </button>
                 </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
+                <span>不透明度</span>
+                <select
+                  value={target.style.fillOpacity ?? ""}
+                  onChange={(e) =>
+                    onUpdateTopicStyle(target.id, {
+                      fillOpacity: e.target.value ? Number(e.target.value) : null,
+                    })
+                  }
+                  style={{
+                    width: 86,
+                    height: 24,
+                    borderRadius: 6,
+                    border: "1px solid var(--card-border)",
+                    background: "var(--subtle-surface)",
+                    color: "var(--primary-text)",
+                    fontSize: 11.5,
+                    padding: "0 6px",
+                  }}
+                >
+                  <option value="">自动</option>
+                  <option value="1">100%</option>
+                  <option value="0.85">85%</option>
+                  <option value="0.65">65%</option>
+                  <option value="0.4">40%</option>
+                </select>
               </div>
 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
@@ -209,12 +290,67 @@ export const FormatInspector: React.FC<Props> = ({
                     type="color"
                     value={target.style.border || "#458FF4"}
                     onChange={(e) => onUpdateTopicStyle(target.id, { border: e.target.value })}
-                    style={{ width: 42, height: 24, border: "none", background: "transparent", cursor: "pointer" }}
+                    style={{ width: 54, height: 24, border: "1px solid var(--divider)", borderRadius: 6, background: "transparent", cursor: "pointer", padding: 1 }}
                   />
                   <button className="icon-btn" title="重置边框" onClick={() => onUpdateTopicStyle(target.id, { border: null })}>
                     <RotateCcw size={12} />
                   </button>
                 </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
+                <span>线宽</span>
+                <select
+                  value={target.style.borderWidth ?? ""}
+                  onChange={(e) =>
+                    onUpdateTopicStyle(target.id, {
+                      borderWidth: e.target.value ? Number(e.target.value) : null,
+                    })
+                  }
+                  style={{
+                    width: 86,
+                    height: 24,
+                    borderRadius: 6,
+                    border: "1px solid var(--card-border)",
+                    background: "var(--subtle-surface)",
+                    color: "var(--primary-text)",
+                    fontSize: 11.5,
+                    padding: "0 6px",
+                  }}
+                >
+                  <option value="">自动</option>
+                  <option value="1">1 pt</option>
+                  <option value="2">2 pt</option>
+                  <option value="3">3 pt</option>
+                  <option value="4">4 pt</option>
+                </select>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
+                <span>线型</span>
+                <select
+                  value={target.style.borderDash ?? ""}
+                  onChange={(e) =>
+                    onUpdateTopicStyle(target.id, {
+                      borderDash: e.target.value || null,
+                    })
+                  }
+                  style={{
+                    width: 86,
+                    height: 24,
+                    borderRadius: 6,
+                    border: "1px solid var(--card-border)",
+                    background: "var(--subtle-surface)",
+                    color: "var(--primary-text)",
+                    fontSize: 11.5,
+                    padding: "0 6px",
+                  }}
+                >
+                  <option value="">自动</option>
+                  <option value="solid">实线</option>
+                  <option value="dashed">虚线</option>
+                  <option value="dotted">点线</option>
+                </select>
               </div>
 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
@@ -224,7 +360,7 @@ export const FormatInspector: React.FC<Props> = ({
                     type="color"
                     value={target.style.textColor || "#1C1C1E"}
                     onChange={(e) => onUpdateTopicStyle(target.id, { textColor: e.target.value })}
-                    style={{ width: 42, height: 24, border: "none", background: "transparent", cursor: "pointer" }}
+                    style={{ width: 54, height: 24, border: "1px solid var(--divider)", borderRadius: 6, background: "transparent", cursor: "pointer", padding: 1 }}
                   />
                   <button className="icon-btn" title="重置文字色" onClick={() => onUpdateTopicStyle(target.id, { textColor: null })}>
                     <RotateCcw size={12} />
@@ -241,14 +377,15 @@ export const FormatInspector: React.FC<Props> = ({
                   value={Math.round(target.style.fontSize ?? (target.id === sheet.root.id ? 20 : 14))}
                   onChange={(e) => onUpdateTopicStyle(target.id, { fontSize: Number(e.target.value) || 14 })}
                   style={{
-                    width: 66,
-                    height: 26,
+                    width: 86,
+                    height: 24,
                     borderRadius: 6,
                     border: "1px solid var(--card-border)",
                     background: "var(--subtle-surface)",
                     color: "var(--primary-text)",
                     padding: "0 6px",
                     textAlign: "center",
+                    fontSize: 11.5,
                   }}
                 />
               </div>

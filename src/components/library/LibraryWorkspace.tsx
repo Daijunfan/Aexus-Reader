@@ -72,6 +72,8 @@ export const LibraryWorkspace: React.FC = () => {
   const [nbTitle, setNbTitle] = useState("新建空白笔记本");
   const [nbPaper, setNbPaper] = useState("ruled");
   const [nbPages, setNbPages] = useState(12);
+  const [showInlineSearch, setShowInlineSearch] = useState(false);
+  const [showCreateMenu, setShowCreateMenu] = useState(false);
 
   // Versions & Backup state
   const [versions, setVersions] = useState<NotebookVersionInfo[]>([]);
@@ -544,34 +546,48 @@ export const LibraryWorkspace: React.FC = () => {
                   <Network size={13} /> 用所选建学习集 ({selectedDocIds.size})
                 </button>
               )}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  background: "var(--card-bg)",
-                  border: "1px solid var(--divider)",
-                  borderRadius: 7,
-                  padding: "0 10px",
-                  height: 28,
-                  width: 210,
-                }}
-              >
-                <Search size={13} color="var(--muted-text)" />
-                <input
-                  value={searchText}
-                  onChange={(e) => setSearchText(e.target.value)}
-                  placeholder="筛选标题或标签..."
+              {showInlineSearch || searchText ? (
+                <div
                   style={{
-                    border: "none",
-                    background: "transparent",
-                    outline: "none",
-                    fontSize: 12,
-                    color: "var(--primary-text)",
-                    width: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    background: "var(--card-bg)",
+                    border: "1px solid var(--divider)",
+                    borderRadius: 7,
+                    padding: "0 10px",
+                    height: 28,
+                    width: 200,
                   }}
-                />
-              </div>
+                >
+                  <Search size={13} color="var(--muted-text)" />
+                  <input
+                    autoFocus
+                    value={searchText}
+                    onChange={(e) => setSearchText(e.target.value)}
+                    onBlur={() => {
+                      if (!searchText) setShowInlineSearch(false);
+                    }}
+                    placeholder="筛选标题或标签..."
+                    style={{
+                      border: "none",
+                      background: "transparent",
+                      outline: "none",
+                      fontSize: 12,
+                      color: "var(--primary-text)",
+                      width: "100%",
+                    }}
+                  />
+                </div>
+              ) : (
+                <button
+                  className="icon-btn"
+                  title="筛选文档或标签"
+                  onClick={() => setShowInlineSearch(true)}
+                >
+                  <Search size={15} />
+                </button>
+              )}
             </div>
 
             {section === "documents" && (
@@ -587,36 +603,81 @@ export const LibraryWorkspace: React.FC = () => {
                   cursor: "pointer",
                 }}
               >
-                <option value="all">全部格式</option>
-                <option value="pdf">PDF 文档</option>
-                <option value="epub">EPUB 电子书</option>
+                <option value="all">全部</option>
+                <option value="pdf">PDF</option>
+                <option value="epub">EPUB</option>
                 <option value="markdown">Markdown / Office</option>
                 <option value="image">图片</option>
                 <option value="media">音视频</option>
               </select>
             )}
 
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, position: "relative" }}>
               <button
-                className="pill-btn subtle"
-                onClick={() => setShowNewNotebook(true)}
-                title="新建空白/点阵/方格/横线笔记本"
-              >
-                <Sparkles size={13} /> 新建笔记本
-              </button>
-              <button
-                className="pill-btn subtle"
-                onClick={() => {
-                  setNewStudyTitle("");
-                  setNewStudyDocIds(activeDocs.slice(0, 1).map((d) => d.id));
-                  setShowNewStudy(true);
+                className="icon-btn"
+                title="新建学习集 / 空白笔记本"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowCreateMenu((v) => !v);
                 }}
               >
-                <Network size={13} /> 新建学习集
+                <MoreHorizontal size={15} />
               </button>
-              <button className="pill-btn primary" onClick={handleImportFile}>
+              <button
+                className="pill-btn primary"
+                style={{ height: 30, padding: "0 16px", borderRadius: 8, fontWeight: 600 }}
+                onClick={handleImportFile}
+              >
                 <Plus size={14} /> 导入
               </button>
+
+              {showCreateMenu && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    position: "absolute",
+                    top: 36,
+                    right: 0,
+                    width: 190,
+                    background: "var(--card-elevated)",
+                    border: "1px solid var(--card-border)",
+                    borderRadius: 10,
+                    boxShadow: "var(--shadow-popover)",
+                    padding: 6,
+                    zIndex: 600,
+                  }}
+                >
+                  <button
+                    onClick={() => {
+                      setShowCreateMenu(false);
+                      setNewStudyTitle("");
+                      setNewStudyDocIds(activeDocs.slice(0, 1).map((d) => d.id));
+                      setShowNewStudy(true);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
+                  >
+                    <Network size={13} color="var(--accent)" /> 新建分屏学习集
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowCreateMenu(false);
+                      setShowNewNotebook(true);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
+                  >
+                    <Sparkles size={13} color="var(--accent)" /> 新建空白笔记本
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowCreateMenu(false);
+                      setShowNewFolder(true);
+                    }}
+                    style={{ width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 6, fontSize: 12, display: "flex", alignItems: "center", gap: 7 }}
+                  >
+                    <FolderPlus size={13} color="var(--accent)" /> 新建分类文件夹
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -652,16 +713,18 @@ export const LibraryWorkspace: React.FC = () => {
                         onMouseEnter={(e) => (e.currentTarget.style.transform = "translateY(-1px)")}
                         onMouseLeave={(e) => (e.currentTarget.style.transform = "none")}
                       >
-                        {/* Classic soft blue-gray folder artwork matching library-home.png */}
-                        <svg width="78" height="62" viewBox="0 0 78 62" style={{ marginBottom: 14 }}>
+                        {/* Layered blue-gray folder with peeking white pages (exact match with library-home.png) */}
+                        <svg width="82" height="72" viewBox="0 0 82 72" style={{ marginBottom: 12 }}>
+                          <rect x="11" y="4" width="60" height="34" rx="2.5" fill="var(--folder-back)" opacity="0.82" />
+                          <rect x="15" y="10" width="52" height="24" rx="1.5" fill="#FFFFFF" opacity="0.96" />
                           <path
-                            d="M4 10C4 6.686 6.686 4 10 4H28L34 11H68C71.314 11 74 13.686 74 17V52C74 55.314 71.314 58 68 58H10C6.686 58 4 55.314 4 52V10Z"
-                            fill="var(--folder-back)"
-                          />
-                          <rect x="8" y="13" width="62" height="8" rx="2" fill="#FFFFFF" opacity="0.72" />
-                          <path
-                            d="M4 20C4 17.79 5.79 16 8 16H70C72.21 16 74 17.79 74 20V52C74 55.314 71.314 58 68 58H10C6.686 58 4 55.314 4 52V20Z"
+                            d="M6 19H28L33 24H76L73 64C72.8 66.2 71 68 68.8 68H13.2C11 68 9.2 66.2 9 64L6 19Z"
                             fill="var(--folder-front-top)"
+                          />
+                          <path
+                            d="M7 24H75L73 64C72.8 66.2 71 68 68.8 68H13.2C11 68 9.2 66.2 9 64L7 24Z"
+                            fill="var(--folder-front-bottom)"
+                            opacity="0.35"
                           />
                         </svg>
                         <div style={{ fontSize: 12.5, fontWeight: 500, textAlign: "center", marginBottom: 8 }}>

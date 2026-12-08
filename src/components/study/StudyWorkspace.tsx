@@ -476,19 +476,19 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
             style={{
               height: 24,
               borderRadius: 6,
-              border: "1px solid var(--divider)",
-              background: "var(--subtle-surface)",
+              border: "none",
+              background: "transparent",
               color: "var(--primary-text)",
-              fontSize: 11.5,
+              fontSize: 12,
               fontWeight: 600,
-              padding: "0 6px",
+              padding: "0 4px",
               cursor: "pointer",
             }}
           >
             <option value="map">导图</option>
-            <option value="code">代码 (MD/MMD)</option>
+            <option value="code">代码</option>
             <option value="outline">大纲</option>
-            <option value="tasks">任务看板</option>
+            <option value="tasks">任务</option>
           </select>
 
           <button className="icon-btn" style={{ gap: 4, fontSize: 11.5, padding: "0 7px" }} onClick={handleAddSiblingTopic} title="同级主题 (Return)">
@@ -863,11 +863,33 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
             <Redo2 size={14} />
           </button>
 
-          <div className="segmented" style={{ marginLeft: 4 }}>
-            <button className={showDocPane ? "active" : ""} onClick={() => setShowDocPane((v) => (v && !showMapPane ? true : !v))}>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: 4 }}>
+            <button
+              onClick={() => setShowDocPane((v) => (v && !showMapPane ? true : !v))}
+              style={{
+                height: 26,
+                padding: "0 10px",
+                borderRadius: 6,
+                fontSize: 12,
+                fontWeight: showDocPane ? 600 : 500,
+                background: showDocPane ? "var(--selection-fill)" : "transparent",
+                color: showDocPane ? "var(--accent)" : "var(--secondary-text)",
+              }}
+            >
               文档
             </button>
-            <button className={showMapPane ? "active" : ""} onClick={() => setShowMapPane((v) => (v && !showDocPane ? true : !v))}>
+            <button
+              onClick={() => setShowMapPane((v) => (v && !showDocPane ? true : !v))}
+              style={{
+                height: 26,
+                padding: "0 10px",
+                borderRadius: 6,
+                fontSize: 12,
+                fontWeight: showMapPane ? 600 : 500,
+                background: showMapPane ? "var(--selection-fill)" : "transparent",
+                color: showMapPane ? "var(--accent)" : "var(--secondary-text)",
+              }}
+            >
               脑图
             </button>
           </div>
