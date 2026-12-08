@@ -14,7 +14,8 @@ use aexus_core::models::*;
 use aexus_core::ocr::{run_offline_ocr, OcrResult};
 use aexus_core::pdf_engine::{
     extract_pdf_page_spans, generate_blank_notebook_pdf, materialize_virtual_pdf,
-    pdfium_available, render_pdf_page_png, PdfRenderedTile, PdfTextSpan,
+    pdfium_available, render_pdf_page_png, render_pdf_page_png_with_options, PdfRenderedTile,
+    PdfTextSpan,
 };
 use aexus_core::preferences::PreferenceCatalog;
 use aexus_core::tokens::{highlight_palette, theme_palette};
@@ -284,12 +285,20 @@ pub fn render_pdf_page(
         .ok_or_else(|| "document not found".to_string())?;
     let pal = theme_palette(theme);
     let paper_rgb = parse_hex_rgb(pal.reader_paper_background);
-    render_pdf_page_png(
+    let preserve_images = state
+        .db
+        .get_kv("reader.preserve-image-colors")
+        .ok()
+        .flatten()
+        .map(|v| v != "false")
+        .unwrap_or(true);
+    render_pdf_page_png_with_options(
         &PathBuf::from(&doc.file_path),
         page_index,
         scale,
         pal.is_dark,
         paper_rgb,
+        preserve_images,
     )
     .map_err(map_err)
 }
@@ -402,8 +411,10 @@ pub struct CreateExcerptInput {
     pub color_index: i32,
     pub rects: Vec<CodableRect>,
     pub kind: Option<ExcerptKind>,
+    pub media_range: Option<MediaTimeRange>,
     pub auto_add_to_mind_map: Option<bool>,
     pub target_parent_topic_id: Option<String>,
+    pub sheet_index: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -429,6 +440,7 @@ pub fn create_excerpt(
     if let Some(k) = input.kind {
         ex.kind = k;
     }
+    ex.media_range = input.media_range;
 
     let mut linked_topic_id = None;
     if !input.study_set_id.is_empty() && input.auto_add_to_mind_map.unwrap_or(true) {
@@ -437,7 +449,11 @@ pub fn create_excerpt(
             .get_study_workbook(&input.study_set_id)
             .map_err(map_err)?
         {
-            if let Some(sheet) = wb.sheets.first_mut() {
+            let sheet_idx = input
+                .sheet_index
+                .unwrap_or(0)
+                .min(wb.sheets.len().saturating_sub(1));
+            if let Some(sheet) = wb.sheets.get_mut(sheet_idx) {
                 let sw = &highlight_palette()[(ex.color_index.clamp(0, 15)) as usize];
                 let short_title: String = ex.text.chars().take(48).collect();
                 let mut topic = Topic::new(short_title);
@@ -462,8 +478,8 @@ pub fn create_excerpt(
                             .map(|c| c.id.clone())
                             .unwrap_or_else(|| sheet.root.id.clone())
                     });
-                if !sheet.add_child(&pid, topic) {
-                    sheet.root.children.push(Topic::new(ex.text.chars().take(48).collect::<String>()));
+                if !sheet.add_child(&pid, topic.clone()) {
+                    sheet.root.children.push(topic);
                 }
                 state
                     .db

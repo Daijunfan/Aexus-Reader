@@ -44,15 +44,17 @@ export const MindMapCanvas: React.FC<Props> = ({
     nodeId?: string;
     curWorldX?: number;
     curWorldY?: number;
+    moved?: boolean;
   } | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const initializedRef = useRef(false);
+  const pendingFitRef = useRef<boolean>(true);
+  const lastWidthRef = useRef<number>(0);
 
   useEffect(() => {
     if (canvasRefOut) canvasRefOut.current = canvasRef.current;
   });
 
-  // Fit canvas to viewport on first layout load
+  // Fit canvas to viewport on first load, sheet/skeleton switch, or major pane resize (e.g. Live Code toggle)
   const fitToView = () => {
     if (!layout || !containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
@@ -65,11 +67,19 @@ export const MindMapCanvas: React.FC<Props> = ({
     const cy = (layout.boundsMinY + layout.boundsMaxY) / 2;
     setZoom(nextZoom);
     setPan({ x: w / 2 - cx * nextZoom, y: h / 2 - cy * nextZoom });
+    lastWidthRef.current = w;
   };
 
   useEffect(() => {
-    if (layout && !initializedRef.current) {
-      initializedRef.current = true;
+    pendingFitRef.current = true;
+  }, [sheet.id, sheet.skeleton]);
+
+  useEffect(() => {
+    if (!layout || !containerRef.current) return;
+    const curW = containerRef.current.getBoundingClientRect().width || 0;
+    const majorResize = lastWidthRef.current > 0 && Math.abs(curW - lastWidthRef.current) > 100;
+    if (pendingFitRef.current || majorResize) {
+      pendingFitRef.current = false;
       fitToView();
     }
   }, [layout]);
@@ -198,6 +208,37 @@ export const MindMapCanvas: React.FC<Props> = ({
 
         ctx.beginPath();
         if (e.kind === "bezier" && e.points.length === 4) {
+          if (e.tapered) {
+            const [p0, c1, c2, p3] = e.points;
+            const steps = 16;
+            const leftPts: { x: number; y: number }[] = [];
+            const rightPts: { x: number; y: number }[] = [];
+            const wStart = Math.max(4.2, (e.width || 2.0) * 2.4);
+            const wEnd = Math.max(1.2, (e.width || 1.8) * 0.75);
+            for (let i = 0; i <= steps; i++) {
+              const t = i / steps;
+              const u = 1 - t;
+              const x = u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p3.x;
+              const y = u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p3.y;
+              const dx = 3 * u * u * (c1.x - p0.x) + 6 * u * t * (c2.x - c1.x) + 3 * t * t * (p3.x - c2.x);
+              const dy = 3 * u * u * (c1.y - p0.y) + 6 * u * t * (c2.y - c1.y) + 3 * t * t * (p3.y - c2.y);
+              const len = Math.hypot(dx, dy) || 1;
+              const nx = -dy / len;
+              const ny = dx / len;
+              const half = (wStart * (1 - t) + wEnd * t) / 2;
+              leftPts.push({ x: x + nx * half, y: y + ny * half });
+              rightPts.push({ x: x - nx * half, y: y - ny * half });
+            }
+            ctx.beginPath();
+            ctx.moveTo(leftPts[0].x, leftPts[0].y);
+            for (let i = 1; i < leftPts.length; i++) ctx.lineTo(leftPts[i].x, leftPts[i].y);
+            for (let i = rightPts.length - 1; i >= 0; i--) ctx.lineTo(rightPts[i].x, rightPts[i].y);
+            ctx.closePath();
+            ctx.fillStyle = e.color;
+            ctx.fill();
+            ctx.restore();
+            continue;
+          }
           ctx.moveTo(e.points[0].x, e.points[0].y);
           ctx.bezierCurveTo(
             e.points[1].x,
@@ -207,6 +248,12 @@ export const MindMapCanvas: React.FC<Props> = ({
             e.points[3].x,
             e.points[3].y
           );
+        } else if (e.kind === "brace" && e.points.length >= 2) {
+          const p0 = e.points[0];
+          const pN = e.points[e.points.length - 1];
+          const midX = (p0.x + pN.x) / 2;
+          ctx.moveTo(p0.x, p0.y);
+          ctx.bezierCurveTo(midX, p0.y, midX, pN.y, pN.x, pN.y);
         } else if (e.kind === "tree" && e.points.length === 3) {
           const [p0, pc, p2] = e.points;
           const r = 8;
@@ -346,19 +393,38 @@ export const MindMapCanvas: React.FC<Props> = ({
         const contentH = lines.length * lineH + (hasLabels ? 20 : 0);
         let ty = n.y + (n.height - contentH) / 2;
 
-        ctx.textAlign = n.textAlignment === "center" ? "center" : "left";
-        const tx = n.textAlignment === "center" ? n.x + n.width / 2 : n.x + padX;
+        ctx.textAlign =
+          n.textAlignment === "center" ? "center" : n.textAlignment === "right" ? "right" : "left";
+        const tx =
+          n.textAlignment === "center"
+            ? n.x + n.width / 2
+            : n.textAlignment === "right"
+            ? n.x + n.width - padX - (n.hasSource ? 20 : 0)
+            : n.x + padX;
         for (const line of lines) {
           ctx.fillText(line, tx, ty);
-          if (n.strikethrough) {
+          if (n.strikethrough || n.underline) {
             const lw = ctx.measureText(line).width;
-            const lx = n.textAlignment === "center" ? tx - lw / 2 : tx;
-            ctx.beginPath();
-            ctx.moveTo(lx, ty + n.fontSize * 0.55);
-            ctx.lineTo(lx + lw, ty + n.fontSize * 0.55);
+            const lx =
+              n.textAlignment === "center"
+                ? tx - lw / 2
+                : n.textAlignment === "right"
+                ? tx - lw
+                : tx;
             ctx.strokeStyle = n.effectiveText;
             ctx.lineWidth = 1.2;
-            ctx.stroke();
+            if (n.strikethrough) {
+              ctx.beginPath();
+              ctx.moveTo(lx, ty + n.fontSize * 0.55);
+              ctx.lineTo(lx + lw, ty + n.fontSize * 0.55);
+              ctx.stroke();
+            }
+            if (n.underline) {
+              ctx.beginPath();
+              ctx.moveTo(lx, ty + n.fontSize * 1.12);
+              ctx.lineTo(lx + lw, ty + n.fontSize * 1.12);
+              ctx.stroke();
+            }
           }
           ty += lineH;
         }
@@ -439,6 +505,11 @@ export const MindMapCanvas: React.FC<Props> = ({
 
     rafId = requestAnimationFrame(draw);
     const observer = new ResizeObserver(() => {
+      const curW = container.getBoundingClientRect().width || 0;
+      if (lastWidthRef.current > 0 && Math.abs(curW - lastWidthRef.current) > 100) {
+        fitToView();
+        return;
+      }
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(draw);
     });
@@ -449,22 +520,29 @@ export const MindMapCanvas: React.FC<Props> = ({
     };
   }, [layout, selectedTopicId, hoveredId, zoom, pan, isDark, showGrid, dragState]);
 
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    if (e.ctrlKey || e.metaKey) {
-      const rect = canvasRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      const factor = e.deltaY < 0 ? 1.09 : 0.92;
-      const nextZoom = Math.max(0.25, Math.min(3.0, zoom * factor));
-      const scale = nextZoom / zoom;
-      setZoom(nextZoom);
-      setPan({ x: sx - (sx - pan.x) * scale, y: sy - (sy - pan.y) * scale });
-    } else {
-      setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
-    }
-  };
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const rect = el.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const factor = e.deltaY < 0 ? 1.09 : 0.92;
+        setZoom((prevZoom) => {
+          const nextZoom = Math.max(0.25, Math.min(3.0, prevZoom * factor));
+          const scale = nextZoom / prevZoom;
+          setPan((p) => ({ x: sx - (sx - p.x) * scale, y: sy - (sy - p.y) * scale }));
+          return nextZoom;
+        });
+      } else {
+        setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (editingId) return;
@@ -513,7 +591,8 @@ export const MindMapCanvas: React.FC<Props> = ({
           y: dragState.origPanY + (e.clientY - dragState.startY),
         });
       } else if (dragState.kind === "node") {
-        setDragState((prev) => (prev ? { ...prev, curWorldX: w.x, curWorldY: w.y } : null));
+        const moved = dragState.moved || Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY) >= 6;
+        setDragState((prev) => (prev ? { ...prev, curWorldX: w.x, curWorldY: w.y, moved } : null));
       }
     } else {
       const hit = hitTestNode(w.x, w.y);
@@ -524,6 +603,7 @@ export const MindMapCanvas: React.FC<Props> = ({
   const handleMouseUp = () => {
     if (
       dragState?.kind === "node" &&
+      dragState.moved &&
       dragState.nodeId &&
       dragState.curWorldX !== undefined &&
       dragState.curWorldY !== undefined &&
@@ -559,7 +639,6 @@ export const MindMapCanvas: React.FC<Props> = ({
         overflow: "hidden",
         cursor: dragState?.kind === "pan" ? "grabbing" : hoveredId ? "pointer" : "grab",
       }}
-      onWheel={handleWheel}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
@@ -730,10 +809,62 @@ function drawNodeShape(
       ctx.lineTo(x, y + h / 2);
       ctx.closePath();
       break;
+    case "cloud": {
+      ctx.beginPath();
+      const rx = w / 2;
+      const ry = h / 2;
+      const cx = x + rx;
+      const cy = y + ry;
+      const bumps = 10;
+      for (let i = 0; i < bumps; i++) {
+        const a0 = (i / bumps) * Math.PI * 2;
+        const a1 = ((i + 1) / bumps) * Math.PI * 2;
+        const am = (a0 + a1) / 2;
+        const px1 = cx + Math.cos(a1) * rx * 0.94;
+        const py1 = cy + Math.sin(a1) * ry * 0.92;
+        const cpx = cx + Math.cos(am) * rx * 1.12;
+        const cpy = cy + Math.sin(am) * ry * 1.16;
+        if (i === 0) ctx.moveTo(cx + Math.cos(a0) * rx * 0.94, cy + Math.sin(a0) * ry * 0.92);
+        ctx.quadraticCurveTo(cpx, cpy, px1, py1);
+      }
+      ctx.closePath();
+      break;
+    }
+    case "bracket": {
+      const arm = Math.min(12, w * 0.14);
+      ctx.beginPath();
+      ctx.moveTo(x + arm, y);
+      ctx.lineTo(x + 2, y);
+      ctx.lineTo(x + 2, y + h);
+      ctx.lineTo(x + arm, y + h);
+      ctx.moveTo(x + w - arm, y);
+      ctx.lineTo(x + w - 2, y);
+      ctx.lineTo(x + w - 2, y + h);
+      ctx.lineTo(x + w - arm, y + h);
+      break;
+    }
+    case "callout": {
+      const rr = 9;
+      const tail = 8;
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.arcTo(x + w, y, x + w, y + h - tail, rr);
+      ctx.arcTo(x + w, y + h - tail, x + w * 0.35, y + h - tail, rr);
+      ctx.lineTo(x + 24, y + h - tail);
+      ctx.lineTo(x + 14, y + h + 2);
+      ctx.lineTo(x + 14, y + h - tail);
+      ctx.arcTo(x, y + h - tail, x, y, rr);
+      ctx.arcTo(x, y, x + w, y, rr);
+      ctx.closePath();
+      break;
+    }
     case "underline":
       ctx.beginPath();
       ctx.moveTo(x + 4, y + h - 2);
       ctx.lineTo(x + w - 4, y + h - 2);
+      break;
+    case "none":
+      ctx.beginPath();
       break;
     default:
       roundRectPath(ctx, x, y, w, h, 9);

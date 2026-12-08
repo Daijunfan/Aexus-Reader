@@ -4,15 +4,27 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  Menu,
   PenTool,
+  RotateCcw,
   Star,
   Volume2,
   X,
 } from "lucide-react";
 import katex from "katex";
+import { marked } from "marked";
 import { api } from "../../api/tauri";
 import { useAexusStore } from "../../store/useAexusStore";
-import type { Flashcard, PdfRenderedTile, ReviewSchedulePreview, ReviewStats } from "../../types/aexus";
+import { MindMapCanvas } from "../mindmap/MindMapCanvas";
+import { ThemePopover } from "../common/ThemePopover";
+import type {
+  Flashcard,
+  PdfRenderedTile,
+  ReviewSchedulePreview,
+  ReviewStats,
+  Sheet,
+  SheetLayout,
+} from "../../types/aexus";
 
 interface Props {
   studySetId?: string | null;
@@ -29,25 +41,37 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
   const [perspective, setPerspective] = useState<"card" | "mindmap" | "document" | "dual">("document");
   const [showStatsModal, setShowStatsModal] = useState(false);
   const [showScratchpad, setShowScratchpad] = useState(false);
+  const [showThemeMenu, setShowThemeMenu] = useState(false);
   const [sourceTile, setSourceTile] = useState<PdfRenderedTile | null>(null);
+  const [sourceTextHtml, setSourceTextHtml] = useState<string>("");
+  const [sourceImgSrc, setSourceImgSrc] = useState<string>("");
   const [sourcePage, setSourcePage] = useState(0);
+  const [reviewSheet, setReviewSheet] = useState<Sheet | null>(null);
+  const [reviewLayout, setReviewLayout] = useState<SheetLayout | null>(null);
+  const [sessionDone, setSessionDone] = useState(false);
+  const [ratedInSession, setRatedInSession] = useState(0);
   const scratchRef = useRef<HTMLCanvasElement>(null);
   const drawingRef = useRef(false);
+  const isDark = theme === "darkBlack" || theme === "softGray";
 
-  const loadQueue = async () => {
-    const [dueCards, st] = await Promise.all([
+  const loadQueue = async (preferDueOnly = true) => {
+    const [dueCards, allCards, st] = await Promise.all([
+      api.listFlashcards(studySetId ?? null, true),
       api.listFlashcards(studySetId ?? null, false),
       api.getReviewStats(studySetId ?? null),
     ]);
-    setCards(dueCards);
+    const queue = preferDueOnly && dueCards.length > 0 ? dueCards : allCards;
+    setCards(queue);
     setStats(st);
     setIdx(0);
     setRevealed(false);
     setRevealedClozeCount(0);
+    setSessionDone(false);
+    setRatedInSession(0);
   };
 
   useEffect(() => {
-    loadQueue();
+    loadQueue(true);
   }, [studySetId]);
 
   const currentCard = cards[idx] ?? null;
@@ -71,34 +95,105 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
     setSourcePage(p);
   }, [currentCard?.id]);
 
-  // Render right-hand Original Source Document preview via PDFium
+  // Render right-hand Original Source Document preview (PDF via PDFium, Markdown/KaTeX, EPUB, Image)
   useEffect(() => {
-    if (!sourceDoc || sourceDoc.format !== "pdf") {
-      setSourceTile(null);
+    setSourceTile(null);
+    setSourceTextHtml("");
+    setSourceImgSrc("");
+    if (!sourceDoc) return;
+    let cancelled = false;
+    if (sourceDoc.format === "pdf") {
+      api
+        .renderPdfPage(sourceDoc.id, sourcePage, 1.0, theme)
+        .then((t) => {
+          if (!cancelled) setSourceTile(t);
+        })
+        .catch(() => {});
+    } else if (sourceDoc.format === "markdown") {
+      api
+        .getMarkdownContent(sourceDoc.id)
+        .then((md) => {
+          if (!cancelled) setSourceTextHtml(marked.parse(md) as string);
+        })
+        .catch(() => {});
+    } else if (sourceDoc.format === "epub") {
+      api
+        .getEpubContent(sourceDoc.id)
+        .then((ep) => {
+          const ch = ep.chapters[Math.min(sourcePage, Math.max(0, ep.chapters.length - 1))];
+          if (!cancelled) setSourceTextHtml(ch?.html ?? "");
+        })
+        .catch(() => {});
+    } else if (sourceDoc.format === "image") {
+      api
+        .readMediaBase64(sourceDoc.filePath)
+        .then((src) => {
+          if (!cancelled) setSourceImgSrc(src);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceDoc?.id, sourceDoc?.format, sourcePage, theme]);
+
+  // Load live MindMap workbook for "mindmap" and "dual" perspectives
+  useEffect(() => {
+    const targetStudyId = currentCard?.studySetID ?? studySetId;
+    if (!targetStudyId || (perspective !== "mindmap" && perspective !== "dual")) {
       return;
     }
+    let cancelled = false;
     api
-      .renderPdfPage(sourceDoc.id, sourcePage, 1.0, theme)
-      .then(setSourceTile)
-      .catch(() => setSourceTile(null));
-  }, [sourceDoc?.id, sourcePage, theme]);
+      .getStudyWorkbook(targetStudyId)
+      .then(async (env) => {
+        const sh = env.workbook.sheets[0] ?? null;
+        if (!sh || cancelled) return;
+        setReviewSheet(sh);
+        const lay = await api.computeMindmapLayout(sh, isDark);
+        if (!cancelled) setReviewLayout(lay);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentCard?.studySetID, studySetId, perspective, isDark]);
 
   const handleRate = async (rating: 1 | 2 | 3 | 4) => {
-    if (!currentCard) return;
+    if (!currentCard || sessionDone) return;
     try {
       const res = await api.rateFlashcard(currentCard.id, rating, 1500);
       showToast(`已记录评分 · 下次复习：${res.formattedInterval}`);
-      const st = await api.getReviewStats(studySetId ?? null);
+      const [st, refreshedCards] = await Promise.all([
+        api.getReviewStats(studySetId ?? null),
+        api.listFlashcards(studySetId ?? null, false),
+      ]);
       setStats(st);
+      const updatedMap = new Map(refreshedCards.map((c) => [c.id, c]));
+      setCards((prev) => prev.map((c) => updatedMap.get(c.id) ?? c));
+      setRatedInSession((n) => n + 1);
       if (idx + 1 < cards.length) {
         setIdx(idx + 1);
       } else {
-        setIdx(0);
+        setSessionDone(true);
       }
       setRevealed(false);
       setRevealedClozeCount(0);
     } catch (e) {
       showToast(`评分失败：${String(e)}`);
+    }
+  };
+
+  const countClozes = (raw: string) => (raw.match(/\{\{[cC]\d+::[^{}]+?\}\}/g) ?? []).length;
+
+  const handleRevealStep = () => {
+    if (!currentCard) return;
+    const totalClozes = countClozes(currentCard.clozeMarkup || currentCard.frontPrompt);
+    if (totalClozes > 1 && revealedClozeCount + 1 < totalClozes) {
+      setRevealedClozeCount((c) => c + 1);
+    } else {
+      setRevealedClozeCount(Math.max(totalClozes, 1));
+      setRevealed(true);
     }
   };
 
@@ -116,8 +211,7 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
       if ((e.target as HTMLElement)?.tagName === "INPUT" || (e.target as HTMLElement)?.tagName === "TEXTAREA") return;
       if (e.code === "Space") {
         e.preventDefault();
-        setRevealed(true);
-        setRevealedClozeCount((c) => c + 1);
+        handleRevealStep();
       } else if (e.key === "1") handleRate(1);
       else if (e.key === "2") handleRate(2);
       else if (e.key === "3") handleRate(3);
@@ -128,12 +222,14 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
   });
 
   const renderRichPrompt = (raw: string) => {
+    let clozeSeq = 0;
     let html = raw
       .replace(/\{\{[cC]\d+::([^{}:]+?)(?:::([^{}]+?))?\}\}/g, (_, ans, hint) => {
-        if (revealed || revealedClozeCount > 0) {
+        clozeSeq += 1;
+        if (revealed || clozeSeq <= revealedClozeCount) {
           return `<span class="cloze-revealed">${ans}</span>`;
         }
-        return `<span class="cloze-hidden">[${hint || "点击或按空格揭示"}]</span>`;
+        return `<span class="cloze-hidden">[${hint || `填空 ${clozeSeq} · 按空格揭示`}]</span>`;
       })
       .replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => {
         try {
@@ -160,7 +256,11 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
   ];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", background: "var(--window-bg)" }}>
+    <div
+      style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", background: "var(--window-bg)" }}
+      onClick={() => showThemeMenu && setShowThemeMenu(false)}
+    >
+      {showThemeMenu && <ThemePopover onClose={() => setShowThemeMenu(false)} />}
       {/* Top Bar (matches review-fsrs.png) */}
       <header
         data-tauri-drag-region
@@ -198,6 +298,16 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            className="icon-btn"
+            title="护眼主题与设置"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowThemeMenu((v) => !v);
+            }}
+          >
+            <Menu size={15} />
+          </button>
           <button className="icon-btn" title="本地语音朗读" onClick={handleSpeak}>
             <Volume2 size={15} />
           </button>
@@ -246,12 +356,38 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
           </div>
 
           {/* Flashcard Main Sheet */}
-          {currentCard ? (
+          {sessionDone ? (
             <div
-              onClick={() => {
-                setRevealed(true);
-                setRevealedClozeCount((c) => c + 1);
+              style={{
+                flex: 1,
+                background: "var(--card-elevated)",
+                border: "1px solid var(--card-border)",
+                borderRadius: 12,
+                boxShadow: "var(--shadow-card)",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 12,
+                padding: 32,
               }}
+            >
+              <div style={{ fontSize: 20, fontWeight: 700 }}>本轮 FSRS 复习已完成</div>
+              <div style={{ fontSize: 13.5, color: "var(--secondary-text)" }}>
+                本轮共完成 {ratedInSession} 次回忆校准 · 平均稳定性 S = {stats?.averageStability.toFixed(1) ?? "0.0"} 天
+              </div>
+              <div style={{ display: "flex", gap: 10, marginTop: 8 }}>
+                <button className="pill-btn primary" onClick={() => loadQueue(false)}>
+                  <RotateCcw size={13} /> 再复习全部卡片
+                </button>
+                <button className="pill-btn subtle" onClick={() => setShowStatsModal(true)}>
+                  查看 365 天热力图
+                </button>
+              </div>
+            </div>
+          ) : currentCard ? (
+            <div
+              onClick={handleRevealStep}
               style={{
                 flex: 1,
                 background: "var(--card-elevated)",
@@ -343,7 +479,7 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
           )}
 
           {/* Bottom 4 Equal-Width Colored FSRS Rating Buttons (exact match with review-fsrs.png) */}
-          {currentCard && (
+          {currentCard && !sessionDone && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginTop: 16 }}>
               {ratingButtons.map((btn, i) => {
                 const preview = previews[i];
@@ -385,6 +521,51 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
             </div>
           )}
         </div>
+
+        {/* MindMap Context Drawer for "mindmap" & "dual" perspectives */}
+        {(perspective === "mindmap" || perspective === "dual") && reviewSheet && reviewLayout && (
+          <aside
+            style={{
+              width: perspective === "dual" ? 320 : 420,
+              background: "var(--canvas-bg)",
+              borderLeft: "1px solid var(--divider)",
+              display: "flex",
+              flexDirection: "column",
+              flexShrink: 0,
+            }}
+          >
+            <div
+              style={{
+                height: 36,
+                padding: "0 12px",
+                borderBottom: "1px solid var(--divider)",
+                background: "var(--sidebar-bg)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                fontSize: 12.5,
+                fontWeight: 600,
+              }}
+            >
+              <span>脑图知识脉络</span>
+              <button className="icon-btn" onClick={() => setPerspective("card")}>
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ flex: 1, minHeight: 0 }}>
+              <MindMapCanvas
+                sheet={reviewSheet}
+                layout={reviewLayout}
+                selectedTopicId={currentCard?.sourceNodeID ?? reviewSheet.root.id}
+                isDark={isDark}
+                onSelectTopic={() => {}}
+                onToggleCollapse={() => {}}
+                onRenameTopic={() => {}}
+                showGrid={false}
+              />
+            </div>
+          </aside>
+        )}
 
         {/* Right Drawer: Original Document Reference (matches review-fsrs.png) */}
         {(perspective === "document" || perspective === "dual") && sourceDoc && (
@@ -470,9 +651,28 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
                   alt="原文页"
                   style={{ width: "100%", borderRadius: 4, boxShadow: "var(--shadow-paper)" }}
                 />
+              ) : sourceImgSrc ? (
+                <img
+                  src={sourceImgSrc}
+                  alt="原图"
+                  style={{ width: "100%", borderRadius: 4, boxShadow: "var(--shadow-paper)" }}
+                />
+              ) : sourceTextHtml ? (
+                <div
+                  style={{
+                    background: "var(--reader-paper-bg)",
+                    color: "var(--primary-text)",
+                    borderRadius: 6,
+                    padding: 14,
+                    fontSize: 13,
+                    lineHeight: 1.7,
+                    boxShadow: "var(--shadow-paper)",
+                  }}
+                  dangerouslySetInnerHTML={{ __html: sourceTextHtml }}
+                />
               ) : (
                 <div style={{ padding: 20, fontSize: 12, color: "var(--muted-text)", textAlign: "center" }}>
-                  原书第 {sourcePage + 1} 页预览
+                  正在加载原书第 {sourcePage + 1} 页…
                 </div>
               )}
             </div>
@@ -543,18 +743,19 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
           </div>
           <canvas
             ref={scratchRef}
-            width={340}
-            height={186}
-            style={{ cursor: "crosshair" }}
+            width={680}
+            height={372}
+            style={{ width: 340, height: 186, cursor: "crosshair" }}
             onMouseDown={(e) => {
               drawingRef.current = true;
               const ctx = scratchRef.current?.getContext("2d");
               const r = scratchRef.current?.getBoundingClientRect();
               if (ctx && r) {
                 ctx.strokeStyle = "#458FF4";
-                ctx.lineWidth = 2;
+                ctx.lineWidth = 3.5;
+                ctx.lineCap = "round";
                 ctx.beginPath();
-                ctx.moveTo(e.clientX - r.left, e.clientY - r.top);
+                ctx.moveTo((e.clientX - r.left) * 2, (e.clientY - r.top) * 2);
               }
             }}
             onMouseMove={(e) => {
@@ -562,11 +763,12 @@ export const ReviewWorkspace: React.FC<Props> = ({ studySetId }) => {
               const ctx = scratchRef.current?.getContext("2d");
               const r = scratchRef.current?.getBoundingClientRect();
               if (ctx && r) {
-                ctx.lineTo(e.clientX - r.left, e.clientY - r.top);
+                ctx.lineTo((e.clientX - r.left) * 2, (e.clientY - r.top) * 2);
                 ctx.stroke();
               }
             }}
             onMouseUp={() => (drawingRef.current = false)}
+            onMouseLeave={() => (drawingRef.current = false)}
           />
         </div>
       )}

@@ -148,13 +148,25 @@ pub fn inspect_pdf(path: &Path) -> Result<(i32, Vec<PdfPageInfo>, Vec<TocItem>, 
 }
 
 /// Renders a single PDF page offscreen via PDFium into a crisp PNG (returned as base64 + dimensions).
-/// Supports dark-mode soft inversion while optionally preserving natural color images.
+/// Supports dark-mode soft inversion while preserving natural color images by default.
 pub fn render_pdf_page_png(
     path: &Path,
     page_index: i32,
     scale: f32,
     dark_mode: bool,
     paper_rgb: Option<[u8; 3]>,
+) -> Result<PdfRenderedTile> {
+    render_pdf_page_png_with_options(path, page_index, scale, dark_mode, paper_rgb, true)
+}
+
+/// Renders a single PDF page offscreen via PDFium with explicit `preserve_image_colors` toggle.
+pub fn render_pdf_page_png_with_options(
+    path: &Path,
+    page_index: i32,
+    scale: f32,
+    dark_mode: bool,
+    paper_rgb: Option<[u8; 3]>,
+    preserve_image_colors: bool,
 ) -> Result<PdfRenderedTile> {
     let pdfium = bind_pdfium()?;
     let doc = pdfium
@@ -191,8 +203,8 @@ pub fn render_pdf_page_png(
             let max_c = r.max(g).max(b);
             let min_c = r.min(g).min(b);
             let chroma = max_c - min_c;
-            // Neutral text/paper gets smooth tone-mapped dark paper inversion; vivid color graphics stay natural
-            if chroma < 38 {
+            // Neutral text/paper gets smooth tone-mapped dark paper inversion; vivid color graphics stay natural when enabled
+            if !preserve_image_colors || chroma < 38 {
                 let luma = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
                 let t = 1.0 - luma; // 0 = white paper, 1 = black ink
                 px.0 = [

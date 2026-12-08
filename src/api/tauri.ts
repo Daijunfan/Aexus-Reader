@@ -92,8 +92,10 @@ export const api = {
     colorIndex: number;
     rects: CodableRect[];
     kind?: string;
+    mediaRange?: { startMilliseconds: number; endMilliseconds: number } | null;
     autoAddToMindMap?: boolean;
     targetParentTopicId?: string | null;
+    sheetIndex?: number;
   }) => invoke<{ excerpt: Excerpt; linkedTopicId?: string | null }>("create_excerpt", { input }),
   updateExcerpt: (excerpt: Excerpt) => invoke<Excerpt>("update_excerpt", { excerpt }),
   deleteExcerpt: (id: string) => invoke<void>("delete_excerpt", { id }),

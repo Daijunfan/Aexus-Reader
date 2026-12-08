@@ -44,6 +44,7 @@
 }
 
 [data-theme="darkBlack"] {
+  color-scheme: dark;
   --is-dark: 1;
   --window-bg: #212121;
   --shelf-bg: #212121;
@@ -86,6 +87,7 @@
 }
 
 [data-theme="softGray"] {
+  color-scheme: dark;
   --is-dark: 1;
   --window-bg: #4C4B4E;
   --shelf-bg: #4C4B4E;
@@ -286,6 +288,11 @@ textarea:focus-visible {
   background: var(--hover-fill);
   color: var(--primary-text);
 }
+.icon-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+  pointer-events: none;
+}
 .icon-btn.active {
   background: var(--selection-fill);
   color: var(--accent);
@@ -315,7 +322,13 @@ textarea:focus-visible {
   border: 1px solid var(--divider);
 }
 .pill-btn.subtle:hover {
-  background: var(--hover-fill);
+  background: var(--chip-bg);
+  filter: brightness(0.96);
+}
+.pill-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 .segmented {
@@ -346,8 +359,8 @@ textarea:focus-visible {
   padding: 1px 8px;
   margin: 0 2px;
   border-radius: 5px;
-  background: rgba(69, 143, 244, 0.16);
-  border: 1px solid rgba(69, 143, 244, 0.45);
+  background: var(--selection-fill);
+  border: 1px dashed var(--accent);
   color: var(--accent);
   font-weight: 600;
   cursor: pointer;
@@ -357,7 +370,7 @@ textarea:focus-visible {
   padding: 1px 8px;
   margin: 0 2px;
   border-radius: 5px;
-  background: rgba(69, 143, 244, 0.18);
+  background: var(--selection-fill);
   border-bottom: 2px solid var(--accent);
   color: var(--primary-text);
   font-weight: 600;

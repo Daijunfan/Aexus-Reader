@@ -104,6 +104,7 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
   const [activeColorIndex, setActiveColorIndex] = useState(1);
   const [showThemeMenu, setShowThemeMenu] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showStudyMenu, setShowStudyMenu] = useState(false);
   const [jumpReq, setJumpReq] = useState<{ pageIndex: number; excerptId?: string; nonce: number } | null>(
     initialPage !== undefined ? { pageIndex: initialPage, nonce: 1 } : null
   );
@@ -272,6 +273,26 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
     showToast("已为当前分支添加分组外框");
   };
 
+  const handleAddSummary = () => {
+    if (!activeSheet) return;
+    const tid =
+      selectedTopicId && selectedTopicId !== activeSheet.root.id
+        ? selectedTopicId
+        : activeSheet.root.children[0]?.id;
+    if (!tid) return;
+    mutateActiveSheet((sh) => {
+      sh.summaries.push({
+        id: crypto.randomUUID(),
+        topics: [tid],
+        title: "核心概要",
+        braceShape: "curly",
+        lineColor: "#5B9BF3",
+      });
+      return sh;
+    });
+    showToast("已添加分支概要括弧");
+  };
+
   const handleAddRelationship = () => {
     if (!activeSheet) return;
     const flat = flattenTopics(activeSheet.root).filter((t) => t.id !== activeSheet.root.id);
@@ -355,6 +376,7 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
     const stage = splitStageRef.current;
     if (!stage) return;
     const isHoriz = orientation === "leftMapRightDoc" || orientation === "leftDocRightMap";
+    let latestRatio = splitRatio;
     const onMove = (ev: MouseEvent) => {
       const rect = stage.getBoundingClientRect();
       let ratio = isHoriz
@@ -367,11 +389,15 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
           break;
         }
       }
+      latestRatio = ratio;
       setSplitRatio(ratio);
     };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      if (study) {
+        api.updateStudySet({ ...study, splitOrientation: orientation, splitRatio: latestRatio }).catch(() => {});
+      }
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -474,6 +500,9 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
           <button className="icon-btn" style={{ gap: 4, fontSize: 11.5, padding: "0 7px" }} onClick={handleAddBoundary} title="添加分组外框">
             外框
           </button>
+          <button className="icon-btn" style={{ gap: 4, fontSize: 11.5, padding: "0 7px" }} onClick={handleAddSummary} title="添加分支概要">
+            概要
+          </button>
           <button className="icon-btn" style={{ gap: 4, fontSize: 11.5, padding: "0 7px" }} onClick={handleAddRelationship} title="添加跨节点关系连线">
             关系
           </button>
@@ -497,7 +526,15 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
             sheet={activeSheet}
             onSheetFromCode={(nextSheet) => mutateActiveSheet(() => nextSheet)}
             onCopyPng={handleCopyCanvasPng}
-            onExportCode={(fmt) => handleExport(fmt === "markdown" ? "md" : "xmind")}
+            onExportCode={async (fmt) => {
+              if (fmt === "markdown") {
+                handleExport("md");
+              } else {
+                const mmd = await api.serializeMindmapCode(activeSheet, "mermaid");
+                navigator.clipboard?.writeText(mmd);
+                showToast("已复制 Mermaid (.mmd) 源码，可直接粘贴保存");
+              }
+            }}
           />
         )}
 
@@ -561,7 +598,10 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
               const nt = createBlankTopic("新节点");
               mutateActiveSheet((sh) => {
                 const p = findTopic(sh.root, pid);
-                if (p) p.children.push(nt);
+                if (p) {
+                  p.collapsed = false;
+                  p.children.push(nt);
+                }
                 return sh;
               });
             }}
@@ -751,6 +791,8 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
             toolMode={toolMode}
             activeColorIndex={activeColorIndex}
             jumpRequest={jumpReq}
+            targetParentTopicId={selectedTopicId}
+            sheetIndex={activeSheetIdx}
             headerCenter={docTabStrip}
             onSelectColor={setActiveColorIndex}
             onExcerptCreated={() => {
@@ -769,7 +811,14 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
   );
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", background: "var(--window-bg)" }} onClick={() => { showThemeMenu && setShowThemeMenu(false); showExportMenu && setShowExportMenu(false); }}>
+    <div
+      style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", background: "var(--window-bg)" }}
+      onClick={() => {
+        showThemeMenu && setShowThemeMenu(false);
+        showExportMenu && setShowExportMenu(false);
+        showStudyMenu && setShowStudyMenu(false);
+      }}
+    >
       {showThemeMenu && <ThemePopover onClose={() => setShowThemeMenu(false)} />}
 
       {/* Row 1: Unified Study Workspace Top Toolbar (40px, matches hero-study-split.png) */}
@@ -849,10 +898,96 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
           ))}
         </div>
 
-        {/* Center: Study Set Title */}
-        <div style={{ fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", gap: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {study?.title ?? "学习集"}
-          <ChevronDown size={13} color="var(--muted-text)" />
+        {/* Center: Interactive Study Set Switcher */}
+        <div style={{ position: "relative" }}>
+          <button
+            className="icon-btn"
+            style={{ fontSize: 13, fontWeight: 600, gap: 4, padding: "0 10px", color: "var(--primary-text)" }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowStudyMenu((v) => !v);
+            }}
+          >
+            <span style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {study?.title ?? "学习集"}
+            </span>
+            <ChevronDown size={13} color="var(--muted-text)" />
+          </button>
+          {showStudyMenu && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: "absolute",
+                top: 34,
+                left: "50%",
+                transform: "translateX(-50%)",
+                width: 240,
+                background: "var(--card-elevated)",
+                border: "1px solid var(--card-border)",
+                borderRadius: 10,
+                boxShadow: "var(--shadow-popover)",
+                padding: 6,
+                zIndex: 700,
+              }}
+            >
+              <div style={{ fontSize: 11, color: "var(--muted-text)", padding: "4px 8px" }}>切换学习集</div>
+              {studySets
+                .filter((s) => !s.isTrashed)
+                .map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => {
+                      setShowStudyMenu(false);
+                      setRoute({ kind: "study", studySetId: s.id });
+                    }}
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "6px 8px",
+                      borderRadius: 6,
+                      fontSize: 12,
+                      fontWeight: s.id === studySetId ? 600 : 400,
+                      background: s.id === studySetId ? "var(--selection-fill)" : "transparent",
+                      color: s.id === studySetId ? "var(--accent)" : "var(--primary-text)",
+                    }}
+                  >
+                    {s.title}
+                  </button>
+                ))}
+              {study && documents.some((d) => !d.isTrashed && !study.documentIDs.includes(d.id)) && (
+                <>
+                  <div style={{ height: 1, background: "var(--divider)", margin: "5px 0" }} />
+                  <div style={{ fontSize: 11, color: "var(--muted-text)", padding: "4px 8px" }}>关联更多文档</div>
+                  {documents
+                    .filter((d) => !d.isTrashed && !study.documentIDs.includes(d.id))
+                    .slice(0, 6)
+                    .map((d) => (
+                      <button
+                        key={d.id}
+                        onClick={async () => {
+                          const nextIds = [...study.documentIDs, d.id];
+                          await api.updateStudySet({ ...study, documentIDs: nextIds });
+                          await refreshLibrary();
+                          setActiveDocId(d.id);
+                          setShowStudyMenu(false);
+                          showToast(`已关联文档「${d.title}」`);
+                        }}
+                        style={{
+                          width: "100%",
+                          textAlign: "left",
+                          padding: "5px 8px",
+                          borderRadius: 6,
+                          fontSize: 11.5,
+                          color: "var(--secondary-text)",
+                        }}
+                      >
+                        + {d.title}
+                      </button>
+                    ))}
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right: Sync Flashcards, Review Studio, Split Orientation, Search, Export */}
@@ -966,6 +1101,7 @@ export const StudyWorkspace: React.FC<Props> = ({ studySetId, initialDocId, init
             <div
               style={{
                 [isHorizontal ? "width" : "height"]: `${splitRatio * 100}%`,
+                flexShrink: 0,
                 minWidth: isHorizontal ? 240 : undefined,
                 minHeight: !isHorizontal ? 180 : undefined,
                 overflow: "hidden",

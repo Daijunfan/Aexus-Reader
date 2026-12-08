@@ -46,6 +46,8 @@ interface Props {
   onExcerptCreated?: (ex: Excerpt, linkedTopicId?: string | null) => void;
   onSelectColor?: (idx: number) => void;
   onDocumentUpdated?: (doc: AexusDocument) => void;
+  targetParentTopicId?: string | null;
+  sheetIndex?: number;
   headerCenter?: React.ReactNode;
 }
 
@@ -59,6 +61,8 @@ export const DocumentReaderPane: React.FC<Props> = ({
   onExcerptCreated,
   onSelectColor,
   onDocumentUpdated,
+  targetParentTopicId,
+  sheetIndex = 0,
   headerCenter,
 }) => {
   const { theme, showToast, settings, setSetting } = useAexusStore();
@@ -73,10 +77,12 @@ export const DocumentReaderPane: React.FC<Props> = ({
   // Format-specific payloads
   const [pdfTile, setPdfTile] = useState<PdfRenderedTile | null>(null);
   const [pdfTileRight, setPdfTileRight] = useState<PdfRenderedTile | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [pdfSpans, setPdfSpans] = useState<PdfTextSpan[]>([]);
   const [epubData, setEpubData] = useState<ParsedEpub | null>(null);
   const [mdContent, setMdContent] = useState<string>("");
   const [mediaSrc, setMediaSrc] = useState<string>("");
+  const handPanRef = useRef<{ x: number; y: number; scrollLeft: number; scrollTop: number; el: HTMLElement } | null>(null);
 
   // Annotations / Excerpts / Extended Notes
   const [excerpts, setExcerpts] = useState<Excerpt[]>([]);
@@ -127,16 +133,32 @@ export const DocumentReaderPane: React.FC<Props> = ({
     api.listExtendedNotes(studySetId, doc.id).then(setExtendedNotes).catch(() => {});
   }, [doc.id, studySetId]);
 
+  // Persist reading page & progress (debounced)
+  useEffect(() => {
+    if (currentPage === doc.currentPage) return;
+    const timer = window.setTimeout(() => {
+      const prog = doc.pageCount > 1 ? currentPage / (doc.pageCount - 1) : 1;
+      api.updateDocument({ ...doc, currentPage, readingProgress: prog }).catch(() => {});
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [currentPage, doc.id]);
+
   // Render PDF tile via Rust PDFium
   useEffect(() => {
     if (doc.format !== "pdf") return;
     let cancelled = false;
+    setPdfError(null);
     api
       .renderPdfPage(doc.id, currentPage, zoom * 1.45, theme)
       .then((tile) => {
-        if (!cancelled) setPdfTile(tile);
+        if (!cancelled) {
+          setPdfTile(tile);
+          setPdfError(null);
+        }
       })
-      .catch(() => {});
+      .catch((e) => {
+        if (!cancelled) setPdfError(String(e));
+      });
     api
       .getPdfTextSpans(doc.id, currentPage)
       .then((spans) => {
@@ -191,7 +213,8 @@ export const DocumentReaderPane: React.FC<Props> = ({
     text: string,
     rects: CodableRect[],
     colorIdx: number,
-    kind: "text" | "ocrText" | "rectImage" = "text"
+    kind: "text" | "ocrText" | "rectImage" | "mediaClip" = "text",
+    mediaRange?: { startMilliseconds: number; endMilliseconds: number } | null
   ) => {
     if (!text.trim()) return;
     try {
@@ -203,7 +226,10 @@ export const DocumentReaderPane: React.FC<Props> = ({
         colorIndex: colorIdx,
         rects,
         kind,
+        mediaRange: mediaRange ?? null,
         autoAddToMindMap: !!studySetId,
+        targetParentTopicId: targetParentTopicId ?? null,
+        sheetIndex,
       });
       setExcerpts((prev) => [...prev, res.excerpt]);
       setPendingExcerpt(null);
@@ -263,13 +289,40 @@ export const DocumentReaderPane: React.FC<Props> = ({
     showToast("已在页边创建扩展笔记");
   };
 
-  // Mouse handlers on PDF / Image overlay for rect excerpt, OCR, ink pen & highlighter
+  const eraseNearPoint = async (nx: number, ny: number) => {
+    const hit = pageAnnotations.find((ann) =>
+      ann.points.some((p) => Math.hypot(p.x - nx, p.y - ny) < 0.035)
+    );
+    if (hit) {
+      setAnnotations((prev) => prev.filter((a) => a.id !== hit.id));
+      await api.deleteAnnotation(hit.id).catch(() => {});
+    }
+  };
+
+  // Mouse handlers on PDF / Image overlay for hand pan, eraser, rect excerpt, OCR, ink pen & highlighter
   const handlePageMouseDown = (e: React.MouseEvent) => {
     const box = pageBoxRef.current?.getBoundingClientRect();
     if (!box) return;
     const nx = (e.clientX - box.left) / box.width;
     const ny = (e.clientY - box.top) / box.height;
 
+    if (toolMode === "hand") {
+      const scroller = pageBoxRef.current?.parentElement?.parentElement;
+      if (scroller) {
+        handPanRef.current = {
+          x: e.clientX,
+          y: e.clientY,
+          scrollLeft: scroller.scrollLeft,
+          scrollTop: scroller.scrollTop,
+          el: scroller,
+        };
+      }
+      return;
+    }
+    if (toolMode === "eraser") {
+      eraseNearPoint(nx, ny);
+      return;
+    }
     if (toolMode === "extendNote") {
       handleAddExtendedNote(Math.max(0.05, Math.min(0.9, ny)));
       return;
@@ -285,10 +338,20 @@ export const DocumentReaderPane: React.FC<Props> = ({
   };
 
   const handlePageMouseMove = (e: React.MouseEvent) => {
+    if (handPanRef.current) {
+      const h = handPanRef.current;
+      h.el.scrollLeft = h.scrollLeft - (e.clientX - h.x);
+      h.el.scrollTop = h.scrollTop - (e.clientY - h.y);
+      return;
+    }
     const box = pageBoxRef.current?.getBoundingClientRect();
     if (!box) return;
     const nx = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
     const ny = Math.max(0, Math.min(1, (e.clientY - box.top) / box.height));
+    if (toolMode === "eraser" && e.buttons === 1) {
+      eraseNearPoint(nx, ny);
+      return;
+    }
     if (activeStroke.length > 0) {
       setActiveStroke((prev) => [...prev, { x: nx, y: ny }]);
     } else if (dragBox) {
@@ -297,6 +360,10 @@ export const DocumentReaderPane: React.FC<Props> = ({
   };
 
   const handlePageMouseUp = async (e: React.MouseEvent) => {
+    if (handPanRef.current) {
+      handPanRef.current = null;
+      return;
+    }
     const box = pageBoxRef.current?.getBoundingClientRect();
     if (!box) return;
 
@@ -729,11 +796,13 @@ export const DocumentReaderPane: React.FC<Props> = ({
                   width: pdfTile ? Math.round(pdfTile.pageWidthPt * zoom) : Math.round(595 * zoom),
                   minHeight: pdfTile ? Math.round(pdfTile.pageHeightPt * zoom) : Math.round(842 * zoom),
                   cursor:
-                    toolMode === "pen" || toolMode === "highlighter"
-                      ? "crosshair"
-                      : toolMode === "ocrBox" || toolMode === "rectExcerpt"
-                        ? "crosshair"
-                        : "text",
+                    toolMode === "hand"
+                      ? "grab"
+                      : toolMode === "eraser"
+                        ? "cell"
+                        : toolMode === "pen" || toolMode === "highlighter" || toolMode === "ocrBox" || toolMode === "rectExcerpt"
+                          ? "crosshair"
+                          : "text",
                 }}
               >
                 {pdfTile ? (
@@ -743,6 +812,10 @@ export const DocumentReaderPane: React.FC<Props> = ({
                     draggable={false}
                     style={{ width: "100%", height: "auto", display: "block", pointerEvents: "none" }}
                   />
+                ) : pdfError ? (
+                  <div style={{ padding: 48, textAlign: "center", color: "var(--status-danger)", fontSize: 13 }}>
+                    PDF 渲染失败：{pdfError}
+                  </div>
                 ) : (
                   <div style={{ padding: 48, textAlign: "center", color: "var(--muted-text)" }}>
                     正在由 PDFium 离屏渲染第 {currentPage + 1} 页...
@@ -947,21 +1020,61 @@ export const DocumentReaderPane: React.FC<Props> = ({
             />
           )}
 
-          {/* Image Reader */}
+          {/* Image Reader with Excerpt / Ink / OCR Overlays */}
           {doc.format === "image" && (
             <div
               ref={pageBoxRef}
               onMouseDown={handlePageMouseDown}
               onMouseMove={handlePageMouseMove}
               onMouseUp={handlePageMouseUp}
-              style={{ position: "relative", maxWidth: "90%" }}
+              style={{
+                position: "relative",
+                maxWidth: "90%",
+                cursor: toolMode === "hand" ? "grab" : "crosshair",
+              }}
             >
               {mediaSrc && (
                 <img
                   src={mediaSrc}
                   alt={doc.title}
                   draggable={false}
-                  style={{ maxWidth: "100%", borderRadius: 6, boxShadow: "var(--shadow-paper)" }}
+                  style={{ maxWidth: "100%", display: "block", borderRadius: 6, boxShadow: "var(--shadow-paper)" }}
+                />
+              )}
+              {pageExcerpts.map((ex) => {
+                const sw = HIGHLIGHT_PALETTE[ex.colorIndex] ?? HIGHLIGHT_PALETTE[0];
+                return ex.rects.map((r, ri) => (
+                  <div
+                    key={`img-${ex.id}-${ri}`}
+                    title={ex.text}
+                    style={{
+                      position: "absolute",
+                      left: `${r.x * 100}%`,
+                      top: `${r.y * 100}%`,
+                      width: `${r.width * 100}%`,
+                      height: `${r.height * 100}%`,
+                      background: sw.base,
+                      opacity: 0.42,
+                      border: `1.5px solid ${sw.cardHeader}`,
+                      borderRadius: 3,
+                      pointerEvents: "none",
+                    }}
+                  />
+                ));
+              })}
+              {dragBox && (
+                <div
+                  style={{
+                    position: "absolute",
+                    left: `${Math.min(dragBox.startX, dragBox.curX) * 100}%`,
+                    top: `${Math.min(dragBox.startY, dragBox.curY) * 100}%`,
+                    width: `${Math.abs(dragBox.curX - dragBox.startX) * 100}%`,
+                    height: `${Math.abs(dragBox.curY - dragBox.startY) * 100}%`,
+                    background: "rgba(69, 143, 244, 0.16)",
+                    border: "1.5px dashed var(--accent)",
+                    borderRadius: 3,
+                    pointerEvents: "none",
+                  }}
                 />
               )}
             </div>
@@ -1003,7 +1116,10 @@ export const DocumentReaderPane: React.FC<Props> = ({
                   onClick={() => {
                     const endMs = Math.round((videoRef.current?.currentTime ?? 0) * 1000);
                     const label = `音视频片段 [${(clipStartMs / 1000).toFixed(2)}s – ${(endMs / 1000).toFixed(2)}s]`;
-                    commitExcerpt(label, [], activeColorIndex, "text");
+                    commitExcerpt(label, [], activeColorIndex, "mediaClip", {
+                      startMilliseconds: Math.min(clipStartMs, endMs),
+                      endMilliseconds: Math.max(clipStartMs, endMs),
+                    });
                   }}
                 >
                   <Scissors size={13} /> 摘录此时间片段至脑图

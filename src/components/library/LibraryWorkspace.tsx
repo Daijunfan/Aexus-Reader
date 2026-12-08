@@ -83,10 +83,12 @@ export const LibraryWorkspace: React.FC = () => {
   const [backupSchedule, setBackupSchedule] = useState<BackupScheduleConfig | null>(null);
   const [backupHistory, setBackupHistory] = useState<{ path: string; manifest: BackupManifest }[]>([]);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [versionStudyId, setVersionStudyId] = useState<string>("");
 
   const activeDocs = useMemo(() => documents.filter((d) => !d.isTrashed), [documents]);
   const trashedDocs = useMemo(() => documents.filter((d) => d.isTrashed), [documents]);
   const activeStudies = useMemo(() => studySets.filter((s) => !s.isTrashed), [studySets]);
+  const trashedStudies = useMemo(() => studySets.filter((s) => s.isTrashed), [studySets]);
 
   // Load real cover PNG previews lazily
   useEffect(() => {
@@ -876,21 +878,44 @@ export const LibraryWorkspace: React.FC = () => {
                     当前快照：{versionStorage?.versionCount ?? 0} 个 · 去重对象：{versionStorage?.uniqueObjectCount ?? 0} 个 · 占用空间：{((versionStorage?.dedupedBytes ?? 0) / 1024).toFixed(1)} KB
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  {activeStudies[0] && (
-                    <button
-                      className="pill-btn primary"
-                      onClick={async () => {
-                        await api.saveVersion(activeStudies[0].id, "手动留档快照");
-                        const [v, s] = await Promise.all([api.listVersions(), api.getVersionStorage()]);
-                        setVersions(v);
-                        setVersionStorage(s);
-                        await refreshLibrary();
-                        showToast("已保存新版本快照");
-                      }}
-                    >
-                      <Plus size={13} /> 立即留档
-                    </button>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  {activeStudies.length > 0 && (
+                    <>
+                      <select
+                        value={versionStudyId || activeStudies[0].id}
+                        onChange={(e) => setVersionStudyId(e.target.value)}
+                        style={{
+                          height: 28,
+                          borderRadius: 6,
+                          border: "1px solid var(--card-border)",
+                          background: "var(--subtle-surface)",
+                          color: "var(--primary-text)",
+                          fontSize: 12,
+                          padding: "0 8px",
+                          maxWidth: 180,
+                        }}
+                      >
+                        {activeStudies.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.title}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        className="pill-btn primary"
+                        onClick={async () => {
+                          const targetId = versionStudyId || activeStudies[0].id;
+                          await api.saveVersion(targetId, "手动留档快照");
+                          const [v, s] = await Promise.all([api.listVersions(), api.getVersionStorage()]);
+                          setVersions(v);
+                          setVersionStorage(s);
+                          await refreshLibrary();
+                          showToast("已保存新版本快照");
+                        }}
+                      >
+                        <Plus size={13} /> 立即留档
+                      </button>
+                    </>
                   )}
                   <button
                     className="pill-btn subtle"
@@ -993,12 +1018,30 @@ export const LibraryWorkspace: React.FC = () => {
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
                   <div>
-                    <div style={{ fontWeight: 600, fontSize: 14.5 }}>`.aexusbackup` 整库定时增量备份</div>
+                    <div style={{ fontWeight: 600, fontSize: 14.5 }}>.aexusbackup 整库定时增量备份</div>
                     <div style={{ fontSize: 12, color: "var(--secondary-text)", marginTop: 2 }}>
                       macOS 与 Windows 100% 跨端互通，全量 SHA-256 校验，可随时恢复至独立资料库
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      className="pill-btn subtle"
+                      disabled={backupBusy}
+                      onClick={async () => {
+                        const bundle = await openDialog({ directory: true, title: "选择 .aexusbackup 备份包" });
+                        if (!bundle || typeof bundle !== "string") return;
+                        const dest = await openDialog({ directory: true, title: "选择恢复目标空目录" });
+                        if (!dest || typeof dest !== "string") return;
+                        try {
+                          const restored = await api.restoreBackup(bundle, dest);
+                          showToast(`已校验并恢复独立资料库至：${restored}`);
+                        } catch (e) {
+                          showToast(`恢复失败：${String(e)}`);
+                        }
+                      }}
+                    >
+                      <RotateCcw size={13} /> 恢复备份包...
+                    </button>
                     <button className="pill-btn subtle" disabled={backupBusy} onClick={handleCustomBackupExport}>
                       <Upload size={13} /> 另存备份包...
                     </button>
@@ -1080,7 +1123,7 @@ export const LibraryWorkspace: React.FC = () => {
                 </div>
                 {backupHistory.length === 0 ? (
                   <div style={{ fontSize: 12, color: "var(--muted-text)", padding: 14 }}>
-                    暂无本地备份记录，点击右上角「立即备份」生成首个带 SHA-256 校验的 `.aexusbackup` 快照。
+                    暂无本地备份记录，点击右上角「立即备份」生成首个带 SHA-256 校验的 .aexusbackup 快照。
                   </div>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -1129,53 +1172,99 @@ export const LibraryWorkspace: React.FC = () => {
           {/* SECTION 6: TRASH */}
           {section === "trash" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: 760 }}>
-              {trashedDocs.length === 0 ? (
+              {trashedDocs.length === 0 && trashedStudies.length === 0 ? (
                 <div style={{ padding: 36, color: "var(--muted-text)" }}>回收站为空</div>
               ) : (
-                trashedDocs.map((doc) => (
-                  <div
-                    key={doc.id}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      background: "var(--card-bg)",
-                      border: "1px solid var(--divider)",
-                      borderRadius: 8,
-                      padding: "10px 14px",
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontWeight: 600 }}>{doc.title}</div>
-                      <div style={{ fontSize: 11.5, color: "var(--muted-text)" }}>
-                        彻底删除仅清理托管副本，绝不删除磁盘原文件
+                <>
+                  {trashedStudies.map((st) => (
+                    <div
+                      key={st.id}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        background: "var(--card-bg)",
+                        border: "1px solid var(--divider)",
+                        borderRadius: 8,
+                        padding: "10px 14px",
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 600 }}>[学习集] {st.title}</div>
+                        <div style={{ fontSize: 11.5, color: "var(--muted-text)" }}>
+                          含 {st.documentIDs.length} 份关联文档与脑图工作簿
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button
+                          className="pill-btn subtle"
+                          onClick={async () => {
+                            await api.updateStudySet({ ...st, isTrashed: false });
+                            await refreshLibrary();
+                            showToast(`已恢复学习集「${st.title}」`);
+                          }}
+                        >
+                          恢复
+                        </button>
+                        <button
+                          className="pill-btn subtle"
+                          style={{ color: "var(--status-danger)" }}
+                          onClick={async () => {
+                            await api.deleteStudySet(st.id, true);
+                            await refreshLibrary();
+                            showToast(`已彻底删除学习集「${st.title}」`);
+                          }}
+                        >
+                          彻底删除
+                        </button>
                       </div>
                     </div>
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <button
-                        className="pill-btn subtle"
-                        onClick={async () => {
-                          await api.updateDocument({ ...doc, isTrashed: false });
-                          await refreshLibrary();
-                          showToast(`已恢复「${doc.title}」`);
-                        }}
-                      >
-                        恢复
-                      </button>
-                      <button
-                        className="pill-btn subtle"
-                        style={{ color: "var(--status-danger)" }}
-                        onClick={async () => {
-                          await api.deleteDocument(doc.id, true);
-                          await refreshLibrary();
-                          showToast(`已彻底清理托管副本「${doc.title}」`);
-                        }}
-                      >
-                        彻底删除
-                      </button>
+                  ))}
+                  {trashedDocs.map((doc) => (
+                    <div
+                      key={doc.id}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        background: "var(--card-bg)",
+                        border: "1px solid var(--divider)",
+                        borderRadius: 8,
+                        padding: "10px 14px",
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 600 }}>{doc.title}</div>
+                        <div style={{ fontSize: 11.5, color: "var(--muted-text)" }}>
+                          彻底删除仅清理托管副本，绝不删除磁盘原文件
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button
+                          className="pill-btn subtle"
+                          onClick={async () => {
+                            await api.updateDocument({ ...doc, isTrashed: false });
+                            await refreshLibrary();
+                            showToast(`已恢复「${doc.title}」`);
+                          }}
+                        >
+                          恢复
+                        </button>
+                        <button
+                          className="pill-btn subtle"
+                          style={{ color: "var(--status-danger)" }}
+                          onClick={async () => {
+                            await api.deleteDocument(doc.id, true);
+                            await refreshLibrary();
+                            showToast(`已彻底清理托管副本「${doc.title}」`);
+                          }}
+                        >
+                          彻底删除
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  ))}
+                </>
               )}
             </div>
           )}
@@ -1428,8 +1517,8 @@ const DocumentCard: React.FC<{
         style={{
           height: 112,
           borderRadius: 4,
-          background: "#FFFFFF",
-          border: "1px solid rgba(0,0,0,0.08)",
+          background: "var(--reader-paper-bg)",
+          border: "1px solid var(--divider)",
           overflow: "hidden",
           display: "flex",
           alignItems: "center",
@@ -1444,14 +1533,14 @@ const DocumentCard: React.FC<{
             style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }}
           />
         ) : (
-          <div style={{ padding: 10, color: "#4A5568", fontSize: 10, textAlign: "left", width: "100%", height: "100%", background: "#FAFBFD" }}>
-            <div style={{ fontWeight: 700, fontSize: 10.5, marginBottom: 4, color: "#1A202C", overflow: "hidden", textOverflow: "ellipsis", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>
+          <div style={{ padding: 10, color: "var(--secondary-text)", fontSize: 10, textAlign: "left", width: "100%", height: "100%", background: "var(--reader-paper-bg)" }}>
+            <div style={{ fontWeight: 700, fontSize: 10.5, marginBottom: 4, color: "var(--reader-paper-ink)", overflow: "hidden", textOverflow: "ellipsis", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>
               {doc.title}
             </div>
             <div style={{ height: 2, width: 28, background: badgeColor, marginBottom: 6 }} />
-            <div style={{ height: 4, background: "#E2E8F0", borderRadius: 2, marginBottom: 4 }} />
-            <div style={{ height: 4, background: "#E2E8F0", borderRadius: 2, width: "80%", marginBottom: 4 }} />
-            <div style={{ height: 4, background: "#E2E8F0", borderRadius: 2, width: "65%" }} />
+            <div style={{ height: 4, background: "var(--divider)", borderRadius: 2, marginBottom: 4 }} />
+            <div style={{ height: 4, background: "var(--divider)", borderRadius: 2, width: "80%", marginBottom: 4 }} />
+            <div style={{ height: 4, background: "var(--divider)", borderRadius: 2, width: "65%" }} />
           </div>
         )}
       </div>

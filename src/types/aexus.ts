@@ -164,7 +164,7 @@ export interface StudySet {
   viewMode: StudyViewMode;
   autoAddToMindMap: boolean;
   autoInsertAsChild: boolean;
-  autoOCR: boolean;
+  autoOcr: boolean;
   folderID?: string | null;
   tags: string[];
   isPinned: boolean;
@@ -652,6 +652,6 @@ export const THEME_OPTIONS: {
   { preset: "lightWhite", label: "白色", fill: "#FFFFFF", border: "#C8CDD6" },
   { preset: "warmParchment", label: "棕褐色", fill: "#F5EBD6", border: "#CBBCA0" },
   { preset: "eyeCareGreen", label: "绿色", fill: "#CFE3C4", border: "#99B58C" },
-  { preset: "softGray", label: "灰色", fill: "#D3D7DC", border: "#A2A8B2" },
+  { preset: "softGray", label: "灰色", fill: "#4C4B4E", border: "#76757A" },
   { preset: "darkBlack", label: "暗黑", fill: "#222428", border: "#4E535E" },
 ];
