@@ -112,10 +112,11 @@ pub fn seed_demo_workspace_if_empty(db: &AexusDatabase) -> Result<bool> {
     study1.split_ratio = 0.52;
     db.upsert_study_set(&study1)?;
 
-    // Study Set 2: Distributed Systems
+    // Study Set 2: Distributed Systems (slightly older timestamp so primary study set deterministically sorts first)
     let mut study2 = StudySet::new("分布式系统与共识机制精读", vec![doc4.id.clone()]);
     study2.folder_id = Some(f_sys.id.clone());
     study2.tags = vec!["分布式系统".into(), "Raft".into()];
+    study2.updated_at = study1.updated_at - 1000.0;
     db.upsert_study_set(&study2)?;
 
     // Excerpts on doc1 page 0 (green & blue highlights matching hero-study-split.png)

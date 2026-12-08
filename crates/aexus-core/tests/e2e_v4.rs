@@ -48,7 +48,11 @@ fn full_cross_platform_lifecycle_e2e() {
 
     // 3. Mind map 23 skeletons + mixed sub-skeleton + Live Code MD/MMD + .xmind roundtrip
     let studies = db.list_study_sets(false).unwrap();
-    let study_id = &studies[0].id;
+    let study_id = &studies
+        .iter()
+        .find(|s| s.title.contains("主动精读"))
+        .unwrap_or(&studies[0])
+        .id;
     let (rev, mut wb) = db.get_study_workbook(study_id).unwrap().unwrap();
     assert!(rev >= 1);
 

@@ -58,14 +58,11 @@ name = "aexus-mind"
 version = "4.0.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
- "image",
  "quick-xml 0.36.2",
  "regex",
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "uuid",
  "zip",
 ]
@@ -105,7 +102,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "uuid",
  "zip",
 ]
