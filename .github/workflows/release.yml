@@ -28,6 +28,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - name: Prepare the standard-user WebView2 test launcher
+        shell: pwsh
+        run: |
+          $gsudo = Get-Command gsudo.exe -ErrorAction SilentlyContinue
+          if (!$gsudo) {
+            choco install gsudo --version=2.6.1 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the standard-user process launcher' }
+            $launcher = Join-Path $env:SystemDrive 'tools/gsudo/Current/gsudo.exe'
+            if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) {
+              $launcher = (Get-Command gsudo.exe -ErrorAction Stop).Source
+            }
+          } else { $launcher = $gsudo.Source }
+          $groups = & $launcher --direct --integrity Medium --wait whoami.exe /groups
+          if ($LASTEXITCODE -ne 0 -or !($groups | Select-String -SimpleMatch 'S-1-16-8192')) { throw 'Could not launch the verifier at medium integrity' }
+          "AEXUS_TEST_LAUNCHER=$launcher" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Verify embedded document sizes after Windows checkout
         shell: pwsh
         run: |
@@ -117,12 +132,6 @@ jobs:
             }
             # WebView2 restricts remote debugging in elevated hosts. Exercise the
             # installed binary at the same integrity level as an ordinary user.
-            $gsudo = Get-Command gsudo.exe -ErrorAction SilentlyContinue
-            if (!$gsudo) {
-              choco install gsudo --yes --no-progress
-              if ($LASTEXITCODE -ne 0) { throw 'Could not install the standard-user process launcher' }
-              $gsudo = Get-Command gsudo.exe -ErrorAction Stop
-            }
             $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
             $scope = Split-Path -Parent $env:AEXUS_READER_DB
             icacls $scope /grant "*${sid}:(OI)(CI)M" /T /Q | Out-Null
@@ -130,9 +139,14 @@ jobs:
             icacls $install /grant "*${sid}:(OI)(CI)RX" /T /Q | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Could not read the test installation as the runner account' }
             $smoke = Join-Path $env:GITHUB_WORKSPACE 'scripts/verify-installed-reader.ps1'
-            $pwshPath = (Get-Process -Id $PID).Path
-            $nodePath = (Get-Command node.exe).Source
-            & $gsudo.Source --integrity Medium --wait $pwshPath -NoProfile -NonInteractive -File $smoke -install $install -database $env:AEXUS_READER_DB -studyID $study.id -nodePath $nodePath
+            # Pass path values as data. gsudo's command-line shell detection
+            # would otherwise reinterpret the space in C:\Program Files.
+            $params = @{ install=$install; database=$env:AEXUS_READER_DB; studyID=$study.id; nodePath=(Get-Command node.exe).Source }
+            $payload = @{ script=$smoke; params=$params } | ConvertTo-Json -Depth 3 -Compress
+            $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
+            $command = '$ErrorActionPreference = "Stop"; $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + $data + '")) | ConvertFrom-Json -AsHashtable; $arguments = $p.params; & $p.script @arguments'
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+            & $env:AEXUS_TEST_LAUNCHER --direct --integrity Medium --wait pwsh.exe -NoProfile -NonInteractive -EncodedCommand $encoded
             if ($LASTEXITCODE -ne 0) { throw 'Installed standard-user desktop and editor verification failed' }
           } finally { Pop-Location }
           $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $stage $name)).Hash.ToLowerInvariant()
