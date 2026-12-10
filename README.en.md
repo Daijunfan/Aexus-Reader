@@ -30,6 +30,9 @@
   <a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-macOS-arm64.dmg">
     <img src="https://img.shields.io/badge/Download_macOS_DMG-Reader.app_(Apple_Silicon)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS DMG" />
   </a>
+  <a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-cross-Windows-x64-setup.exe">
+    <img src="https://img.shields.io/badge/Download_Windows_EXE-Windows_x64_(v4_Cross--Platform)-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Windows EXE" />
+  </a>
 </p>
 
 <sub>100% Local-First · Zero Subscriptions · Pure Swift 6 / AppKit Performance · Dual CLI (<code>aexus-reader</code> &amp; <code>aexus-mind</code>)</sub>
@@ -63,13 +66,16 @@ Deep reading, structured mind mapping, active-recall flashcards, and scriptable 
 
 ## One-Click Download & Install
 
-1. Download the latest signed macOS disk image: [**`Aexus-Reader-macOS-arm64.dmg`**](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-macOS-arm64.dmg) (checksums in `SHA256SUMS.txt` on the [Releases page](https://github.com/Daijunfan/Aexus-Reader/releases/latest)).
-2. Open the DMG and drag **`Reader.app`** into **`Applications`**.
-3. **First Launch (macOS Gatekeeper)**: Because this is a free, community-signed open-source build without paid Apple notarization, clear the quarantine attribute once before opening:
+- **macOS (Native Swift)**: Download [**`Aexus-Reader-macOS-arm64.dmg`**](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-macOS-arm64.dmg) (checksums in `SHA256SUMS.txt` on the [Releases page](https://github.com/Daijunfan/Aexus-Reader/releases/latest)).
+  - **Requirements**: **Apple Silicon (M1–M4)** and **macOS 14.0 (Sonoma) or later** (Intel Macs or macOS 13 and older will report that the application is not supported on this Mac).
+  - Open the DMG and drag **`Reader.app`** into **`Applications`**.
+  - **First Launch (macOS Gatekeeper)**: Because this is a free, community-signed open-source build without paid Apple notarization, clear the quarantine attribute once before opening:
 
 ```bash
 xattr -cr /Applications/Reader.app
 ```
+
+- **Windows (Cross-Platform Edition, `v4` branch)**: Download [**`Aexus-Reader-cross-Windows-x64-setup.exe`**](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-cross-Windows-x64-setup.exe) and run the installer.
 
 > [!TIP]
 > **Optional: Link both built-in CLIs (`aexus-reader` & `aexus-mind`) to your `PATH`**

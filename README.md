@@ -30,6 +30,9 @@
   <a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-macOS-arm64.dmg">
     <img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD_macOS_DMG-Reader.app_(Apple_Silicon)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="一键下载 macOS DMG" />
   </a>
+  <a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-cross-Windows-x64-setup.exe">
+    <img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD_Windows_EXE-Windows_x64_(v4_%E8%B7%A8%E5%B9%B3%E5%8F%B0%E7%89%88)-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="一键下载 Windows EXE" />
+  </a>
 </p>
 
 <sub>100% 本地优先 · 零订阅零云锁 · 纯原生 Swift / AppKit 极速架构 · 内置 <code>aexus-reader</code> 与 <code>aexus-mind</code> 双 CLI</sub>
@@ -63,15 +66,18 @@
 
 ## 一键下载与安装
 
-### 方式一：直接下载 macOS DMG 安装包（推荐）
+### 方式一：直接下载安装包（推荐）
 
-1. 点击一键下载最新稳定版：[**`Aexus-Reader-macOS-arm64.dmg`**](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-macOS-arm64.dmg)（也可以访问 [Releases 页面](https://github.com/Daijunfan/Aexus-Reader/releases/latest) 校验 `SHA256SUMS.txt`）。
-2. 双击打开 DMG，将 **`Reader.app`** 拖入右侧 **`Applications`** 文件夹。
-3. **首次启动说明**：作为完全免费的社区开源软件，本安装包采用开源自签（未经付费 Apple Developer 公证）。若首次打开提示“无法验证开发者”或“已损坏”，在终端运行一行标准 macOS 解除隔离命令即可立刻启动：
+- **macOS（原生 Swift 版）**：下载 [**`Aexus-Reader-macOS-arm64.dmg`**](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-macOS-arm64.dmg)（也可以访问 [Releases 页面](https://github.com/Daijunfan/Aexus-Reader/releases/latest) 校验 `SHA256SUMS.txt`）。
+  - **系统要求**：**Apple Silicon（M1 / M2 / M3 / M4）** 且 **macOS 14.0（Sonoma）及以上**。若为 Intel 芯片 Mac 或低于 macOS 14.0，系统会提示“此类型 Mac 不支持此应用程序”。
+  - 双击打开 DMG，将 **`Reader.app`** 拖入右侧 **`Applications`** 文件夹。
+  - **首次启动说明**：作为完全免费的社区开源软件，本安装包采用开源自签（未经付费 Apple Developer 公证）。若首次打开提示“无法验证开发者”或“已损坏”，在终端运行一行标准 macOS 解除隔离命令即可立刻启动：
 
 ```bash
 xattr -cr /Applications/Reader.app
 ```
+
+- **Windows（跨平台版，`v4` 分支构建）**：下载 [**`Aexus-Reader-cross-Windows-x64-setup.exe`**](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-cross-Windows-x64-setup.exe) 双击安装即可。
 
 > [!TIP]
 > **可选：启用全局双命令行工具（`aexus-reader` 与 `aexus-mind`）**
