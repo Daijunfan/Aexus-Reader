@@ -1,0 +1,11 @@
+.ar-reader .ar-nav-header [data-control-id="reader.drawer.organizePages"] {
+  width:24px; height:24px; flex:none; padding:0; margin-inline:4px -4px;
+  color:var(--secondary-text);
+}
+.ar-reader .ar-nav-header [data-control-id="reader.drawer.organizePages"]:hover { color:var(--primary-text); }
+.ar-nav-header:has([data-control-id="reader.drawer.organizePages"]) .ar-nav-tabs { min-width:0; }
+.ar-reader[data-organizer-expanded=true] > .ar-reader-body,
+.doc-ws[data-organizer-expanded=true] .study-research,
+.study-shell[data-organizer-expanded=true] :is(.study-research,.study-reference,.study-reference-divider) { display:none; }
+.study-shell[data-organizer-expanded=true] .study-comparison.has-reference { display:flex; }
+.study-shell[data-organizer-expanded=true] .ar-study-header > .study-docbar { flex:1; min-width:0; border-bottom:0; }

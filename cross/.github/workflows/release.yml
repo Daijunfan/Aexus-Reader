@@ -1,0 +1,353 @@
+name: Cross-platform release
+
+on:
+  push:
+    branches: [v4]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cross-release-v3.12.1
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/v4'
+    runs-on: windows-latest
+    env:
+      AEXUS_PDFIUM_PATH: ${{ github.workspace }}/src-tauri/resources/pdfium
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Prepare the standard-user WebView2 test launcher
+        shell: pwsh
+        run: |
+          $gsudo = Get-Command gsudo.exe -ErrorAction SilentlyContinue
+          if (!$gsudo) {
+            choco install gsudo --version=2.6.1 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the standard-user process launcher' }
+            $launcher = Join-Path $env:SystemDrive 'tools/gsudo/Current/gsudo.exe'
+            if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) {
+              $launcher = (Get-Command gsudo.exe -ErrorAction Stop).Source
+            }
+          } else { $launcher = $gsudo.Source }
+          $groups = & $launcher --direct --integrity Medium --wait whoami.exe /groups
+          if ($LASTEXITCODE -ne 0 -or !($groups | Select-String -SimpleMatch 'S-1-16-8192')) { throw 'Could not launch the verifier at medium integrity' }
+          "AEXUS_TEST_LAUNCHER=$launcher" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Verify embedded document sizes after Windows checkout
+        shell: pwsh
+        run: |
+          $samples = 'crates/aexus-core/src/showcase'
+          $workspace = Get-Content -Raw -Encoding utf8 (Join-Path $samples 'workspace.json') | ConvertFrom-Json
+          foreach ($document in $workspace.documents) {
+            $file = Get-Item -LiteralPath (Join-Path $samples $document.filePath)
+            if ($file.Length -ne $document.fileSize) { throw "Showcase size differs after checkout: $($file.Name)" }
+          }
+      - run: npm ci
+      - run: npm run check:brand
+      - name: Verify UI contracts against Rust domain registries
+        run: npm run check:contracts:full
+      - run: node scripts/fetch-pdfium.mjs win32 x64
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo test -p aexus-core --locked --test pdfium_bundle -- --ignored
+      - run: cargo test -p aexus-core --locked --lib -- --ignored
+      - name: Build and stage the native command-line tools
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p aexus-cli --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force src-tauri/resources/cli | Out-Null
+          Copy-Item target/release/aexus-reader.exe,target/release/aexus-mind.exe src-tauri/resources/cli/
+      - name: Build the x64 NSIS installer
+        shell: pwsh
+        run: |
+          $config = @{ bundle = @{ resources = @{
+            'resources/pdfium/pdfium.dll' = 'resources/pdfium/pdfium.dll'
+            'resources/native-pdfium/LICENSE' = 'resources/pdfium/LICENSE'
+            'resources/native-pdfium/licenses/' = 'resources/pdfium/licenses/'
+            'resources/cli/aexus-reader.exe' = 'aexus-reader.exe'
+            'resources/cli/aexus-mind.exe' = 'aexus-mind.exe'
+          } } }
+          $config | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM src-tauri/release-resources.json
+          npx --no-install tauri build --bundles nsis --config src-tauri/release-resources.json
+      - name: Check the installer and write its Windows checksum
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem target/release/bundle/nsis -Filter '*-setup.exe' -File)
+          if ($setup.Count -ne 1) { throw "Expected one NSIS installer, found $($setup.Count)" }
+          $stage = New-Item -ItemType Directory -Force windows-release
+          $name = 'Aexus-Reader-cross-Windows-x64-setup.exe'
+          Copy-Item -LiteralPath $setup[0].FullName -Destination (Join-Path $stage $name)
+          $install = Join-Path $env:RUNNER_TEMP 'aexus-installed'
+          $process = Start-Process -FilePath $setup[0].FullName -ArgumentList @('/S', "/D=$install") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "NSIS exited with $($process.ExitCode)" }
+          foreach ($file in @('aexus-reader-app.exe','aexus-reader.exe','aexus-mind.exe','resources/pdfium/pdfium.dll')) {
+            if (!(Test-Path -LiteralPath (Join-Path $install $file) -PathType Leaf)) { throw "Missing installed file: $file" }
+          }
+          Remove-Item Env:AEXUS_PDFIUM_PATH -ErrorAction SilentlyContinue
+          $env:AEXUS_READER_DB = Join-Path $env:RUNNER_TEMP 'aexus-install-check/reader.sqlite'
+          Push-Location $env:RUNNER_TEMP
+          try {
+            $readerReport = & (Join-Path $install 'aexus-reader.exe') selftest --json
+            if ($LASTEXITCODE -ne 0) { throw 'Installed reader CLI selftest failed' }
+            $report = ($readerReport -join [Environment]::NewLine) | ConvertFrom-Json
+            if ($report.pdfiumAvailable -ne $true) { throw 'Installed CLI could not load its PDFium DLL' }
+            & (Join-Path $install 'aexus-mind.exe') skeletons --json
+            if ($LASTEXITCODE -ne 0) { throw 'Installed mind CLI failed' }
+            $reader = Join-Path $install 'aexus-reader.exe'
+            & $reader library seed-demo --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot seed the isolated installed-application fixture' }
+            $sets = (& $reader study list --json | Out-String) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw 'Installed CLI cannot read the new fixture' }
+            $study = @($sets | Where-Object { $_.documentIDs.Count -eq 3 }) | Select-Object -First 1
+            if (!$study) { throw 'Missing seeded three-document study' }
+            $mind = Join-Path $install 'aexus-mind.exe'
+            $book = Join-Path $env:RUNNER_TEMP 'installed-study.xmind'
+            & $mind --json study $study.id --db $env:AEXUS_READER_DB export --format xmind -o $book | Out-Null
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $book -PathType Leaf)) { throw 'Installed mind CLI failed to export the seeded workbook' }
+            & $mind --json validate $book | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Installed mind CLI could not read back the exported XMind workbook' }
+            $mapPng = Join-Path $env:RUNNER_TEMP 'installed-map.png'
+            $mapBounds = Join-Path $env:RUNNER_TEMP 'installed-map.json'
+            & $mind --json ui-snapshot $book --scene map --appearance light --width 1320 --height 840 --scale 2 --output $mapPng --geometry $mapBounds | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Installed mind CLI or its standalone WebView2 failed to capture the workbook' }
+            $geometry = Get-Content -Raw -LiteralPath $mapBounds | ConvertFrom-Json
+            $pngHash = (Get-FileHash -LiteralPath $mapPng -Algorithm SHA256).Hash
+            if ($geometry.pixelWidth -ne 2640 -or $geometry.pixelHeight -ne 1680 -or $geometry.elementCount -lt 1 -or $geometry.imageSHA256 -ne $pngHash) { throw 'Installed mind capture dimensions, element count or image receipt failed' }
+            foreach ($scene in @('code','code-mermaid')) {
+              $png = Join-Path $env:RUNNER_TEMP "installed-$scene.png"
+              $bounds = Join-Path $env:RUNNER_TEMP "installed-$scene.json"
+              & $mind --json ui-snapshot $book --scene $scene --appearance dark --width 1320 --height 840 --scale 2 --output $png --geometry $bounds | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "Installed Live Code scene failed: $scene" }
+              $g = Get-Content -Raw -LiteralPath $bounds | ConvertFrom-Json
+              if ($g.scene -ne $scene -or $g.mode -ne 'code' -or $g.geometry.namedElements.'livecode.pane'.width -le 0 -or $g.geometry.namedElements.canvas.width -le 0 -or $g.topicCount -lt 1 -or $g.pixelWidth -ne 2640 -or $g.pixelHeight -ne 1680 -or $g.imageSHA256 -ne (Get-FileHash $png -Algorithm SHA256).Hash) { throw "Invalid installed scene receipt: $scene" }
+            }
+            # WebView2 restricts remote debugging in elevated hosts. Exercise the
+            # installed binary at the same integrity level as an ordinary user.
+            $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $scope = Split-Path -Parent $env:AEXUS_READER_DB
+            icacls $scope /grant "*${sid}:(OI)(CI)M" /T /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not grant the runner account access to its test database' }
+            icacls $install /grant "*${sid}:(OI)(CI)RX" /T /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not read the test installation as the runner account' }
+            $smoke = Join-Path $env:GITHUB_WORKSPACE 'scripts/verify-installed-reader.ps1'
+            # Pass path values as data. gsudo's command-line shell detection
+            # would otherwise reinterpret the space in C:\Program Files.
+            $params = @{
+              install = $install
+              database = $env:AEXUS_READER_DB
+              studyID = $study.id
+              nodePath = (Get-Command node.exe).Source
+              matrixOut = (Join-Path $scope 'ui-matrix')
+            }
+            $payload = @{ script=$smoke; params=$params } | ConvertTo-Json -Depth 3 -Compress
+            $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
+            $command = '$ErrorActionPreference = "Stop"; $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + $data + '")) | ConvertFrom-Json -AsHashtable; $arguments = $p.params; & $p.script @arguments'
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+            & $env:AEXUS_TEST_LAUNCHER --direct --integrity Medium --wait pwsh.exe -NoProfile -NonInteractive -EncodedCommand $encoded
+            if ($LASTEXITCODE -ne 0) { throw 'Installed standard-user desktop, editor and UI matrix verification failed' }
+          } finally { Pop-Location }
+          $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $stage $name)).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding ascii (Join-Path $stage 'SHA256SUMS-Windows-x64.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: |
+            windows-release/Aexus-Reader-cross-Windows-x64-setup.exe
+            windows-release/SHA256SUMS-Windows-x64.txt
+          if-no-files-found: error
+
+      - name: Retain the installed Windows UI matrix
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-installed-ui-matrix-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aexus-install-check/ui-matrix/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+          include-hidden-files: true
+
+  macos-cross:
+    if: github.ref == 'refs/heads/v4'
+    runs-on: macos-latest
+    env:
+      CI: "true"
+      TAURI_BUNDLER_DMG_IGNORE_CI: "false"
+      AEXUS_PDFIUM_PATH: ${{ github.workspace }}/src-tauri/resources/native-pdfium
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Require an arm64 macOS runner
+        run: test "$(uname -m)" = arm64
+      - run: npm ci
+      - run: npm run check:brand
+      - name: Verify UI contracts against Rust domain registries
+        run: npm run check:contracts:full
+      - run: node scripts/fetch-pdfium.mjs darwin arm64 src-tauri/resources/native-pdfium
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo test -p aexus-core --locked --test pdfium_bundle -- --ignored
+      - run: cargo test -p aexus-core --locked --lib -- --ignored
+      - name: Stage the CLI and native PDFium, then build the cross DMG
+        # The macOS beforeBuildCommand runs stage-macos.mjs before bundling.
+        run: npx --no-install tauri build --target aarch64-apple-darwin --bundles dmg --ci
+      - name: Mount and verify the cross DMG without opening a window
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$GITHUB_WORKSPACE/macos-cross-release"
+          mkdir -p "$stage"
+          shopt -s nullglob
+          images=(target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          name=Aexus-Reader-cross-macOS-arm64.dmg
+          cp "${images[0]}" "$stage/$name"
+          hdiutil verify "$stage/$name"
+          mount=$(mktemp -d "$RUNNER_TEMP/aexus-cross-mount.XXXXXX")
+          mounted=false
+          cleanup() {
+            if [ "$mounted" = true ]; then hdiutil detach "$mount" -quiet; fi
+            rmdir "$mount"
+          }
+          trap cleanup EXIT
+          hdiutil attach "$stage/$name" -mountpoint "$mount" -nobrowse -noautoopen -readonly -quiet
+          mounted=true
+          app="$mount/Aexus-Reader-cross.app"
+          node scripts/verify-macos-bundle.mjs "$app" "$RUNNER_TEMP/macos-cross-smoke.json"
+          node scripts/capture-ui-matrix.mjs \
+            --reader "$app/Contents/MacOS/aexus-reader" \
+            --host "$app/Contents/MacOS/aexus-reader-app" \
+            --out "$RUNNER_TEMP/macos-cross-ui-matrix" \
+            --catalog "$GITHUB_WORKSPACE/Docs/audits/2026-12-10-v4-ui/reproduce/scenes.json"
+          (cd "$stage" && shasum -a 256 "$name" > SHA256SUMS-cross-macOS-arm64.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-cross-release-assets
+          path: |
+            macos-cross-release/Aexus-Reader-cross-macOS-arm64.dmg
+            macos-cross-release/SHA256SUMS-cross-macOS-arm64.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-cross-smoke-evidence
+          path: ${{ runner.temp }}/macos-cross-smoke.json
+          if-no-files-found: ignore
+
+      - name: Retain the installed macOS cross UI matrix
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-cross-installed-ui-matrix-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/macos-cross-ui-matrix/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+          include-hidden-files: true
+
+  publish:
+    if: github.ref == 'refs/heads/v4'
+    needs: [windows, macos-cross]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: cross-release
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-cross-release-assets
+          path: cross-release
+      - name: Append the four cross assets to the existing release
+        working-directory: cross-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          files=(
+            Aexus-Reader-cross-Windows-x64-setup.exe
+            SHA256SUMS-Windows-x64.txt
+            Aexus-Reader-cross-macOS-arm64.dmg
+            SHA256SUMS-cross-macOS-arm64.txt
+          )
+          verify_manifest() {
+            test -s "$1"
+            # The Windows producer uses CRLF. Accept only one checksum for the intended binary.
+            sed $'s/\r$//' "$2" | cmp - <(sha256sum "$1")
+            sed $'s/\r$//' "$2" | sha256sum --strict --check -
+          }
+          verify_manifest "${files[0]}" "${files[1]}"
+          verify_manifest "${files[2]}" "${files[3]}"
+          allowed=$(printf '%s\n' "${files[@]}" | jq -R . | jq -s .)
+          release_state() {
+            gh release view v3.12.1 --json id,tagName,assets
+          }
+          protected_state() {
+            jq -ec --argjson allowed "$allowed" '
+              ["Aexus-Reader-3.12.1-macOS-arm64.dmg",
+               "Aexus-Reader-macOS-arm64.dmg","SHA256SUMS.txt"] as $protected |
+              select(.tagName == "v3.12.1" and (.id | type == "string" and length > 0)) |
+              {id, tagName, assets: [.assets[] |
+                select(.name as $name | $allowed | index($name) | not) |
+                {id,name,size,digest,state}] | sort_by(.name)} |
+              select(([.assets[].name] as $names | $protected |
+                all(. as $name | [$names[] | select(. == $name)] | length == 1))) |
+              select(all(.assets[] |
+                select(.name as $name | $protected | index($name));
+                (.id | type == "string" and length > 0) and
+                (.size | type == "number" and . > 0) and .state == "uploaded" and
+                ((.digest // "") | test("^sha256:[0-9a-f]{64}$"))))'
+          }
+          release_state > before.json
+          before=$(protected_state < before.json)
+          gh release upload v3.12.1 "${files[@]}" --clobber
+          release_state > after.json
+          test "$before" = "$(protected_state < after.json)"
+          for file in "${files[@]}"; do
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            size=$(stat -c %s "$file")
+            jq -e --arg name "$file" --arg digest "$digest" --argjson size "$size" '
+              [.assets[] | select(.name == $name)] |
+              length == 1 and
+              (.[0] | .digest == $digest and .size == $size and .state == "uploaded")
+            ' after.json
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cross-release-integrity
+          path: |
+            cross-release/before.json
+            cross-release/after.json
+          if-no-files-found: error

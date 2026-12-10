@@ -1,0 +1,153 @@
+.ax-dialog {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  padding: 0;
+  margin: auto;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  border: .5px solid var(--card-border);
+  border-radius: 12px;
+  color: var(--primary-text);
+  background: var(--card-elevated);
+  box-shadow: var(--shadow-popover);
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+}
+.ax-dialog::backdrop { background: var(--modal-scrim); }
+:is([data-theme="darkBlack"],[data-theme="softGray"]) .ax-dialog::backdrop { background: var(--modal-scrim); }
+.ax-search::backdrop { background: rgb(0 0 0 / 16%); }
+.ax-dialog[open] { display: block; }
+.ax-dialog-inner { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.ax-search { width: 580px; height: min(520px, calc(90vh - 16px)); inset: max(16px,10vh) 0 auto; margin: 0 auto; }
+.ax-theme-left, .ax-theme-right {
+  inset: 66px auto auto 16px;
+  width: 312px;
+  max-height: calc(100vh - 80px);
+  margin: 0;
+  border-radius: 10px;
+  overflow-y: auto;
+}
+.ax-theme-right { inset: 66px 16px auto auto; }
+.ax-dialog.ax-theme-left::backdrop, .ax-dialog.ax-theme-right::backdrop { background: transparent; }
+.ax-dialog button, .ax-dialog input, .ax-dialog select { color: inherit; font: inherit; }
+.ax-dialog button {
+  background: transparent; border: none; cursor: pointer; border-radius: 6px;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.ax-dialog button:disabled, .ax-dialog fieldset:disabled button { cursor: default; opacity: .6; }
+.ax-dialog button:where(:not(:disabled)):hover { background-color: var(--hover-fill); }
+.ax-dialog button:focus-visible, .ax-dialog select:focus-visible, .ax-dialog input:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px;
+}
+.ax-dialog select { max-width: 100%; min-width: 0; background: var(--subtle-surface); border: .5px solid var(--divider); border-radius: 5px; padding: 2px 5px; }
+.ax-dialog h2, .ax-dialog h3, .ax-dialog p { margin: 0; }
+.ax-head,.ax-foot,.ax-preview-tools,.ax-shortcut-link,.ax-choice { display: flex; align-items: center; gap: 8px; }
+.ax-head { min-height: 44px; padding: 5px 12px; border-bottom: .5px solid var(--divider); flex: 0 0 auto; color: var(--secondary-text); }
+.ax-head h2 { font-size: 14px; flex: 1; color: var(--primary-text); }
+.ax-head input[type="search"] { flex: 1; min-width: 0; border: none; background: transparent; color: var(--primary-text); height: 30px; padding: 2px 5px; }
+.ax-dialog .ax-link { color: var(--accent); font-size: 12px; padding: 4px 6px; flex: none; }
+.ax-switch { display: flex; padding: 2px; border-radius: 6px; background: var(--segmented-track); }
+.ax-switch button { padding: 3px 8px; font-size: 12px; white-space: nowrap; }
+.ax-switch button[aria-pressed="true"] {
+  background: var(--segmented-thumb); box-shadow: var(--shadow-card); color: var(--primary-text); font-weight: 600;
+}
+.ax-stretch button { flex: 1; }
+.ax-filters { padding: 6px 12px; border-bottom: .5px solid var(--divider); background: var(--subtle-surface); flex: none; }
+.ax-pills,.ax-scope { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.ax-pills button { font-size: 12px; border-radius: 12px; padding: 3px 9px; }
+.ax-pills button[aria-pressed="true"] { color: var(--accent); background: var(--selection-fill); font-weight: 600; }
+.ax-search .ax-head { padding: 0 10px; background:var(--toolbar-bg); }
+.ax-search .ax-head input { padding: 0; font-size: 13px; font-weight: 550; }
+.ax-search input::-webkit-search-cancel-button { -webkit-appearance: none; }
+.ax-search .ax-switch { width: 108px; }
+.ax-search .ax-switch button { flex: 1; padding: 0; height: 22px; font-size: 11px; }
+.ax-search .ax-switch button[aria-pressed="true"] { color: var(--accent); }
+.ax-search .ax-link, .ax-search .ax-clear { color: var(--secondary-text); }
+.ax-dialog .ax-icon { width: 26px; height: 26px; flex: none; display: grid; place-items: center; color: var(--secondary-text); }
+.ax-search .ax-clear { display: grid; place-items: center; width: 24px; height: 26px; }
+.ax-search .ax-filters { padding: 0 10px; background: var(--sidebar-bg); }
+.ax-search .ax-pills { margin-top: 8px; padding: 2px; gap: 2px; flex-wrap: nowrap; border-radius: 6px; background: var(--segmented-track); }
+.ax-search .ax-pills button { flex: 1; min-width: 0; height: 26px; border-radius: 5px; padding: 0 2px; color: var(--secondary-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ax-search .ax-pills button[aria-pressed="true"] { color: var(--primary-text); background: var(--segmented-thumb); box-shadow: var(--shadow-card); }
+.ax-scope { height: 30px; gap: 8px; flex-wrap: nowrap; }
+.ax-filter { position: relative; display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 168px; gap: 4px; padding: 0 4px; height: 26px; color: var(--secondary-text); font-size: 11px; }
+.ax-filter span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ax-filter svg { flex: none; }
+.ax-filter select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.ax-filter:focus-within { outline: 2px solid var(--accent); border-radius: 4px; }
+.ax-scope .ax-filter:nth-of-type(3)::before { content: ""; margin-right: 6px; height: 13px; border-left: .5px solid var(--divider); }
+.ax-count { margin-left: auto; white-space: nowrap; color: var(--muted-text); font-size: 11px; font-variant-numeric: tabular-nums; }
+.ax-results, .ax-preview { min-height: 0; flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; }
+/* Native ScrollView uses system indicators; bypass the global fixed-width legacy scrollbar. */
+.ax-search .ax-results { padding:4px 6px 24px; background:var(--card-bg); scrollbar-width: thin; }
+.ax-search .ax-dialog-inner { position:relative; }
+.ax-search .ax-dialog-inner:has(>.ax-results)::after { content:""; position:absolute; inset:auto 0 30px; height:24px; pointer-events:none; background:linear-gradient(transparent 0%,color-mix(in srgb,var(--card-bg) 72%,transparent) 55%,var(--card-bg) 100%); }
+.ax-hit-row { position: relative; padding: 1.5px 0; }
+.ax-hit-row:not([data-active="true"])::after { content: ""; position: absolute; inset: auto 3px 0 38px; border-bottom: .5px solid color-mix(in srgb,var(--divider) 65%,transparent); pointer-events: none; }
+.ax-dialog .ax-hit { display: flex; align-items: flex-start; gap: 8px; text-align: left; width: 100%; min-width: 0; padding: 8px; }
+.ax-hit-row[data-active="true"] .ax-hit { background: var(--sidebar-selection); }
+.ax-hit-symbol { display: grid; place-items: center; width: 20px; height: 20px; flex: none; color: var(--secondary-text); }
+.ax-hit-row[data-active="true"] .ax-hit-symbol, .ax-dialog mark { color: var(--accent); }
+.ax-hit-copy { display:grid; grid-template-columns:minmax(0,1fr); flex:1; min-width:0; gap:4px; }
+.ax-hit-title { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.ax-hit-title strong, .ax-hit-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ax-hit-title strong { flex:1; min-width:0; font-size:12px; font-weight:600; }
+.ax-snippet { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--secondary-text); font-size:11.5px; font-weight:500; line-height:1.3; overflow-wrap: anywhere; }
+.ax-hit small, .ax-preview small { color: var(--muted-text); font-size: 11px; }
+.ax-hit-title small { flex: none; font-weight: 500; font-variant-numeric: tabular-nums; }
+.ax-dialog mark { padding: 0; background: transparent; font-weight: 600; }
+.ax-empty { color: var(--secondary-text); text-align: center; padding: 44px 12px; }
+.ax-empty svg { margin: 0 auto 8px; opacity: .75; }
+.ax-foot { min-height: 30px; justify-content: space-between; border-top: .5px solid var(--divider); padding: 5px 12px; color: var(--secondary-text); font-size: 11px; flex: none; }
+.ax-search .ax-foot { height: 30px; min-height: 30px; padding: 0 10px; justify-content: flex-start; background: var(--toolbar-bg); }
+.ax-preview-toggle { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 5px; margin-left: auto; }
+.ax-preview-toggle[aria-pressed="true"] { color: var(--accent); background: var(--selection-fill); }
+.ax-preview { padding: 12px 16px; }
+.ax-preview-tools { justify-content: space-between; margin-bottom: 14px; }
+.ax-preview-tools button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 6px; color: var(--accent); }
+.ax-preview h3 { margin: 6px 0 12px; font-size: 16px; }
+.ax-preview p { white-space: pre-wrap; user-select: text; line-height: 1.65; overflow-wrap: anywhere; }
+.ax-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; color: var(--accent); font-size: 11px; }
+.ax-error { padding: 5px 12px; overflow: auto; max-height: 100px; color: var(--status-danger); font-size: 12px; overflow-wrap: anywhere; }
+.ax-error button { color: var(--accent); margin-left: 8px; }
+.ax-dialog kbd { font: 11px ui-monospace, Menlo, Consolas, monospace; color: var(--secondary-text); border: .5px solid var(--divider); background: var(--subtle-surface); border-radius: 4px; padding: 2px 5px; }
+.ax-settings { padding: 10px 14px; display: grid; gap: 12px; }
+.ax-settings fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.ax-settings legend { margin-bottom: 5px; font-size: 11px; font-weight: 600; color: var(--secondary-text); }
+.ax-theme-list { display: grid; gap: 2px; }
+.ax-theme-list button { display: flex; align-items: center; gap: 8px; padding: 5px 6px; }
+.ax-theme-list button[aria-pressed="true"] { background: var(--selection-fill); color: var(--accent); }
+.ax-theme-list button svg { margin-left: auto; }
+.ax-theme-list i { width: 20px; height: 14px; border-radius: 3px; border: .5px solid; display: block; }
+.ax-choice, .ax-shortcut-link { font-size: 12px; justify-content: space-between; }
+.ax-choice input { accent-color: var(--accent); width: 16px; height: 16px; }
+.ax-shortcut-link { width: 100%; padding: 6px; color: var(--secondary-text); }
+.ax-shortcut-link span { flex: 1; text-align: left; }
+@media (prefers-reduced-motion: reduce) { .ax-dialog button { transition: none; } }
+.ax-type-settings .ax-choice + .ax-choice { margin-top: 4px; }
+
+/* LibrarySettingsPopoverView: 256 pt anchored surface, native ordering and spacing.
+   Its intrinsic height must not depend on a 100% child in WebKit. */
+.ax-dialog.ax-theme-left{width:256px;background:var(--card-elevated)}
+.ax-theme-left .ax-dialog-inner{height:auto}
+.ax-library-settings{padding:12px;display:flex;flex-direction:column;gap:10px}
+.ax-library-settings h2{margin:0;font-size:11px;line-height:17px;font-weight:600;color:var(--muted-text)}
+.ax-library-settings hr{border:0;height:.5px;flex:none;margin:0;background:var(--divider)}
+.ax-library-settings .ax-theme-list{gap:2px}
+.ax-dialog .ax-library-settings .ax-theme-list button{height:28px;min-height:28px;padding:0 8px;font-size:13px;line-height:17px;font-weight:400}
+.ax-library-settings .ax-theme-list button[aria-pressed="true"]{background:var(--sidebar-selection);font-weight:600}
+.ax-library-settings .ax-theme-list i{box-sizing:border-box;border-radius:4px;flex:none}
+.ax-library-settings .ax-theme-list button[aria-pressed="true"] i{border-width:1.25px}
+.ax-dialog .ax-library-setting-row{display:flex;align-items:center;gap:8px;height:26px;min-height:26px;flex:none;padding:0 6px;font-size:12.5px;font-weight:400;text-align:left}
+.ax-library-setting-row>span{flex:1;min-width:0}
+.ax-library-setting-row[role="switch"]>span{white-space:nowrap;letter-spacing:-.1px}
+.ax-setting-check{flex:none;color:var(--muted-text)}
+.ax-library-setting-row[aria-checked="true"] .ax-setting-check{color:var(--accent)}
+.ax-library-setting-row>svg:not(.ax-setting-check){color:var(--secondary-text);flex:none}
+.ax-library-setting-row kbd{margin:0;padding:0;border:0;background:transparent;font-family:inherit;font-size:11px;line-height:1.3;font-weight:500;color:var(--muted-text);white-space:nowrap}
+.ax-library-algorithms{display:flex;gap:4px}
+.ax-dialog .ax-library-algorithms button{flex:1;min-width:0;min-height:26px;height:26px;padding:0 3px;background:var(--subtle-surface);font-size:12px;line-height:16px;font-weight:400;white-space:nowrap;color:var(--secondary-text)}
+.ax-dialog .ax-library-algorithms button[aria-pressed="true"]{background:var(--sidebar-selection);color:var(--accent);font-weight:600}

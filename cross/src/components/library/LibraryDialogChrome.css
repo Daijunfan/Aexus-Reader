@@ -1,0 +1,47 @@
+.al-native-dialog { --library-dialog-width: 348px; --library-dialog-border-opacity: 35%; }
+:is([data-theme="darkBlack"],[data-theme="softGray"]) .al-native-dialog { --library-dialog-border-opacity: 55%; }
+.al-library .al-dialog.al-native-dialog {
+  width: min(var(--library-dialog-width), calc(100vw - 32px)); max-height: calc(100vh - 32px);
+  padding: 16px; border: 0; border-radius: 12px; color: var(--primary-text); background: var(--card-elevated);
+  box-shadow: inset 0 0 0 .5px color-mix(in srgb,var(--card-border) var(--library-dialog-border-opacity),transparent), var(--shadow-popover);
+  font-size: 12px; line-height: 1.3;
+}
+.al-dialog .al-dialog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: none; }
+.al-library .al-dialog .al-dialog-actions button {
+  display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 14px;
+  border: 0; border-radius: 6px; background: var(--subtle-surface); color: var(--primary-text);
+  box-shadow: inset 0 0 0 .5px var(--library-action-border); --library-action-border: var(--card-border);
+  font-size: 12px; line-height: 1.3; font-weight: 500; white-space: nowrap;
+  transition: background-color var(--library-hover-duration) ease-out, transform var(--library-press-duration) ease-out;
+}
+.al-library .al-dialog .al-dialog-actions button.al-primary { --library-action-border: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.al-library .al-dialog .al-dialog-actions button:enabled:hover { --library-action-border: color-mix(in srgb,var(--secondary-text) 36%,transparent); background: var(--hover-fill); }
+.al-library .al-dialog .al-dialog-actions button:enabled:active { background: var(--pressed-fill); transform: scale(.975); }
+.al-library .al-dialog .al-dialog-actions button.al-primary:enabled:hover { --library-action-border: transparent; background: color-mix(in srgb,white 10%,var(--accent)); }
+.al-library .al-dialog .al-dialog-actions button.al-primary:enabled:active { background: color-mix(in srgb,black 14%,var(--accent)); }
+.al-library .al-dialog .al-dialog-actions button:disabled { --library-action-border: var(--card-border); opacity: .68; color: var(--muted-text); background: var(--subtle-surface); }
+:is([data-theme="darkBlack"],[data-theme="softGray"]) .al-dialog .al-dialog-actions button:disabled {
+  --library-action-border: color-mix(in srgb,var(--secondary-text) 34%,transparent);
+  opacity: .9; color: color-mix(in srgb,var(--secondary-text) 92%,transparent); background: color-mix(in srgb,var(--subtle-surface) 88%,transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .al-library .al-dialog .al-dialog-actions button:enabled:active { transform: none; }
+}
+
+.al-dialog .al-native-form { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.al-dialog .al-native-form > * { margin: 0; }
+.al-dialog .al-native-form h2 { margin: 0; color: var(--primary-text); font-size: 13px; line-height: 16px; font-weight: 600; }
+.al-dialog .al-native-form .al-error { color: var(--status-danger); font-size: 11px; overflow-wrap: anywhere; }
+.al-library .al-dialog .al-dialog-field {
+  display: flex; align-items: center; width: 100%; height: 28px; min-width: 0; padding: 0 10px;
+  border: 0; border-radius: 6px; background: var(--card-bg); color: var(--primary-text);
+  box-shadow: inset 0 0 0 .5px var(--card-border); outline: none;
+  font-size: 12px; line-height: 1.3; font-weight: 400;
+}
+.al-library .al-dialog .al-dialog-field:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
+.al-library .al-dialog .al-dialog-field input {
+  flex: 1; width: 0; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0;
+  background: transparent; color: inherit; font: inherit; outline: none; box-shadow: none;
+}
+.al-dialog .al-dialog-field::placeholder,.al-dialog .al-dialog-field input::placeholder { color: var(--muted-text); }
+.al-dialog .al-dialog-inset { border-radius: 6px; background: var(--card-bg); box-shadow: inset 0 0 0 .5px var(--card-border); }

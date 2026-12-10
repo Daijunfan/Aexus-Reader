@@ -1,0 +1,73 @@
+.rv-shade > .rv-panel[data-review-surface=deck] { position: absolute; }
+.rv-shade > .rv-panel:is([data-review-surface=newCard], [data-review-surface=edit], [data-review-surface=rename], [data-review-surface=generate]) {
+  position: relative; gap: 10px; padding: 15px; border-radius: 10px; max-height: 100%; overflow: auto;
+}
+.rv-panel:is([data-review-surface=newCard], [data-review-surface=edit], [data-review-surface=rename], [data-review-surface=generate]) > header {
+  min-height: 16px; justify-content: flex-start; gap: 7px;
+}
+.rv-panel:is([data-review-surface=newCard], [data-review-surface=edit], [data-review-surface=rename], [data-review-surface=generate]) > header strong { font-size: 13px; line-height: 16px; }
+.rv-panel > header > svg, .rv-quick-stats header > svg { color: var(--accent); }
+.rv-shade > .rv-panel[data-review-surface=stats] { padding: 11px; gap: 0; border-radius: 10px; }
+.rv-quick-stats { display: grid; gap: 10px; }
+.rv-quick-stats header { display: flex; align-items: center; gap: 5px; min-height: 18px; }
+.rv-quick-stats header strong { flex: 1; font-size: 13px; }
+.rv-quick-stats header span { border-radius: 4px; background: color-mix(in srgb,var(--status-success) 14%,transparent); color: var(--status-success); padding: 2px 5px; font-size: 10.5px; }
+.rv-quick-stats dl.rv-stats { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px; margin: 0; }
+.rv-quick-stats dl div { display: grid; align-content: center; gap: 2px; min-height: 44px; padding: 5px 7px; border: .5px solid var(--card-border); border-radius: 5px; }
+.rv-quick-stats dt { font-size: 10.5px; color: var(--muted-text); }
+.rv-quick-stats .rv-stats dd { margin: 0; font-size: 14px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+.rv-quick-stats dl div:first-child dd { color: var(--status-warning); }
+.rv-quick-stats dl div:nth-child(3) dd { color: var(--status-success); }
+.rv-workspace .rv-streak-strip { display: grid; align-content: start; gap: 8px; width: 100%; padding: 9px; border: .5px solid var(--divider); border-radius: 6px; text-align: start; }
+.rv-streak-strip > span { display: flex; align-items: center; gap: 6px; width: 100%; font-size: 11px; color: var(--secondary-text); }
+.rv-streak-strip strong { flex: 1; color: var(--primary-text); }
+.rv-mini-heat { display: grid; grid-auto-flow: column; grid-auto-columns: 7.5px; grid-template-rows: repeat(7,7.5px); gap: 2px; }
+.rv-mini-heat i, .rv-workbench .rv-heat i { background: color-mix(in srgb,var(--accent) var(--heat-level),var(--subtle-surface)); border-radius: 1.5px; }
+.rv-workspace .rv-expand-stats { min-height: 28px; justify-content: center; border: .5px solid color-mix(in srgb,var(--accent) 30%,transparent); color: var(--accent); background: var(--selection-fill); font-size: 12px; font-weight: 600; }
+.rv-form-fields .rv-form-row, .rv-form-footer, .rv-swatch-title { display: flex; align-items: center; gap: 6px; }
+.rv-panel .rv-form-fields, .rv-panel .rv-form-fields fieldset { display: grid; gap: 9px; min-width: 0; font-size: 12px; }
+.rv-panel .rv-form-fields :is(input:not([type=checkbox]),select,textarea) { width: 100%; min-width: 0; box-sizing: border-box; border: .5px solid var(--divider); border-radius: 6px; color: var(--primary-text); background: var(--subtle-surface); font: inherit; }
+.rv-panel .rv-form-fields :is(input:not([type=checkbox]),select) { height: 28px; padding: 0 9px; }
+.rv-panel .rv-form-fields textarea { resize: vertical; padding: 7px 9px; }
+.rv-form-fields input::placeholder, .rv-form-fields textarea::placeholder { color: var(--muted-text); }
+.rv-form-fields .rv-form-footer { justify-content: flex-end; }
+.rv-form-fields .rv-form-footer button, .rv-form-fields .rv-cloze-action { min-height: 28px; padding: 0 10px; white-space: nowrap; }
+.rv-workspace .rv-cloze-action { color: var(--accent); background: var(--selection-fill); }
+.rv-form-fields .rv-form-footer .rv-danger { margin-inline-end: auto; color: var(--status-danger); }
+.rv-form-fields .rv-modes { justify-self: start; display: flex; gap: 2px; padding: 2px; background: var(--segmented-track); border-radius: 6px; }
+.rv-workspace .rv-modes button { height: 22px; min-height: 0; padding: 0 9px; font-size: 11px; color: var(--secondary-text); }
+.rv-workspace .rv-modes button[aria-pressed=true] { background: var(--segmented-thumb); color: var(--primary-text); box-shadow: var(--shadow-card); }
+.rv-swatch-title { justify-content: space-between; color: var(--muted-text); font-size: 11px; }
+.rv-swatch-title span { display: inline-flex; align-items: center; gap: 4px; }
+.rv-swatch-title i, .rv-color-choices i { display: inline-block; box-sizing: border-box; border-radius: 50%; background: var(--swatch-light); border: .5px solid color-mix(in srgb,var(--swatch-border) 18%,transparent); }
+:is([data-theme=darkBlack],[data-theme=softGray]) :is(.rv-swatch-title,.rv-color-choices) i { background: var(--swatch-dark); border-color: color-mix(in srgb,var(--swatch-border) 25%,transparent); }
+.rv-swatch-title i { width: 9px; height: 9px; }
+.rv-form-fields .rv-color-choices { display: grid; grid-template-columns: repeat(8,minmax(0,1fr)); gap: 8px 5px; padding: 8px; margin-top: 5px; background: var(--subtle-surface); border: .5px solid var(--divider); border-radius: 6px; }
+.rv-workspace .rv-form-fields .rv-color-choices button { position: relative; display: grid; place-items: center; width: 100%; min-width: 0; height: 28px; border: 0; border-radius: 6px; padding: 0; background: transparent; }
+.rv-color-choices button i { width: 20px; height: 20px; }
+.rv-workspace .rv-form-fields .rv-color-choices button[aria-pressed=true] { outline: 0; }
+.rv-color-choices button[aria-pressed=true] i { border: 2px solid #ff80ff; }
+.rv-color-choices button:is([aria-pressed=true],:hover)::after { content: ""; position: absolute; width: 26px; height: 26px; border: 1.25px solid var(--card-border); border-radius: 50%; }
+.rv-color-choices button[aria-pressed=true]::after { border: 1.75px solid #ff80ff; }
+.rv-workspace .rv-form-fields .rv-color-choices button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.rv-form-fields .rv-ownership { margin: 0; }
+.rv-ownership summary { position: absolute; top: 13px; right: 15px; cursor: pointer; font-size: 11px; max-width: 44%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--secondary-text); }
+.rv-ownership:not([open]) { display: contents; }
+.rv-ownership[open] > div { display: grid; gap: 8px; padding: 6px 0; }
+.rv-panel[data-review-surface=generate] > header { padding-bottom: 12px; border-bottom: .5px solid var(--divider); }
+.rv-panel[data-review-surface=generate] .rv-form-fields fieldset { gap: 11px; }
+.rv-form-fields label { color: var(--muted-text); font-size: 11px; }
+.rv-form-fields .rv-checks { display: grid; gap: 5px; }
+.rv-form-fields .rv-checks label { color: var(--primary-text); cursor: pointer; }
+.rv-form-fields .rv-checks input { accent-color: var(--accent); }
+.rv-panel[data-review-surface=rename] .rv-form-fields fieldset { gap: 12px; }
+.rv-form-fields .rv-deck-mode > :last-child { flex: 0 0 min(112px,34%); }
+.rv-form-fields .rv-cloze-text { height: 64px; }
+.rv-form-fields .rv-back-text { height: 68px; }
+.rv-form-fields .rv-front-text { height: 52px; }
+.rv-panel[data-review-surface=edit] .rv-cloze-text { height: 62px; }
+.rv-panel[data-review-surface=edit] .rv-back-text { height: 70px; }
+.rv-quick-stats .rv-streak-strip { justify-items: start; grid-template-columns: 1fr; }
+.rv-workspace .rv-quick-stats header strong { font-size: 13px; }
+.rv-memory-curve { display: flex; align-items: center; gap: 10px; margin: 10px 0; font-size: 12px; }
+.rv-memory-curve small { display: block; color: var(--muted-text); }

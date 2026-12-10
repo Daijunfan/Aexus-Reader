@@ -1,0 +1,12 @@
+.al-native-dialog.al-attach-documents-dialog{--library-dialog-width:432px}
+.al-dialog .al-attach-documents .al-attach-document-group{gap:6px}
+.al-attach-document-search{gap:6px}
+.al-attach-document-search>svg{flex:none;color:var(--muted-text)}
+.al-attach-document-search:focus-within>svg{color:var(--accent)}
+.al-dialog .al-attach-documents .al-attach-document-count{margin:0;font-size:11px;line-height:14px;font-weight:400;color:var(--muted-text)}
+.al-dialog .al-attach-document-footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0}
+.al-attach-document-footer>.al-dialog-actions{margin-left:auto}
+.al-library .al-dialog .al-attach-document-footer>:is(.al-attach-document-import,.al-attach-document-new){display:inline-flex;align-items:center;gap:4px;min-height:28px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--accent);font-size:12px;line-height:16px;font-weight:500;white-space:nowrap}
+.al-library .al-dialog .al-attach-document-footer>:is(.al-attach-document-import,.al-attach-document-new):enabled:hover{background:var(--hover-fill)}
+.al-attach-document-import>svg{flex:none}
+.al-dialog .al-attach-documents .al-error{white-space:pre-line}

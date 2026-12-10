@@ -1,0 +1,9 @@
+.ar-pdf-fold-edges{position:absolute;inset:0;z-index:1;pointer-events:none;overflow:hidden;color:var(--accent)}
+.ar-pdf-fold-edge-viewport{position:absolute;overflow:hidden;pointer-events:none}
+.ar-reader .ar-pdf-fold-edge{position:absolute;display:block;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;outline:none;opacity:1;cursor:ns-resize;touch-action:none;user-select:none;appearance:none;pointer-events:auto;color:inherit}
+.ar-reader .ar-pdf-fold-edge:hover,.ar-reader .ar-pdf-fold-edge:active,.ar-reader .ar-pdf-fold-edge:disabled{background:transparent;box-shadow:none;opacity:1}
+.ar-pdf-fold-edge-line{position:absolute;inset-inline:0;top:50%;height:1.5px;transform:translateY(-50%);background:currentColor;pointer-events:none}
+.ar-pdf-fold-edge-knob{position:absolute;left:50%;top:50%;width:28px;height:8px;transform:translate(-50%,-50%);border-radius:4px;background:currentColor;pointer-events:none}
+.ar-pdf-fold-edge-knob::after{content:"";position:absolute;left:50%;top:50%;width:12px;height:1px;transform:translate(-50%,-50%);background:#fff}
+
+.ar-reader button.ar-pdf-fold-edge:focus-visible{outline:none}

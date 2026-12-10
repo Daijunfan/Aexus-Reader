@@ -1,0 +1,18 @@
+[package]
+name = "aexus-mind"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+anyhow.workspace = true
+zip.workspace = true
+quick-xml.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

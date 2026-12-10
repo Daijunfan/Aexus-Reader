@@ -9,6 +9,7 @@
 <p>
   <a href="README.md"><strong>简体中文</strong></a> ·
   <a href="README.en.md">English</a> ·
+  <a href="cross/README.md">macOS / Windows 跨平台版</a> ·
   <a href="#一键下载与安装">一键下载 DMG</a> ·
   <a href="#使用说明">使用说明</a> ·
   <a href="#界面一览">界面一览</a> ·

@@ -1,0 +1,64 @@
+/* MindMapTheme: 32 pt controls, 18 pt glyphs, 4 pt spacing and a 38 pt capsule. */
+.gs-hud {
+  position: absolute;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  height: 38px;
+  padding: 3px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 100px;
+  color: var(--primary-text);
+  background: color-mix(in srgb, var(--floating-bar-bg, var(--card-bg)) 94%, transparent);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 6%);
+}
+.gs-hud::before { content: ""; position: absolute; inset: 0; border: var(--mm-rule-height, .5px) solid var(--divider); border-radius: inherit; pointer-events: none; }
+.gs-hud[data-compact="true"] { gap: 0; }
+.gs-hud button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 7px;
+  color: var(--secondary-text);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+.gs-hud button:hover:not(:disabled) { background: var(--hover-fill); color: var(--primary-text); }
+.gs-hud button[aria-pressed="true"] { color: var(--accent); background: var(--selection-fill); }
+.gs-hud button:disabled { opacity: .35; cursor: default; }
+.gs-hud svg { width: 18px; height: 18px; flex: none; }
+.gs-hud i { width: var(--mm-rule-height, .5px); height: 18px; background: var(--divider); margin-inline: 2px; }
+.gs-zoom-group { display: flex; align-items: center; }
+.gs-hud .gs-level { width: auto; min-width: 68px; padding-inline: 6px; gap: 4px; border-radius: 6px; color: var(--primary-text); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.gs-level > span { min-width: 42px; text-align: right; }
+.gs-level > svg { width: 10px; height: 10px; }
+.gs-level[aria-expanded="true"] { background: var(--hover-fill); }
+.gs-hud .gs-zoom {
+  right: 0;
+  bottom: calc(100% + 5px);
+  width: 208px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--floating-bar-bg, var(--card-bg));
+}
+.gs-zoom > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 8px 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.gs-zoom > header strong { font-weight: 600; }
+.gs-zoom > header span { color: var(--secondary-text); }
+.gs-zoom input[type="range"] { display: block; width: calc(100% - 16px); height: 24px; margin: 0 8px; padding: 0; accent-color: var(--accent); }
+.gs-zoom hr { height: 0; margin: 4px 0; border: 0; border-top: var(--mm-rule-height, .5px) solid var(--divider); }
+.gs-hud .gs-zoom > button { width: 100%; height: auto; min-height: 32px; padding: 4px 8px; gap: 8px; justify-content: flex-start; font-size: 12px; }
+.gs-zoom > button > span { flex: 1; text-align: start; }
+.gs-zoom small { font-size: 11px; color: var(--muted-text); }
+@media (prefers-reduced-motion: reduce) { .gs-hud button { transition: none; } }

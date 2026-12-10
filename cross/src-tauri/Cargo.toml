@@ -1,0 +1,52 @@
+[package]
+name = "aexus-reader-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aexus_reader_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "aexus-reader-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+serde_json.workspace = true
+
+[dependencies]
+wry = "0.58.2"
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-shell = "2"
+aexus-core = { path = "../crates/aexus-core" }
+aexus-mind = { path = "../crates/aexus-mind" }
+aexus-review = { path = "../crates/aexus-review" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+base64.workspace = true
+image.workspace = true
+dirs.workspace = true
+tokio.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSAttributedString", "NSData", "NSError", "NSURL", "NSGeometry"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebView", "WKPDFConfiguration", "WKSnapshotConfiguration"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSEvent", "NSView", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSGraphicsContext", "NSWorkspace", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSWindow", "NSAppearance", "NSColor", "NSColorSpace", "objc2-core-foundation", "block2"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+flate2 = "1"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "UI_ViewManagement"] }
+webview2-com = "0.39"
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

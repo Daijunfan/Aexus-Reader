@@ -1,0 +1,416 @@
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Search } from "lucide-react";
+import { HIGHLIGHT_PALETTE, type Sheet, type Topic, type TaskInfo } from "../../types/aexus";
+import { useAexusStore } from "../../store/useAexusStore";
+import { rawDetail, detailKey } from "../study/StudyCardModel";
+import { OutlinePanelButton, OutlineStudyPanels, useOutlineStudy, type OutlineEntry } from "./OutlineStudyPanels";
+import { StandaloneOwnerContext } from "../../store/standaloneOwner";
+import { useText } from "../../store/i18n";
+import { entries, moveTopic, newTopic, removeBranches, reorderTopic, type Entry } from "./workbookEditing";
+import { sourcesFor } from "./SourceMerge";
+import { taskProgressPercent } from "./TaskProgressValue";
+import { topicTaskProgressState } from "./TopicTaskProgress";
+import "./editor.css";
+import "./OutlineDetail.css";
+
+type MutateSheet = (fn:(sheet:Sheet)=>void)=>void;
+interface OutlineProps {
+  sheet: Sheet; selectedTopicId: string|null; onSelect:(id:string)=>void; onRename:(id:string,title:string)=>void;
+  onAddChild:(id:string)=>void; onToggleCollapse:(id:string)=>void; onEdit?:MutateSheet;
+  onShowMap?:(id:string)=>void; onJumpSource?:(id:string)=>void;
+  studySetId?:string; allSheets?:Sheet[]; focusId?:string|null;
+  displaySheet?:Sheet; onHiddenEdit?:()=>void;
+  onEditAll?:(update:(sheets:Sheet[])=>void)=>void;
+  onSelectMany?:(ids:string[])=>void;
+  onNavigateSheet?:(sheetId:string,topicId:string)=>void;
+}
+type OutlineAction = "indent" | "outdent" | "up" | "down" | "before" | "after" | "parent" | "delete";
+function family(sheet:Sheet,row:Entry) {
+  const siblings = row.parent?.children ?? sheet.floating;
+  return {siblings,i:siblings.indexOf(row.topic)};
+}
+function treeAction(sheet:Sheet,id:string,action:OutlineAction,title:string):string|null {
+  const row = entries(sheet).find(item=>item.topic.id===id);
+  if (!row) return null;
+  const {topic,parent} = row;
+  const {siblings,i} = family(sheet,row);
+  if (id===sheet.root.id) {
+    if (action!=="before" && action!=="after") return null;
+    const node=newTopic(title);
+    topic.children.splice(action==="before"?0:topic.children.length,0,node); topic.collapsed=false; return node.id;
+  }
+  if (i<0) return null;
+  switch(action) {
+    case "indent": if (i===0) return null; moveTopic(sheet,id,siblings[i-1].id); break;
+    case "outdent": if (!parent || parent.id===sheet.root.id) return null; reorderTopic(sheet,id,parent.id,"after"); break;
+    case "up": if (i===0) return null; reorderTopic(sheet,id,siblings[i-1].id,"before"); break;
+    case "down": if (i===siblings.length-1) return null; reorderTopic(sheet,id,siblings[i+1].id,"after"); break;
+    case "before": case "after": {
+      const node=newTopic(title); siblings.splice(i+(action==="after"?1:0),0,node); return node.id;
+    }
+    case "parent": {
+      const node=newTopic(title); node.children=[topic]; node.position=topic.position; topic.position=null;
+      siblings.splice(i,1,node); return node.id;
+    }
+    case "delete": removeBranches(sheet,[id]); return parent?.id ?? sheet.root.id;
+  }
+  return id;
+}
+
+export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,onToggleCollapse,onEdit,onShowMap,onJumpSource,studySetId,allSheets,focusId,onEditAll,onSelectMany,onNavigateSheet,displaySheet,onHiddenEdit}:OutlineProps) {
+  const scope=useContext(StandaloneOwnerContext);
+  const t=useText(), rows=useMemo(()=>entries(sheet),[sheet]);
+  const [query,setQuery]=useState(""), [editing,setEditing]=useState(""), [draft,setDraft]=useState("");
+  const [details,setDetails]=useState<string|null>(null), [notes,setNotes]=useState(""), [labels,setLabels]=useState("");
+  const [menu,setMenu]=useState<{id:string;x:number;y:number}|null>(null);
+  const [drop,setDrop]=useState<{id:string;place:"before"|"after"|"into"}|null>(null);
+  const panel=useRef<HTMLDivElement>(null), search=useRef<HTMLInputElement>(null), cancelled=useRef(false), typedEntry=useRef(false);
+  const focused=useRef(new Map<string,HTMLDivElement>()), term=query.trim().toLocaleLowerCase();
+  const model=useOutlineStudy(sheet,allSheets,studySetId,focusId,query,()=>setQuery(""),
+    displaySheet,studySetId?editing||details||undefined:undefined);
+  useLayoutEffect(()=>{
+    if(model.hiddenEdit)onHiddenEdit?.();
+  },[model.hiddenEdit,onHiddenEdit]);
+  const projected=model.filtered,filtered=projected.filter(row=>row.sheetId===sheet.id);
+  const [marked,setMarked]=useState<string[]>([]),selectionAnchor=useRef<string|null>(null);
+  const [localRecall,setLocalRecall]=useState(false),[actionError,setActionError]=useState("");
+  const storedRecall=useAexusStore(s=>s.settings["excerpt.recall-mask"]==="true");
+  const recall=studySetId?storedRecall:localRecall;
+  const markedSet=new Set(marked);
+  const selectedRows=projected.filter(row=>markedSet.has(row.key));
+  const modelFiltered=!!term||model.active;
+  const lead=filtered.find(row=>row.topic.id===selectedTopicId)??filtered[0];
+  // Sibling indices and commands must resolve against the complete, unprojected tree.
+  const current=displaySheet&&lead?rows.find(row=>row.topic.id===lead.topic.id):lead;
+  const changeMarked=(list:OutlineEntry[],lead?:OutlineEntry)=>{
+    const next=[...new Set(list.map(row=>row.key))];
+    setMarked(next);
+    const active=list.filter(row=>row.sheetId===sheet.id).map(row=>row.topic.id);
+    if(onSelectMany)onSelectMany(active);else if(lead&&lead.sheetId===sheet.id)onSelect(lead.topic.id);
+  };
+  const pickRow=(e:React.MouseEvent,row:OutlineEntry)=>{
+    if(e.metaKey||e.ctrlKey||e.shiftKey){
+      e.preventDefault();e.stopPropagation();
+      const first=selectionAnchor.current??projected.find(r=>r.sheetId===sheet.id&&r.topic.id===selectedTopicId)?.key;
+      if(e.shiftKey&&first){
+        const a=projected.findIndex(r=>r.key===first),b=projected.findIndex(r=>r.key===row.key);
+        changeMarked(a>=0?projected.slice(Math.min(a,b),Math.max(a,b)+1):[row],row);
+      }else{
+        const previous=selectedRows.length?selectedRows:projected.filter(r=>r.key===first);
+        changeMarked(previous.some(r=>r.key===row.key)?previous.filter(r=>r.key!==row.key):[...previous,row],row);
+        selectionAnchor.current=row.key;
+      }
+    }else{
+      selectionAnchor.current=row.key;setMarked([row.key]);
+      if(row.sheetId===sheet.id)showRow(row.topic.id);else onNavigateSheet?.(row.sheetId,row.topic.id);
+    }
+  };
+  const updateSheets=(fn:(target:Sheet)=>void)=>{
+    if(onEditAll)onEditAll(sheets=>{for(const s of sheets)fn(s);});
+    else onEdit?.(fn);
+  };
+  const changeDepth=(level:number)=>{
+    const target=new Map<string,boolean>();
+    for(const row of model.scope){
+      const collapsed=level<0||(level>0&&row.depth>=level-1);
+      if(row.topic.children.length&&row.topic.collapsed!==collapsed)target.set(row.key,collapsed);
+    }
+    if(!target.size)return;
+    setQuery("");
+    updateSheets(s=>{for(const {topic} of entries(s)){
+      const next=target.get(JSON.stringify([s.id,topic.id]));if(next!==undefined)topic.collapsed=next;
+    }});
+  };
+  const batch=(index:number)=>{
+    const keys=new Set(selectedRows.map(r=>r.key)),color=HIGHLIGHT_PALETTE[index];
+    if(keys.size<2||!color||selectedRows.every(({topic})=>topic.extras.aexusColorIndex===index&&topic.style.fill===color.cardHeader))return;
+    updateSheets(s=>{for(const {topic} of entries(s))if(keys.has(JSON.stringify([s.id,topic.id]))){
+      topic.extras.aexusColorIndex=index;
+      topic.style.fill=color.cardHeader;
+      if(topic.extras[detailKey] && typeof topic.extras[detailKey]==="object")
+        topic.extras[detailKey]={...rawDetail(topic),colorIndex:index,updatedAt:Date.now()};
+    }});
+  };
+  const showText=(value:string)=>recall?value.replace(/\{\{c\d+::([^}]+)\}\}/gi,(_whole,inside:string)=>"["+((inside.split("::")[1])||"…")+"]"):value;
+  const selectionVisible=filtered.some(item=>item.topic.id===selectedTopicId);
+  const menuRow = rows.find(row=>row.topic.id===menu?.id);
+  const showRow = (id:string) => {const key=JSON.stringify([sheet.id,id]);selectionAnchor.current=key;setMarked([key]);onSelect(id);requestAnimationFrame(()=>{if(selectionAnchor.current===key)focused.current.get(id)?.focus();});};
+  const begin = (topic:Topic,initialText?:string) => { cancelled.current=false;typedEntry.current=initialText!==undefined;setEditing(topic.id);setDraft(initialText??topic.title);setMenu(null); };
+  const run = (id:string,action:OutlineAction) => {
+    if (!onEdit) return;
+    setMenu(null); let target:string|null=null;
+    onEdit(s=>{ target=treeAction(s,id,action,t("主题","Topic")); });
+    if (target) {
+      setQuery("");
+      if (["after","before","parent"].includes(action)) { onSelect(target); cancelled.current=false;typedEntry.current=false;setDraft(t("主题","Topic"));setEditing(target); }
+      else showRow(target);
+    }
+  };
+  const openMenu = (topic:Topic,x:number,y:number) => {
+    const box=panel.current?.getBoundingClientRect();
+    if (!box) return;
+    onSelect(topic.id);
+    setMenu({id:topic.id,x:Math.max(4,Math.min(x-box.left,box.width-180)),y:Math.max(4,Math.min(y-box.top,box.height-310))});
+  };
+  const openDetails=(topic:Topic)=>{setMenu(null);setDetails(topic.id);setNotes(topic.notes);setLabels(topic.labels.join(", "));};
+  useEffect(()=>{
+    if (!menu) return;
+    const dismiss=(e:PointerEvent)=>{
+      if (scope && !scope.active()) return;
+      if (!(e.target instanceof Element) || !panel.current?.querySelector(".mm-outline-menu")?.contains(e.target))setMenu(null);
+    };
+    document.addEventListener("pointerdown",dismiss,true);return ()=>document.removeEventListener("pointerdown",dismiss,true);
+  },[menu,scope]);
+  const keyRow=(e:React.KeyboardEvent<HTMLDivElement>,row:Entry,index:number)=>{
+    if (scope?.active()===false || e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode===229 || e.target!==e.currentTarget) return;
+    const {topic,parent}=row, modifier=e.metaKey||e.ctrlKey;
+    const navigate=(i:number)=>showRow(filtered[Math.max(0,Math.min(filtered.length-1,i))].topic.id);
+    if (e.key==="ContextMenu" || (e.shiftKey&&e.key==="F10")) {
+      const rect=e.currentTarget.getBoundingClientRect();openMenu(topic,rect.right-160,rect.top);
+    } else if (modifier && e.key.toLowerCase()==="a")changeMarked(projected);
+    else if (modifier && e.key==="/" && topic.children.length) onToggleCollapse(topic.id);
+    else if(e.key==="Enter"&&onEdit)run(topic.id,modifier?"parent":e.altKey||e.shiftKey?"before":"after");
+    else if(modifier)return;
+    else if(e.altKey && (e.key==="ArrowDown"||e.key==="ArrowUp"))run(topic.id,e.key==="ArrowUp"?"up":"down");
+    else if(e.key==="ArrowUp"||e.key==="ArrowDown")navigate(index+(e.key==="ArrowUp"?-1:1));
+    else if(e.key==="Home"||e.key==="End")navigate(e.key==="Home"?0:filtered.length-1);
+    else if(e.key==="PageUp"||e.key==="PageDown")navigate(index+(e.key==="PageUp"?-12:12));
+    else if(e.key==="ArrowLeft") {if(topic.children.length&&!topic.collapsed&&!modelFiltered)onToggleCollapse(topic.id);else if(parent)showRow(parent.id);}
+    else if(e.key==="ArrowRight"){if(topic.children.length && topic.collapsed&&!modelFiltered)onToggleCollapse(topic.id);else if(topic.children.length)navigate(index+1);}
+    else if(e.key===" "||e.key==="F2"||e.key==="Enter")begin(topic);
+    else if(e.key==="Tab"&&onEdit){if(!e.shiftKey&&topic.id===sheet.root.id)onAddChild(topic.id);else run(topic.id,e.shiftKey?"outdent":"indent");}
+    else if((e.key==="Delete"||e.key==="Backspace")&&onEdit)run(topic.id,"delete");
+    else if(!e.altKey&&Array.from(e.key).length===1&&!/[\u0000-\u001f\u007f-\u009f\uf700-\uf8ff]/.test(e.key))begin(topic,e.key);
+    else return;
+    e.preventDefault();e.stopPropagation();
+  };
+  const placement=(e:React.DragEvent<HTMLDivElement>)=>{
+    const box=e.currentTarget.getBoundingClientRect(), p=(e.clientY-box.top)/Math.max(box.height,1);
+    return p<.25?"before":p>.75?"after":"into";
+  };
+  return <div ref={panel} className="mm-detail mm-outline-detail" onKeyDown={e=>{
+    if(e.nativeEvent.isComposing || e.keyCode===229) return;
+    if(e.key==="Escape"&&(menu||details)){e.preventDefault();e.stopPropagation();setMenu(null);setDetails(null);}
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="f"){e.preventDefault();e.stopPropagation();search.current?.focus();}
+  }}>
+    <header className="mm-tools"><strong>{t("大纲","Outline")}</strong>
+      <label className="mm-find"><Search size={13}/><input ref={search} type="search" aria-label={t("搜索大纲","Search outline")} value={query} onChange={e=>setQuery(e.target.value)} placeholder={t("搜索主题、标签、笔记","Search topics, tags, notes")}/></label>
+      <OutlinePanelButton name="outline-filter-panel" model={model}/><OutlinePanelButton name="outline-sort-panel" model={model}/>
+      <OutlinePanelButton name="outline-expand-level-panel" model={model} disabled={!onEdit||!projected.length}/>
+      <OutlinePanelButton name="outline-more-panel" model={model}/>
+      {selectedRows.length>1&&<><small>{t("已选 ","Selected ")}{selectedRows.length}</small><OutlinePanelButton name="outline-batch-color-panel" model={model} disabled={!onEdit}/></>}
+    </header>
+    <OutlineStudyPanels model={model} actions={{changeDepth,batch,canEdit:!!onEdit,hasRows:projected.length>0,recall,
+      canIndent:!!onEdit&&!!current&&current.topic.id!==sheet.root.id&&family(sheet,current).i>0,
+      canOutdent:!!onEdit&&!!current?.parent&&current.parent.id!==sheet.root.id,
+      hasDetails:!!details||!!panel.current?.closest(".study-shell")?.querySelector(".study-rich-card"),
+      more:action=>{
+        if(action==="all"){changeMarked(projected);return;}
+        if(action==="recall"){
+          if(studySetId)void useAexusStore.getState().setSetting("excerpt.recall-mask",String(!recall)).catch(e=>setActionError(String(e)));
+          else setLocalRecall(!recall);
+          return;
+        }
+        if(!current)return;
+        const id=current.topic.id;
+        if(action==="child")onAddChild(id);
+        else if(action==="sibling")run(id,"after");
+        else if(action==="details"){
+          if(studySetId){
+            const existing=panel.current?.closest(".study-shell")?.querySelector<HTMLElement>(".study-rich-card");
+            if(existing)existing.querySelector<HTMLButtonElement>(".study-card-bar > button:last-child")?.click();
+            else window.dispatchEvent(new CustomEvent("aexus-presentation",{detail:{studySetID:studySetId,nodeID:id,surface:"card-editor",isPresented:true}}));
+          }else if(details)setDetails(null);else openDetails(current.topic);
+        }else run(id,action);
+      }}}/>
+    {actionError&&<p role="alert">{actionError}<button onClick={()=>setActionError("")}>{t("关闭","Close")}</button></p>}
+    <div className="mm-outline" role="tree" aria-multiselectable="true" aria-label={t("主题大纲","Topic outline")}>{filtered.map((row,index)=>{
+      const {topic,depth}=row;
+      return <div key={topic.id} role="treeitem" data-topic-id={topic.id} data-sheet-id={sheet.id} data-marked={markedSet.has(row.key)} data-context={row.ancestorOnly} ref={el=>{if(el)focused.current.set(topic.id,el);else focused.current.delete(topic.id);}}
+        aria-level={depth+1} aria-expanded={topic.children.length?Boolean(modelFiltered||!topic.collapsed):undefined} aria-selected={selectedRows.length>1?markedSet.has(row.key):selectedTopicId===topic.id}
+        className="mm-tree-row" data-drop={drop?.id===topic.id?drop.place:undefined} style={{paddingInlineStart:Math.min(depth,20)*19+8}}
+        tabIndex={(selectedTopicId===topic.id||(!selectionVisible&&index===0))?0:-1}
+        onMouseDown={e=>{if(e.ctrlKey||e.metaKey||e.shiftKey)e.preventDefault();}}
+        onFocus={e=>{if(e.target===e.currentTarget&&selectedRows.length<2)onSelect(topic.id);}}
+        onClick={e=>{if(!(e.target as Element).closest("button,input,textarea"))pickRow(e,row);}}
+        onDoubleClick={e=>{if(!(e.target as Element).closest("button,input,textarea"))begin(topic);}}
+        onContextMenu={e=>{e.preventDefault();openMenu(topic,e.clientX,e.clientY);}} onKeyDown={e=>keyRow(e,row,index)}
+        draggable={Boolean(onEdit&&!editing&&topic.id!==sheet.root.id)}
+        onDragStart={e=>{e.dataTransfer.setData("application/x-aexus-topic",topic.id);e.dataTransfer.effectAllowed="move";}}
+        onDragOver={e=>{if(onEdit&&e.dataTransfer.types.includes("application/x-aexus-topic")){e.preventDefault();setDrop({id:topic.id,place:placement(e)});}}}
+        onDragEnd={()=>setDrop(null)} onDrop={e=>{const id=e.dataTransfer.getData("application/x-aexus-topic");setDrop(null);if(id&&onEdit){e.preventDefault();const place=placement(e);model.setSort("manualOrder");onEdit(s=>place==="into"?moveTopic(s,id,topic.id):reorderTopic(s,id,topic.id,place));}}}>
+        {topic.children.length?<button disabled={modelFiltered} aria-label={t("展开或折叠","Expand or collapse")} onClick={()=>onToggleCollapse(topic.id)}>{modelFiltered||!topic.collapsed?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>:<span className="mm-leaf">•</span>}
+        {typeof topic.extras.aexusColorIndex==="number"&&HIGHLIGHT_PALETTE[topic.extras.aexusColorIndex]&&<i className="os-row-color" style={{background:HIGHLIGHT_PALETTE[topic.extras.aexusColorIndex].base}}/>}
+        <div className="mm-tree-text">{editing===topic.id?<input value={draft} autoFocus onFocus={e=>{if(typedEntry.current)e.target.setSelectionRange(e.target.value.length,e.target.value.length);else e.target.select();}} onChange={e=>setDraft(e.target.value)}
+          onBlur={()=>{if(!cancelled.current&&draft.trim()&&draft.trim()!==topic.title)onRename(topic.id,draft.trim());setEditing("");}}
+          onKeyDown={e=>{if(e.nativeEvent.isComposing||e.keyCode===229)return;if(e.key==="Escape"||e.key==="Enter"){cancelled.current=e.key==="Escape";e.preventDefault();e.stopPropagation();e.currentTarget.blur();showRow(topic.id);}}}/>:<strong>{showText(topic.title)}</strong>}
+          {topic.notes&&<small>{showText(topic.notes)}</small>}{topic.labels.length>0&&<span>{topic.labels.join(" · ")}</span>}</div>
+        <button aria-label={t("添加子主题","Add subtopic")} onClick={()=>onAddChild(topic.id)}><Plus size={14}/></button>
+        <button aria-label={t("主题操作","Topic actions")} onClick={e=>{const rect=e.currentTarget.getBoundingClientRect();openMenu(topic,rect.left,rect.bottom);}}><MoreHorizontal size={15}/></button>
+      </div>;})}
+      {projected.filter(row=>row.sheetId!==sheet.id).map(row=><button key={row.key} type="button" className="os-external" role="treeitem" aria-level={row.depth+1}
+        aria-selected={markedSet.has(row.key)} data-sheet-id={row.sheetId} data-topic-id={row.topic.id} style={{paddingInlineStart:8+Math.min(row.depth,20)*19}}
+        onClick={e=>pickRow(e,row)}>{showText(row.topic.title)}<small>{allSheets?.find(s=>s.id===row.sheetId)?.title}</small></button>)}
+      {!projected.length&&<p className="mm-empty">{t("未找到匹配的主题","No matching topics")}</p>}
+    </div><footer className="mm-foot">{projected.length} {t("个可见主题","visible topics")}</footer>
+    {menu&&menuRow&&<div role="menu" className="mm-outline-menu" style={{left:menu.x,top:menu.y}}>
+      <button role="menuitem" onClick={()=>begin(menuRow.topic)}>{t("重命名","Rename")}</button>
+      {onEdit&&<><button role="menuitem" onClick={()=>openDetails(menuRow.topic)}>{t("编辑备注和标签","Edit notes and labels")}</button>
+        {([["after","添加同级","Add sibling"],["parent","插入父主题","Insert parent"],["up","上移","Move up"],["down","下移","Move down"],["indent","缩进","Indent"],["outdent","取消缩进","Outdent"],["delete","删除主题","Delete topic"]] as const).map(([action,zh,en])=>{
+          const {siblings,i}=family(sheet,menuRow);const root=menuRow.topic.id===sheet.root.id;
+          const blocked=(root&&action!=="after")||((action==="indent"||action==="up")&&i<1)||(action==="down"&&i===siblings.length-1)||(action==="outdent"&&(!menuRow.parent||menuRow.parent.id===sheet.root.id));
+          return <button key={action} role="menuitem" disabled={blocked} onClick={()=>run(menuRow.topic.id,action)}>{t(zh,en)}</button>;
+        })}</>}
+      {onShowMap&&<button role="menuitem" onClick={()=>{setMenu(null);onShowMap(menuRow.topic.id);}}>{t("在导图中显示","Show on map")}</button>}
+      {onJumpSource&&<button role="menuitem" disabled={!sourcesFor(menuRow.topic).length} onClick={()=>{setMenu(null);onJumpSource(menuRow.topic.id);}}>{t("查看原文","Show source")}</button>}
+    </div>}
+    {details&&onEdit&&<form className="mm-pop mm-outline-notes" role="dialog" aria-label={t("主题备注","Topic notes")} onSubmit={e=>{
+      e.preventDefault();onEdit(s=>{const item=entries(s).find(row=>row.topic.id===details);if(item){item.topic.notes=notes;item.topic.labels=[...new Set(labels.split(/[,，、\n]/).map(x=>x.trim()).filter(Boolean))];}});setDetails(null);
+    }}><label>{t("备注","Notes")}<textarea autoFocus rows={6} value={notes} onChange={e=>setNotes(e.target.value)}/></label>
+      <label>{t("标签","Labels")}<input value={labels} onChange={e=>setLabels(e.target.value)}/></label>
+      <div><button type="button" onClick={()=>setDetails(null)}>{t("取消","Cancel")}</button><button type="submit">{t("保存","Save")}</button></div></form>}
+  </div>;
+}
+
+interface TaskProps {
+  sheet:Sheet; onToggleTask:(id:string,p:number)=>void; onEdit?:MutateSheet; onShowMap?:(id:string)=>void; selectedTopicId?:string|null;
+}
+const dayMs = 86400000;
+const iso = (n:number) => new Date(n*dayMs).toISOString().slice(0,10);
+function day(s?:string|null) {
+  const prefix=s?.slice(0,10);
+  if(!prefix||!/^\d{4}-\d{2}-\d{2}$/.test(prefix))return null;
+  const n=Date.parse(prefix+"T00:00:00Z")/dayMs;
+  return Number.isFinite(n)&&iso(n)===prefix?n:null;
+}
+type TaskEditorDraft = Omit<TaskInfo,"progress"> & {progress:number};
+type TaskEditorPatch = Partial<TaskEditorDraft>;
+const blankTask = ():TaskEditorDraft=>({progress:0,assignee:""});
+
+function taskProgress(sheet:Sheet) {
+  const {summaries}=topicTaskProgressState([sheet.root,...sheet.floating]);
+  return new Map<string,number>([...summaries].map(([id,total])=>[id,total.count?Math.floor(total.total/total.count):0]));
+}
+function editTask(sheet:Sheet,id:string,patch:TaskEditorPatch|null) {
+  const rows=entries(sheet), owner=rows.find(row=>row.topic.id===id)?.topic;
+  if(!owner)return;
+  const request=patch?.progress===undefined?undefined:{id,progress:taskProgressPercent(Math.trunc(patch.progress))};
+  owner.task=patch ? {...blankTask(),...owner.task,...patch,...(request?{progress:request.progress}:{})} : null;
+  // Unedited leaf progress remains raw. Only explicit progress cascades; normal updates aggregate parents.
+  const {updates}=topicTaskProgressState([sheet.root,...sheet.floating],request);
+  for(const {topic} of rows){
+    const updated=updates.get(topic.id);
+    if(updated)topic.task=updated;
+  }
+}
+interface DragRange {id:string;mode:"move"|"start"|"due";x:number;from:number;to:number;delta:number}
+
+export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopicId}:TaskProps) {
+  const t=useText(), rows=useMemo(()=>entries(sheet),[sheet]);
+  const progress=useMemo(()=>taskProgress(sheet),[sheet]);
+  const paths=useMemo(()=>{
+    const result=new Map<string,string>();
+    rows.forEach(({topic,parent})=>result.set(topic.id,[parent?result.get(parent.id):"",topic.title].filter(Boolean).join(" / ")));
+    return result;
+  },[rows]);
+  const [query,setQuery]=useState(""),[filter,setFilter]=useState("all"),[scale,setScale]=useState(14);
+  const [sort,setSort]=useState(false),[editId,setEditId]=useState(""),[includeToday,setToday]=useState(false);
+  const [draft,setDraft]=useState<TaskEditorDraft>(blankTask), baseline=useRef<TaskEditorDraft>(blankTask());
+  const progressEdited=useRef(false);
+  const [drag,setDrag]=useState<DragRange|null>(null);
+  const scroll=useRef<HTMLDivElement>(null);
+  const tasks=rows.map(r=>r.topic).filter(n=>n.task);
+  const filtered=tasks.filter(n=>{
+    const p=progress.get(n.id)??0;
+    return (filter==="all"||filter==="open"&&p<100||filter==="done"&&p>=100||filter==="unscheduled"&&!n.task?.start&&!n.task?.due)
+      && [paths.get(n.id),n.task?.assignee,...n.labels].some(s=>s?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  });
+  if(sort)filtered.sort((a,b)=>(day(a.task?.due)??Infinity)-(day(b.task?.due)??Infinity));
+  const d=new Date(),today=Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/dayMs;
+  const dates=tasks.flatMap(n=>[day(n.task?.start),day(n.task?.due)]).filter((n):n is number=>n!==null);
+  if(!dates.length||includeToday)dates.push(today);
+  const start=dates.reduce((a,b)=>Math.min(a,b))-7,end=dates.reduce((a,b)=>Math.max(a,b))+14,days=Math.max(28,end-start+1);
+  const width=Math.min(180000,Math.max(560,days*scale)),unit=width/Math.max(days,Math.ceil(560/scale));
+  const stride=Math.max(1,Math.ceil(72/unit));
+  const open=(node:Topic)=>{
+    const current={...blankTask(),...node.task,progress:progress.get(node.id)??0};
+    baseline.current=current;progressEdited.current=false;setDraft({...current});setEditId(node.id);
+  };
+  const apply=(id:string,patch:TaskEditorPatch|null)=>{
+    if(onEdit)onEdit(s=>editTask(s,id,patch));
+    else if(patch?.progress!=null)onToggleTask(id,taskProgressPercent(Math.trunc(patch.progress)));
+  };
+  const save=()=>{
+    const original=rows.find(row=>row.topic.id===editId)?.topic, patch:TaskEditorPatch={};
+    if(draft.assignee!==baseline.current.assignee)patch.assignee=draft.assignee;
+    if(progressEdited.current&&original){
+      const {updates}=topicTaskProgressState([original],{id:original.id,progress:draft.progress});
+      if(!original.task||updates.size)patch.progress=draft.progress;
+    }
+    if(draft.start!==baseline.current.start)patch.start=draft.start;
+    if(draft.due!==baseline.current.due)patch.due=draft.due;
+    if(original&&(!original.task || Object.keys(patch).length))apply(editId,patch);
+    setEditId("");
+  };
+  const tracked=rows.find(r=>r.topic.id===selectedTopicId)?.topic??sheet.root;
+  const range=(state:DragRange,delta:number)=>{
+    if(state.mode==="start")return [Math.min(state.to,state.from+delta),state.to];
+    if(state.mode==="due")return [state.from,Math.max(state.from,state.to+delta)];
+    return [state.from+delta,state.to+delta];
+  };
+  return <div className="mm-detail mm-task-detail">
+    <header className="mm-tools"><strong>{tasks.length} {t("项任务","tasks")}</strong>
+      <select aria-label={t("任务筛选","Task filter")} value={filter} onChange={e=>setFilter(e.target.value)}>{[["all","全部","All"],["open","未完成","Open"],["done","已完成","Done"],["unscheduled","未排期","Unscheduled"]].map(([id,zh,en])=><option key={id} value={id}>{t(zh,en)}</option>)}</select>
+      <input type="search" value={query} aria-label={t("搜索任务","Search tasks")} onChange={e=>setQuery(e.target.value)} placeholder={t("搜索任务或负责人","Find tasks or assignees")}/>
+      <button onClick={()=>setSort(!sort)} aria-pressed={sort}>{t("截止日期","Due")}</button>
+      <select aria-label={t("时间轴刻度","Timeline scale")} value={scale} onChange={e=>setScale(+e.target.value)}><option value={32}>{t("日","Day")}</option><option value={14}>{t("周","Week")}</option><option value={5}>{t("月","Month")}</option></select>
+      <button onClick={()=>{setToday(true);requestAnimationFrame(()=>scroll.current?.querySelector(".mm-today")?.scrollIntoView({block:"nearest",inline:"center"}));}}>{t("今天","Today")}</button>
+      {onEdit&&<button onClick={()=>open(tracked)}><Plus size={14}/>{t("追踪主题","Track topic")}</button>}
+    </header>
+    {tasks.length?<div className="mm-timeline" ref={scroll}><div style={{minWidth:width+232}}>
+      <div className="mm-taskrow"><strong>{t("主题 / 负责人","Topic / Assignee")}</strong><div className="mm-track" style={{width}}>
+        {Array.from({length:Math.ceil(days/stride)},(_,i)=><small key={i} style={{left:i*stride*unit}}>{iso(start+i*stride).slice(5)}</small>)}
+        {today>=start&&today<=end&&<i className="mm-today" style={{left:(today-start)*unit}}/>}</div></div>
+      {filtered.map(n=>{
+        const from=day(n.task?.start)??day(n.task?.due), to=day(n.task?.due)??from, p=progress.get(n.id)??0;
+        const span=drag?.id===n.id?range(drag,drag.delta):[from,to];
+        const a=span[0],b=span[1];
+        return <div key={n.id} className="mm-taskrow"><div className="mm-tasklabel">
+          <input type="checkbox" checked={p>=100} aria-label={t("完成任务","Complete task")} onChange={()=>apply(n.id,{progress:p>=100?0:100})}/>
+          <button onClick={()=>open(n)} title={paths.get(n.id)}>{n.title}<small>{n.task?.assignee} · {p}%</small></button></div>
+          <div className="mm-track" style={{width}}>{a!==null&&b!==null?<button className="mm-interval" style={{left:(a-start)*unit,width:Math.max(8,(b-a+1)*unit)}} title={iso(a)+" — "+iso(b)}
+            aria-label={n.title+" "+iso(a)+" — "+iso(b)} onDoubleClick={()=>open(n)} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open(n);}}}
+            onPointerDown={e=>{if(!onEdit||e.button!==0||from===null||to===null)return;
+              const edge=(e.target as HTMLElement).closest<HTMLElement>("[data-edge]")?.dataset.edge;
+              const mode=edge==="start"||edge==="due"?edge:"move";e.currentTarget.setPointerCapture(e.pointerId);
+              setDrag({id:n.id,mode,from,to,x:e.clientX,delta:0});
+            }} onPointerMove={e=>{if(drag?.id===n.id)setDrag({...drag,delta:Math.round((e.clientX-drag.x)/unit)});}}
+            onLostPointerCapture={()=>setDrag(null)} onPointerCancel={()=>setDrag(null)} onPointerUp={e=>{
+              if(!drag||drag.id!==n.id)return;
+              const delta=Math.round((e.clientX-drag.x)/unit);
+              if(delta) {
+                const [nextStart,nextDue]=range(drag,delta), patch:TaskEditorPatch={};
+                if(n.task?.start||drag.mode!=="move")patch.start=iso(nextStart);
+                if(n.task?.due||drag.mode!=="move")patch.due=iso(nextDue);
+                apply(n.id,patch);
+              }
+              setDrag(null);
+            }}><i style={{width:p+"%"}}/>{onEdit&&<><span data-edge="start"/><span data-edge="due"/></>}</button>
+            :<button onClick={()=>open(n)}>{t("未排期","Unscheduled")}</button>}</div></div>;
+      })}
+      {!filtered.length&&<p className="mm-empty">{t("没有符合条件的任务","No matching tasks")}</p>}</div></div>
+      :<div className="mm-empty">{t("当前画布暂无任务","No tasks in this sheet")}</div>}
+    {editId&&<form role="dialog" aria-label={t("编辑任务","Edit task")} className="mm-pop mm-task-pop" onSubmit={e=>{e.preventDefault();save();}}
+      onKeyDown={e=>{if(!e.nativeEvent.isComposing&&e.key==="Escape"){e.stopPropagation();e.preventDefault();setEditId("");}}}>
+      <strong>{rows.find(r=>r.topic.id===editId)?.topic.title}</strong>
+      {onEdit&&<><label>{t("负责人","Assignee")}<input autoFocus value={draft.assignee} onChange={e=>setDraft({...draft,assignee:e.target.value})}/></label>
+        {(["start","due"] as const).map(key=><label key={key}>{key==="start"?t("开始日期","Start date"):t("截止日期","Due date")}
+          <input type="date" value={draft[key]?.slice(0,10)??""} min={key==="due"?draft.start?.slice(0,10):undefined} max={key==="start"?draft.due?.slice(0,10):undefined}
+            onChange={e=>setDraft({...draft,[key]:e.target.value||null})}/></label>)}</>}
+      <label>{t("进度","Progress")} {draft.progress}%<input type="range" min="0" max="100" step="5" value={draft.progress} onChange={e=>{progressEdited.current=true;setDraft({...draft,progress:taskProgressPercent(Math.trunc(Number(e.currentTarget.value)))});}}/></label>
+      <div>{onShowMap&&<button type="button" onClick={()=>onShowMap(editId)}>{t("在图中显示","Show on map")}</button>}
+        {onEdit&&rows.some(r=>r.topic.id===editId&&r.topic.task)&&<button type="button" onClick={()=>{apply(editId,null);setEditId("");}}>{t("移除任务","Remove task")}</button>}
+        <button type="button" onClick={()=>setEditId("")}>{t("取消","Cancel")}</button><button type="submit">{t("保存","Save")}</button></div>
+    </form>}
+  </div>;
+}

@@ -1,0 +1,4 @@
+.al-dialog .al-create-folder header { display: flex; align-items: center; justify-content: flex-start; gap: 8px; height: 18px; min-width: 0; }
+.al-create-folder header > svg { color: var(--secondary-text); flex: none; }
+.al-dialog .al-create-folder h2 { white-space: nowrap; }
+.al-create-folder header > span { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-text); font-size: 11px; }

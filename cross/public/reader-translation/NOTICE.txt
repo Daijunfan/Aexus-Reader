@@ -1,0 +1,13 @@
+Aexus Reader offline translation
+
+Bergamot Translator, Mozilla Public License 2.0
+https://codeberg.org/mkljczk/bergamot-translator
+https://github.com/browsermt/bergamot-translator
+
+Mozilla Firefox Translations models, Mozilla Public License 2.0
+https://github.com/mozilla/translations
+https://mozilla.github.io/translations/firefox-models/
+https://www.mozilla.org/MPL/2.0/
+
+Language detection uses franc-min, MIT License
+https://github.com/wooorm/franc

@@ -1,0 +1,406 @@
+//! Native frame and relationship commands share one transactional workbook edit with the database rows.
+use super::*;
+use aexus_core::db::{frame_member_rect, GraphAnnotationEdit};
+use aexus_mind::{Boundary, Relationship};
+use rusqlite::{params, Connection, TransactionBehavior};
+use serde_json::Value;
+
+#[derive(clap::Args)]
+#[group(skip)]
+pub(super) struct FrameCreate {
+    #[arg(long, short = 't', default_value = "知识分组")]
+    title: String,
+    #[arg(long, visible_alias = "node", value_delimiter = ',')]
+    nodes: Vec<String>,
+    #[arg(long, visible_alias = "bounds", allow_hyphen_values = true)]
+    rect: Option<String>,
+    #[arg(long, short = 'c', default_value = "7")]
+    color: String,
+}
+#[derive(clap::Args)]
+#[group(skip)]
+pub(super) struct LinkCreate {
+    #[arg(long, visible_alias = "source")]
+    from: String,
+    #[arg(long, visible_alias = "target")]
+    to: String,
+    #[arg(long, visible_alias = "title", default_value = "")]
+    label: String,
+    #[arg(long, default_value = "curvedArrow")]
+    style: String,
+    #[arg(long)]
+    bidirectional: bool,
+    #[arg(long, short = 'c', default_value = "8")]
+    color: String,
+}
+#[derive(clap::Subcommand)]
+pub(super) enum Flat {
+    #[command(visible_alias = "frame-add")]
+    FrameCreate {
+        #[command(flatten)]
+        args: FrameCreate,
+        #[arg(long)]
+        studyset: Option<String>,
+    },
+    FrameList {
+        #[arg(long)]
+        studyset: Option<String>,
+    },
+    FrameDelete {
+        id: String,
+        #[arg(long)]
+        studyset: Option<String>,
+    },
+    #[command(visible_alias = "link-add")]
+    LinkCreate {
+        #[command(flatten)]
+        args: LinkCreate,
+        #[arg(long)]
+        studyset: Option<String>,
+    },
+    LinkList {
+        #[arg(long)]
+        studyset: Option<String>,
+    },
+    LinkDelete {
+        id: String,
+        #[arg(long)]
+        studyset: Option<String>,
+    },
+}
+impl Flat {
+    pub(super) fn mutates(&self) -> bool {
+        !matches!(self, Self::FrameList { .. } | Self::LinkList { .. })
+    }
+    pub(super) fn run(self, db: &AexusDatabase, out: &Output) -> Result<()> {
+        let (study, action) = match self {
+            Self::FrameCreate { args, studyset } => {
+                (studyset, GraphAction::Frame(FrameAction::Create(args)))
+            }
+            Self::FrameList { studyset } => (studyset, GraphAction::Frame(FrameAction::List)),
+            Self::FrameDelete { id, studyset } => {
+                (studyset, GraphAction::Frame(FrameAction::Delete { id }))
+            }
+            Self::LinkCreate { args, studyset } => {
+                (studyset, GraphAction::Link(LinkAction::Create(args)))
+            }
+            Self::LinkList { studyset } => (studyset, GraphAction::Link(LinkAction::List)),
+            Self::LinkDelete { id, studyset } => {
+                (studyset, GraphAction::Link(LinkAction::Delete { id }))
+            }
+        };
+        run(db, out, study.as_deref(), action)
+    }
+}
+
+fn manual_rect(raw: &str) -> Result<CodableRect> {
+    let v: Vec<f64> = raw
+        .split(',')
+        .map(|s| s.trim().parse::<f64>())
+        .collect::<std::result::Result<_, _>>()?;
+    anyhow::ensure!(
+        v.len() == 4 && v.iter().all(|v| v.is_finite()) && v[2] > 0.0 && v[3] > 0.0,
+        "frame rectangle requires x,y,positive width,positive height"
+    );
+    Ok(CodableRect {
+        x: v[0],
+        y: v[1],
+        width: v[2],
+        height: v[3],
+        is_normalized: false,
+    })
+}
+
+fn insert_frame(c: &Connection, study: &str, wb: &mut Workbook, a: FrameCreate) -> Result<(Value, CodableRect)> {
+    let color = excerpt_merge::color(&a.color)?;
+    let swatch = &aexus_core::tokens::highlight_palette()[color as usize];
+    let mut ids = Vec::new();
+    let mut sheet = None;
+    for token in a.nodes {
+        let (i, id) = resolve_topic(wb, &token)?;
+        anyhow::ensure!(
+            *sheet.get_or_insert(i) == i,
+            "frame members must belong to the same sheet"
+        );
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let s = wb
+        .sheets
+        .get_mut(sheet.unwrap_or(0))
+        .context("no study sheet")?;
+    let rect = match &a.rect {
+        Some(v) => manual_rect(v)?,
+        None => frame_member_rect(s, &ids, Some((c, study)))?,
+    };
+    let pinned = a.rect.is_some() || ids.is_empty();
+    let mut b = Boundary::new(ids, nonempty(&a.title, "frame title")?);
+    b.border_color = Some(swatch.base.to_owned());
+    b.fill_color = Some(swatch.card_tint_light.to_owned());
+    b.native_fields
+        .insert("aexus.margin.colorIndex".into(), json!(color));
+    if pinned {
+        b.native_fields.insert(
+            "aexus.margin.frameRect".into(),
+            json!({"x":rect.x,"y":rect.y,"width":rect.width,"height":rect.height}),
+        );
+    }
+    let graph = serde_json::to_value(&b)?;
+    s.boundaries.push(b);
+    Ok((graph, rect))
+}
+
+fn insert_link(wb: &mut Workbook, a: LinkCreate) -> Result<Value> {
+    let (i, from) = resolve_topic(wb, &a.from)?;
+    let (j, to) = resolve_topic(wb, &a.to)?;
+    anyhow::ensure!(
+        i == j && from != to,
+        "cross-link endpoints must be distinct topics on the same study sheet"
+    );
+    let s = &mut wb.sheets[i];
+    let color = excerpt_merge::color(&a.color)?;
+    let style = if a.bidirectional {
+        CrossLinkStyle::Bidirectional
+    } else {
+        match a.style.to_ascii_lowercase().as_str() {
+            "curvedarrow" | "curved" | "arrow" | "single" => CrossLinkStyle::CurvedArrow,
+            "both" | "double" | "bidirectional" => CrossLinkStyle::Bidirectional,
+            "dashed" | "dash" => CrossLinkStyle::Dashed,
+            _ => anyhow::bail!("unknown relationship style {}", a.style),
+        }
+    };
+    let mut rel = Relationship::new(&from, &to, &a.label);
+    rel.line_style = Some(
+        if style == CrossLinkStyle::Dashed {
+            "dashed"
+        } else {
+            "solid"
+        }
+        .into(),
+    );
+    if style == CrossLinkStyle::Bidirectional {
+        rel.start_arrow = Some("arrow".into());
+    }
+    rel.line_color = Some(
+        aexus_core::tokens::highlight_palette()[color as usize]
+            .base
+            .to_owned(),
+    );
+    rel.native_fields
+        .insert("aexus.margin.colorIndex".into(), json!(color));
+    rel.native_fields.insert("aexus.margin.legacyLinkID".into(), json!(rel.id));
+    let result = serde_json::to_value(&rel)?;
+    s.relationships.push(rel);
+    Ok(result)
+}
+
+fn joined(mut graph: Value, native: Value) -> Value {
+    if let (Some(dst), Value::Object(src)) = (graph.as_object_mut(), native) {
+        dst.extend(src);
+    }
+    graph
+}
+
+fn records(c: &Connection, study: &str, wb: &Workbook, frames: bool) -> Result<Vec<Value>> {
+    let table = if frames {
+        "mindmap_frames"
+    } else {
+        "cross_links"
+    };
+    let mut q = c.prepare(&format!(
+        "SELECT payload_json FROM {table} WHERE study_set_id=? ORDER BY rowid"
+    ))?;
+    let mut found = std::collections::BTreeMap::new();
+    for raw in q.query_map([study], |r| r.get::<_, String>(0))? {
+        let row: Value = serde_json::from_str(&raw?)?;
+        found.insert(
+            row["id"]
+                .as_str()
+                .context("native annotation has no ID")?
+                .to_ascii_lowercase(),
+            row,
+        );
+    }
+    let mut result = Vec::new();
+    for s in &wb.sheets {
+        let items = if frames {
+            s.boundaries
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<serde_json::Result<Vec<_>>>()?
+        } else {
+            s.relationships
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<serde_json::Result<Vec<_>>>()?
+        };
+        for mut obj in items {
+            let id = obj["id"]
+                .as_str()
+                .context("missing annotation ID")?
+                .to_owned();
+            let native_id = obj
+                .get(if frames {
+                    "aexus.margin.legacyFrameID"
+                } else {
+                    "aexus.margin.legacyLinkID"
+                })
+                .and_then(Value::as_str)
+                .unwrap_or(&id)
+                .to_ascii_lowercase();
+            if let Some(native) = found.remove(&native_id) {
+                obj = joined(obj, native);
+            }
+            result.push(obj);
+        }
+    }
+    result.extend(found.into_values());
+    Ok(result)
+}
+
+fn delete(
+    c: &Connection,
+    wb: &mut Workbook,
+    study: &str,
+    frames: bool,
+    token: &str,
+) -> Result<Value> {
+    let rows = records(c, study, wb, frames)?;
+    let ix = select(
+        token,
+        rows.iter().map(|v| {
+            (
+                v["id"].as_str().unwrap_or(""),
+                v["title"].as_str().or(v["label"].as_str()).unwrap_or(""),
+            )
+        }),
+        if frames { "frame" } else { "link" },
+    )?;
+    let row = &rows[ix];
+    let id = row["id"].as_str().context("missing annotation ID")?;
+    let same = |value: &str, metadata: &std::collections::HashMap<String, Value>| {
+        value.eq_ignore_ascii_case(id)
+            || metadata
+                .get(if frames {
+                    "aexus.margin.legacyFrameID"
+                } else {
+                    "aexus.margin.legacyLinkID"
+                })
+                .and_then(Value::as_str)
+                .is_some_and(|v| v.eq_ignore_ascii_case(id))
+    };
+    for sheet in &mut wb.sheets {
+        if frames {
+            sheet.boundaries.retain(|b| !same(&b.id, &b.native_fields));
+        } else {
+            sheet
+                .relationships
+                .retain(|r| !same(&r.id, &r.native_fields));
+        }
+    }
+    Ok(json!({"id":id,"deleted":true}))
+}
+
+pub(super) fn run(
+    db: &AexusDatabase,
+    out: &Output,
+    scope: Option<&str>,
+    action: GraphAction,
+) -> Result<()> {
+    let frames = matches!(&action, GraphAction::Frame(_));
+    let del = match &action {
+        GraphAction::Frame(FrameAction::Delete { id })
+        | GraphAction::Link(LinkAction::Delete { id }) => Some(id.clone()),
+        _ => None,
+    };
+    let global = del.is_some() && scope.is_none();
+    let studies = if global {
+        db.list_study_sets(false)?
+    } else {
+        vec![selected_study(db, scope)?]
+    };
+    let listing = matches!(
+        &action,
+        GraphAction::Frame(FrameAction::List) | GraphAction::Link(LinkAction::List)
+    );
+    let value = db.with_conn(|c| {
+        let tx = c.transaction_with_behavior(if listing {
+            TransactionBehavior::Deferred
+        } else {
+            TransactionBehavior::Immediate
+        })?;
+        let mut hits = Vec::new();
+        for candidate in &studies {
+            let latest: String = tx.query_row(
+                "SELECT payload_json FROM study_sets WHERE id=? AND coalesce(is_trashed,0)=0",
+                [&candidate.id],
+                |r| r.get(0),
+            )?;
+            let study: StudySet = serde_json::from_str(&latest)?;
+            let wb = aexus_core::db::snapshot_study_workbook(&tx, &study)?;
+            if global {
+                let token = del.as_deref().context("missing annotation selector")?;
+                let found = records(&tx, &study.id, &wb, frames)?.iter().any(|v| {
+                    v["id"].as_str().is_some_and(|s| {
+                        s.to_ascii_lowercase()
+                            .starts_with(&token.to_ascii_lowercase())
+                    }) || v["title"].as_str().or(v["label"].as_str()) == Some(token)
+                });
+                if !found {
+                    continue;
+                }
+            }
+            hits.push((study.id, wb));
+        }
+        anyhow::ensure!(
+            hits.len() == 1,
+            "annotation scope is missing or ambiguous; use --studyset"
+        );
+        let (id, mut wb) = hits.pop().context("missing study")?;
+        if listing {
+            return Ok(json!(records(&tx, &id, &wb, frames)?));
+        }
+        let revision: i64 = tx.query_row(
+            "SELECT coalesce((SELECT revision FROM study_mind_maps WHERE study_set_id=?),0)",
+            [&id],
+            |r| r.get(0),
+        )?;
+        let initial = (revision == 0 && !frames).then(|| wb.clone());
+        let (mut value, frame_rect) = match action {
+            GraphAction::Frame(FrameAction::Create(a)) => {
+                let (graph, rect) = insert_frame(&tx, &id, &mut wb, a)?;
+                (graph, Some(rect))
+            }
+            GraphAction::Link(LinkAction::Create(a)) => (insert_link(&mut wb, a)?, None),
+            GraphAction::Frame(FrameAction::Delete { id: t })
+            | GraphAction::Link(LinkAction::Delete { id: t }) => {
+                (delete(&tx, &mut wb, &id, frames, &t)?, None)
+            }
+            _ => unreachable!(),
+        };
+        let key = value["id"].as_str().context("Missing graph annotation ID")?;
+        let edit = match (frame_rect, del.is_some(), frames) {
+            (Some(rect), _, _) => Some(GraphAnnotationEdit::CreateFrame(key, rect)),
+            (_, true, true) => Some(GraphAnnotationEdit::DeleteFrame(key)),
+            (_, true, false) => Some(GraphAnnotationEdit::DeleteLink(key)),
+            _ => None,
+        };
+        let next = aexus_core::db::write_graph_workbook(
+            &tx, &id, &wb, Some(revision), initial.as_ref(), edit,
+        )?;
+        if del.is_none() {
+            let table = if frames { "mindmap_frames" } else { "cross_links" };
+            let raw: String = tx.query_row(
+                &format!("SELECT payload_json FROM {table} WHERE study_set_id=? AND id=?"),
+                params![id, key],
+                |r| r.get(0),
+            )?;
+            value = joined(value, serde_json::from_str(&raw)?);
+        }
+        value["revision"] = json!(next);
+        tx.commit()?;
+        Ok(value)
+    })?;
+    out.emit(&value, || value.to_string())
+}

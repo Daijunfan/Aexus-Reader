@@ -1,0 +1,23 @@
+.reader-immersive-capsule{position:absolute;z-index:20;left:50%;transform:translateX(-50%);display:flex;align-items:center;padding:5px 8px;height:44px;width:max-content;max-width:calc(100% - 32px);border-radius:999px;background:var(--card-elevated);color:var(--primary-text);box-shadow:inset 0 0 0 .5px var(--card-border),var(--shadow-hud);user-select:none}
+.reader-immersive-top{top:38px;gap:4px}
+.reader-immersive-top[data-mode=writing]{top:34px}
+.reader-immersive-bottom{bottom:20px;gap:3px;transition:opacity 140ms,transform 140ms}
+.reader-immersive-bottom[data-visible=false]{opacity:0;pointer-events:none;transform:translate(-50%,12px)}
+.ar-reader .reader-immersive-capsule>button,.doc-ws .reader-immersive-capsule>.doc-immersive-exit{position:static;width:36px;height:34px;min-width:36px;padding:0;display:flex;align-items:center;justify-content:center;gap:4px;border:0;border-radius:17px;color:var(--primary-text);background:transparent;box-shadow:none;opacity:1;flex:none}
+.ar-reader .reader-immersive-capsule>button:hover{background:var(--hover-fill)}
+.ar-reader .reader-immersive-capsule>button[aria-pressed=true]{background:var(--selection-fill);color:var(--accent)}
+.ar-reader .reader-immersive-capsule>button:disabled{opacity:.38}
+.ar-reader .reader-immersive-capsule>.reader-immersive-document-menu{width:44px;min-width:44px}
+.reader-immersive-divider{width:1px;height:18px;margin:0 2px;flex:none;background:color-mix(in srgb,var(--primary-text) 22%,transparent)}
+:is([data-theme=darkBlack],[data-theme=softGray]) .reader-immersive-divider{background:color-mix(in srgb,var(--primary-text) 28%,transparent)}
+.doc-ws[data-immersive=true] .ar-reader-body{padding-top:90px;padding-bottom:76px;transition:padding-bottom 140ms}
+.doc-ws[data-immersive=true][data-immersive-dock=false] .ar-reader-body{padding-bottom:0}
+.doc-ws[data-immersive=true] .ar-reader[data-immersive-writing=true] .ar-reader-body{padding-top:146px}
+.doc-ws[data-immersive=true] .ar-reader .ar-pen-box{z-index:25}
+.doc-ws[data-immersive=true] .ar-reader .ar-pen-box[data-dock=top]{top:94px}
+.doc-ws[data-immersive=true] .ar-find-bar{position:absolute;z-index:24;top:90px;left:50%;transform:translateX(-50%);width:min(650px,calc(100% - 24px));border-radius:7px;box-shadow:var(--shadow-popover)}
+.ar-immersive-finder{position:absolute;z-index:26;top:90px;left:50%;transform:translateX(-50%);width:248.5px;height:min(540px,calc(100% - 180px));display:flex;flex-direction:column;border-radius:10px;background:var(--card-elevated);box-shadow:inset 0 0 0 .5px var(--card-border),var(--shadow-popover);overflow:hidden}
+.ar-immersive-finder>.ar-reader-nav{width:100%;flex:1;min-height:0;border:0}
+.ar-immersive-finder>button{position:absolute;right:4px;top:3px;z-index:1;width:20px;height:20px;padding:0}
+.ar-immersive-finder .ar-nav-header{padding-right:24px}
+@media(prefers-reduced-motion:reduce){.reader-immersive-bottom,.doc-ws[data-immersive=true] .ar-reader-body{transition:none}}

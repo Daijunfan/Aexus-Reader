@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "resources/pdfium/pdfium.dll": "resources/pdfium/pdfium.dll",
+      "../crates/aexus-cli/src/reader_commands/excerpts/mov-remux/SOURCE.md": "resources/ffmpeg-mov/SOURCE.md",
+      "../crates/aexus-cli/src/reader_commands/excerpts/mov-remux/LICENSE-LGPL-2.1.txt": "resources/ffmpeg-mov/LICENSE-LGPL-2.1.txt",
+      "../crates/aexus-cli/src/reader_commands/excerpts/mov-remux/rebuild.py": "resources/ffmpeg-mov/rebuild.py"
+    }
+  }
+}

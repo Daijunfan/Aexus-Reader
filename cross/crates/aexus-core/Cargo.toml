@@ -1,0 +1,39 @@
+[package]
+name = "aexus-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+plist = "1.10.5"
+png = "0.18"
+ttf-parser = "0.25.1"
+unicode-segmentation = "1"
+unicode-normalization = "0.1"
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+sha2.workspace = true
+hex.workspace = true
+zip.workspace = true
+base64.workspace = true
+regex.workspace = true
+dirs.workspace = true
+walkdir.workspace = true
+lopdf.workspace = true
+image.workspace = true
+pdfium-render.workspace = true
+quick-xml.workspace = true
+tempfile.workspace = true
+aexus-mind = { path = "../aexus-mind" }
+aexus-review = { path = "../aexus-review" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile.workspace = true

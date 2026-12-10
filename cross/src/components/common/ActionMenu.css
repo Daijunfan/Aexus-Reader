@@ -1,0 +1,40 @@
+.ax-action-menu {
+  box-sizing: border-box;
+  position: fixed;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  width: 208px;
+  max-width: calc(100vw - 12px);
+  max-height: calc(100vh - 12px);
+  padding: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--floating-bar-bg);
+  color: var(--primary-text);
+  border: .5px solid var(--card-border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-popover);
+  font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.ax-action-menu > button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-height: 31px;
+  flex-shrink: 0;
+  padding: 5px 9px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ax-action-menu[role="menu"] > button:not(:disabled):hover { background: var(--hover-fill); }
+.ax-action-menu[role="menu"] > button:not(:disabled):focus-visible { outline: none; background: var(--selection-fill); }
+.ax-action-menu > button.al-danger { color: var(--status-danger); }
+.ax-action-menu > button:disabled { opacity: .45; cursor: default; }
+.ax-action-menu hr { height: .5px; flex: none; border: 0; margin: 4px 5px; background: var(--divider); }

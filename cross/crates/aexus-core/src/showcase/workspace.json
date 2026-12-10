@@ -1,0 +1,1118 @@
+{
+  "folders": [
+    {
+      "sortOrder": 0,
+      "name": "认知科学与精读",
+      "createdAt": 1796740929304.2979,
+      "iconName": "folder",
+      "id": "B1CB0F01-1330-44AF-8546-E1ED848C12E5"
+    },
+    {
+      "sortOrder": 1,
+      "name": "计算机系统与算法",
+      "createdAt": 1796740929304.2988,
+      "iconName": "folder",
+      "id": "833FB520-C52A-4265-8C79-CB1FF57ECD83"
+    }
+  ],
+  "documents": [
+    {
+      "filePath": "04_长期记忆与主动提取训练.pdf",
+      "bookmarks": [],
+      "smartCropEnabled": false,
+      "id": "464D7F5E-2D20-430E-854D-8F4595EF6418",
+      "updatedAt": 1796740929684.8608,
+      "tags": [],
+      "currentPage": 0,
+      "isTrashed": false,
+      "pageCount": 3,
+      "title": "04_长期记忆与主动提取训练",
+      "createdAt": 1796740929684.788,
+      "isPinned": false,
+      "fileSize": 158341,
+      "coverImagePath": "cover_464D7F5E-2D20-430E-854D-8F4595EF6418.png",
+      "format": "pdf",
+      "readingProgress": 0
+    },
+    {
+      "tags": [],
+      "folderID": "833FB520-C52A-4265-8C79-CB1FF57ECD83",
+      "pageCount": 3,
+      "updatedAt": 1796740929764.1191,
+      "readingProgress": 0,
+      "isPinned": false,
+      "format": "pdf",
+      "smartCropEnabled": false,
+      "fileSize": 159583,
+      "id": "67BD9D79-4B49-44E3-9376-63114179EF92",
+      "filePath": "06_分布式一致性与Raft共识精读.pdf",
+      "bookmarks": [],
+      "createdAt": 1796740929763.994,
+      "currentPage": 0,
+      "coverImagePath": "cover_67BD9D79-4B49-44E3-9376-63114179EF92.png",
+      "title": "06_分布式一致性与Raft共识精读",
+      "isTrashed": false
+    },
+    {
+      "smartCropEnabled": false,
+      "isTrashed": false,
+      "bookmarks": [],
+      "pageCount": 2,
+      "tags": [
+        "FSRS",
+        "推演笔记"
+      ],
+      "readingProgress": 0.45,
+      "title": "04_笔记_间隔效应与FSRS核心推演",
+      "id": "01821D1A-BB3A-4F4C-9E77-0E6437966988",
+      "format": "markdown",
+      "updatedAt": 1796740929832.783,
+      "currentPage": 0,
+      "isPinned": false,
+      "createdAt": 1796740929827.543,
+      "filePath": "04_笔记_间隔效应与FSRS核心推演.md",
+      "fileSize": 601
+    },
+    {
+      "smartCropEnabled": false,
+      "isTrashed": false,
+      "bookmarks": [],
+      "pageCount": 6,
+      "tags": [
+        "间隔重复",
+        "EPUB"
+      ],
+      "readingProgress": 0.25,
+      "title": "07_记忆巩固与检索练习指南",
+      "id": "B6CC187D-5CBF-416B-9E5C-9D5F5EBF36A0",
+      "format": "epub",
+      "updatedAt": 1796740929832.87,
+      "currentPage": 0,
+      "isPinned": false,
+      "createdAt": 1796740929831.447,
+      "filePath": "07_记忆巩固与检索练习指南.epub",
+      "fileSize": 62502
+    },
+    {
+      "smartCropEnabled": false,
+      "isTrashed": false,
+      "bookmarks": [
+        0,
+        1
+      ],
+      "pageCount": 3,
+      "tags": [
+        "认知科学",
+        "主动回忆"
+      ],
+      "readingProgress": 0.64,
+      "title": "01_主动精读与认知重构指南",
+      "id": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "format": "pdf",
+      "updatedAt": 1796740929833.026,
+      "currentPage": 0,
+      "isPinned": false,
+      "coverImagePath": "cover_ABC99D2C-278B-4B96-906E-7B04982237DF.png",
+      "folderID": "B1CB0F01-1330-44AF-8546-E1ED848C12E5",
+      "createdAt": 1796740929586.003,
+      "filePath": "01_主动精读与认知重构指南.pdf",
+      "fileSize": 159858
+    },
+    {
+      "smartCropEnabled": false,
+      "isTrashed": false,
+      "bookmarks": [],
+      "pageCount": 3,
+      "tags": [
+        "卡片精读",
+        "FSRS"
+      ],
+      "readingProgress": 0.38,
+      "title": "02_FSRS间隔重复与知识网络",
+      "id": "1BE69A5B-D97C-4D94-9CF1-1CD7F20CBDC5",
+      "format": "pdf",
+      "updatedAt": 1796740929833.197,
+      "currentPage": 0,
+      "isPinned": false,
+      "coverImagePath": "cover_1BE69A5B-D97C-4D94-9CF1-1CD7F20CBDC5.png",
+      "folderID": "B1CB0F01-1330-44AF-8546-E1ED848C12E5",
+      "createdAt": 1796740929619.246,
+      "filePath": "02_FSRS间隔重复与知识网络.pdf",
+      "fileSize": 159063
+    },
+    {
+      "smartCropEnabled": false,
+      "isTrashed": false,
+      "bookmarks": [],
+      "pageCount": 3,
+      "tags": [
+        "知识树"
+      ],
+      "readingProgress": 0.52,
+      "title": "03_知识树结构化拆解实战",
+      "id": "BE494F4B-567C-4B06-87F8-6CAEFF41E28A",
+      "format": "pdf",
+      "updatedAt": 1796740929833.336,
+      "currentPage": 0,
+      "isPinned": false,
+      "coverImagePath": "cover_BE494F4B-567C-4B06-87F8-6CAEFF41E28A.png",
+      "createdAt": 1796740929652.897,
+      "filePath": "03_知识树结构化拆解实战.pdf",
+      "fileSize": 158422
+    }
+  ],
+  "study_sets": [
+    {
+      "updatedAt": 1796740929866.7478,
+      "id": "3351B8C2-814D-450F-B395-1F2846434981",
+      "tags": [
+        "主动回忆",
+        "FSRS"
+      ],
+      "isTrashed": false,
+      "folderID": "B1CB0F01-1330-44AF-8546-E1ED848C12E5",
+      "splitOrientation": "leftMapRightDoc",
+      "layoutStyle": "treeRight",
+      "activeDocumentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "title": "主动精读与认知重构",
+      "autoAddToMindMap": true,
+      "documentIDs": [
+        "ABC99D2C-278B-4B96-906E-7B04982237DF",
+        "1BE69A5B-D97C-4D94-9CF1-1CD7F20CBDC5",
+        "BE494F4B-567C-4B06-87F8-6CAEFF41E28A"
+      ],
+      "createdAt": 1796740929833.5427,
+      "autoInsertAsChild": true,
+      "autoOCR": false,
+      "isPinned": false,
+      "viewMode": "splitDocAndMindMap",
+      "splitRatio": 0.54
+    },
+    {
+      "updatedAt": 1796740929867.048,
+      "id": "11F353E4-4E24-4343-B349-66ADECF89386",
+      "tags": [
+        "分布式",
+        "共识"
+      ],
+      "isTrashed": false,
+      "folderID": "833FB520-C52A-4265-8C79-CB1FF57ECD83",
+      "splitOrientation": "leftMapRightDoc",
+      "layoutStyle": "treeRight",
+      "activeDocumentID": "67BD9D79-4B49-44E3-9376-63114179EF92",
+      "title": "分布式系统与共识机制精读",
+      "autoAddToMindMap": true,
+      "documentIDs": [
+        "67BD9D79-4B49-44E3-9376-63114179EF92"
+      ],
+      "createdAt": 1796740929836.688,
+      "autoInsertAsChild": true,
+      "autoOCR": false,
+      "isPinned": false,
+      "viewMode": "splitDocAndMindMap",
+      "splitRatio": 0.52
+    },
+    {
+      "updatedAt": 1796740929867.068,
+      "id": "57FAB829-593D-4FAB-AE82-877A38C372CD",
+      "tags": [
+        "知识树",
+        "FSRS"
+      ],
+      "isTrashed": false,
+      "splitOrientation": "leftMapRightDoc",
+      "layoutStyle": "radial",
+      "activeDocumentID": "BE494F4B-567C-4B06-87F8-6CAEFF41E28A",
+      "title": "知识结构化与长期记忆卡片库",
+      "autoAddToMindMap": true,
+      "documentIDs": [
+        "BE494F4B-567C-4B06-87F8-6CAEFF41E28A",
+        "464D7F5E-2D20-430E-854D-8F4595EF6418"
+      ],
+      "createdAt": 1796740929836.691,
+      "autoInsertAsChild": true,
+      "autoOCR": false,
+      "isPinned": false,
+      "viewMode": "splitDocAndMindMap",
+      "splitRatio": 0.5
+    }
+  ],
+  "excerpts": [
+    {
+      "text": "2019 年哈佛大学物理系实验表明：主动学习组的客观测试得分比传统讲座组高出近一个标准差，而被动听讲容易产生知觉流畅性错觉。",
+      "updatedAt": 1796740929833.582,
+      "id": "144105C2-7404-4E36-968F-5AB8E24A7F76",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "tags": [
+        "哈佛实验"
+      ],
+      "isEmphasis": true,
+      "clozeSpans": [
+        {
+          "location": 18,
+          "hint": "实验组",
+          "length": 4,
+          "clozeIndex": 1,
+          "id": "734A0908-4A3E-4D8A-9D27-9A9FDFDB341F",
+          "answerText": "主动学习"
+        },
+        {
+          "location": 54,
+          "hint": "元认知偏差",
+          "length": 7,
+          "clozeIndex": 2,
+          "id": "D8421075-CDCC-4E87-906D-83596E779D74",
+          "answerText": "知觉流畅性错觉"
+        }
+      ],
+      "kind": "text",
+      "rects": [
+        {
+          "x": 0.10756302521008404,
+          "y": 0.29205760095011873,
+          "width": 0.7670161344537815,
+          "height": 0.01748812351543943,
+          "isNormalized": true
+        },
+        {
+          "x": 0.10756302521008404,
+          "y": 0.31640439429928746,
+          "width": 0.7711574789915967,
+          "height": 0.01748812351543943,
+          "isNormalized": true
+        }
+      ],
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "colorIndex": 1,
+      "linkedNodeID": "451569D5-0A47-49D4-B76D-2E280E2953EC",
+      "createdAt": 1796740929833.582,
+      "pageIndex": 0
+    },
+    {
+      "text": "艾宾浩斯遗忘曲线与 Bjork「合意困难」(Desirable Difficulties)：检索练习越适度吃力，长时记忆稳定性 S 增长越显著。",
+      "updatedAt": 1796740929833.585,
+      "id": "5FE52D5B-4857-45B3-9EB2-BF31D83F18EB",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "tags": [
+        "记忆模型"
+      ],
+      "isEmphasis": true,
+      "clozeSpans": [
+        {
+          "location": 16,
+          "hint": "Bjork",
+          "length": 4,
+          "clozeIndex": 1,
+          "id": "100B96C0-9901-432B-BD87-5F5633D8C0FF",
+          "answerText": "合意困难"
+        }
+      ],
+      "kind": "text",
+      "rects": [
+        {
+          "x": 0.10756302521008404,
+          "y": 0.42032363420427554,
+          "width": 0.680726218487395,
+          "height": 0.01748812351543943,
+          "isNormalized": true
+        },
+        {
+          "x": 0.10876875630252102,
+          "y": 0.4446704275534442,
+          "width": 0.7753478823529412,
+          "height": 0.01748812351543943,
+          "isNormalized": true
+        }
+      ],
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "colorIndex": 2,
+      "linkedNodeID": "C73BCB4E-DB2B-4241-9C0B-E05FE481FFBC",
+      "createdAt": 1796740929833.585,
+      "pageIndex": 0
+    },
+    {
+      "text": "将碎片摘录通过左向合并、脑图框（Frame）与跨分支贝塞尔关联线组织为可生长的树状拓扑结构。",
+      "updatedAt": 1796740929833.5872,
+      "id": "63CADB9F-EA1F-45ED-9399-0A62CEC0621C",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "tags": [
+        "知识树"
+      ],
+      "isEmphasis": false,
+      "clozeSpans": [],
+      "kind": "text",
+      "rects": [
+        {
+          "x": 0.12100840336134454,
+          "y": 0.5819477434679335,
+          "width": 0.6890756302521008,
+          "height": 0.03800475059382423,
+          "isNormalized": true
+        }
+      ],
+      "documentID": "1BE69A5B-D97C-4D94-9CF1-1CD7F20CBDC5",
+      "colorIndex": 15,
+      "linkedNodeID": "E8E2DBAE-852E-4834-995F-6C19FA173944",
+      "createdAt": 1796740929833.5872,
+      "pageIndex": 0
+    },
+    {
+      "text": "AEXUS READER · 认知科学与深度精读导论 P. 1 / 3\n主动精读与认知重构指南 (Deslauriers 2019) — 第 1 页\n一\n、 知觉流畅性错觉与主动学习实证\n1. 认知流畅性错觉Illusion of Comp",
+      "updatedAt": 1796740929866.449,
+      "commentText": "这条批注保存在文档中。",
+      "id": "9E42AA1B-5567-41BA-BEDA-6519D10F3952",
+      "studySetID": "",
+      "tags": [
+        "文档批注"
+      ],
+      "isEmphasis": false,
+      "clozeSpans": [],
+      "kind": "text",
+      "rects": [
+        {
+          "x": 0.10756302521008404,
+          "y": 0.037209026128266084,
+          "width": 0.32934033613445374,
+          "height": 0.013990498812351511,
+          "isNormalized": true
+        },
+        {
+          "x": 0.8319327731092437,
+          "y": 0.037209026128266084,
+          "width": 0.053771428571428616,
+          "height": 0.013990498812351511,
+          "isNormalized": true
+        },
+        {
+          "x": 0.10756302521008404,
+          "y": 0.0803562945368172,
+          "width": 0.7953657142857143,
+          "height": 0.027980997624703022,
+          "isNormalized": true
+        },
+        {
+          "x": 0.10756302521008404,
+          "y": 0.14416864608076008,
+          "width": 0.022076470588235305,
+          "height": 0.016033254156769598,
+          "isNormalized": true
+        },
+        {
+          "x": 0.13007552941176473,
+          "y": 0.14416864608076008,
+          "width": 0.3375552941176471,
+          "height": 0.016033254156769598,
+          "isNormalized": true
+        },
+        {
+          "x": 0.10756302521008404,
+          "y": 0.17329275534441807,
+          "width": 0.3408685714285714,
+          "height": 0.017488123515439456,
+          "isNormalized": true
+        }
+      ],
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "colorIndex": 1,
+      "createdAt": 1796740929866.449,
+      "pageIndex": 0
+    }
+  ],
+  "mindmap_nodes": [
+    {
+      "height": 36,
+      "isCollapsed": false,
+      "updatedAt": 1796740929833.5981,
+      "id": "0FABF44E-D7F6-4B62-AC96-DC13EF3BA26B",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "hasChildMindMap": false,
+      "tags": [],
+      "y": 354,
+      "title": "认知科学与主动精读体系",
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "colorIndex": 2,
+      "mergedExcerptIDs": [],
+      "sortOrder": 0,
+      "linkedNodeIDs": [],
+      "x": 48,
+      "createdAt": 1796740929833.5981,
+      "width": 192,
+      "bodyText": "",
+      "comments": [],
+      "pageIndex": 0
+    },
+    {
+      "pageIndex": 0,
+      "height": 271,
+      "isCollapsed": false,
+      "id": "451569D5-0A47-49D4-B76D-2E280E2953EC",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "hasChildMindMap": true,
+      "tags": [
+        "哈佛实验",
+        "重点"
+      ],
+      "y": 64,
+      "updatedAt": 1796740929833.621,
+      "title": "一、流畅性错觉与主动学习实证",
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "mergedExcerptIDs": [],
+      "colorIndex": 1,
+      "sortOrder": 0,
+      "linkedNodeIDs": [
+        "C73BCB4E-DB2B-4241-9C0B-E05FE481FFBC"
+      ],
+      "x": 294,
+      "createdAt": 1796740929833.621,
+      "width": 268,
+      "parentID": "0FABF44E-D7F6-4B62-AC96-DC13EF3BA26B",
+      "bodyText": "2019 年哈佛大学物理系实验表明：主动学习组的客观测试得分比传统讲座组高出近一个标准差，而被动听讲容易产生知觉流畅性错觉。",
+      "excerptID": "144105C2-7404-4E36-968F-5AB8E24A7F76",
+      "comments": [
+        {
+          "content": "核心推论：看懂 ≠ 提取通路建立；必须引入主动回忆闭环。",
+          "createdAt": 1796740929833.6191,
+          "kind": "plainText",
+          "id": "818C0D9E-8662-400E-BE75-451153358318",
+          "drawingStrokes": []
+        },
+        {
+          "content": "R(t, S) = (1 + F \\cdot t / S)^C",
+          "createdAt": 1796740929833.62,
+          "kind": "latex",
+          "id": "A78CDFBC-FAA0-402B-BD52-02D46C0D81FE",
+          "drawingStrokes": []
+        },
+        {
+          "content": "**自测提示**：先合上原文，用自己的语言复述，再核对摘录与公式。",
+          "createdAt": 1796740929833.62,
+          "kind": "markdown",
+          "id": "F6FC2465-8744-40A0-B5E0-666994B6F54A",
+          "drawingStrokes": []
+        }
+      ]
+    },
+    {
+      "pageIndex": 0,
+      "height": 172,
+      "isCollapsed": false,
+      "id": "C73BCB4E-DB2B-4241-9C0B-E05FE481FFBC",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "hasChildMindMap": false,
+      "tags": [
+        "FSRS",
+        "公式"
+      ],
+      "y": 353,
+      "updatedAt": 1796740929833.632,
+      "title": "二、合意困难与 FSRS 稳定性演化",
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "mergedExcerptIDs": [],
+      "colorIndex": 2,
+      "sortOrder": 1,
+      "linkedNodeIDs": [
+        "451569D5-0A47-49D4-B76D-2E280E2953EC"
+      ],
+      "x": 294,
+      "createdAt": 1796740929833.632,
+      "width": 268,
+      "parentID": "0FABF44E-D7F6-4B62-AC96-DC13EF3BA26B",
+      "bodyText": "艾宾浩斯遗忘曲线与 Bjork「合意困难」(Desirable Difficulties)：检索练习越适度吃力，长时记忆稳定性 S 增长越显著。",
+      "excerptID": "5FE52D5B-4857-45B3-9EB2-BF31D83F18EB",
+      "comments": [
+        {
+          "content": "R(t, S) = (1 + F \\cdot t / S)^C",
+          "createdAt": 1796740929833.622,
+          "kind": "latex",
+          "id": "74021BCE-1A03-409B-B4B5-4F424122689F",
+          "drawingStrokes": []
+        }
+      ]
+    },
+    {
+      "pageIndex": 0,
+      "height": 136,
+      "isCollapsed": false,
+      "id": "E8E2DBAE-852E-4834-995F-6C19FA173944",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "hasChildMindMap": false,
+      "tags": [
+        "结构化",
+        "脑图框"
+      ],
+      "y": 543,
+      "updatedAt": 1796740929833.642,
+      "title": "三、卡片树状重构与跨源综合",
+      "documentID": "1BE69A5B-D97C-4D94-9CF1-1CD7F20CBDC5",
+      "mergedExcerptIDs": [],
+      "colorIndex": 15,
+      "sortOrder": 2,
+      "linkedNodeIDs": [],
+      "x": 294,
+      "createdAt": 1796740929833.642,
+      "width": 268,
+      "parentID": "0FABF44E-D7F6-4B62-AC96-DC13EF3BA26B",
+      "bodyText": "将碎片摘录通过左向合并、脑图框（Frame）与跨分支贝塞尔关联线组织为可生长的树状拓扑结构。",
+      "excerptID": "63CADB9F-EA1F-45ED-9399-0A62CEC0621C",
+      "comments": []
+    },
+    {
+      "height": 98,
+      "isCollapsed": false,
+      "updatedAt": 1796740929833.642,
+      "id": "E2D79B8F-D348-4F1E-BBEB-87CBE612D221",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "hasChildMindMap": false,
+      "tags": [],
+      "y": 88,
+      "childMindMapOwnerID": "451569D5-0A47-49D4-B76D-2E280E2953EC",
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "title": "划重点遮罩与翻转自测",
+      "mergedExcerptIDs": [],
+      "colorIndex": 0,
+      "sortOrder": 0,
+      "x": 668,
+      "linkedNodeIDs": [],
+      "createdAt": 1796740929833.642,
+      "width": 232,
+      "parentID": "451569D5-0A47-49D4-B76D-2E280E2953EC",
+      "bodyText": "遮挡文档荧光笔与卡片挖空词条，先想再看。",
+      "comments": [],
+      "pageIndex": 0
+    },
+    {
+      "height": 74,
+      "isCollapsed": false,
+      "updatedAt": 1796740929833.643,
+      "id": "BE4959BB-B6E1-47BB-977F-689BDF02FCC7",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "hasChildMindMap": false,
+      "tags": [],
+      "y": 402,
+      "title": "四档评分动态校准下次复习",
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "colorIndex": 8,
+      "mergedExcerptIDs": [],
+      "sortOrder": 0,
+      "linkedNodeIDs": [],
+      "x": 616,
+      "createdAt": 1796740929833.643,
+      "width": 238,
+      "parentID": "C73BCB4E-DB2B-4241-9C0B-E05FE481FFBC",
+      "bodyText": "重来 (1) · 困难 (2) · 良好 (3) · 简单 (4)",
+      "comments": [],
+      "pageIndex": 0
+    },
+    {
+      "height": 108,
+      "isCollapsed": false,
+      "updatedAt": 1796740929836.689,
+      "id": "CB9A4094-B9BF-411A-AEAA-FB71AFE177A4",
+      "studySetID": "11F353E4-4E24-4343-B349-66ADECF89386",
+      "hasChildMindMap": false,
+      "tags": [],
+      "y": 120,
+      "title": "Raft 状态机复制与安全性不变量",
+      "documentID": "67BD9D79-4B49-44E3-9376-63114179EF92",
+      "colorIndex": 10,
+      "mergedExcerptIDs": [],
+      "sortOrder": 0,
+      "linkedNodeIDs": [],
+      "x": 64,
+      "createdAt": 1796740929836.689,
+      "width": 248,
+      "bodyText": "Leader 选举安全性与日志匹配性质保证了已提交条目绝不丢失。",
+      "comments": [],
+      "pageIndex": 0
+    },
+    {
+      "height": 108,
+      "isCollapsed": false,
+      "updatedAt": 1796740929836.692,
+      "id": "EFD4D631-1D1C-4A08-831E-4058F6003209",
+      "studySetID": "57FAB829-593D-4FAB-AE82-877A38C372CD",
+      "hasChildMindMap": false,
+      "tags": [],
+      "y": 120,
+      "title": "卡片树重构四步法",
+      "documentID": "BE494F4B-567C-4B06-87F8-6CAEFF41E28A",
+      "colorIndex": 0,
+      "mergedExcerptIDs": [],
+      "sortOrder": 0,
+      "linkedNodeIDs": [],
+      "x": 64,
+      "createdAt": 1796740929836.692,
+      "width": 248,
+      "bodyText": "切分摘录 -> 提炼标题 -> 建立父子层级 -> 跨分支关联。",
+      "comments": [],
+      "pageIndex": 0
+    }
+  ],
+  "mindmap_frames": [
+    {
+      "rect": {
+        "x": 278,
+        "height": 505,
+        "isNormalized": false,
+        "y": 42,
+        "width": 300
+      },
+      "id": "0BCE8CDB-FED9-4B54-977F-91043225116B",
+      "colorIndex": 2,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "title": "核心机制实证组",
+      "createdAt": 1796740929836.683,
+      "nodeIDs": [
+        "451569D5-0A47-49D4-B76D-2E280E2953EC",
+        "C73BCB4E-DB2B-4241-9C0B-E05FE481FFBC"
+      ]
+    }
+  ],
+  "cross_links": [
+    {
+      "id": "42474E68-0565-40D7-9421-F7CBFB931EAC",
+      "label": "机制印证",
+      "colorIndex": 9,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "sourceNodeID": "451569D5-0A47-49D4-B76D-2E280E2953EC",
+      "controlOffset": {
+        "x": 0,
+        "y": -40
+      },
+      "targetNodeID": "C73BCB4E-DB2B-4241-9C0B-E05FE481FFBC",
+      "style": "curvedArrow",
+      "createdAt": 1796740929836.684
+    }
+  ],
+  "flashcards": [
+    {
+      "elapsedDays": 0,
+      "backContent": "Leader 选举安全性与日志匹配性质保证了已提交条目绝不丢失。",
+      "frontPrompt": "Raft 状态机复制与安全性不变量",
+      "stability": 0,
+      "id": "9ADADA26-F903-40C9-A193-9C854693C809",
+      "deckName": "分布式系统与共识机制精读",
+      "clozeMarkup": "",
+      "scheduledDays": 0,
+      "sm2EaseFactor": 2.5,
+      "state": 0,
+      "sm2Interval": 0,
+      "pageIndex": 0,
+      "dueAt": 1796740929873.468,
+      "createdAt": 1796740929873.468,
+      "sourceNodeID": "CB9A4094-B9BF-411A-AEAA-FB71AFE177A4",
+      "tags": [],
+      "documentID": "67BD9D79-4B49-44E3-9376-63114179EF92",
+      "frontTitle": "Raft 状态机复制与安全性不变量",
+      "studySetID": "11F353E4-4E24-4343-B349-66ADECF89386",
+      "colorIndex": 10,
+      "questionMode": "titleToContent",
+      "difficulty": 5,
+      "lapses": 0,
+      "reps": 0
+    },
+    {
+      "elapsedDays": 0,
+      "backContent": "切分摘录 -> 提炼标题 -> 建立父子层级 -> 跨分支关联。",
+      "frontPrompt": "卡片树重构四步法",
+      "stability": 0,
+      "id": "BC318217-4EAF-407B-87F0-86F892862B23",
+      "deckName": "知识结构化与长期记忆卡片库",
+      "clozeMarkup": "",
+      "scheduledDays": 0,
+      "sm2EaseFactor": 2.5,
+      "state": 0,
+      "sm2Interval": 0,
+      "pageIndex": 0,
+      "dueAt": 1796740929874.085,
+      "createdAt": 1796740929874.085,
+      "sourceNodeID": "EFD4D631-1D1C-4A08-831E-4058F6003209",
+      "tags": [],
+      "documentID": "BE494F4B-567C-4B06-87F8-6CAEFF41E28A",
+      "frontTitle": "卡片树重构四步法",
+      "studySetID": "57FAB829-593D-4FAB-AE82-877A38C372CD",
+      "colorIndex": 0,
+      "questionMode": "titleToContent",
+      "difficulty": 5,
+      "lapses": 0,
+      "reps": 0
+    },
+    {
+      "clozeMarkup": "2019 年哈佛大学物理系实验表明：{{c1::主动学习::实验组}}组的客观测试得分比传统讲座组高出近一个标准差，而被动听讲容易产生{{c2::知觉流畅性错觉::元认知偏差}}。",
+      "scheduledDays": 0,
+      "frontPrompt": "2019 年哈佛大学物理系实验表明：[实验组]组的客观测试得分比传统讲座组高出近一个标准差，而被动听讲容易产生[元认知偏差]。",
+      "state": 0,
+      "difficulty": 5,
+      "sm2EaseFactor": 2.5,
+      "stability": 0,
+      "sourceNodeID": "451569D5-0A47-49D4-B76D-2E280E2953EC",
+      "dueAt": 1796740929870.4272,
+      "id": "97FEACF8-4590-46E0-95E7-B8256E0B5155",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "lapses": 0,
+      "createdAt": 1796740929870.4272,
+      "sm2Interval": 0,
+      "pageIndex": 0,
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "elapsedDays": 0,
+      "deckName": "核心概念",
+      "highlightRect": {
+        "x": 0.10756302521008404,
+        "y": 0.29453681710213775,
+        "width": 0.7815126050420168,
+        "height": 0.0498812351543943,
+        "isNormalized": true
+      },
+      "frontTitle": "一、流畅性错觉与主动学习实证",
+      "colorIndex": 1,
+      "questionMode": "cloze",
+      "backContent": "2019 年哈佛大学物理系实验表明：主动学习组的客观测试得分比传统讲座组高出近一个标准差，而被动听讲容易产生知觉流畅性错觉。\n\n核心推论：看懂 ≠ 提取通路建立；必须引入主动回忆闭环。\n\nR(t, S) = (1 + F \\cdot t / S)^C\n\n**自测提示**：先合上原文，用自己的语言复述，再核对摘录与公式。",
+      "tags": [
+        "哈佛实验",
+        "重点"
+      ],
+      "sourceExcerptID": "144105C2-7404-4E36-968F-5AB8E24A7F76",
+      "reps": 0
+    },
+    {
+      "elapsedDays": 0,
+      "backContent": "遮挡文档荧光笔与卡片挖空词条，先想再看。",
+      "frontPrompt": "划重点遮罩与翻转自测",
+      "stability": 0,
+      "id": "A99981A5-72B2-4C69-82B6-B458A4B5F488",
+      "deckName": "主动回忆",
+      "clozeMarkup": "",
+      "scheduledDays": 0,
+      "sm2EaseFactor": 2.5,
+      "state": 0,
+      "sm2Interval": 0,
+      "pageIndex": 0,
+      "dueAt": 1796740929870.4272,
+      "createdAt": 1796740929870.4272,
+      "sourceNodeID": "E2D79B8F-D348-4F1E-BBEB-87CBE612D221",
+      "tags": [],
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "frontTitle": "划重点遮罩与翻转自测",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "colorIndex": 0,
+      "questionMode": "titleToContent",
+      "difficulty": 5,
+      "lapses": 0,
+      "reps": 0
+    },
+    {
+      "elapsedDays": 0,
+      "backContent": "重来 (1) · 困难 (2) · 良好 (3) · 简单 (4)",
+      "frontPrompt": "四档评分动态校准下次复习",
+      "stability": 0,
+      "id": "D4189184-BB48-414A-A333-05A4215605D8",
+      "deckName": "核心概念",
+      "clozeMarkup": "",
+      "scheduledDays": 0,
+      "sm2EaseFactor": 2.5,
+      "state": 0,
+      "sm2Interval": 0,
+      "pageIndex": 0,
+      "dueAt": 1796740929870.4272,
+      "createdAt": 1796740929870.4272,
+      "sourceNodeID": "BE4959BB-B6E1-47BB-977F-689BDF02FCC7",
+      "tags": [],
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "frontTitle": "四档评分动态校准下次复习",
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "colorIndex": 8,
+      "questionMode": "titleToContent",
+      "difficulty": 5,
+      "lapses": 0,
+      "reps": 0
+    },
+    {
+      "deckName": "主动回忆",
+      "highlightRect": {
+        "x": 0.10756302521008404,
+        "y": 0.42280285035629456,
+        "width": 0.7815126050420168,
+        "height": 0.0498812351543943,
+        "isNormalized": true
+      },
+      "stability": 0,
+      "clozeMarkup": "艾宾浩斯遗忘曲线与 Bjork「{{c1::合意困难::Bjork}}」(Desirable Difficulties)：检索练习越适度吃力，长时记忆稳定性 S 增长越显著。",
+      "state": 0,
+      "tags": [
+        "FSRS",
+        "公式",
+        "记忆模型"
+      ],
+      "difficulty": 5,
+      "sm2Interval": 0,
+      "createdAt": 1796740929870.4272,
+      "reps": 0,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "pageIndex": 0,
+      "frontTitle": "二、合意困难与 FSRS 稳定性演化",
+      "sourceNodeID": "C73BCB4E-DB2B-4241-9C0B-E05FE481FFBC",
+      "documentID": "ABC99D2C-278B-4B96-906E-7B04982237DF",
+      "questionMode": "cloze",
+      "lapses": 0,
+      "dueAt": 1796740929870.4272,
+      "frontPrompt": "艾宾浩斯遗忘曲线与 Bjork「[Bjork]」(Desirable Difficulties)：检索练习越适度吃力，长时记忆稳定性 S 增长越显著。",
+      "colorIndex": 2,
+      "backContent": "艾宾浩斯遗忘曲线与 Bjork「合意困难」(Desirable Difficulties)：检索练习越适度吃力，长时记忆稳定性 S 增长越显著。\n\nR(t, S) = (1 + F \\cdot t / S)^C",
+      "sourceExcerptID": "5FE52D5B-4857-45B3-9EB2-BF31D83F18EB",
+      "scheduledDays": 0,
+      "sm2EaseFactor": 2.5,
+      "id": "E29B0E77-707C-473A-AC70-1F872015D685",
+      "elapsedDays": 0
+    },
+    {
+      "deckName": "核心概念",
+      "highlightRect": {
+        "x": 0.12100840336134454,
+        "y": 0.5819477434679335,
+        "width": 0.6890756302521008,
+        "height": 0.03800475059382423,
+        "isNormalized": true
+      },
+      "stability": 0,
+      "clozeMarkup": "",
+      "state": 0,
+      "tags": [
+        "结构化",
+        "脑图框",
+        "知识树"
+      ],
+      "difficulty": 5,
+      "sm2Interval": 0,
+      "createdAt": 1796740929870.4272,
+      "reps": 0,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "pageIndex": 0,
+      "frontTitle": "三、卡片树状重构与跨源综合",
+      "sourceNodeID": "E8E2DBAE-852E-4834-995F-6C19FA173944",
+      "documentID": "1BE69A5B-D97C-4D94-9CF1-1CD7F20CBDC5",
+      "questionMode": "titleToContent",
+      "lapses": 0,
+      "dueAt": 1796740929870.4272,
+      "frontPrompt": "三、卡片树状重构与跨源综合",
+      "colorIndex": 15,
+      "backContent": "将碎片摘录通过左向合并、脑图框（Frame）与跨分支贝塞尔关联线组织为可生长的树状拓扑结构。",
+      "sourceExcerptID": "63CADB9F-EA1F-45ED-9399-0A62CEC0621C",
+      "scheduledDays": 0,
+      "sm2EaseFactor": 2.5,
+      "id": "6B9FE70A-3C89-4242-ADBC-71EE758C8D9D",
+      "elapsedDays": 0
+    }
+  ],
+  "review_logs": [
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "97FEACF8-4590-46E0-95E7-B8256E0B5155",
+      "reviewedAt": 1796740329874.4568,
+      "id": "F0B79835-612E-404D-8E14-F075B6BB0EFF",
+      "scheduledDays": 2,
+      "durationMs": 2400,
+      "stabilityBefore": 7,
+      "stabilityAfter": 10,
+      "algorithm": "fsrs",
+      "stateBefore": 2,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 5.4,
+      "rating": 3
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "A99981A5-72B2-4C69-82B6-B458A4B5F488",
+      "reviewedAt": 1796740329874.4568,
+      "id": "A956AB8B-E0BB-4B30-B40C-1E2AA90238E9",
+      "scheduledDays": 3,
+      "durationMs": 3350,
+      "stabilityBefore": 7,
+      "stabilityAfter": 12,
+      "algorithm": "fsrs",
+      "stateBefore": 2,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 4.6,
+      "rating": 4
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "A99981A5-72B2-4C69-82B6-B458A4B5F488",
+      "reviewedAt": 1796653929874.4568,
+      "id": "496FB5D6-105A-4D85-BA67-69A65ED1CD6A",
+      "scheduledDays": 2,
+      "durationMs": 2400,
+      "stabilityBefore": 6,
+      "stabilityAfter": 9,
+      "algorithm": "fsrs",
+      "stateBefore": 2,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 5.4,
+      "rating": 3
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "D4189184-BB48-414A-A333-05A4215605D8",
+      "reviewedAt": 1796653929874.4568,
+      "id": "3AE910A1-5EF6-4F35-832B-90B6B9B000D9",
+      "scheduledDays": 3,
+      "durationMs": 3350,
+      "stabilityBefore": 6,
+      "stabilityAfter": 11,
+      "algorithm": "fsrs",
+      "stateBefore": 2,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 5.4,
+      "rating": 2
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "D4189184-BB48-414A-A333-05A4215605D8",
+      "reviewedAt": 1796567529874.4568,
+      "id": "7A84B540-5489-4715-9069-3BA9A5F148C4",
+      "scheduledDays": 2,
+      "durationMs": 2400,
+      "stabilityBefore": 5,
+      "stabilityAfter": 8,
+      "algorithm": "fsrs",
+      "stateBefore": 2,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 5.4,
+      "rating": 3
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "E29B0E77-707C-473A-AC70-1F872015D685",
+      "reviewedAt": 1796567529874.4568,
+      "id": "87DD5515-6B4F-4EA4-B013-80D5725D3EF7",
+      "scheduledDays": 3,
+      "durationMs": 3350,
+      "stabilityBefore": 5,
+      "stabilityAfter": 10,
+      "algorithm": "fsrs",
+      "stateBefore": 2,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 4.6,
+      "rating": 4
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "E29B0E77-707C-473A-AC70-1F872015D685",
+      "reviewedAt": 1796481129874.4568,
+      "id": "B06C93F3-ACF8-470C-8162-330486133D38",
+      "scheduledDays": 0.01,
+      "durationMs": 2400,
+      "stabilityBefore": 4,
+      "stabilityAfter": 7,
+      "algorithm": "fsrs",
+      "stateBefore": 2,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 5.4,
+      "rating": 1
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "6B9FE70A-3C89-4242-ADBC-71EE758C8D9D",
+      "reviewedAt": 1796481129874.4568,
+      "id": "38F60CF3-4EDB-45C8-A0C3-71E64C6BE702",
+      "scheduledDays": 3,
+      "durationMs": 3350,
+      "stabilityBefore": 4,
+      "stabilityAfter": 9,
+      "algorithm": "fsrs",
+      "stateBefore": 2,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 5.4,
+      "rating": 3
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "6B9FE70A-3C89-4242-ADBC-71EE758C8D9D",
+      "reviewedAt": 1796394729874.4568,
+      "id": "DB539F7A-E072-410C-8EF0-763E16EDB789",
+      "scheduledDays": 2,
+      "durationMs": 2400,
+      "stabilityBefore": 3,
+      "stabilityAfter": 6,
+      "algorithm": "fsrs",
+      "stateBefore": 0,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 5.4,
+      "rating": 3
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "97FEACF8-4590-46E0-95E7-B8256E0B5155",
+      "reviewedAt": 1796394729874.4568,
+      "id": "BF6EB542-3755-4186-A7C9-65469D24DD02",
+      "scheduledDays": 3,
+      "durationMs": 3350,
+      "stabilityBefore": 3,
+      "stabilityAfter": 8,
+      "algorithm": "fsrs",
+      "stateBefore": 0,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 4.6,
+      "rating": 4
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "97FEACF8-4590-46E0-95E7-B8256E0B5155",
+      "reviewedAt": 1796308329874.4568,
+      "id": "4CF6A8FC-6D0D-4A66-AE15-85D26E1BB7E9",
+      "scheduledDays": 2,
+      "durationMs": 2400,
+      "stabilityBefore": 2,
+      "stabilityAfter": 5,
+      "algorithm": "fsrs",
+      "stateBefore": 0,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 5.4,
+      "rating": 3
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "A99981A5-72B2-4C69-82B6-B458A4B5F488",
+      "reviewedAt": 1796308329874.4568,
+      "id": "EBB09200-0B82-4DFD-BFC6-BBEA6253E53B",
+      "scheduledDays": 3,
+      "durationMs": 3350,
+      "stabilityBefore": 2,
+      "stabilityAfter": 7,
+      "algorithm": "fsrs",
+      "stateBefore": 0,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 5.4,
+      "rating": 2
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "A99981A5-72B2-4C69-82B6-B458A4B5F488",
+      "reviewedAt": 1796221929874.4568,
+      "id": "B797CD75-CE5D-4D69-B2BD-2B0FC962A063",
+      "scheduledDays": 2,
+      "durationMs": 2400,
+      "stabilityBefore": 1,
+      "stabilityAfter": 4,
+      "algorithm": "fsrs",
+      "stateBefore": 0,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 5.4,
+      "rating": 3
+    },
+    {
+      "difficultyBefore": 5.2,
+      "cardID": "D4189184-BB48-414A-A333-05A4215605D8",
+      "reviewedAt": 1796221929874.4568,
+      "id": "90634A77-0B05-4F0A-8511-4FDC60CA9CA2",
+      "scheduledDays": 3,
+      "durationMs": 3350,
+      "stabilityBefore": 1,
+      "stabilityAfter": 6,
+      "algorithm": "fsrs",
+      "stateBefore": 0,
+      "studySetID": "3351B8C2-814D-450F-B395-1F2846434981",
+      "difficultyAfter": 4.6,
+      "rating": 4
+    }
+  ]
+}

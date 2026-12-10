@@ -1,0 +1,32 @@
+[package]
+name = "aexus-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aexus-reader"
+path = "src/bin/aexus_reader.rs"
+
+[[bin]]
+name = "aexus-mind"
+path = "src/bin/aexus_mind.rs"
+
+[dependencies]
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
+resvg = "0.45"
+image.workspace = true
+lopdf.workspace = true
+aexus-core = { path = "../aexus-core" }
+aexus-mind = { path = "../aexus-mind" }
+aexus-review = { path = "../aexus-review" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+dirs.workspace = true
+tempfile.workspace = true
