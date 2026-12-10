@@ -372,21 +372,6 @@ fn collect_ids<'a>(
     Ok(local)
 }
 
-fn decode_fragment(s: &str) -> Option<String> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut chars = s.as_bytes().iter().copied();
-    while let Some(c) = chars.next() {
-        if c == b'%' {
-            let a = (chars.next()? as char).to_digit(16)?;
-            let b = (chars.next()? as char).to_digit(16)?;
-            out.push((16 * a + b) as u8);
-        } else {
-            out.push(c);
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
 fn relink(s: &mut String, local: &IdMap, shared: &SharedMap) {
     let original = s.trim();
     let (prefix, fragment) = if original
@@ -399,7 +384,7 @@ fn relink(s: &mut String, local: &IdMap, shared: &SharedMap) {
     } else {
         return;
     };
-    let decoded = decode_fragment(fragment);
+    let decoded = aexus_mind::decode_percent_once(fragment);
     if let Some(new) = lookup(decoded.as_deref().unwrap_or(fragment), local, shared) {
         *s = format!("{prefix}{new}");
     }

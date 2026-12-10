@@ -8,7 +8,7 @@ import { useLiveCommands } from "../../store/liveCommands";
 import { browserCommand } from "./ResearchBrowserCommands";
 export { runResearchBrowser } from "./ResearchBrowserCommands";
 import { useText } from "../../store/i18n";
-import { useAexusStore } from "../../store/useAexusStore";
+import { useAexusFields } from "../../store/useAexusStore";
 import type { AexusDocument, Excerpt, Flashcard, SearchHit, StudySet } from "../../types/aexus";
 import "./StudyResearchDrawer.css";
 
@@ -70,7 +70,7 @@ function readHistory(key:string):LookupHistory {
 
 export function StudyResearchDrawer({study, documents, excerpts, activeDocumentId, focusedTitle, request, onJump, onClose}: Props) {
   const t = useText();
-  const { settings, setSetting, dbPath } = useAexusStore();
+  const { settings, setSetting, dbPath } = useAexusFields("settings", "setSetting", "dbPath");
   const historyKey="aexus.research.history."+dbPath;
   const [restored]=useState(()=>readHistory(historyKey));
   const [tab, setTab] = useState<"links" | "dictionary" | "browser">("links");

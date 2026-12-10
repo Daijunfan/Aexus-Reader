@@ -1,11 +1,28 @@
 mod annotated_export;
 mod line_bounds;
+mod render_cache;
+mod organizer;
+pub(crate) use organizer::organizer_media_rects;
+pub(crate) use render_cache::SourceStamp;
+mod render_requests;
 mod selection;
+mod outline;
+mod source_toc;
+mod text_boxes;
+mod text_lines;
+mod toc_cache;
+mod worker;
+mod work;
+pub(crate) use work::PdfExportWork;
+pub(crate) use source_toc::source_pdf_toc;
+use worker::with_pdfium;
 pub use selection::pdfium_selection_lines;
 pub(crate) use annotated_export::{write_quickstart,write_reading_blocks,write_reading_pdf,ReadingBlock,ReadingRun};
+pub(crate) use annotated_export::export_document_pdf_with_work;
 pub(crate) fn distinct_output(output:&Path,protected:&[PathBuf])->Result<()> { annotated_export::ensure_distinct(output,protected) }
 pub use annotated_export::{
-    export_document_pdf, PdfExportMode, PdfExportOptions, PdfExportSummary,
+    export_document_pdf, inherited_pdf_page_attribute, PdfExportMode, PdfExportOptions, PdfExportSummary,
+    PdfPageGeometry,
 };
 
 use crate::models::{CodableRect, TocItem, VirtualPdfLayout};
@@ -16,7 +33,7 @@ use pdfium_render::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,44 +84,38 @@ pub struct PdfRenderedTile {
     pub png_base64: String,
 }
 
-static PDFIUM_LIB_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
-
 pub fn resolve_pdfium_library_path() -> Option<PathBuf> {
-    PDFIUM_LIB_PATH
-        .get_or_init(|| {
-            let lib_name = if cfg!(target_os = "macos") {
-                "libpdfium.dylib"
-            } else if cfg!(target_os = "windows") {
-                "pdfium.dll"
-            } else {
-                "libpdfium.so"
-            };
+    let lib_name = if cfg!(target_os = "macos") {
+        "libpdfium.dylib"
+    } else if cfg!(target_os = "windows") {
+        "pdfium.dll"
+    } else {
+        "libpdfium.so"
+    };
 
-            let mut candidates: Vec<PathBuf> = Vec::new();
-            if let Ok(env_p) = std::env::var("AEXUS_PDFIUM_PATH") {
-                let p = PathBuf::from(env_p);
-                if p.is_file() {
-                    candidates.push(p);
-                } else {
-                    candidates.push(p.join(lib_name));
-                }
-            }
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(dir) = exe.parent() {
-                    candidates.push(dir.join(lib_name));
-                    candidates.push(dir.join("resources").join("pdfium").join(lib_name));
-                    candidates.push(dir.join("../Resources/resources/pdfium").join(lib_name));
-                    candidates.push(dir.join("../Resources/pdfium").join(lib_name));
-                }
-            }
-            if let Ok(cwd) = std::env::current_dir() {
-                candidates.push(cwd.join("src-tauri/resources/pdfium").join(lib_name));
-                candidates.push(cwd.join("resources/pdfium").join(lib_name));
-                candidates.push(cwd.join(lib_name));
-            }
-            candidates.into_iter().find(|p| p.is_file())
-        })
-        .clone()
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(env_p) = std::env::var("AEXUS_PDFIUM_PATH") {
+        let p = PathBuf::from(env_p);
+        if p.is_file() {
+            candidates.push(p);
+        } else {
+            candidates.push(p.join(lib_name));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(lib_name));
+            candidates.push(dir.join("resources").join("pdfium").join(lib_name));
+            candidates.push(dir.join("../Resources/resources/pdfium").join(lib_name));
+            candidates.push(dir.join("../Resources/pdfium").join(lib_name));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("src-tauri/resources/pdfium").join(lib_name));
+        candidates.push(cwd.join("resources/pdfium").join(lib_name));
+        candidates.push(cwd.join(lib_name));
+    }
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 fn bind_pdfium() -> Result<Pdfium> {
@@ -116,40 +127,6 @@ fn bind_pdfium() -> Result<Pdfium> {
     let bindings = Pdfium::bind_to_system_library()
         .map_err(|e| anyhow!("pdfium dynamic library not found: {e}"))?;
     Ok(Pdfium::new(bindings))
-}
-
-type PdfJob = Box<dyn FnOnce(Result<&Pdfium, &str>) + Send>;
-
-fn with_pdfium<T: Send + 'static>(
-    work: impl FnOnce(&Pdfium) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    use std::sync::mpsc::{channel, Sender};
-    // Pdfium owns process-wide native state. Its constructor/destructor must never race
-    // other renders. Keeping the engine on its owner thread also works without unsafe Send.
-    static WORKER: OnceLock<Result<Sender<PdfJob>, String>> = OnceLock::new();
-    let queue = WORKER
-        .get_or_init(|| {
-            let (tx, rx) = channel::<PdfJob>();
-            std::thread::Builder::new()
-                .name("aexus-pdfium".into())
-                .spawn(move || {
-                    let engine = bind_pdfium().map_err(|e| e.to_string());
-                    for job in rx {
-                        job(engine.as_ref().map_err(String::as_str));
-                    }
-                })
-                .map(|_| tx)
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(|e| anyhow!("PDF worker: {e}"))?;
-    let (done, result) = channel();
-    queue
-        .send(Box::new(move |engine| {
-            let _ = done.send(engine.map_err(|e| anyhow!("{e}")).and_then(work));
-        }))
-        .map_err(|_| anyhow!("PDF worker disconnected"))?;
-    result.recv().context("PDF worker stopped")?
 }
 
 pub fn pdfium_available() -> bool {
@@ -165,15 +142,64 @@ fn checked_page_index(index: i32, count: u16) -> Result<u16> {
     Ok(index)
 }
 
-pub fn inspect_pdf(path: &Path) -> Result<(i32, Vec<PdfPageInfo>, Vec<TocItem>, Vec<String>)> {
+fn with_pdf_page<T: Send + 'static>(path: &Path, index: i32,
+    work: impl FnOnce(&PdfPage<'_>, &Path) -> Result<T> + Send + 'static) -> Result<T> {
+    with_pdf_page_work(path, index, &PdfExportWork::default(), move |page, path, _| work(page, path))
+}
+
+fn with_pdf_page_work<T: Send + 'static>(
+    path: &Path, index: i32, execution: &PdfExportWork,
+    work: impl FnOnce(&PdfPage<'_>, &Path, &PdfExportWork) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let path = path.to_owned();
+    execution.with_pdfium(move |engine, execution| {
+        let doc = engine.load_pdf_from_file(&path, None).map_err(|e| anyhow!("open PDF {}: {e}", path.display()))?;
+        execution.check()?;
+        let page = doc.pages().get(checked_page_index(index, doc.pages().len())?)
+            .map_err(|e| anyhow!("read PDF page {index}: {e}"))?;
+        execution.check()?;
+        work(&page, &path, execution)
+    })
+}
+
+fn geometry_config(page: &PdfPage<'_>) -> (i32, i32, PdfRenderConfig) {
+    let scale = 1_000_000.0 / f64::from(page.width().value.max(page.height().value)).max(1.0);
+    let width = (f64::from(page.width().value) * scale).round().max(1.0) as i32;
+    let height = (f64::from(page.height().value) * scale).round().max(1.0) as i32;
+    (width, height, PdfRenderConfig::new().set_target_size(width, height))
+}
+
+fn display_transform(page: &PdfPage<'_>, config: &PdfRenderConfig, width: i32, height: i32) -> Result<[f64; 6]> {
+    let native = |x, y| -> Result<(f64, f64)> {
+        let (x, y) = page.pixels_to_points(x, y, config).map_err(|e| anyhow!("map PDF viewport to native points: {e}"))?;
+        Ok((f64::from(x.value), f64::from(y.value)))
+    };
+    let (e, f) = native(0, 0)?;
+    let (rx, ry) = native(width, 0)?;
+    let (bx, by) = native(0, height)?;
+    let matrix = [rx - e, ry - f, bx - e, by - f, e, f];
+    anyhow::ensure!(matrix.iter().all(|x| x.is_finite()), "invalid PDF destination transform");
+    Ok(matrix)
+}
+
+pub type PdfInspection = (i32, Vec<PdfPageInfo>, Vec<TocItem>, Vec<String>);
+
+pub fn inspect_pdf(path: &Path) -> Result<PdfInspection> {
     if pdfium_available() {
         let path = path.to_owned();
         return with_pdfium(move |pdfium| {
+            let stamp = render_cache::SourceStamp::read(&path);
             let doc = pdfium
                 .load_pdf_from_file(&path, None)
                 .map_err(|e| anyhow!("open PDF {}: {e}", path.display()))?;
             let count = doc.pages().len();
             anyhow::ensure!(count > 0, "PDF contains no pages");
+            let toc = outline::pdfium_outline(&doc)?;
+            let mut headings = if toc.is_empty() {
+                Some(crate::toc::heuristic::PdfHeadings::new()?)
+            } else {
+                None
+            };
             let mut infos = Vec::with_capacity(count as usize);
             let mut texts = Vec::with_capacity(count as usize);
             for (idx, page) in doc.pages().iter().enumerate() {
@@ -182,23 +208,22 @@ pub fn inspect_pdf(path: &Path) -> Result<(i32, Vec<PdfPageInfo>, Vec<TocItem>, 
                     width: page.width().value.into(),
                     height: page.height().value.into(),
                 });
-                texts.push(page.text().map(|t| t.all()).unwrap_or_default());
+                let raw = if let Ok(text) = page.text() {
+                    let raw = text.all();
+                    if let Some(headings) = &mut headings {
+                        source_toc::push_page(headings, idx as i32, &page, &text, &raw);
+                    }
+                    raw
+                } else {
+                    String::new()
+                };
+                texts.push(raw);
             }
-            let mut toc = Vec::new();
-            for (i, bm) in doc.bookmarks().iter().enumerate() {
-                if let (Some(title), Some(page_idx)) = (
-                    bm.title(),
-                    bm.destination().and_then(|d| d.page_index().ok()),
-                ) {
-                    toc.push(TocItem {
-                        id: format!("toc-{i}"),
-                        title,
-                        page_index: i32::from(page_idx),
-                        level: 0,
-                        children: Vec::new(),
-                    });
-                }
-            }
+            let source = headings.map(crate::toc::heuristic::PdfHeadings::finish)
+                .unwrap_or_else(|| toc.clone());
+            toc_cache::remember(&path, stamp, &source)?;
+            // Import retains embedded outlines only. Heuristic results stay in the
+            // derived cache, never in a user-editable document.custom_toc payload.
             Ok((i32::from(count), infos, toc, texts))
         });
     }
@@ -208,6 +233,7 @@ pub fn inspect_pdf(path: &Path) -> Result<(i32, Vec<PdfPageInfo>, Vec<TocItem>, 
     anyhow::ensure!(!doc.is_encrypted(), "encrypted PDF requires a password");
     let pages = doc.get_pages();
     anyhow::ensure!(!pages.is_empty(), "PDF contains no pages");
+    let toc = outline::lopdf_outline(&doc)?;
     let mut infos = Vec::with_capacity(pages.len());
     let mut texts = Vec::with_capacity(pages.len());
     for (idx, (page_num, id)) in pages.into_iter().enumerate() {
@@ -222,7 +248,7 @@ pub fn inspect_pdf(path: &Path) -> Result<(i32, Vec<PdfPageInfo>, Vec<TocItem>, 
         });
         texts.push(doc.extract_text(&[page_num]).unwrap_or_default());
     }
-    Ok((infos.len() as i32, infos, Vec::new(), texts))
+    Ok((infos.len() as i32, infos, toc, texts))
 }
 
 type PageBox = [f64; 4];
@@ -301,29 +327,89 @@ pub fn render_pdf_page_png_with_options(
     paper_rgb: Option<[u8; 3]>,
     preserve_image_colors: bool,
 ) -> Result<PdfRenderedTile> {
-    let path = path.to_owned();
-    with_pdfium(move |pdfium| {
-        render_page(
-            pdfium,
-            &path,
-            page_index,
-            scale,
-            dark_mode,
-            paper_rgb,
-            preserve_image_colors,
-        )
-    })
+    render_pdf_page_png_with_priority(path, page_index, scale, dark_mode, paper_rgb, preserve_image_colors, false)
 }
 
-fn render_page(
-    pdfium: &Pdfium,
+pub fn render_pdf_page_png_with_priority(
     path: &Path,
     page_index: i32,
     scale: f32,
     dark_mode: bool,
     paper_rgb: Option<[u8; 3]>,
     preserve_image_colors: bool,
+    background: bool,
 ) -> Result<PdfRenderedTile> {
+    let style = render_cache::Style::new(dark_mode, paper_rgb, preserve_image_colors);
+    render_requests::share(path, page_index, scale, style, background, |foreground, geometry| {
+        let path = path.to_owned();
+        worker::with_priority(foreground, move |pdfium| render_page(pdfium, &path, page_index, scale, style, geometry, &PdfExportWork::default()))
+    })
+}
+
+/// Export-owned requests do not share an in-flight cancellation outcome with a reader.
+pub(crate) fn render_pdf_page_png_for_export(
+    path: &Path, page_index: i32, scale: f32, work: &PdfExportWork,
+) -> Result<PdfRenderedTile> {
+    anyhow::ensure!(scale.is_finite(), "invalid PDF render geometry");
+    let path = path.to_owned();
+    let style = render_cache::Style::new(false, None, true);
+    work.with_pdfium(move |pdfium, work| {
+        render_page(pdfium, &path, page_index, scale, style, render_requests::Geometry::unshared(), work)
+            .map(Arc::unwrap_or_clone)
+    })
+}
+
+fn raster_dimensions(target: i32, width: f64, height: f64) -> (i32, i32) {
+    let factor = target as f32 / width as f32;
+    (((width as f32) * factor).round() as i32, ((height as f32) * factor).round() as i32)
+}
+
+/// Plan using the same native-width rounding and bounds as the rasterizer.
+pub(crate) fn export_raster_dimensions(scale: f32, width: f64, height: f64) -> Option<(u32, u32)> {
+    if !scale.is_finite() || !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let target = target_width(scale, width, height)?;
+    let (width, height) = raster_dimensions(target, width, height);
+    Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
+}
+
+fn target_width(scale: f32, width: f64, height: f64) -> Option<i32> {
+    const MAX_SIDE: i32 = 8192;
+    const MAX_PIXELS: i64 = 16_000_000;
+    let scale = f64::from(scale.clamp(0.35, 3.5))
+        .min(f64::from(MAX_SIDE) / width.max(height))
+        .min((MAX_PIXELS as f64 / (width * height)).sqrt());
+    let wanted = (width * scale).round().clamp(1.0, f64::from(MAX_SIDE)) as i32;
+    // Match PdfRenderConfig's f32 scale and rounding on both axes before native allocation.
+    let raster = |target| raster_dimensions(target, width, height);
+    let fits = |target| {
+        let (w, h) = raster(target);
+        w <= MAX_SIDE && h <= MAX_SIDE && i64::from(w) * i64::from(h) <= MAX_PIXELS
+    };
+    let mut high = wanted;
+    if !fits(high) {
+        let mut low = 0;
+        while low < high {
+            let mid = high - (high - low) / 2;
+            if fits(mid) { low = mid; } else { high = mid - 1; }
+        }
+    }
+    let (w, h) = raster(high);
+    (high > 0 && w > 0 && h > 0).then_some(high)
+}
+
+fn render_page(
+    pdfium: &Pdfium, path: &Path, page_index: i32, scale: f32, style: render_cache::Style, geometry: render_requests::Geometry,
+    work: &PdfExportWork,
+) -> Result<Arc<PdfRenderedTile>> {
+    let source = render_cache::SourceStamp::read(path);
+    geometry.check_source(source.as_ref())?;
+    if let Some(tile) = source.as_ref().and_then(|source| render_cache::get(source, page_index, scale, style)) {
+        work.charge_raster(tile.width_px, tile.height_px)?;
+        geometry.publish(tile.page_width_pt, tile.page_height_pt);
+        return Ok(tile);
+    }
     let doc = pdfium
         .load_pdf_from_file(path, None)
         .map_err(|e| anyhow!("pdfium open {}: {e}", path.display()))?;
@@ -332,17 +418,16 @@ fn render_page(
         .get(checked_page_index(page_index, doc.pages().len())?)
         .map_err(|e| anyhow!("pdf page {page_index} out of range: {e}"))?;
 
-    let w_pt = page.width().value as f64;
-    let h_pt = page.height().value as f64;
+    let w_pt = f64::from(page.width().value);
+    let h_pt = f64::from(page.height().value);
     anyhow::ensure!(
-        scale.is_finite() && w_pt > 0.0 && h_pt > 0.0,
+        w_pt.is_finite() && h_pt.is_finite() && w_pt > 0.0 && h_pt > 0.0,
         "invalid PDF render geometry"
     );
-    let clamped_scale = f64::from(scale.clamp(0.35, 3.5))
-        .min(8192.0 / w_pt.max(h_pt))
-        .min((16_000_000.0 / (w_pt * h_pt)).sqrt());
-    let target_w = (w_pt * clamped_scale).round().max(1.0) as i32;
-
+    geometry.publish(w_pt, h_pt);
+    let target_w = target_width(scale, w_pt, h_pt).context("PDF page cannot fit the raster bounds")?;
+    let (width_px, height_px) = raster_dimensions(target_w, w_pt, h_pt);
+    work.charge_raster(width_px.try_into()?, height_px.try_into()?)?;
     let render_config = PdfRenderConfig::new()
         .set_target_width(target_w)
         .render_form_data(true)
@@ -350,38 +435,35 @@ fn render_page(
     let bitmap = page
         .render_with_config(&render_config)
         .map_err(|e| anyhow!("pdfium render error: {e}"))?;
-    let mut rgba = bitmap.as_image().to_rgba8();
+    work.check()?;
+    let mut rgba = bitmap.as_image().into_rgba8();
+    drop(bitmap);
     let (width_px, height_px) = rgba.dimensions();
     // Ask the same PDFium page and render config that produced the pixels.
-    let native=|x:i32,y:i32|->Result<(f64,f64)>{
-        let (x,y)=page.pixels_to_points(x,y,&render_config)
-            .map_err(|e|anyhow!("cannot resolve native PDF destination: {e}"))?;
-        Ok((f64::from(x.value),f64::from(y.value)))
-    };
-    let (e,f)=native(0,0)?;
-    let (right_x,right_y)=native(i32::try_from(width_px)?,0)?;
-    let (bottom_x,bottom_y)=native(0,i32::try_from(height_px)?)?;
-    let display_to_page=[right_x-e,right_y-f,bottom_x-e,bottom_y-f,e,f];
-    anyhow::ensure!(display_to_page.iter().all(|x|x.is_finite()),"invalid PDF destination transform");
+    let display_to_page = display_transform(&page, &render_config, width_px.try_into()?, height_px.try_into()?)?;
 
-    let paper = paper_rgb.unwrap_or(if dark_mode { [34, 34, 36] } else { [255; 3] });
-    if dark_mode || paper != [255; 3] {
-        apply_paper_theme(&mut rgba, paper, dark_mode, preserve_image_colors);
+    if style.dark || style.paper != [255; 3] {
+        apply_paper_theme(&mut rgba, style.paper, style.dark, style.preserve);
     }
 
     let mut png_bytes = Vec::new();
     let encoder = image::codecs::png::PngEncoder::new(Cursor::new(&mut png_bytes));
     encoder.write_image(&rgba, width_px, height_px, image::ExtendedColorType::Rgba8)?;
-
-    Ok(PdfRenderedTile {
+    drop(rgba);
+    let tile = Arc::new(PdfRenderedTile {
         page_index,
         width_px,
         height_px,
         page_width_pt: w_pt,
         page_height_pt: h_pt,
         display_to_page: Some(display_to_page),
-        png_base64: base64::engine::general_purpose::STANDARD.encode(&png_bytes),
-    })
+        png_base64: base64::engine::general_purpose::STANDARD.encode(png_bytes),
+    });
+    // A file replaced while rendering must never publish an entry under its older version.
+    if let Some(source) = source.filter(|stamp| render_cache::SourceStamp::read(path).as_ref() == Some(stamp)) {
+        render_cache::insert(source, target_w, style, &tile);
+    }
+    Ok(tile)
 }
 
 /// Apply the native paper/ink endpoints in linear sRGB. For dark themes rotate
@@ -439,6 +521,16 @@ pub fn apply_paper_theme(image: &mut image::RgbaImage, paper: [u8; 3], dark: boo
     }
 }
 
+fn mapped_bounds(x: f64, y: f64, width: f64, height: f64,
+    map: impl Fn(f64, f64) -> Result<(f64, f64)>) -> Result<PageBox> {
+    let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for (x, y) in [(x, y), (x + width, y), (x, y + height), (x + width, y + height)] {
+        let (x, y) = map(x, y)?;
+        bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+    }
+    Ok(bounds)
+}
+
 /// Convert PDFKit's bottom-left coordinates into the raster's upper-left coordinate system.
 /// Source-normalized coordinates refer to the unrotated MediaBox, including its origin.
 pub fn normalize_native_pdf_rect(
@@ -459,24 +551,13 @@ pub fn normalize_native_pdf_rects(
     if rects.is_empty() {
         return Ok(Vec::new());
     }
-    let path = path.to_owned();
     let rects = rects.to_vec();
-    with_pdfium(move |pdfium| {
-        let doc = pdfium
-            .load_pdf_from_file(&path, None)
-            .map_err(|e| anyhow!("open PDF for geometry: {e}"))?;
-        let page = doc
-            .pages()
-            .get(checked_page_index(page_index, doc.pages().len())?)
-            .map_err(|e| anyhow!("read PDF page geometry: {e}"))?;
+    with_pdf_page(path, page_index, move |page, path| {
         let [x0,y0,x1,y1]=if rects.iter().any(|r|r.is_normalized) {
-            native_media_box(&page,&path,page_index)?
+            native_media_box(page,path,page_index)?
         } else { [0.0,0.0,1.0,1.0] };
         let (mw,mh)=(x1-x0,y1-y0);
-        let scale = 1_000_000.0 / f64::from(page.width().value.max(page.height().value)).max(1.0);
-        let w = (f64::from(page.width().value) * scale).round().max(1.0) as i32;
-        let h = (f64::from(page.height().value) * scale).round().max(1.0) as i32;
-        let config = PdfRenderConfig::new().set_target_size(w, h);
+        let (w, h, config) = geometry_config(page);
         rects
             .into_iter()
             .map(|r| {
@@ -489,28 +570,14 @@ pub fn normalize_native_pdf_rects(
                 } else {
                     (r.x, r.y, r.width, r.height)
                 };
-                let mut left = w;
-                let mut top = h;
-                let mut right = 0;
-                let mut bottom = 0;
-                for (x, y) in [(x, y), (x + dx, y), (x, y + dy), (x + dx, y + dy)] {
-                    let (x, y) = page
-                        .points_to_pixels(
-                            PdfPoints::new(x as f32),
-                            PdfPoints::new(y as f32),
-                            &config,
-                        )
+                let [left, top, right, bottom] = mapped_bounds(x, y, dx, dy, |x, y| {
+                    let (x, y) = page.points_to_pixels(PdfPoints::new(x as f32), PdfPoints::new(y as f32), &config)
                         .map_err(|e| anyhow!("transform native PDF bounds: {e}"))?;
-                    left = left.min(x.clamp(0, w));
-                    top = top.min(y.clamp(0, h));
-                    right = right.max(x.clamp(0, w));
-                    bottom = bottom.max(y.clamp(0, h));
-                }
+                    Ok((f64::from(x.clamp(0, w)), f64::from(y.clamp(0, h))))
+                })?;
                 Ok(CodableRect {
-                    x: f64::from(left) / f64::from(w),
-                    y: f64::from(top) / f64::from(h),
-                    width: f64::from(right - left) / f64::from(w),
-                    height: f64::from(bottom - top) / f64::from(h),
+                    x: left / f64::from(w), y: top / f64::from(h),
+                    width: (right - left) / f64::from(w), height: (bottom - top) / f64::from(h),
                     is_normalized: true,
                 })
             })
@@ -528,20 +595,9 @@ pub fn denormalize_native_pdf_rects(
     if rects.is_empty() {
         return Ok(Vec::new());
     }
-    let path = path.to_owned();
     let rects = rects.to_vec();
-    with_pdfium(move |pdfium| {
-        let doc = pdfium
-            .load_pdf_from_file(&path, None)
-            .map_err(|e| anyhow!("open PDF for native export: {e}"))?;
-        let page = doc
-            .pages()
-            .get(checked_page_index(page_index, doc.pages().len())?)
-            .map_err(|e| anyhow!("read PDF page geometry: {e}"))?;
-        let scale = 1_000_000.0 / f64::from(page.width().value.max(page.height().value)).max(1.0);
-        let w = (f64::from(page.width().value) * scale).round().max(1.0) as i32;
-        let h = (f64::from(page.height().value) * scale).round().max(1.0) as i32;
-        let config = PdfRenderConfig::new().set_target_size(w, h);
+    with_pdf_page(path, page_index, move |page, _| {
+        let (w, h, config) = geometry_config(page);
         rects
             .into_iter()
             .map(|r| {
@@ -552,26 +608,13 @@ pub fn denormalize_native_pdf_rects(
                 if !r.is_normalized {
                     return Ok(r);
                 }
-                let x0 = r.x;
-                let y0 = r.y;
-                let x1 = r.x + r.width;
-                let y1 = r.y + r.height;
-                let mut left = f64::INFINITY;
-                let mut bottom = f64::INFINITY;
-                let mut right = f64::NEG_INFINITY;
-                let mut top = f64::NEG_INFINITY;
-                for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                let [left, bottom, right, top] = mapped_bounds(r.x, r.y, r.width, r.height, |x, y| {
                     let px = (x.clamp(0., 1.) * f64::from(w)).round() as i32;
                     let py = (y.clamp(0., 1.) * f64::from(h)).round() as i32;
-                    let (x, y) = page
-                        .pixels_to_points(px, py, &config)
+                    let (x, y) = page.pixels_to_points(px, py, &config)
                         .map_err(|e| anyhow!("map upper-left viewport to native PDF: {e}"))?;
-                    let (x, y) = (f64::from(x.value), f64::from(y.value));
-                    left = left.min(x);
-                    right = right.max(x);
-                    bottom = bottom.min(y);
-                    top = top.max(y);
-                }
+                    Ok((f64::from(x.value), f64::from(y.value)))
+                })?;
                 Ok(CodableRect {
                     x: left,
                     y: bottom,
@@ -594,25 +637,15 @@ pub fn native_anchor_from_viewport(
         point.x.is_finite() && point.y.is_finite(),
         "invalid note anchor"
     );
-    let path = path.to_owned();
-    with_pdfium(move |pdfium| {
-        let doc = pdfium
-            .load_pdf_from_file(&path, None)
-            .map_err(|e| anyhow!("open PDF for native anchor: {e}"))?;
-        let page = doc
-            .pages()
-            .get(checked_page_index(page_index, doc.pages().len())?)
-            .map_err(|e| anyhow!("read PDF page: {e}"))?;
-        let [x0,y0,x1,y1]=native_media_box(&page,&path,page_index)?;
+    with_pdf_page(path, page_index, move |page, path| {
+        let [x0,y0,x1,y1]=native_media_box(page,path,page_index)?;
         let (mw,mh)=(x1-x0,y1-y0);
-        let scale = 1_000_000. / f64::from(page.width().value.max(page.height().value)).max(1.);
-        let w = (f64::from(page.width().value) * scale).round().max(1.) as i32;
-        let h = (f64::from(page.height().value) * scale).round().max(1.) as i32;
+        let (w, h, config) = geometry_config(page);
         let (x, y) = page
             .pixels_to_points(
                 (point.x.clamp(0., 1.) * f64::from(w)).round() as i32,
                 (point.y.clamp(0., 1.) * f64::from(h)).round() as i32,
-                &PdfRenderConfig::new().set_target_size(w, h),
+                &config,
             )
             .map_err(|e| anyhow!("map note anchor to native PDF: {e}"))?;
         Ok(crate::models::CodablePoint {
@@ -623,10 +656,7 @@ pub fn native_anchor_from_viewport(
 }
 
 pub(crate) fn viewport_size(path:&Path,index:i32)->Result<(f64,f64)>{
-    let path=path.to_owned();
-    with_pdfium(move |pdfium|{
-        let doc=pdfium.load_pdf_from_file(&path,None).map_err(|e|anyhow!("open PDF for geometry: {e}"))?;
-        let page=doc.pages().get(checked_page_index(index,doc.pages().len())?).map_err(|e|anyhow!("open PDF page: {e}"))?;
+    with_pdf_page(path, index, |page, _| {
         let (w,h)=(f64::from(page.width().value),f64::from(page.height().value));
         anyhow::ensure!(w>0.&&h>0.,"empty PDF viewport");Ok((w,h))
     })
@@ -643,81 +673,29 @@ pub fn extract_pdf_page_glyphs(path: &Path, page_index: i32) -> Result<Vec<PdfTe
     extract_page_text_boxes(path, page_index, true)
 }
 
+pub(crate) fn extract_pdf_page_spans_for_export(
+    path: &Path, page_index: i32, work: &PdfExportWork,
+) -> Result<Vec<PdfTextSpan>> {
+    extract_page_text_boxes_with_work(path, page_index, false, work)
+}
+
+pub(crate) fn extract_pdf_page_glyphs_for_export(
+    path: &Path, page_index: i32, work: &PdfExportWork,
+) -> Result<Vec<PdfTextSpan>> {
+    extract_page_text_boxes_with_work(path, page_index, true, work)
+}
+
 fn extract_page_text_boxes(path: &Path, page_index: i32, glyphs: bool) -> Result<Vec<PdfTextSpan>> {
-    let path = path.to_owned();
-    with_pdfium(move |pdfium| {
-        let doc = pdfium
-            .load_pdf_from_file(&path, None)
-            .map_err(|e| anyhow!("open PDF: {e}"))?;
-        let page = doc
-            .pages()
-            .get(checked_page_index(page_index, doc.pages().len())?)
-            .map_err(|e| anyhow!("open PDF page: {e}"))?;
-        let scale = 1_000_000.0 / f64::from(page.width().value.max(page.height().value)).max(1.0);
-        let width = (f64::from(page.width().value) * scale).round().max(1.0) as i32;
-        let height = (f64::from(page.height().value) * scale).round().max(1.0) as i32;
-        let config = PdfRenderConfig::new().set_target_size(width, height);
+    extract_page_text_boxes_with_work(path, page_index, glyphs, &PdfExportWork::default())
+}
+
+fn extract_page_text_boxes_with_work(
+    path: &Path, page_index: i32, glyphs: bool, work: &PdfExportWork,
+) -> Result<Vec<PdfTextSpan>> {
+    with_pdf_page_work(path, page_index, work, move |page, _, work| {
         let text = page.text().map_err(|e| anyhow!("extract PDF text: {e}"))?;
-        let mut spans = Vec::new();
-        let lines=(!glyphs).then(||line_bounds::PageLines::new(&text));
-        let mut append = |value: String, b: PdfRect| -> Result<()> {
-            let mut xs = [0; 4];
-            let mut ys = [0; 4];
-            for (i, (x, y)) in [(b.left(), b.bottom()), (b.left(), b.top()),
-                                    (b.right(), b.top()), (b.right(), b.bottom())].into_iter().enumerate() {
-                let (x, y) = page.points_to_pixels(x, y, &config)
-                    .map_err(|e| anyhow!("map PDF text bounds: {e}"))?;
-                if glyphs && (!(0..=width).contains(&x) || !(0..=height).contains(&y)) {
-                    return Ok(());
-                }
-                xs[i] = x.clamp(0, width); ys[i] = y.clamp(0, height);
-            }
-            let (left, right) = (*xs.iter().min().unwrap(), *xs.iter().max().unwrap());
-            let (top, bottom) = (*ys.iter().min().unwrap(), *ys.iter().max().unwrap());
-            if right > left && bottom > top {
-                let (line_bounds,writing_direction)=lines.as_ref().map(|lines|lines.measure(b,&page,&config,width,height)).unwrap_or_default();
-                spans.push(PdfTextSpan {
-                    text: value,
-                    line_bounds,
-                    writing_direction,
-                    x: f64::from(left) / f64::from(width),
-                    y: f64::from(top) / f64::from(height),
-                    width: f64::from(right - left) / f64::from(width),
-                    height: f64::from(bottom - top) / f64::from(height),
-                });
-            }
-            Ok(())
-        };
-        if glyphs {
-            let mut lead: Option<(u32,Option<PdfRect>)> = None;
-            for ch in text.chars().iter() {
-                let scalar = ch.unicode_value();
-                let mut bounds = ch.tight_bounds().ok().filter(|r| r.width().value > 0. && r.height().value > 0.)
-                    .or_else(|| ch.loose_bounds().ok());
-                // PDFium can return the UTF-16 code units separately for a ToUnicode ligature.
-                if (0xd800..=0xdbff).contains(&scalar) {lead=Some((scalar,bounds));continue;}
-                let previous=lead.take();
-                let scalar=if (0xdc00..=0xdfff).contains(&scalar) {
-                    let Some((high,first))=previous else{continue;};
-                    bounds=match (first,bounds) {
-                        (Some(a),Some(b))=>Some(PdfRect::new_from_values(a.bottom().value.min(b.bottom().value),a.left().value.min(b.left().value),a.top().value.max(b.top().value),a.right().value.max(b.right().value))),
-                        (a,b)=>a.or(b),
-                    };
-                    0x10000+((high-0xd800)<<10)+(scalar-0xdc00)
-                }else{scalar};
-                if let (Some(value),Some(bounds))=(char::from_u32(scalar).filter(|c|!c.is_control()),bounds){
-                    append(value.to_string(), bounds)?;
-                }
-            }
-        } else {
-            for seg in text.segments().iter() {
-                let value = seg.text();
-                if !value.trim().is_empty() {
-                    append(value, seg.bounds())?;
-                }
-            }
-        }
-        Ok(spans)
+        work.check()?;
+        text_boxes::page_text_boxes(page, &text, glyphs)
     })
 }
 
@@ -736,7 +714,8 @@ pub fn generate_pdf_cover_thumbnail(pdf_path: &Path, out_png: &Path) -> Result<(
 pub fn generate_blank_notebook_pdf(out_path: &Path, paper_style: &str, pages: usize) -> Result<()> {
     use lopdf::{content::Content, content::Operation, dictionary, Document, Object, Stream};
 
-    let page_count = pages.clamp(1, 500);
+    anyhow::ensure!((1..=100_000).contains(&pages), "笔记本页数必须为 1–100000");
+    let page_count = pages;
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
     let mut page_ids = Vec::with_capacity(page_count);
@@ -835,6 +814,16 @@ pub fn materialize_virtual_pdf(
     doc_paths: &std::collections::HashMap<String, PathBuf>,
     out_path: &Path,
 ) -> Result<i32> {
+    materialize_virtual_pdf_with_work(layout, doc_paths, out_path, &PdfExportWork::default())
+}
+
+pub(crate) fn materialize_virtual_pdf_with_work(
+    layout: &VirtualPdfLayout,
+    doc_paths: &std::collections::HashMap<String, PathBuf>,
+    out_path: &Path,
+    work: &PdfExportWork,
+) -> Result<i32> {
+    work.check()?;
     if layout.pages.is_empty() {
         return Err(anyhow!("virtual PDF layout has no pages"));
     }
@@ -846,7 +835,7 @@ pub fn materialize_virtual_pdf(
     let layout = layout.clone();
     let doc_paths = doc_paths.clone();
     let out_path = out_path.to_owned();
-    with_pdfium(move |pdfium| copy_virtual_pages(pdfium, &layout, &doc_paths, &out_path))
+    work.with_pdfium(move |pdfium, work| copy_virtual_pages(pdfium, &layout, &doc_paths, &out_path, work))
 }
 
 fn copy_virtual_pages(
@@ -854,6 +843,7 @@ fn copy_virtual_pages(
     layout: &VirtualPdfLayout,
     doc_paths: &std::collections::HashMap<String, PathBuf>,
     out_path: &Path,
+    work: &PdfExportWork,
 ) -> Result<i32> {
     let mut dest = pdfium
         .create_new_pdf()
@@ -861,6 +851,7 @@ fn copy_virtual_pages(
     let mut loaded: std::collections::HashMap<String, PdfDocument<'_>> =
         std::collections::HashMap::new();
     for vp in &layout.pages {
+        work.check()?;
         if !loaded.contains_key(&vp.document_id) {
             let p = doc_paths
                 .get(&vp.document_id)
@@ -870,13 +861,15 @@ fn copy_virtual_pages(
                 .map_err(|e| anyhow!("open source pdf {}: {e}", p.display()))?;
             loaded.insert(vp.document_id.clone(), src);
         }
-        let src = loaded.get(&vp.document_id).unwrap();
+        work.check()?;
+        let src = loaded.get(&vp.document_id).context("missing loaded virtual source")?;
         let one_based = u32::from(checked_page_index(vp.page_index, src.pages().len())?) + 1;
         let range = format!("{one_based}");
         let insert_at = dest.pages().len();
         dest.pages_mut()
             .copy_pages_from_document(src, &range, insert_at)
             .map_err(|e| anyhow!("copy virtual page: {e}"))?;
+        work.check()?;
     }
     let parent = out_path
         .parent()
@@ -886,7 +879,31 @@ fn copy_virtual_pages(
     let mut stage = tempfile::NamedTempFile::new_in(parent)?;
     dest.save_to_writer(stage.as_file_mut())
         .map_err(|e| anyhow!("save virtual PDF: {e}"))?;
+    work.check()?;
     stage.as_file().sync_all()?;
+    work.check()?;
     stage.persist(out_path).context("publish virtual PDF")?;
     Ok(dest.pages().len() as i32)
+}
+
+#[cfg(test)]
+mod raster_tests {
+    use super::{export_raster_dimensions, target_width};
+
+    #[test]
+    fn export_dimensions_share_raster_bounds_and_reject_invalid_geometry() {
+        assert_eq!(export_raster_dimensions(2.0, 600.0, 800.0), Some((1200, 1600)));
+        assert_eq!(export_raster_dimensions(3.5, 20_000.0, 20_000.0), Some((4000, 4000)));
+        assert_eq!(export_raster_dimensions(f32::NAN, 600.0, 800.0), None);
+        assert_eq!(export_raster_dimensions(1.0, 0.0, 800.0), None);
+        assert_eq!(export_raster_dimensions(1.0, 1.0, 20_000.0), None);
+    }
+
+    #[test]
+    fn raster_bounds_apply_after_native_rounding() {
+        assert_eq!(target_width(2.0, 600.0, 800.0), Some(1200));
+        assert_eq!(target_width(1.0, 1.0, 20_000.0), None);
+        assert_eq!(target_width(3.5, 20_000.0, 20_000.0), Some(4000));
+        assert_eq!(target_width(3.5, 100_000.0, 1.0), None);
+    }
 }

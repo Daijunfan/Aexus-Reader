@@ -8,6 +8,9 @@ use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod manual;
+pub use manual::export_manual_backup;
+
 const REFERENCE_EPOCH: f64 = 978_307_200.0;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -218,6 +221,17 @@ pub fn record_backup_success(db: &AexusDatabase, path: &Path, created_at: &str) 
     let loc = sidecar(db)?;
     let _lock = acquire(&loc)?.context("backup schedule is busy")?;
     let mut s = read(db)?;
+    record_success_locked(&loc, &mut s, path, created_at)
+}
+
+// Callers reserve the schedule file before reading this state and retain that
+// reservation until this acknowledgement has been persisted.
+fn record_success_locked(
+    loc: &Path,
+    s: &mut LocalSchedule,
+    path: &Path,
+    created_at: &str,
+) -> Result<()> {
     let stamp = date(created_at)?;
     // A manual backup finished before a newer scheduled one must not rewind the clock.
     if s.last_success.is_none_or(|last| stamp >= last) {
@@ -225,7 +239,9 @@ pub fn record_backup_success(db: &AexusDatabase, path: &Path, created_at: &str) 
         s.last_attempt = Some(stamp);
         s.last_package = Some(path.to_string_lossy().into_owned());
         s.last_error = None;
-        write(&loc, &s)?;
+        // A prior interrupted run must not later replace this newer success.
+        s.pending_package = None;
+        write(loc, s)?;
     }
     Ok(())
 }

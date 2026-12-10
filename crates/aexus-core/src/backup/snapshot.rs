@@ -100,8 +100,8 @@ pub fn clone_library_for_snapshot(source: &Path, target_dir: &Path) -> Result<Pa
     let destination = package::destination(target_dir)?;
     ensure!(
         !root.starts_with(&destination)
-            && !destination.starts_with(&root.join("Media"))
-            && !destination.starts_with(&root.join("ManagedDocuments")),
+            && !destination.starts_with(root.join("Media"))
+            && !destination.starts_with(root.join("ManagedDocuments")),
         "snapshot destination overlaps the source library"
     );
     let parent = destination.parent().context("missing snapshot parent")?;

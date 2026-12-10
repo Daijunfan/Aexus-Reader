@@ -1,5 +1,5 @@
 use super::*;
-fn mapped(page: i64, inverse: &[usize]) -> Result<usize> {
+pub fn mapped(page: i64, inverse: &[usize]) -> Result<usize> {
     usize::try_from(page)
         .ok()
         .and_then(|i| inverse.get(i).copied())
@@ -7,7 +7,7 @@ fn mapped(page: i64, inverse: &[usize]) -> Result<usize> {
         .ok_or_else(|| anyhow!("stored anchor points outside the old page order: {page}"))
 }
 
-fn map_page(value: &mut Value, inverse: &[usize]) -> Result<()> {
+pub fn map_page(value: &mut Value, inverse: &[usize]) -> Result<()> {
     if !value.is_null() {
         *value = json!(mapped(
             value
@@ -21,11 +21,11 @@ fn map_page(value: &mut Value, inverse: &[usize]) -> Result<()> {
 
 // The workbook stores both old documentID/pageIndex keys and v4 aexus-prefixed keys.
 // Merged topics retain individual source objects. Only change anchors owned by this document.
-fn move_references(value: &mut Value, doc: Option<&str>, inverse: &[usize]) -> Result<()> {
+pub fn move_references(value: &mut Value, doc: Option<&str>, inverse: &[usize]) -> Result<()> {
     match value {
         Value::Object(obj) => {
             let applies = |key: &str| {
-                doc.map_or(true, |id| {
+                doc.is_none_or(|id| {
                     obj.get(key)
                         .and_then(Value::as_str)
                         .is_some_and(|s| s.eq_ignore_ascii_case(id))
@@ -61,7 +61,12 @@ fn move_references(value: &mut Value, doc: Option<&str>, inverse: &[usize]) -> R
     Ok(())
 }
 
-fn move_preferences(conn: &Connection, id: &str, inverse: &[usize]) -> Result<()> {
+fn move_preferences(
+    conn: &Connection,
+    id: &str,
+    inverse: &[usize],
+    remap_toc: impl Fn(&mut Value) -> Result<()>,
+) -> Result<()> {
     let prefix = format!("bookmark_note.{id}.");
     let mut query = conn.prepare(
         "SELECT key,value FROM app_kv WHERE substr(key,1,length(?1))=?1 OR key IN (?2,?3)",
@@ -87,11 +92,7 @@ fn move_preferences(conn: &Connection, id: &str, inverse: &[usize]) -> Result<()
             }
         } else {
             let mut items: Value = serde_json::from_str(&payload)?;
-            if let Some(array) = items.as_array_mut() {
-                move_toc(array, inverse)?;
-            } else {
-                move_references(&mut items, None, inverse)?;
-            }
+            remap_toc(&mut items)?;
             if serde_json::from_str::<Value>(&payload)? != items {
                 conn.execute(
                     "UPDATE app_kv SET value=?2 WHERE key=?1",
@@ -198,7 +199,10 @@ pub(super) fn anchors(
     }
     c.execute("UPDATE aexus_fts SET page_index=(SELECT new FROM reorg_positions WHERE old=CAST(aexus_fts.page_index AS INTEGER)) WHERE document_id=?1 AND page_index IS NOT NULL AND entity_kind<>'documentPage'",[id])?;
     move_graph(c, id, inverse)?;
-    move_preferences(c, id, inverse)?;
+    move_preferences(c, id, inverse, |items| match items.as_array_mut() {
+        Some(array) => move_toc(array, inverse),
+        None => move_references(items, None, inverse),
+    })?;
     if let Some(arr) = doc["bookmarks"].as_array_mut() {
         for i in arr.iter_mut() {
             map_page(i, inverse)?;
@@ -250,4 +254,11 @@ fn move_toc(entries: &mut Vec<Value>, inverse: &[usize]) -> Result<()> {
     }
     *entries = moved;
     Ok(())
+}
+
+/// Reorder stored graph anchors and preferences for a bijection of existing pages.
+/// The caller publishes the new physical PDF and document rows in the same transaction.
+pub fn reorder_references(conn: &Connection, id: &str, inverse: &[usize]) -> Result<()> {
+    move_graph(conn, id, inverse)?;
+    move_preferences(conn, id, inverse, |items| move_references(items, None, inverse))
 }

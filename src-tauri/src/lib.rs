@@ -5,192 +5,28 @@ mod backup_timer;
 mod headless;
 mod speech;
 mod pdf_selection;
+mod document_source;
+mod topic_file_link;
+#[cfg(target_os = "windows")]
+mod windows_sta;
+mod reader_translation;
+mod mindmap_clipboard;
+mod fold_export;
+mod system_accent;
 #[cfg(target_os = "macos")]
 mod window_chrome_layout;
 mod presentation;
 mod menu_context;
+mod native_menu;
 
 use aexus_core::showcase::seed_demo_workspace_if_empty;
 use aexus_core::AexusDatabase;
 use std::sync::Arc;
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+pub(crate) use native_menu::install_native_menu;
 use tauri::{Emitter, Manager};
 
 pub struct AppState {
     pub db: Arc<AexusDatabase>,
-}
-
-fn build_native_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>, language: &str) -> tauri::Result<tauri::menu::Menu<R>> {
-    let label = |zh: &'static str, en: &'static str| if language.starts_with("en") { en } else { zh };
-    #[cfg(target_os = "macos")]
-    let app_submenu = SubmenuBuilder::new(app, "Aexus-Reader-cross")
-        .about(None)
-        .separator()
-        .services()
-        .separator()
-        .hide()
-        .hide_others()
-        .show_all()
-        .separator()
-        .quit()
-        .build()?;
-
-    let export_submenu = SubmenuBuilder::with_id(app, "context.exports", label("导出学习集", "Export Study Set"))
-        .item(&MenuItemBuilder::with_id("export.md", label("导出到 Markdown / Obsidian (.md)…", "Markdown / Obsidian (.md)…")).build(app)?)
-        .item(&MenuItemBuilder::with_id("export.apkg", label("导出卡片到 Anki (.apkg)…", "Anki Deck (.apkg)…")).build(app)?)
-        .item(&MenuItemBuilder::with_id("export.opml", label("导出到 OPML 大纲 (.opml)…", "OPML Outline (.opml)…")).build(app)?)
-        .separator()
-        .item(&MenuItemBuilder::with_id("export.xmind", label("导出脑图工作簿 (.xmind)…", "XMind Workbook (.xmind)…")).build(app)?)
-        .item(&MenuItemBuilder::with_id("export.svg", label("导出矢量脑图 (.svg)…", "Vector Map (.svg)…")).build(app)?)
-        .item(&MenuItemBuilder::with_id("export.opkg", label("导出开放学习包 (.opkg)…", "Open Study Package (.opkg)…")).build(app)?)
-        .build()?;
-
-    let file_submenu = SubmenuBuilder::new(app, label("文件", "File"))
-        .item(
-            &MenuItemBuilder::with_id("file.new_study", label("新建脑图笔记本…", "New Study Set…"))
-
-                .build(app)?,
-        )
-        .item(
-            &MenuItemBuilder::with_id("file.new_folder", label("新建文件夹…", "New Folder…"))
-
-                .build(app)?,
-        )
-        .item(&MenuItemBuilder::with_id("file.open_mindmap", label("打开独立脑图…", "Open Mind Map…")).build(app)?)
-        .item(&MenuItemBuilder::with_id("file.new_notebook", label("新建空白笔记本…", "New Blank Notebook…")).build(app)?)
-        .separator()
-        .item(
-            &MenuItemBuilder::with_id("file.import_docs", label("导入文档 (PDF / EPUB / Markdown / Office / 图片)…", "Import Documents…"))
-
-                .build(app)?,
-        )
-        .item(
-            &MenuItemBuilder::with_id("file.import_pkg", label("导入学习包 (.xmind / .opkg / .marginpkg)…", "Import Study Package…"))
-
-                .build(app)?,
-        )
-        .separator()
-        .item(&export_submenu)
-        .item(&MenuItemBuilder::with_id("export.pdf", label("导出批注 PDF…", "Export Annotated PDF…")).build(app)?)
-        .separator()
-        .close_window()
-        .build()?;
-
-    let edit_submenu = SubmenuBuilder::new(app, label("编辑", "Edit"))
-        .item(&PredefinedMenuItem::undo(app, Some(label("撤销", "Undo")))?)
-        .item(&PredefinedMenuItem::redo(app, Some(label("重做", "Redo")))?)
-        .separator()
-        .item(&PredefinedMenuItem::cut(app, Some(label("剪切", "Cut")))?)
-        .item(&PredefinedMenuItem::copy(app, Some(label("复制", "Copy")))?)
-        .item(&PredefinedMenuItem::paste(app, Some(label("粘贴", "Paste")))?)
-        .item(&PredefinedMenuItem::select_all(app, Some(label("全选", "Select All")))?)
-        .build()?;
-
-    let theme_picker_submenu = SubmenuBuilder::new(app, label("界面模板", "Appearance"))
-        .item(&MenuItemBuilder::with_id("theme.lightWhite", label("浅白", "Light")).build(app)?)
-        .item(&MenuItemBuilder::with_id("theme.warmParchment", label("暖纸", "Parchment")).build(app)?)
-        .item(&MenuItemBuilder::with_id("theme.eyeCareGreen", label("护眼绿", "Eye Care")).build(app)?)
-        .item(&MenuItemBuilder::with_id("theme.softGray", label("柔灰", "Soft Gray")).build(app)?)
-        .item(&MenuItemBuilder::with_id("theme.darkBlack", label("暗黑", "Dark")).build(app)?)
-        .separator()
-        .item(
-            &MenuItemBuilder::with_id("theme.cycle", label("切换界面模板", "Cycle Appearance"))
-
-                .build(app)?,
-        )
-        .build()?;
-
-    #[cfg(target_os = "windows")]
-    let fullscreen = MenuItemBuilder::with_id("window.fullscreen", label("切换全屏", "Toggle Full Screen"))
-        .handler(|item: &tauri::menu::MenuItem<R>, _| {
-            if let Some(window) = item.app_handle().get_webview_window("main") {
-                if let Err(error) = window.is_fullscreen().and_then(|active| window.set_fullscreen(!active)) {
-                    eprintln!("Could not change full-screen mode: {error}");
-                }
-            }
-        })
-        .build(app)?;
-    #[cfg(not(target_os = "windows"))]
-    let fullscreen = PredefinedMenuItem::fullscreen(app, Some(label("进入全屏", "Enter Full Screen")))?;
-
-    let view_submenu = SubmenuBuilder::new(app, label("显示", "View"))
-        .item(&MenuItemBuilder::with_id("nav.documents", label("文档", "Documents")).build(app)?)
-        .item(&MenuItemBuilder::with_id("nav.study_sets", label("学习集库", "Study Sets")).build(app)?)
-        .item(&MenuItemBuilder::with_id("nav.review", label("复习卡片组", "Review Decks")).build(app)?)
-        .item(&MenuItemBuilder::with_id("nav.versions", label("本地版本库", "Version History")).build(app)?)
-        .item(&MenuItemBuilder::with_id("nav.backup", label("备份与恢复", "Backup and Restore")).build(app)?)
-        .separator()
-        .item(&theme_picker_submenu)
-        .item(
-            &MenuItemBuilder::with_id("study.toggle_inspector", label("格式与骨架检查器", "Format and Structure Inspector"))
-                .build(app)?,
-        )
-        .item(&MenuItemBuilder::with_id("study.cycle_split", label("切换四向分屏方向", "Rotate Split View")).build(app)?)
-        .item(
-            &MenuItemBuilder::with_id("view.toggle_sidebar", label("显示 / 隐藏左侧栏", "Toggle Sidebar"))
-
-                .build(app)?,
-        )
-        .item(&fullscreen)
-        .build()?;
-
-    let review_submenu = SubmenuBuilder::new(app, label("复习与搜索", "Review and Search"))
-        .item(
-            &MenuItemBuilder::with_id("search.omni", label("全库闪搜", "Search Library"))
-
-                .build(app)?,
-        )
-        .separator()
-        .item(&MenuItemBuilder::with_id("review.start_all", label("开始 FSRS 科学复习", "Review Due Cards")).build(app)?)
-        .build()?;
-
-    let topic_submenu = SubmenuBuilder::with_id(app, "context.topics", label("主题", "Topic"))
-        .item(&MenuItemBuilder::with_id("study.add_sibling", label("新建同级主题", "New Sibling Topic")).build(app)?)
-        .item(&MenuItemBuilder::with_id("study.add_child", label("新建子主题", "New Child Topic")).build(app)?)
-        .separator()
-        .item(&MenuItemBuilder::with_id("study.add_relationship", label("联系", "Relationship")).build(app)?)
-        .item(&MenuItemBuilder::with_id("study.add_boundary", label("外框", "Boundary")).build(app)?)
-        .item(&MenuItemBuilder::with_id("study.add_summary", label("概要", "Summary")).build(app)?)
-        .build()?;
-
-    let mind_modes_submenu = SubmenuBuilder::with_id(app, "context.mind_modes", label("思维导图", "Mind Map"))
-        .item(&MenuItemBuilder::with_id("mind.mode_map", label("思维导图画布", "Map Canvas")).build(app)?)
-        .item(&MenuItemBuilder::with_id("mind.mode_outline", label("大纲视图", "Outline")).build(app)?)
-        .item(&MenuItemBuilder::with_id("mind.mode_tasks", label("任务看板", "Task Board")).build(app)?)
-        .item(
-            &MenuItemBuilder::with_id("mind.mode_code", label("Markdown / Mermaid 实时代码", "Markdown / Mermaid Live Code"))
-                .build(app)?,
-        )
-        .build()?;
-
-    let window_submenu = SubmenuBuilder::new(app, label("窗口", "Window"))
-        .item(&PredefinedMenuItem::maximize(app, Some(label("缩放窗口", "Zoom")))?)
-        .build()?;
-
-    let help_submenu = SubmenuBuilder::new(app, label("帮助", "Help"))
-        .item(
-            &MenuItemBuilder::with_id("help.shortcuts", label("快捷键指南", "Keyboard Shortcuts"))
-
-                .build(app)?,
-        )
-        .build()?;
-
-    let builder = MenuBuilder::new(app);
-    #[cfg(target_os = "macos")]
-    let builder = builder.item(&app_submenu);
-
-    let menu = builder
-        .item(&file_submenu)
-        .item(&edit_submenu)
-        .item(&view_submenu)
-        .item(&review_submenu)
-        .item(&topic_submenu)
-        .item(&mind_modes_submenu)
-        .item(&window_submenu)
-        .item(&help_submenu)
-        .build()?;
-    menu_context::apply_current(app, &menu)?;
-    Ok(menu)
 }
 
 pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
@@ -201,64 +37,117 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
     let hidden = mode.hidden;
     let handler: Box<dyn Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             menu_context::set_menu_context,
+            system_accent::get_system_accent_color,
             research::research_web,
             research::research_dictionary,
+            research::present_reader_definition,
             speech::detect_review_speech_language,
             research::motion::create_mind_motion_sample,
             research::motion::capture_workbook_transition_layer,
             research::lifecycle::sample_workbook_lifecycle,
-            commands::get_bootstrap_state,
-            commands::get_library_stats,
-            commands::list_documents,
-            commands::import_document,
-            commands::create_blank_notebook,
-            commands::update_document,
-            commands::delete_document,
-            commands::list_folders,
-            commands::create_folder,
-            commands::rename_folder,
-            commands::move_folder,
+            commands::library::get_bootstrap_state,
+            commands::library::get_library_stats,
+            commands::library::library_study_previews,
+            commands::library::list_documents,
+            document_source::reveal_document_source,
+            topic_file_link::open_topic_file_link,
+            topic_file_link::topic_file_url,
+            commands::reader::import_document,
+            commands::reader::create_blank_notebook,
+            commands::notebooks::create_attached_notebook,
+            commands::notebooks::bind_attached_notebook,
+            commands::notebooks::unbind_attached_notebook,
+            commands::library::update_document,
+            commands::reader::get_bookmark_note,
+            commands::reader::set_bookmark_note,
+            commands::library::delete_document,
+            commands::library::list_folders,
+            commands::library::create_folder,
+            commands::library::rename_folder,
+            commands::library::move_folder,
             presentation::get_host_window_mode,
+            presentation::set_control_listener_ready,
             presentation::acknowledge_presentation,
             presentation::acknowledge_control,
-            commands::patch_flashcard_text,
-            commands::encode_mindmap_file,
-            commands::patch_document_progress,
-            commands::undo_flashcard_rating,
-            commands::open_workbook_file,
-            commands::save_workbook_file,
-            commands::delete_folder,
-            commands::list_study_sets,
-            commands::create_study_set,
-            commands::update_study_set,
-            commands::delete_study_set,
-            commands::render_pdf_page,
-            commands::get_pdf_text_spans,
+            commands::review::patch_flashcard_text,
+            commands::review::delete_review_card,
+            commands::review::reset_review_deck,
+            commands::review::delete_review_deck,
+            commands::mindmap::encode_mindmap_file,
+            commands::library::patch_document_progress,
+            commands::review::undo_flashcard_rating,
+            commands::mindmap::open_workbook_file,
+            commands::mindmap::save_workbook_file,
+            commands::library::delete_folder,
+            commands::study::list_study_sets,
+            commands::study::create_study_set,
+            commands::study::create_study_set_configured,
+            commands::study::apply_study_document_selection,
+            commands::study::update_study_set,
+            commands::study::delete_study_set,
+            commands::reader::render_pdf_page,
+            commands::reader::get_pdf_text_spans,
+            commands::reader::get_document_search_index,
+            commands::reader::get_source_toc,
+            commands::reader::get_effective_toc,
+            commands::reader::insert_toc_item,
+            commands::reader::reset_toc,
+            commands::toc_edit::get_toc_edit_snapshot,
+            commands::toc_edit::replace_toc_items,
+            commands::toc_edit::release_toc_snapshot,
+            commands::document_folds::get_fold_edit_snapshot,
+            commands::document_folds::upsert_document_fold,
+            commands::document_folds::remove_document_fold,
+            fold_export::start_fold_export,
+            fold_export::wait_fold_export,
+            fold_export::cancel_fold_export,
+            reader_translation::reader_translation_available,
+            reader_translation::present_reader_translation,
+            reader_translation::dismiss_reader_translation,
             pdf_selection::get_pdf_selection_lines,
-            commands::get_epub_content,
-            commands::get_markdown_content,
-            commands::run_ocr_on_region,
-            commands::list_excerpts,
-            commands::create_excerpt,
-            commands::update_excerpt,
-            commands::delete_excerpt,
-            commands::list_annotations,
-            commands::save_annotation,
-            commands::delete_annotation,
-            commands::list_extended_notes,
-            commands::save_extended_note,
-            commands::delete_extended_note,
-            commands::create_virtual_pdf,
-            commands::get_study_workbook,
-            commands::save_study_workbook,
-            commands::compute_mindmap_layout,
-            commands::serialize_mindmap_code,
-            commands::parse_mindmap_code,
-            commands::get_live_code_templates,
+            commands::reader::get_epub_content,
+            commands::reader::get_markdown_content,
+            commands::reader::run_ocr_on_region,
+            commands::excerpts::list_excerpts,
+            commands::excerpts::study_excerpt_catalog,
+            commands::excerpts::create_excerpt,
+            commands::excerpts::attach_excerpt_to_map,
+            commands::excerpts::merge_excerpt_into_topic,
+            commands::excerpts::update_excerpt,
+            commands::excerpts::delete_excerpt,
+            commands::excerpts::list_annotations,
+            commands::excerpts::save_annotation,
+            commands::excerpts::delete_annotation,
+            commands::excerpts::list_extended_notes,
+            commands::excerpts::save_extended_note,
+            commands::excerpts::delete_extended_note,
+            commands::reader::create_virtual_pdf,
+            commands::mindmap::get_study_workbook,
+            commands::mindmap::save_study_workbook,
+            commands::mindmap::save_study_workbook_canonical,
+            commands::study_history::open_study_history,
+            commands::study_history::close_study_history,
+            commands::study_history::save_study_workbook_recorded,
+            commands::study_history::restore_study_history,
+            commands::mindmap::compute_mindmap_layout,
+            commands::inspector_colors::inspector_automatic_colors,
+            commands::mindmap::serialize_mindmap_code,
+            commands::mindmap::parse_mindmap_code,
+            commands::native_clipboard::encode_native_clipboard,
+            commands::native_clipboard::decode_native_clipboard,
+            commands::clipboard_graph::capture_clipboard_selection,
+            commands::clipboard_graph::plan_clipboard_paste,
+            commands::clipboard_graph::parse_clipboard_forest,
+            mindmap_clipboard::write_mindmap_clipboard,
+            mindmap_clipboard::read_mindmap_clipboard,
+            commands::mindmap::get_live_code_templates,
             workspace_actions::import_quickstart_tutorial,
             workspace_actions::inspect_backup_with_digest,
             workspace_actions::restore_backup_if_package,
             workspace_actions::reorganize_document,
+            workspace_actions::organizer::prepare_organizer_source,
+            workspace_actions::organizer::close_organizer_source,
+            workspace_actions::organizer::apply_organizer_batch,
             workspace_actions::set_study_graph_layout,
             workspace_actions::make_mindmap_showcase,
             workspace_actions::get_review_ui_state,
@@ -270,48 +159,61 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             workspace_actions::create_manual_review_card,
             workspace_actions::rename_review_deck,
             workspace_actions::generate_review_deck,
+            workspace_actions::refresh_existing_review_questions,
             workspace_actions::export_review_package,
+            workspace_actions::export_open_package,
             workspace_actions::export_study_outline_configured,
             workspace_actions::create_workbook_file,
             workspace_actions::create_workbook_replay_json,
             workspace_actions::create_outline_json,
             workspace_actions::create_workbook_archive,
-            commands::list_flashcards,
-            commands::sync_study_flashcards,
-            commands::preview_flashcard_ratings,
-            commands::rate_flashcard,
-            commands::update_flashcard,
-            commands::get_review_stats,
-            commands::list_library_categories,
-            commands::create_library_category,
-            commands::apply_library_category_assignments,
-            commands::list_review_logs,
-            commands::acknowledge_review_ui,
-            commands::search_library,
-            commands::list_versions,
-            commands::save_version,
-            commands::preview_version,
-            commands::restore_version,
-            commands::delete_version,
-            commands::get_version_storage,
-            commands::compact_versions,
-            commands::export_backup,
-            commands::inspect_backup,
-            commands::restore_backup,
-            commands::list_backups,
-            commands::get_backup_schedule,
-            commands::save_backup_schedule,
-            commands::export_study_file,
-            commands::import_package_file,
-            commands::import_notebook_file,
-            commands::export_notebook_file,
-            commands::export_document_pdf,
-            commands::get_setting,
-            commands::set_setting,
-            commands::list_settings,
-            commands::read_media_base64,
+            commands::review::list_flashcards,
+            commands::review::sync_study_flashcards,
+            commands::review::preview_flashcard_ratings,
+            commands::review::rate_flashcard,
+            commands::review::update_flashcard,
+            commands::review::get_review_stats,
+            commands::library::list_library_categories,
+            commands::library::create_library_category,
+            commands::library::apply_library_category_assignments,
+            commands::review::list_review_logs,
+            commands::review::acknowledge_review_ui,
+            commands::library::search_library,
+            commands::omni_search::search_omni,
+            commands::archive::list_versions,
+            commands::archive::save_version,
+            commands::archive::preview_version,
+            commands::archive::restore_version,
+            commands::archive::delete_version,
+            commands::archive::get_version_storage,
+            commands::archive::compact_versions,
+            commands::archive::export_backup,
+            commands::archive::inspect_backup,
+            commands::archive::restore_backup,
+            commands::archive::list_backups,
+            commands::archive::get_backup_schedule,
+            commands::archive::save_backup_schedule,
+            commands::archive::export_study_file,
+            commands::archive::import_package_file,
+            commands::archive::import_notebook_file,
+            commands::archive::export_notebook_file,
+            commands::archive::export_document_pdf,
+            commands::settings::get_setting,
+            commands::settings::set_setting,
+            commands::settings::list_settings,
+            commands::reader::read_media_base64,
         ]);
-    builder.manage(mode).manage(menu_context::MenuContext::default()).invoke_handler(move |invoke| {
+    builder.manage(mode).manage(menu_context::MenuContext::default())
+        .manage(commands::toc_edit::TocEditSessions::default())
+        .manage(fold_export::FoldExportJobs::default())
+        .manage(system_accent::SystemAccentObservers::default())
+        .manage(presentation::ControlListener::default())
+        .on_page_load(fold_export::page_load)
+        .on_window_event(|window, event| {
+            fold_export::on_window_event(window, event);
+            system_accent::on_window_event(window, event);
+        })
+        .invoke_handler(move |invoke| {
         if hidden && invoke.message.command() == "research_web" {
             if let tauri::ipc::InvokeBody::Json(args) = invoke.message.payload() {
                 if args["action"].as_str() == Some("print") {
@@ -338,6 +240,9 @@ pub fn run() {
 
 fn run_desktop() -> anyhow::Result<i32> {
     let mut launch = headless::Launch::read()?;
+    // Warm the existing PDF owner while the library loads; actual PDF work still verifies it.
+    let _ = std::thread::Builder::new().name("aexus-pdfium-warmup".into())
+        .spawn(aexus_core::pdf_engine::pdfium_available);
     let db = AexusDatabase::open(&launch.database)?;
     if !launch.headless && launch.explicit_database && std::env::var("AEXUS_READER_DEMO").as_deref() == Ok("1") {
         seed_demo_workspace_if_empty(&db)?;
@@ -354,13 +259,18 @@ fn run_desktop() -> anyhow::Result<i32> {
     };
     let builder = routed_builder(db, launch.endpoint.take(), mode, profile.as_ref().map(|dir| dir.path().to_owned()));
     #[cfg(target_os = "macos")]
-    let builder = if hidden { builder.activate_ignoring_other_apps(false) } else { builder };
+    let builder = if hidden {
+        builder.activate_ignoring_other_apps(false).enable_macos_default_menu(false)
+    } else {
+        builder
+    };
     let app = builder.build(context)?;
     #[cfg(target_os = "macos")]
     let app = {
         let mut app = app;
         if hidden {
             app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+            headless::prohibit_activation_before_windows()?;
         }
         app
     };
@@ -369,11 +279,17 @@ fn run_desktop() -> anyhow::Result<i32> {
     let code = app.run_return(move |handle, event| {
         if hidden && matches!(event, tauri::RunEvent::Ready) {
             if let Err(error) = headless::verify_hidden(handle) {
-                eprintln!("Aexus Reader: {error:#}");
+                eprintln!("Aexus Reader: phase=Ready: {error:#}");
                 handle.exit(2);
             }
         }
         if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(accents) = handle.try_state::<system_accent::SystemAccentObservers>() {
+                accents.shutdown();
+            }
+            if let Some(jobs) = handle.try_state::<fold_export::FoldExportJobs>() {
+                jobs.cancel_all();
+            }
             if let Some(host) = handle.try_state::<Arc<aexus_core::presentation::PresentationHost>>() {
                 host.begin_shutdown();
             }
@@ -405,7 +321,7 @@ fn routed_builder(
             if !headless {
                 backup_timer::install(app)?;
                 let language = aexus_core::PreferenceCatalog::get(&app.state::<AppState>().db, "language")?.unwrap_or_else(|| "zh-CN".into());
-                app.set_menu(build_native_menu(app.handle(), &language)?)?;
+                install_native_menu(app.handle(), &language)?;
             }
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
@@ -418,8 +334,23 @@ fn routed_builder(
             Ok(())
         })
         .on_menu_event(|app, event| {
-            let id = event.id().as_ref().to_string();
-            let _ = app.emit("aexus://menu", id);
+            let id: &str = event.id().as_ref();
+            if id == "window.minimize" {
+                if let Some(window) = app.webview_windows().into_values().find(|w| w.is_focused().unwrap_or(false)) {
+                    if let Err(error) = window.minimize() { eprintln!("Could not minimize window: {error}"); }
+                }
+                return;
+            }
+            if id.starts_with("study.split.") || id.starts_with("review.algorithm.") {
+                // Check items toggle themselves before the workspace commits the choice.
+                if let Some(menu) = app.menu() {
+                    if let Err(error) = menu_context::apply_current(&menu) {
+                        eprintln!("Could not refresh menu checks: {error}");
+                    }
+                }
+            }
+            let command = if id == "file.export_document_pdf" { "export.pdf" } else { id };
+            let _ = app.emit("aexus://menu", command);
         })
         .manage(AppState { db: Arc::new(db) })
 }

@@ -1,8 +1,9 @@
 import type { CSSProperties } from "react";
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { marked } from "marked";
 import katex from "katex";
 import "katex/dist/katex.min.css";
+import { alignEpubBaselines } from "./epubTextMetrics";
 import type { ParsedEpub } from "../../types/aexus";
 
 const allowed = new Set("p div span article section header footer main aside blockquote h1 h2 h3 h4 h5 h6 br hr strong b em i s del ins sup sub small u pre code ol ul li dl dt dd table thead tbody tfoot tr th td caption figure figcaption img a ruby rt kbd mark".split(" "));
@@ -43,6 +44,17 @@ function articleHTML(source: string, markdown: boolean) {
     from.childNodes.forEach(child=>copy(child,out??to));
   }
   inert.content.childNodes.forEach(child=>copy(child,root));
+  // EPUB blockquotes often contain inline text directly. Give that text a line
+  // box so native leading and paragraph metrics also apply to those quotes.
+  if(!markdown) for(const quote of root.querySelectorAll("blockquote")) {
+    if(!Array.from(quote.children).some(child=>/^(P|DIV|SECTION|BLOCKQUOTE|UL|OL|TABLE|PRE|H[1-6])$/.test(child.tagName))) {
+      const paragraph=document.createElement("p");while(quote.firstChild)paragraph.append(quote.firstChild);quote.append(paragraph);
+    }
+  }
+  if(!markdown) for(const paragraph of root.querySelectorAll("p,li")) {
+    const text=paragraph.textContent??"";
+    if(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)&&/[A-Za-z]/.test(text)) paragraph.setAttribute("data-reader-mixed-script","true");
+  }
   return root.innerHTML;
 }
 function anchorID(fragment?:string){
@@ -50,10 +62,21 @@ function anchorID(fragment?:string){
   try{return decodeURIComponent(fragment);}catch{return fragment;}
 }
 export function ReaderArticle({source,markdown,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,chapters,index,onNavigate}:{source:string;markdown:boolean;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void}){
+  const article=useRef<HTMLElement>(null);
   const html=useMemo(()=>articleHTML(source,markdown),[source,markdown]);
-  const faces:Record<string,string>={system:"system-ui,sans-serif",serif:"Georgia,serif",sans:"system-ui,sans-serif",rounded:"ui-rounded,system-ui,sans-serif",monospaced:"ui-monospace,monospace"};
-  const style={fontSize,lineHeight,fontFamily:faces[family]??faces.system,padding:margin===undefined?undefined:Math.max(16,Math.min(100,margin)),textAlign:justified?"justify":"start","--ar-paragraph-spacing":Math.max(0,Math.min(2,paragraphSpacing))+"em"} as CSSProperties;
-  return <article className="ar-reader-article" style={style} onClick={e=>{
+  const faces:Record<string,string>={system:"-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif",serif:"ui-serif,Georgia,serif",sans:"Helvetica Neue,Arial,sans-serif",rounded:"ui-rounded,system-ui,sans-serif",monospaced:"ui-monospace,SFMono-Regular,Consolas,monospace"};
+  const inset=Math.max(16,Math.min(100,margin??52));
+  // TextKit's default 16 pt system font has an 18 pt line fragment before its
+  // user line-spacing multiplier. Keep that baseline separate from CSS font size.
+  const style={fontSize,lineHeight:markdown?lineHeight:lineHeight*1.125,fontFamily:faces[family]??faces.system,padding:markdown?(margin===undefined?undefined:inset):undefined,textAlign:justified?"justify":"start",
+    "--ar-text-size":fontSize+"px","--ar-inline-inset":inset+"px","--ar-block-inset":Math.max(24,Math.min(56,inset*.8))+"px","--ar-paragraph-spacing":Math.max(0,Math.min(2,paragraphSpacing))+"em","--ar-paragraph-space-px":fontSize*Math.max(0,Math.min(2,paragraphSpacing))+"px"} as CSSProperties;
+  useLayoutEffect(()=>{
+    if(markdown)return;
+    let alive=true;
+    const align=()=>{if(alive&&article.current)alignEpubBaselines(article.current,fontSize,lineHeight,family);};
+    align();void document.fonts.ready.then(align);return()=>{alive=false;};
+  },[html,markdown,fontSize,lineHeight,family]);
+  return <article ref={article} className={"ar-reader-article"+(markdown?"":" ar-epub-article")} style={style} onClick={e=>{
     const link=(e.target as Element).closest<HTMLElement>("[data-reader-href]");
     if(!link)return;e.preventDefault();
     const target=link.dataset.readerChapter;if(target!==undefined&&chapters){const section=Number(target);if(Number.isSafeInteger(section)&&section>=0&&section<chapters.length)onNavigate(section,anchorID(link.dataset.readerFragment));return;}

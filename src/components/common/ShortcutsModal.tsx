@@ -1,31 +1,10 @@
-import { useState } from "react";
-import { Command, Search, X } from "lucide-react";
-import { useAexusStore } from "../../store/useAexusStore";
+import { Fragment, useRef, useState } from "react";
+import { ReaderGlyph } from "./ReaderGlyph";
+import { useAexusStore, useAexusFields } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
 import { CommonDialog } from "./CommonDialog";
-
-const groups = [
-  { title: ["全局与导航", "Navigation"], entries: [
-    ["全库闪搜", "Search the library", "Mod+K / Mod+Shift+F"], ["快捷键指南", "Keyboard shortcuts", "Mod+/"],
-    ["文档 / 学习集 / 复习", "Documents / study sets / review", "Mod+1–3"],
-    ["版本库 / 备份与恢复", "Versions / backups", "Mod+4–5"],
-    ["显示或隐藏侧栏", "Toggle sidebar", "Mod+\\"], ["切换界面主题", "Cycle appearance", "Mod+Shift+T"],
-    ["新建学习集", "New study set", "Mod+N"], ["新建文件夹", "New folder", "Mod+Shift+N"],
-    ["导入文档", "Import documents", "Mod+O"],
-  ] },
-  { title: ["全库闪搜", "Search"], entries: [
-    ["选择上一项 / 下一项", "Select previous / next result", "↑ / ↓"], ["打开选中结果", "Open selected result", "Enter"],
-    ["切换结果预览", "Toggle result preview", "Mod+Enter"], ["切换结果分组", "Cycle result categories", "Ctrl+Tab"],
-    ["关闭预览或搜索", "Close preview or search", "Esc"],
-  ] },
-  { title: ["脑图编辑", "Mind map"], entries: [
-    ["格式检查器", "Format inspector", "Mod+Alt+I"], ["新增子主题", "Insert child topic", "Tab"], ["新增同级主题", "Insert sibling topic", "Enter"],
-    ["撤销编辑", "Undo edit", "Mod+Z"], ["重做编辑", "Redo edit", "Mod+Shift+Z"],
-  ] },
-  { title: ["复习", "Review"], entries: [
-    ["揭示答案", "Reveal answer", "Space"], ["重来 / 困难 / 良好 / 简单", "Again / hard / good / easy", "1–4"],
-  ] },
-] as const;
+import { SHORTCUT_GROUPS, shortcutKeyLabel } from "./ShortcutCatalog";
+import "./ShortcutsModal.css";
 
 export function ShortcutsModal() {
   const open = useAexusStore(state => state.showShortcuts);
@@ -33,35 +12,92 @@ export function ShortcutsModal() {
 }
 
 function ShortcutPanel() {
-  const { platform, setShowShortcuts } = useAexusStore();
+  const { platform, setShowShortcuts, setShowOmniSearch } = useAexusFields("platform", "setShowShortcuts", "setShowOmniSearch");
   const t = useText();
+  const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState(-1);
+  const [category, setCategory] = useState<string | null>(null);
   const mac = platform === "macos" || platform === "darwin";
-  const title = t("快捷键指南", "Keyboard shortcuts");
-  const keyLabel = (keys: string) => mac ? keys.replace(/Mod\+/g, "⌘").replace(/Shift\+/g, "⇧").replace(/Alt\+/g, "⌥").replace(/Enter/g, "↵") : keys.replace(/Mod/g, "Ctrl");
-  const low = query.trim().toLowerCase();
-  const visible = groups.map((group, i) => ({
-    title: t(group.title[0], group.title[1]),
-    items: group.entries.filter(([zh, en, keys]) => (category === -1 || category === i) &&
-      [zh, en, keys, keyLabel(keys), ...group.title].join(" ").toLowerCase().includes(low)),
-  })).filter(group => group.items.length);
-  return <CommonDialog variant="shortcuts" title={title} onDismiss={() => setShowShortcuts(false)}>
-    <header className="ax-head"><Command size={17}/><h2>{title}</h2>
-      <label className="ax-find"><Search size={14}/><input autoFocus type="search" value={query} aria-label={t("搜索快捷键", "Search shortcuts")}
-        placeholder={t("搜索快捷键…", "Search shortcuts…")} onChange={e => setQuery(e.target.value)} /></label>
-      <button className="ax-icon" aria-label={t("关闭", "Close")} onClick={() => setShowShortcuts(false)}><X size={15}/></button>
+  const close = () => setShowShortcuts(false);
+  const keyLabel = (keys: string) => shortcutKeyLabel(keys, mac);
+  const needle = query.trim().toLocaleLowerCase();
+  const visible = SHORTCUT_GROUPS.filter(group => category === null || category === group.id).map(group => ({
+    ...group,
+    entries: group.entries.map(entry => ({
+      ...entry,
+      detail: !mac && entry.windowsDetail ? entry.windowsDetail : entry.detail,
+    })).filter(entry => [entry.title, entry.detail, group.title, entry.keys, keyLabel(entry.keys)]
+      .flat().join(" ").toLocaleLowerCase().includes(needle)),
+  })).filter(group => group.entries.length);
+  const total = SHORTCUT_GROUPS.reduce((sum, group) => sum + group.entries.length, 0);
+  const clear = () => { setQuery(""); input.current?.focus(); };
+
+  return <CommonDialog variant="shortcuts" title={t("快捷键指南", "Keyboard shortcuts")} onDismiss={close}
+    onKeyDown={event => {
+      if (event.defaultPrevented) return;
+      const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      const key = event.key.toLowerCase();
+      if (!modifier || event.altKey || !(!event.shiftKey && (key === "/" || key === "k") || event.shiftKey && key === "f")) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      if (key === "/") close(); else setShowOmniSearch(true);
+    }}>
+    <header className="ax-head">
+      <ReaderGlyph kind="command" size={18}/>
+      <h2>{t("快捷键", "Keyboard shortcuts")}</h2>
+      <label className="ax-shortcut-search">
+        <ReaderGlyph kind="search" size={14.5}/>
+        <input ref={input} autoFocus type="search" value={query}
+          aria-label={t("搜索快捷键", "Search shortcuts")}
+          placeholder={t("搜索快捷键…", "Search shortcuts…")}
+          onChange={event => setQuery(event.target.value)}/>
+        {query && <button type="button" className="ax-shortcut-clear" aria-label={t("清空搜索", "Clear search")} onClick={clear}>
+          <ReaderGlyph kind="close" size={10.5}/>
+        </button>}
+      </label>
+      <button className="ax-icon ax-shortcut-close" aria-label={t("关闭快捷键指南", "Close keyboard shortcuts")} onClick={close}>
+        <ReaderGlyph kind="close" size={13.5}/>
+      </button>
     </header>
-    <div className="ax-filters"><div className="ax-pills"><button aria-pressed={category < 0} onClick={() => setCategory(-1)}>{t("全部", "All")}</button>
-      {groups.map((g, i) => <button aria-pressed={category === i} key={g.title[1]} onClick={() => setCategory(i)}>{t(g.title[0], g.title[1])}</button>)}
-    </div></div>
-    <div className="ax-results ax-shortcut-list">
-      {visible.map(group => <section key={group.title}><h3>{group.title}<small>{group.items.length}</small></h3>
-        {group.items.map(([zh, en, keys]) => <div className="ax-shortcut-row" key={en}><span>{t(zh, en)}</span><kbd>{keyLabel(keys)}</kbd></div>)}
-      </section>)}
-      {!visible.length && <div className="ax-empty"><Search size={24}/><p>{t("没有匹配的快捷键", "No matching shortcuts")}</p>
-        <button className="ax-link" onClick={() => { setQuery(""); setCategory(-1); }}>{t("重置筛选", "Clear filters")}</button></div>}
+    <div className="ax-filters">
+      <div className="ax-pills" role="group" aria-label={t("快捷键分类", "Shortcut categories")}>
+        <button aria-pressed={category === null} onClick={() => setCategory(null)}>{t("全部", "All")}</button>
+        {SHORTCUT_GROUPS.map(group => <button aria-pressed={category === group.id} key={group.id}
+          onClick={() => setCategory(group.id)}
+          onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })}>
+          {t(...group.title)}
+        </button>)}
+      </div>
     </div>
-    <footer className="ax-foot"><span>{visible.reduce((sum, group) => sum + group.items.length, 0)} {t("项", "shortcuts")}</span><span>Esc　{t("关闭", "Close")}</span></footer>
+    <div className="ax-shortcuts-body">
+      <div className="ax-results ax-shortcut-list">
+        {visible.map(group => <section key={group.id} aria-labelledby={"shortcut-group-" + group.id}>
+          <h3 id={"shortcut-group-" + group.id}>{t(...group.title)}<small>{group.entries.length}</small></h3>
+          {group.entries.map(entry => <div className="ax-shortcut-row" key={entry.id}>
+            <div className="ax-shortcut-copy">
+              <strong title={t(...entry.title)}>{t(...entry.title)}</strong>
+              <p>{t(...entry.detail)}</p>
+            </div>
+            <span className="ax-shortcut-keys">
+              {entry.keys.split(" / ").map((keys, index) => <Fragment key={keys}>
+                {index > 0 && <span aria-hidden="true">/</span>}
+                <kbd>{keyLabel(keys)}</kbd>
+              </Fragment>)}
+            </span>
+          </div>)}
+        </section>)}
+        {!visible.length && <div className="ax-empty">
+          <ReaderGlyph kind="search" size={22}/>
+          <strong>{t("未找到匹配的快捷键", "No matching shortcuts")}</strong>
+          <p>{t("可尝试输入功能名称（如“摘录”、“折叠”）或按键符号", "Try an action such as excerpt or collapse, or a key symbol")}</p>
+          <button className="ax-link" onClick={() => { setCategory(null); clear(); }}>{t("重置筛选", "Clear filters")}</button>
+        </div>}
+      </div>
+    </div>
+    <footer className="ax-foot">
+      <span className="ax-shortcut-hint"><kbd>{keyLabel("Mod+/")}</kbd><span>{t("打开或收起指南", "Open or close guide")}</span></span>
+      <span className="ax-shortcut-hint"><kbd>ESC</kbd><span>{t("关闭面板", "Close panel")}</span></span>
+      <span className="ax-shortcut-total">{total} {t("项", "shortcuts")}</span>
+    </footer>
   </CommonDialog>;
 }

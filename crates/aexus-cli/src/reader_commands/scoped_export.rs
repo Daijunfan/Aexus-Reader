@@ -1,7 +1,7 @@
 //! Scoped workbook exports share the native selection rules and the interactive renderer.
 use super::*;
 use aexus_mind::{Sheet, SvgExportOptions};
-use std::path::Path;
+use aexus_core::exporters::{checked_export_path, write_export_bytes, ExportTarget};
 
 #[derive(clap::Args)]
 pub(super) struct Scope {
@@ -48,7 +48,6 @@ pub(super) fn text(db: &AexusDatabase, out: &Output, args: Text, kind: &str) -> 
         doc.is_some() || study.is_some(),
         "choose --studyset or --doc"
     );
-    protect_output(db, &scope.out)?;
     let report = aexus_core::exporters::export_study_outline_scoped(
         db,
         study.as_deref().unwrap_or(""),
@@ -63,33 +62,22 @@ pub(super) fn text(db: &AexusDatabase, out: &Output, args: Text, kind: &str) -> 
     })
 }
 
-fn trimmed(topic: &Topic, selected: &HashSet<String>) -> Topic {
-    let mut t = topic.clone();
-    t.children = topic
-        .children
-        .iter()
-        .filter(|c| selected.contains(&c.id))
-        .map(|c| trimmed(c, selected))
-        .collect();
-    if !t.children.is_empty() {
-        t.collapsed = false;
-    }
-    t
-}
-fn gather(
-    topic: &Topic,
-    selected: &HashSet<String>,
-    parent_selected: bool,
-    heads: &mut Vec<Topic>,
-) {
+// Reserve each selected head in preorder. Detached descendants may be discovered
+// before that head is complete, so emitting at the end would reorder independent roots.
+fn select_tree(mut topic: Topic, selected: &HashSet<String>, parent_selected: bool,
+    heads: &mut Vec<Option<Topic>>) -> Option<Topic> {
     let chosen = selected.contains(&topic.id);
-    if chosen && !parent_selected {
-        heads.push(trimmed(topic, selected));
-    }
-    for c in &topic.children {
-        gather(c, selected, chosen, heads);
-    }
+    let head = (chosen && !parent_selected).then(|| {
+        heads.push(None);
+        heads.len() - 1
+    });
+    topic.children = std::mem::take(&mut topic.children).into_iter()
+        .filter_map(|c| select_tree(c, selected, chosen, heads)).collect();
+    if !chosen { return None; }
+    if !topic.children.is_empty() { topic.collapsed = false; }
+    if let Some(index) = head { heads[index] = Some(topic); None } else { Some(topic) }
 }
+
 fn project(mut book: Workbook, root: Option<&str>, selection: &[String]) -> Result<Workbook> {
     if root.is_none() && selection.is_empty() {
         return Ok(book);
@@ -102,22 +90,18 @@ fn project(mut book: Workbook, root: Option<&str>, selection: &[String]) -> Resu
         .map(|s| resolve_topic(&book, s).map(|x| x.1))
         .collect::<Result<HashSet<String>>>()?;
     let project_sheet = |mut sheet: Sheet| {
-        let forest: Vec<&Topic> = if let Some(id) = &branch {
-            vec![sheet.find(id)?]
-        } else {
-            std::iter::once(&sheet.root)
-                .chain(&sheet.floating)
-                .collect()
+        let mut trees = std::iter::once(sheet.root).chain(std::mem::take(&mut sheet.floating));
+        let forest: Vec<_> = match &branch {
+            Some(id) => vec![trees.find_map(|mut tree| {
+                if tree.id.eq_ignore_ascii_case(id) { Some(tree) } else { tree.remove_child(id) }
+            })?],
+            None => trees.collect(),
         };
-        let mut heads = Vec::new();
-        for t in forest {
-            if selected.is_empty() {
-                heads.push(t.clone())
-            } else {
-                gather(t, &selected, false, &mut heads)
-            }
-        }
-        let mut heads = heads.into_iter();
+        let mut heads = if selected.is_empty() { forest } else {
+            let mut heads = Vec::new();
+            for tree in forest { let _ = select_tree(tree, &selected, false, &mut heads); }
+            heads.into_iter().flatten().collect()
+        }.into_iter();
         let mut root = heads.next()?;
         root.position = None;
         if Some(&root.id) == branch.as_ref() {
@@ -240,40 +224,8 @@ pub(super) fn image(db: &AexusDatabase, out: &Output, args: Image, kind: &str) -
         svg.into_bytes()
     };
     let path = scope.out;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    protect_output(db, &path)?;
-    let mut stage = tempfile::NamedTempFile::new_in(parent)?;
-    stage.write_all(&bytes)?;
-    stage.as_file().sync_all()?;
-    stage.persist(&path)?;
-    let report = json!({"ok":true,"format":kind,"studySetID":study.id,"studySetTitle":study.title,"out":path,"outputPath":path,"byteSize":bytes.len(),"itemCount":all_topics(&book).len(),"sheetCount":book.sheets.len()});
+    checked_export_path(db, &path, ExportTarget::External)?;
+    write_export_bytes(&path, &bytes)?;
+    let report = json!({"ok":true,"format":kind,"studySetID":study.id,"studySetTitle":study.title,"out":path,"outputPath":path,"byteSize":bytes.len(),"itemCount":all_topics(&book).count(),"sheetCount":book.sheets.len()});
     out.emit(&report, || format!("Exported {kind} to {}", path.display()))
-}
-
-fn protect_output(db: &AexusDatabase, path: &Path) -> Result<()> {
-    if let Ok(real) = path.canonicalize() {
-        let protected = [
-            db.managed_documents_dir(),
-            db.media_dir(),
-            db.db_path.clone(),
-        ];
-        anyhow::ensure!(
-            !protected
-                .iter()
-                .filter_map(|p| p.canonicalize().ok())
-                .any(|p| real.starts_with(p)),
-            "output would replace library data"
-        );
-        for doc in db.list_documents(true)? {
-            anyhow::ensure!(
-                Path::new(&doc.file_path).canonicalize().ok().as_ref() != Some(&real),
-                "output would replace a source document"
-            );
-        }
-    }
-    Ok(())
 }

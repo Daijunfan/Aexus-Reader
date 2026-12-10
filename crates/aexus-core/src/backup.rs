@@ -70,20 +70,24 @@ mod snapshot;
 pub use snapshot::clone_library_for_snapshot;
 pub use active::{apply_active_restore, preview_active_restore, ActiveRestoreMode, ActiveRestorePreview, ActiveRestoreReport};
 
+fn normalized_backup_path(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("aexusbackup"))
+    {
+        path.to_owned()
+    } else {
+        path.with_extension("aexusbackup")
+    }
+}
+
 pub fn export_library_backup(
     db: &AexusDatabase,
     mode: LibraryBackupMode,
     out_bundle_path: &Path,
 ) -> Result<BackupManifest> {
-    let path = if out_bundle_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("aexusbackup"))
-    {
-        out_bundle_path.to_owned()
-    } else {
-        out_bundle_path.with_extension("aexusbackup")
-    };
+    let path = normalized_backup_path(out_bundle_path);
     let final_path = package::destination(&path)?;
     let root = db.storage_root();
     let root = std::fs::canonicalize(if root.as_os_str().is_empty() {
@@ -210,6 +214,6 @@ pub fn list_backup_history(folder: &Path) -> Result<Vec<(PathBuf, BackupManifest
 
 mod schedule;
 pub use schedule::{
-    backup_schedule_status, load_backup_schedule, record_backup_success, run_due_backup,
+    backup_schedule_status, export_manual_backup, load_backup_schedule, record_backup_success, run_due_backup,
     save_backup_schedule, BackupRun,
 };

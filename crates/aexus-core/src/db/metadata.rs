@@ -2,25 +2,34 @@ use super::*;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-fn document(conn: &Connection, id: &str) -> Result<AexusDocument> {
-    let raw: String = conn.query_row("SELECT payload_json FROM documents WHERE id=?", [id], |row| row.get(0))
-        .optional()?.context("document not found")?;
-    Ok(serde_json::from_str(&raw)?)
+/// Native shelf counts use excerpts first, otherwise all persisted nodes minus the study root.
+pub(super) fn document_card_counts(conn: &Connection) -> Result<HashMap<String, usize>> {
+    let mut query = conn.prepare_cached("WITH live AS (
+        SELECT id, coalesce(json_extract(payload_json,'$.activeDocumentID'),
+            json_extract(payload_json,'$.documentIDs[0]')) AS document_id
+        FROM study_sets WHERE is_trashed=0
+    ), captures AS (
+        SELECT e.study_set_id, json_extract(e.payload_json,'$.documentID') AS document_id, count(*) AS total
+        FROM excerpts e JOIN live s ON s.id=e.study_set_id
+        GROUP BY e.study_set_id, json_extract(e.payload_json,'$.documentID')
+    ), counts AS (
+        SELECT document_id, total FROM captures
+        UNION ALL
+        SELECT s.document_id, count(*)-1 FROM live s JOIN mindmap_nodes n ON n.study_set_id=s.id
+        WHERE s.document_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM captures e WHERE e.study_set_id=s.id)
+        GROUP BY s.id, s.document_id HAVING count(*)>1
+    )
+    SELECT document_id, sum(total) FROM counts GROUP BY document_id")?;
+    let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<HashMap<_,_>>>()?)
 }
 
-pub(super) fn retitle_pages(conn: &Connection, id: &str, title: &str) -> Result<()> {
-    for table in ["aexus_fts", "margin_fts"] {
-        if table == "margin_fts" && !conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='margin_fts')", [], |row| row.get::<_,bool>(0),
-        )? { continue; }
-        // Scope by ownership as well as kind: user OCR excerpts also use ocrText.
-        conn.execute(&format!("UPDATE {table} SET title=?1 || CASE entity_kind WHEN 'documentPage' THEN ' · P.' ELSE ' · OCR P.' END || (page_index+1)
-            WHERE document_id=?2 AND coalesce(study_set_id,'')='' AND
-            ((entity_kind='documentPage' AND entity_id IN (document_id||'#p'||page_index,document_id||':p'||page_index))
-            OR (entity_kind='ocrText' AND entity_id=document_id||'#ocr'||page_index))"), params![title,id])?;
-    }
-    Ok(())
+fn document(conn: &Connection, id: &str) -> Result<AexusDocument> {
+    single_payload(conn, "SELECT payload_json FROM documents WHERE id=?1", id)?.context("document not found")
 }
+
+pub(super) use super::page_titles::retitle_pages;
 
 fn patch_tags(existing: &[String], replace: Option<&[String]>, remove: &[String], add: &[String]) -> Vec<String> {
     fn token(raw: &str) -> &str { raw.strip_prefix('#').unwrap_or(raw).trim() }

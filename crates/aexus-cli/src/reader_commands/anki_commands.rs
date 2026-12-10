@@ -100,55 +100,31 @@ fn piped_study() -> Result<String> {
 }
 
 fn scoped_topic(book: &Workbook, raw: &str) -> Result<String> {
-    let topics = all_topics(book);
-    let aliases = |t: &Topic| {
-        [
-            Some(t.id.as_str()),
-            t.foreign_id.as_deref(),
-            t.extras
-                .get("aexus.margin.legacyNodeID")
-                .and_then(Value::as_str),
-        ]
-        .into_iter()
-        .flatten()
-        .map(str::to_owned)
-        .collect::<Vec<_>>()
-    };
-    let source = |t: &Topic| {
-        t.extras
-            .get("aexus.margin.legacyNodeID")
-            .and_then(Value::as_str)
-            .unwrap_or(&t.id)
-            .to_owned()
-    };
+    use super::graph_dispatch::{id_prefix, matching_topic, TopicMatch};
     let raw = nonempty(raw, "node selector")?;
-    let exact = topics
-        .iter()
-        .filter(|(_, t)| aliases(t).iter().any(|id| id.eq_ignore_ascii_case(raw)))
-        .collect::<Vec<_>>();
-    if exact.len() == 1 {
-        return Ok(source(exact[0].1));
-    }
-    ensure!(exact.is_empty(), "Ambiguous node {raw}");
     let lower = raw.to_lowercase();
-    let by_prefix = topics
-        .iter()
-        .filter(|(_, t)| {
-            aliases(t)
-                .iter()
-                .any(|id| id.to_lowercase().starts_with(&lower))
-        })
-        .collect::<Vec<_>>();
-    let hits = if by_prefix.is_empty() {
-        topics
-            .iter()
-            .filter(|(_, t)| t.title.eq_ignore_ascii_case(raw))
-            .collect()
-    } else {
-        by_prefix
-    };
-    ensure!(hits.len() == 1, "Missing or ambiguous node {raw}");
-    Ok(source(hits[0].1))
+    let hit = matching_topic(book, |topic| {
+        if excerpt_merge::aliases(topic).any(|id| id.eq_ignore_ascii_case(raw)) {
+            Some(0)
+        } else if excerpt_merge::aliases(topic).any(|id| {
+            if id.is_ascii() {
+                id_prefix(id, &lower)
+            } else {
+                id.to_lowercase().starts_with(&lower)
+            }
+        }) {
+            Some(1)
+        } else if topic.title.eq_ignore_ascii_case(raw) {
+            Some(2)
+        } else {
+            None
+        }
+    });
+    match hit {
+        TopicMatch::Unique(_, topic) => Ok(excerpt_merge::row_key(topic).to_owned()),
+        TopicMatch::Ambiguous(0) => anyhow::bail!("Ambiguous node {raw}"),
+        _ => anyhow::bail!("Missing or ambiguous node {raw}"),
+    }
 }
 
 #[derive(clap::Args)]

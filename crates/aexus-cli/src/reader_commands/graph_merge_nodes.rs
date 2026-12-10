@@ -111,11 +111,9 @@ pub(super) fn delete(c: &Connection, g: &mut Graph, token: &str, cascade: bool) 
         let k = g.resolve(id)?;
         aliases.extend(ex::aliases(g.get(&k)?).map(str::to_owned));
     }
-    if !cascade {
-        if scope::owned(g, &k)?.is_some() {
-            scope::child_sheet(g, &k, false)?;
-            k = g.resolve(&id)?;
-        }
+    if !cascade && scope::owned(g, &k)?.is_some() {
+        scope::child_sheet(g, &k, false)?;
+        k = g.resolve(&id)?;
     }
     let p = g.book.sheets[k.0].parent_of(&k.1);
     let index = if let Some(p) = &p {

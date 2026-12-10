@@ -1,9 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
-import { api } from "../../api/tauri";
 import { useAexusStore } from "../../store/useAexusStore";
-import { HIGHLIGHT_PALETTE, type StudySet, type Workbook } from "../../types/aexus";
+import { HIGHLIGHT_PALETTE, type Workbook } from "../../types/aexus";
 import { hasRichDraft, rawDetail, writeDetails } from "../study/StudyCardModel";
-import { withIdleStudy } from "../study/StudyControls";
 import type { StudyGraphLayoutStyle } from "./StudyGraphOptions";
 import { studySession } from "./WorkbookSession";
 import { entries } from "./workbookEditing";
@@ -30,28 +27,6 @@ async function prepareStudyAction(study:string,owner:InputOwner) {
     hasRichDraft(useAexusStore.getState().dbPath,study)||shell.querySelector(".gs-editor,.mm-tree-text input,.ma-dialog[open],[data-workbook-editing=true]"))
     throw new Error("The current workbook has an uncommitted edit");
   return {shell,session,before,book};
-}
-
-export async function restyleStudyMap(study:string,style:string,owner:InputOwner & {reload():Promise<unknown>}):Promise<void> {
-  if(!isStudyLayoutStyle(style))throw new Error("Unknown study map layout");
-  const {shell,session,before,book}=await prepareStudyAction(study,owner);
-  await withIdleStudy(study,async checkQueue=>{
-    const old=(await api.listStudySets()).find(s=>s.id===study&&!s.isTrashed);
-    checkQueue();
-    if(!old||activeStudyShell(study)!==shell||session.snapshot()!==before||owner.book()!==book)
-      throw new Error("The study changed before its layout could be saved");
-    const result=await invoke<{study:StudySet;revision:number}>("set_study_graph_layout",{
-      studySetId:study,expectedRevision:before.revision,expectedStyle:old.layoutStyle,style
-    });
-    if(result.study.id!==study||result.study.layoutStyle!==style||!Number.isSafeInteger(result.revision)||result.revision<=before.revision)
-      throw new Error("The stored study layout did not return its committed revision");
-    if(activeStudyShell(study)!==shell)throw new Error("The study changed while refreshing the map");
-    await owner.reload();
-    if(session.snapshot().revision!==result.revision)throw new Error("The workbook changed while loading the arranged map");
-    const saved=(await api.listStudySets()).find(s=>s.id===study&&!s.isTrashed);
-    if(!saved||saved.layoutStyle!==style)throw new Error("The saved study layout changed while the map was refreshing");
-    useAexusStore.setState(state=>({studySets:state.studySets.map(s=>s.id===study?{...s,layoutStyle:saved.layoutStyle}:s)}));
-  });
 }
 
 interface SelectionOwner extends InputOwner {

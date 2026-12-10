@@ -1,5 +1,6 @@
-import type { Sheet, SkeletonKey, Workbook } from "../../types/aexus";
-import { entries, fixedBoundaryRect, newSheet, newTopic, removeBranches, type Entry } from "./workbookEditing";
+import type { Sheet, Workbook } from "../../types/aexus";
+import { isSkeletonKey } from "../../types/mapSkeletons";
+import { entries, newSheet, newTopic, removeBranches, type Entry } from "./workbookEditing";
 import { canMergeSources, mergeSources } from "./SourceMerge";
 import { childSheetPlan, ownedSheets } from "./MapChildSheet";
 
@@ -20,14 +21,6 @@ export interface MapActionResult {
 type Active = {sheetId:string; ids:readonly string[]};
 type Args = Readonly<Record<string, string>>;
 type Theme = {id:string; nameZh:string; nameEn:string};
-
-const skeletons: Record<SkeletonKey, true> = {
-  mindmap:true, clockwise:true, counterclockwise:true, left:true, right:true, logic:true,
-  logicLeft:true, bracket:true, bracketLeft:true, organization:true, organizationUp:true,
-  tree:true, treeLeft:true, timelineHorizontal:true, timelineHorizontalUp:true,
-  timelineHorizontalDown:true, timelineVertical:true, fishboneLeft:true, fishboneRight:true,
-  matrix:true, matrixColumn:true, treeTable:true, treeTableVertical:true,
-};
 
 const parameters: Record<MapActionName, readonly string[]> = {
   child:["value"], sibling:["value"], parent:[], rename:["value"], delete:["topics"],
@@ -168,28 +161,9 @@ export function planMapAction(book: Workbook, active: Active, command: MapAction
     }
     case "delete": {
       if (!ids.some(id => id !== sheet.root.id)) throw new Error("Select a noncentral topic to delete");
-      const removed = new Set<string>();
-      for (const row of all) {
-        if (row.topic !== sheet.root && (keep.has(row.topic.id) || (row.parent && removed.has(row.parent.id)))) {
-          removed.add(row.topic.id);
-          if (ownedSheets(book,row.topic).length) throw new Error("This branch owns a child-map sheet; deleting it would orphan that sheet");
-        }
-      }
-      // Imported annotations may still contain unique legacy or foreign IDs.
-      const aliases = new Map<string, string | null>();
-      for (const {topic} of all) {
-        for (const alias of [topic.foreignID, topic.extras["aexus.margin.legacyNodeID"]]) {
-          if (typeof alias !== "string" || !alias || index.has(alias)) continue;
-          if (!aliases.has(alias) || aliases.get(alias) === topic.id) aliases.set(alias, topic.id);
-          else aliases.set(alias, null);
-        }
-      }
-      const gone = (id:string) => removed.has(aliases.get(id) ?? id);
-      removeBranches(sheet, ids);
-      sheet.relationships = sheet.relationships.filter(rel => !gone(rel.source) && !gone(rel.target));
-      for (const group of [...sheet.boundaries,...sheet.summaries]) group.topics = group.topics.filter(id => !gone(id));
-      sheet.boundaries = sheet.boundaries.filter(group => group.topics.length||!!fixedBoundaryRect(group));
-      sheet.summaries = sheet.summaries.filter(group => group.topics.length);
+      removeBranches(sheet, ids, all, topic => {
+        if (ownedSheets(book,topic).length) throw new Error("This branch owns a child-map sheet; deleting it would orphan that sheet");
+      });
       selection = [sheet.root.id];
       break;
     }
@@ -230,19 +204,17 @@ export function planMapAction(book: Workbook, active: Active, command: MapAction
     case "branch-skeleton":
     case "skeleton": {
       const value = required(args.value, "Skeleton");
-      const inherit = command === "branch-skeleton" && value === "inherit";
-      if (!inherit && !Object.hasOwn(skeletons,value)) throw new Error("Unknown skeleton");
-      const skeleton = value as SkeletonKey;
-      if (command === "map-skeleton" || (command === "skeleton" && (!ids.length || keep.has(sheet.root.id)))) {
+      const skeleton = isSkeletonKey(value) ? value : null;
+      if (!skeleton && !(command === "branch-skeleton" && value === "inherit")) throw new Error("Unknown skeleton");
+      if (skeleton && (command === "map-skeleton" || (command === "skeleton" && (!ids.length || keep.has(sheet.root.id))))) {
         changed = sheet.skeleton !== skeleton || sheet.root.skeleton != null;
         sheet.skeleton = skeleton;
         sheet.root.skeleton = null;
       } else {
         const branches = ordered.filter(id => id !== sheet.root.id);
         if (!branches.length) throw new Error("Select at least one noncentral branch");
-        const next = inherit ? null : skeleton;
-        changed = branches.some(id => (index.get(id)!.topic.skeleton ?? null) !== next);
-        for (const id of branches) index.get(id)!.topic.skeleton = next;
+        changed = branches.some(id => (index.get(id)!.topic.skeleton ?? null) !== skeleton);
+        for (const id of branches) index.get(id)!.topic.skeleton = skeleton;
       }
       break;
     }

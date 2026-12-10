@@ -1,4 +1,5 @@
 use super::{source_rows,topic_id};
+use crate::db::{excerpt_comments::row_id, GraphAnnotationEdit};
 use crate::models::{now_millis,CodableRect,MindMapFrame};
 use aexus_mind::{Boundary,Sheet,Workbook};
 use anyhow::{ensure,Context,Result};
@@ -91,25 +92,56 @@ pub(in crate::db) fn hydrate(conn:&Connection,study:&str,book:&mut Workbook)->Re
     Ok(())
 }
 
-fn member_bounds(sheet:&Sheet,boundary:&Boundary)->Result<CodableRect>{
-    let mut expanded=sheet.clone();
-    let mut stack=vec![&mut expanded.root];stack.extend(&mut expanded.floating);
-    while let Some(topic)=stack.pop(){topic.collapsed=false;stack.extend(&mut topic.children);}
-    let layout=aexus_mind::layout::compute_sheet_layout(&expanded,false);
-    let mut bounds:Option<(f64,f64,f64,f64)>=None;
-    for id in &boundary.topics{
-        let node=layout.nodes.iter().find(|n|n.id==*id).context("分组框成员没有布局")?;
-        bounds=Some(match bounds{
-            None=>(node.x,node.y,node.x+node.width,node.y+node.height),
-            Some((l,t,r,b))=>(l.min(node.x),t.min(node.y),r.max(node.x+node.width),b.max(node.y+node.height))
+fn expanded_rects(sheet: &Sheet) -> HashMap<String, [f64; 4]> {
+    let mut sheet = sheet.clone();
+    let mut stack = vec![&mut sheet.root];
+    stack.extend(&mut sheet.floating);
+    while let Some(topic) = stack.pop() {
+        topic.collapsed = false;
+        stack.extend(&mut topic.children);
+    }
+    let mut rects = HashMap::new();
+    for n in aexus_mind::layout::compute_sheet_layout(&sheet, false).nodes {
+        rects.entry(n.id).or_insert([n.x, n.y, n.width, n.height]);
+    }
+    rects
+}
+
+/// The reader uses expanded workbook layout. The CLI additionally prefers saved native coordinates.
+pub fn frame_member_rect(sheet: &Sheet, ids: &[String], native: Option<(&Connection, &str)>) -> Result<CodableRect> {
+    if ids.is_empty() {
+        return Ok(CodableRect { x:100., y:100., width:420., height:260., is_normalized:false });
+    }
+    let mut query = native.map(|(conn, study)| {
+        conn.prepare_cached("SELECT x,y,width,height FROM mindmap_nodes WHERE id=? AND study_set_id=?")
+            .map(|statement| (statement, study))
+    }).transpose()?;
+    let mut layout = None;
+    let mut bounds: Option<[f64; 4]> = None;
+    for id in ids {
+        let native = if let Some((statement, study)) = &mut query {
+            let topic = sheet.find(id).context("分组框成员不在所属工作表")?;
+            statement.query_row(params![row_id(topic), *study], |r| {
+                Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?])
+            }).optional()?
+        } else { None };
+        let [x, y, w, h] = match native {
+            Some(rect) => rect,
+            None => *layout.get_or_insert_with(|| expanded_rects(sheet)).get(id).context("分组框成员没有布局")?,
+        };
+        bounds = Some(match bounds {
+            Some([l,t,r,b]) => [l.min(x), t.min(y), r.max(x+w), b.max(y+h)],
+            None => [x, y, x+w, y+h],
         });
     }
-    let (l,t,r,b)=bounds.context("空分组框缺少画布坐标")?;
-    Ok(CodableRect{x:l-26.,y:t-32.,width:r-l+52.,height:b-t+64.,is_normalized:false})
+    let [l,t,r,b] = bounds.context("空分组框缺少画布坐标")?;
+    Ok(CodableRect { x:l-26., y:t-32., width:r-l+52., height:b-t+64., is_normalized:false })
 }
 fn tagged(b:&Boundary)->bool{[ROW,RECT,COLOR].iter().any(|key|b.native_fields.contains_key(*key))}
 
-pub(in crate::db) fn mirror(conn:&Connection,study:&str,before:Option<&Workbook>,after:&Workbook)->Result<()>{
+pub(in crate::db) fn mirror(
+    conn: &Connection, study: &str, before: Option<&Workbook>, after: &Workbook, edit: Option<GraphAnnotationEdit<'_>>,
+) -> Result<()> {
     let previous:HashMap<_,_>=before.into_iter().flat_map(|w|&w.sheets).flat_map(|s|s.boundaries.iter().filter(|b|tagged(b)).map(move|b|(row_key(b),(s,b)))).collect();
     let mut retained=HashSet::new();
     for sheet in &after.sheets{
@@ -121,7 +153,12 @@ pub(in crate::db) fn mirror(conn:&Connection,study:&str,before:Option<&Workbook>
             if previous.get(key).is_some_and(|(s,old)|*old==b&&s.extras.get("aexus.margin.childMapID").and_then(Value::as_str)==owner){continue;}
             let existing:Option<(String,String)>=conn.query_row("SELECT study_set_id,payload_json FROM mindmap_frames WHERE id=?",
                 [key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            let created_rect = match edit {
+                Some(GraphAnnotationEdit::CreateFrame(id, rect)) if id == key => Some(rect),
+                _ => None,
+            };
             let mut payload=if let Some((existing_study,raw))=existing{
+                ensure!(created_rect.is_none(), "分组框 ID 已存在");
                 ensure!(existing_study==study,"分组框已属于另一个学习集");
                 if before.is_none()&&after.metadata.contains_key(PROJECTED){continue;}
                 serde_json::from_str(&raw)?
@@ -129,15 +166,15 @@ pub(in crate::db) fn mirror(conn:&Connection,study:&str,before:Option<&Workbook>
             let mut members=Vec::new();
             for id in &b.topics{
                 let topic=sheet.find(id).context("分组框成员不在所属工作表")?;
-                members.push(topic.extras.get("aexus.margin.legacyNodeID").and_then(Value::as_str).unwrap_or(&topic.id));
+                members.push(row_id(topic));
             }
             let pinned=b.fixed_rect();
             ensure!(pinned.is_some()||!b.native_fields.contains_key(RECT),"分组框几何无效");
             let rect=if let Some([x,y,width,height])=pinned{CodableRect{x,y,width,height,is_normalized:false}}
-                else if b.topics.is_empty(){CodableRect{x:100.,y:100.,width:420.,height:260.,is_normalized:false}}
-                else if payload.get("nodeIDs")==Some(&json!(members)) && payload["rect"].is_object(){
+                else if let Some(rect)=created_rect{rect}
+                else if !members.is_empty() && payload.get("nodeIDs")==Some(&json!(members)) && payload["rect"].is_object(){
                     serde_json::from_value(payload["rect"].clone())?
-                }else{member_bounds(sheet,b)?};
+                }else{frame_member_rect(sheet,&b.topics,None)?};
             let index=b.native_fields.get(COLOR).and_then(Value::as_i64).or_else(||payload.get("colorIndex").and_then(Value::as_i64)).unwrap_or(7).clamp(0,15);
             payload["id"]=json!(key);payload["studySetID"]=json!(study);payload["childMindMapOwnerID"]=json!(owner);
             payload["title"]=json!(b.title);payload["nodeIDs"]=json!(members);payload["colorIndex"]=json!(index);
@@ -150,8 +187,16 @@ pub(in crate::db) fn mirror(conn:&Connection,study:&str,before:Option<&Workbook>
                 params![key,study,serde_json::to_string(&payload)?])?;
         }
     }
+    if let Some(GraphAnnotationEdit::DeleteFrame(id)) = edit {
+        if !previous.contains_key(id) {
+            conn.execute("DELETE FROM mindmap_frames WHERE study_set_id=? AND id=? COLLATE NOCASE", params![study,id])?;
+        }
+    }
     for key in previous.keys().filter(|key|!retained.contains(**key)){
         conn.execute("DELETE FROM mindmap_frames WHERE study_set_id=? AND id=?",params![study,*key])?;
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

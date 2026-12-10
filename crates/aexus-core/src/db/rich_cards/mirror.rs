@@ -1,5 +1,6 @@
 use super::DETAILS;
-use crate::db::excerpt_comments::{path_to,project_node,row_id};
+use crate::db::excerpt_comments::{exact_topic_mut, row_id};
+use crate::db::node_projection::{NodeProjection, WriteMode};
 use crate::db::rows::retain_extension_fields;
 use crate::models::now_millis;
 use aexus_mind::{Topic,Workbook};
@@ -28,24 +29,19 @@ fn matches_known(actual:&Value,known:&Value)->bool{
         _=>actual==known,
     }
 }
-fn refresh_topic(topic:&mut Topic,native:&Value,base:Option<Value>)->Result<()>{
+// A card's palette index and the workbook's optional fill are distinct. A title,
+// body or timestamp refresh must not turn an inherited or custom fill into a swatch.
+fn refresh_topic(topic:&mut Topic,native:&Value,base:Option<Value>,refresh_color:bool)->Result<()>{
     let detail=topic.extras.entry(DETAILS.into()).or_insert_with(||json!({}));
     for key in FIELDS{if let Some(v)=native.get(key){detail[key]=v.clone();}}
     if let Some(v)=native.get("updatedAt"){detail["updatedAt"]=v.clone();}
     if let Some(title)=detail["title"].as_str(){topic.title=title.to_owned();}
     if let Some(tags)=detail["tags"].as_array(){topic.labels=tags.iter().filter_map(Value::as_str).map(str::to_owned).collect();}
-    let mut notes=vec![];
-    if let Some(body)=detail["bodyText"].as_str().filter(|s|!s.is_empty()){notes.push(body.to_owned());}
-    if let Some(blocks)=detail["comments"].as_array(){
-        for b in blocks{
-            if let Some(content)=b["content"].as_str().filter(|s|!s.is_empty()){
-                notes.push(if b["kind"]=="latex"{format!("\u{24}{}\u{24}",content)}else{content.to_owned()});
-            }
-        }
-    }
     let color=detail["colorIndex"].as_i64();
-    topic.notes=notes.join("\n\n");
-    if let Some(i)=color.filter(|i|(0..16).contains(i)){
+    topic.notes=crate::db::node_notes(detail["bodyText"].as_str().unwrap_or(""),
+        detail["comments"].as_array().into_iter().flatten()
+            .filter_map(|c| Some((c["content"].as_str()?, c["kind"] == "latex"))));
+    if let Some(i)=color.filter(|i|refresh_color && (0..16).contains(i)){
         topic.extras.insert("aexusColorIndex".into(),json!(i));
         topic.style.fill=Some(crate::tokens::highlight_palette()[i as usize].card_header.to_owned());
     }
@@ -84,7 +80,8 @@ pub(in crate::db) fn hydrate(conn:&Connection,study:&str,revision:i64,book:&mut 
                         let has_body_change=baseline.get("bodyText").is_some()||baseline.get("comments").is_some();
                         projection["updatedAt"]=json!(native_time);
                         baseline[READ_REVISION]=json!(revision);
-                        refresh_topic(t,&projection,Some(baseline))?;
+                        let refresh_color = baseline.get("colorIndex").is_some();
+                        refresh_topic(t,&projection,Some(baseline),refresh_color)?;
                         if independent_title{t.title=title;}
                         if independent_tags{t.labels=labels;}
                         if !has_body_change{t.notes=notes;}
@@ -174,13 +171,17 @@ fn changed_color(topic: &Topic, previous: Option<&Topic>, read_base: Option<&Val
     (stored != desired).then_some((stored,desired))
 }
 
-pub(in crate::db) fn persist<'a>(conn:&Connection,study:&str,revision:Option<i64>,before:Option<&Workbook>,book:&'a Workbook)->Result<Cow<'a,Workbook>>{
+pub(in crate::db) fn persist<'a>(
+    projection: &mut NodeProjection<'_>, revision: Option<i64>,
+    before: Option<&Workbook>, book: &'a Workbook,
+) -> Result<Cow<'a, Workbook>> {
+    let (conn, study) = (projection.conn, projection.study);
+    let propagate_colors = projection.mode != WriteMode::Review;
     let old=before.map(topics).unwrap_or_default();
     let mut result=Cow::Borrowed(book);
     let mut seen=HashSet::new();
     let mut colors=SourceColors::default();
     for (index,sheet) in book.sheets.iter().enumerate(){
-        let owner=sheet.extras.get("aexus.margin.childMapID").and_then(Value::as_str);
         let mut stack=vec![&sheet.root];stack.extend(&sheet.floating);
         while let Some(topic)=stack.pop(){
             stack.extend(&topic.children);
@@ -202,19 +203,14 @@ pub(in crate::db) fn persist<'a>(conn:&Connection,study:&str,revision:Option<i64
             let color_change=changed_color(topic,previous,base);
             if let Some((_,color))=color_change { ensure!((0..16).contains(&color),"无效卡片颜色"); }
             let Some(detail)=topic.extras.get(DETAILS)else{
+                if !propagate_colors { continue; }
                 if let Some((old_color,color))=color_change {
                     let raw:Option<String>=conn.query_row("SELECT payload_json FROM mindmap_nodes
                         WHERE study_set_id=? AND id=?",params![study,key],|r|r.get(0)).optional()?;
                     let native = if let Some(raw)=raw {
                         serde_json::from_str::<Value>(&raw)?
                     } else {
-                        let mut parent=None;
-                        let mut native=Value::Null;
-                        for (node,order) in path_to(sheet,&topic.id)? {
-                            native=project_node(conn,study,node,parent,owner,order,now_millis())?;
-                            parent=Some(row_id(node));
-                        }
-                        native
+                        projection.path(sheet, topic)?
                     };
                     let actual=native["colorIndex"].as_i64();
                     ensure!(actual.is_none()||actual==Some(old_color)||actual==Some(color),
@@ -227,20 +223,21 @@ pub(in crate::db) fn persist<'a>(conn:&Connection,study:&str,revision:Option<i64
                 continue;
             };
             let changed=FIELDS.iter().any(|field|previous.is_none_or(|t|value(t,field)!=value(topic,field)));
-            if !changed&&supplied_base.is_none(){continue;}
+            let unchanged = !changed && supplied_base.is_none();
+            let promoting = projection.mode == WriteMode::Recorded
+                && previous.is_some_and(|old| !old.extras.contains_key(DETAILS));
+            if unchanged && !promoting { continue; }
             ensure!(detail.is_object(),"invalid rich card details");
             let row:Option<(String,String)>=conn.query_row("SELECT study_set_id,payload_json FROM mindmap_nodes WHERE id=?",[key],
                 |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            if unchanged && row.is_some() { continue; }
             let is_new=row.is_none();
             let mut native=if let Some((scope,raw))=row{
                 ensure!(scope==study,"富卡节点属于另一个学习集");
                 serde_json::from_str::<Value>(&raw)?
             }else{
                 ensure!(!previous.is_some_and(|t|t.extras.contains_key("aexus.margin.legacyNodeID")),"富卡节点已被移除，请重新载入");
-                let mut parent=None;let mut row=Value::Null;
-                for (node,order) in path_to(sheet,&topic.id)?{
-                    row=project_node(conn,study,node,parent,owner,order,now_millis())?;parent=Some(row_id(node));
-                }
+                let mut row = projection.path(sheet, topic)?;
                 row[OWNED]=json!(true);row
             };
             let mut modified=is_new;
@@ -265,7 +262,7 @@ pub(in crate::db) fn persist<'a>(conn:&Connection,study:&str,revision:Option<i64
                     params![serde_json::to_string(&native)?,time,key,study])?==1,"富卡节点未能保存");
             }
             if let Some((_,color))=color_change {
-                if native["colorIndex"].as_i64()==Some(color) { colors.record(topic,&native,color); }
+                if propagate_colors && native["colorIndex"].as_i64()==Some(color) { colors.record(topic,&native,color); }
             }
             if modified||supplied_base.is_some()||FIELDS.iter().any(|k|native.get(*k).is_some_and(|v|!matches_known(v,&value(topic,k)))){
                 // Keep the saved client's base aligned with the object its undo stack retains.
@@ -285,8 +282,9 @@ pub(in crate::db) fn persist<'a>(conn:&Connection,study:&str,revision:Option<i64
                     let native_stamp=native["updatedAt"].as_f64().unwrap_or(0.);
                     saved_view["updatedAt"]=json!(input_stamp.min(native_stamp-1.));
                 }
-                let updated=result.to_mut().sheets[index].find_mut(&topic.id).context("missing submitted rich node")?;
-                refresh_topic(updated,&saved_view,None)?;
+                let updated=exact_topic_mut(&mut result.to_mut().sheets[index],&topic.id).context("missing submitted rich node")?;
+                let refresh_color = previous.is_none() || color_change.is_some();
+                refresh_topic(updated,&saved_view,None,refresh_color)?;
             }
         }
     }
@@ -305,6 +303,9 @@ pub(in crate::db) fn persist<'a>(conn:&Connection,study:&str,revision:Option<i64
     colors.apply(conn,study)?;
     Ok(result)
 }
+
+#[cfg(test)]
+mod title_tests;
 
 #[cfg(test)]
 mod tests {

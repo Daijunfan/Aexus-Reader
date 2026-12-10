@@ -1,8 +1,9 @@
+import { settleSnapshotTransitions } from "../common/settleSnapshotTransitions";
 import { dispatchLiveCommand, type LiveRequest } from "../../store/liveCommands";
 import { publishSnapshotRegions } from "../../store/liveSnapshotRegions";
 import { useAexusStore } from "../../store/useAexusStore";
 
-export function onScreen(element:Element|null):element is HTMLElement {
+export function onScreen<T extends Element>(element:T|null|undefined):element is T {
   if (!element?.isConnected || !element.getClientRects().length) return false;
   const rect=element.getBoundingClientRect(), style=getComputedStyle(element);
   if (!rect.width || !rect.height || style.visibility!=="visible" || style.display==="none") return false;
@@ -147,6 +148,7 @@ export function sceneContext(request:LiveRequest,host:HTMLElement) {
     await wait(async()=>{
       if(rootTarget && !await rootIsPainted()){last="";report("geometry: waiting for selected worksheet root "+rootTarget.rootID+" to be painted");return false;}
       if(document.fonts.status==="loading"){report("geometry: waiting for document fonts");return false;}
+      settleSnapshotTransitions();
       const pending=pendingVisiblePdf(host);
       if(pending){last="";report("geometry: "+pending);return false;}
       const current=bounds();

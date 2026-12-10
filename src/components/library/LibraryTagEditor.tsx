@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
-import { useAexusStore } from "../../store/useAexusStore";
+import { useAexusFields } from "../../store/useAexusStore";
 import { LibraryDialog } from "./LibraryControls";
 import type { Entry } from "./LibrarySheet";
 
@@ -14,7 +14,7 @@ interface Props {
 
 export function LibraryTagEditor({ entries, signature, close, completed }: Props) {
   const t = useText();
-  const {documents,studySets,refreshLibrary} = useAexusStore();
+  const { documents, studySets, refreshLibrary } = useAexusFields("documents", "studySets", "refreshLibrary");
   const kind = entries[0]?.kind;
   const ids = [...new Set(entries.map(entry=>entry.id))];
   const records = (kind === "document" ? documents : studySets).filter(record=>!record.isTrashed);

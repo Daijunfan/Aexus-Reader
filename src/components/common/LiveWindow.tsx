@@ -4,8 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useLiveCommands, type LiveRequest } from "../../store/liveCommands";
 import { useAexusStore } from "../../store/useAexusStore";
 import { accessibleLabel as label, identifier, importedContent as contentSelector, localRoots } from "./liveElements";
-import { prepareCommonSnapshot, snapshotBounds } from "./snapshotBounds";
-import { liveCodeInputSelector } from "../mindmap/LiveCodeDocument";
+import { liveCodeInputSelector } from "../mindmap/LiveCodeInputSelector";
 
 const controlSelector = [
   "button", "input:not([type=hidden])", "select", "textarea", "summary", liveCodeInputSelector,
@@ -69,35 +68,38 @@ function visiblePopups() {
     .filter(el => el.closest(localRoots) && !el.closest(contentSelector) && displayed(el));
 }
 
-function popoversOpen() {
-  const visible = visiblePopups();
+function popoversOpen(visible = visiblePopups()) {
   return visible.filter(el => !visible.some(other => other !== el && other.contains(el))).length;
 }
 
 function inventory(filter = "") {
   const needle = filter.toLowerCase();
-  const items = controls().map(element => {
-    const { rect, hit, inBounds, shown, hitTestable } = sample(element);
+  const candidates = controls().map(element => {
     const menu = element.closest<HTMLElement>('[role=menu],[role=menubar],.study-popup');
     return {
-      accessibilityID: identifier(element), accessibilityLabel: label(element), accessibilityRole: role(element),
+      element, accessibilityID: identifier(element), accessibilityLabel: label(element), accessibilityRole: role(element),
       menuID: menu ? identifier(menu) : null, hasPopup: element.getAttribute("aria-haspopup"),
       expanded: element.getAttribute("aria-expanded"), checked: element.getAttribute("aria-checked"),
-      viewClass: element.tagName.toLowerCase(), ...frame(rect), topY: rect.top,
-      isHidden: !shown, isInWindowBounds: inBounds, hitTestable, hitViewClass: hit?.tagName.toLowerCase() ?? null,
-      isPopUpButton: element instanceof HTMLSelectElement, enabled: !disabled(element),
+      viewClass: element.tagName.toLowerCase(), isPopUpButton: element instanceof HTMLSelectElement, enabled: !disabled(element),
     };
   });
+  const items = candidates.filter(item => !needle ||
+    [item.accessibilityID, item.accessibilityLabel, item.accessibilityRole, item.viewClass].some(value => value?.toLowerCase().includes(needle))
+  ).map(({element, ...item}) => {
+    const { rect, hit, inBounds, shown, hitTestable } = sample(element);
+    return { ...item, ...frame(rect), topY: rect.top,
+      isHidden: !shown, isInWindowBounds: inBounds, hitTestable, hitViewClass: hit?.tagName.toLowerCase() ?? null };
+  });
+  const popups = visiblePopups();
   return {
-    windowWidth: innerWidth, windowHeight: innerHeight, popoversOpen: popoversOpen(),
-    nativePopUpButtonCount: items.filter(item => item.isPopUpButton && !item.isHidden).length,
+    windowWidth: innerWidth, windowHeight: innerHeight, popoversOpen: popoversOpen(popups),
+    nativePopUpButtonCount: candidates.filter(item => item.isPopUpButton && displayed(item.element)).length,
     coordinateSpace: "window-content-bottom-left", source: "dom",
-    menus: visiblePopups().filter(el => el.matches('[role=menu],[role=menubar],.study-popup')).map(el => ({
+    menus: popups.filter(el => el.matches('[role=menu],[role=menubar],.study-popup')).map(el => ({
       id: identifier(el), label: el.getAttribute("aria-label"), role: el.getAttribute("role"),
-      ...frame(el.getBoundingClientRect()), itemIDs: items.filter(item => item.menuID === identifier(el)).map(item => item.accessibilityID),
+      ...frame(el.getBoundingClientRect()), itemIDs: candidates.filter(item => item.menuID === identifier(el)).map(item => item.accessibilityID),
     })),
-    controls: items.filter(item => !needle || [item.accessibilityID, item.accessibilityLabel, item.accessibilityRole, item.viewClass]
-      .some(value => value?.toLowerCase().includes(needle))),
+    controls: items,
   };
 }
 
@@ -237,8 +239,13 @@ export function LiveWindow() {
       case "controls":
       case "list-controls": return windowInfo().then(window => ({window, controlsInventory: inventory(request.args.filter)}));
       case "click": return click(request);
-      case "snapshot-prepare-common": return prepareCommonSnapshot(request);
-      case "snapshot-bounds": return snapshotBounds(request).then(async bounds => ({...bounds, window:await windowInfo()}));
+      case "snapshot-prepare-common":
+        return import("./snapshotBounds").then(module => module.prepareCommonSnapshot(request));
+      case "snapshot-bounds":
+        return import("./snapshotBounds").then(async module => {
+          const bounds = await module.snapshotBounds(request);
+          return { ...bounds, window: await windowInfo() };
+        });
       default: return undefined;
     }
   });

@@ -1,0 +1,78 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { FileText } from "lucide-react";
+import type { AexusDocument, ThemePreset } from "../../types/aexus";
+import { api } from "../../api/tauri";
+import { useAexusStore } from "../../store/useAexusStore";
+import { useResource } from "../common/useResource";
+import { pdfPageSource } from "./pdfSelectionLines";
+// The native cache validates the physical file stamp and paper settings. Offscreen rows own no raster.
+const thumbTargets=new WeakMap<Element,(visible:boolean)=>void>();
+let thumbObserver:IntersectionObserver|undefined;
+// Export page pickers preview original PDF paper independently of reader appearance.
+interface ThumbnailProps {doc:AexusDocument;page:number;themeOverride?:ThemePreset}
+export function ReaderThumbnailImage({doc,page,themeOverride}:ThumbnailProps){
+  const host=useRef<HTMLSpanElement>(null),[visible,setVisible]=useState(false);
+  useEffect(()=>{
+    const target=host.current;
+    if(!target)return;
+    thumbObserver??=new IntersectionObserver(entries=>{
+      for(const entry of entries)thumbTargets.get(entry.target)?.(entry.isIntersecting);
+    },{rootMargin:"120px"});
+    thumbTargets.set(target,setVisible);thumbObserver.observe(target);
+    return ()=>{thumbObserver?.unobserve(target);thumbTargets.delete(target);};
+  },[doc.format]);
+  return <span ref={host} className="ar-thumb-image">{visible && doc.format==="pdf"?<VisibleThumbnail doc={doc} page={page} themeOverride={themeOverride}/>:visible && doc.format==="epub"?<TextThumbnail doc={doc} page={page}/>:<FileText size={18}/>}</span>;
+}
+
+function VisibleThumbnail({doc,page,themeOverride}:ThumbnailProps){
+  const appTheme=useAexusStore(s=>s.theme),db=useAexusStore(s=>s.dbPath);
+  const theme=themeOverride??appTheme;
+  const preserve=useAexusStore(s=>s.settings["reader.preserve-image-colors"]!=="false");
+  const load=useMemo(()=>{
+    const {sourceId,sourcePage}=pdfPageSource(doc,page);
+    return ()=>api.renderPdfPage(sourceId,sourcePage,.35,theme,true);
+  },[doc,page,theme,db,preserve]);
+  const result=useResource(load);
+  return result?.data?<img alt="" src={"data:image/png;base64,"+result.data.pngBase64} onLoad={e=>{
+    const img=e.currentTarget,slot=img.parentElement;
+    // Keep the scroll rail steady after releasing a portrait or landscape thumbnail.
+    if(slot?.parentElement?.classList.contains("ar-nav-thumb"))slot.style.minHeight=62*img.naturalHeight/img.naturalWidth+"px";
+  }}/>:<span title={result?.error}><FileText size={18}/></span>;
+}
+
+function TextThumbnail({doc,page}:{doc:AexusDocument;page:number}) {
+  const theme=useAexusStore(s=>s.theme),db=useAexusStore(s=>s.dbPath);
+  const load=useMemo(()=>()=>api.getEpubContent(doc.id),[doc.id,doc.updatedAt,db]);
+  const result=useResource(load),host=useRef<HTMLImageElement>(null),[raster,setRaster]=useState("");
+  useEffect(()=>{
+    const chapter=result?.data?.chapters[page];if(!chapter){setRaster("");return;}
+    let alive=true;
+    void document.fonts.ready.then(()=>{
+      if(!alive||!host.current)return;
+      const css=getComputedStyle(host.current),canvas=document.createElement("canvas");canvas.width=336;canvas.height=456;
+      const ctx=canvas.getContext("2d");if(!ctx)return;
+      const color=(name:string)=>css.getPropertyValue(name).trim();
+      ctx.fillStyle=color("--reader-paper-bg");ctx.fillRect(0,0,336,456);ctx.strokeStyle=color("--divider");ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(22,52);ctx.lineTo(314,52);ctx.stroke();
+      ctx.save();ctx.beginPath();ctx.rect(22,20,292,416);ctx.clip();ctx.textBaseline="top";
+      let y=20;
+      const write=(text:string,font:string,ink:string,lineHeight:number)=>{
+        ctx.font=font;ctx.fillStyle=ink;
+        for(const paragraph of text.split("\n")){
+          let line="";
+          for(const part of new Intl.Segmenter(undefined,{granularity:"word"}).segment(paragraph)){
+            const token=part.segment;
+            if(line&&ctx.measureText(line+token).width>292){ctx.fillText(line,22,y);y+=lineHeight;line="";}
+            for(const char of token){if(line&&ctx.measureText(line+char).width>292){ctx.fillText(line,22,y);y+=lineHeight;line="";}line+=char;}
+          }
+          ctx.fillText(line,22,y);y+=lineHeight;
+        }
+      };
+      write("EPUB · 节 "+(page+1),"500 22px ui-monospace, monospace",color("--accent"),26);
+      write(chapter.title||"章节预览","600 26px system-ui",color("--reader-paper-ink"),35);y+=31;
+      write(Array.from(chapter.plainText).slice(0,260).join(""),"400 24px system-ui",color("--reader-paper-ink"),33);
+      ctx.restore();if(alive)setRaster(canvas.toDataURL("image/png"));
+    });
+    return()=>{alive=false;};
+  },[result?.data,page,theme]);
+  return <img ref={host} alt="" width="336" height="456" src={raster||undefined} data-thumbnail-ready={Boolean(raster)} style={{visibility:raster?undefined:"hidden",aspectRatio:"336 / 456"}}/>;
+}

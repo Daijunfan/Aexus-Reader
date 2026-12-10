@@ -78,7 +78,8 @@ impl Action {
     pub(super) fn mutates_history(&self) -> bool {
         matches!(
             self,
-            Self::GenerateFromStudy(_)
+            Self::Undo { .. }
+                | Self::GenerateFromStudy(_)
                 | Self::Sync(_)
                 | Self::Refresh { .. }
                 | Self::ResetDeck(_)

@@ -54,6 +54,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/fetch-pdfium.mjs ${{ matrix.platform }} ${{ matrix.arch }}
 
+      - name: Verify UI contracts against Rust domain registries
+        run: npm run check:contracts:full
+
       - name: TypeScript check & production frontend build
         run: npm run build
 
@@ -61,7 +64,7 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Lint all Rust targets
-        run: cargo clippy --workspace --all-targets --locked
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Render and select text with packaged PDFium
         run: cargo test -p aexus-core --locked --test pdfium_bundle -- --ignored

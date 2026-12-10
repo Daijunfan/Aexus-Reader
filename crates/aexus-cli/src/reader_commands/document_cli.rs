@@ -1,0 +1,366 @@
+//! Document command arguments and persisted document dispatch.
+use super::{
+    annotations, check_page, collections, destination, document, document_import, documents,
+    generate_blank_notebook_pdf, library_ops, nonempty, notes, patch_document, pdf_commands,
+    run_offline_ocr, search, toc_view, AexusDatabase, Output,
+};
+use anyhow::{anyhow, Result};
+use clap::Subcommand;
+use serde_json::json;
+use std::path::PathBuf;
+
+#[derive(Subcommand)]
+pub(super) enum DocAction {
+    Formats,
+    Convert {
+        source: PathBuf,
+        #[arg(short, long, visible_alias = "output")]
+        out: PathBuf,
+    },
+    #[command(flatten)]
+    Tags(library_ops::Tags),
+    #[command(flatten)]
+    Pdf(pdf_commands::Doc),
+    #[command(alias = "find")]
+    Search(search::Args),
+    Note {
+        #[arg(long, global = true)]
+        studyset: Option<String>,
+        #[arg(long, global = true)]
+        if_revision: Option<i32>,
+        #[command(subcommand)]
+        action: notes::Action,
+    },
+    Annotation {
+        #[arg(long, global = true)]
+        studyset: Option<String>,
+        #[command(subcommand)]
+        action: annotations::AnnotationAction,
+    },
+    Fold {
+        #[command(subcommand)]
+        action: documents::FoldAction,
+    },
+    Reorg {
+        #[command(subcommand)]
+        action: documents::ReorgAction,
+    },
+    TocAdd {
+        id: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        page: i32,
+        #[arg(long)]
+        parent: Option<String>,
+    },
+    TocRename {
+        id: String,
+        item: String,
+        #[arg(long)]
+        title: String,
+    },
+    TocDelete {
+        id: String,
+        item: String,
+    },
+    TocIndent {
+        id: String,
+        item: String,
+    },
+    TocOutdent {
+        id: String,
+        item: String,
+    },
+    TocReset {
+        id: String,
+    },
+    Bookmarks {
+        id: String,
+    },
+    Bookmark {
+        id: String,
+        #[arg(long)]
+        page: Option<i32>,
+        #[arg(long)]
+        remove: bool,
+    },
+    Toc {
+        id: String,
+        #[arg(long, visible_alias = "import-map", requires = "studyset")]
+        import_to_mindmap: bool,
+        #[arg(long)]
+        studyset: Option<String>,
+    },
+    Rename {
+        id: String,
+        #[arg(
+            required_unless_present = "explicit_title",
+            conflicts_with = "explicit_title"
+        )]
+        title: Option<String>,
+        #[arg(long = "title", alias = "name")]
+        explicit_title: Option<String>,
+    },
+    Pin {
+        id: String,
+        #[arg(long, alias = "pinned")]
+        pin: Option<bool>,
+    },
+    Unpin {
+        id: String,
+    },
+    #[command(alias = "crop")]
+    SmartCrop {
+        id: String,
+        #[arg(long, alias = "enabled")]
+        enable: Option<bool>,
+    },
+    Move {
+        id: String,
+        #[arg(long)]
+        to: String,
+    },
+    Restore {
+        id: String,
+    },
+    #[command(visible_alias = "add")]
+    Import(document_import::Args),
+    List(collections::DocumentList),
+    Info {
+        id: String,
+    },
+    Notebook {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        folder: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        tags: Vec<String>,
+        #[arg(long, default_value = "ruled")]
+        paper: String,
+        #[arg(long, default_value_t = 12)]
+        pages: usize,
+    },
+    #[command(name = "ocr-image")]
+    Ocr {
+        image: PathBuf,
+    },
+    Delete {
+        id: String,
+        #[arg(long, alias = "direct")]
+        permanent: bool,
+    },
+}
+
+
+pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin: bool) -> Result<()> {
+    match action {
+        DocAction::Formats | DocAction::Convert { .. } => unreachable!(),
+        DocAction::Tags(action) => library_ops::tags(db, output, false, action)?,
+        DocAction::Pdf(action) => pdf_commands::doc(db, output, action)?,
+        DocAction::Search(args) => search::run(db, output, args)?,
+        DocAction::Note {
+            studyset,
+            if_revision,
+            action,
+        } => notes::run(db, output, studyset.as_deref(), if_revision, action)?,
+        DocAction::Annotation { studyset, action } => {
+            annotations::run(db, output, studyset.as_deref(), action)?
+        }
+        DocAction::Fold { action } => documents::fold(db, output, action)?,
+        DocAction::Reorg { action } => documents::reorg(db, output, action, stdin)?,
+        DocAction::TocAdd {
+            id,
+            title,
+            page,
+            parent,
+        } => documents::toc(
+            db,
+            output,
+            &id,
+            documents::TocEdit::Add {
+                title,
+                page,
+                parent,
+            },
+        )?,
+        DocAction::TocRename { id, item, title } => documents::toc(
+            db,
+            output,
+            &id,
+            documents::TocEdit::Rename { item, title },
+        )?,
+        DocAction::TocDelete { id, item } => {
+            documents::toc(db, output, &id, documents::TocEdit::Delete(item))?
+        }
+        DocAction::TocIndent { id, item } => {
+            documents::toc(db, output, &id, documents::TocEdit::Indent(item))?
+        }
+        DocAction::TocOutdent { id, item } => {
+            documents::toc(db, output, &id, documents::TocEdit::Outdent(item))?
+        }
+        DocAction::TocReset { id } => {
+            documents::toc(db, output, &id, documents::TocEdit::Reset)?
+        }
+        DocAction::Bookmarks { id } => {
+            let doc = document(db, &id, false)?;
+            let mut pages = doc.bookmarks.clone();
+            pages.sort_unstable();
+            let items: Vec<_> = pages
+                .iter()
+                .map(|p| json!({"documentID":doc.id,"pageIndex":p,"pageNumber":p+1}))
+                .collect();
+            output.emit(&items, || {
+                pages
+                    .iter()
+                    .map(i32::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })?;
+        }
+        DocAction::Bookmark { id, page, remove } => {
+            let doc = document(db, &id, false)?;
+            let page = page.unwrap_or(doc.current_page);
+            check_page(&doc, page)?;
+            let mut pages = doc.bookmarks.clone();
+            if remove {
+                pages.retain(|p| *p != page);
+            } else if !pages.contains(&page) {
+                pages.push(page);
+                pages.sort_unstable();
+            }
+            let changed = pages != doc.bookmarks;
+            if changed {
+                patch_document(db, &doc, json!({"bookmarks":pages}))?;
+            }
+            let updated = db
+                .get_document(&doc.id)?
+                .ok_or_else(|| anyhow!("document disappeared"))?;
+            output.emit(&updated, || format!("{}: {pages:?}", doc.title))?;
+        }
+        DocAction::Toc {
+            id,
+            import_to_mindmap,
+            studyset,
+        } => toc_view::run(
+            db,
+            output,
+            &id,
+            studyset.as_deref().filter(|_| import_to_mindmap),
+        )?,
+        DocAction::Pin { id, pin } => {
+            let doc = document(db, &id, false)?;
+            let pin = pin.unwrap_or(!doc.is_pinned);
+            patch_document(db, &doc, json!({"isPinned":pin}))?;
+            output.emit(&db.get_document(&doc.id)?, || {
+                format!("{} pinned={pin}", doc.title)
+            })?;
+        }
+        DocAction::Unpin { id } => {
+            let doc = document(db, &id, false)?;
+            patch_document(db, &doc, json!({"isPinned":false}))?;
+            output.emit(&db.get_document(&doc.id)?, || {
+                format!("{} unpinned", doc.title)
+            })?;
+        }
+        DocAction::SmartCrop { id, enable } => {
+            let doc = document(db, &id, false)?;
+            let enabled = enable.unwrap_or(!doc.smart_crop_enabled);
+            patch_document(db, &doc, json!({"smartCropEnabled":enabled}))?;
+            output.emit(&db.get_document(&doc.id)?, || {
+                format!("Smart crop {enabled}")
+            })?;
+        }
+        DocAction::Rename {
+            id,
+            title,
+            explicit_title,
+        } => {
+            let doc = document(db, &id, false)?;
+            let value = explicit_title.or(title).unwrap_or_default();
+            let title = nonempty(&value, "title")?;
+            patch_document(db, &doc, json!({"title":title}))?;
+            output.emit(&json!({"id":doc.id, "title":title}), || title.to_string())?;
+        }
+        DocAction::Move { id, to } => {
+            let doc = document(db, &id, false)?;
+            let dest = destination(db, &to)?;
+            patch_document(db, &doc, json!({"folderID":dest}))?;
+            output.emit(&json!({"id":doc.id, "folderID":dest}), || doc.title.clone())?;
+        }
+        DocAction::Restore { id } => {
+            let doc = document(db, &id, true)?;
+            anyhow::ensure!(doc.is_trashed, "document is not in trash");
+            patch_document(db, &doc, json!({"isTrashed":false}))?;
+            output.emit(&json!({"id":doc.id,"restored":true}), || doc.title.clone())?;
+        }
+        DocAction::Import(a) => document_import::run(db, output, a)?,
+        DocAction::List(args) => {
+            let docs = collections::documents(db, &args)?;
+            output.emit_rows(&docs, |d| {
+                format!("{}  [{}]  {}", d.id, d.format.as_str(), d.title)
+            })?;
+        }
+        DocAction::Info { id } => {
+            let doc = document(db, &id, true)?;
+            output.emit(&doc, || {
+                format!("{} ({}) · {} pages", doc.title, doc.id, doc.page_count)
+            })?;
+        }
+        DocAction::Notebook {
+            title,
+            folder,
+            tags,
+            paper,
+            pages,
+        } => {
+            nonempty(&title, "title")?;
+            anyhow::ensure!(
+                matches!(paper.as_str(), "blank" | "dotted" | "grid" | "ruled"),
+                "unknown paper style: {paper}"
+            );
+            anyhow::ensure!((1..=500).contains(&pages), "pages must be 1..=500");
+            let staging = tempfile::tempdir()?;
+            let tmp = staging.path().join("notebook.pdf");
+            generate_blank_notebook_pdf(&tmp, &paper, pages)?;
+            let folder = folder
+                .as_deref()
+                .map(|id| destination(db, id))
+                .transpose()?
+                .flatten();
+            let doc = aexus_core::import::import_local_document_with_options(
+                db,
+                &tmp,
+                folder,
+                Some(&title),
+                &tags,
+                None,
+            )?;
+            output.emit(&doc, || {
+                format!(
+                    "Created notebook '{}' ({}) [{} pages]",
+                    doc.title, doc.id, doc.page_count
+                )
+            })?;
+        }
+        DocAction::Ocr { image } => {
+            let res = run_offline_ocr(&image)?;
+            output.emit(&res, || res.text.clone())?;
+        }
+        DocAction::Delete { id, permanent } => {
+            let doc = document(db, &id, true)?;
+            let id = doc.id.clone();
+            if permanent {
+                db.delete_document_permanently(&id)?;
+            } else {
+                patch_document(db, &doc, json!({"isTrashed":true}))?;
+            }
+            output.emit(
+                &json!({ "ok": true, "id": id, "permanent": permanent }),
+                || format!("Deleted document {id}"),
+            )?;
+        }
+    }
+    Ok(())
+}

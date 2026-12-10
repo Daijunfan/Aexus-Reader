@@ -1,4 +1,4 @@
-use super::{records, StudyOutline};
+use super::{query_payloads, StudyOutline};
 use crate::{
     db::{snapshot_study_workbook, AexusDatabase},
     models::{AexusDocument, Excerpt, StudySet},
@@ -356,16 +356,16 @@ fn project_book(book: &mut Workbook, keep: &HashSet<String>) -> Result<()> {
 fn document_snapshot(db: &AexusDatabase, id: &str) -> Result<StudyOutline> {
     db.with_conn(|conn|{
         let tx=conn.transaction()?;
-        let document:AexusDocument=records(&tx,"SELECT payload_json FROM documents WHERE id=? AND is_trashed=0",id)?.pop().context("document not found")?;
-        let excerpts:Vec<Excerpt>=records(&tx,"SELECT e.payload_json FROM excerpts e WHERE e.document_id=? AND
-            (coalesce(e.study_set_id,'')='' OR EXISTS(SELECT 1 FROM study_sets s WHERE s.id=e.study_set_id AND s.is_trashed=0)) ORDER BY page_index,created_at,id",id)?;
+        let document:AexusDocument=query_payloads(&tx,"SELECT payload_json FROM documents WHERE id=? AND is_trashed=0",[id])?.pop().context("document not found")?;
+        let excerpts:Vec<Excerpt>=query_payloads(&tx,"SELECT e.payload_json FROM excerpts e WHERE e.document_id=? AND
+            (coalesce(e.study_set_id,'')='' OR EXISTS(SELECT 1 FROM study_sets s WHERE s.id=e.study_set_id AND s.is_trashed=0)) ORDER BY page_index,created_at,id",[id])?;
         let mut study=StudySet::new(&document.title,vec![document.id.clone()]);study.id=document.id.clone();
         let mut book=Workbook::new(Vec::new());book.sheets.clear();
-        let studies:Vec<StudySet>=records(&tx,"SELECT s.payload_json FROM study_sets s WHERE s.is_trashed=0 AND (
+        let studies:Vec<StudySet>=query_payloads(&tx,"SELECT s.payload_json FROM study_sets s WHERE s.is_trashed=0 AND (
               EXISTS(SELECT 1 FROM json_each(s.payload_json,'$.documentIDs') WHERE value=?1) OR
               EXISTS(SELECT 1 FROM excerpts e WHERE e.study_set_id=s.id AND e.document_id=?1) OR
               EXISTS(SELECT 1 FROM mindmap_nodes n WHERE n.study_set_id=s.id AND json_extract(n.payload_json,'$.documentID')=?1))
-              ORDER BY s.title,s.id",id)?;
+              ORDER BY s.title,s.id",[id])?;
         let virtual_sources=super::virtual_sources(&tx,None,Some(id))?;
         for study in studies {
             let w=snapshot_study_workbook(&tx,&study)?;

@@ -23,6 +23,7 @@ function stageFile(source, destination, mode) {
 }
 
 const runtime = path.join(root, "src-tauri/resources/native-pdfium");
+fs.mkdirSync(runtime, { recursive: true });
 const library = path.join(runtime, "libpdfium.dylib");
 const supplied = process.env.AEXUS_PDFIUM_PATH;
 if (supplied) {

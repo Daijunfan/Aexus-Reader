@@ -1,3 +1,4 @@
+use super::graph_dispatch::{id_prefix, matching_topic, TopicMatch};
 use aexus_core::{
     db::{snapshot_study_workbook, write_workbook},
     models::{now_millis, Excerpt, StudySet},
@@ -91,29 +92,22 @@ pub(super) fn locate(
 ) -> Result<Option<(usize, String)>> {
     let token = token.trim();
     ensure!(!token.is_empty(), "empty node selector");
-    let folded = token.to_ascii_lowercase();
-    let mut hits: Vec<(u8, usize, String)> = Vec::new();
-    for (i, t) in super::all_topics(book) {
-        let rank = if aliases(t).any(|a| a.eq_ignore_ascii_case(token)) {
-            0
-        } else if prefix && t.title == token {
-            1
-        } else if prefix && aliases(t).any(|a| a.to_ascii_lowercase().starts_with(&folded)) {
-            2
+    let hit = matching_topic(book, |topic| {
+        if aliases(topic).any(|id| id.eq_ignore_ascii_case(token)) {
+            Some(0)
+        } else if prefix && topic.title == token {
+            Some(1)
+        } else if prefix && aliases(topic).any(|id| id_prefix(id, token)) {
+            Some(2)
         } else {
-            continue;
-        };
-        hits.push((rank, i, t.id.clone()));
+            None
+        }
+    });
+    match hit {
+        TopicMatch::Missing => Ok(None),
+        TopicMatch::Unique(sheet, topic) => Ok(Some((sheet, topic.id.clone()))),
+        TopicMatch::Ambiguous(_) => bail!("ambiguous node {token:?}"),
     }
-    hits.sort();
-    if let Some((rank, i, id)) = hits.first() {
-        ensure!(
-            hits.get(1).is_none_or(|other| other.0 != *rank),
-            "ambiguous node {token:?}"
-        );
-        return Ok(Some((*i, id.clone())));
-    }
-    Ok(None)
 }
 
 pub(super) fn resolve_study(c: &Connection, token: &str) -> Result<String> {
@@ -455,7 +449,7 @@ fn structural_owner(book: &Workbook, si: usize, topic: &Topic, target: &(usize, 
                 .and_then(Value::as_str)
                 .is_some_and(matches)
         })
-        || super::all_topics(book).into_iter().any(|(_, node)| {
+        || super::all_topics(book).any(|(_, node)| {
             node.link
                 .as_deref()
                 .and_then(|url| {
@@ -552,7 +546,6 @@ fn merge(c: &Connection, args: &MergeArgs, hue: Option<i32>) -> Result<Value> {
             .flatten();
         if source.is_none() {
             let mut hits = super::all_topics(&book)
-                .into_iter()
                 .filter(|(_, t)| source_ids(t).contains(id));
             source = hits.next().map(|(i, t)| (i, t.id.clone()));
             ensure!(

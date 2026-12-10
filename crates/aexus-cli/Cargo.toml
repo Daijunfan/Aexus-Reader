@@ -15,7 +15,6 @@ path = "src/bin/aexus_mind.rs"
 [dependencies]
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
-png = "0.18"
 resvg = "0.45"
 image.workspace = true
 lopdf.workspace = true
@@ -30,7 +29,4 @@ uuid.workspace = true
 chrono.workspace = true
 rusqlite.workspace = true
 dirs.workspace = true
-tempfile.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true

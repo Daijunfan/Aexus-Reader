@@ -177,14 +177,17 @@ impl Launch {
         let Some(path) = self.stop.take() else {
             return Ok(());
         };
+        let root = path
+            .parent()
+            .context("missing stop-file directory")?
+            .to_path_buf();
         let handle = app.clone();
         std::thread::Builder::new()
             .name("aexus-headless-stop".to_owned())
             .spawn(move || {
                 // Observe a fresh regular file only. Never open, follow or remove a marker.
-                let root = path.parent().expect("validated stop-file directory");
                 loop {
-                    if root.canonicalize().ok().as_deref() == Some(root)
+                    if root.canonicalize().ok().as_deref() == Some(root.as_path())
                         && fs::symlink_metadata(&path).is_ok_and(|m| ordinary_file(&m))
                     {
                         handle.exit(0);
@@ -303,22 +306,6 @@ pub(super) fn configure(
                 .parse::<std::num::NonZeroU16>()?;
             config.build.dev_url = Some(format!("http://127.0.0.1:{port}").parse()?);
         }
-        #[cfg(target_os = "macos")]
-        {
-            use objc2::MainThreadMarker;
-            use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-            let thread = MainThreadMarker::new().context("main UI thread required")?;
-            let app = NSApplication::sharedApplication(thread);
-            // AppKit may return false if the requested policy is already in effect.
-            // Tao applies its configured policy again at applicationDidFinishLaunching.
-            if app.activationPolicy() != NSApplicationActivationPolicy::Prohibited {
-                let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
-            }
-            ensure!(
-                app.activationPolicy() == NSApplicationActivationPolicy::Prohibited,
-                "AppKit did not prohibit activation before hidden window creation"
-            );
-        }
         #[cfg(target_os = "windows")]
         {
             // An absolute private WebView2 folder must be applied on the builder,
@@ -346,28 +333,63 @@ pub(super) fn configure(
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn prohibit_activation_before_windows() -> Result<()> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    let pid = std::process::id();
+    let caller_thread = std::thread::current().id();
+    let mtm = MainThreadMarker::new().with_context(|| format!(
+        "main UI thread required; phase=before-windows pid={pid} caller_thread={caller_thread:?} marker=false policy=unread app_class=unread"
+    ))?;
+    // Tao has created NSApp; Tauri has not created the configured windows yet.
+    let app = NSApplication::sharedApplication(mtm);
+    // AppKit may return false if the requested policy is already in effect.
+    // Tao applies its configured policy again at applicationDidFinishLaunching.
+    if app.activationPolicy() != NSApplicationActivationPolicy::Prohibited {
+        let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    }
+    let policy = app.activationPolicy();
+    ensure!(
+        policy == NSApplicationActivationPolicy::Prohibited,
+        "AppKit did not prohibit activation before hidden window creation; pid={pid} caller_thread={caller_thread:?} marker=true policy={} app_class={}",
+        policy.0, app.class().name().to_string_lossy()
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn verify_activation<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) -> Result<()> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-    let actual = |mtm: MainThreadMarker| {
-        NSApplication::sharedApplication(mtm).activationPolicy()
-            == NSApplicationActivationPolicy::Prohibited
+    let pid = std::process::id();
+    let caller_thread = std::thread::current().id();
+    let actual = move |mtm: Option<MainThreadMarker>| -> Result<()> {
+        let query_thread = std::thread::current().id();
+        let mtm = mtm.with_context(|| format!(
+            "hidden desktop has not adopted prohibited activation policy; reason=missing-main-thread-marker pid={pid} caller_thread={caller_thread:?} query_thread={query_thread:?} marker=false policy=unread app_class=unread"
+        ))?;
+        let app = NSApplication::sharedApplication(mtm);
+        let policy = app.activationPolicy();
+        ensure!(
+            policy == NSApplicationActivationPolicy::Prohibited,
+            "hidden desktop has not adopted prohibited activation policy; pid={pid} caller_thread={caller_thread:?} query_thread={query_thread:?} marker=true policy={} app_class={}",
+            policy.0, app.class().name().to_string_lossy()
+        );
+        Ok(())
     };
-    let prohibited = if let Some(mtm) = MainThreadMarker::new() {
-        actual(mtm)
+    if let Some(mtm) = MainThreadMarker::new() {
+        actual(Some(mtm))
     } else {
+        let unobserved = || format!(
+            "pid={pid} caller_thread={caller_thread:?} query_thread=unobserved marker=unobserved policy=unread app_class=unread"
+        );
         let (tx, rx) = std::sync::mpsc::channel();
         handle.run_on_main_thread(move || {
-            let _ = tx.send(MainThreadMarker::new().is_some_and(actual));
-        })?;
+            let _ = tx.send(actual(MainThreadMarker::new()));
+        }).with_context(|| format!("AppKit activation query could not be scheduled; {}", unobserved()))?;
         rx.recv_timeout(Duration::from_secs(3))
-            .context("AppKit did not report its activation policy")?
-    };
-    ensure!(
-        prohibited,
-        "hidden desktop has not adopted prohibited activation policy"
-    );
-    Ok(())
+            .with_context(|| format!("AppKit did not report its activation policy; {}", unobserved()))?
+    }
 }
 
 pub(super) fn verify_hidden<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<()> {

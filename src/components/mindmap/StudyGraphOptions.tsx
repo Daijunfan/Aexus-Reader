@@ -64,9 +64,8 @@ export function StudyGraphOptions(props:Props) {
   useLayoutEffect(()=>{
     const el=root.current,host=el?.closest<HTMLElement>(".mm-workspace");
     if(!el||!host)return;
-    const key=panel===style?options:panel===rowOptions?hierarchy:panel;
-    const trigger=host.querySelector<HTMLElement>('[data-study-graph-open="'+key+'"]');
-    const previous=el.ownerDocument.activeElement;
+    // The transient menu item is gone when its panel mounts. Anchor and return focus to More.
+    const trigger=host.querySelector<HTMLButtonElement>('[data-study-graph-trigger="more"]');
     const place=()=>{
       const a=(trigger??host.querySelector(".mm-bar")??host).getBoundingClientRect();
       const b=el.getBoundingClientRect(),bounds=host.getBoundingClientRect();
@@ -81,7 +80,7 @@ export function StudyGraphOptions(props:Props) {
     el.focus({preventScroll:true});
     return ()=>{
       resize.disconnect();window.removeEventListener("resize",place);window.removeEventListener("scroll",place,true);
-      if(el.contains(document.activeElement)&&previous instanceof HTMLElement&&previous.isConnected)previous.focus({preventScroll:true});
+      if(el.contains(el.ownerDocument.activeElement)&&trigger?.isConnected)trigger.focus({preventScroll:true});
     };
   },[panel]);
   useEffect(()=>{
@@ -89,7 +88,7 @@ export function StudyGraphOptions(props:Props) {
     if(panel!==rowOptions)setRowChoice(null);
     const dismiss=(e:PointerEvent)=>{
       const el=root.current;
-      if(!el?.getClientRects().length||!(e.target instanceof Element)||el.contains(e.target)||e.target.closest("[data-study-graph-open]")||inFlight.current)return;
+      if(!el?.getClientRects().length||!(e.target instanceof Element)||el.contains(e.target)||e.target.closest("[data-study-graph-trigger]")||inFlight.current)return;
       latest.current.onClose();
     };
     document.addEventListener("pointerdown",dismiss);
@@ -125,7 +124,7 @@ export function StudyGraphOptions(props:Props) {
     <button type="button" disabled={busy} title={t("脑图操作","Map actions")} aria-label={label+" · "+t("操作","Actions")}
       onClick={()=>openRow(owner)}><MoreHorizontal size={15}/></button></div>;
 
-  return <section ref={root} role="dialog" aria-label={title} tabIndex={-1} className={"sgo-panel "+(panel===hierarchy?"sgo-hierarchy":panel===rowOptions?"sgo-row-options":"")}
+  return <section ref={root} role="dialog" aria-label={title} aria-busy={busy} tabIndex={-1} className={"sgo-panel "+(panel===hierarchy?"sgo-hierarchy":panel===rowOptions?"sgo-row-options":"")}
     data-map-study-scene={realRow?panel:undefined} data-study-graph-panel={panel} data-owner-id={panel===rowOptions&&!mainRow?chosenOwner?.topic.id:undefined}
     onKeyDown={e=>{
       if(e.nativeEvent.isComposing||inFlight.current)return;
@@ -135,12 +134,13 @@ export function StudyGraphOptions(props:Props) {
       if(!buttons.length)return;
       e.preventDefault();
       const current=buttons.indexOf(document.activeElement as HTMLButtonElement);
-      buttons[(current+(e.key==="ArrowDown"?1:-1)+buttons.length)%buttons.length]?.focus();
+      const next=current<0?(e.key==="ArrowDown"?0:buttons.length-1):current+(e.key==="ArrowDown"?1:-1);
+      buttons[(next+buttons.length)%buttons.length]?.focus();
     }}>
     {panel!==rowOptions&&<header>
-      {panel===style?<button type="button" aria-label={t("返回脑图选项","Back to map options")} onClick={()=>props.onPanel(options)}><ChevronLeft size={14}/></button>:
+      {panel===style?<button type="button" disabled={busy} aria-label={t("返回脑图选项","Back to map options")} onClick={()=>props.onPanel(options)}><ChevronLeft size={14}/></button>:
         panel===hierarchy?<button type="button" disabled={busy} aria-label={t("新建子脑图","New child map")} onClick={()=>void run(()=>apply(createStudyCard(workbook,sheet,null,t("新建子脑图","New child map"),true)))}><Plus size={18}/></button>:<i/>}
-      <strong>{title}</strong>{panel===hierarchy?<i/>:<button type="button" aria-label={t("关闭","Close")} onClick={props.onClose}><X size={12}/></button>}
+      <strong>{title}</strong>{panel===hierarchy?<i/>:<button type="button" disabled={busy} aria-label={t("关闭","Close")} onClick={props.onClose}><X size={12}/></button>}
     </header>}
     {error&&<p role="alert">{error}</p>}
     {panel===options&&<>

@@ -87,10 +87,12 @@ pub(super) fn image_object(doc: &mut Document, w: u32, h: u32, rgb: Vec<u8>) -> 
 }
 struct Media<'a> {
     root: &'a Path,
+    work: &'a PdfExportWork,
     cache: HashMap<PathBuf, (ObjectId, u32, u32)>,
 }
 impl Media<'_> {
     fn load(&mut self, doc: &mut Document, path: &str) -> Result<(ObjectId, u32, u32)> {
+        self.work.check()?;
         let path = media_path(self.root, path)?;
         if let Some(v) = self.cache.get(&path) {
             return Ok(*v);
@@ -101,6 +103,7 @@ impl Media<'_> {
             w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 48_000_000,
             "image exceeds PDF export dimensions"
         );
+        self.work.charge_raster(w, h)?;
         let mut image = image::ImageReader::open(&path)?
             .with_guessed_format()?
             .decode()?
@@ -195,6 +198,7 @@ fn block_rows(
     max_height: f64,
 ) -> Result<()> {
     for b in blocks {
+        media.work.check()?;
         if b.kind == CommentBlockKind::Markdown {
             if excerpt_margin {
                 lines(rows, "批注", w);
@@ -272,19 +276,18 @@ struct NoteBand<'a> {
 }
 pub(super) fn compose(
     doc: &mut Document,
-    page: ObjectId,
-    g: &Geometry,
-    font: &Fonts,
+    target: ExportPage<'_>,
     theme: ThemePreset,
     storage: &Path,
     items: &[(&Excerpt, Option<&MindMapNode>, Vec<Rect>)],
     notes: &[&Paper],
-    opts: &PdfExportOptions,
     placement: &Placement,
 ) -> Result<Vec<ObjectId>> {
+    let ExportPage { id: page, geometry: g, fonts: font, options: opts, .. } = target;
     let palette = theme_palette(theme);
     let mut media = Media {
         root: storage,
+        work: target.work,
         cache: HashMap::new(),
     };
     let mut bands = Vec::new();
@@ -295,6 +298,7 @@ pub(super) fn compose(
     };
     let mut margin = placement.opens;
     for &note in notes {
+        target.work.check()?;
         let mut mode = note
             .display_mode
             .or(note.mode)
@@ -389,9 +393,7 @@ pub(super) fn compose(
     {
         paper::recompose(
             doc,
-            page,
-            g,
-            font,
+            target,
             &inserts,
             bottom_extra,
             if opts.margin_column {
@@ -420,6 +422,7 @@ pub(super) fn compose(
     let mut trailing = margins_needed;
     let mut used_above = 0.;
     for b in &bands {
+        target.work.check()?;
         let (left, upper) = if b.mode == ExtendedNoteDisplayMode::Margin {
             let upper = (b.anchor + shift(b.anchor)).max(trailing - 8.).min(top);
             top = upper - b.height - 8.;
@@ -449,15 +452,14 @@ pub(super) fn compose(
         if !collapsed {
             let mut y = upper - 30.;
             for (i, row) in b.rows.iter().enumerate() {
+                target.work.check()?;
                 if let Some(s) = row.editable_text() {
                     if opts.mode == PdfExportMode::Editable && !s.is_empty() {
                         let mut content = Canvas::new();
                         row.draw(&mut content, left + 12., y, rgb("#242E33"));
                         let area = Rect::new(left + 12., y - row.height(), left + b.width - 10., y);
                         let annotation = dictionary! {"Subtype"=>"FreeText","Contents"=>utf16(s.as_ref(),true),"NM"=>utf16(&format!("{}-text-{i}",b.note.id),true),"DA"=>Object::string_literal("/Helv 11 Tf 0.14 g"),"Border"=>nums([0.,0.,0.])};
-                        super::marks::finish(
-                            doc, page, g, font, content, area, annotation, opts.mode,
-                        )?;
+                        super::marks::finish(doc, target, content, area, annotation)?;
                     } else {
                         row.draw(&mut canvas, left + 12., y, rgb("#242E33"));
                     }
@@ -497,9 +499,7 @@ pub(super) fn compose(
                         [x, y]
                     }));
                     let annotation = dictionary! {"Subtype"=>"Ink","NM"=>utf16(&format!("{}-ink-{i}",b.note.id),true),"C"=>nums(color),"BS"=>dictionary!{"W"=>width},"InkList"=>vec![raw]};
-                    super::marks::finish(
-                        doc, page, g, font, content, bounds, annotation, opts.mode,
-                    )?;
+                    super::marks::finish(doc, target, content, bounds, annotation)?;
                 } else {
                     canvas.color(color, true);
                     canvas.width(width);
@@ -529,6 +529,7 @@ pub(super) fn compose(
             .then_with(|| a.0.id.cmp(&b.0.id))
     });
     for (ex, node, rects) in sorted {
+        target.work.check()?;
         let sw = &crate::highlight_palette()[ex.color_index.clamp(0, 15) as usize];
         let mut rows = vec![];
         if matches!(ex.kind, ExcerptKind::RectImage | ExcerptKind::LassoImage) {
@@ -626,6 +627,7 @@ pub(super) fn compose(
     let mut order = Vec::new();
     let left = g.w + note_margin;
     for (index, sheet) in sheets.into_iter().enumerate() {
+        target.work.check()?;
         let sheet_id = if index == 0 {
             page
         } else {
@@ -646,6 +648,7 @@ pub(super) fn compose(
         c.width(0.65);
         c.line(&[(left, 0.), (left, height)]);
         for (card, top, h) in sheet {
+            target.work.check()?;
             let x = left + 12.;
             let bottom = top - h;
             if let Some((ax, ay)) = card.anchor {

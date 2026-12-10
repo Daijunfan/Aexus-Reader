@@ -1,7 +1,6 @@
-import { useEffect } from "react";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { listen } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { dispatchLiveCommand, type LiveRequest, type LiveResult } from "./liveCommands";
 
 const controlEvent = "aexus://control";
@@ -71,6 +70,7 @@ function createDesktopBridge() {
     if (event.persisted) {
       for (const request of pending.values()) request.stop("pagehide");
     } else stopAll("pagehide");
+    registration?.release();
   };
   window.addEventListener("error", onError);
   window.addEventListener("unhandledrejection", onRejection);
@@ -147,22 +147,43 @@ function createDesktopBridge() {
     })();
     tail = preceding.then(() => receipt).catch(error => console.warn("Desktop control receipt failed", error));
   }, {target:{kind:"WebviewWindow",label:"main"}});
-  let registration: ReturnType<typeof subscribe> | undefined;
+  let registration: {id: string; promise: ReturnType<typeof subscribe>; release: () => void} | undefined;
   function startListening() {
-    if (registration) return;
-    registration = subscribe();
-    void registration.catch(error => {
-      registration = undefined;
-      console.warn("Could not subscribe to live controls", error);
+    if (registration) return registration.promise;
+    const listenerId = crypto.randomUUID();
+    let retired = false, unlisten: UnlistenFn | undefined;
+    function release() {
+      retired = true;
+      if (unlisten) {
+        const remove = unlisten;
+        unlisten = undefined;
+        void Promise.resolve(remove()).catch(error => console.warn("Could not remove live controls", error));
+      }
+      if (registration?.id === listenerId) registration = undefined;
+      void invoke("set_control_listener_ready", {listenerId, ready: false})
+        .catch(error => console.warn("Could not clear live-control readiness", error));
+    }
+    const promise = subscribe().then(async remove => {
+      unlisten = remove;
+      if (retired) throw new Error("The desktop control listener was disposed before registration completed");
+      const accepted = await invoke<boolean>("set_control_listener_ready", {listenerId, ready: true});
+      if (retired || !accepted) throw new Error("The desktop control listener did not retain its registration");
+      return remove;
+    }).catch(error => {
+      release();
+      throw error;
     });
+    registration = {id: listenerId, promise, release};
+    void promise.catch(error => console.warn("Could not register live controls", error));
+    return promise;
   }
   return {
     mount() {
-      startListening();
+      const ready = startListening();
       mounted = true;
       everMounted = true;
       rootFault = recentFault = undefined;
-      return () => stopAll("unmounted");
+      return {ready, unmount: () => stopAll("unmounted")};
     },
     reportRootError(error: unknown, componentStack?: string | null) {
       startListening();
@@ -175,7 +196,7 @@ function createDesktopBridge() {
       window.removeEventListener("error", onError);
       window.removeEventListener("unhandledrejection", onRejection);
       window.removeEventListener("pagehide", onPageHide);
-      void registration?.then(remove => remove(), () => {});
+      registration?.release();
     },
   };
 }
@@ -188,6 +209,6 @@ export function reportDesktopRootFailure(error: unknown, componentStack?: string
   bridge?.reportRootError(error, componentStack);
 }
 
-export function useLiveControlBridge() {
-  useEffect(() => bridge?.mount(), []);
+export function mountLiveControlBridge() {
+  return bridge?.mount() ?? {ready: Promise.resolve(), unmount() {}};
 }

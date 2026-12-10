@@ -195,7 +195,7 @@ pub(super) fn copy(
             &raw_regions,
         )?
     };
-    let explicit = selection::tokens(&s["excerptIDs"], true)?;
+    let explicit = selection::stored_excerpt_ids(&s["excerptIDs"])?;
     let scoped = kind == "selection";
     let whole = !scoped || (explicit.is_empty() && visible.is_empty());
     let own = if recovery {
@@ -438,30 +438,41 @@ pub(super) fn copy(
                 }
             }
             if !bands.is_empty() {
-                let mut fold = f.clone();
-                fold["bands"] = json!(bands);
-                fold["id"] = json!(new_id());
-                fold["chapterID"] = Value::Null;
-                if !doc["pdfReadingFolds"].is_array() {
+                if doc["pdfReadingFolds"].is_null() {
                     doc["pdfReadingFolds"] = json!([]);
                 }
-                let target_folds = doc["pdfReadingFolds"].as_array_mut().unwrap();
+                let target_folds = doc["pdfReadingFolds"]
+                    .as_array_mut()
+                    .context("document reading folds must be an array")?;
                 let group = format!("{}:{}", source_id, string(f, "id")?);
-                if let Some(prior) = target_folds.iter_mut().rev().find(|q| {
-                    q["aexusSourceFold"] == group
-                        && q["aexusLastSourcePage"].as_u64() == p.checked_sub(1).map(|v| v as u64)
-                        && q["bands"]
-                            .as_array()
-                            .and_then(|b| b.last())
-                            .and_then(|b| b["pageIndex"].as_u64())
-                            == index.checked_sub(1).map(|v| v as u64)
-                }) {
-                    prior["aexusLastSourcePage"] = json!(p);
+                // Both pages need real predecessors. Missing legacy metadata must
+                // never make the first source/target page look like a continuation.
+                let prior = if let Some((source_page, target_page)) =
+                    p.checked_sub(1).zip(index.checked_sub(1))
+                {
+                    target_folds.iter_mut().rev().find(|candidate| {
+                        candidate["aexusSourceFold"] == group
+                            && candidate["aexusLastSourcePage"].as_u64()
+                                == Some(source_page as u64)
+                            && candidate["bands"].as_array().is_some_and(|existing| {
+                                existing.last().and_then(|band| band["pageIndex"].as_u64())
+                                    == Some(target_page as u64)
+                            })
+                    })
+                } else {
+                    None
+                };
+                if let Some(prior) = prior {
                     prior["bands"]
                         .as_array_mut()
-                        .unwrap()
-                        .extend(fold["bands"].as_array().unwrap().clone());
+                        .context("reading fold continuation requires existing bands")?
+                        .extend(bands);
+                    prior["aexusLastSourcePage"] = json!(p);
                 } else {
+                    let mut fold = f.clone();
+                    fold["bands"] = json!(bands);
+                    fold["id"] = json!(new_id());
+                    fold["chapterID"] = Value::Null;
                     fold["aexusSourceFold"] = json!(group);
                     fold["aexusLastSourcePage"] = json!(p);
                     target_folds.push(fold);
@@ -477,3 +488,6 @@ pub(super) fn copy(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

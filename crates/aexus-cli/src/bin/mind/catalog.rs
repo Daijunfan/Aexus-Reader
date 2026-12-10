@@ -1,4 +1,4 @@
-use aexus_mind::{templates as shared,Skeleton,Workbook};
+use aexus_mind::{templates as shared, MindMapColorTheme, Skeleton, Workbook, MIND_MAP_THEMES};
 pub(super) use aexus_mind::templates::{markers,styles};
 use anyhow::{ensure,Context,Result};
 use chrono::{Duration,Local};
@@ -6,6 +6,14 @@ use chrono::{Duration,Local};
 use rusqlite::{params,Connection,TransactionBehavior};
 use serde_json::Value;
 use std::path::PathBuf;
+
+pub(super) fn theme(name: &str) -> Option<&'static MindMapColorTheme> {
+    MIND_MAP_THEMES.iter().find(|theme| {
+        theme.id.eq_ignore_ascii_case(name)
+            || theme.name_zh == name
+            || theme.name_en.eq_ignore_ascii_case(name)
+    })
+}
 
 pub(super) fn template(id:&str)->Result<(Value,Workbook)>{
     let today=Local::now().date_naive();

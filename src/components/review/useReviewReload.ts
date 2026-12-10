@@ -6,7 +6,10 @@ import { useAexusStore } from "../../store/useAexusStore";
 import type { Flashcard, ReviewLog } from "../../types/aexus";
 import { drawerNames, parseQueuedReview, sortNames, type QueuedReview } from "./ReviewQueueState";
 
-export interface ReviewRead {cards:Flashcard[]; logs:ReviewLog[]; command:QueuedReview|null; stamp:number}
+export interface ReviewRead {
+  cards:Flashcard[];logs:ReviewLog[];command:QueuedReview|null;stamp:number;
+  searchSelection?:{cardID:string;deckName:string};
+}
 interface Owner {
   root:RefObject<HTMLElement|null>;study:string|null;blocked:()=>boolean;
   apply:(read:ReviewRead)=>void;error:(message:string)=>void;
@@ -51,13 +54,15 @@ function committed(root:HTMLElement, stamp:number): LiveResult|null {
     if(JSON.stringify(selected)!==JSON.stringify(actual.selectedCardIDs))return null;
   }
   const flip=root.querySelector("[data-review-flip]")?.getAttribute("aria-pressed");
-  if(flip!==String(actual.isBackRevealed))return null;
+  const cardStage=actual.tab==="cramAllStage"||actual.tab==="dueStage";
+  if(cardStage ? flip!==String(actual.isBackRevealed) : flip!==undefined)return null;
+  if(actual.tab==="cardBrowser" && actual.cardID && page.querySelector<HTMLElement>("[data-review-browser-preview]")?.dataset.reviewBrowserBack!==String(actual.isBackRevealed))return null;
   if(actual.cardID && actual.rightDrawer!=="closed"){
     const source=root.querySelector<HTMLElement>(".rv-source");
     const perspective=source?.dataset.sourcePerspective as keyof typeof drawerNames|undefined;
     if(source?.dataset.sourceCard!==actual.cardID || !perspective || drawerNames[perspective]!==actual.rightDrawer)return null;
   }
-  if(actual.tab==="statsHeatmap" && !page.querySelector(".rv-stats"))return null;
+  if(actual.tab==="statsHeatmap" && (!page.querySelector(".rv-kpis") || page.querySelectorAll("[data-review-day]").length!==371 || page.querySelectorAll("[data-review-forecast-day]").length!==14))return null;
   return actual;
 }
 
@@ -82,13 +87,21 @@ function waitForRender(read:()=>LiveResult|null,check:()=>void):Promise<LiveResu
 }
 
 export function useReviewReload(owner:Owner, epoch:number){
-  const current=useRef(owner),serial=useRef(0),alive=useRef(false);
+  const dbPath=useAexusStore(state=>state.dbPath);
+  const current=useRef(owner),serial=useRef(0),scopeOwner=useRef<{started:boolean}|null>(null);
   useLayoutEffect(()=>{current.current=owner;});
-  const refresh=async(request?:LiveRequest):Promise<LiveResult>=>{
+  useLayoutEffect(()=>{
+    const identity={started:false};scopeOwner.current=identity;
+    return()=>{if(scopeOwner.current===identity){scopeOwner.current=null;serial.current++;}};
+  },[epoch,owner.study,dbPath]);
+  const refresh=async(request?:LiveRequest,searchCardID?:string):Promise<LiveResult>=>{
     const id=++serial.current,scope=current.current.study,root=current.current.root.current;
+    const identity=scopeOwner.current,route=useAexusStore.getState().route;
+    if(identity)identity.started=true;
     function check(){
-      const route=useAexusStore.getState().route;
-      if(!alive.current||serial.current!==id||request?.signal?.aborted||route.kind!=="review"||(route.studySetId??null)!==scope||
+      const state=useAexusStore.getState();
+      if(!identity||scopeOwner.current!==identity||serial.current!==id||request?.signal?.aborted||state.dbPath!==dbPath||
+         state.route!==route||route.kind!=="review"||(route.studySetId??null)!==scope||current.current.study!==scope||
          !root?.isConnected||current.current.root.current!==root)throw new Error("Review request superseded or workspace closed");
       if(current.current.blocked())throw new Error("Finish editing or close the current review dialog before reloading");
     }
@@ -99,42 +112,79 @@ export function useReviewReload(owner:Owner, epoch:number){
     const {command:raw,applied:receipt}=delivery.queue;
     check();
     const available=new Set(studies.filter(s=>!s.isTrashed).map(s=>s.id));
-    if(scope&&!available.has(scope))return {scopeUnavailable:true};
+    if(scope&&!available.has(scope)){
+      if(searchCardID)throw new Error("The flashcard study is no longer available");
+      return {scopeUnavailable:true};
+    }
     let cmd=raw?parseQueuedReview(raw):null;
     const prior=storedReceipt(receipt);
     if(cmd && ((cmd.studySetID!==null && cmd.studySetID!==scope) || (prior?.applied && prior.requestID===cmd.requestID)))cmd=null;
     if(cmd && ((await readQueue()).command!==raw || (cmd.expiresAt!==undefined && cmd.expiresAt<=Date.now())))cmd=null;
     check();
-    const read={cards:cards.filter(c=>available.has(c.studySetID)),logs,command:cmd,stamp:id};
+    const read:ReviewRead={cards:cards.filter(c=>available.has(c.studySetID)),logs,command:cmd,stamp:id};
+    if(searchCardID){
+      const selected=read.cards.find(card=>card.id===searchCardID && card.studySetID===scope);
+      if(delivery.error || cmd || !selected){
+        current.current.apply({...read,command:null});
+        throw new Error(delivery.error || (cmd ? "A queued review request must finish before selecting a search result" : "The review flashcard is no longer available in this study"));
+      }
+      const latest=await readQueue();check();
+      if(latest.command!==raw || latest.applied!==receipt)throw new Error("A newer review request replaced this selection");
+      // Search owns a local selection intent, never a fabricated backend queue or acknowledgement.
+      read.command=null;read.searchSelection={cardID:selected.id,deckName:selected.deckName};
+    }
     try {current.current.apply(read);}
     catch(error){
-      if(cmd){current.current.apply({...read,command:null});current.current.error(String(error));}
+      if(cmd || read.searchSelection){current.current.apply({...read,command:null,searchSelection:undefined});current.current.error(String(error));}
       throw error;
     }
-    const result=await waitForRender(()=>root?committed(root,id):null,check);
+    let result=await waitForRender(()=>root?committed(root,id):null,check);
     if(delivery.error)throw new Error(delivery.error);
-    if(cmd && raw){
+    if(read.searchSelection){
+      const latest=await readQueue();check();
+      if(latest.command!==raw || latest.applied!==receipt)throw new Error("A newer review request replaced this selection");
+      const visible=root?committed(root,id):null;
+      if(!visible || visible.tab!=="cramAllStage" || visible.cardID!==read.searchSelection.cardID ||
+          visible.deckName!==read.searchSelection.deckName || visible.isBackRevealed!==false)
+        throw new Error("The review UI did not display the selected flashcard front");
+      result=visible;
+    } else if(cmd && raw){
       check();
       if(cmd.expiresAt!==undefined && cmd.expiresAt<=Date.now())throw new Error("The review command expired");
       if(!matchesCommand(result,cmd))throw new Error("The review UI no longer matches this command");
       const appliedState={...result,studySetID:scope,requestID:cmd.requestID,applied:true};
       const accepted=await invoke<boolean>("acknowledge_review_ui",{expectedCommand:raw,appliedState});
+      check();
       if(!accepted)throw new Error("Review command was replaced before acknowledgement");
     }
     return {activeReviewDeckID:scope,review:result};
   };
   useLiveCommands(req=>{
+    if(req.command==="review.select-search-card"){
+      const cardID=req.args.cardID;
+      if(!current.current.study || req.studySetID!==current.current.study || !cardID?.trim() ||
+          Object.keys(req.args).length!==1 || req.documentID!=null || req.nodeID!=null || req.folderID!=null)
+        throw new Error("Review search selection requires this exact study and one card ID");
+      const expected=serial.current+1,identity=scopeOwner.current,route=useAexusStore.getState().route;
+      return refresh(req,cardID).catch(reason=>{
+        const state=useAexusStore.getState();
+        if(!req.signal?.aborted && scopeOwner.current===identity && serial.current===expected &&
+            state.dbPath===dbPath && state.route===route && !current.current.blocked())current.current.error(String(reason));
+        throw reason;
+      });
+    }
     if(req.command!=="workspace.reload")return undefined;
     if(Object.keys(req.args).length || (req.studySetID && req.studySetID!==current.current.study))throw new Error("Unexpected review reload context");
     return refresh(req);
   });
   useEffect(()=>{
-    alive.current=true;
+    const identity=scopeOwner.current;
     const reload=()=>{const expected=serial.current+1;void refresh().catch(reason=>{
-      if(alive.current&&serial.current===expected&&!current.current.blocked())current.current.error(String(reason));
+      if(scopeOwner.current===identity&&serial.current===expected&&!current.current.blocked())current.current.error(String(reason));
     });};
-    reload();
+    // A layout-time route delivery may have already started the exact requested read.
+    if(identity&&!identity.started)reload();
     window.addEventListener("aexus-workspace-reload",reload);
-    return()=>{alive.current=false;serial.current++;window.removeEventListener("aexus-workspace-reload",reload);};
-  },[epoch,owner.study]);
+    return()=>window.removeEventListener("aexus-workspace-reload",reload);
+  },[epoch,owner.study,dbPath]);
 }

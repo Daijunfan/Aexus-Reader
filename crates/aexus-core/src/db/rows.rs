@@ -1,4 +1,5 @@
 use super::*;
+use super::node_projection::{NodeProjection, WriteMode};
 
 /// Metadata updates can originate from an older window. Only the reorganization
 /// transaction may publish a new physical PDF or change an existing occurrence order.
@@ -34,41 +35,46 @@ pub(crate) fn write_document(conn: &Connection, doc: &AexusDocument) -> Result<(
             json
         ],
     )?;
-    if previous_title.as_deref().is_some_and(|previous| previous != doc.title) {
-        super::metadata::retitle_pages(conn, &doc.id, &doc.title)?;
+    if let Some(previous) = previous_title.as_deref().filter(|previous| *previous != doc.title) {
+        super::metadata::retitle_pages(conn, &doc.id, &doc.title, Some(previous))?;
     }
     Ok(())
 }
 
 pub(crate) fn write_page(
-    conn: &Connection,
-    document_id: &str,
-    page_index: i32,
-    title: &str,
-    raw_text: &str,
-    ocr_text: &str,
+    conn: &Connection, document_id: &str, page_index: i32, title: &str, raw_text: &str, ocr_text: &str,
 ) -> Result<()> {
-    conn.execute(
-        "INSERT OR REPLACE INTO document_pages (document_id, page_index, raw_text, ocr_text)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![document_id, page_index, raw_text, ocr_text],
-    )?;
-    index_page(conn, document_id, page_index, title, raw_text, ocr_text)
+    write_labeled_page(conn, document_id, page_index, super::page_titles::Label::Imported(title), raw_text, ocr_text)
 }
 
-pub(super) fn index_page(conn: &Connection, document_id: &str, page_index: i32, title: &str, raw_text: &str, ocr_text: &str) -> Result<()> {
+pub(super) fn write_labeled_page(
+    conn: &Connection, document_id: &str, page_index: i32, label: super::page_titles::Label<'_>,
+    raw_text: &str, ocr_text: &str,
+) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO document_pages (document_id, page_index, raw_text, ocr_text)
+         VALUES (?1, ?2, ?3, ?4)",
+    )?.execute(params![document_id, page_index, raw_text, ocr_text])?;
+    replace_page_index(conn, document_id, page_index, label, raw_text, ocr_text)
+}
+
+pub(super) fn index_page(
+    conn: &Connection, document_id: &str, page_index: i32, title: &str, raw_text: &str, ocr_text: &str,
+) -> Result<()> {
+    replace_page_index(conn, document_id, page_index, super::page_titles::Label::Document(title), raw_text, ocr_text)
+}
+
+fn replace_page_index(
+    conn: &Connection, document_id: &str, page_index: i32, label: super::page_titles::Label<'_>,
+    raw_text: &str, ocr_text: &str,
+) -> Result<()> {
     let entity_id = format!("{document_id}:p{page_index}");
-    conn.execute(
+    conn.prepare_cached(
         "DELETE FROM aexus_fts WHERE entity_kind = 'documentPage' AND entity_id = ?1",
-        params![entity_id],
-    )?;
+    )?.execute(params![entity_id])?;
     let combined = format!("{raw_text}\n{ocr_text}");
     if !combined.trim().is_empty() {
-        conn.execute(
-            "INSERT INTO aexus_fts (entity_kind, entity_id, study_set_id, document_id, page_index, title, body, tags)
-             VALUES ('documentPage', ?1, '', ?2, ?3, ?4, ?5, '')",
-            params![entity_id, document_id, page_index, title, combined],
-        )?;
+        super::page_titles::insert(conn, document_id, &entity_id, page_index, label, &combined)?;
     }
     Ok(())
 }
@@ -90,11 +96,62 @@ pub(crate) fn write_study(conn: &Connection, study: &StudySet) -> Result<()> {
     Ok(())
 }
 
+/// Restore the archive's graph and searchable topics without applying an edit
+/// to the native rows that were just restored from that same package.
+pub(crate) fn restore_workbook_record(conn: &Connection, study: &str, raw: &serde_json::Value) -> Result<()> {
+    let workbook: Workbook = serde_json::from_value(raw.clone())?;
+    anyhow::ensure!(!workbook.sheets.is_empty(), "工作簿至少包含一张工作表");
+    conn.execute(
+        "INSERT INTO study_mind_maps(study_set_id,revision,payload_json) VALUES(?1,1,?2)",
+        params![study, serde_json::to_string(raw)?],
+    )?;
+    topic_index::sync(conn, study, &workbook)
+}
+
 pub fn write_workbook(
     conn: &Connection,
     study_set_id: &str,
     workbook: &Workbook,
     expected_revision: Option<i64>,
+) -> Result<i64> {
+    write_graph_workbook(conn, study_set_id, workbook, expected_revision, None, None)
+}
+
+#[derive(Clone, Copy)]
+pub enum GraphAnnotationEdit<'a> {
+    CreateFrame(&'a str, CodableRect),
+    DeleteFrame(&'a str),
+    DeleteLink(&'a str),
+}
+
+/// A CLI edit can start from a projected, unmaterialized native graph. The first
+/// snapshot supplies its relationship baseline without adding a synthetic revision.
+pub fn write_graph_workbook(
+    conn: &Connection,
+    study_set_id: &str,
+    workbook: &Workbook,
+    expected_revision: Option<i64>,
+    first_snapshot: Option<&Workbook>,
+    edit: Option<GraphAnnotationEdit<'_>>,
+) -> Result<i64> {
+    persist_workbook(conn, study_set_id, workbook, expected_revision, first_snapshot, edit, WriteMode::Ordinary)
+}
+
+pub(super) fn write_review_workbook(
+    conn: &Connection, study: &str, book: &Workbook, expected: i64,
+) -> Result<i64> {
+    persist_workbook(conn, study, book, Some(expected), None, None, WriteMode::Review)
+}
+
+pub(super) fn write_recorded_workbook(
+    conn: &Connection, study: &str, book: &Workbook, expected: i64,
+) -> Result<i64> {
+    persist_workbook(conn, study, book, Some(expected), None, None, WriteMode::Recorded)
+}
+
+fn persist_workbook(
+    conn: &Connection, study_set_id: &str, workbook: &Workbook, expected_revision: Option<i64>,
+    first_snapshot: Option<&Workbook>, edit: Option<GraphAnnotationEdit<'_>>, mode: WriteMode,
 ) -> Result<i64> {
     let current: Option<i64> = conn
         .query_row(
@@ -112,30 +169,29 @@ pub fn write_workbook(
         }
     }
     anyhow::ensure!(!workbook.sheets.is_empty(), "工作簿至少包含一张工作表");
+    let next_rev = current
+        .unwrap_or(0)
+        .checked_add(1)
+        .context("工作簿版本超出范围")?;
     let previous = read_stored_workbook(conn, study_set_id)?;
     let previous_book = previous.as_ref().map(|(_, w)| w);
-    let merged=super::rich_cards::mirror::persist(conn,study_set_id,current,previous_book,workbook)?;
+    let mut projection = NodeProjection::new(conn, study_set_id, mode);
+    projection.index_forest(workbook);
+    let mut merged = super::rich_cards::mirror::persist(&mut projection, current, previous_book, workbook)?;
+    let detached = match edit { Some(GraphAnnotationEdit::DeleteLink(id)) => Some(id), _ => None };
+    super::native::links::mirror(&mut projection, previous_book.or(first_snapshot), &mut merged, detached)?;
+    projection.finish(&mut merged)?;
     let workbook=merged.as_ref();
     let json=serde_json::to_string(workbook)?;
-    super::native::frames::mirror(conn,study_set_id,previous_book,workbook)?;
-    sync_excerpt_links(conn, study_set_id, previous_book, workbook)?;
-    sync_card_sources(conn, study_set_id, previous_book, workbook)?;
-    let next_rev = current.unwrap_or(0) + 1;
+    super::native::frames::mirror(conn,study_set_id,previous_book,workbook,edit)?;
+    let links = source_links(workbook);
+    sync_excerpt_links(conn, study_set_id, previous_book, &links)?;
+    sync_card_sources(conn, study_set_id, previous_book, workbook, &links)?;
     conn.execute(
         "INSERT OR REPLACE INTO study_mind_maps (study_set_id, revision, payload_json) VALUES (?1, ?2, ?3)",
         params![study_set_id, next_rev, json],
     )?;
-    // Re-index mind map topics into FTS5
-    conn.execute(
-        "DELETE FROM aexus_fts WHERE entity_kind = 'mindMapNode' AND study_set_id = ?1",
-        params![study_set_id],
-    )?;
-    for sheet in &workbook.sheets {
-        index_topic_fts(conn, study_set_id, &sheet.root)?;
-        for f in &sheet.floating {
-            index_topic_fts(conn, study_set_id, f)?;
-        }
-    }
+    topic_index::sync(conn, study_set_id, workbook)?;
     Ok(next_rev)
 }
 
@@ -279,6 +335,21 @@ pub(crate) fn read_workbook(conn: &Connection, study_set_id: &str) -> Result<Opt
     Ok(result)
 }
 
+/// Omit only the top-level resources map before transferring JSON to Rust.
+/// Inline images and SQLite's JSON parsing still consume memory.
+pub(super) fn read_text_workbook(conn: &Connection, study_set_id: &str) -> Result<Option<(i64, Workbook)>> {
+    let row: Option<(i64, String)> = conn.query_row(
+        "SELECT revision,json_remove(payload_json,'$.resources') FROM study_mind_maps WHERE study_set_id=?1",
+        params![study_set_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()?;
+    let mut result = hydrate_workbook_row(conn, study_set_id, row)?;
+    if let Some((revision, book)) = result.as_mut() {
+        super::rich_cards::mirror::hydrate(conn, study_set_id, *revision, book)?;
+    }
+    Ok(result)
+}
+
 fn read_stored_workbook(conn: &Connection, study_set_id: &str) -> Result<Option<(i64, Workbook)>> {
     let row: Option<(i64, String)> = conn
         .query_row(
@@ -287,10 +358,19 @@ fn read_stored_workbook(conn: &Connection, study_set_id: &str) -> Result<Option<
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
+    hydrate_workbook_row(conn, study_set_id, row)
+}
+
+fn hydrate_workbook_row(
+    conn: &Connection,
+    study_set_id: &str,
+    row: Option<(i64, String)>,
+) -> Result<Option<(i64, Workbook)>> {
     match row {
         Some((rev, s)) => {
             let mut book=serde_json::from_str(&s)?;
             super::native::frames::hydrate(conn,study_set_id,&mut book)?;
+            super::native::links::hydrate(conn,study_set_id,&mut book)?;
             Ok(Some((rev,book)))
         },
         None => Ok(None),
@@ -298,31 +378,11 @@ fn read_stored_workbook(conn: &Connection, study_set_id: &str) -> Result<Option<
 }
 
 pub(crate) fn read_study(conn: &Connection, id: &str) -> Result<Option<StudySet>> {
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT payload_json FROM study_sets WHERE id = ?1",
-            params![id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    match raw {
-        Some(s) => Ok(Some(serde_json::from_str(&s)?)),
-        None => Ok(None),
-    }
+    single_payload(conn, "SELECT payload_json FROM study_sets WHERE id=?1", id)
 }
 
 pub(crate) fn read_card(conn: &Connection, id: &str) -> Result<Option<Flashcard>> {
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT payload_json FROM flashcards WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    match raw {
-        Some(s) => Ok(Some(serde_json::from_str(&s)?)),
-        None => Ok(None),
-    }
+    single_payload(conn, "SELECT payload_json FROM flashcards WHERE id=?1", id)
 }
 
 pub(crate) fn read_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -358,9 +418,8 @@ fn source_links(workbook: &Workbook) -> HashMap<String, Vec<String>> {
     by_excerpt
 }
 
-fn sync_excerpt_links(conn: &Connection, study: &str, before: Option<&Workbook>, after: &Workbook) -> Result<()> {
+fn sync_excerpt_links(conn: &Connection, study: &str, before: Option<&Workbook>, new: &HashMap<String, Vec<String>>) -> Result<()> {
     let old = before.map(source_links).unwrap_or_default();
-    let new = source_links(after);
     let ids: std::collections::BTreeSet<_> = old.keys().chain(new.keys()).collect();
     let mut lookup = conn.prepare("SELECT json_extract(payload_json,'$.linkedNodeID') FROM excerpts WHERE id=?1 AND study_set_id=?2")?;
     let mut save = conn.prepare("UPDATE excerpts SET payload_json=json_set(payload_json,'$.linkedNodeID',?1,'$.updatedAt',
@@ -399,10 +458,9 @@ fn topic_aliases(workbook: &Workbook) -> HashMap<String, String> {
     aliases
 }
 
-fn sync_card_sources(conn: &Connection, study: &str, previous: Option<&Workbook>, book: &Workbook) -> Result<()> {
+fn sync_card_sources(conn: &Connection, study: &str, previous: Option<&Workbook>, book: &Workbook, links: &HashMap<String, Vec<String>>) -> Result<()> {
     let old = previous.map(topic_aliases).unwrap_or_default();
     let owners = topic_aliases(book);
-    let links = source_links(book);
     let mut q = conn.prepare("SELECT c.id,json_extract(c.payload_json,'$.sourceNodeID'),json_extract(c.payload_json,'$.sourceExcerptID'),o.original_node_id
         FROM flashcards c LEFT JOIN card_link_origins o ON o.card_id=c.id AND o.study_set_id=c.study_set_id WHERE c.study_set_id=?1")?;
     let rows = q.query_map([study], |r| Ok((r.get::<_,String>(0)?, r.get::<_,Option<String>>(1)?, r.get::<_,Option<String>>(2)?, r.get::<_,Option<String>>(3)?)))?;
@@ -438,6 +496,9 @@ fn stored_payload<T: serde::Serialize>(conn: &Connection, table: &'static str, i
             next["textGeometryAnchor"]=serde_json::Value::Null;
         }
         retain_extension_fields(old,&mut next);
+    }
+    if matches!(table, "excerpts" | "page_annotations") {
+        super::attached_notebooks::update_anchor(conn, &mut next)?;
     }
     if matches!(table, "documents" | "study_sets" | "excerpts") {
         crate::models::native_reader_fields(&mut next);

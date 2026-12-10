@@ -8,18 +8,20 @@ function rasterScale(width:number) {
   return Math.max(1, Math.min(3, Math.ceil(width * (window.devicePixelRatio || 1) / 612 * 2) / 2));
 }
 
-const tiles=new Map<string,Promise<PdfRenderedTile>>();
-const texts=new Map<string,Promise<PdfTextSpan[]>>();
-// Folded and cropped occurrences can mount several views of the same physical page.
-function sharePending<T>(pending:Map<string,Promise<T>>,key:string,start:()=>Promise<T>):Promise<T>{
-  const existing=pending.get(key);
-  if(existing)return existing;
-  const result=start();
-  pending.set(key,result);
-  const clear=()=>{if(pending.get(key)===result)pending.delete(key);};
-  void result.then(clear,clear);
-  return result;
+// Keep only pending IPCs. Foreground promotion reaches the PDFium owner once per physical request.
+function pendingRequests<T>(){
+  const flights=new Map<string,{background:boolean;result:Promise<T>}>();
+  return (key:string,start:()=>Promise<T>,background=false)=>{
+    const old=flights.get(key);
+    if(old && (background || !old.background))return old.result;
+    const flight={background,result:start()};
+    flights.set(key,flight);
+    const clear=()=>{if(flights.get(key)===flight)flights.delete(key);};
+    void flight.result.then(clear,clear);
+    return flight.result;
+  };
 }
+const requestTile=pendingRequests<PdfRenderedTile>(),requestText=pendingRequests<PdfTextSpan[]>();
 
 const decoded=(img:HTMLImageElement|null)=>Boolean(img?.complete && img.naturalWidth>0);
 function intersectsPort(paper:HTMLElement,port:HTMLElement) {
@@ -33,13 +35,13 @@ const emptySpans:PdfTextSpan[]=[];
 export function usePdfPageContent(doc:AexusDocument,index:number,generation:number,retry:number,theme:ThemePreset,
   active:boolean,width:number,paper:RefObject<HTMLDivElement|null>,image:RefObject<HTMLImageElement|null>,
   onTile:(tile:PdfRenderedTile)=>void,onError:(e:unknown)=>void) {
-  const db=useAexusStore(s=>s.dbPath);
+  const db=useAexusStore(s=>s.dbPath),preserve=useAexusStore(s=>s.settings["reader.preserve-image-colors"]!=="false");
   const {sourceId,sourcePage}=pdfPageSource(doc,index);
   const pdf=doc.format==="pdf";
   const source=JSON.stringify([db,doc.id,doc.filePath,doc.fileSize,doc.virtualPDF?.pages[index]?.id,sourceId,sourcePage,generation,retry]);
   const [rendered,setRendered]=useState<RasterResult|null>(null);
   const [text,setText]=useState<TextResult|null>(null);
-  const saved=useRef<RasterResult|null>(null);
+  const lastPaint=useRef("");
   const handlers=useRef({onTile,onError});handlers.current={onTile,onError};
   const scale=width>0?rasterScale(width):0;
   useLayoutEffect(()=>{
@@ -49,21 +51,26 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
     const measured=el.clientWidth;
     if(!measured)return; // The page ResizeObserver will resubmit when the real column acquires width.
     const actualScale=rasterScale(measured);
-    const paint=JSON.stringify([source,theme,actualScale]);
-    if(saved.current?.paint===paint)return;
+    const paint=JSON.stringify([source,theme,actualScale,preserve]);
+    if(lastPaint.current===paint)return;
     let current=true,started=false;
     let timer:number|undefined;
-    async function draw(){
+    async function draw(background:boolean){
       if(!current||started)return;
       started=true;
-      let next:RasterResult;
       try {
-        const tile=await sharePending(tiles,paint,()=>api.renderPdfPage(sourceId,sourcePage,actualScale,theme));
-        next={source,paint,tile,error:""};
-      }catch(error){next={source,paint,tile:null,error:String(error)};}
-      if(!current)return;
-      saved.current=next;setRendered(next);
-      if(next.tile)handlers.current.onTile(next.tile);
+        const tile=await requestTile(paint,()=>api.renderPdfPage(sourceId,sourcePage,actualScale,theme,background),background);
+        if(!current)return; // A newer render may own this shared tile by the time IPC returns.
+        // Decode before replacing the displayed raster so appearance and zoom changes keep a painted page.
+        const nextImage = new Image();
+        nextImage.src = "data:image/png;base64," + tile.pngBase64;
+        await nextImage.decode();
+        if(current){lastPaint.current=paint;setRendered({source,paint,tile,error:""});handlers.current.onTile(tile);}
+      }catch(error){
+        if(!current)return;
+        if(background){started=false;return;}
+        lastPaint.current="";setRendered({source,paint,tile:null,error:String(error)});
+      }
     }
     function prefetch(){
       if(started||timer!==undefined)return;
@@ -71,10 +78,10 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
         timer=undefined;
         const first=port?.querySelector<HTMLElement>('.ar-reader-page[data-pdf-primary="true"]');
         if(first && !first.dataset.tileError && !decoded(first.querySelector("img")))return;
-        void draw();
+        void draw(true);
       },0);
     }
-    if(active||!port)void draw();
+    if(active||!port)void draw(false);
     else {
       prefetch();
       port.addEventListener("load",prefetch,true);
@@ -87,9 +94,10 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
       port?.removeEventListener("load",prefetch,true);port?.removeEventListener("error",prefetch,true);
       port?.removeEventListener("scroll",prefetch);port?.removeEventListener("aexus-primary-raster",prefetch);
     };
-  },[pdf,source,theme,scale,active,sourceId,sourcePage,paper]);
+  },[pdf,source,theme,scale,preserve,active,sourceId,sourcePage,paper]);
 
-  const raster=rendered?.source===source?rendered:null;
+  const paintKey=scale>0?JSON.stringify([source,theme,scale,preserve]):"";
+  const raster=paintKey && rendered?.paint===paintKey ? rendered : null;
   useEffect(()=>{
     if(!active||!pdf||!raster)return;
     const port=paper.current?.closest(".ar-reader-scroll");
@@ -109,7 +117,7 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
         timer=undefined;
         if(!current||!decoded(img)||(!active&&port&&el&&!intersectsPort(el,port)))return;
         started=true;
-        void sharePending(texts,source,()=>api.getPdfTextSpans(sourceId,sourcePage)).then(spans=>{
+        void requestText(source,()=>api.getPdfTextSpans(sourceId,sourcePage)).then(spans=>{
           if(current)setText({source,spans,error:""});
         },reason=>{
           if(current){setText({source,spans:emptySpans,error:String(reason)});handlers.current.onError(reason);}
@@ -127,7 +135,9 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
     };
   },[pdf,source,sourceId,sourcePage,raster,finished,active,paper,image]);
 
-  return {tile:raster?.tile??null,tileGeneration:raster?generation:-1,tileError:raster?.error??"",
+  // A previous scale/theme of this exact source is safe to display, but cannot acknowledge the requested paint.
+  const displayed = rendered?.source === source ? rendered : null;
+  return {paintKey:raster?paintKey:"",tile:raster?.tile??displayed?.tile??null,tileGeneration:raster?generation:-1,tileError:raster?.error??"",
     spans:finished?.spans??emptySpans,textGeneration:finished?generation:-1,
     textStatus:finished?(finished.error?"error":"ready"):"loading",textError:finished?.error??""};
 }

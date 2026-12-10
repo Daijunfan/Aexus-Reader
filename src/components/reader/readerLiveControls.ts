@@ -1,79 +1,67 @@
+import { readerFrame } from "./readerFrame";
+import { afterPdfPaint } from "./pdfPresentation";
 import { readMountedReaderStatus } from "./readerControlStatus";
+import { clampReaderZoom, readerPhysicalZoom as scale, readerPhysicalZoomReady } from "./readerZoom";
 import { beginContinuousJump, releaseContinuousAnchor } from "./readerContinuousViewport";
 import { epubViewport,scrollEpubView } from "./epubPagination";
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { useLiveCommands, type LiveRequest, type LiveResult } from "../../store/liveCommands";
 import type { AexusDocument, ParsedEpub, ReaderToolMode } from "../../types/aexus";
-import { api } from "../../api/tauri";
-import { useAexusStore } from "../../store/useAexusStore";
+import { persistSetting, useAexusStore } from "../../store/useAexusStore";
 import { navigateThen } from "../../store/workspaceNavigation";
 
 export type ReaderDisplay = "single"|"spread"|"continuous";
 export interface LiveReader {
   reference?:boolean;
   port:HTMLElement|null;getPort:()=>HTMLElement|null; doc:AexusDocument; study:string; page:number; count:number;
-  zoom:number; paperWidth:number; display:ReaderDisplay; tool:ReaderToolMode; supported:ReaderToolMode[];
-  epub:ParsedEpub|null; go:(index:number)=>void; setZoom:(zoom:number)=>void; setDisplay:(mode:ReaderDisplay)=>Promise<void>;
+  zoom:number; zoomPreference:number; paperWidth:number; display:ReaderDisplay; tool:ReaderToolMode; supported:ReaderToolMode[];
+  epub:ParsedEpub|null; go:(index:number)=>void; setZoom:(scale:number,ownsSource?:()=>boolean)=>Promise<void>; setDisplay:(mode:ReaderDisplay)=>Promise<void>;
   setTool?: (tool:ReaderToolMode)=>void;
+  cancelWheelZoom?:()=>void;
 }
 const actions=new Set(["status","viewport","scroll","page","seek","zoom","mode","tool","history","epub-font","epub-font-size",
   "epub-line-spacing","epub-paragraph-spacing","epub-margin","epub-justified","annotations","brightness","progress"]);
 const nativeDisplay={single:"singlePage",spread:"twoPage",continuous:"continuous"} as const;
+const preferenceControl=(name:string)=>name.startsWith("epub-")||["annotations","progress","brightness"].includes(name);
+
+// A queued setting still belongs to the reader that received the command, even
+// if another document has since mounted on the same scroll port.
+function preferenceOwner(reader:LiveReader) {
+  const {dbPath,route}=useAexusStore.getState(),port=reader.getPort();
+  const {doc,study,reference}=reader;
+  return (current:LiveReader)=>{
+    const state=useAexusStore.getState();
+    const active=route.kind==="document" ? !reference && route.documentId===doc.id : route.kind==="study" && route.studySetId===study;
+    if(!active || state.route!==route || state.dbPath!==dbPath || current.port!==port || current.reference!==reference ||
+      current.study!==study || current.doc.id!==doc.id || current.doc.filePath!==doc.filePath ||
+      current.doc.fileSize!==doc.fileSize || current.doc.format!==doc.format)
+      throw new DOMException("The reader setting belongs to a different source","AbortError");
+  };
+}
 function number(raw:string|undefined,low:number,high:number) {
   const value=Number(raw);
   if(raw===undefined || raw.trim()==="" || !Number.isFinite(value)||value<low||value>high)throw new Error("Value out of range: "+String(raw));
   return value;
 }
-// WKWebView may suspend animation frames while its desktop window is in the background.
-export function readerFrame(signal?:AbortSignal,deadline=Infinity):Promise<void> {
-  return new Promise<void>((resolve,reject)=>{
-    if (signal?.aborted || performance.now()>=deadline) {
-      reject(new Error("Reader command expired"));
-      return;
-    }
-    let raf:number, timer:number;
-    function cleanup() {
-      window.cancelAnimationFrame(raf);
-      window.clearTimeout(timer);
-      signal?.removeEventListener("abort",abort);
-    }
-    function abort() {
-      cleanup();
-      reject(new Error("Reader command expired"));
-    }
-    function wake() {
-      if (signal?.aborted || performance.now()>=deadline) { abort(); return; }
-      cleanup();
-      resolve();
-    }
-    raf=window.requestAnimationFrame(wake);
-    timer=window.setTimeout(wake,Math.min(40,Math.max(0,deadline-performance.now())));
-    signal?.addEventListener("abort",abort,{once:true});
-  });
-}
-// Hidden WebViews may throttle animation and timers. Content events wake pending reads. After a valid layout sample,
-// a posted task also permits an independent second layout read even when no further DOM change occurs.
-function waitForReaderContent(port:HTMLElement,signal:AbortSignal|undefined,deadline:number,afterValidSample=false){
+// Content notifications wake a pending read; they never prove that a frame was presented.
+function waitForReaderContent(port:HTMLElement,signal:AbortSignal|undefined,deadline:number){
   return new Promise<void>((resolve,reject)=>{
     if(signal?.aborted||performance.now()>=deadline){reject(new Error("Reader content wait expired"));return;}
     const changes=new MutationObserver(wake);
-    const channel=afterValidSample?new MessageChannel():null;
     function cleanup(){
-      channel?.port1.close();channel?.port2.close();
       changes.disconnect();window.clearTimeout(timer);window.cancelAnimationFrame(raf);
       for(const event of events)port.removeEventListener(event,wake,true);
       signal?.removeEventListener("abort",abort);
     }
     function wake(){cleanup();resolve();}
     function abort(){cleanup();reject(new Error("Reader content wait expired"));}
-    const events=["load","error","loadedmetadata","loadeddata","scroll"];
+    const events=["load","error","loadedmetadata","loadeddata","scroll","aexus-pdf-painted"];
     const timer=window.setTimeout(wake,Math.min(40,Math.max(0,deadline-performance.now())));
     const raf=window.requestAnimationFrame(wake);
-    changes.observe(port,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-paper-width","data-epub-leaves","data-tile-error"]});
+    changes.observe(port,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-paper-width","data-reader-source-width-pt","data-epub-leaves","data-tile-error","data-tile-generation","data-pdf-paint-ready","data-pdf-transition","data-crop-state"]});
     for(const event of events)port.addEventListener(event,wake,true);
     signal?.addEventListener("abort",abort,{once:true});
-    if(channel){channel.port1.onmessage=wake;channel.port2.postMessage(null);}
   });
 }
 function paper(view:LiveReader){
@@ -84,7 +72,7 @@ function available(view:LiveReader) {
   if(!port?.isConnected || port.clientWidth<=0 || port.clientHeight<=0)return false;
   if(view.doc.format==="media")return (port.querySelector("video,audio") as HTMLMediaElement|null)?.readyState;
   const sheet=paper(view);
-  if(!sheet) return false;
+  if(!sheet || !readerPhysicalZoomReady(view)) return false;
   if(view.doc.format==="pdf"||view.doc.format==="image"){
     const tile=sheet.querySelector<HTMLImageElement>(".ar-reader-page>img");
     return (tile?.complete && tile.naturalWidth>0 && tile.getBoundingClientRect().width>0) || Boolean(sheet.querySelector(".ar-fold-band") && !sheet.querySelector(".ar-reader-page"));
@@ -100,6 +88,51 @@ function visiblePdfPage(view:LiveReader){
   return page.width>0&&page.height>0&&page.right>bounds.left&&page.left<bounds.right&&
     page.bottom>bounds.top&&page.top<bounds.bottom?{bounds,page,port}:null;
 }
+type PdfEvidence = { view: HTMLElement; layout: string; media: { element: Element; key: string; source?: string }[] };
+
+function presentedPdf(view: LiveReader): PdfEvidence | null {
+  const visible = visiblePdfPage(view);
+  if (!visible) return null;
+  const { port, bounds } = visible;
+  const host = port.closest<HTMLElement>("[data-reader-document-id]");
+  if (!host || host.querySelector("[data-pdf-transition]")) return null;
+  const generation = host.dataset.contentGeneration;
+  if (!generation) return null;
+  const start = view.display === "spread" ? view.page - view.page % 2 : view.page;
+  const count = view.display === "spread" ? Math.min(2, view.count - start) : 1;
+  const media: PdfEvidence["media"] = [];
+  const geometry = [port.scrollTop,port.scrollLeft,port.clientHeight,port.clientWidth,port.scrollHeight];
+  const intersects = (r:DOMRect) => Math.min(bounds.right,r.right)>Math.max(bounds.left,r.left) && Math.min(bounds.bottom,r.bottom)>Math.max(bounds.top,r.top);
+  for (let index=start; index<start+count; index++) {
+    const sheet = port.querySelector<HTMLElement>('[data-reader-sheet="'+index+'"]');
+    if (!sheet || sheet.dataset.cropState==="loading") return null;
+    const sheetRect = sheet.getBoundingClientRect();
+    if (!intersects(sheetRect)) { if (index===view.page) return null; continue; }
+    geometry.push(sheetRect.left,sheetRect.top,sheetRect.width,sheetRect.height);
+    const previous = media.length;
+    for (const page of sheet.querySelectorAll<HTMLElement>(".ar-reader-page")) {
+      const clip = (page.closest(".ar-page-slice") ?? page).getBoundingClientRect();
+      if (!intersects(clip)) continue;
+      const img = page.querySelector<HTMLImageElement>(":scope > img"), key = page.dataset.pdfPaintKey;
+      if (page.dataset.pageIndex!==String(index) || page.dataset.tileGeneration!==generation ||
+          !key || !img?.isConnected || img.dataset.pdfPaintKey!==key || img.dataset.pdfPaintReady!==key ||
+          !img.currentSrc || !img.complete || !img.naturalWidth || !img.naturalHeight) return null;
+      media.push({element:img,key,source:img.currentSrc});
+    }
+    // A fully folded page has no bitmap in its visible region. Its visible fold is the real content.
+    if (media.length===previous) {
+      const fold = Array.from(sheet.querySelectorAll<HTMLElement>(".ar-fold-band")).find(el=>intersects(el.getBoundingClientRect()));
+      if (!fold) return null;
+      media.push({element:fold,key:generation});
+    }
+  }
+  return media.length ? {view:port,layout:geometry.map(Math.round).join("/"),media} : null;
+}
+function samePdfEvidence(a: PdfEvidence, b: PdfEvidence | null) {
+  return !!b && a.view===b.view && a.layout===b.layout && a.media.length===b.media.length &&
+    a.media.every((item,i)=>item.element===b.media[i].element && item.key===b.media[i].key && item.source===b.media[i].source);
+}
+
 function pageAtRequestedOrigin(view:LiveReader,index:number){
   const visible=visiblePdfPage(view);
   if(view.page!==index||!visible)return false;
@@ -109,11 +142,6 @@ function pageAtRequestedOrigin(view:LiveReader,index:number){
   const maximum=Math.max(0,port.scrollHeight-port.clientHeight);
   const origin=Math.max(0,Math.min(maximum,port.scrollTop+page.top-bounds.top-port.clientTop));
   return Math.abs(port.scrollTop-origin)<=1;
-}
-function scale(view:LiveReader){
-  const surface=paper(view)?.querySelector<HTMLElement>(".ar-reader-page"),width=surface?.getBoundingClientRect().width;
-  const physical=Number(surface?.dataset.paperWidth)||view.paperWidth;
-  return view.doc.format==="pdf" && width && physical>0 ? width/physical : view.zoom;
 }
 function textPreview(port:HTMLElement) {
   const box=port.getBoundingClientRect();
@@ -139,7 +167,8 @@ function measure(view:LiveReader) {
     scrollFraction:epubPage?.fraction??fraction,visibleTextPreview:textPreview(port),isAtCover:view.page===0&&offset<1,
     viewportPageIndex:epubPage?.index,viewportPageCount:epubPage?.pages,
     canScrollUp:view.page>0||offset>1,canScrollDown:view.page+1<view.count||offset<(epubPage?.maximum??maximum)-1,
-    zoomScale:scale(view),displayMode:nativeDisplay[view.display],currentTool:view.tool};
+    zoomScale:scale(view),displayMode:nativeDisplay[view.display],currentTool:view.tool,
+    cropState:paper(view)?.dataset.cropState??"off",cropError:paper(view)?.dataset.cropError??null};
 }
 function measuredPreference(view:LiveReader, key:string):string|number|boolean|null{
   const port=view.port!,sheet=paper(view);
@@ -171,7 +200,7 @@ function reflects(cmd:string,saved:string,actual:ReturnType<typeof measuredPrefe
   return actual!==null && String(actual)===saved;
 }
 type Anchor={documentID:string;page:number;x:number;y:number;zoom:number;mode:ReaderDisplay};
-const capture=(v:LiveReader):Anchor=>({documentID:v.doc.id,page:v.page,x:v.port?.scrollLeft??0,y:v.port?.scrollTop??0,zoom:v.zoom,mode:v.display});
+const capture=(v:LiveReader):Anchor=>({documentID:v.doc.id,page:v.page,x:v.port?.scrollLeft??0,y:v.port?.scrollTop??0,zoom:scale(v),mode:v.display});
 const same=(a:Anchor,b:Anchor)=>a.documentID===b.documentID && a.page===b.page&&Math.abs(a.x-b.x)<1&&Math.abs(a.y-b.y)<1&&Math.abs(a.zoom-b.zoom)<.001&&a.mode===b.mode;
 type Trail={back:Anchor[];forward:Anchor[];last?:Anchor;restoring:boolean;owner?:()=>LiveReader;listeners:Set<()=>void>};
 const trails=new Map<string,Trail>();
@@ -187,6 +216,7 @@ function pushLocation(stack:Anchor[],value:Anchor){
 }
 export function useReaderLiveControls(view:LiveReader) {
   const latest=useRef(view), mounted=useRef(true), running=useRef(false),trail=trailFor(view.reference?"reference|"+view.study+"|"+view.doc.id:view.study);
+  const activeWriter=useRef<Promise<LiveResult>|null>(null),interactiveQueue=useRef<Promise<void>>(Promise.resolve());
   const notify=()=>trail.listeners.forEach(fn=>fn());
   const flags=useSyncExternalStore(listener=>{trail.listeners.add(listener);return()=>{trail.listeners.delete(listener);};},
     ()=>trail.restoring?0:(trail.back.length?1:0)+(trail.forward.length?2:0));
@@ -202,7 +232,7 @@ export function useReaderLiveControls(view:LiveReader) {
     const owner=()=>({...latest.current,port:latest.current.getPort()});
     if(trail.last && trail.last.documentID!==view.doc.id)remember(trail.last);
     trail.owner=owner;
-    const snapshot=()=>{if(trail.owner===owner && port.isConnected)trail.last=capture({...latest.current,port});};
+    const snapshot=()=>{const value={...latest.current,port};if(trail.owner===owner && port.isConnected && readerPhysicalZoomReady(value))trail.last=capture(value);};
     snapshot();port.addEventListener("scroll",snapshot,{passive:true});
     return ()=>{
       snapshot();port.removeEventListener("scroll",snapshot);if(trail.owner===owner)trail.owner=undefined;mounted.current=false;
@@ -212,10 +242,11 @@ export function useReaderLiveControls(view:LiveReader) {
   },[view.doc.id,trail]);
   async function apply(request:LiveRequest,cmd:string):Promise<LiveResult>{
     const deadline=performance.now()+4250;
+    const checkOwner=preferenceControl(cmd) && request.args.value!==undefined ? preferenceOwner(latest.current) : undefined;
     let stage="initial viewport";
     const operation=request.args.direction??request.args.page??request.args.value??cmd;
     let lastPhase="";
-    const goal:{current?:{index:number;edge:"start"|"end"|"sheet";sample?:string;navigation:NonNullable<ReturnType<typeof beginContinuousJump>>}}={};
+    const goal:{current?:{index:number;edge:"start"|"end"|"sheet";navigation?:NonNullable<ReturnType<typeof beginContinuousJump>>}}={};
     function report(view:LiveReader){
       if(cmd!=="scroll"&&cmd!=="viewport"&&cmd!=="page")return;
       const p=view.port, index=goal.current?.index??view.page;
@@ -233,17 +264,34 @@ export function useReaderLiveControls(view:LiveReader) {
       if(!mounted.current || request.signal?.aborted || performance.now()>=deadline)throw new Error("Reader command expired or its document closed during "+(lastPhase||stage));
       const current={...latest.current,port:latest.current.getPort()};
       if(!current.port?.isConnected || current.port.clientWidth<=0 || current.port.clientHeight<=0)throw new Error("Reader viewport is hidden");
+      checkOwner?.(current);
       return current;
     }
-    function contentChange(port:HTMLElement,afterValidSample=false){
-      return waitForReaderContent(port,request.signal,deadline,afterValidSample).catch(()=>{throw new Error("Reader command expired during "+(lastPhase||stage));});
+    function contentChange(port:HTMLElement){
+      return waitForReaderContent(port,request.signal,deadline).catch(()=>{throw new Error("Reader command expired during "+(lastPhase||stage));});
     }
     async function ready(predicate:(v:LiveReader)=>boolean=()=>true){
       for(;;){
-        const current=check();goal.current?.navigation.align();report(current);
+        const current=check();goal.current?.navigation?.align();report(current);
         if(available(current)&&predicate(current))return current;
         if(goal.current || stage==="initial viewport"&&(cmd==="viewport"||cmd==="page"))await contentChange(current.port!);
         else await frame();
+      }
+    }
+    async function confirmedPdf(predicate: (view:LiveReader)=>boolean = ()=>true): Promise<LiveReader> {
+      for (;;) {
+        const current = await ready(v=>predicate(v) && !!presentedPdf(v));
+        const before = presentedPdf(current);
+        if (!before) continue;
+        // The renderer marks the exact decoded img only after its own rendering update.
+        // Wait once more after the previous page's transition layer has gone.
+        try { await afterPdfPaint(before.media[0].element, request.signal, deadline); }
+        catch (error) {
+          if (!samePdfEvidence(before,presentedPdf(check()))) continue;
+          throw error;
+        }
+        const latest = check();
+        if (predicate(latest) && samePdfEvidence(before,presentedPdf(latest))) return latest;
       }
     }
     if(cmd==="status") {
@@ -251,7 +299,7 @@ export function useReaderLiveControls(view:LiveReader) {
       const host=live.port?.closest<HTMLElement>(".doc-ws,.study-shell");
       if(!mounted.current||request.signal?.aborted||!host)throw new Error("The reader status target is no longer mounted");
       const shown=Boolean(live.port?.clientWidth && live.port?.clientHeight);
-      const committed=shown?await ready():live;
+      const committed=shown?(live.doc.format==="pdf"?await confirmedPdf():await ready()):live;
       return readMountedReaderStatus(host,committed,shown?measure(committed):null,{back:trail.back.length,forward:trail.forward.length});
     }
     const currentPort=latest.current.getPort();
@@ -259,10 +307,12 @@ export function useReaderLiveControls(view:LiveReader) {
     const initial=await ready(v=>cmd!=="viewport"||v.doc.format!=="pdf"||Boolean(visiblePdfPage(v))), args=request.args, va=args.value;
     const requested=va==="first"?0:va!==undefined&&/^\d+$/.test(va)?Number(va):undefined;
     if(cmd==="viewport" || (cmd==="page" && initial.doc.format==="pdf" && requested!==undefined && pageAtRequestedOrigin(initial,requested))){
-      return {viewport:measure(initial),history:{back:trail.back.length,forward:trail.forward.length}};
+      const visible = initial.doc.format==="pdf" ? await confirmedPdf(v=>cmd==="viewport" || requested!==undefined && pageAtRequestedOrigin(v,requested)) : initial;
+      return {viewport:measure(visible),history:{back:trail.back.length,forward:trail.forward.length}};
     }
     const before=capture(initial);
     let changed=false,control:LiveResult|undefined;
+    let receipt:{key:string;value:string}|undefined;
     const set=(fn:()=>void)=>{check();flushSync(fn);};
     function settledTarget(v:LiveReader) {
       const target=goal.current;if(!target)return true;
@@ -270,35 +320,32 @@ export function useReaderLiveControls(view:LiveReader) {
       if(!visible||v.doc.id!==initial.doc.id||v.page!==target.index)return false;
       const {port,bounds,page}=visible, max=Math.max(0,port.scrollHeight-port.clientHeight);
       const expected=target.edge==="end"?max:target.edge==="start"?0:Math.max(0,Math.min(max,port.scrollTop+page.top-bounds.top-port.clientTop));
-      if(Math.abs(port.scrollTop-expected)>1)return false;
-      const image=paper(v)?.querySelector<HTMLImageElement>(".ar-reader-page>img");
-      target.sample=[v.doc.id,v.page,port.scrollHeight,port.clientHeight,port.clientWidth,Math.round(port.scrollTop),
-        Math.round(page.top-bounds.top),Math.round(page.height),Math.round(page.width),image?.naturalWidth??0,image?.naturalHeight??0].join("/");
+      if(target.navigation && Math.abs(port.scrollTop-expected)>1)return false;
       return true;
     }
     const go=async(index:number,edge:"start"|"end"|"sheet"="sheet")=>{
       const current=check();
       if(!Number.isInteger(index)||index<0||index>=current.count)throw new Error("Invalid page or chapter index");
-      if(current.display==="continuous"&&current.doc.format==="pdf"){
-        const navigation=beginContinuousJump(current.port!,index,edge);
-        if(!navigation)throw new Error("Continuous PDF viewport is not mounted");
+      if(current.doc.format==="pdf"){
+        const navigation=current.display==="continuous"?beginContinuousJump(current.port!,index,edge):undefined;
+        if(current.display==="continuous" && !navigation)throw new Error("Continuous PDF viewport is not mounted");
         goal.current={index,edge,navigation};
       }
       stage="align requested page";report(current);
       set(()=>latest.current.go(index));
-      if(goal.current)goal.current.navigation.align();else await frame();
+      if(goal.current)goal.current.navigation?.align();else await frame();
       stage="wait for requested page and decoded tile";
       return ready(v=>v.page===index&&settledTarget(v));
     };
     async function step(d:number){
       const v=check(),p=v.port!,max=p.scrollHeight-p.clientHeight;
       const paged=(v.doc.format==="epub"||v.doc.format==="markdown")&&v.display!=="continuous"?epubViewport(p):null;
-      if(paged&&paged.step+d>=0&&paged.step+d<paged.views){scrollEpubView(p,paged.step+d);await frame();return;}
+      if(paged&&paged.step+d>=0&&paged.step+d<paged.views){await scrollEpubView(p,paged.step+d,paged.axis==="x");await frame();return;}
       if((v.doc.format==="epub"||v.doc.format==="markdown") && !paged && ((d>0 && p.scrollTop<max-1)||(d<0 && p.scrollTop>1))){
         p.scrollBy({top:d*p.clientHeight,behavior:"instant"});await frame();await frame();return;
       }
       const index=Math.max(0,Math.min(v.count-1,v.page+d));
-      if(index!==v.page){const next=await go(index);if(d<0 && v.doc.format==="epub"){if(paged)scrollEpubView(next.port!,epubViewport(next.port!).views-1);else next.port!.scrollTop=next.port!.scrollHeight;}}
+      if(index!==v.page){const next=await go(index);if(d<0 && v.doc.format==="epub"){if(paged)await scrollEpubView(next.port!,epubViewport(next.port!).views-1);else next.port!.scrollTop=next.port!.scrollHeight;}}
     }
     async function seek(fraction:number){
       const v=check();
@@ -306,8 +353,8 @@ export function useReaderLiveControls(view:LiveReader) {
         const weights=v.epub.chapters.map(c=>Math.max(1,c.plainText.length)), total=weights.reduce((a,b)=>a+b,0);
         let offset=total*fraction,index=0;
         while(index+1<weights.length && offset>=weights[index])offset-=weights[index++];
-        const next=await go(index),port=next.port!;
-        if(next.display!=="continuous"){const v=epubViewport(port);scrollEpubView(port,Math.round(Math.min(1,offset/weights[index])*(v.views-1)));return;}
+        const sameSpread=index===v.page&&v.display==="spread",next=sameSpread?v:await go(index),port=next.port!;
+        if(next.display!=="continuous"){const v=epubViewport(port);await scrollEpubView(port,Math.round(Math.min(1,offset/weights[index])*(v.views-1)),sameSpread);return;}
         const sheet=paper(next)?.getBoundingClientRect(),continuous=next.display==="continuous"&&sheet;
         const top=continuous?port.scrollTop+continuous.top-port.getBoundingClientRect().top:0;
         const height=continuous?continuous.height:port.scrollHeight;
@@ -349,8 +396,9 @@ export function useReaderLiveControls(view:LiveReader) {
         let dest=await destination();
         const index=Math.min(Math.max(0,dest.count-1),target.page);
         if(dest.display!==target.mode)await dest.setDisplay(target.mode);
-        flushSync(()=>dest.setZoom(target.zoom));
-        await frame();dest=await destination(v=>v.display===target.mode&&Math.abs(v.zoom-target.zoom)<.001);
+        const targetZoom=clampReaderZoom(target.zoom);
+        if(dest.doc.format!=="media")await dest.setZoom(targetZoom,()=>!request.signal?.aborted&&performance.now()<deadline&&trail.owner?.().doc.id===target.documentID);
+        await frame();dest=await destination(v=>v.display===target.mode&&(v.doc.format==="media"||Math.abs(scale(v)-targetZoom)<.02));
         flushSync(()=>dest.go(index));await frame();dest=await destination(v=>v.page===index);
         dest.port!.scrollTo({left:target.x,top:target.y,behavior:"instant"});await frame();await frame();
         const restored=await destination();
@@ -361,8 +409,10 @@ export function useReaderLiveControls(view:LiveReader) {
       if(["next","prev","previous"].includes(va))await step(va==="next"?1:-1);
       else{
         const index=va==="first"?0:va==="last"?initial.count-1:number(va,0,initial.count-1);
-        const dest=await go(index);
-        if(va==="last" && (dest.doc.format==="epub" || dest.doc.format==="markdown")){if(dest.display==="continuous")dest.port!.scrollTop=dest.port!.scrollHeight;else scrollEpubView(dest.port!,epubViewport(dest.port!).views-1);}
+        const sameSpread=initial.doc.format==="epub"&&initial.display==="spread"&&index===initial.page;
+        const dest=sameSpread&&(va==="first"||va==="last")?initial:await go(index);
+        if(sameSpread&&va==="first")await scrollEpubView(dest.port!,0,true);
+        if(va==="last" && (dest.doc.format==="epub" || dest.doc.format==="markdown")){if(dest.display==="continuous")dest.port!.scrollTop=dest.port!.scrollHeight;else await scrollEpubView(dest.port!,epubViewport(dest.port!).views-1,sameSpread);}
       }
       changed=true;
     }else if(cmd==="seek"){await seek(number(args.fraction??va,0,1));changed=true;}
@@ -389,9 +439,9 @@ export function useReaderLiveControls(view:LiveReader) {
       changed=true;
     }else if(cmd==="zoom" && va!==undefined){
       if(initial.doc.format==="media")throw new Error("Zoom is not supported for media");
-      const factor=number(va,.25,5),current=scale(initial);
-      set(()=>initial.setZoom(initial.zoom*factor/current));await frame();
-      await ready(v=>Math.abs(scale(v)-factor)<.02);changed=true;
+      const factor=number(va,.25,5);
+      await initial.setZoom(factor,()=>{try{const live=check();return live.doc.id===initial.doc.id&&live.study===initial.study;}catch{return false;}});
+      await frame();await ready(v=>Math.abs(scale(v)-factor)<.02);changed=true;
     }else if(cmd==="mode" && va!==undefined){
       if(!["pdf","epub","markdown"].includes(initial.doc.format))throw new Error("This format does not support paged reading");
       const m=Object.entries(nativeDisplay).find(([key,value])=>key===va||value===va)?.[0] as ReaderDisplay|undefined;
@@ -403,7 +453,7 @@ export function useReaderLiveControls(view:LiveReader) {
       const tool=initial.supported.find(t=>t===va);
       if(!tool||!initial.setTool)throw new Error("Requested reader tool unavailable");
       set(()=>initial.setTool?.(tool));await ready(v=>v.tool===tool);
-    }else if(cmd.startsWith("epub-")||["annotations","progress","brightness"].includes(cmd)){
+    }else if(preferenceControl(cmd)){
       if(cmd.startsWith("epub-") && initial.doc.format!=="epub")throw new Error("Active document is not an EPUB");
       const key=cmd==="annotations"?"reader.shows-annotations":cmd==="progress"?"reader.shows-progress":"reader."+cmd;
       if(cmd==="annotations" && initial.doc.format==="media")throw new Error("Media does not render annotation overlays");
@@ -411,41 +461,50 @@ export function useReaderLiveControls(view:LiveReader) {
       if(beforeValue===null)throw new Error("The requested control is not rendered on this page");
       if(cmd==="progress" && va!==undefined && (["true","1","on"].includes(va)||va==="toggle"&&!beforeValue) && (initial.doc.format==="media"||!initial.port?.closest(".ar-reader")?.querySelector(".ar-reader-header")))
         throw new Error("Progress controls are unavailable for this reader layout");
-      let actual=beforeValue,value=useAexusStore.getState().settings[key];
       if(va!==undefined){
         const isSwitch=cmd==="annotations"||cmd==="progress"||cmd==="epub-justified";
         const valueToSave=isSwitch&&va==="toggle"?String(!beforeValue):isSwitch&&["on","1"].includes(va)?"true":isSwitch&&["off","0"].includes(va)?"false":va;
-        const saved=await api.setSetting(key,valueToSave);check();value=saved;
+        check();
+        const saved=await persistSetting(key,valueToSave,check);
+        check();
+        receipt={key,value:saved};
         set(()=>useAexusStore.setState(s=>({settings:{...s.settings,[key]:saved}})));
-        const verified=await ready(v=>reflects(cmd,saved,measuredPreference(v,cmd)));
-        actual=measuredPreference(verified,cmd)!;
+        await ready(v=>reflects(cmd,saved,measuredPreference(v,cmd)));
+      }else{
+        control={command:cmd,value:useAexusStore.getState().settings[key]??beforeValue,measuredValue:beforeValue};
       }
-      control={command:cmd,value:value??actual,measuredValue:actual};
     }
     stage="confirm committed viewport";
     let last:LiveReader;
-    if(goal.current){
-      // go() already measured the decoded, visible destination. Reuse that first sample.
-      for(;;){
-        const previous=goal.current.sample;
-        if(previous)await contentChange(check().port!,true);
-        last=await ready(settledTarget);
-        if(previous!==undefined && goal.current.sample===previous)break;
-      }
-    }else{await frame();last=await ready();}
+    if(goal.current)last=await confirmedPdf(settledTarget);
+    else{await frame();last=await ready();if(last.doc.format==="pdf")last=await confirmedPdf();}
+    if(receipt){
+      const actual=measuredPreference(check(),cmd);
+      if(useAexusStore.getState().settings[receipt.key]!==receipt.value || !reflects(cmd,receipt.value,actual))
+        throw new Error("The reader setting changed before the viewport was confirmed");
+      control={command:cmd,value:receipt.value,measuredValue:actual};
+    }
     const after=capture(last);
     if(changed&&!same(before,after))remember(before);
     const result={viewport:measure(last),...(control?{control}:{}),history:{back:trail.back.length,forward:trail.forward.length}};
     completed=true;return result;
-    }finally{goal.current?.navigation.finish(completed);}
+    }finally{goal.current?.navigation?.finish(completed);}
   }
   function perform(req:LiveRequest,name:string){
+    // Observing a committed viewport must not take the navigation writer's lock.
+    if(name==="status" || name==="viewport" || (preferenceControl(name)&&req.args.value===undefined))return apply(req,name);
     if(running.current||trail.restoring)throw new Error("Another reader command is still applying");
+    if(!req.signal?.aborted && (req.args.value!==undefined || ["scroll","seek","history"].includes(name)))
+      latest.current.cancelWheelZoom?.();
     running.current=true;
-    return apply(req,name).finally(()=>{running.current=false;});
+    const operation=apply(req,name).finally(()=>{running.current=false;if(activeWriter.current===operation)activeWriter.current=null;});
+    activeWriter.current=operation;
+    return operation;
   }
   useLiveCommands(req=>{
-    if(view.reference)return undefined;
+    // Unscoped commands belong to the primary reader. A paired/reference pane
+    // accepts only an explicit matching document, including viewport queries.
+    if(view.reference && (req.documentID??req.args.documentID)!==view.doc.id)return undefined;
     const name=req.command.replace(/^reader\./,"");
     if(!actions.has(name))return undefined;
     const curr={...latest.current,port:latest.current.getPort()};
@@ -458,8 +517,22 @@ export function useReaderLiveControls(view:LiveReader) {
     return perform(req,name);
   });
   const route=useAexusStore.getState().route,active=route.kind==="study"||route.kind==="document";
-  return {recordLocation:()=>{if(active&&!running.current&&latest.current.port)remember(capture(latest.current));},
+  return {recordLocation:()=>{if(active&&!running.current&&latest.current.port&&readerPhysicalZoomReady(latest.current))remember(capture(latest.current));},
+    isNavigating:()=>running.current||trail.restoring,
     canGoBack:active&&Boolean(flags&1),canGoForward:active&&Boolean(flags&2),
-    run:async(command:"history"|"page"|"seek",value:string)=>perform({id:crypto.randomUUID(),command:"reader."+command,
-      documentID:view.doc.id,studySetID:view.study,args:{value}},command)};
+    run:(command:"history"|"page"|"seek"|"zoom",value:string)=>{
+      // Key repeat and progress controls are intentional successive actions. Queue
+      // them behind a paint confirmation, while remote concurrent writers still
+      // receive the explicit busy error in perform(). Never replay into a new tab.
+      const documentID=view.doc.id,studySetID=view.study,origin=useAexusStore.getState().route;
+      const operation=interactiveQueue.current.then(async()=>{
+        while(activeWriter.current)await activeWriter.current.catch(()=>undefined);
+        if(!mounted.current||latest.current.doc.id!==documentID||latest.current.study!==studySetID||useAexusStore.getState().route!==origin){
+          throw new Error("The queued reader action belongs to a document that is no longer active");
+        }
+        return perform({id:crypto.randomUUID(),command:"reader."+command,documentID,studySetID,args:{value}},command);
+      });
+      interactiveQueue.current=operation.then(()=>undefined,()=>undefined);
+      return operation;
+    }};
 }

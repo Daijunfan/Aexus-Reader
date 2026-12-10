@@ -1,25 +1,45 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { CommentBlock, Workbook } from "../../types/aexus";
+import type { CommentBlock, Relationship, Workbook } from "../../types/aexus";
+import { entries } from "../mindmap/workbookEditing";
 import { planMapAction } from "../mindmap/MapLiveActions";
-import { applyTextDraft, bodyOf, colorOf, commentsOf, keepRichDraft, locateCard, makeBlock, richDraft, writeDetails, type CardLocation } from "./StudyCardModel";
+import { applyTextDraft, bodyOf, colorOf, commentsOf, keepRichDraft, locateCard, makeBlock, nodeKey, rawDetail, captureRichDraft, draftKey, writeDetails, type CardLocation } from "./StudyCardModel";
+import { useAexusStore } from "../../store/useAexusStore";
 import { studySession } from "../mindmap/WorkbookSession";
 
 export interface Change { book?:Workbook; select?:string }
 type Mutation=(book:Workbook,row:CardLocation,revision:number)=>Promise<Change|void>|Change|void;
 
-export async function persistRichCard(study:string,node:string,key:string,flush:()=>Promise<boolean>,mutation?:Mutation,submitComposer=false) {
+export async function persistRichCard(study:string,node:string,key:string,flush:()=>Promise<boolean>,mutation:Mutation|undefined,submitComposer:boolean,ownsEditor:()=>boolean) {
+  const session=studySession(study), ownsSession=session.captureOwner();
+  const {dbPath,route}=useAexusStore.getState(), original=captureRichDraft(key);
+  const owns=()=>{
+    const state=useAexusStore.getState();
+    return state.dbPath===dbPath && route===state.route && route.kind==="study" && route.studySetId===study &&
+      key===draftKey(dbPath,study,node) && ownsSession() && ownsEditor() && original.owns();
+  };
+  function check() {
+    if(!owns())throw new Error("The card editor or draft changed. Your draft was retained.");
+  }
+  check();
   if(!await flush())throw new Error("Workbook edits could not be committed");
-  const session=studySession(study),saved=session.snapshot();
+  check();
+  const saved=session.snapshot();
   if(!saved.book||saved.dirty||saved.saving||saved.conflict)throw new Error("Resolve the pending workbook edit before changing this card");
-  const draft=richDraft(key),hasText=!!(draft.title||draft.body||draft.tags||Object.keys(draft.blocks).length);
+  const draft=original.draft,hasText=!!(draft.title||draft.body||draft.tags||Object.keys(draft.blocks).length);
   if(!hasText&&!mutation&&!(submitComposer&&draft.composer.trim()))return {};
   const book=structuredClone(saved.book),row=locateCard(book,node);
   if(!row)throw new Error("Card no longer exists");
   applyTextDraft(row,study,draft);
-  if(submitComposer&&draft.composer.trim())writeDetails(row,study,{comments:[...commentsOf(row.topic),makeBlock(draft.kind,draft.composer.trim())]});
+  const comment=submitComposer?draft.composer.trim():"";
+  if(comment){
+    const kind=draft.kind==="plainText" && /\$|\*\*|# |- |> |\{\{c/.test(comment)?"markdown":draft.kind;
+    writeDetails(row,study,{comments:[...commentsOf(row.topic),makeBlock(kind,comment)]});
+  }
   const change=await mutation?.(book,row,saved.revision);
-  if(!await session.applyReplacement(saved.book,change?.book??book,saved.revision))throw new Error(session.snapshot().error||"Workbook changed. Your draft was retained.");
-  if(richDraft(key)===draft)keepRichDraft(key,{blocks:{},composer:submitComposer?"":draft.composer,kind:draft.kind});
+  check();
+  if(!await session.applyReplacement(saved.book,change?.book??book,saved.revision,owns,owns))throw new Error(session.snapshot().error||"Workbook changed. Your draft was retained.");
+  check();
+  keepRichDraft(key,{blocks:{},composer:submitComposer?"":draft.composer,kind:comment?"plainText":draft.kind});
   return change??{};
 }
 
@@ -79,10 +99,38 @@ export async function pngForCard(blob:Blob) {
   } finally{URL.revokeObjectURL(url);}
 }
 
-export async function appendImage(row:CardLocation,study:string,revision:number,pngBase64:string) {
+export async function storeCardImage(row:CardLocation,study:string,revision:number,pngBase64:string) {
   const path=await invoke<string>("store_card_comment_image",{studySetId:study,nodeId:row.topic.id,expectedRevision:revision,pngBase64});
   if(!path)throw new Error("The image was not stored");
+  return path;
+}
+export async function appendImage(row:CardLocation,study:string,revision:number,pngBase64:string){
+  const path=await storeCardImage(row,study,revision,pngBase64);
   writeDetails(row,study,{comments:[...commentsOf(row.topic),makeBlock("image","",path)]});
+}
+
+/** Maintain the native card back-references while updating the editable map relationship. */
+export function changeCardLink(row:CardLocation,study:string,peerID:string,change:
+  {remove:string}|{title:string;style:"arrow"|"both"|"dash";color:number}){
+  const sheet=row.sheet,source=row.topic.id;
+  const peer=entries(sheet).find(entry=>entry.topic.id===peerID);
+  if(!peer || source===peerID)throw new Error("This related card is unavailable");
+  const connects=(r:Relationship)=>r.source===source && r.target===peerID || r.source===peerID && r.target===source;
+  if("remove" in change){
+    const index=sheet.relationships.findIndex(r=>r.id===change.remove && connects(r));
+    if(index<0)throw new Error("The card relationship changed");
+    sheet.relationships.splice(index,1);
+  }else{
+    sheet.relationships.push({id:crypto.randomUUID(),source,target:peerID,title:change.title,
+      ...{"aexus.margin.colorIndex":change.color},lineStyle:change.style==="dash"?"dashed":"solid",startArrow:change.style==="both"?"arrow":"none",endArrow:"arrow"});
+  }
+  const linked=sheet.relationships.some(connects);
+  for(const [entry,other] of [[row,peer.topic],[{...peer,sheet},row.topic]] as const){
+    writeDetails(entry,study,{});
+    const detail=rawDetail(entry.topic),ids=detail.linkedNodeIDs??[],id=nodeKey(other);
+    if(!Array.isArray(ids))throw new Error("Unrecognized card link metadata");
+    detail.linkedNodeIDs=linked?(ids.includes(id)?ids:[...ids,id]):ids.filter(value=>value!==id);
+  }
 }
 
 export const snippets=[

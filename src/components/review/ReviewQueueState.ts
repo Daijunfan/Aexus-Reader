@@ -1,9 +1,9 @@
-import type { Flashcard, ReviewLog } from "../../types/aexus";
+import type { Flashcard, ReviewLog, ReviewTab } from "../../types/aexus";
 import { cardClozes } from "./ReviewContent";
 import type { Perspective } from "./ReviewSource";
 
 export type Order = "due" | "title" | "new" | "page" | "difficulty" | "random";
-export type ReviewTab = "deckHome" | "dueStage" | "cramAllStage" | "incorrect" | "cardBrowser" | "statsHeatmap";
+export type { ReviewTab } from "../../types/aexus";
 export const sortNames: Record<Order,string> = {
   due:"dueDateAscending", title:"titleAlphabetical", new:"addedDateDescending", page:"sourcePageOrder",
   difficulty:"difficultyDescending", random:"randomShuffle",
@@ -90,7 +90,25 @@ export function latestRatings(logs:ReviewLog[]) {
   return latest;
 }
 
-export function filterReviewCards(cards:Flashcard[], opt:ReviewOptions, mode:string, now:number, seed:number, ratings:Map<string,ReviewLog>) {
+export function reviewDeckTotals(cards:readonly Flashcard[], now:number) {
+  const totals = new Map<string,{count:number;due:number}>();
+  for (const card of cards) {
+    const value = totals.get(card.deckName) ?? {count:0,due:0};
+    value.count++; if (card.dueAt <= now) value.due++;
+    totals.set(card.deckName,value);
+  }
+  return [...totals].sort(([a],[b])=>a.localeCompare(b));
+}
+
+export const questionModes = {
+  cloze:["挖空","Cloze"], titleToContent:["标题到内容","Title to content"],
+  frontBack:["正反面","Front and back"], excerptToComment:["摘录到批注","Excerpt to comment"],
+} as const;
+
+const titleOrder = new Intl.Collator(undefined,{numeric:true});
+
+export function filterReviewCards(cards:Flashcard[], opt:ReviewOptions, mode:string, now:number, seed:number,
+  ratings:ReadonlyMap<string,ReviewLog>, documentTitles:ReadonlyMap<string,string>) {
   const q=opt.search.trim().toLocaleLowerCase();
   function hash(id:string){let h=seed*0xffffffff|0;for(const char of id)h=Math.imul(h^char.charCodeAt(0),16777619);return h>>>0;}
   const result=cards.filter(c=>{
@@ -98,16 +116,35 @@ export function filterReviewCards(cards:Flashcard[], opt:ReviewOptions, mode:str
        (opt.dueOnly && c.dueAt>now) || (opt.colorIndex>=0 && c.colorIndex!==opt.colorIndex) ||
        (opt.starredOnly && !c.isStarred) || (opt.tag && !c.tags.includes(opt.tag)) ||
        (opt.rating && ratings.get(c.id)?.rating!==opt.rating))return false;
-    if(mode && (mode==="cloze")!==(c.questionMode==="cloze" || cardClozes(c).some(p=>p.group!==undefined)))return false;
+    if (mode === "qa") {
+      if(c.questionMode==="cloze" || cardClozes(c).some(part=>part.group!==undefined)) return false;
+    } else if (mode && c.questionMode!==mode) return false;
     return !q || [c.frontTitle,c.frontPrompt,c.backContent,c.deckName,...c.tags].join(" ").toLocaleLowerCase().includes(q);
   });
   return result.sort((a,b)=>{
     let cmp=0;
     switch(opt.sort){
-      case "title": cmp=a.frontTitle.localeCompare(b.frontTitle);break;
+      case "title": cmp=titleOrder.compare(a.frontTitle||a.frontPrompt,b.frontTitle||b.frontPrompt);break;
       case "new": cmp=b.createdAt-a.createdAt;break;
-      case "page": cmp=(a.documentID??"").localeCompare(b.documentID??"") || (a.pageIndex??0)-(b.pageIndex??0);break;
-      case "difficulty": cmp=b.difficulty-a.difficulty;break;
+      case "page": {
+        const aDocument=a.documentID??null,bDocument=b.documentID??null;
+        if(aDocument!==bDocument){
+          if(aDocument===null)cmp=1;
+          else if(bDocument===null)cmp=-1;
+          else cmp=titleOrder.compare(documentTitles.get(aDocument)??aDocument,documentTitles.get(bDocument)??bDocument)
+            || (aDocument<bDocument?-1:1);
+        }else{
+          const aPage=a.pageIndex==null?Infinity:Math.max(0,a.pageIndex);
+          const bPage=b.pageIndex==null?Infinity:Math.max(0,b.pageIndex);
+          cmp=aPage===bPage?a.createdAt-b.createdAt:aPage<bPage?-1:1;
+        }
+        break;
+      }
+      case "difficulty": {
+        const aDifficulty=Number.isFinite(a.difficulty)?a.difficulty:0;
+        const bDifficulty=Number.isFinite(b.difficulty)?b.difficulty:0;
+        cmp=bDifficulty-aDifficulty || a.dueAt-b.dueAt;break;
+      }
       case "random": cmp=hash(a.id)-hash(b.id);break;
       case "due": cmp=a.dueAt-b.dueAt;break;
     }

@@ -420,15 +420,15 @@ impl TopicFields {
         Ok(())
     }
 
-    fn configure_task(&self, topic: &mut Topic) -> Result<Option<i32>> {
+    fn configure_task(&self, topic: &mut Topic) -> Result<Option<i64>> {
         let mut progress = self
             .progress
             .as_ref()
-            .map(|v| v.parse::<i32>())
+            .map(|v| v.parse::<i64>())
             .transpose()
             .context("--progress expects an integer")?;
         ensure!(
-            progress.map_or(true, |n| (0..=100).contains(&n)),
+            progress.is_none_or(|n| (0..=100).contains(&n)),
             "--progress must be from 0 to 100"
         );
         if let Some(v) = &self.task {
@@ -463,7 +463,7 @@ impl TopicFields {
     }
 }
 
-fn cascade(topic: &mut Topic, progress: i32) -> bool {
+fn cascade(topic: &mut Topic, progress: i64) -> bool {
     let mut tracked = false;
     for child in &mut topic.children {
         tracked |= cascade(child, progress);
@@ -523,9 +523,9 @@ fn finalize_topic(
     }
     if let Some(task) = &mut topic.task {
         if count == 0 {
-            return Ok((i64::from(task.progress.clamp(0, 100)), 1));
+            return Ok((task.progress.clamp(0, 100), 1));
         }
-        task.progress = (sum / count) as i32;
+        task.progress = sum / count;
     }
     Ok((sum, count))
 }

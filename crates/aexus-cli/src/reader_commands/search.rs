@@ -38,10 +38,10 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
     let study = studyset.map(|id| study_set(db, &id, false)).transpose()?;
     let documents = db.list_documents(false)?;
     let in_scope = |id: &str| {
-        doc.as_ref().map_or(true, |d| d.id == id)
+        doc.as_ref().is_none_or(|d| d.id == id)
             && study
                 .as_ref()
-                .map_or(true, |s| s.document_ids.iter().any(|d| d == id))
+                .is_none_or(|s| s.document_ids.iter().any(|d| d == id))
     };
     if names {
         let needle = query.trim().to_lowercase();
@@ -61,12 +61,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
             })
             .take(limit)
             .collect();
-        return output.emit(&docs, || {
-            docs.iter()
-                .map(|d| format!("{}  {}", d.id, d.title))
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
+        return output.emit_rows(&docs, |d| format!("{}  {}", d.id, d.title));
     }
     nonempty(&query, "search query")?;
     let live_docs: HashSet<_> = documents.iter().map(|d| d.id.as_str()).collect();
@@ -77,11 +72,8 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
         .collect();
     if doc.is_none() && study.is_none() && scope == "all" {
         let hits = db.search_full_text(&query, limit)?;
-        return output.emit(&hits, || {
-            hits.iter()
-                .map(|h| format!("[{:?}] {} — {}", h.kind, h.title, h.snippet))
-                .collect::<Vec<_>>()
-                .join("\n")
+        return output.emit_rows(&hits, |h| {
+            format!("[{:?}] {} — {}", h.kind, h.title, h.snippet)
         });
     }
     let count: usize = db.with_conn(|conn| {
@@ -103,14 +95,14 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
         .filter(|h| {
             h.document_id
                 .as_ref()
-                .map_or(true, |id| live_docs.contains(id.as_str()))
+                .is_none_or(|id| live_docs.contains(id.as_str()))
                 && h.study_set_id
                     .as_ref()
-                    .map_or(true, |id| live_studies.contains(id))
+                    .is_none_or(|id| live_studies.contains(id))
                 && doc
                     .as_ref()
-                    .map_or(true, |d| h.document_id.as_ref() == Some(&d.id))
-                && study.as_ref().map_or(true, |s| {
+                    .is_none_or(|d| h.document_id.as_ref() == Some(&d.id))
+                && study.as_ref().is_none_or(|s| {
                     h.study_set_id.as_ref().map_or_else(
                         || {
                             h.document_id
@@ -123,11 +115,8 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
         })
         .take(limit)
         .collect();
-    output.emit(&hits, || {
-        hits.iter()
-            .map(|h| format!("[{:?}] {} — {}", h.kind, h.title, h.snippet))
-            .collect::<Vec<_>>()
-            .join("\n")
+    output.emit_rows(&hits, |h| {
+        format!("[{:?}] {} — {}", h.kind, h.title, h.snippet)
     })?;
     Ok(())
 }

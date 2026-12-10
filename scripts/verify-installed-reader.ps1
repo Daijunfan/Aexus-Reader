@@ -2,7 +2,8 @@ param(
   [Parameter(Mandatory)][string]$install,
   [Parameter(Mandatory)][string]$database,
   [Parameter(Mandatory)][string]$studyID,
-  [Parameter(Mandatory)][string]$nodePath
+  [Parameter(Mandatory)][string]$nodePath,
+  [string]$matrixOut
 )
 $ErrorActionPreference = 'Stop'
 if (-not (whoami /groups | Select-String -SimpleMatch 'S-1-16-8192')) {
@@ -62,4 +63,14 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Installed WebView2 failed the editor input and SQLite round-trip check' }
 } finally {
   if (!$desktop.HasExited) { Stop-Process -Id $desktop.Id -Force; $desktop.WaitForExit() }
+}
+
+if ($matrixOut) {
+  # The previous host and its DevTools session are already closed.
+  Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
+  Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER -ErrorAction SilentlyContinue
+  $matrix = Join-Path $PSScriptRoot 'capture-ui-matrix.mjs'
+  $catalog = Join-Path $PSScriptRoot '../Docs/audits/2026-12-10-v4-ui/reproduce/scenes.json'
+  & $nodePath $matrix --reader $reader --host (Join-Path $install 'aexus-reader-app.exe') --out $matrixOut --catalog $catalog
+  if ($LASTEXITCODE -ne 0) { throw 'Installed medium-integrity UI matrix verification failed' }
 }

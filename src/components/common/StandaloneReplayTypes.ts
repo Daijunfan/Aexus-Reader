@@ -2,7 +2,8 @@ import type { LiveRequest, LiveResult } from "../../store/liveCommands";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { Workbook } from "../../types/aexus";
 
-export type ReplayStep = Record<string,unknown>;
+import { isObject, type ReplayStep } from "./replayValidation";
+export { isObject, readReplaySteps, validateFields, type ReplayStep } from "./replayValidation";
 export interface ReplayShell {
   dispatch(command: string, args?: Record<string,string>): Promise<LiveResult>;
   commit?(): Promise<void>;
@@ -16,10 +17,6 @@ export interface ReplayShell {
   documentAction?(action: string, step: ReplayStep): Promise<LiveResult>;
 }
 
-export function isObject(value: unknown): value is ReplayStep {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 export function requireReplayHost(req: LiveRequest, shell: ReplayShell) {
   const state = useAexusStore.getState();
   const root = shell.host();
@@ -27,17 +24,6 @@ export function requireReplayHost(req: LiveRequest, shell: ReplayShell) {
       !root?.isConnected || !root.getClientRects().length) {
     throw new Error("The isolated standalone editor is no longer available");
   }
-}
-
-export function readReplaySteps(raw: unknown, limit: number): ReplayStep[] {
-  const value: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
-  const list = Array.isArray(value) ? value : isObject(value) && (value.version === undefined || value.version === 1) ? value.steps : undefined;
-  if (!Array.isArray(list) || !list.length || list.length > limit || !list.every(isObject)) throw new Error("Invalid or oversized replay step list");
-  return list as ReplayStep[];
-}
-
-export function validateFields(object: ReplayStep, fields: readonly string[]) {
-  for (const key of Object.keys(object)) if (!fields.includes(key)) throw new Error("Unexpected replay field: " + key);
 }
 
 export async function deliverEditorReplay(

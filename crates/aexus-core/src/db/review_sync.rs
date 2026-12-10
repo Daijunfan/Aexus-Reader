@@ -10,19 +10,7 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) fn preview(raw: &str, hidden: bool) -> String {
-    let mut out = String::new();
-    let mut start = 0;
-    for token in parse_cloze_tokens(raw) {
-        out.push_str(&raw[start..token.start]);
-        if hidden {
-            out.push('[');
-            out.push_str(token.hint.as_deref().unwrap_or("…"));
-            out.push(']');
-        } else { out.push_str(&token.answer); }
-        start = token.end;
-    }
-    out.push_str(&raw[start..]);
-    out
+    if hidden { super::review_deck::masked_cloze_text(raw) } else { super::review_deck::plain_cloze_text(raw) }
 }
 
 fn merge_text(parts: impl IntoIterator<Item=String>) -> String {
@@ -68,11 +56,17 @@ fn smart_cloze(text: &str) -> Option<String> {
     for (i,ch) in text.char_indices().chain(std::iter::once((text.len(),'\n'))) {
         let decimal = ch == '.' && i > 0 && text.as_bytes()[i-1].is_ascii_digit() && text.as_bytes().get(i+1).is_some_and(u8::is_ascii_digit);
         if decimal || !matches!(ch, '，' | ',' | '；' | ';' | '。' | '\n' | '.') { continue; }
-        let clause = text[from..i].trim();
+        let raw_clause = &text[from..i];
+        let clause = raw_clause.trim();
         if !clause.is_empty() {
             count += 1;
             if count == 2 {
-                return (clause.chars().count() >= 3).then(|| text.replacen(clause,&format!("{{{{c1::{clause}}}}}"),1));
+                return (clause.chars().count() >= 3).then(|| {
+                    let start = from + raw_clause.len() - raw_clause.trim_start().len();
+                    let mut result = text.to_owned();
+                    result.replace_range(start..start + clause.len(), &format!("{{{{c1::{clause}}}}}"));
+                    result
+                });
             }
         }
         from = i + ch.len_utf8();
@@ -111,12 +105,9 @@ fn excerpt_question(ex: &Excerpt) -> Option<Question> {
 fn node_question(topic: &Topic, linked: &[&Excerpt], comments: &[String], image: bool) -> Option<Question> {
     let details = topic.extras.get("aexus.margin.nodeDetails");
     let legacy_body = details.and_then(|v| v["bodyText"].as_str()).unwrap_or("");
-    let legacy_comments: Vec<_> = details.and_then(|v| v["comments"].as_array()).into_iter().flatten()
-        .filter_map(|c| c["content"].as_str().filter(|s| !s.is_empty()).map(|s| {
-            if c["kind"].as_str() == Some("latex") { format!("${s}$") } else { s.to_owned() }
-        })).collect();
-    let original_notes = std::iter::once(legacy_body).chain(legacy_comments.iter().map(String::as_str))
-        .filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+    let original_notes = crate::db::node_notes(legacy_body,
+        details.and_then(|v| v["comments"].as_array()).into_iter().flatten()
+            .filter_map(|c| Some((c["content"].as_str()?, c["kind"] == "latex"))));
     let notes = if topic.notes == original_notes { legacy_body } else { topic.notes.trim() };
     let mut sources: Vec<String> = linked.iter().map(|e| {
         let s = e.effective_cloze_markup();
@@ -271,15 +262,19 @@ impl Existing {
     }
 }
 
+pub(super) fn node_source_ids(topic: &Topic) -> impl Iterator<Item = &str> {
+    let arrays = ["aexus.margin.excerptIDs", "aexusMergedExcerptIDs", "mergedExcerptIDs"];
+    topic.excerpt_id().into_iter()
+        .chain(arrays.into_iter().flat_map(move |key| topic.extras.get(key)
+            .and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)))
+        .chain(topic.extras.get("aexusSources").and_then(Value::as_array)
+            .into_iter().flatten().filter_map(|entry| entry["excerptID"].as_str()))
+}
+
 fn node_sources(topic: &Topic) -> Vec<&str> {
     let mut ids = Vec::new();
-    let mut add = |id| { if !ids.contains(&id) { ids.push(id); } };
-    if let Some(id) = topic.excerpt_id() { add(id); }
-    for key in ["aexus.margin.excerptIDs","aexusMergedExcerptIDs","mergedExcerptIDs"] {
-        for id in topic.extras.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) { add(id); }
-    }
-    for entry in topic.extras.get("aexusSources").and_then(Value::as_array).into_iter().flatten() {
-        if let Some(id) = entry["excerptID"].as_str() { add(id); }
+    for id in node_source_ids(topic) {
+        if !ids.contains(&id) { ids.push(id); }
     }
     ids
 }
@@ -357,4 +352,24 @@ pub(super) fn sync(conn: &Connection, id: &str) -> Result<usize> {
         }
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::smart_cloze;
+
+    #[test]
+    fn smart_cloze_preserves_prior_matches_and_clause_whitespace() {
+        let cases = [
+            ("相同片段，相同片段。", "相同片段，{{c1::相同片段}}。"),
+            (
+                "前文提及共同主题，\u{3000}共同主题 \t。",
+                "前文提及共同主题，\u{3000}{{c1::共同主题}} \t。",
+            ),
+            ("圆周率 3.14，第二分句", "圆周率 3.14，{{c1::第二分句}}"),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(smart_cloze(text).as_deref(), Some(expected));
+        }
+    }
 }

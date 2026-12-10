@@ -1,45 +1,178 @@
-import { useState,type ReactNode } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, Dock, Ellipsis, Eraser, Highlighter, Layers, Palette, Pen, Settings2, SlidersHorizontal, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight, Dock, Ellipsis, SlidersHorizontal, SquareDashed } from "lucide-react";
 import type { ReaderToolMode } from "../../types/aexus";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
+import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
 import "./ReaderPenBox.css";
 
-type Panel="brush"|"tools"|"rules"|"dock"|"overview"|"penWidth"|"highlighterWidth"|null;
-const labels:Partial<Record<ReaderToolMode,[string,string]>>={hand:["抓手","Hand"],selectText:["文本划选","Select text"],extendNote:["扩展笔记","Extended note"],pen:["钢笔","Pen"],
-  highlighter:["荧光笔","Highlighter"],eraser:["橡皮","Eraser"],ocrBox:["文字识别摘录","OCR excerpt"],rectExcerpt:["矩形摘录","Rectangle excerpt"],lassoExcerpt:["自由套索摘录","Lasso excerpt"],
-  shapeRect:["矩形批注框","Rectangle annotation"],shapeArrow:["指示箭头","Arrow annotation"],textbox:["文本框批注","Text annotation"]};
-export function ReaderPenBox({tool,tools,color,onTool,onColor,close,layers,studyRules}:{tool:ReaderToolMode;tools:ReaderToolMode[];color:number;
-  onTool?:(tool:ReaderToolMode)=>void;onColor?:(color:number)=>void;close:()=>void;layers:ReactNode;studyRules?:ReactNode}){
-  const t=useText(),settings=useAexusStore(s=>s.settings),save=useAexusStore(s=>s.setSetting);
-  const [panel,setPanel]=useState<Panel>(null),[mini,setMini]=useState(false);
-  const dock=settings["reader.pen-dock"]??"top",isSide=dock==="leading"||dock==="trailing";
-  const miniBox=()=>{setPanel(null);setMini(true);};
-  const widthKey=panel==="highlighterWidth"?"reader.highlighter-width":"reader.pen-width",widthValue=Number(settings[widthKey]??(panel==="highlighterWidth"?14:2.6));
-  const presets=panel==="highlighterWidth"?[10,16,24]:[1.5,3,6],dots=panel==="highlighterWidth"?[4.5,6.8,9.5]:[4.2,6.5,9.2];
-  const nearest=presets.reduce((best,n,i)=>Math.abs(n-widthValue)<Math.abs(presets[best]-widthValue)?i:best,0);
-  const text=(p:Panel)=>p==="brush"?t("画笔与色板","Brush and colors"):p==="tools"?t("标注与浏览工具","Annotation and navigation tools"):
-    p==="rules"?t("摘录与阅读辅助","Excerpt and reading options"):p==="dock"?t("笔盒停靠","Pen box docking"):p==="penWidth"?t("钢笔线宽","Pen width"):p==="highlighterWidth"?t("荧光笔粗细","Highlighter width"):t("笔盒选项","Pen box options");
-  const icon=(label:string,item:ReactNode,act:()=>void,selected?:boolean,button?:string)=><button type="button" data-pen-action={button} title={label} aria-label={label}
-    aria-pressed={selected} onClick={act}>{item}</button>;
-  const change=(key:string,value:string)=>{void save(key,value);};
-  function toggle(key:string,zh:string,en:string){
-    const enabled=settings[key]==="true";
-    return <label><input type="checkbox" checked={enabled} onChange={()=>change(key,String(!enabled))}/>{t(zh,en)}</label>;
+type Panel = "brush" | "tools" | "rules" | "dock" | "overview" | "penWidth" | "highlighterWidth" | null;
+type DockEdge = "top" | "leading" | "trailing" | "bottom";
+const labels: Partial<Record<ReaderToolMode, [string, string]>> = {
+  hand: ["抓手", "Hand"], selectText: ["文本划选", "Select text"], extendNote: ["扩展笔记", "Extended note"], pen: ["钢笔", "Pen"],
+  highlighter: ["荧光笔", "Highlighter"], eraser: ["橡皮", "Eraser"], ocrBox: ["文字识别摘录", "OCR excerpt"],
+  rectExcerpt: ["矩形摘录", "Rectangle excerpt"], lassoExcerpt: ["自由套索摘录", "Lasso excerpt"],
+  shapeRect: ["矩形批注框", "Rectangle annotation"], shapeArrow: ["指示箭头", "Arrow annotation"], textbox: ["文本框批注", "Text annotation"]
+};
+const primaryTools = ["pen", "highlighter", "eraser", "lassoExcerpt", "hand"] as const;
+const glyphs: Partial<Record<ReaderToolMode, ReaderGlyphKind>> = { pen: "pen", highlighter: "highlighter", eraser: "eraser", lassoExcerpt: "lasso", hand: "hand" };
+const quickColors = [0, 1, 2, 3, 15];
+interface Props {
+  tool: ReaderToolMode; tools: ReaderToolMode[]; color: number;
+  onTool?: (tool: ReaderToolMode) => void; onColor?: (color: number) => void;
+  close: () => void; layers: ReactNode; studyRules?: ReactNode;
+  canUndo: boolean; undo: () => void;
+}
+
+export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layers, studyRules, canUndo, undo }: Props) {
+  const t = useText(), settings = useAexusStore(s => s.settings), save = useAexusStore(s => s.setSetting);
+  const [panel, setPanel] = useState<Panel>(null), [mini, setMini] = useState(false);
+  const [compact, setCompact] = useState(false), [offset, setOffset] = useState({ x: 0, y: 0 });
+  const root = useRef<HTMLElement>(null), panelTrigger = useRef<HTMLElement | null>(null);
+  const drag = useRef<{ pointer: number; startX: number; startY: number; x: number; y: number; box: DOMRect; container: DOMRect; moved: boolean } | null>(null);
+  const suppressGripClick = useRef(false);
+  const rawDock = settings["reader.pen-dock"];
+  const dock: DockEdge = rawDock === "leading" || rawDock === "trailing" || rawDock === "bottom" ? rawDock : "top";
+  const isSide = dock === "leading" || dock === "trailing";
+  const miniBox = () => { setPanel(null); setMini(true); };
+  const change = (key: string, value: string) => { void save(key, value); };
+  const openPanel = (next: Panel) => {
+    panelTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPanel(previous => previous === next ? null : next);
+  };
+  useLayoutEffect(() => {
+    const container = root.current?.closest(".ar-reader");
+    if (!container) return;
+    const measure = () => setCompact(container.getBoundingClientRect().width < 552);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => { setOffset({ x: 0, y: 0 }); }, [dock]);
+  useEffect(() => {
+    if (!panel) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setPanel(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229
+        || event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const owner = root.current, target = event.target, active = document.activeElement;
+      const reader = owner?.closest(".ar-reader");
+      if (!owner?.isConnected || !owner.offsetWidth || !reader?.isConnected
+        || !(target instanceof Element) || !(active instanceof Element)
+        || !owner.contains(target) || !owner.contains(active)
+        || target.closest(".ar-reader") !== reader || active.closest(".ar-reader") !== reader) return;
+      const editable = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]';
+      if (target.closest(editable) || active.closest(editable)) return;
+      event.preventDefault(); event.stopPropagation(); setPanel(null);
+      const trigger = panelTrigger.current;
+      if (trigger?.isConnected && owner.contains(trigger) && trigger.closest(".ar-reader") === reader
+        && trigger.getClientRects().length > 0 && !trigger.matches(':disabled,[aria-disabled="true"]')
+        && !trigger.closest('[inert],[hidden],[aria-hidden="true"]')) trigger.focus({ preventScroll: true });
+    };
+    window.addEventListener("pointerdown", outside, true); window.addEventListener("keydown", escape, true);
+    return () => { window.removeEventListener("pointerdown", outside, true); window.removeEventListener("keydown", escape, true); };
+  }, [panel]);
+  function beginDrag(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (event.button !== 0 || !root.current) return;
+    const container = root.current.closest(".ar-reader")?.getBoundingClientRect();
+    if (!container) return;
+    drag.current = { pointer: event.pointerId, startX: event.clientX, startY: event.clientY, ...offset,
+      box: root.current.getBoundingClientRect(), container, moved: false };
+    suppressGripClick.current = false;
+    event.currentTarget.setPointerCapture(event.pointerId);
   }
-  return <section className="ar-reader-pop ar-pen-box" role="dialog" aria-label={t("画笔","Pen box")} data-reader-pen-box="true" data-dock={dock} data-mini={mini}>
-    <div className="ar-pen-capsule" role="toolbar" aria-orientation={isSide?"vertical":"horizontal"}>
-      {mini?icon(t("展开笔盒","Expand pen box"),<Pen size={17}/>,()=>setMini(false),undefined,"expand"):<>
-        {icon(t("收起笔盒","Collapse pen box"),<ChevronLeft size={14}/>,()=>{setPanel(null);setMini(true);},undefined,"collapse")}
-        {onTool&&(["pen","highlighter","eraser"] as const).map(k=><button key={k} type="button" data-pen-tool={k} aria-label={t(...labels[k]!)}
-          title={t(...labels[k]!)} aria-pressed={tool===k} onClick={()=>{onTool(k);setPanel(null);}}>{k==="pen"?<Pen size={16}/>:k==="highlighter"?<Highlighter size={16}/>:<Eraser size={16}/>}</button>)}
-        {onColor&&icon(text("brush"),<Palette size={16}/>,()=>setPanel(panel==="brush"?null:"brush"),panel==="brush","brush")}
-        {icon(text(tool==="highlighter"?"highlighterWidth":"penWidth"),<SlidersHorizontal size={16}/>,()=>setPanel(tool==="highlighter"?"highlighterWidth":"penWidth"),undefined,"width")}
-        {icon(text("tools"),<Ellipsis size={17}/>,()=>setPanel(panel==="tools"?null:"tools"),panel==="tools","tools")}
-        {icon(text("rules"),<Layers size={15}/>,()=>setPanel(panel==="rules"?null:"rules"),panel==="rules","rules")}
-        {icon(text("overview"),<Settings2 size={16}/>,()=>setPanel(panel==="overview"?null:"overview"),panel==="overview","overview")}
-        {icon(t("关闭笔盒","Close pen box"),<X size={13}/>,close,undefined,"close")}
+  function moveDrag(event: ReactPointerEvent<HTMLButtonElement>) {
+    const state = drag.current;
+    if (!state || state.pointer !== event.pointerId) return;
+    const dx = event.clientX - state.startX, dy = event.clientY - state.startY;
+    state.moved ||= Math.hypot(dx, dy) >= 3;
+    if (!state.moved) return;
+    const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+    setOffset({ x: state.x + clamp(dx, state.container.left + 4 - state.box.left, state.container.right - 4 - state.box.right),
+      y: state.y + clamp(dy, state.container.top + 4 - state.box.top, state.container.bottom - 4 - state.box.bottom) });
+  }
+  function endDrag(event: ReactPointerEvent<HTMLButtonElement>) {
+    const state = drag.current;
+    if (!state || state.pointer !== event.pointerId) return;
+    drag.current = null;
+    suppressGripClick.current = state.moved;
+    if (!state.moved || event.type === "pointercancel") return;
+    const x = state.box.x + state.box.width / 2 + event.clientX - state.startX - state.container.x;
+    const y = state.box.y + state.box.height / 2 + event.clientY - state.startY - state.container.y;
+    const edge = x <= 78 ? "leading" : x >= state.container.width - 78 ? "trailing"
+      : y <= 82 ? "top" : y >= state.container.height - 82 ? "bottom" : null;
+    if (edge) { setOffset({ x: 0, y: 0 }); change("reader.pen-dock", edge); setPanel(null); }
+  }
+  const widthPanel = panel === "highlighterWidth";
+  const widthKey = widthPanel ? "reader.highlighter-width" : "reader.pen-width";
+  const widthValue = Number(settings[widthKey] ?? (widthPanel ? 14 : 2.6));
+  const presets = widthPanel ? [10, 16, 24] : [1.5, 3, 6], dots = widthPanel ? [4.5, 6.8, 9.5] : [4.2, 6.5, 9.2];
+  const nearest = presets.reduce((best, n, i) => Math.abs(n - widthValue) < Math.abs(presets[best] - widthValue) ? i : best, 0);
+  const highlighter = tool === "highlighter", inlineWidths = highlighter ? [10, 16, 24] : [1.5, 3, 6];
+  const inlineDots = highlighter ? [4, 6.5, 9.5] : [3.8, 6.2, 9];
+  const activeWidth = Number(settings[highlighter ? "reader.highlighter-width" : "reader.pen-width"] ?? (highlighter ? 14 : 2.6));
+  const nearestInline = inlineWidths.reduce((best, n, i) => Math.abs(n - activeWidth) < Math.abs(inlineWidths[best] - activeWidth) ? i : best, 0);
+  const currentSwatch = HIGHLIGHT_PALETTE[color] ?? HIGHLIGHT_PALETTE[0];
+  const text = (p: Panel) => p === "brush" ? t("画笔与色板", "Brush and colors") : p === "tools" ? t("标注与浏览工具", "Annotation and navigation tools")
+    : p === "rules" ? t("摘录与阅读辅助", "Excerpt and reading options") : p === "dock" ? t("笔盒停靠", "Pen box docking")
+    : p === "penWidth" ? t("钢笔线宽", "Pen width") : p === "highlighterWidth" ? t("荧光笔粗细", "Highlighter width") : t("笔盒选项", "Pen box options");
+  const icon = (label: string, item: ReactNode, act: () => void, selected?: boolean, button?: string, disabled?: boolean) =>
+    <button type="button" data-pen-action={button} title={label} aria-label={label} aria-pressed={selected} disabled={disabled} onClick={act}>{item}</button>;
+  const swatch = (index: number, selected: boolean, size = 14.5) => {
+    const value = HIGHLIGHT_PALETTE[index] ?? HIGHLIGHT_PALETTE[0];
+    return <span className="ar-pen-swatch" style={{ width: size, height: size, background: value.base, borderColor: selected ? "#FF80FF" : value.cardHeader + "40", borderWidth: selected ? size * .1 : .5 }}/>;
+  };
+  const separator = <span className="ar-pen-separator" aria-hidden="true"/>;
+  function toggle(key: string, zh: string, en: string) {
+    const enabled = settings[key] === "true";
+    return <label><input type="checkbox" checked={enabled} onChange={() => change(key, String(!enabled))}/>{t(zh, en)}</label>;
+  }
+  return <section ref={root} className="ar-reader-pop ar-pen-box" role="dialog" aria-label={t("画笔", "Pen box")} data-reader-pen-box="true"
+    data-dock={dock} data-mini={mini} data-compact={compact} style={{ transform: (isSide ? "translateY(-50%)" : "translateX(-50%)") + " translate(" + offset.x + "px," + offset.y + "px)" }}>
+    <div className="ar-pen-capsule" role="toolbar" aria-label={t("摘录与手写工具", "Excerpt and ink tools")} aria-orientation={isSide ? "vertical" : "horizontal"}>
+      {mini ? icon(t("展开笔盒", "Expand pen box"), <><ReaderGlyph kind={glyphs[tool] ?? "pen"} size={18}/>{swatch(color, false, 9.5)}</>, () => setMini(false), undefined, "expand") : <>
+        <button type="button" data-pen-action="dock" aria-label={text("dock")} title={t("拖动或选择笔盒停靠位置", "Drag or choose the pen box dock")}
+          onPointerDown={beginDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}
+          onClick={() => { if (!suppressGripClick.current) openPanel("dock"); }}>
+          <Ellipsis size={15}/>
+        </button>
+        {separator}
+        {onTool && primaryTools.filter(k => tools.includes(k)).map(k => <button key={k} type="button" data-pen-tool={k}
+          aria-label={t(...labels[k]!)} title={t(...labels[k]!)} aria-pressed={tool === k} onClick={() => { onTool(k); setPanel(null); }}>
+          <span className="ar-pen-tool-icon"><ReaderGlyph kind={glyphs[k]!} size={19}/>
+            {(k === "pen" || k === "highlighter") && <i style={{ background: currentSwatch.base }}/>}</span>
+        </button>)}
+        {!isSide && <>
+          {icon(text("tools"), <><SquareDashed size={16}/><ChevronDown size={8}/></>, () => openPanel("tools"), panel === "tools" || !primaryTools.includes(tool as typeof primaryTools[number]), "tools")}
+          {separator}
+          {compact ? icon(text(highlighter ? "highlighterWidth" : "penWidth"), <SlidersHorizontal size={16}/>, () => openPanel(highlighter ? "highlighterWidth" : "penWidth"), undefined, "width")
+            : <div className="ar-pen-inline-widths" aria-label={text(highlighter ? "highlighterWidth" : "penWidth")}>
+              {inlineWidths.map((value, i) => <button type="button" key={value} data-pen-width={value}
+                aria-label={t((highlighter ? ["细荧光", "中荧光", "粗荧光"] : ["细笔", "中笔", "粗笔"])[i], ["Fine", "Medium", "Bold"][i]) + " (" + value.toFixed(1) + "pt)"}
+                title={value.toFixed(1) + "pt"} aria-pressed={nearestInline === i && Math.abs(value - activeWidth) <= (highlighter ? 2.8 : .9)}
+                onClick={() => change(highlighter ? "reader.highlighter-width" : "reader.pen-width", String(value))}
+                onContextMenu={event => { event.preventDefault(); openPanel(highlighter ? "highlighterWidth" : "penWidth"); }}>
+                <span style={{ width: inlineDots[i], height: inlineDots[i] }}/>
+              </button>)}
+            </div>}
+          {separator}
+          {onColor && quickColors.slice(0, compact ? 4 : 5).map(index => <button type="button" key={index} data-pen-color={index}
+            title={t(HIGHLIGHT_PALETTE[index].name, "Color " + (index + 1))} aria-label={t(HIGHLIGHT_PALETTE[index].name, "Color " + (index + 1))}
+            aria-pressed={color === index} onClick={() => onColor(index)}>{swatch(index, color === index)}</button>)}
+        </>}
+        {isSide && separator}
+        {onColor && icon(text("brush"), <>{swatch(color, false, 16)}{!isSide && <ChevronDown size={8}/>}</>, () => openPanel("brush"), panel === "brush", "brush")}
+        {!isSide && <>
+          {separator}
+          {icon(t("撤销批注", "Undo annotation"), <svg width="16.5" height="16.5" viewBox="0 0 100 100" fill="none" stroke="currentColor" strokeWidth={1.58 * 100 / 16.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M22 42H58A18 18 0 0 1 58 78H34 M38 25L20 42L38 59"/></svg>, undo, undefined, "undo", !canUndo)}
+        </>}
+        {icon(text("overview"), <Ellipsis size={18}/>, () => openPanel("overview"), panel === "overview", "overview")}
+        {!isSide && !compact && icon(t("收起笔盒", "Collapse pen box"), <ReaderGlyph kind="immersive" size={15.5}/>, miniBox, undefined, "collapse")}
+        {icon(t("关闭笔盒", "Close pen box"), <ReaderGlyph kind="close" size={14}/>, close, undefined, "close")}
       </>}
     </div>
     {panel && !mini && <div className="ar-pen-panel" data-pen-panel={panel} data-side={isSide}>

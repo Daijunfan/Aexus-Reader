@@ -1,5 +1,5 @@
 use crate::db::AexusDatabase;
-use crate::epub_engine::parse_epub_with_cover;
+use crate::epub_engine::index_epub;
 use crate::models::{AexusDocument, DocumentFormat};
 use crate::pdf_engine::{generate_pdf_cover_thumbnail, inspect_pdf};
 use anyhow::{ensure, Context, Result};
@@ -136,7 +136,12 @@ pub fn import_local_document_with_options(
         } else {
             source_path.to_string_lossy().into_owned()
         });
-        if let Some(title)=requested_title {doc.title=title.to_owned();}
+        if let Some(title) = requested_title {
+            doc.title = title.to_owned();
+        } else if doc.format == DocumentFormat::Epub {
+            // The existing index pass resolves the OPF title or its filename fallback.
+            doc.title.clear();
+        }
         let pages = inspect_managed_document(db, &mut doc)?;
         db.commit_import(&mut doc,&pages,tags,study_id)?;
         Ok(doc)
@@ -169,7 +174,8 @@ pub(crate) fn inspect_managed_document(
     let mut pages = Vec::new();
     match format {
         DocumentFormat::Pdf => {
-            let (count, _, toc, texts) = inspect_pdf(&path)?;
+            let (count, _, mut toc, texts) = inspect_pdf(path)?;
+            crate::toc::assign_source_ids(&doc.id, &mut toc);
             doc.page_count = count;
             if doc.custom_toc.is_none() && !toc.is_empty() {
                 doc.custom_toc = Some(toc);
@@ -184,7 +190,7 @@ pub(crate) fn inspect_managed_document(
             }
         }
         DocumentFormat::Epub => {
-            let (publication, cover) = parse_epub_with_cover(&path)?;
+            let (publication, cover) = index_epub(path, !has_cover)?;
             doc.page_count = i32::try_from(publication.chapters.len())?;
             if doc.title.is_empty() && !publication.title.trim().is_empty() {
                 doc.title = publication.title;
@@ -199,17 +205,14 @@ pub(crate) fn inspect_managed_document(
                     chapter.plain_text,
                 ));
             }
-            if let Some(image) = cover
-                .filter(|_| !has_cover)
-                .and_then(|bytes| image::load_from_memory(&bytes).ok())
-            {
+            if let Some(image) = cover.and_then(|bytes| image::load_from_memory(&bytes).ok()) {
                 fs::create_dir_all(db.media_dir())?;
                 image.thumbnail(320, 440).save(&cover_path)?;
                 doc.cover_image_path = Some(cover_path.to_string_lossy().into_owned());
             }
         }
         DocumentFormat::Markdown => {
-            let value = read_office_or_text(&path, &ext)?;
+            let value = read_office_or_text(path, &ext)?;
             // A reflowable source is one logical page unless it includes explicit form feeds.
             let sections: Vec<_> = value.split('\u{c}').collect();
             doc.page_count = i32::try_from(sections.len())?;
@@ -236,7 +239,7 @@ pub(crate) fn inspect_managed_document(
             }
         }
         DocumentFormat::Media => {
-            doc.media_info = media::inspect(&path, &ext)?;
+            doc.media_info = media::inspect(path, &ext)?;
         }
     }
     Ok(pages)

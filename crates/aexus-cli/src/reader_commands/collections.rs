@@ -113,13 +113,7 @@ pub(super) fn restore(db: &AexusDatabase, out: &Output) -> Result<()> {
 pub(super) fn folders(db: &AexusDatabase, out: &Output, tree: bool) -> Result<()> {
     let folders = db.list_folders()?;
     if !tree {
-        return out.emit(&folders, || {
-            folders
-                .iter()
-                .map(|f| format!("{}  {}", f.id, f.name))
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
+        return out.emit_rows(&folders, |f| format!("{}  {}", f.id, f.name));
     }
     let by_id: BTreeMap<_, _> = folders.iter().map(|f| (f.id.as_str(), f)).collect();
     let mut rows = Vec::new();
@@ -152,16 +146,11 @@ pub(super) fn folders(db: &AexusDatabase, out: &Output, tree: bool) -> Result<()
                     .filter_map(|n| n.as_str()),
             )
     });
-    out.emit(&rows, || {
-        rows.iter()
-            .map(|r| {
-                format!(
-                    "{}{}",
-                    "  ".repeat(r["depth"].as_u64().unwrap_or(0) as usize),
-                    r["name"].as_str().unwrap_or("")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+    out.emit_rows(&rows, |r| {
+        format!(
+            "{}{}",
+            "  ".repeat(r["depth"].as_u64().unwrap_or(0) as usize),
+            r["name"].as_str().unwrap_or("")
+        )
     })
 }

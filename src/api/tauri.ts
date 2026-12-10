@@ -1,9 +1,25 @@
 import { invoke } from "@tauri-apps/api/core";
+import { loadBootstrapState } from "./bootstrap";
+import { loadPdfSelectionLines } from "./pdfSelection";
+import type { AnkiStudyExportOptions } from "../types/studyExport";
+import { tocApi } from "./toc";
+import { readerTranslationApi } from "./readerTranslation";
+import { mindmapClipboardApi } from "./mindmapClipboard";
+import { topicFileLinkApi } from "./topicFileLink";
+import { studyActionsApi } from "./studyActions";
+import { studyHistoryApi } from "./studyHistory";
+import { omniSearchApi } from "./omniSearch";
+import { documentFoldsApi } from "./documentFolds";
+import { organizerApi } from "./organizer";
+import { foldExportApi } from "./foldExport";
+import { systemAccentApi } from "./systemAccent";
+import { inspectorColorsApi } from "./inspectorColors";
+import type { StudyExcerptCatalog } from "../types/studyExcerptCatalog";
+import type { StudyWorkbookEnvelope } from "../types/studyWorkbook";
 import type {
   AexusDocument,
   BackupManifest,
   BackupScheduleConfig,
-  BootstrapState,
   CategoryFolder,
   CodableRect,
   Excerpt,
@@ -27,15 +43,51 @@ import type {
   SearchHit,
   Sheet,
   SheetLayout,
+  SplitOrientation,
   StudySet,
   ThemePreset,
-  VirtualPdfLayout,
+  TocItem,
   Workbook,
 } from "../types/aexus";
 
-export type FlashcardTextPatch = Partial<Pick<Flashcard,
-  "frontTitle" | "frontPrompt" | "backContent" | "clozeMarkup" | "tags" | "isStarred"
->>;
+export interface LibraryPreviewNode {
+  id: string;
+  parentID: string | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  colorIndex: number;
+  title: string;
+  bodyText: string;
+}
+
+export interface LibraryStudyPreview {
+  nodeCount: number;
+  excerptCount: number;
+  flashcardCount: number;
+  dueCount: number;
+  nodes: LibraryPreviewNode[];
+}
+
+const editableFlashcardKeys = ["frontTitle","frontPrompt","backContent","clozeMarkup","tags","isStarred","deckName","questionMode","colorIndex"] as const;
+export type FlashcardEditSnapshot = Pick<Flashcard, typeof editableFlashcardKeys[number]>;
+export type FlashcardTextPatch = Partial<FlashcardEditSnapshot>;
+export function flashcardEditSnapshot(card:Flashcard):FlashcardEditSnapshot {
+  return Object.fromEntries(editableFlashcardKeys.map(key=>[key,card[key]])) as FlashcardEditSnapshot;
+}
+export function flashcardChanges(original:Flashcard,draft:Flashcard) {
+  const expected:FlashcardTextPatch={}, changes:FlashcardTextPatch={};
+  for(const key of editableFlashcardKeys) {
+    if(JSON.stringify(original[key])===JSON.stringify(draft[key])) continue;
+    Object.assign(expected,{[key]:original[key]});Object.assign(changes,{[key]:draft[key]});
+  }
+  const questionKeys = ["frontTitle", "frontPrompt", "questionMode", "clozeMarkup"] as const;
+  if (questionKeys.some(key => Object.hasOwn(changes, key))) {
+    for (const key of questionKeys) Object.assign(expected, { [key]: original[key] });
+  }
+  return {expected,changes};
+}
 
 export interface WorkbookLifecycleSample {
   processID: number;
@@ -47,17 +99,46 @@ export interface WorkbookLifecycleSample {
   committed: boolean;
 }
 
+export interface ReviewQuestionRefresh {
+  updatedCardIDs:string[];
+  updatedCount:number;
+  unchangedCount:number;
+  unlinkedCardCount:number;
+  unavailableSourceCount:number;
+  unmatchedSplitClozeCount:number;
+  missingCardCount:number;
+}
+
 export interface MenuContext {
   route: "library" | "document" | "study" | "review" | "workbook";
   hasMap: boolean;
   hasDocument: boolean;
   editing: boolean;
   modal: boolean;
+  globalHud?: boolean;
+  hasTargetStudy?: boolean;
+  undoTitle?: string | null;
+  redoTitle?: string | null;
+  hasSelectedTopic?: boolean;
+  canUndoRating?: boolean;
+  splitOrientation?: SplitOrientation | null;
+  reviewAlgorithm?: "fsrs" | "sm2" | null;
 }
 
 export const api = {
+  ...readerTranslationApi,
+  ...mindmapClipboardApi,
+  ...omniSearchApi,
+  ...documentFoldsApi,
+  ...organizerApi,
+  ...foldExportApi,
+  ...systemAccentApi,
+  ...inspectorColorsApi,
+  ...topicFileLinkApi,
+  ...studyActionsApi,
+  ...studyHistoryApi,
   setMenuContext: (context: MenuContext) => invoke<void>("set_menu_context", { ...context }),
-  bootstrap: () => invoke<BootstrapState>("get_bootstrap_state"),
+  bootstrap: loadBootstrapState,
   hostWindowMode: () => invoke<{ headless: boolean; mindWorkbookPath?: string }>("get_host_window_mode"),
   libraryStats: () => invoke<LibraryStats>("get_library_stats"),
   importQuickstartTutorial: (folderId?: string | null) => invoke<{ documentId: string; studySetId: string }>("import_quickstart_tutorial", { folderId: folderId ?? null }),
@@ -76,6 +157,7 @@ export const api = {
     invoke<T>("reorganize_document", { action, targetId, options }),
   listDocuments: (includeTrashed = false) =>
     invoke<AexusDocument[]>("list_documents", { includeTrashed }),
+  revealDocumentSource: (documentId: string) => invoke<void>("reveal_document_source", { documentId }),
   importDocument: (path: string, folderId?: string | null) =>
     invoke<AexusDocument>("import_document", { path, folderId: folderId ?? null }),
   createBlankNotebook: (title: string, paperStyle: string, pages: number, folderId?: string | null) =>
@@ -85,6 +167,14 @@ export const api = {
       pages,
       folderId: folderId ?? null,
     }),
+  createAttachedNotebook: (studySetId: string, sourceDocumentId: string) =>
+    invoke<StudySet>("create_attached_notebook", { studySetId, sourceDocumentId }),
+  bindAttachedNotebook: (studySetId: string, pair: NonNullable<StudySet["attachedNotebooks"]>[number]) =>
+    invoke<StudySet>("bind_attached_notebook", { studySetId, pair }),
+  unbindAttachedNotebook: (studySetId: string, pair: NonNullable<StudySet["attachedNotebooks"]>[number], trashNotebook: boolean) =>
+    invoke<StudySet>("unbind_attached_notebook", { studySetId, pair, trashNotebook }),
+  getBookmarkNote: (documentId:string,pageIndex:number) => invoke<string|null>("get_bookmark_note",{documentId,pageIndex}),
+  setBookmarkNote: (documentId:string,pageIndex:number,value:string) => invoke<string>("set_bookmark_note",{documentId,pageIndex,value}),
   updateDocument: (doc: AexusDocument) => invoke<AexusDocument>("update_document", { doc }),
   patchDocumentProgress: (
     documentId: string,
@@ -107,6 +197,8 @@ export const api = {
     invoke<CategoryFolder>("move_folder", { id, parentId }),
   deleteFolder: (id: string) => invoke<void>("delete_folder", { id }),
 
+  libraryStudyPreviews: (studySetIds: string[], includeNodes = true) =>
+    invoke<Record<string, LibraryStudyPreview>>("library_study_previews", { studySetIds, includeNodes }),
   listStudySets: (includeTrashed = false) =>
     invoke<StudySet[]>("list_study_sets", { includeTrashed }),
   createStudySet: (title: string, documentIds: string[], folderId?: string | null) =>
@@ -119,16 +211,21 @@ export const api = {
   deleteStudySet: (id: string, permanent = false) =>
     invoke<void>("delete_study_set", { id, permanent }),
 
-  renderPdfPage: (documentId: string, pageIndex: number, scale: number, theme: ThemePreset) =>
-    invoke<PdfRenderedTile>("render_pdf_page", { documentId, pageIndex, scale, theme }),
+  renderPdfPage: (documentId: string, pageIndex: number, scale: number, theme: ThemePreset, background = false) =>
+    invoke<PdfRenderedTile>("render_pdf_page", { documentId, pageIndex, scale, theme, background }),
   getPdfTextSpans: (documentId: string, pageIndex: number) =>
     invoke<PdfTextSpan[]>("get_pdf_text_spans", { documentId, pageIndex }),
-  getPdfSelectionLines: (documentId: string, pageIndex: number, rects: CodableRect[]) =>
-    invoke<CodableRect[][]>("get_pdf_selection_lines", { documentId, pageIndex, rects }),
+  getPdfSelectionLines: loadPdfSelectionLines,
+  getDocumentSearchIndex: (documentId:string) =>
+    invoke<{pageIndex:number;rawText:string;ocrText:string}[]>("get_document_search_index",{documentId}),
+  getSourceToc: (documentId: string) => invoke<TocItem[]>("get_source_toc", { documentId }),
+  getEffectiveToc: (documentId: string) => invoke<TocItem[]>("get_effective_toc", { documentId }),
+  ...tocApi,
   getEpubContent: (documentId: string) =>
     invoke<ParsedEpub>("get_epub_content", { documentId }),
   getMarkdownContent: (documentId: string) =>
     invoke<string>("get_markdown_content", { documentId }),
+  presentReaderDefinition: (term: string) => invoke<void>("present_reader_definition", { term }),
   runOcrOnRegion: (documentId: string, pageIndex: number, rect: CodableRect) =>
     invoke<{ text: string; engine: string; confidence: number }>("run_ocr_on_region", {
       documentId,
@@ -141,6 +238,8 @@ export const api = {
       studySetId: studySetId ?? null,
       documentId: documentId ?? null,
     }),
+  studyExcerptCatalog: (studySetId: string) =>
+    invoke<StudyExcerptCatalog>("study_excerpt_catalog", { studySetId }),
   createExcerpt: (input: {
     studySetId: string;
     documentId: string;
@@ -155,6 +254,16 @@ export const api = {
     targetParentTopicId?: string | null;
     sheetIndex?: number;
   }) => invoke<{ excerpt: Excerpt; linkedTopicId?: string | null }>("create_excerpt", { input }),
+  attachExcerptToMap: (id: string, expectedUpdatedAt: number, sheetIndex: number, parentTopicId?: string | null) =>
+    invoke<Excerpt>("attach_excerpt_to_map", { id, expectedUpdatedAt, sheetIndex, parentTopicId: parentTopicId ?? null }),
+  mergeExcerptIntoTopic: (
+    excerptId: string,
+    expectedUpdatedAt: number,
+    targetTopicId: string,
+    expectedWorkbookRevision: number,
+  ) => invoke<Excerpt>("merge_excerpt_into_topic", {
+    excerptId, expectedUpdatedAt, targetTopicId, expectedWorkbookRevision,
+  }),
   updateExcerpt: (excerpt: Excerpt) => invoke<Excerpt>("update_excerpt", { excerpt }),
   deleteExcerpt: (id: string) => invoke<void>("delete_excerpt", { id }),
 
@@ -175,9 +284,6 @@ export const api = {
   deleteExtendedNote: (id: string, expectedRevision?: number | null) =>
     invoke<void>("delete_extended_note", { id, expectedRevision: expectedRevision ?? null }),
 
-  createVirtualPdf: (title: string, layout: VirtualPdfLayout) =>
-    invoke<AexusDocument>("create_virtual_pdf", { title, layout }),
-
   encodeMindmapFile: (workbook: Workbook, sheetId: string, format: "svg" | "xmind", darkMode: boolean) =>
     invoke<string>("encode_mindmap_file", { workbook, sheetId, format, darkMode }),
   openWorkbookFile: (path: string) =>
@@ -185,9 +291,15 @@ export const api = {
   saveWorkbookFile: (path: string, workbook: Workbook, expectedRevision: string) =>
     invoke<string>("save_workbook_file", { path, workbook, expectedRevision }),
   getStudyWorkbook: (studySetId: string) =>
-    invoke<{ revision: number; workbook: Workbook }>("get_study_workbook", { studySetId }),
+    invoke<StudyWorkbookEnvelope>("get_study_workbook", { studySetId }),
   saveStudyWorkbook: (studySetId: string, workbook: Workbook, expectedRevision?: number | null) =>
     invoke<number>("save_study_workbook", {
+      studySetId,
+      workbook,
+      expectedRevision: expectedRevision ?? null,
+    }),
+  saveStudyWorkbookCanonical: (studySetId: string, workbook: Workbook, expectedRevision?: number | null) =>
+    invoke<StudyWorkbookEnvelope>("save_study_workbook_canonical", {
       studySetId,
       workbook,
       expectedRevision: expectedRevision ?? null,
@@ -209,22 +321,21 @@ export const api = {
 
   listFlashcards: (studySetId?: string | null, dueOnly = false) =>
     invoke<Flashcard[]>("list_flashcards", { studySetId: studySetId ?? null, dueOnly }),
+  refreshReviewQuestions: (cardIds:string[]) => invoke<ReviewQuestionRefresh>("refresh_existing_review_questions",{cardIds}),
   syncStudyFlashcards: (studySetId: string) =>
     invoke<number>("sync_study_flashcards", { studySetId }),
   previewFlashcardRatings: (cardId: string) =>
     invoke<ReviewSchedulePreview[]>("preview_flashcard_ratings", { cardId }),
-  rateFlashcard: (cardId: string, rating: number, durationMs = 1500) =>
-    invoke<ReviewSchedulePreview>("rate_flashcard", { cardId, rating, durationMs }),
+  rateFlashcard: (cardId: string, rating: number, durationMs?: number) =>
+    invoke<ReviewSchedulePreview>("rate_flashcard", { cardId, rating, durationMs: durationMs ?? null }),
+  deleteReviewCard: (cardId:string,expected:FlashcardEditSnapshot) => invoke<void>("delete_review_card",{cardId,expected}),
   patchFlashcardText: (cardId: string, expected: FlashcardTextPatch, changes: FlashcardTextPatch) =>
     invoke<Flashcard>("patch_flashcard_text", { cardId, expected, changes }),
-  undoFlashcardRating: (reviewLogId: string) =>
-    invoke<Flashcard>("undo_flashcard_rating", { reviewLogId }),
-  updateFlashcard: (card: Flashcard) => invoke<Flashcard>("update_flashcard", { card }),
   getReviewStats: (studySetId?: string | null) =>
     invoke<ReviewStats>("get_review_stats", { studySetId: studySetId ?? null }),
 
-  searchLibrary: (query: string, limit = 40) =>
-    invoke<SearchHit[]>("search_library", { query, limit }),
+  searchLibrary: (query: string, limit?: number) =>
+    invoke<SearchHit[]>("search_library", { query, limit: limit ?? null }),
 
   listVersions: (ownerId?: string | null) =>
     invoke<NotebookVersionInfo[]>("list_versions", { ownerId: ownerId ?? null }),
@@ -259,9 +370,6 @@ export const api = {
   inspectBackupWithDigest: (bundlePath: string) => invoke<{ manifest: BackupManifest; packageDigest: string }>("inspect_backup_with_digest", { bundlePath }),
   restoreBackupIfPackage: (bundlePath: string, targetDir: string, expectedPackageDigest: string) =>
     invoke<string>("restore_backup_if_package", { bundlePath, targetDir, expectedPackageDigest }),
-  inspectBackup: (bundlePath: string) => invoke<BackupManifest>("inspect_backup", { bundlePath }),
-  restoreBackup: (bundlePath: string, targetDir: string) =>
-    invoke<string>("restore_backup", { bundlePath, targetDir }),
   listBackups: () => invoke<{ path: string; manifest: BackupManifest }[]>("list_backups"),
   getBackupSchedule: () => invoke<BackupScheduleConfig>("get_backup_schedule"),
   saveBackupSchedule: (config: BackupScheduleConfig) =>
@@ -279,10 +387,16 @@ export const api = {
     invoke<ImportedNotebookPackage>("import_notebook_file", { path }),
   exportNotebookFile: (request: NotebookExportRequest) =>
     invoke<void>("export_notebook_file", { ...request }),
-  importPackageFile: (path: string) => invoke<StudySet>("import_package_file", { path }),
+  exportReviewPackage: (studySetId: string, filePath: string, options: AnkiStudyExportOptions = {}) =>
+    invoke<string>("export_review_package", { studySetId, filePath, options }),
+  exportOpenPackage: (
+    studySetId: string,
+    filePath: string,
+    includeDocuments: boolean,
+    options: AnkiStudyExportOptions = {},
+  ) => invoke<string>("export_open_package", { studySetId, filePath, includeDocuments, options }),
 
   getSetting: (key: string) => invoke<string | null>("get_setting", { key }),
   setSetting: (key: string, value: string) => invoke<string>("set_setting", { key, value }),
-  listSettings: () => invoke<Record<string, string>>("list_settings"),
   readMediaBase64: (path: string) => invoke<string>("read_media_base64", { path }),
 };

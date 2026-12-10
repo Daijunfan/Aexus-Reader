@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { useLiveCommands, type LiveRequest, type LiveResult } from "../../store/liveCommands";
 import type { Workbook } from "../../types/aexus";
 import { api } from "../../api/tauri";
@@ -15,7 +16,7 @@ interface ExecOwner {
   generation():number;
   inspect():MapTelemetry;
   commitInput():Promise<boolean>;
-  replace(expected:Workbook,next:Workbook,revision:number|null):Promise<boolean>;
+  replace(expected:Workbook,next:Workbook,revision:number|null):Promise<Workbook|null>;
   ready(book:Workbook):boolean;
 }
 interface Lease {
@@ -73,12 +74,13 @@ export function useWorkbookExec(owner:ExecOwner){
     const checked=current.current;
     if(mounted(checked,request)!==element||Date.now()>lease.expires||checked.book()!==book||checked.active().sheetId!==sheet||
       checked.revision()!==lease.revision||checked.generation()!==lease.generation)throw new Error("The workbook changed while loading the update. Take a fresh snapshot.");
-    if(!await checked.replace(book,next,lease.revision))throw new Error("Could not apply the workbook to its original revision. Inspect the editor and take a fresh snapshot.");
+    const applied=next===book?book:await checked.replace(book,next,lease.revision);
+    if(applied===null)throw new Error("Could not apply the workbook to its original revision. Inspect the editor and take a fresh snapshot.");
     const deadline=performance.now()+3000;
     while(true){
       const active=current.current;
-      if(mounted(active,request)!==element||active.book()!==next)throw new Error("Workbook was replaced while awaiting the applied state");
-      if(active.ready(next))return {...active.inspect(),applied:true};
+      if(mounted(active,request)!==element||active.book()!==applied)throw new Error("Workbook was replaced while awaiting the applied state");
+      if(active.ready(applied))return {...active.inspect(),applied:true};
       if(performance.now()>=deadline)throw new Error("The workbook was applied but its new layout is not ready. Inspect status before retrying.");
       await new Promise(resolve=>setTimeout(resolve,16));
     }
@@ -94,8 +96,6 @@ export function useWorkbookExec(owner:ExecOwner){
         model.generation()!==lease.generation)throw new Error("The workbook changed after the snapshot. Take a fresh snapshot.");
       model.inspect();
     }
-    verify();
-    const {invoke}=await import("@tauri-apps/api/core");
     verify();
     const digest=await invoke<string>("create_workbook_file",{path,workbook:lease.book});
     if(!/^[a-f0-9]{64}$/i.test(digest))throw new Error("No content digest was returned for the new snapshot file");

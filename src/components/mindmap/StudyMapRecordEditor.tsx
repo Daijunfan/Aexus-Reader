@@ -1,7 +1,9 @@
+import { lightBands, darkBands } from "../../types/cardBands";
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowLeftRight, ArrowRight, Check, PanelRight, Tag } from "lucide-react";
+import { Check, PanelRight, Tag } from "lucide-react";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
+import { isDarkTheme } from "../../types/themePresets";
 import { HIGHLIGHT_PALETTE, type Boundary, type Relationship, type Sheet, type ThemePreset, type Workbook } from "../../types/aexus";
 import { bodyOf, colorOf, locateCard, rawDetail, writeDetails } from "../study/StudyCardModel";
 import { api } from "../../api/tauri";
@@ -18,13 +20,22 @@ interface Props {
   save:(before:Workbook,after:Workbook)=>Promise<boolean>;close:()=>void;showCard:(id:string)=>void;
 }
 // Dedicated header-band pigments from AexusTokens.highlightPalette. Card-header colors are the saturated border pigments.
-const lightBands=["#FCEEB0","#C5F8C2","#C2DFFD","#FCD4E0","#FFEE8A","#BEF4C2","#B8E9FD","#FCCFD1","#FBD8B5","#C2E9D3","#C8D8FA","#F7CCC8","#F3F4F7","#E3E6EC","#D6DAE2","#DFDAF4"];
-const darkBands=["#423B1C","#224028","#233550","#452531","#483D15","#1F4226","#1D394D","#492226","#48301C","#1D3C2B","#222F4F","#462220","#303540","#2D323B","#272C35","#362848"];
+
 const englishColors=["Light Yellow","Light Green","Light Blue","Light Pink","Bright Yellow","Bright Green","Bright Cyan","Coral Red","Amber Orange","Forest Green","Royal Blue","Crimson Red","Ivory White","Light Gray","Slate Gray","Light Purple"];
 type Edge="left"|"right"|"above"|"below"|"center";
 interface Bubble extends Box {edge:Edge;tip:number}
 const arrow=7,gap=8;
 const clamp=(v:number,lo:number,hi:number)=>Math.max(lo,Math.min(Math.max(lo,hi),v));
+
+// ReaderCrossLinkStyleGlyph uses one 18×11 shaft with solid arrowheads.
+function CrossLinkStyleGlyph({style}:{style:LinkStyle}) {
+  return <svg width="18" height="11" viewBox="0 0 18 11" fill="none" stroke="currentColor"
+    strokeWidth={1.35} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={style==="bidirectional" ? "M2.7 5.5H15.3" : "M1.5 5.5H15.3"} strokeDasharray={style==="dashed" ? "2.4 2.2" : undefined}/>
+    <path d="M13.1 2.5L16.5 5.5L13.1 8.5"/>
+    {style==="bidirectional" && <path d="M4.9 2.5L1.5 5.5L4.9 8.5"/>}
+  </svg>;
+}
 
 function cardInk(index:number,theme:ThemePreset) {
   const swatch=HIGHLIGHT_PALETTE[index],neutral=index>=12&&index<=14;
@@ -70,15 +81,16 @@ function bubblePath({width:w,height:h,edge,tip}:Bubble) {
   const l=edge==="right"?arrow:0,t=edge==="below"?arrow:0,r=w-(edge==="left"?arrow:0),b=h-(edge==="above"?arrow:0);
   const radius=Math.min(10,(r-l)*.45,(b-t)*.45);
   const tx=clamp(tip,l+radius+arrow,r-radius-arrow),ty=clamp(tip,t+radius+arrow,b-radius-arrow);
+  const corner=" A "+radius+" "+radius+" 0 0 1 ";
   let path="M "+(l+radius)+" "+t;
   if(edge==="below")path+=" H "+(tx-arrow)+" L "+tx+" 0 L "+(tx+arrow)+" "+t;
-  path+=" H "+(r-radius)+" Q "+r+" "+t+" "+r+" "+(t+radius);
+  path+=" H "+(r-radius)+corner+r+" "+(t+radius);
   if(edge==="left")path+=" V "+(ty-arrow)+" L "+w+" "+ty+" L "+r+" "+(ty+arrow);
-  path+=" V "+(b-radius)+" Q "+r+" "+b+" "+(r-radius)+" "+b;
+  path+=" V "+(b-radius)+corner+(r-radius)+" "+b;
   if(edge==="above")path+=" H "+(tx+arrow)+" L "+tx+" "+h+" L "+(tx-arrow)+" "+b;
-  path+=" H "+(l+radius)+" Q "+l+" "+b+" "+l+" "+(b-radius);
+  path+=" H "+(l+radius)+corner+l+" "+(b-radius);
   if(edge==="right")path+=" V "+(ty+arrow)+" L 0 "+ty+" L "+l+" "+(ty-arrow);
-  return path+" V "+(t+radius)+" Q "+l+" "+t+" "+(l+radius)+" "+t+" Z";
+  return path+" V "+(t+radius)+corner+(l+radius)+" "+t+" Z";
 }
 function savedColor(item:Relationship|Boundary|undefined,fallback:number){
   if(!item)return fallback;
@@ -103,7 +115,7 @@ function values(sheet:Sheet,target:StudyMapRecord){
 export function StudyMapRecordEditor({study,book,target,anchor,save,close,showCard}:Props){
   const sheet=book.sheets.find(row=>row.id===target.sheetID);
   if(!sheet||!getRecord(sheet,target))return null;
-  return <RecordForm {...{study,book,target,anchor,save,close,showCard}} sheet={sheet}/>;
+  return <RecordForm key={JSON.stringify([study,target.sheetID,target.scene,target.id])} {...{study,book,target,anchor,save,close,showCard}} sheet={sheet}/>;
 }
 function RecordForm({study,book,target,anchor,save,close,showCard,sheet}:Props & {sheet:Sheet}){
   const tr=useText();
@@ -113,7 +125,7 @@ function RecordForm({study,book,target,anchor,save,close,showCard,sheet}:Props &
   const ref=useRef<HTMLFormElement>(null),content=useRef<HTMLDivElement>(null),layer=useRef<HTMLDivElement>(null);
   const titleField=useRef<HTMLInputElement>(null),bodyField=useRef<HTMLTextAreaElement>(null);
   const [bubble,setBubble]=useState<Bubble|null>(null),[clozePending,setClozePending]=useState(false),clozeBusy=useRef(false),alive=useRef(false);
-  const theme=useAexusStore(s=>s.theme),dark=theme==="darkBlack"||theme==="softGray",headless=useAexusStore(s=>s.headlessHost);
+  const theme=useAexusStore(s=>s.theme),dark=isDarkTheme(theme),headless=useAexusStore(s=>s.headlessHost);
   const ink=cardInk(color,theme);
   const node=target.scene==="mindmap-node-editor",link=target.scene==="mindmap-cross-link-editor",frame=!node&&!link;
   const dirty=original.title!==title||original.body!==body||original.tags!==tags||original.color!==color||original.style!==style;
@@ -149,8 +161,9 @@ function RecordForm({study,book,target,anchor,save,close,showCard,sheet}:Props &
   },[anchor,frame]);
   const hasPlacement=!!bubble;
   useLayoutEffect(()=>{if(hasPlacement&&node&&!headless)titleField.current?.focus({preventScroll:true});},[hasPlacement,node,headless]);
+  function dismiss(){if(alive.current&&!busy.current&&!clozeBusy.current)close();}
   async function finish(remove=false,inspect=false){
-    if(busy.current||clozeBusy.current)return;
+    if(!alive.current||busy.current||clozeBusy.current)return;
     busy.current=true;setSaving(true);setIssue("");
     try{
       if(remove||dirty){
@@ -180,8 +193,10 @@ function RecordForm({study,book,target,anchor,save,close,showCard,sheet}:Props &
         }
         if(!await save(book,next))throw new Error(tr("无法保存这次更改，草稿已保留。","Could not save this edit. Your draft is retained."));
       }
+      if(!alive.current)return;
       close();if(inspect)showCard(target.id);
-    }catch(error){setIssue(String(error));}finally{busy.current=false;setSaving(false);}
+    }catch(error){if(alive.current)setIssue(String(error));}
+    finally{busy.current=false;if(alive.current)setSaving(false);}
   }
   async function addCloze(){
     if(clozeBusy.current||busy.current)return;
@@ -208,34 +223,41 @@ function RecordForm({study,book,target,anchor,save,close,showCard,sheet}:Props &
   const swatches=<div className="smr-colors" aria-label={tr("颜色","Color")}>{HIGHLIGHT_PALETTE.map(sw=>{
     const rgb=Number.parseInt(sw.base.slice(1),16),luma=(.2126*(rgb>>16)+.7152*((rgb>>8)&255)+.0722*(rgb&255))/255;
     const name=tr(sw.name,englishColors[sw.index]);
-    return <button type="button" key={sw.index} aria-label={name} title={name} aria-pressed={sw.index===color} style={{
+    return <button type="button" disabled={saving} key={sw.index} aria-label={name} title={name} aria-pressed={sw.index===color} style={{
       "--smr-swatch":link||dark?sw.base:lightBands[sw.index],"--smr-ring":sw.cardHeader,
       "--smr-check":luma>.62?"#1f1f24":"#fff"
     } as CSSProperties} onClick={()=>setColor(sw.index)}><i aria-hidden="true">{link&&sw.index===color&&<Check size={11} strokeWidth={2.6}/>}</i></button>;
   })}</div>;
+  const pending=saving||clozePending;
   const edge=bubble?.edge??"center";
+  const outline=bubble?<path d={bubblePath(bubble)}/>:null;
+  const surface=(className:string)=>bubble&&<svg className={className} width={bubble.width} height={bubble.height} aria-hidden="true">{outline}</svg>;
   const position:CSSProperties=bubble?{left:bubble.x,top:bubble.y}: {visibility:"hidden"};
   return <div ref={layer} className="smr-layer" onPointerDown={e=>{if(e.target===layer.current)void finish();}}>
     <form ref={ref} role="dialog" className={"smr-panel "+(node?"smr-node":link?"smr-link":"smr-frame")} style={position} data-dark={dark}
-      data-map-study-scene={target.scene} data-map-record={target.id} data-edge={edge} data-workbook-editing={dirty||saving?"true":undefined}
+      data-map-study-scene={target.scene} data-map-record={target.id} data-edge={edge} data-workbook-editing={dirty||pending?"true":undefined} aria-busy={pending}
       aria-label={node?tr("编辑脑图卡片","Edit map card"):link?tr("编辑关联连线","Edit cross-link"):tr("编辑脑图框","Edit frame")}
-      onSubmit={e=>{e.preventDefault();void finish();}} onKeyDown={e=>{if(!e.nativeEvent.isComposing&&e.key==="Escape"){e.stopPropagation();e.preventDefault();close();}}}>
-      {bubble&&<svg className="smr-silhouette" width={bubble.width} height={bubble.height} aria-hidden="true"><path d={bubblePath(bubble)}/></svg>}
+      onSubmit={e=>{e.preventDefault();void finish();}} onKeyDown={e=>{
+        if(e.key!=="Escape"||e.nativeEvent.isComposing||(node&&e.nativeEvent.keyCode===229))return;
+        e.stopPropagation();e.preventDefault();dismiss();
+      }}>
+      {surface("smr-silhouette")}
       <div className="smr-content" ref={content}>
-      {node?<><header style={{backgroundColor:ink.fill,borderColor:ink.line}}><input ref={titleField} value={title} aria-label={tr("卡片标题","Card title")} placeholder={tr("输入卡片标题…","Enter a card title…")} onChange={e=>setTitle(e.target.value)}/>
-        <button type="button" aria-label={tr("在卡片编辑器中打开","Open card editor")} onClick={()=>void finish(false,true)}><PanelRight size={14}/></button></header>
-        <section><textarea ref={bodyField} value={body} aria-label={tr("正文","Body")} placeholder={tr("补充摘录或笔记正文（支持 {{c1::挖空}}）…","Add an excerpt or note (supports {{c1::cloze}})…")} onChange={e=>setBody(e.target.value)}/>
-        <div className="smr-row"><Tag size={12}/><input value={tags} aria-label={tr("标签","Tags")} placeholder={tr("标签（空格分隔）","Space-separated tags")} onChange={e=>setTags(e.target.value)}/><button type="button" disabled={clozePending||saving} onClick={()=>void addCloze()}>{tr("+挖空","+ Cloze")}</button></div>
-        <div className="smr-row">{swatches}<button className="smr-save" disabled={saving||clozePending}>{tr("完成","Done")}</button></div></section></>:
+      {node?<><header style={{backgroundColor:ink.fill,borderColor:ink.line}}><input disabled={saving} ref={titleField} value={title} aria-label={tr("卡片标题","Card title")} placeholder={tr("输入卡片标题…","Enter a card title…")} onChange={e=>setTitle(e.target.value)}/>
+        <button type="button" disabled={pending} aria-label={tr("在卡片编辑器中打开","Open card editor")} title={tr("在右侧卡片编辑器中打开完整批注/公式编辑","Open the card editor for annotations and formulas")} onClick={()=>void finish(false,true)}><PanelRight size={12.5} strokeWidth={1.35}/></button></header>
+        <section><textarea disabled={saving} ref={bodyField} value={body} aria-label={tr("正文","Body")} placeholder={tr("补充摘录或笔记正文（支持 {{c1::挖空}}）…","Add an excerpt or note (supports {{c1::cloze}})…")} onChange={e=>setBody(e.target.value)}/>
+        <div className="smr-row"><Tag size={11} strokeWidth={1.35}/><input disabled={saving} value={tags} aria-label={tr("标签","Tags")} placeholder={tr("标签（空格分隔）","Space-separated tags")} onChange={e=>setTags(e.target.value)}/><button type="button" disabled={pending} onClick={()=>void addCloze()}>{tr("+挖空","+ Cloze")}</button></div>
+        <div className="smr-row smr-toolbar">{swatches}<button type="submit" className="smr-save" disabled={pending}>{tr("完成","Done")}</button></div></section></>:
       <><strong>{link?tr("编辑关联连线","Edit cross-link"):tr("编辑脑图框","Edit frame")}</strong>
-        <input value={title} aria-label={tr("标题","Title")} placeholder={link?tr("连线说明标签（可选）","Optional link label"):tr("脑图框标题","Frame title")} onChange={e=>setTitle(e.target.value)}/>
-        {link&&<div className="smr-styles">{(["dashed","curvedArrow","bidirectional"] as const).map((kind,i)=><button type="button" key={kind} aria-pressed={style===kind} onClick={()=>setStyle(kind)}>
-          {kind==="bidirectional"?<ArrowLeftRight size={16}/>:<ArrowRight strokeDasharray={kind==="dashed"?"3 2":undefined} size={16}/>}
+        <input disabled={saving} value={title} aria-label={tr("标题","Title")} placeholder={link?tr("连线说明标签（可选）","Optional link label"):tr("脑图框标题","Frame title")} onChange={e=>setTitle(e.target.value)}/>
+        {link&&<div className="smr-styles">{(["dashed","curvedArrow","bidirectional"] as const).map((kind,i)=><button type="button" disabled={saving} key={kind} aria-pressed={style===kind} onClick={()=>setStyle(kind)}>
+          <CrossLinkStyleGlyph style={kind}/>
           {[tr("虚线箭头","Dashed"),tr("单向箭头","One way"),tr("双向箭头","Both ways")][i]}</button>)}</div>}
         {swatches}<footer><button type="button" className="smr-delete" disabled={saving} onClick={()=>void finish(true)}>{frame?tr("删除外框","Delete frame"):tr("删除","Delete")}</button>
-        <button type="button" onClick={close}>{tr("取消","Cancel")}</button><button className="smr-save" disabled={saving}>{tr("完成","Done")}</button></footer></>}
+        <button type="button" disabled={saving} onClick={dismiss}>{tr("取消","Cancel")}</button><button className="smr-save" disabled={saving}>{tr("完成","Done")}</button></footer></>}
       {issue&&<p role="alert">{issue}</p>}
       </div>
+      {surface("smr-outline")}
     </form>
   </div>;
 }

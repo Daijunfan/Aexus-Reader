@@ -39,12 +39,14 @@ pub async fn detect_review_speech_language<R: Runtime>(
 fn dominant(text: &str) -> Option<String> {
     use objc2::{msg_send, rc::Retained, runtime::AnyClass};
     use objc2_foundation::NSString;
-    let class = AnyClass::get(c"NSLinguisticTagger")?;
-    let string = NSString::from_str(text);
-    // Foundation returns an autoreleased NSString or nil for undetectable input.
-    let result: Option<Retained<NSString>> =
-        unsafe { msg_send![class, dominantLanguageForString: &*string] };
-    result.map(|s| s.to_string())
+    objc2::rc::autoreleasepool(|_| {
+        let class = AnyClass::get(c"NSLinguisticTagger")?;
+        let string = NSString::from_str(text);
+        // The background worker has no AppKit event-loop autorelease pool.
+        let result: Option<Retained<NSString>> =
+            unsafe { msg_send![class, dominantLanguageForString: &*string] };
+        result.map(|s| s.to_string())
+    })
 }
 
 #[cfg(target_os = "windows")]

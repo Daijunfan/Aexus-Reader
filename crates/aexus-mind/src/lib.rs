@@ -1,4 +1,9 @@
+pub mod clipboard;
+mod color;
 mod image_asset;
+mod inspector;
+mod resource_path;
+mod task_progress;
 pub mod layout;
 pub mod live_code;
 pub mod model;
@@ -10,9 +15,11 @@ pub mod themes;
 pub mod templates;
 pub mod xmind_codec;
 
+pub use color::RgbaColor;
+pub use inspector::{inspector_automatic_colors, InspectorAutomaticColors, InspectorColorError};
 pub use layout::{
     compute_sheet_layout, compute_sheet_layout_for_surface, LayoutBoundary, LayoutEdge, LayoutNode, LayoutRelationship,
-    LayoutSummary, SheetLayout,
+    LayoutCallout, LayoutRect, LayoutSummary, SheetLayout,
 };
 pub use live_code::{
     parse_live_code, parse_markdown_workbook, serialize_live_code, LiveCodeFormat, LiveCodeResult,
@@ -23,9 +30,13 @@ pub use model::{
     TaskInfo, Topic, TopicStyle, Workbook,
 };
 pub use outline_import::import_outline;
+pub use resource_path::decode_once as decode_percent_once;
+pub use task_progress::{native_task_value, restore_native_task_progress, TaskProgressError};
 pub use svg_export::{export_sheet_svg, export_workbook_sheet_svg, SvgExportOptions};
 pub use themes::{mind_map_theme, MindMapColorTheme, MIND_MAP_THEMES};
-pub use xmind_codec::{read_xmind_bytes, read_xmind_file, write_xmind_bytes, write_xmind_file};
+pub use xmind_codec::{
+    read_xmind_bytes, read_xmind_file, write_xmind_bytes, write_xmind_file, write_xmind_to,
+};
 
 /// Foundation encodes native Data values as standard padded Base64.
 pub fn encode_resource(bytes: &[u8]) -> String {

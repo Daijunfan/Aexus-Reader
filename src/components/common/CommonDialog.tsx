@@ -3,14 +3,15 @@ import "./common.css";
 
 interface DialogProps {
   title: string;
-  variant: "search" | "shortcuts" | "theme-left" | "theme-right";
+  variant: "search" | "shortcuts" | "theme-left" | "theme-right" | "reader-translation";
   appearanceExpanded?: boolean;
+  position?: {left:number;top:number};
   onDismiss: () => void;
   onKeyDown?: (event: KeyboardEvent<HTMLDialogElement>) => void;
   children: ReactNode;
 }
 
-export function CommonDialog({ title, variant, appearanceExpanded, onDismiss, onKeyDown, children }: DialogProps) {
+export function CommonDialog({ title, variant, appearanceExpanded, position, onDismiss, onKeyDown, children }: DialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pointerOutside = useRef(false);
   useEffect(() => {
@@ -23,13 +24,24 @@ export function CommonDialog({ title, variant, appearanceExpanded, onDismiss, on
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, []);
-  return <dialog ref={dialog} aria-modal="true" aria-label={title} data-appearance-expanded={appearanceExpanded} className={`ax-dialog ax-${variant}`}
+  return <dialog ref={dialog} style={position} aria-modal="true" aria-label={title} data-appearance-expanded={appearanceExpanded} className={`ax-dialog ax-${variant}`}
     onCancel={event => { event.preventDefault(); onDismiss(); }}
     onPointerDown={event => { pointerOutside.current = event.target === event.currentTarget; }}
     onClick={event => { if (pointerOutside.current && event.target === event.currentTarget) onDismiss(); }}
     onKeyDown={event => {
       event.stopPropagation();
-      if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) onKeyDown?.(event);
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      onKeyDown?.(event);
+      if (event.defaultPrevented || event.key !== "Tab" || event.ctrlKey || event.metaKey || event.altKey) return;
+      const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+        'button,input,select,textarea,a[href],[tabindex]'
+      )).filter(element => !element.matches(':disabled,[type="hidden"],[tabindex="-1"]') && element.getClientRects().length > 0);
+      const first = controls[0], last = controls.at(-1), active = document.activeElement;
+      if (first && last && (!event.currentTarget.contains(active) ||
+          event.shiftKey && active === first || !event.shiftKey && active === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
     }}>
     <div className="ax-dialog-inner">{children}</div>
   </dialog>;

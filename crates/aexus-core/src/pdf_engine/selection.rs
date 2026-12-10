@@ -1,6 +1,6 @@
-use super::{checked_page_index, with_pdfium};
+use super::{display_transform, with_pdf_page};
 use crate::models::CodableRect;
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use pdfium_render::prelude::*;
 use std::path::Path;
 
@@ -87,16 +87,7 @@ impl View {
             (ph * factor).round().max(1.) as i32,
         );
         let config = PdfRenderConfig::new().set_target_size(w, h);
-        let point = |x, y| -> Result<(f64, f64)> {
-            let (px, py) = page
-                .pixels_to_points(x, y, &config)
-                .map_err(|e| anyhow!("map PDF selection geometry: {e}"))?;
-            Ok((f64::from(px.value), f64::from(py.value)))
-        };
-        let (e, f) = point(0, 0)?;
-        let (rx, ry) = point(w, 0)?;
-        let (bx, by) = point(0, h)?;
-        let (a, b, c, d) = (rx - e, ry - f, bx - e, by - f);
+        let [a, b, c, d, e, f] = display_transform(page, &config, w, h)?;
         let det = a * d - b * c;
         ensure!(det.is_finite() && det != 0., "singular PDF viewport");
         Ok(Self {
@@ -456,19 +447,11 @@ pub fn pdfium_selection_lines(
     if rects.is_empty() {
         return Ok(Vec::new());
     }
-    let path = path.to_owned();
     let rects = rects.to_vec();
-    with_pdfium(move |engine| {
-        let doc = engine
-            .load_pdf_from_file(&path, None)
-            .map_err(|e| anyhow!("open PDF selection source: {e}"))?;
-        let page = doc
-            .pages()
-            .get(checked_page_index(page_index, doc.pages().len())?)
-            .map_err(|e| anyhow!("open PDF selection page: {e}"))?;
-        let view = View::from_page(&page)?;
+    with_pdf_page(path, page_index, move |page, _| {
+        let view = View::from_page(page)?;
         let api = page.bindings();
-        let handle = api.FPDFText_LoadPage(api.get_handle_from_page(&page));
+        let handle = api.FPDFText_LoadPage(api.get_handle_from_page(page));
         ensure!(!handle.is_null(), "could not load PDF text selection page");
         let text = TextPage { api, handle };
         let rows = text.rows()?;

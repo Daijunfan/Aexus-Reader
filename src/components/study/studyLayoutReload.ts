@@ -5,8 +5,8 @@ import { useAexusStore } from "../../store/useAexusStore";
 import type { StudySet } from "../../types/aexus";
 import type { MindMapWorkspaceHandle } from "../mindmap/MindMapWorkspace";
 import { studySession } from "../mindmap/WorkbookSession";
-import { hasLiveCodeDraft } from "../mindmap/LiveCodeSplit";
-import { hasStudyCardDraft } from "./StudyCards";
+import { hasLiveCodeDraft } from "../mindmap/LiveCodeDrafts";
+import { hasStudyCardDraft } from "./StudyCardModel";
 import { modes, orientations, withIdleStudy } from "./StudyControls";
 
 type Layout = Pick<StudySet,"splitOrientation"|"splitRatio"|"viewMode"|"layoutStyle">;

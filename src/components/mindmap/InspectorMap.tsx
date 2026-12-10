@@ -2,10 +2,12 @@ import { useInspectorText } from "./InspectorStrings";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { setAdaptiveDarkCanvas, useAdaptiveDarkCanvas } from "./MapCanvasPreferences";
 import { useText } from "../../store/i18n";
+import { isDarkTheme, isThemePreset } from "../../types/themePresets";
 import { api } from "../../api/tauri";
 import { useAexusStore } from "../../store/useAexusStore";
 import { Search } from "lucide-react";
 import type { Sheet, SkeletonDescriptor, SkeletonKey, Topic } from "../../types/aexus";
+import { skeletonEnglish } from "../../types/mapSkeletons";
 import { ColorRow, Menu, Row, Section, TextField, Toggle } from "./InspectorControls";
 
 export type NativeTheme = Awaited<ReturnType<typeof api.getLiveCodeTemplates>>["themes"][number] &
@@ -65,8 +67,8 @@ export function MapSettings({sheet,update,catalog,themesOnly=false}:{
     observer.observe(workspace,{attributes:true,attributeFilter:["data-theme"]});
     return () => observer.disconnect();
   },[]);
-  const appearance = override ?? preset;
-  const dark = appearance === "darkBlack" || appearance === "softGray";
+  const appearance = isThemePreset(override) ? override : preset;
+  const dark = isDarkTheme(appearance);
   const background = sheet.options.background;
   const canvas = canvasDefault(previewRGB(selected?.lightCanvasBg) ?? "#FFFFFF", dark && adaptive && background == null);
   function changeAdaptive(value: boolean) {
@@ -93,7 +95,7 @@ export function MapSettings({sheet,update,catalog,themesOnly=false}:{
       </button>)}</div>
     </Section>
     {!themesOnly&&<><Section title="背景与主题">
-      <ColorRow title="背景颜色" value={background == null ? null : previewRGB(background) ?? canvas} fallback={canvas} onChange={background=>changeOptions({background})}/>
+      <ColorRow title="背景颜色" value={background} fallback={canvas} onChange={background=>changeOptions({background})}/>
       <Toggle label={t("自适应深色画布","Adaptive dark canvas")} checked={adaptive} onChange={changeAdaptive}/>
       <Toggle label="彩虹分支" checked={sheet.options.rainbow} onChange={rainbow => changeOptions({rainbow})}/>
       <Row title="全局字体"><Menu label="全局字体" value={sheet.globalFont} options={fonts} onChange={v => update({globalFont: v || null})}/></Row>
@@ -111,17 +113,6 @@ export function MapSettings({sheet,update,catalog,themesOnly=false}:{
     <Section title="画布"><TextField label="名称" value={sheet.title} required onCommit={title => update({title:title.trim()})}/></Section></>}
   </>;
 }
-
-const skeletonEnglish: Record<SkeletonKey,string> = {
-  mindmap: "Mind map", clockwise: "Clockwise", counterclockwise: "Counterclockwise",
-  left: "Left map", right: "Right map", logic: "Right logic", logicLeft: "Left logic",
-  bracket: "Right bracket", bracketLeft: "Left bracket", organization: "Organization",
-  organizationUp: "Upward organization", tree: "Right tree", treeLeft: "Left tree",
-  timelineHorizontal: "Horizontal timeline", timelineHorizontalUp: "Upper timeline",
-  timelineHorizontalDown: "Lower timeline", timelineVertical: "Vertical timeline",
-  fishboneLeft: "Left fishbone", fishboneRight: "Right fishbone", matrix: "Row matrix",
-  matrixColumn: "Column matrix", treeTable: "Tree table", treeTableVertical: "Vertical tree table",
-};
 
 function layoutFamily(key: SkeletonKey): string {
   if (key.startsWith("fishbone")) return "鱼骨图";
@@ -159,31 +150,29 @@ function LayoutGlyph({ layout }: { layout: SkeletonKey }) {
   return <svg viewBox="0 0 50 30" width="49" height="30" aria-hidden="true"><path d={lines} transform={transform} fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round"/></svg>;
 }
 
-export function StructureSettings({ sheet, topic, skeletons, branch, setBranch, updateSheet, updateTopic }: {
-  sheet: Sheet; topic: Topic | null; skeletons: SkeletonDescriptor[]; branch: boolean; setBranch: (branch: boolean) => void;
-  updateSheet: (patch: Partial<Sheet>) => void; updateTopic: (id: string, patch: Partial<Topic>) => void;
+export function StructureSettings({ sheet, branches, skeletons, branch, setBranch, setStructure }: {
+  sheet: Sheet; branches: Topic[]; skeletons: SkeletonDescriptor[]; branch: boolean; setBranch: (branch: boolean) => void;
+  setStructure:(value:SkeletonKey|null,branch:boolean)=>void;
 }) {
   const tr = useInspectorText();
   const t = useText();
   const [query, setQuery] = useState("");
-  const scoped = branch && topic !== null && topic.id !== sheet.root.id;
-  const requiresBranch = branch && !scoped;
-  const chosen = scoped ? topic.skeleton ?? sheet.skeleton : sheet.skeleton;
+  const scoped = branch && branches.length>0;
+  const overrides = new Set(branches.map(topic=>topic.skeleton??null));
+  const chosen = scoped ? (overrides.size===1?branches[0].skeleton:null) : sheet.root.skeleton??sheet.skeleton;
   const groups = new Map<string, SkeletonDescriptor[]>();
   skeletons.filter(item => (item.title+" "+item.key+" "+tr(layoutFamily(item.key))+" "+skeletonEnglish[item.key]).toLowerCase().includes(query.toLowerCase().trim())).forEach(item => {
     const name = layoutFamily(item.key);
     groups.set(name, [...(groups.get(name) ?? []), item]);
   });
-  return <><Section title="布局范围"><div className="mi-pair">
+  return <><Section title="布局范围">{branches.length>0 && <div className="mi-pair">
     <button aria-pressed={!branch} onClick={() => setBranch(false)}>{tr("整个导图")}</button>
-    <button aria-pressed={branch} disabled={!topic || topic.id === sheet.root.id} onClick={() => setBranch(true)}>{tr("选中分支")}</button>
-  </div>{scoped && <button className="mi-full" disabled={!topic.skeleton} onClick={() => updateTopic(topic.id,{skeleton:null})}>{tr("继承导图结构")}</button>}
+    <button aria-pressed={branch} onClick={() => setBranch(true)}>{tr("选中分支")}</button>
+  </div>}{scoped && <button className="mi-full" disabled={!branches.some(topic=>topic.skeleton)} onClick={() => setStructure(null,true)}>{tr("继承导图结构")}</button>}
   <label className="mi-search"><Search size={14}/><input aria-label={tr("搜索结构")} type="search" placeholder={tr("搜索结构…")} value={query} onChange={e=>setQuery(e.currentTarget.value)}/></label>
   </Section>
   {[...groups.entries()].map(([name, items])=><Section key={name} title={name}><div className="mi-layouts">
-    {items.map(item=><button key={item.key} disabled={requiresBranch} aria-pressed={!requiresBranch && chosen === item.key} onClick={()=>{
-      if (scoped) updateTopic(topic.id,{skeleton:item.key}); else updateSheet({skeleton:item.key});
-    }}><LayoutGlyph layout={item.key}/><span>{t(item.title,skeletonEnglish[item.key])}</span></button>)}
+    {items.map(item=><button key={item.key} aria-pressed={chosen === item.key} onClick={()=>setStructure(item.key,scoped)}><LayoutGlyph layout={item.key}/><span>{t(item.title,skeletonEnglish[item.key])}</span></button>)}
   </div></Section>)}
   {groups.size === 0 && <p className="mi-empty">{tr(skeletons.length === 0 ? "尚未载入布局目录" : "没有匹配的布局")}</p>}</>;
 }

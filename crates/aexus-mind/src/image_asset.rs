@@ -1,5 +1,6 @@
 use crate::layout::LayoutRect;
 use crate::model::Topic;
+use crate::resource_path::{resolve, ReferenceKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -39,60 +40,56 @@ fn archive_name(source: &str) -> Option<&str> {
         .then_some(path)
 }
 
-fn percent_decode(name: &str) -> Option<String> {
-    if !name.contains('%') {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(name.len());
-    let mut chars = name.bytes();
-    while let Some(c) = chars.next() {
-        if c == b'%' {
-            let hi = char::from(chars.next()?).to_digit(16)?;
-            let lo = char::from(chars.next()?).to_digit(16)?;
-            bytes.push((hi * 16 + lo) as u8);
-        } else {
-            bytes.push(c);
+fn valid_native_data(source: &str) -> bool {
+    // Validate complete Base64 quartets without allocating another image-sized buffer.
+    const ENCODED_BLOCK: usize = 1024;
+    let mut output = [0_u8; ENCODED_BLOCK / 4 * 3];
+    let mut chunks = source.as_bytes().chunks(ENCODED_BLOCK).peekable();
+    while let Some(chunk) = chunks.next() {
+        if chunks.peek().is_some() && chunk.contains(&b'=') {
+            return false;
+        }
+        if STANDARD.decode_slice(chunk, &mut output).is_err() {
+            return false;
         }
     }
-    String::from_utf8(bytes).ok()
+    true
 }
 
 fn archive_source(topic: &Topic) -> Option<&str> {
-    topic
-        .native_fields
-        .get("image")
-        .and_then(|v| v.get("src"))
-        .and_then(Value::as_str)
-        .or_else(|| topic.extras.get("image")?.get("src")?.as_str())
+    // Presence is authoritative: native null or empty Data must not revive an old descriptor.
+    topic.native_fields.get("image").or_else(|| topic.extras.get("image"))?
+        .get("src")?.as_str()
 }
 
-fn source(topic: &Topic) -> Option<&str> {
-    let native = topic.native_fields.get("image");
-    native
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| archive_source(topic))
+fn source(topic: &Topic) -> Option<(&str, bool)> {
+    match topic.native_fields.get("image") {
+        Some(Value::String(source)) => Some((source, true)),
+        _ => archive_source(topic).map(|source| (source, false)),
+    }
 }
 
 fn base64_image<'a>(topic: &'a Topic, resources: Option<&'a Resources>) -> Option<&'a str> {
-    let source = source(topic)?.trim();
-    if let Some((header, encoded)) = source.strip_prefix("data:").and_then(|s| s.split_once(',')) {
-        if matches!(
+    let (source, native_data) = source(topic)?;
+    if let Some(uri) = source.strip_prefix("data:") {
+        let (header, encoded) = uri.split_once(',')?;
+        return matches!(
             header.to_ascii_lowercase().as_str(),
             "image/png;base64" | "image/jpeg;base64" | "image/jpg;base64"
-        ) {
-            return Some(encoded);
-        }
+        ).then_some(encoded);
     }
-    if source.starts_with("iVBOR") || source.starts_with("/9j/") {
+    if native_data && !source.starts_with("xap:") && valid_native_data(source) {
         return Some(source);
     }
-    let name = archive_name(source)?;
-    let resources = resources?;
-    resources
-        .get(name)
-        .or_else(|| resources.get(&percent_decode(name)?))
-        .map(String::as_str)
+    if let Some(encoded) = resources.and_then(|resources| {
+        resolve(source, ReferenceKind::Image, resources)
+            .and_then(|key| resources.get(key))
+            .map(String::as_str)
+    }) {
+        return Some(encoded);
+    }
+    (!native_data && (source.starts_with("iVBOR") || source.starts_with("/9j/")))
+        .then_some(source)
 }
 
 fn header(data: &[u8]) -> Option<(&'static str, u32, u32)> {
@@ -317,3 +314,7 @@ impl TopicImage {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "image_asset_tests.rs"]
+mod tests;

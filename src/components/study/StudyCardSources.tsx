@@ -57,7 +57,16 @@ export function CardImage({path,onJump}:{path:string;onJump?:()=>void}){
   return onJump?<button className="study-card-source-image" onClick={onJump} title={t("返回原文","Open source")}>{image}</button>:image;
 }
 
-export function CardExcerpt({text}:{text:string}){
-  return <>{splitClozes(text).map((part,i)=>part.group===undefined?<RichText key={i} text={part.text}/>:
-    <mark className="study-card-cloze" key={i} title={part.hint||"C"+part.group}><RichText text={part.text}/></mark>)}</>;
+function CardCloze({text,hint,group,recall}:{text:string;hint?:string;group:number;recall:boolean}){
+  const t=useText(),[revealed,setRevealed]=useState(false);
+  const answer=<><RichText text={text}/>{group>1&&<sup>{group}</sup>}</>;
+  if(!recall)return <mark className="study-card-cloze" title={hint||"C"+group}>{answer}</mark>;
+  return <button type="button" className="study-card-cloze" aria-pressed={revealed} title={revealed?t("重新遮挡","Hide answer"):t("揭晓填空","Reveal answer")}
+    onClick={()=>setRevealed(!revealed)}>{revealed?answer:hint?"["+hint+"]":"[ ••• ]"}</button>;
+}
+
+export function CardExcerpt({text,recall=false}:{text:string;recall?:boolean}){
+  const parts=useMemo(()=>splitClozes(text),[text]);
+  return <>{parts.map((part,i)=>part.group===undefined?<RichText key={i} text={part.text}/>:
+    <CardCloze key={JSON.stringify([i,part.group,part.text,recall])} group={part.group} text={part.text} hint={part.hint} recall={recall}/>)}</>;
 }

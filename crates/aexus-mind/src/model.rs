@@ -1,3 +1,6 @@
+#[path = "model/source_presence.rs"]
+mod source_presence;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
@@ -15,95 +18,58 @@ impl Point2D {
     }
 }
 
-/// All 23 Mind Map structural skeletons, 100% matching v3 raw string serialization.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Skeleton {
-    Mindmap,
-    Clockwise,
-    Counterclockwise,
-    Left,
-    Right,
-    Logic,
-    LogicLeft,
-    Bracket,
-    BracketLeft,
-    Organization,
-    OrganizationUp,
-    Tree,
-    TreeLeft,
-    TimelineHorizontal,
-    TimelineHorizontalUp,
-    TimelineHorizontalDown,
-    TimelineVertical,
-    FishboneLeft,
-    FishboneRight,
-    Matrix,
-    MatrixColumn,
-    TreeTable,
-    TreeTableVertical,
+// Keep the serialized key, picker order, and labels together. A new skeleton
+// cannot be selectable in one surface while absent from another.
+macro_rules! skeletons {
+    ($( $(#[$attr:meta])* $variant:ident => ($key:literal, $zh:literal, $en:literal, $group:literal)),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+        pub enum Skeleton {
+            $( $(#[$attr])* #[serde(rename = $key)] $variant, )+
+        }
+
+        impl Skeleton {
+            pub const ALL: [Self; 23] = [$(Self::$variant),+];
+            pub fn as_key(self) -> &'static str {
+                match self { $(Self::$variant => $key),+ }
+            }
+            pub fn title_zh(self) -> &'static str {
+                match self { $(Self::$variant => $zh),+ }
+            }
+            pub(crate) fn catalog_label(self) -> (&'static str, &'static str) {
+                match self { $(Self::$variant => ($en, $group)),+ }
+            }
+        }
+    };
 }
 
-impl Default for Skeleton {
-    fn default() -> Self {
-        Self::Mindmap
-    }
+skeletons! {
+    #[default]
+    Mindmap => ("mindmap", "思维导图", "Mind Map", "Mind Maps"),
+    Clockwise => ("clockwise", "思维导图 · 顺时针", "Mind Map · Clockwise", "Mind Maps"),
+    Counterclockwise => ("counterclockwise", "思维导图 · 逆时针", "Mind Map · Counterclockwise", "Mind Maps"),
+    Left => ("left", "思维导图 · 向左", "Mind Map · Left", "Mind Maps"),
+    Right => ("right", "思维导图 · 向右", "Mind Map · Right", "Mind Maps"),
+    Logic => ("logic", "逻辑图 · 向右", "Logic Chart · Right", "Hierarchy"),
+    LogicLeft => ("logicLeft", "逻辑图 · 向左", "Logic Chart · Left", "Hierarchy"),
+    Bracket => ("bracket", "括号图 · 向右", "Brace Map · Right", "Hierarchy"),
+    BracketLeft => ("bracketLeft", "括号图 · 向左", "Brace Map · Left", "Hierarchy"),
+    Organization => ("organization", "组织架构图 · 向下", "Org Chart · Down", "Hierarchy"),
+    OrganizationUp => ("organizationUp", "组织架构图 · 向上", "Org Chart · Up", "Hierarchy"),
+    Tree => ("tree", "树状图 · 向右", "Tree Chart · Right", "Hierarchy"),
+    TreeLeft => ("treeLeft", "树状图 · 向左", "Tree Chart · Left", "Hierarchy"),
+    TimelineHorizontal => ("timelineHorizontal", "时间轴 · 水平", "Timeline · Horizontal", "Timelines"),
+    TimelineHorizontalUp => ("timelineHorizontalUp", "时间轴 · 向上", "Timeline · Up", "Timelines"),
+    TimelineHorizontalDown => ("timelineHorizontalDown", "时间轴 · 向下", "Timeline · Down", "Timelines"),
+    TimelineVertical => ("timelineVertical", "时间轴 · 垂直", "Timeline · Vertical", "Timelines"),
+    FishboneLeft => ("fishboneLeft", "鱼骨图 · 向左", "Fishbone · Left", "Cause & Effect"),
+    FishboneRight => ("fishboneRight", "鱼骨图 · 向右", "Fishbone · Right", "Cause & Effect"),
+    Matrix => ("matrix", "矩阵图 · 行", "Matrix · Rows", "Tables"),
+    MatrixColumn => ("matrixColumn", "矩阵图 · 列", "Matrix · Columns", "Tables"),
+    TreeTable => ("treeTable", "树型表格 · 水平", "Tree Table · Horizontal", "Tables"),
+    TreeTableVertical => ("treeTableVertical", "树型表格 · 垂直", "Tree Table · Vertical", "Tables"),
 }
 
 impl Skeleton {
-    pub const ALL: [Skeleton; 23] = [
-        Skeleton::Mindmap,
-        Skeleton::Clockwise,
-        Skeleton::Counterclockwise,
-        Skeleton::Left,
-        Skeleton::Right,
-        Skeleton::Logic,
-        Skeleton::LogicLeft,
-        Skeleton::Bracket,
-        Skeleton::BracketLeft,
-        Skeleton::Organization,
-        Skeleton::OrganizationUp,
-        Skeleton::Tree,
-        Skeleton::TreeLeft,
-        Skeleton::TimelineHorizontal,
-        Skeleton::TimelineHorizontalUp,
-        Skeleton::TimelineHorizontalDown,
-        Skeleton::TimelineVertical,
-        Skeleton::FishboneLeft,
-        Skeleton::FishboneRight,
-        Skeleton::Matrix,
-        Skeleton::MatrixColumn,
-        Skeleton::TreeTable,
-        Skeleton::TreeTableVertical,
-    ];
-
-    pub fn title_zh(self) -> &'static str {
-        match self {
-            Self::Mindmap => "思维导图",
-            Self::Clockwise => "思维导图 · 顺时针",
-            Self::Counterclockwise => "思维导图 · 逆时针",
-            Self::Left => "思维导图 · 向左",
-            Self::Right => "思维导图 · 向右",
-            Self::Logic => "逻辑图 · 向右",
-            Self::LogicLeft => "逻辑图 · 向左",
-            Self::Bracket => "括号图 · 向右",
-            Self::BracketLeft => "括号图 · 向左",
-            Self::Organization => "组织架构图 · 向下",
-            Self::OrganizationUp => "组织架构图 · 向上",
-            Self::Tree => "树状图 · 向右",
-            Self::TreeLeft => "树状图 · 向左",
-            Self::TimelineHorizontal => "时间轴 · 水平",
-            Self::TimelineHorizontalUp => "时间轴 · 向上",
-            Self::TimelineHorizontalDown => "时间轴 · 向下",
-            Self::TimelineVertical => "时间轴 · 垂直",
-            Self::FishboneLeft => "鱼骨图 · 向左",
-            Self::FishboneRight => "鱼骨图 · 向右",
-            Self::Matrix => "矩阵图 · 行",
-            Self::MatrixColumn => "矩阵图 · 列",
-            Self::TreeTable => "树型表格 · 水平",
-            Self::TreeTableVertical => "树型表格 · 垂直",
-        }
-    }
 
     pub fn from_str_loose(s: &str) -> Option<Self> {
         let norm = s.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
@@ -135,33 +101,6 @@ impl Skeleton {
         }
     }
 
-    pub fn as_key(self) -> &'static str {
-        match self {
-            Self::Mindmap => "mindmap",
-            Self::Clockwise => "clockwise",
-            Self::Counterclockwise => "counterclockwise",
-            Self::Left => "left",
-            Self::Right => "right",
-            Self::Logic => "logic",
-            Self::LogicLeft => "logicLeft",
-            Self::Bracket => "bracket",
-            Self::BracketLeft => "bracketLeft",
-            Self::Organization => "organization",
-            Self::OrganizationUp => "organizationUp",
-            Self::Tree => "tree",
-            Self::TreeLeft => "treeLeft",
-            Self::TimelineHorizontal => "timelineHorizontal",
-            Self::TimelineHorizontalUp => "timelineHorizontalUp",
-            Self::TimelineHorizontalDown => "timelineHorizontalDown",
-            Self::TimelineVertical => "timelineVertical",
-            Self::FishboneLeft => "fishboneLeft",
-            Self::FishboneRight => "fishboneRight",
-            Self::Matrix => "matrix",
-            Self::MatrixColumn => "matrixColumn",
-            Self::TreeTable => "treeTable",
-            Self::TreeTableVertical => "treeTableVertical",
-        }
-    }
 
     pub fn supports_tapered_branches(self) -> bool {
         matches!(
@@ -332,8 +271,8 @@ pub struct TaskInfo {
     pub start: Option<String>,
     #[serde(default)]
     pub due: Option<String>,
-    #[serde(default)]
-    pub progress: i32,
+    #[serde(default, with = "crate::task_progress")]
+    pub progress: i64,
     #[serde(default)]
     pub assignee: String,
 }
@@ -368,6 +307,9 @@ pub struct Topic {
     pub sticker: Option<String>,
     #[serde(default)]
     pub callout_offset: Option<Point2D>,
+    // Keep absent callout paint from inflating every topic by a second full style.
+    #[serde(default)]
+    pub callout_style: Option<Box<TopicStyle>>,
     #[serde(default)]
     pub collapsed: bool,
     #[serde(default)]
@@ -398,6 +340,7 @@ impl Topic {
             callout: None,
             sticker: None,
             callout_offset: None,
+            callout_style: None,
             collapsed: false,
             position: None,
             foreign_id: None,
@@ -975,6 +918,19 @@ pub struct Workbook {
 }
 
 impl Workbook {
+    /// Visible and collapsed topics in sheet, floating-root, and child order.
+    pub fn topics(&self) -> impl Iterator<Item = (usize, &Topic)> {
+        self.sheets.iter().enumerate().flat_map(|(i, sheet)| {
+            let mut pending: Vec<_> = sheet.floating.iter().rev().collect();
+            pending.push(&sheet.root);
+            std::iter::from_fn(move || {
+                let topic = pending.pop()?;
+                pending.extend(topic.children.iter().rev());
+                Some((i, topic))
+            })
+        })
+    }
+
     pub fn new(sheets: Vec<Sheet>) -> Self {
         let sheets = if sheets.is_empty() {
             vec![Sheet::blank_mind_map("画布 1", "中心主题")]
@@ -994,3 +950,7 @@ impl Workbook {
         Self::new(vec![sheet])
     }
 }
+
+#[cfg(test)]
+#[path = "callout_style_tests.rs"]
+mod callout_style_tests;

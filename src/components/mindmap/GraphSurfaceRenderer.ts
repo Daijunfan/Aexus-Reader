@@ -1,0 +1,199 @@
+import type { LayoutNode, Sheet, SheetLayout, Topic } from "../../types/aexus";
+import { screen, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
+import type { GraphSurfaceMotion } from "./GraphSurfaceMotion";
+import { paintScene, type PaintOptions } from "./GraphSurfacePaint";
+import { dropCue } from "./GraphSurfaceTransient";
+import type { CanvasPaintRecord } from "./MapCanvasLive";
+import { previewCalloutLayout, previewRelationshipLayout, type GraphRelationshipDragPreview } from "./GraphAnnotationNavigation";
+import type { GraphCalloutDragPreview } from "./useGraphCalloutDrag";
+
+export interface GraphSurfacePaintRecord extends CanvasPaintRecord {
+  sceneKey: object;
+  targetLayout: SheetLayout;
+  targetCamera: Camera;
+  drawAtScale(ctx: CanvasRenderingContext2D, scale: number): void;
+}
+
+type ScenePaint = Omit<PaintOptions,
+  "width" | "height" | "camera" | "viewport" | "searchOpacity" | "ghostAlpha" | "dropCue" | "drop" | "images"
+> & { images: ReadonlyMap<string, HTMLImageElement> };
+
+export interface GraphSurfaceScene {
+  sceneKey: object;
+  sheet: Sheet;
+  layout: SheetLayout | null;
+  relationshipPreview?:GraphRelationshipDragPreview|null;
+  calloutPreview?:GraphCalloutDragPreview|null;
+  topics: Map<string, Topic>;
+  nodeById: ReadonlyMap<string, LayoutNode>;
+  view: Camera;
+  viewport: { width: number; height: number; dpr: number; usable: number };
+  paint: ScenePaint;
+  mediaReady: boolean;
+  feedback: {
+    dimmed: ReadonlySet<string> | null;
+    drop: { target: string; side: "before" | "after" | "child" } | null;
+  };
+  resizing: { nodeId: string; start: Point; at: Point; leftEdge: boolean } | null;
+}
+
+interface CurrentValue<T> { current: T }
+
+export interface GraphSurfaceRenderState {
+  canvas: HTMLCanvasElement;
+  motion: GraphSurfaceMotion;
+  animateTo: Readonly<CurrentValue<{ camera: Camera; duration: number } | null>>;
+  lastPaint: CurrentValue<GraphSurfacePaintRecord | null>;
+  renderedScene: CurrentValue<object | null>;
+  hoverRequests: CurrentValue<{ full: boolean; rects: Box[] }>;
+  editor: {
+    input: Readonly<CurrentValue<HTMLTextAreaElement | null>>;
+    topic: Readonly<CurrentValue<{ id: string } | null>>;
+    positionAnnotation?(layout:SheetLayout|null,view:Camera):void;
+  };
+  renderNow: CurrentValue<(() => void) | null>;
+}
+
+const FRAME_FALLBACK_MS = 64;
+const VIEWPORT_OVERSCAN = 48;
+const MIN_TOPIC_WIDTH = 64;
+const RESIZE_OUTLINE_WIDTH = 1.5;
+const RESIZE_OUTLINE_DASH = [4, 3];
+const EDITOR_LIMITS = { width: 44, height: 25, minFont: 10, maxFont: 100 };
+
+function worldViewport(camera: Camera, width: number, height: number, left = 0, top = 0): Box {
+  return {
+    x: (left - camera.x - VIEWPORT_OVERSCAN) / camera.scale,
+    y: (top - camera.y - VIEWPORT_OVERSCAN) / camera.scale,
+    width: (width + VIEWPORT_OVERSCAN * 2) / camera.scale,
+    height: (height + VIEWPORT_OVERSCAN * 2) / camera.scale,
+  };
+}
+
+function paintWidthPreview(ctx: CanvasRenderingContext2D, scene: GraphSurfaceScene, view: Camera): void {
+  const resizing = scene.resizing;
+  if (!resizing) return;
+  const node = scene.nodeById.get(resizing.nodeId);
+  if (!node) return;
+  const width = Math.max(MIN_TOPIC_WIDTH,
+    node.width + (resizing.at.x - resizing.start.x) / view.scale * (resizing.leftEdge ? -1 : 1));
+  const at = screen({ x: resizing.leftEdge ? node.x + node.width - width : node.x, y: node.y }, view);
+  ctx.strokeStyle = scene.paint.accent;
+  ctx.lineWidth = RESIZE_OUTLINE_WIDTH;
+  ctx.setLineDash(RESIZE_OUTLINE_DASH);
+  ctx.strokeRect(at.x, at.y, width * view.scale, node.height * view.scale);
+  ctx.setLineDash([]);
+}
+
+function positionEditor(input: HTMLTextAreaElement, topicId: string, layout: SheetLayout | null, view: Camera): void {
+  const node = layout?.nodes.find(item => item.id === topicId);
+  if (!node) return;
+  const at = screen(node, view), scale = view.scale;
+  input.style.left = at.x + "px";
+  input.style.top = at.y + "px";
+  input.style.width = Math.max(EDITOR_LIMITS.width, node.width * scale) + "px";
+  input.style.height = Math.max(EDITOR_LIMITS.height, node.height * scale) + "px";
+  input.style.fontSize = Math.min(EDITOR_LIMITS.maxFont, Math.max(EDITOR_LIMITS.minFont, node.fontSize * scale)) + "px";
+}
+
+/**
+ * Own the scheduled paints for one committed React scene. The returned cleanup
+ * revokes only this driver; immutable paint receipts keep their sampled frame.
+ */
+export function startGraphSurfaceRenderer(scene: GraphSurfaceScene, state: GraphSurfaceRenderState): () => void {
+  const { canvas, motion } = state;
+  const { sheet, layout, topics, view, paint, sceneKey } = scene;
+  const { width, height, dpr, usable } = scene.viewport;
+  let frame = 0, timer = 0, stopped = false;
+
+  function cancelScheduled(): void {
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    frame = 0;
+    timer = 0;
+  }
+
+  function schedule(): void {
+    frame = requestAnimationFrame(render);
+    // Hidden/offscreen hosts can suspend rAF; retain the existing fallback.
+    timer = window.setTimeout(render, FRAME_FALLBACK_MS);
+  }
+
+  function render(): void {
+    if (stopped) return;
+    cancelScheduled();
+    const transition = state.animateTo.current;
+    motion.targets(layout, view, transition?.camera === view ? transition.duration : 0);
+    const presentation = previewCalloutLayout(previewRelationshipLayout(motion.layout,scene.relationshipPreview??null),scene.calloutPreview??null);
+    const presentedCamera = motion.camera;
+    const { drop, dimmed } = scene.feedback;
+    const target = drop ? scene.nodeById.get(drop.target) : undefined;
+    const dragged = paint.drag;
+    const cue = target && drop && dragged ? dropCue(target, drop.side, layout?.nodes[0], dragged.at) : null;
+    motion.feedback.targets(motion.now(), matchMedia("(prefers-reduced-motion: reduce)").matches, dimmed, dragged?.id ?? null, cue);
+    const { opacity: searchOpacity, ghost: ghostAlpha, cue: presentedCue } = motion.feedback;
+
+    const pixelWidth = Math.max(1, Math.round(width * dpr));
+    const pixelHeight = Math.max(1, Math.round(height * dpr));
+    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+
+    function draw(ctx: CanvasRenderingContext2D, camera: Camera, logicalWidth = width, logicalHeight = height, backing = dpr, branchViewport?: Box): void {
+      ctx.setTransform(backing, 0, 0, backing, 0, 0);
+      const viewport = worldViewport(camera, logicalWidth, logicalHeight);
+      paintScene(ctx, sheet, presentation, topics, {
+        ...paint, width: logicalWidth, height: logicalHeight, camera, viewport,
+        searchOpacity, ghostAlpha, dropCue: presentedCue,
+        drop: drop?.side === "child" ? drop.target : null,
+      }, branchViewport);
+      paintWidthPreview(ctx, scene, camera);
+    }
+
+    const requested = state.hoverRequests.current;
+    state.hoverRequests.current = { full: false, rects: [] };
+    if (!motion.running && state.renderedScene.current === sceneKey && !requested.full && requested.rects.length) {
+      context.save();
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+      context.beginPath();
+      let left = width, top = height, right = 0, bottom = 0;
+      for (const rect of requested.rects) {
+        context.rect(rect.x, rect.y, rect.width, rect.height);
+        left = Math.min(left, rect.x);
+        top = Math.min(top, rect.y);
+        right = Math.max(right, rect.x + rect.width);
+        bottom = Math.max(bottom, rect.y + rect.height);
+      }
+      context.clip();
+      // Only branch bounds enclose every painted stroke. Task labels can extend beyond their node.
+      const branches = worldViewport(presentedCamera, right - left, bottom - top, left, top);
+      draw(context, presentedCamera, width, height, dpr, branches);
+      context.restore();
+    } else draw(context, presentedCamera);
+    state.renderedScene.current = sceneKey;
+
+    const input = state.editor.input.current, editing = state.editor.topic.current;
+    if (input && editing) positionEditor(input, editing.id, presentation, presentedCamera);
+    state.editor.positionAnnotation?.(presentation,presentedCamera);
+
+    state.lastPaint.current = layout && presentation && scene.mediaReady && document.fonts.status !== "loading" ? {
+      sceneKey, layout: presentation, targetLayout: layout, sheet,
+      view: presentedCamera, targetCamera: view, selected: paint.selected, images: paint.images,
+      searchMatches: paint.searchMatches,
+      imagePreview: paint.imagePreview, usable, height, width, pixelWidth, pixelHeight, dpr,
+      totalTopicCount: topics.size, draw,
+      drawAtScale: (ctx, scale) => draw(ctx, presentedCamera, width, height, scale),
+    } : null;
+    if (motion.realtime) schedule();
+  }
+
+  state.renderNow.current = render;
+  if (state.lastPaint.current) schedule();
+  else render();
+  return () => {
+    stopped = true;
+    cancelScheduled();
+    if (state.renderNow.current === render) state.renderNow.current = null;
+  };
+}

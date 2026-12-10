@@ -78,18 +78,20 @@ fn move_annot(doc: &Document, g: &Geometry, d: &mut Dictionary, delta: f64) -> R
 }
 fn raster_form(
     doc: &mut Document,
-    page: ObjectId,
-    g: &Geometry,
-    font: &Fonts,
+    target: ExportPage<'_>,
     cuts: &[f64],
     h: f64,
     shift: impl Fn(f64) -> f64,
     theme: ThemePreset,
 ) -> Result<ObjectId> {
-    let input = single_page(doc, page)?;
+    let g = target.geometry;
+    let work = target.work;
+    work.check()?;
+    let input = single_page(doc, target.id)?;
     let pw = (g.w * 2.).ceil().clamp(32., 4096.) as i32;
     let ph = (g.h * 2.).ceil().clamp(32., 4096.) as i32;
-    let (mut image, letters) = crate::pdf_engine::with_pdfium(move |engine| {
+    work.charge_raster(pw.try_into()?, ph.try_into()?)?;
+    let (mut image, letters) = work.with_pdfium(move |engine, work| {
         use pdfium_render::prelude::*;
         let pdf = engine
             .load_pdf_from_byte_vec(input, None)
@@ -98,6 +100,7 @@ fn raster_form(
             .pages()
             .get(0)
             .map_err(|e| anyhow!("read export paper: {e}"))?;
+        work.check()?;
         let bitmap = p
             .render_with_config(
                 &PdfRenderConfig::new()
@@ -105,6 +108,7 @@ fn raster_form(
                     .render_annotations(false),
             )
             .map_err(|e| anyhow!("render export paper: {e}"))?;
+        work.check()?;
         let image = bitmap.as_image().to_rgba8();
         let text = p
             .text()
@@ -135,6 +139,7 @@ fn raster_form(
             .clamp(0., f64::from(ih)) as u32
     };
     for span in cuts.windows(2) {
+        work.check()?;
         let lo = span[0];
         let hi = span[1];
         if hi <= lo {
@@ -152,18 +157,21 @@ fn raster_form(
         let dy = shift((lo + hi) / 2.);
         c.image(id, Rect::new(0., lo + dy, g.w, hi + dy));
     }
+    work.check()?;
     searchable::draw(&mut c, letters, g, shift)?;
-    c.form(doc, g, font, Rect::new(0., 0., g.w, h))
+    work.check()?;
+    c.form(doc, g, target.fonts, Rect::new(0., 0., g.w, h))
 }
 pub(super) fn recompose(
     doc: &mut Document,
-    page: ObjectId,
-    g: &Geometry,
-    font: &Fonts,
+    target: ExportPage<'_>,
     inserts: &[(f64, f64)],
     bottom: f64,
     theme: ThemePreset,
 ) -> Result<()> {
+    target.work.check()?;
+    let page = target.id;
+    let g = target.geometry;
     let shift = |y: f64| {
         bottom
             + inserts
@@ -184,16 +192,17 @@ pub(super) fn recompose(
     cuts.dedup();
     let is_dark = theme_palette(theme).is_dark;
     let form = if is_dark {
-        raster_form(doc, page, g, font, &cuts, h, shift, theme)?
+        raster_form(doc, target, &cuts, h, shift, theme)?
     } else {
         match vector::compose(doc, page, g, &cuts, h, shift, theme) {
             Ok(form) => form,
-            Err(vector_error) => raster_form(doc, page, g, font, &cuts, h, shift, theme)
+            Err(vector_error) => raster_form(doc, target, &cuts, h, shift, theme)
                 .with_context(|| {
                     format!("source could not be safely composed as vector content: {vector_error}")
                 })?,
         }
     };
+    target.work.check()?;
     doc.get_dictionary_mut(page)?.remove(b"Contents");
     draw_form(doc, page, form)?;
     if inserts.is_empty() && bottom == 0. {
@@ -201,6 +210,7 @@ pub(super) fn recompose(
     }
     let mut moved = Vec::new();
     for ann in annots(doc, page)? {
+        target.work.check()?;
         let d = doc.dereference(&ann)?.1.as_dict()?.clone();
         let raw = numbers(doc, d.get(b"Rect")?)?;
         ensure!(raw.len() == 4, "invalid annotation bounds");

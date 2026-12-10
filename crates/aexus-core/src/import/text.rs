@@ -186,11 +186,10 @@ fn decode_rtf(bytes: &[u8]) -> Result<String> {
                 let state = *stack.last().unwrap();
                 stack.push(state);
             }
-            b'}' => {
-                if stack.len() > 1 {
-                    stack.pop();
-                }
+            b'}' if stack.len() > 1 => {
+                stack.pop();
             }
+            b'}' => {}
             b'\\' if i < bytes.len() => {
                 let symbol = bytes[i];
                 i += 1;

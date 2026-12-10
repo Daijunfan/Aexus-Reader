@@ -58,10 +58,12 @@ pub(in crate::pdf_engine) fn ensure_distinct(output: &Path, protected: &[PathBuf
 
 // Preserve page links and their internal destinations. PDFium flattens annotations/forms;
 // a fresh save can allocate new object numbers. References are copied by page identity.
-pub(super) fn flatten(doc: &mut Document) -> Result<()> {
+pub(super) fn flatten(doc: &mut Document, execution: &PdfExportWork) -> Result<()> {
+    execution.check()?;
     let mut links = Vec::new();
     let mut has_art = false;
     for (num, id) in doc.get_pages() {
+        execution.check()?;
         let mut art = Vec::new();
         let mut retained = Vec::new();
         for item in page::annots(doc, id)? {
@@ -79,26 +81,31 @@ pub(super) fn flatten(doc: &mut Document) -> Result<()> {
         return Ok(());
     }
     for (_, id, _, art) in &links {
+        execution.check()?;
         doc.get_dictionary_mut(*id)?.set("Annots", art.clone());
     }
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes)?;
-    let bytes = super::super::with_pdfium(move |pdfium| {
+    let bytes = execution.with_pdfium(move |pdfium, execution| {
         let src = pdfium
             .load_pdf_from_byte_vec(bytes, None)
             .map_err(|e| anyhow!("load PDF for flattening: {e}"))?;
         for i in 0..src.pages().len() {
+            execution.check()?;
             let mut page = src
                 .pages()
                 .get(i)
                 .map_err(|e| anyhow!("read PDF page: {e}"))?;
             page.flatten()
                 .map_err(|e| anyhow!("flatten PDF page {}: {e}", i + 1))?;
+            execution.check()?;
         }
+        execution.check()?;
         src.save_to_bytes()
             .map_err(|e| anyhow!("write flattened PDF: {e}"))
     })?;
     let mut dst = Document::load_mem(&bytes)?;
+    execution.check()?;
     let pages = dst.get_pages();
     ensure!(
         pages.len() == links.len(),
@@ -109,6 +116,7 @@ pub(super) fn flatten(doc: &mut Document) -> Result<()> {
         refs.insert(*old, *pages.get(num).context("missing flattened page")?);
     }
     for (num, _, items, _) in links {
+        execution.check()?;
         let id = pages[&num];
         let mut stored = Vec::new();
         for item in items {

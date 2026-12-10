@@ -490,7 +490,7 @@ pub(super) fn excerpt_comment(db: &AexusDatabase, args: CommentArgs) -> Result<V
         let mut g=Graph::load(c,Some(&e.study_set_id),None)?;
         let linked=e.linked_node_id.as_deref().map(|s|ex::locate(&g.book,s,false)).transpose()?.flatten();
         let key=if let Some(k)=linked{k}else{
-            let found:Vec<_>=super::all_topics(&g.book).into_iter().filter(|(_,t)|ex::source_ids(t).contains(&e.id)).map(|(i,t)|(i,t.id.clone())).collect();
+            let found:Vec<_>=super::all_topics(&g.book).filter(|(_,t)|ex::source_ids(t).contains(&e.id)).map(|(i,t)|(i,t.id.clone())).collect();
             ensure!(found.len()<=1,"excerpt is linked to multiple nodes");
             if let Some(k)=found.into_iter().next(){k}else{
                 let i=active(&g.book);let mut t=Topic::new(e.text.lines().next().filter(|s|!s.trim().is_empty()).map(|s|s.chars().take(48).collect()).unwrap_or_else(||format!("摘录 · 第 {} 页",e.page_index+1)));

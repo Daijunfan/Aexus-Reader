@@ -7,6 +7,7 @@ import { TextField } from "./InspectorControls";
 import { drawMapMarker } from "./GraphSurfaceMarkers";
 import { topicAttachment } from "./GraphSurfaceImages";
 import { imageResourceName } from "./MapLayoutResources";
+import { taskProgressPercent } from "./TaskProgressValue";
 import "./TopicDetailPanel.css";
 
 const tabs = {
@@ -26,7 +27,7 @@ interface Props {
 }
 
 const progressMarkers = ["task-start","task-1oct","task-quarter","task-3oct","task-half","task-5oct","task-3quar","task-7oct","task-done"];
-const markerGroups = [
+export const markerGroups = [
   ["优先级","Priority",Array.from({length:7},(_,i)=>"priority-"+(i+1))],
   ["任务进度","Task progress",progressMarkers],
   ["旗帜","Flags",["flag-red","flag-orange","flag-yellow","flag-green","flag-blue","flag-purple"]],
@@ -43,7 +44,7 @@ const markerAliases: Record<string, string> = {
   "task-complete":"task-done","task-completed":"task-done","task-1eighth":"task-1oct","task-3eighth":"task-3oct",
   "task-5eighth":"task-5oct","task-7eighth":"task-7oct","symbol-right":"symbol-check","symbol-wrong":"symbol-cross",
 };
-function canonical(id:string) {
+export function canonical(id:string) {
   const lower=id.toLowerCase();
   if (Object.hasOwn(markerAliases,lower)) return markerAliases[lower];
   if (/^priority-[89]$/.test(lower) || markerGroups.some(([, , ids])=>(ids as readonly string[]).includes(lower))) return lower;
@@ -53,7 +54,7 @@ function groupIndex(id:string) {
   const key=canonical(id);
   return /^priority-[89]$/.test(key) ? 0 : markerGroups.findIndex(([, , ids])=>(ids as readonly string[]).includes(key));
 }
-function toggleMarker(selected:string[], id:string):string[] {
+export function toggleMarker(selected:string[], id:string):string[] {
   const key=canonical(id);
   if (selected.some(item=>canonical(item)===key)) return selected.filter(item=>canonical(item)!==key);
   const group=groupIndex(key), first=selected.findIndex(item=>groupIndex(item)===group);
@@ -67,7 +68,7 @@ const zhMarkers: Record<string,string> = {
   check:"勾选",cross:"叉号",question:"疑问",warning:"警告",info:"信息",important:"重要",
   idea:"灵感",people:"人物",heart:"喜爱",clock:"时钟",lock:"锁定",lightning:"闪电",
 };
-function markerLabel(id:string, t:ReturnType<typeof useText>) {
+export function markerLabel(id:string, t:ReturnType<typeof useText>) {
   const key=canonical(id), progress=progressMarkers.indexOf(key);
   if (progress>=0) return progress===0 ? t("未开始","Not started") : progress===8 ? t("已完成","Completed") : progress*12.5+"%";
   if (/^priority-[1-9]$/.test(key)) return t("优先级 ","Priority ")+key.slice(-1);
@@ -77,7 +78,7 @@ function markerLabel(id:string, t:ReturnType<typeof useText>) {
   const en=key.replace(/^smiley-|^symbol-/,"").replaceAll("-"," ");
   return t(zhMarkers[field]+prefix,en.charAt(0).toUpperCase()+en.slice(1));
 }
-function Glyph({id}:{id:string}) {
+export function Glyph({id}:{id:string}) {
   const ref=useRef<HTMLCanvasElement>(null);
   useLayoutEffect(()=>{
     const ctx=ref.current?.getContext("2d");
@@ -89,7 +90,7 @@ function Glyph({id}:{id:string}) {
 function record(input:unknown): Record<string,unknown> {
   return input && typeof input==="object" && !Array.isArray(input) ? input as Record<string,unknown> : {};
 }
-function imageURL(topic:Topic,resources?:Record<string,string>) {
+export function imageURL(topic:Topic,resources?:Record<string,string>) {
   const name=imageResourceName(topic,resources);
   const raw=name && resources ? resources[name] : typeof topic.image==="string" ? topic.image : "";
   if (!raw) return "";
@@ -108,7 +109,7 @@ function fileData(file:Blob):Promise<string> {
     reader.onerror=()=>reject(reader.error); reader.readAsDataURL(file);
   });
 }
-async function decodeFile(file:File) {
+export async function decodeFile(file:File) {
   const url=URL.createObjectURL(file);
   try {
     const image=new Image(); image.src=url; await image.decode();
@@ -144,17 +145,18 @@ function projectedImage(topic:Topic,image:{bytes:string;width:number;height:numb
   }
   return {image:image?.bytes ?? null, extras};
 }
-function taskPercent(topic:Topic,percent:number):Partial<Topic> {
-  const children=structuredClone(topic.children), pending=[...children];
+function taskPercent(topic:Topic,value:number):Partial<Topic> {
+  if (!topic.task) return {};
+  const percent=taskProgressPercent(Math.trunc(value)), children=structuredClone(topic.children), pending=[...children];
   let touched=false;
   while (pending.length) {
     const item=pending.pop()!;
     if (item.task) {item.task.progress=percent;touched=true;}
     for (const child of item.children) pending.push(child);
   }
-  return {task:{...topic.task!,progress:percent},...(touched?{children}:{})};
+  return {task:{...topic.task,progress:percent},...(touched?{children}:{})};
 }
-function NotesPreview({notes}:{notes:string}) {
+export function NotesPreview({notes}:{notes:string}) {
   const lines=notes.split(/\r?\n/), blocks:React.ReactNode[]=[];
   let code:string[]|null=null;
   for (const [index,line] of lines.entries()) {
@@ -226,7 +228,8 @@ function DetailEditor({detail,topic,resources,update,onClose,linkTargets,onFollo
   const src=useMemo(()=>imageURL(view,resources),[view.image,view.extras,resources]);
   const attachment=topicAttachment(view,resources);
   const formula=useMemo(()=>view.equation?.trim()?katex.renderToString(view.equation,{displayMode:true,throwOnError:false,trust:false,strict:"ignore",maxExpand:1000}):"",[view.equation]);
-  const setTask=(next:Partial<TaskInfo>)=>stage({task:{...(view.task??{progress:0,assignee:""}),...next}});
+  const progress=taskProgressPercent(view.task?.progress??0);
+  const setTask=(next:Partial<Pick<TaskInfo,"assignee"|"start"|"due">>)=>stage({task:{...(view.task??{progress:0,assignee:""}),...next}});
   const intake=()=>{const id=custom.trim();if(id&&!view.markers.some(v=>canonical(v)===canonical(id)))stage({markers:toggleMarker(view.markers,id)});setCustom("");};
   const link=view.link?.trim()??"", internal=link.toLowerCase().startsWith("xmind:#")?link.slice(7):"";
   const target=internal&&linkTargets?.find(item=>item.id.toLowerCase()===internal.toLowerCase());
@@ -279,8 +282,8 @@ function DetailEditor({detail,topic,resources,update,onClose,linkTargets,onFollo
         <TextField label={t("负责人","Assignee")} value={view.task.assignee} onCommit={assignee=>setTask({assignee})}/>
         <div className="td-dates">{(["start","due"] as const).map(key=><label key={key}>{key==="start"?t("开始日期","Start date"):t("截止日期","Due date")}
           <input type="date" value={view.task?.[key]?.slice(0,10)??""} onChange={e=>setTask({[key]:e.currentTarget.value||null})}/></label>)}</div>
-        <label>{t("进度","Progress")} · {view.task.progress}%<input type="range" min="0" max="100" value={view.task.progress} onChange={e=>stage(taskPercent(view,Number(e.currentTarget.value)))}/></label>
-        <div className="td-buttons">{[0,25,50,75,100].map(p=><button key={p} aria-pressed={view.task?.progress===p} onClick={()=>stage(taskPercent(view,p))}>{p}%</button>)}</div>
+        <label>{t("进度","Progress")} · {progress}%<input type="range" min="0" max="100" step="1" value={progress} onChange={e=>stage(taskPercent(view,Number(e.currentTarget.value)))}/></label>
+        <div className="td-buttons">{[0,25,50,75,100].map(p=><button key={p} aria-pressed={progress===p} onClick={()=>stage(taskPercent(view,p))}>{p}%</button>)}</div>
         <button onClick={()=>stage({task:null})}>{t("移除任务","Remove task")}</button>
       </>:<button onClick={()=>setTask({})}>{t("添加任务","Add task")}</button>)}
       {tab==="marker"&&<>

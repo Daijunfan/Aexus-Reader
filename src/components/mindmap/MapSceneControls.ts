@@ -144,15 +144,16 @@ function visible(host:HTMLElement,selector:string):Element|undefined {
   return [...host.querySelectorAll(selector)].find(el => !!bounds(el));
 }
 
+const modeSurfaces:Record<MapSceneMode,string> = {map:"canvas.gs-canvas",zen:"canvas.gs-canvas",outline:".mm-outline-detail",
+  tasks:".mm-task-detail",pitch:".mp-stage[open] .mp-slide",code:liveCodeInputSelector};
+
 function verify(owner:MapSceneOwner,host:HTMLElement,v:MapSceneView) {
   const a = owner.active();
   if (a.sheetId !== v.sheetID || a.mode !== v.mode || a.focusID !== v.focusID ||
     a.ids.length !== v.selectedIDs.length || v.selectedIDs.some(id => !a.ids.includes(id))) return "active sheet, mode, focus or selection";
   const theme = host.closest("[data-theme]")?.getAttribute("data-theme");
   if (theme !== (v.appearance === "dark" ? "darkBlack" : "lightWhite")) return "appearance";
-  const proof:Record<MapSceneMode,string> = {map:"canvas.gs-canvas",zen:".gs-canvas",outline:".mm-outline-detail",
-    tasks:".mm-task-detail",pitch:".mp-stage[open] .mp-slide",code:liveCodeInputSelector};
-  if ((!templateScene(v) && !visible(host,proof[v.mode])) || (v.mode === "zen" && !host.classList.contains("mm-zen"))) return v.mode;
+  if ((!templateScene(v) && !visible(host,modeSurfaces[v.mode])) || (v.mode === "zen" && !host.classList.contains("mm-zen"))) return v.mode;
   if (v.inspector && !visible(host,'[data-map-inspector="'+v.inspector+'"]')) return "inspector " + v.inspector;
   if (v.detail && !visible(host,'[data-map-detail="'+v.detail+'"]')) return "topic detail " + v.detail;
   if (templateScene(v)) {
@@ -218,61 +219,67 @@ function capture(owner:Omit<MapSceneOwner,"applyView">,host:HTMLElement,scene:Ma
     pointWidth:window.innerWidth,pointHeight:window.innerHeight,issues:[],geometry};
 }
 
-function checkOwner(owner:Pick<MapSceneOwner,"host">,host:HTMLElement,signal?:AbortSignal) {
-  if (signal?.aborted) throw new Error("Workbook snapshot request expired");
-  if (owner.host() !== host || !bounds(host)) throw new Error("Workbook snapshot host was detached or hidden");
-}
+type SceneReader = Omit<MapSceneOwner,"applyView">;
+type SceneSample = string | {sheet:Sheet; scene:MapEditorScene; appearance:"light"|"dark"};
 
-async function frame() {
-  await new Promise<void>(resolve => {
-    // Hidden webviews may throttle animation frames. The draw owner still has to return painted geometry.
-    const id = requestAnimationFrame(() => {clearTimeout(timer); resolve();});
-    const timer = window.setTimeout(() => {cancelAnimationFrame(id); resolve();},32);
-  });
+async function stableScene(owner:SceneReader, host:HTMLElement, signal:AbortSignal|undefined,
+  read:()=>SceneSample, current=false):Promise<MapSceneReceipt> {
+  const deadline = performance.now()+5500;
+  let previous = "", awaiting = "first painted frame";
+  do {
+    if (signal?.aborted) throw new Error("Workbook snapshot request expired");
+    if (owner.host() !== host || !bounds(host)) throw new Error("Workbook snapshot host was detached or hidden");
+    const sample = read();
+    if (typeof sample === "string") {awaiting = sample; previous = "";}
+    else {
+      try {
+        const receipt = capture(owner,host,sample.scene,sample.appearance,sample.sheet);
+        const signature = JSON.stringify(current ? receipt : receipt.geometry);
+        if (signature === previous) return receipt;
+        previous = signature;
+        awaiting = "stable painted geometry";
+      } catch (error) {awaiting = error instanceof Error ? error.message : String(error); previous = "";}
+    }
+    // Hidden webviews throttle animation frames. Wake to recheck the real painted geometry.
+    await new Promise<void>(resolve => {
+      const id = requestAnimationFrame(() => {clearTimeout(timer); resolve();});
+      const timer = window.setTimeout(() => {cancelAnimationFrame(id); resolve();},32);
+    });
+  } while (performance.now()<deadline);
+  throw new Error((current ? "The current workbook view did not settle: " : "Workbook scene did not settle: ") + awaiting);
 }
 
 export async function prepareMapScene(owner:MapSceneOwner,args:Record<string,unknown>,signal?:AbortSignal):Promise<MapSceneReceipt> {
   const host = owner.host();
   if (!host) throw new Error("No standalone workbook editor is mounted");
-  checkOwner(owner,host,signal);
+  if (signal?.aborted) throw new Error("Workbook snapshot request expired");
+  if (!bounds(host)) throw new Error("Workbook snapshot host was detached or hidden");
   if (preparing.has(host)) throw new Error("Another workbook snapshot is being prepared");
   const {sheet,view} = plan(owner,args);
   preparing.add(host);
   try {
     await owner.applyView(view,signal);
     const drawsCanvas = !templateScene(view) && ["map","zen","code"].includes(view.mode);
-    const deadline = performance.now() + 5500;
-    let setCamera = false, previous = "", awaiting = "first painted frame";
-    do {
-      checkOwner(owner,host,signal);
+    let setCamera = false;
+    return await stableScene(owner,host,signal,() => {
       const pending = verify(owner,host,view);
-      if (pending) { awaiting = pending; previous = ""; await frame(); continue; }
-      if (document.fonts.status === "loading") {awaiting = "fonts"; previous = ""; await frame(); continue;}
+      if (pending) return pending;
+      if (document.fonts.status === "loading") return "fonts";
       if (drawsCanvas) {
         const c = owner.camera();
-        if (!c?.sceneGeometry || !c.setMinimap) {awaiting = "canvas paint owner"; await frame(); continue;}
+        if (!c?.sceneGeometry || !c.setMinimap) return "canvas paint owner";
         if (!setCamera) {
-          if (view.focusID && !c.center(view.focusID)) {awaiting = "focused topic layout"; await frame(); continue;}
+          if (view.focusID && !c.center(view.focusID)) return "focused topic layout";
           if (view.zoom !== null) c.zoomTo(view.zoom);
           c.setMinimap(view.minimap);
           setCamera = true;
-          await frame();
-          continue;
+          return "camera paint";
         }
-        if (!!visible(host,".gs-minimap") !== view.minimap || (view.zoom !== null && Math.abs(c.telemetry().zoom-view.zoom) > .00001)) {
-          awaiting = "canvas zoom or minimap"; previous = ""; await frame(); continue;
-        }
+        if (!!visible(host,".gs-minimap") !== view.minimap || (view.zoom !== null && Math.abs(c.telemetry().zoom-view.zoom) > .00001))
+          return "canvas zoom or minimap";
       }
-      let receipt:MapSceneReceipt;
-      try { receipt = capture(owner,host,view.scene,view.appearance,sheet); }
-      catch (error) { awaiting = error instanceof Error ? error.message : String(error); previous = ""; await frame(); continue; }
-      const signature = JSON.stringify(receipt.geometry);
-      if (signature === previous) return receipt;
-      previous = signature;
-      awaiting = "stable painted geometry";
-      await frame();
-    } while (performance.now() < deadline);
-    throw new Error("Workbook scene did not settle: " + awaiting);
+      return {sheet,scene:view.scene,appearance:view.appearance};
+    });
   } finally { preparing.delete(host); }
 }
 
@@ -282,28 +289,13 @@ export async function readCurrentMapGeometry(owner:Omit<MapSceneOwner,"applyView
   if (!host) throw new Error("No standalone workbook editor is mounted");
   if (!editorScenes.some(key=>key===scene)) throw new Error("Not a workbook-editor scene: " + scene);
   if (appearance !== "light" && appearance !== "dark") throw new Error("Appearance must be light or dark");
-  const deadline = performance.now()+5500;
-  let previous = "", awaiting = "current workbook draw";
-  do {
-    checkOwner(owner,host,signal);
-    if (preparing.has(host)) {previous="";awaiting="in-progress scene change";await frame();continue;}
+  return stableScene(owner,host,signal,() => {
+    if (preparing.has(host)) return "in-progress scene change";
     const theme = host.closest("[data-theme]")?.getAttribute("data-theme");
     if (theme !== (appearance === "dark" ? "darkBlack" : "lightWhite")) throw new Error("The requested appearance does not match the current workbook");
     const {sheetId,mode} = owner.active(), sheet = owner.book().sheets.find(s=>s.id===sheetId);
-    if (!sheet || document.fonts.status === "loading") {previous="";awaiting="active sheet and fonts";await frame();continue;}
-    const showingGallery = visible(host,".mtg-gallery");
-    if (!showingGallery) {
-      const selector = mode === "pitch" ? ".mp-stage[open] .mp-slide" : mode === "tasks" ? ".mm-task-detail" :
-        mode === "outline" ? ".mm-outline-detail" : mode === "code" ? liveCodeInputSelector : "canvas.gs-canvas";
-      if (!visible(host,selector)) {previous="";awaiting=mode+" surface";await frame();continue;}
-    }
-    let receipt:MapSceneReceipt;
-    try { receipt = capture(owner,host,scene as MapEditorScene,appearance,sheet); }
-    catch (error) {awaiting=error instanceof Error?error.message:String(error);previous="";await frame();continue;}
-    const signature = JSON.stringify(receipt);
-    if (signature === previous) return receipt;
-    previous = signature;
-    await frame();
-  } while (performance.now()<deadline);
-  throw new Error("The current workbook view did not settle: " + awaiting);
+    if (!sheet || document.fonts.status === "loading") return "active sheet and fonts";
+    if (!visible(host,".mtg-gallery") && !visible(host,modeSurfaces[mode])) return mode+" surface";
+    return {sheet,scene:scene as MapEditorScene,appearance};
+  },true);
 }

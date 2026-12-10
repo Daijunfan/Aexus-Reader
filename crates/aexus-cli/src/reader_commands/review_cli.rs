@@ -1,6 +1,5 @@
 use super::*;
-use aexus_core::db::review_deck::ReviewDeckGenerationOptions;
-use aexus_review::cloze::parse_cloze_tokens;
+use aexus_core::db::review_deck::{masked_cloze_text, pick_review_card, ReviewDeckGenerationOptions};
 use aexus_review::{Flashcard, FlashcardState};
 use anyhow::{ensure, Context};
 use chrono::{Duration, Local, TimeZone};
@@ -97,6 +96,19 @@ pub(super) enum Action {
         #[arg(long, alias = "selected-cards", value_delimiter = ',')]
         cards: Vec<String>,
     },
+    Undo {
+        log_id: String,
+    },
+    Preview {
+        card_id: String,
+    },
+    #[command(visible_alias = "clozes")]
+    ClozeList {
+        #[arg(long)]
+        studyset: Option<String>,
+        #[arg(long, short = 'd', visible_alias = "document")]
+        doc: Option<String>,
+    },
 }
 
 fn study(db: &AexusDatabase, scope: Scope) -> Result<Option<String>> {
@@ -117,19 +129,8 @@ fn scheduler(db: &AexusDatabase) -> Result<FSRSv5Scheduler> {
 }
 
 fn pick<'a>(cards: &'a [Flashcard], raw: &str) -> Result<&'a Flashcard> {
-    let id = nonempty(raw, "card selector")?;
-    if let Some(c) = cards.iter().find(|c| c.id == id) {
-        return Ok(c);
-    }
-    let id = id.to_ascii_lowercase();
-    let mut matches = cards
-        .iter()
-        .filter(|c| c.id.to_ascii_lowercase().starts_with(&id));
-    let first = matches
-        .next()
-        .with_context(|| format!("Card {raw} not found in selected scope"))?;
-    ensure!(matches.next().is_none(), "Ambiguous card prefix {raw}");
-    Ok(first)
+    nonempty(raw, "card selector")?;
+    pick_review_card(cards, raw)
 }
 
 fn write_output(out: &Output, payload: Value, quiet: Vec<String>, human: String) -> Result<()> {
@@ -143,6 +144,37 @@ fn write_output(out: &Output, payload: Value, quiet: Vec<String>, human: String)
 pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: bool) -> Result<()> {
     let now = now_millis();
     match action {
+        Action::Undo { log_id } => {
+            let card = db.undo_flashcard_rating(&log_id)?;
+            out.emit(&card, || format!("Restored {}", card.id))
+        }
+        Action::Preview { card_id } => {
+            let card = db
+                .get_flashcard(&card_id)?
+                .ok_or_else(|| anyhow!("review card not found: {card_id}"))?;
+            let ratings = scheduler(db)?.preview_all_ratings(&card, None, now_millis());
+            out.emit(&ratings, || {
+                ratings
+                    .iter()
+                    .map(|r| r.formatted_interval.as_str())
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            })
+        }
+        Action::ClozeList { studyset, doc } => {
+            let study = studyset.map(|s| study_set(db, &s, false)).transpose()?;
+            let doc = doc.map(|s| document(db, &s, false)).transpose()?;
+            let visible = excerpts::visible_owner(db)?;
+            let mut rows = db.list_excerpts(
+                study.as_ref().map(|s| s.id.as_str()),
+                doc.as_ref().map(|d| d.id.as_str()),
+            )?;
+            rows.retain(|e| {
+                visible(e)
+                    && (!e.cloze_spans.is_empty() || aexus_review::cloze::has_cloze_markup(&e.text))
+            });
+            out.emit_rows(&rows, |e| format!("{}  {}", e.id, e.text))
+        }
         Action::Due(a) => due_filtered(db, out, a),
         Action::Rate(a) => rate_one(db, out, a, offline),
         Action::Stats(a) => scoped_stats(db, out, a),
@@ -244,7 +276,7 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: boo
             let in_deck = |c: &Flashcard| {
                 deck.as_deref()
                     .filter(|d| !d.is_empty())
-                    .map_or(true, |d| c.deck_name == d)
+                    .is_none_or(|d| c.deck_name == d)
             };
             let due: Vec<_> = db
                 .list_flashcards(study_id.as_deref(), Some(now))?
@@ -294,7 +326,7 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: boo
                 .flatten()
                 .map(|d| d.title));
             payload["maskedClozePreview"] =
-                json!((!c.cloze_markup.is_empty()).then(|| masked_cloze(&c.cloze_markup)));
+                json!((!c.cloze_markup.is_empty()).then(|| masked_cloze_text(&c.cloze_markup)));
             payload["retrievability"] = json!(retrievability(&sch, &c, now));
             payload["card"] = json!(c);
             payload["intervals"] = json!({});
@@ -405,7 +437,7 @@ fn decks(
     if include_empty {
         let existing: HashSet<_> = groups.keys().map(|k| k.0.clone()).collect();
         for (id, title) in &titles {
-            if !existing.contains(id) && scope.map_or(true, |s| id == s) {
+            if !existing.contains(id) && scope.is_none_or(|s| id == s) {
                 groups.entry((id.clone(), title.clone())).or_default();
             }
         }
@@ -533,20 +565,6 @@ fn heatmap(
     }
     let result = json!({"days":days,"activeDays":active,"totalReviews":total,"currentStreakDays":stats.streak_days,"longestStreakDays":longest,"daily":daily});
     write_output(out,result,vec![total.to_string()],format!("{total} reviews over {active} active days ({days} days). Current streak {}, longest {longest}.",stats.streak_days))
-}
-
-fn masked_cloze(text: &str) -> String {
-    let mut result = String::new();
-    let mut cursor = 0;
-    for token in parse_cloze_tokens(text) {
-        result.push_str(&text[cursor..token.start]);
-        result.push('[');
-        result.push_str(token.hint.as_deref().unwrap_or("…"));
-        result.push(']');
-        cursor = token.end;
-    }
-    result.push_str(&text[cursor..]);
-    result
 }
 
 #[derive(clap::Args)]

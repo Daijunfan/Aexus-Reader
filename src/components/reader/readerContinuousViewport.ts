@@ -5,6 +5,7 @@ function createViewport(port:HTMLElement, stack:HTMLElement) {
   const owners=new Map<HTMLElement,SheetOwner>();
   let nearby=new Set<HTMLElement>(), focused:HTMLElement|null=null, scheduled=false;
   let target:Jump|null=null, settling=false;
+  let zoomHold:symbol|undefined;
   const columnCount=()=>stack.classList.contains("ar-pdf-continuous-spread")?2:1;
   const maxScroll=()=>Math.max(0,port.scrollHeight-port.clientHeight);
   function rowAt(y:number,cols:number) {
@@ -37,6 +38,9 @@ function createViewport(port:HTMLElement, stack:HTMLElement) {
     }
     for(const old of nearby)if(!next.has(old))owners.get(old)?.near(false);
     nearby=next;
+    // A changing paper width can move the focus line across pages. Keep loading
+    // neighbors, but only publish the settled page to the paired reader.
+    if(zoomHold && !target)return;
     const max=maxScroll(), lastRow=Math.floor((stack.children.length-1)/cols);
     const row=max>1 && port.scrollTop>=max-1?lastRow:rowAt(top+h*.12,cols);
     const current=stack.children.item(target?.index??row*cols) as HTMLElement|null;
@@ -50,11 +54,15 @@ function createViewport(port:HTMLElement, stack:HTMLElement) {
   function schedule() {if(!scheduled){scheduled=true;queueMicrotask(refresh);}}
   const tileChanges=new MutationObserver(schedule);
   function interrupt() {if(target){target.interrupted=true;target=null;settling=false;tileChanges.disconnect();focused=null;schedule();}}
+  function wheel(e:WheelEvent){
+    // A modified wheel only interrupts navigation when the zoom owner accepts it.
+    if(!e.defaultPrevented && !e.metaKey && !e.ctrlKey)interrupt();
+  }
   function key(e:KeyboardEvent){if(["ArrowDown","ArrowUp","ArrowLeft","ArrowRight","PageUp","PageDown","Home","End"," "].includes(e.key))interrupt();}
   const resize=new ResizeObserver(schedule);
   resize.observe(port);resize.observe(stack);
   port.addEventListener("scroll",schedule,{passive:true});
-  port.addEventListener("wheel",interrupt,{passive:true});
+  port.addEventListener("wheel",wheel,{passive:true});
   port.addEventListener("touchstart",interrupt,{passive:true});
   port.addEventListener("pointerdown",interrupt,{passive:true});
   port.addEventListener("keydown",key);
@@ -69,12 +77,22 @@ function createViewport(port:HTMLElement, stack:HTMLElement) {
         if(owners.size)return;
         resize.disconnect();
         port.removeEventListener("scroll",schedule);
-        port.removeEventListener("wheel",interrupt);port.removeEventListener("touchstart",interrupt);
+        port.removeEventListener("wheel",wheel);port.removeEventListener("touchstart",interrupt);
         port.removeEventListener("pointerdown",interrupt);port.removeEventListener("keydown",key);
         interrupt();viewports.delete(port);
       };
     },
     interrupt,
+    holdZoom(){
+      const owner=Symbol();
+      zoomHold=owner;
+      interrupt();
+      return ()=>{
+        if(zoomHold!==owner)return;
+        zoomHold=undefined;
+        schedule();
+      };
+    },
     releaseSettling(){if(settling)interrupt();},
     begin(index:number,edge:Jump["edge"]){
       settling=false;tileChanges.disconnect();
@@ -104,6 +122,9 @@ export function observeContinuousSheet(port:HTMLElement,sheet:HTMLElement,near:S
 }
 export function beginContinuousJump(port:HTMLElement,index:number,edge:Jump["edge"]){
   return viewports.get(port)?.begin(index,edge);
+}
+export function beginZoomHold(port:HTMLElement):()=>void {
+  return viewports.get(port)?.holdZoom() ?? (()=>{});
 }
 export function interruptContinuousJump(port:HTMLElement){viewports.get(port)?.interrupt();}
 export function releaseContinuousAnchor(port:HTMLElement){viewports.get(port)?.releaseSettling();}

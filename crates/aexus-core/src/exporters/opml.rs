@@ -167,20 +167,11 @@ impl Sources<'_> {
         let mut note = Vec::new();
         bodies.retain(|s| s != &title);
         let raw_notes = clean(&t.notes);
-        let projected = details.get("bodyText").is_some() && {
-            let mut parts = vec![details["bodyText"].as_str().unwrap_or("").to_owned()];
-            for c in details["comments"].as_array().into_iter().flatten() {
-                if let Some(s) = c["content"].as_str().filter(|s| !s.is_empty()) {
-                    parts.push(if c["kind"] == "latex" {
-                        ["$", s, "$"].concat()
-                    } else {
-                        s.into()
-                    });
-                }
-            }
-            parts.retain(|s| !s.is_empty());
-            raw_notes == clean(&parts.join("\n\n"))
-        };
+        let projected = details.get("bodyText").is_some()
+            && raw_notes == clean(&crate::db::node_notes(details["bodyText"].as_str().unwrap_or(""),
+                details["comments"].as_array().into_iter().flatten()
+                    .filter_map(|c| Some((c["content"].as_str()?, c["kind"] == "latex")))));
+
         if self.options.include_excerpt_body_in_note && !bodies.is_empty() {
             note.push(bodies.join("\n---\n"));
         }

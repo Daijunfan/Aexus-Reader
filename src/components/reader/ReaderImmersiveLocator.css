@@ -1,0 +1,11 @@
+.reader-immersive-locator{position:absolute;z-index:16;right:9px;top:0;bottom:0;width:22px;pointer-events:none}
+.reader-immersive-locator-track{position:absolute;top:50%;transform:translateY(-50%);width:22px;height:clamp(48px,calc(100% - 180px),320px);pointer-events:auto}
+.reader-immersive-locator-knob{position:absolute;left:7px;top:clamp(-5px,calc(-5px + (100% - 18px)*var(--locator-fraction)),calc(100% - 23px));width:8px;height:28px;background:var(--secondary-text);border-radius:4px;opacity:.88;transition:opacity 350ms}
+.reader-immersive-locator-track[data-awake=false] .reader-immersive-locator-knob{opacity:0}
+.reader-immersive-locator-knob[data-disabled=true]{opacity:.396}
+.reader-immersive-locator input[type=range]{position:absolute;inset:0;margin:0;padding:0;width:22px;height:100%;opacity:0;writing-mode:vertical-lr;direction:ltr;cursor:pointer;touch-action:none}
+.reader-immersive-locator-track:focus-within{outline:1px solid var(--accent);outline-offset:2px;border-radius:8px}
+.reader-immersive-locator-preview{position:absolute;right:39px;transform:translateY(-50%);min-width:64px;height:26px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;padding:0 10px;border-radius:999px;background:#0000008c;color:#fff;font-size:11px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none}
+@media(prefers-reduced-motion:reduce){.reader-immersive-locator-knob{transition:none}}
+
+.reader-immersive-locator-clip{position:absolute;inset:0;overflow:hidden;pointer-events:none}

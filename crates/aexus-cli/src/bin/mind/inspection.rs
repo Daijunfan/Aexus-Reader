@@ -58,11 +58,12 @@ pub(super) fn rows(sheet: &Sheet, query: &Query<'_>, out: &mut Vec<Value>) {
             }
             Query::Tasks => {
                 if let Some(task) = &t.task {
-                    item["progress"] = json!(task.progress);
+                    let task_value = json!(task);
+                    item["progress"] = task_value["progress"].clone();
                     item["assignee"] = json!(task.assignee);
                     item["start"] = json!(task.start);
                     item["due"] = json!(task.due);
-                    item["task"] = json!(task);
+                    item["task"] = task_value;
                     true
                 } else {
                     false
@@ -320,3 +321,7 @@ fn check_geometry(sheet: &Sheet, book: &Workbook) -> Result<Value> {
         json!({"sheet":sheet.id,"skeleton":sheet.skeleton,"frames":frames.len(),"edges":edges.len(),"connections":geometry.connections.len(),"decorations":geometry.decorations.len(),"boundaries":layout.boundaries.len(),"summaries":layout.summaries.len(),"relationships":layout.relationships.len()}),
     )
 }
+
+#[cfg(test)]
+#[path = "inspection_task_progress_tests.rs"]
+mod inspection_task_progress_tests;

@@ -1,6 +1,6 @@
 .doc-pdf-export { width:min(460px,calc(100vw - 40px)); max-height:calc(100dvh - 40px); box-sizing:border-box; border:1px solid var(--divider); border-radius:12px; padding:0; background:var(--sidebar-bg); color:var(--primary-text); box-shadow:var(--shadow-popover); font:inherit; font-size:13px; overflow:hidden; }
 .doc-pdf-export[open],.doc-pdf-export form { display:flex; flex-direction:column; min-height:0; }
-.doc-pdf-export::backdrop { background:rgb(0 0 0/.22); }
+.doc-pdf-export::backdrop { background:var(--modal-scrim); }
 .doc-pdf-export > header { display:flex; align-items:center; gap:8px; flex:none; padding:12px 15px; border-bottom:1px solid var(--divider); background:var(--toolbar-bg); }
 .doc-pdf-export h2,.doc-pdf-export h3 { font-size:15px; line-height:1.35; margin:0; }
 .doc-pdf-export > header h2 { flex:1; }
@@ -39,33 +39,43 @@
 
 .doc-pdf-page-trigger { margin-top:8px; }
 .doc-page-dialog {
+  /* ReaderIcons.selectionCircleOn uses this same blue in all five themes. */
+  --export-selection-blue:#458FF4;
   width:min(660px,calc(100vw - 24px));height:min(620px,calc(100dvh - 40px));max-height:calc(100dvh - 24px);
-  box-sizing:border-box;overflow:hidden;padding:0;border:1px solid var(--divider);border-radius:10px;
-  background:var(--card-bg);color:var(--primary-text);box-shadow:var(--shadow-popover);
+  box-sizing:border-box;overflow:hidden;padding:0;border:.5px solid var(--card-border);border-radius:10px;
+  background:var(--card-bg);color:var(--primary-text);box-shadow:var(--shadow-popover);font:inherit;font-size:12px;
 }
 .doc-page-dialog[open] {display:flex;flex-direction:column}
-.doc-page-dialog::backdrop {background:rgb(0 0 0/.22)}
+.doc-page-dialog::backdrop {background:var(--modal-scrim)}
+.doc-page-dialog button {font:inherit;color:inherit;cursor:pointer;min-width:0}
+.doc-page-dialog[open] button:disabled {cursor:default;opacity:.45}
+.doc-page-dialog[open] :focus-visible {outline:2px solid var(--accent);outline-offset:2px}
 .doc-page-dialog > header,.doc-page-dialog > nav {
-  display:flex;align-items:center;gap:8px;padding:12px 16px;background:var(--toolbar-bg);border-bottom:.5px solid var(--divider);flex:none;
+  display:flex;align-items:center;gap:8px;padding:12px;background:var(--toolbar-bg);border-bottom:.5px solid var(--divider);flex:none;
 }
-.doc-page-dialog > header {justify-content:space-between;text-align:center}
-.doc-page-dialog > header > div {min-width:0}
-.doc-page-dialog > header small {display:block;color:var(--secondary-text);max-width:340px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.doc-page-dialog > header {position:relative;justify-content:space-between;text-align:center}
+.doc-page-dialog > header > div {position:absolute;left:50%;transform:translateX(-50%);max-width:min(340px,calc(100% - 160px));min-width:0;pointer-events:none}
+.doc-page-dialog > header h3 {margin:0 0 3px;font-size:13px;line-height:16px;font-weight:600;white-space:nowrap}
+.doc-page-dialog > header small {display:block;color:var(--secondary-text);font-size:11px;line-height:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.doc-page-dialog > header button {height:24px;min-height:24px;padding:0 12px;border:0;border-radius:6px;background:var(--segmented-track);font-size:13px;line-height:16px}
 .doc-page-dialog > nav {flex-wrap:wrap}
-.doc-page-dialog > nav button {border-radius:18px;padding:3px 14px;min-height:28px}
+.doc-page-dialog > nav button {height:28px;min-height:28px;border:.5px solid color-mix(in srgb,var(--card-border) 55%,transparent);border-radius:18px;padding:0 14px;background:var(--segmented-track);font-size:12px;line-height:15px}
+.doc-page-dialog > header button:hover:enabled,.doc-page-dialog > nav button:hover:enabled {filter:brightness(.96)}
 .doc-page-scroll {flex:1;min-height:0;overflow:auto;position:relative;overscroll-behavior:contain}
-.doc-page-scroll > div {position:relative;margin:16px}
-.doc-page-grid {display:grid;column-gap:16px;position:absolute;left:0;right:0}
-.doc-page-dialog .doc-page-grid button {
-  height:196px;min-width:0;display:flex;flex-direction:column;justify-content:flex-start;align-items:center;gap:8px;
-  background:none;border:0;padding:10px 0;color:var(--primary-text);
+.doc-page-scroll > div {position:relative}
+.doc-page-grid {display:grid;position:absolute;left:0;right:0}
+.doc-page-dialog .doc-page-grid button[aria-pressed] {
+  min-width:0;display:flex;flex-direction:column;justify-content:flex-start;align-items:center;gap:8px;
+  background:none;border:0;padding:8px;color:var(--primary-text);
 }
-.doc-page-thumb {width:min(112px,90%);height:152px;position:relative;display:flex;align-items:center;justify-content:center;background:white;border:.5px solid var(--divider)}
-.doc-page-thumb > .ar-thumb-image {width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--secondary-text)}
+.doc-page-dialog .doc-page-grid button:hover:enabled {background:transparent}
+.doc-page-grid button > small {font-size:11px;font-weight:500;line-height:13px;font-variant-numeric:tabular-nums}
+.doc-page-thumb {flex:none;width:min(112px,100%);height:152px;position:relative;display:flex;align-items:center;justify-content:center;background:white;border:.5px solid var(--card-border)}
+.doc-page-thumb > .ar-thumb-image {width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--muted-text)}
 .doc-page-thumb img {width:100%;height:100%;object-fit:contain;display:block}
-.doc-page-check {position:absolute;left:-6px;top:-6px;background:var(--card-bg);border-radius:50%;color:var(--secondary-text)}
+.doc-page-check {position:absolute;left:-6px;top:-6px;background:var(--card-bg);border-radius:50%;color:var(--muted-text)}
 .doc-page-grid button[aria-pressed=true] .doc-page-check {color:var(--accent)}
-.doc-page-footer {padding:8px 16px;border-top:.5px solid var(--divider);display:flex;gap:10px;color:var(--secondary-text);font-size:12px}
+.doc-page-footer {flex:none;padding:8px 12px;border-top:.5px solid var(--divider);display:flex;gap:10px;color:var(--secondary-text);font-size:11px;line-height:13px;font-variant-numeric:tabular-nums}
 .doc-page-footer span {min-width:0;overflow-wrap:anywhere}
 .doc-page-pop {position:absolute;z-index:2;inset:100px auto auto 15px;width:min(380px,calc(100% - 30px));max-height:calc(100% - 126px);
   box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:12px;background:var(--card-bg);border:1px solid var(--divider);

@@ -35,7 +35,7 @@ fn csv(text:&str)->String {
     while let Some(ch)=chars.next() {
         match ch {
             '"' if quoted && chars.peek()==Some(&'"') => { chars.next();field.push('"'); }
-            '"' => quoted=!quoted,
+            '"' => quoted = !quoted,
             ',' if !quoted => fields.push(std::mem::take(&mut field)),
             '\r'|'\n' if !quoted => {
                 if ch=='\r' && chars.peek()==Some(&'\n') {chars.next();}
@@ -133,7 +133,10 @@ pub fn convert_document(source:&Path,out:&Path)->Result<Value> {
     ensure!(page_count>0,"PDF has no pages");
     let searchable=pages.iter().filter(|s|!s.trim().is_empty()).count();
     if searchable==0 {warning(&mut warnings,"No embedded text was found. OCR remains available for scanned/image pages.");}
-    let file=fs::File::open(path)?;file.sync_all()?;let size=file.metadata()?.len();drop(file);
+    let file=fs::OpenOptions::new().read(true).write(true).open(path)?;
+    file.sync_all()?;
+    let size=file.metadata()?.len();
+    drop(file);
     distinct_output(&out,std::slice::from_ref(&source))?;
     temp.persist(&out).map_err(|e|e.error)?;
     Ok(json!({"sourcePath":source,"outputPath":out,"pageCount":page_count,"searchablePageCount":searchable,

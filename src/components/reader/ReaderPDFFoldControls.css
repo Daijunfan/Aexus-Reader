@@ -1,0 +1,9 @@
+.ar-reader .ar-nav-footer>button.ar-pdf-fold-control{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;flex:none;padding:0;color:var(--secondary-text);border-radius:5px}
+.ar-pdf-fold-control[aria-expanded=true]{background:var(--selection-fill)}
+.ar-pdf-fold-menu{width:224px;overflow-y:auto;outline:none}
+.ar-pdf-fold-menu-entry{flex:none;min-width:0}
+.ar-pdf-fold-menu-entry>button{display:flex;align-items:center;gap:12px;min-height:28px;width:100%;padding:4px 9px;text-align:left;border:0;border-radius:5px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.ar-pdf-fold-menu-entry>button>span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ar-pdf-fold-menu-entry>button:not(:disabled):is(:hover,:focus-visible,[aria-expanded=true]){outline:0;background:var(--selection-fill)}
+.ar-pdf-fold-menu-entry>button:disabled{opacity:.45;cursor:default}
+.ar-pdf-fold-menu-entry>hr{height:.5px;border:0;margin:4px 5px;background:var(--divider)}

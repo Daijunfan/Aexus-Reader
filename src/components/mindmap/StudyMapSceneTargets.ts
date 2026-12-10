@@ -1,4 +1,6 @@
-import type { Sheet, Topic, Workbook } from "../../types/aexus";
+import type { AexusDocument, Excerpt, Sheet, StudySet, Topic, Workbook } from "../../types/aexus";
+import { bodyOf, rawDetail } from "../study/StudyCardModel";
+import { sourcesFor } from "./SourceMerge";
 import { graphOwners } from "./StudyGraphScope";
 import { entries, fixedBoundaryRect } from "./workbookEditing";
 
@@ -36,7 +38,34 @@ function visibleTopics(sheet:Sheet):Topic[] {
   return topics;
 }
 
-export function findStudyMapSceneTarget(book:Workbook,scene:string,preferredSheetID?:string):StudyMapSceneTarget|null {
+function hasExcerptBody(topic:Topic,excerptIDs:ReadonlySet<string>):boolean {
+  if(!bodyOf(topic).trim())return false;
+  const direct=rawDetail(topic).excerptID;
+  if(typeof direct==="string"&&excerptIDs.has(direct))return true;
+  return sourcesFor(topic).some(source=>{
+    const id=source.extras.aexusExcerptID;
+    return typeof id==="string"&&excerptIDs.has(id);
+  });
+}
+
+/** The route, panel and visible-editor checks must accept the same live source IDs. */
+export function eligibleStudyExcerptIDs(
+  study:StudySet, documents:readonly AexusDocument[], excerpts:readonly Excerpt[],
+):Set<string> {
+  const ids=new Set<string>();
+  if(study.isTrashed)return ids;
+  const attached=new Set(study.documentIDs);
+  const live=new Set<string>();
+  for(const doc of documents)if(!doc.isTrashed&&attached.has(doc.id))live.add(doc.id);
+  for(const row of excerpts){
+    if(row.studySetID===study.id&&live.has(row.documentID)&&row.id.trim())ids.add(row.id);
+  }
+  return ids;
+}
+
+export function findStudyMapSceneTarget(
+  book:Workbook,scene:string,preferredSheetID:string|undefined,excerptIDs:ReadonlySet<string>|undefined,
+):StudyMapSceneTarget|null {
   if(!studyPanels.some(key=>key===scene))return null;
   const sheets=book.sheets.map((sheet,sheetIndex)=>({sheet,sheetIndex}));
   const preferred=sheets.find(row=>row.sheet.id===preferredSheetID);
@@ -50,7 +79,8 @@ export function findStudyMapSceneTarget(book:Workbook,scene:string,preferredShee
   for(const {sheet,sheetIndex} of ordered){
     const base={sheetID:sheet.id,sheetIndex};
     if(scene==="mindmap-node-editor"){
-      const topics=visibleTopics(sheet).filter(topic=>card(topic,sheet)),topic=topics.find(candidate=>candidate!==sheet.root)??topics[0];
+      if(!excerptIDs?.size)return null;
+      const topic=visibleTopics(sheet).find(candidate=>hasExcerptBody(candidate,excerptIDs));
       if(topic)return {...base,recordID:topic.id};
     }else if(scene==="outline-batch-color-panel"){
       const topics=visibleTopics(sheet).filter(topic=>card(topic,sheet));

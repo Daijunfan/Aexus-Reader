@@ -6,8 +6,10 @@ import { finishPresentation } from "../../store/presentationAck";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
 import { studySession } from "../mindmap/WorkbookSession";
-import { hasRichDraft, keepRichDraft, locateCard, orphanedRichDrafts } from "./StudyCardModel";
+import { fields, flashcardDrafts as drafts, keepRichDraft, locateCard, orphanedRichDrafts, type CardDraft, type CardText, type Field } from "./StudyCardModel";
+export { hasStudyCardDraft } from "./StudyCardModel";
 import { StudyCardRich } from "./StudyCardRich";
+import type { BeginCardTitleEdit } from "./useStudyCardTitleDraft";
 import { sourcesFor } from "../mindmap/SourceMerge";
 import type { Flashcard, Topic } from "../../types/aexus";
 
@@ -19,26 +21,9 @@ interface Props {
   close: () => void;
   goTo: (doc: string, page: number, excerpt?: string) => void;
   flush: () => Promise<boolean>;
+  beginCardTitleEdit?: BeginCardTitleEdit;
 }
 
-const fields = ["frontTitle", "frontPrompt", "backContent", "clozeMarkup"] as const;
-type Field = typeof fields[number];
-type CardText = Pick<Flashcard, Field>;
-interface CardDraft {
-  study: string;
-  id: string;
-  questionMode: Flashcard["questionMode"];
-  base: CardText;
-  text: CardText;
-}
-
-// The editor may be closed by the workspace, a native menu, or a route change.
-// Keep only unsaved text in the window, scoped to its database and study set.
-const drafts = new Map<string, CardDraft>();
-export function hasStudyCardDraft(id:string) {
-  const key=JSON.stringify([useAexusStore.getState().dbPath,id]);
-  return hasRichDraft(useAexusStore.getState().dbPath,id) || Array.from(drafts.values()).some(draft=>draft.study===key);
-}
 let revision = 0;
 const listeners = new Set<() => void>();
 function subscribe(notify: () => void) {
@@ -93,7 +78,7 @@ export function StudyCards(props: Props) {
 function StudyCardHost(props:Props) {
   const t=useText(),session=studySession(props.studyId),db=useAexusStore(s=>s.dbPath);
   const state=useSyncExternalStore(session.subscribe,session.snapshot);
-  const [focus,setFocus]=useState(props.target),[flash,setFlash]=useState<string|null>(null),[attempt,setAttempt]=useState(0);
+  const [focus,setFocus]=useState(props.target),[attempt,setAttempt]=useState(0);
   useEffect(()=>{if(!session.snapshot().book)void session.load();},[session,attempt]);
   const resolved=state.book?locateCard(state.book,focus):undefined;
   if(!state.book)return <aside className="study-side study-cards" aria-label={t("卡片编辑器","Card editor")}>
@@ -101,14 +86,14 @@ function StudyCardHost(props:Props) {
     {state.error&&<button onClick={()=>setAttempt(n=>n+1)}>{t("重试","Retry")}</button>}
     <button onClick={props.close}>{t("关闭","Close")}</button></aside>;
   const orphaned=orphanedRichDrafts(db,props.studyId,state.book),removed=orphaned.find(o=>o.id===focus);
-  if(removed&&flash===null)return <aside className="study-side study-cards" aria-label={t("卡片草稿","Card draft")}>
+  if(removed)return <aside className="study-side study-cards" aria-label={t("卡片草稿","Card draft")}>
     <strong>{t("原节点已移除，草稿保留在此窗口","The topic was removed. Its draft is kept in this window.")}</strong>
     <textarea aria-label={t("未保存的内容","Unsaved content")} readOnly value={removed.text}/>
     <button onClick={()=>{keepRichDraft(removed.key,{blocks:{},composer:"",kind:"plainText"});setFocus(undefined);setAttempt(n=>n+1);}}>{t("放弃草稿","Discard draft")}</button>
     <button onClick={props.close}>{t("保留草稿并关闭","Keep draft and close")}</button></aside>;
-  if(flash===null&&resolved)return <StudyCardRich key={resolved.topic.id} study={props.studyId} node={resolved.topic.id}
-    requestId={props.requestId} colorRevision={props.colorRevision} close={props.close} goTo={props.goTo} flush={props.flush} select={setFocus} openFlashcard={setFlash} orphaned={orphaned.map(o=>o.id)}/>;
-  return <FlashcardTextEditor {...props} requestId={flash!==null?null:props.requestId} target={flash??focus} close={flash!==null&&resolved?()=>setFlash(null):props.close}/>;
+  if(resolved)return <StudyCardRich key={resolved.topic.id} study={props.studyId} node={resolved.topic.id}
+    requestId={props.requestId} colorRevision={props.colorRevision} close={props.close} goTo={props.goTo} flush={props.flush} select={setFocus} beginCardTitleEdit={props.beginCardTitleEdit} orphaned={orphaned.map(o=>o.id)}/>;
+  return <FlashcardTextEditor {...props} target={focus}/>;
 }
 
 function FlashcardTextEditor({ studyId, target, requestId, close, goTo, flush, colorRevision }: Props) {

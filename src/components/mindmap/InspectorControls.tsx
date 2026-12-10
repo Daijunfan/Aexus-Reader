@@ -1,6 +1,8 @@
 import { useInspectorText } from "./InspectorStrings";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useText } from "../../store/i18n";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, RotateCcw } from "lucide-react";
+import { InspectorColorSwatch, inspectorPickerRgb, resolveInspectorColor, type InspectorColorSource } from "./InspectorColorSwatch";
 
 export function Section({ title, children }: { title: string; children: ReactNode }) {
   const tr = useInspectorText();
@@ -12,37 +14,46 @@ export function Row({ title, children }: { title: string; children: ReactNode })
   return <div className="mi-row"><span>{tr(title)}</span>{children}</div>;
 }
 
-export function Toggle({ label, checked, onChange, disabled = false }: {
-  label: string; checked: boolean; disabled?: boolean; onChange: (value: boolean) => void;
+export function Toggle({ label, checked, onChange, disabled = false, mixed = false }: {
+  label: string; checked: boolean; disabled?: boolean; mixed?: boolean; onChange: (value: boolean) => void;
 }) {
-  const tr = useInspectorText();
-  return <label className="mi-toggle"><input type="checkbox" checked={checked} disabled={disabled}
-    onChange={event => onChange(event.currentTarget.checked)} />{tr(label)}</label>;
+  const tr = useInspectorText(), input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => { if (input.current) input.current.indeterminate = mixed; }, [mixed, checked]);
+  return <label className="mi-toggle"><input ref={input} type="checkbox" checked={checked} disabled={disabled}
+    aria-checked={mixed ? "mixed" : checked} onChange={event => onChange(event.currentTarget.checked)} />{tr(label)}</label>;
 }
 
 export type Options = ReadonlyArray<readonly [string, string]>;
 
-export function Menu({ label, value, options, onChange }: {
-  label: string; value: string | number | null | undefined; options: Options; onChange: (value: string) => void;
+export function Menu({ label, value, options, onChange, mixed = false }: {
+  label: string; value: string | number | null | undefined; options: Options; mixed?: boolean; onChange: (value: string) => void;
 }) {
   const tr = useInspectorText();
-  const key = value == null ? "" : String(value);
+  const key = mixed ? "__aexus_mixed__" : value == null ? "" : String(value);
   return <span className="mi-menu-select"><select aria-label={tr(label)} value={key} onChange={event => onChange(event.currentTarget.value)}>
-    {!options.some(([id]) => id === key) && <option value={key}>{key || tr("自动")}</option>}
+    {mixed ? <option value={key} disabled>{tr("混合")}</option> : !options.some(([id]) => id === key) && <option value={key}>{key || tr("自动")}</option>}
     {options.map(([id, name]) => <option key={id} value={id}>{tr(name)}</option>)}
   </select><ChevronDown size={12} strokeWidth={1.45} aria-hidden="true"/></span>;
 }
 
-export function ColorRow({ title, value, fallback, onChange }: {
-  title: string; value: string | null | undefined; fallback: string; onChange: (color: string | null) => void;
+export function ColorRow({ title, value, fallback, fallbackStatus, onChange, mixed = false, canReset = value != null }: {
+  title: string; value: string | null | undefined; fallback: InspectorColorSource | null;
+  fallbackStatus?: "pending" | "error"; mixed?: boolean; canReset?: boolean; onChange: (color: string | null) => void;
 }) {
-  const tr = useInspectorText();
-  const rgb = /^#[\da-f]{6}/i.exec(value ?? fallback)?.[0] ?? "#808080";
+  const tr = useInspectorText(), t = useText();
+  const color = resolveInspectorColor(value, fallback);
+  const pending = !mixed && !color && fallbackStatus === "pending";
+  const detail = mixed ? tr("混合") : color ? "" : pending
+    ? t("正在加载自动颜色", "Loading automatic color")
+    : t("自动颜色暂不可用", "Automatic color unavailable");
+  const label = detail ? tr(title) + " · " + detail : tr(title);
+  // The browser requires a valid RGB seed even when the automatic swatch has no result.
+  const rgb = color ? inspectorPickerRgb(color) : "#000000";
   return <Row title={title}><span className="mi-swatch">
-    <span className="mi-color-input"><i aria-hidden="true" style={{backgroundColor:rgb}}/><ChevronDown size={12} strokeWidth={1.45} aria-hidden="true"/>
-      <input type="color" aria-label={tr(title)} title={tr(title)} value={rgb} onChange={event => onChange(event.currentTarget.value)} />
+    <span className="mi-color-input"><InspectorColorSwatch color={color} mixed={mixed} pending={pending}/><ChevronDown size={12} strokeWidth={1.45} aria-hidden="true"/>
+      <input type="color" aria-label={label} aria-busy={pending || undefined} title={label} value={rgb} onChange={event => onChange(event.currentTarget.value)} />
     </span>
-    <button aria-label={tr("重置") + " " + tr(title)} title={tr("重置") + " " + tr(title)} disabled={!value} onClick={() => onChange(null)}><RotateCcw size={16} strokeWidth={1.45}/></button>
+    <button aria-label={tr("重置") + " " + tr(title)} title={tr("重置") + " " + tr(title)} disabled={!canReset} onClick={() => onChange(null)}><RotateCcw size={16} strokeWidth={1.45}/></button>
   </span></Row>;
 }
 
@@ -52,28 +63,38 @@ export function TextField({ label, value, onCommit, multiline = false, required 
   const tr = useInspectorText();
   const [draft, setDraft] = useState(value);
   const [editing, setEditing] = useState(false);
+  const [isComposing, setComposing] = useState(false);
   const composing = useRef(false);
   const cancelled = useRef(false);
   useEffect(() => { if (!editing) setDraft(value); }, [value, editing]);
   const shared = {
-    "aria-label": tr(label), value: draft, onFocus: () => { cancelled.current = false; setEditing(true); },
+    "aria-label": tr(label), "data-composing": isComposing ? "true" : undefined,
+    value: draft, onFocus: () => { cancelled.current = false; setEditing(true); },
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(event.currentTarget.value),
-    onCompositionStart: () => { composing.current = true; },
-    onCompositionEnd: () => { composing.current = false; },
-    onBlur: () => {
+    onCompositionStart: () => { composing.current = true; setComposing(true); },
+    onCompositionEnd: (event: React.CompositionEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      composing.current = false; setComposing(false); setDraft(event.currentTarget.value);
+    },
+    onBlur: (event: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const input = event.currentTarget;
+      if (composing.current) {
+        queueMicrotask(() => { if (composing.current && input.isConnected) input.focus({ preventScroll: true }); });
+        return;
+      }
+      const next = input.value;
       setEditing(false);
-      if (!cancelled.current && (!required || draft.trim()) && draft !== value) onCommit(draft);
+      if (!cancelled.current && (!required || next.trim()) && next !== value) onCommit(next);
       else setDraft(value);
     },
     onKeyDown: (event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
-      if (event.key === "Escape") { cancelled.current = true; event.preventDefault(); event.currentTarget.blur(); }
+      if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) { event.stopPropagation(); return; }
+      if (event.key === "Escape") { cancelled.current = true; event.preventDefault(); event.stopPropagation(); event.currentTarget.blur(); }
       if (event.key === "Enter" && (!multiline || event.ctrlKey || event.metaKey)) {
-        event.preventDefault(); event.currentTarget.blur();
+        event.preventDefault(); event.stopPropagation(); event.currentTarget.blur();
       }
     },
   };
-  return <label className="mi-field" data-workbook-editing={editing&&draft!==value?"true":undefined}><span>{tr(label)}</span>{multiline ? <textarea rows={3} {...shared}/> : <input type="text" {...shared}/>}</label>;
+  return <label className="mi-field" data-workbook-editing={editing&&(draft!==value||isComposing)?"true":undefined}><span>{tr(label)}</span>{multiline ? <textarea rows={3} {...shared}/> : <input type="text" {...shared}/>}</label>;
 }
 
 const shapePaths = {

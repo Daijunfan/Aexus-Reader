@@ -9,7 +9,7 @@ import type { CodableRect, SearchHit } from "../../types/aexus";
 type SourceHit = Pick<SearchHit,"entityID"|"documentID"|"pageIndex"|"studySetID"> & {kind:"excerpt"|"comment"|"mindMapNode"};
 type Location = {documentID:string;pageIndex:number;excerptID?:string;rects?:CodableRect[]};
 
-export async function openSourceSearchHit(hit:SourceHit, signal:AbortSignal) {
+export async function openSourceSearchHit(hit:SourceHit, signal:AbortSignal, options:{selectOnly?:boolean;presentation?:"outline"}={}) {
   const request:LiveRequest={id:crypto.randomUUID(),command:"reader.jump",args:{},signal};
   let route=useAexusStore.getState().route;
   function check(expected:AppRoute=route) {
@@ -46,6 +46,52 @@ export async function openSourceSearchHit(hit:SourceHit, signal:AbortSignal) {
     guardLiveDeparture(request,route);control.click();
     await waitForLiveValue(()=>{check();return shell(studyID)===host&&mounted()?true:null;},signal);
   }
+  async function showOutline(studyID:string) {
+    const host=shell(studyID);
+    if(host.querySelector(".study-exit-immersive"))await call("reader.immersive",{studySetID:studyID,args:{value:"false"}});
+    function mode() {
+      if(shell(studyID)!==host)throw new Error("The study view changed during search navigation");
+      const value=host.querySelector<HTMLElement>(".study-stage")?.dataset.studyMode;
+      if(value!=="docOnly"&&value!=="mindMapOnly"&&value!=="outlineOnly"&&value!=="splitDocAndMindMap"&&value!=="splitDocAndOutline")
+        throw new Error("The study view is unavailable");
+      return value;
+    }
+    async function committed(expected:ReturnType<typeof mode>) {
+      await waitForLiveValue(()=>{
+        const current=mode(),stored=useAexusStore.getState().studySets.find(study=>study.id===studyID&&!study.isTrashed);
+        if(!stored)throw new Error("The search study is no longer available");
+        return current===expected&&stored.viewMode===expected?true:null;
+      },signal);
+    }
+    async function activate(controlID:string,expected:ReturnType<typeof mode>) {
+      const control=host.querySelector<HTMLButtonElement>(`.study-toolbar [data-control-id="${controlID}"]`);
+      if(!control||control.disabled||!control.offsetWidth||!control.offsetHeight)throw new Error("The study cannot reveal its outline");
+      check();guardLiveDeparture(request,route);control.click();
+      await committed(expected);
+    }
+    const initial=mode(),expected=initial==="outlineOnly"?"outlineOnly":"splitDocAndOutline";
+    if(initial==="mindMapOnly")await activate("study.view.document","splitDocAndMindMap");
+    const current=mode();
+    if(current!==expected){
+      if(current!=="docOnly"&&current!=="splitDocAndMindMap")throw new Error("The study view changed during search navigation");
+      await activate("study.view.outline",expected);
+    }
+    await committed(expected);
+    const map=await waitForLiveValue(()=>{
+      mode();const element=host.querySelector<HTMLElement>(".study-map .mm-workspace");
+      return element?.offsetWidth&&element.offsetHeight?element:null;
+    },signal);
+    if(map.dataset.mapMode!=="outline"){
+      guardLiveDeparture(request,route);
+      const result=await call("mind.mode",{studySetID:studyID,args:{value:"outline"}});
+      if(result.studySetID!==studyID||result.mode!=="outline")throw new Error("The study did not confirm its outline");
+    }
+    await waitForLiveValue(()=>{
+      const current=mode(),stored=useAexusStore.getState().studySets.find(study=>study.id===studyID&&!study.isTrashed);
+      return current===expected&&stored?.viewMode===expected&&map.isConnected&&map.offsetWidth&&map.offsetHeight&&
+        map.dataset.mapMode==="outline"&&host.querySelector(".study-map .mm-workspace")===map?true:null;
+    },signal);
+  }
   async function lookup(studyID:string,nodeID:string) {
     await waitForLiveValue(()=>shell(studyID).querySelector(".study-map .mm-workspace"),signal);
     const result=await call("mind.source-locations",{studySetID:studyID,nodeID,args:{nodeID}});
@@ -54,9 +100,10 @@ export async function openSourceSearchHit(hit:SourceHit, signal:AbortSignal) {
   }
   async function select(studyID:string,nodeID:string) {
     guardLiveDeparture(request,route);
-    await showMap(studyID);
-    const result=await call("mind.select",{studySetID:studyID,nodeID,args:{nodeID}});
-    if(result.studySetID!==studyID||!Array.isArray(result.selectedNodeIDs)||!result.selectedNodeIDs.includes(nodeID))throw new Error("The linked topic was not selected");
+    if(options.presentation==="outline")await showOutline(studyID);else await showMap(studyID);
+    const result=await call("study.select-source-node",{studySetID:studyID,nodeID,args:{nodeID}});
+    if(result.studySetID!==studyID||result.nodeID!==nodeID||!Array.isArray(result.selectedNodeIDs)||
+      result.selectedNodeIDs.length!==1||result.selectedNodeIDs[0]!==nodeID||result.focusedNodeID!==nodeID)throw new Error("The linked topic was not selected");
   }
   async function jump(studyID:string|null, source:Location) {
     const {documentID,pageIndex,excerptID}=source;
@@ -72,6 +119,20 @@ export async function openSourceSearchHit(hit:SourceHit, signal:AbortSignal) {
     const result=await call("reader.jump",{studySetID:studyID,documentID,args});
     if(result.documentID!==documentID||result.pageIndex!==pageIndex||(excerptID&&result.excerptID!==excerptID))throw new Error("The reader did not confirm this search result");
     if(rect&&doc.format!=="media" && (result.pulse as LiveResult|undefined)?.applied!==true)throw new Error("The source highlight did not appear");
+    if(studyID&&options.presentation==="outline")await waitForLiveValue(()=>{
+      const host=shell(studyID),stored=useAexusStore.getState().studySets.find(study=>study.id===studyID&&!study.isTrashed);
+      return stored?.viewMode==="splitDocAndOutline"&&host.querySelector<HTMLElement>(".study-stage")?.dataset.studyMode==="splitDocAndOutline"&&
+        host.querySelector<HTMLElement>(".study-map .mm-workspace")?.dataset.mapMode==="outline"?true:null;
+    },signal);
+  }
+  function matchingSource(all:Location[]) {
+    const sources=all.filter(source=>(!hit.documentID||source.documentID===hit.documentID)&&(hit.pageIndex==null||source.pageIndex===hit.pageIndex));
+    if(!sources.length){
+      if(all.length||hit.documentID)throw new Error("The matched topic no longer has this source");
+      return;
+    }
+    if(sources.length!==1)throw new Error("The selected topic has several source excerpts. Open the matching excerpt to highlight it.");
+    return sources[0];
   }
   check();guardLiveDeparture(request,route);
   if(hit.kind==="excerpt"){
@@ -85,20 +146,20 @@ export async function openSourceSearchHit(hit:SourceHit, signal:AbortSignal) {
       let match:Awaited<ReturnType<typeof lookup>>|undefined;
       try{match=await lookup(studyID,source.linkedNodeID);}
       catch(error){check();if(!(error instanceof Error)||!error.message.includes("source node ID does not exist"))throw error;}
-      if(match)await select(studyID,match.id);
+      if(match){await select(studyID,match.id);if(options.selectOnly)return match.id;}
     }
+    if(options.selectOnly)throw new Error("This excerpt no longer has a linked topic");
     await jump(studyID,{documentID:source.documentID,pageIndex:source.pageIndex,excerptID:source.id,rects:source.rects});
     return;
   }
   if(!hit.studySetID)throw new Error("The search result has no study set");
   await open(hit.studySetID);
   const match=await lookup(hit.studySetID,hit.entityID);
+  // Resolve an outline result before selection so an ambiguous source never causes an implicit jump.
+  const outlineSource=options.presentation==="outline"&&!options.selectOnly?matchingSource(match.sources):undefined;
   await select(hit.studySetID,match.id);
-  const sources=match.sources.filter(s=>(!hit.documentID||s.documentID===hit.documentID)&&(hit.pageIndex==null||s.pageIndex===hit.pageIndex));
-  if(!sources.length){
-    if(match.sources.length||hit.documentID)throw new Error("The matched topic no longer has this source");
-    return;
-  }
-  if(sources.length!==1)throw new Error("The selected topic has several source excerpts. Open the matching excerpt to highlight it.");
-  await jump(hit.studySetID,sources[0]);
+  // Active card actions need the verified canonical node, without choosing one of its sources.
+  if(options.selectOnly)return match.id;
+  const source=options.presentation==="outline"?outlineSource:matchingSource(match.sources);
+  if(source)await jump(hit.studySetID,source);
 }

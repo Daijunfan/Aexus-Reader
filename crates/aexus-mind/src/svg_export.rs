@@ -1,3 +1,5 @@
+mod callouts;
+
 use crate::image_asset::{image_data, ImageData, Resources};
 use crate::layout::layout_with_assets_for_export;
 use crate::model::{Sheet, Workbook};
@@ -56,7 +58,7 @@ fn render_sheet(
     let height = (layout.bounds_max_y - min_y + padding).max(1.0);
     let bg = paint(&layout.canvas_palette.paper, "white");
     let ink = paint(&layout.canvas_palette.ink, "currentColor");
-    let mut svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{width:.2}\" height=\"{height:.2}\" viewBox=\"{min_x:.2} {min_y:.2} {width:.2} {height:.2}\" font-family=\"-apple-system,Segoe UI,PingFang SC,Microsoft YaHei,sans-serif\"><title>{}</title>\n", xml(&sheet.title));
+    let mut svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{width:.2}\" height=\"{height:.2}\" viewBox=\"{min_x:.2} {min_y:.2} {width:.2} {height:.2}\" font-family=\"-apple-system,Segoe UI,PingFang SC,Microsoft YaHei,sans-serif\"><title>{}</title>\n", escape_xml(&sheet.title));
     if !options.transparent_background {
         if white_artboard {
             svg.push_str(&format!("<rect x=\"{min_x}\" y=\"{min_y}\" width=\"{width}\" height=\"{height}\" fill=\"#FFFFFF\"/>\n"));
@@ -71,7 +73,7 @@ fn render_sheet(
             let x = b.x + 6.0;
             let y = b.y - 8.0;
             let width = measure(&b.title, 11.0) + 12.0;
-            svg.push_str(&format!("<rect x=\"{x}\" y=\"{}\" width=\"{width}\" height=\"19\" rx=\"4\" fill=\"{}\"/><text x=\"{}\" y=\"{y}\" font-size=\"11\" font-weight=\"600\" fill=\"{ink}\">{}</text>\n",y-13.0,paint(&b.border_color,ink),x+6.0,xml(&b.title)));
+            svg.push_str(&format!("<rect x=\"{x}\" y=\"{}\" width=\"{width}\" height=\"19\" rx=\"4\" fill=\"{}\"/><text x=\"{}\" y=\"{y}\" font-size=\"11\" font-weight=\"600\" fill=\"{ink}\">{}</text>\n",y-13.0,paint(&b.border_color,ink),x+6.0,escape_xml(&b.title)));
         }
     }
     let geometry=crate::structure_geometry::compute(&layout,sheet.options.compact);
@@ -121,7 +123,7 @@ fn render_sheet(
             let x = (r.p0.x + 3.0 * r.c1.x + 3.0 * r.c2.x + r.p3.x) / 8.0;
             let y = (r.p0.y + 3.0 * r.c1.y + 3.0 * r.c2.y + r.p3.y) / 8.0;
             let w = measure(&r.title, 11.0) + 14.0;
-            svg.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"{w}\" height=\"21\" rx=\"4\" fill=\"{bg}\" stroke=\"{color}\"/><text x=\"{x}\" y=\"{}\" text-anchor=\"middle\" font-size=\"11\" fill=\"{ink}\">{}</text>\n",x-w/2.0,y-10.5,y+4.0,xml(&r.title)));
+            svg.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"{w}\" height=\"21\" rx=\"4\" fill=\"{bg}\" stroke=\"{color}\"/><text x=\"{x}\" y=\"{}\" text-anchor=\"middle\" font-size=\"11\" fill=\"{ink}\">{}</text>\n",x-w/2.0,y-10.5,y+4.0,escape_xml(&r.title)));
         }
     }
     for s in &layout.summaries {
@@ -143,7 +145,7 @@ fn render_sheet(
             ),
         };
         let anchor = if step > 0.0 { "start" } else { "end" };
-        svg.push_str(&format!("<path d=\"{path}\" fill=\"none\" stroke=\"{}\"/><text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\" font-size=\"12\" fill=\"{ink}\">{}</text>\n",paint(&s.line_color,ink),s.label_x,s.label_y,xml(&s.title)));
+        svg.push_str(&format!("<path d=\"{path}\" fill=\"none\" stroke=\"{}\"/><text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\" font-size=\"12\" fill=\"{ink}\">{}</text>\n",paint(&s.line_color,ink),s.label_x,s.label_y,escape_xml(&s.title)));
     }
     let mut stack: Vec<_> = std::iter::once(&sheet.root)
         .chain(&sheet.floating)
@@ -168,6 +170,7 @@ fn render_sheet(
             .and_then(|asset| embed_image(&mut svg, &mut symbols, asset));
         node(&mut svg, n, family, symbol, ink);
     }
+    callouts::render(&mut svg, &layout, &topics, &by_id);
     svg.push_str("</svg>\n");
     svg
 }
@@ -182,7 +185,7 @@ fn embed_image<'a>(
     }
     // Only base64 characters may enter an SVG attribute. Resource paths and URLs never do.
     let body = asset.encoded.trim_end_matches('=');
-    if asset.encoded.len() % 4 != 0
+    if !asset.encoded.as_bytes().chunks_exact(4).remainder().is_empty()
         || asset.encoded.len() - body.len() > 2
         || !body
             .bytes()
@@ -278,7 +281,7 @@ fn node(
     let fill = paint(&n.effective_fill, "none");
     let text = paint(&n.effective_text, ink);
     let border = paint(&n.effective_border, "none");
-    svg.push_str(&format!("<g transform=\"translate({} {})\"><title>{}</title><g fill=\"{fill}\" fill-opacity=\"{}\" stroke=\"{border}\" stroke-width=\"{}\" {}>",n.x,n.y,xml(&n.title),n.fill_opacity.clamp(0.0,1.0),n.border_width,dash(&n.border_dash)));
+    svg.push_str(&format!("<g transform=\"translate({} {})\"><title>{}</title><g fill=\"{fill}\" fill-opacity=\"{}\" stroke=\"{border}\" stroke-width=\"{}\" {}>",n.x,n.y,escape_xml(&n.title),n.fill_opacity.clamp(0.0,1.0),n.border_width,dash(&n.border_dash)));
     let mid = w * 0.5;
     let cy = h * 0.5;
     let cut = (h * 0.25).min(w * 0.2);
@@ -356,21 +359,21 @@ fn node(
         _ => "none",
     };
     let family = family
-        .map(|f| format!(" font-family=\"{}\"", xml(f)))
+        .map(|f| format!(" font-family=\"{}\"", escape_xml(f)))
         .unwrap_or_default();
     svg.push_str(&format!("<text text-anchor=\"{anchor}\" fill=\"{text}\" font-size=\"{font}\" font-weight=\"{weight}\" font-style=\"{italic}\" text-decoration=\"{decoration}\"{family}{title_transform}>"));
     for (i, line) in lines.iter().enumerate() {
         svg.push_str(&format!(
             "<tspan x=\"{x}\" y=\"{}\">{}</tspan>",
             top + i as f64 * line_height,
-            xml(line)
+            escape_xml(line)
         ));
     }
     svg.push_str("</text>");
     if let Some(equation) = equation {
         let lines = wrap(equation, font * 0.87, w - 16.0, 1);
         if let Some(line) = lines.first() {
-            svg.push_str(&format!("<text x=\"{mid}\" y=\"{}\" text-anchor=\"middle\" font-family=\"Cambria Math,STIX Two Math,serif\" font-style=\"italic\" font-size=\"{}\" fill=\"{text}\">{}</text>",h-badge_height-5.0,font*0.87,xml(line)));
+            svg.push_str(&format!("<text x=\"{mid}\" y=\"{}\" text-anchor=\"middle\" font-family=\"Cambria Math,STIX Two Math,serif\" font-style=\"italic\" font-size=\"{}\" fill=\"{text}\">{}</text>",h-badge_height-5.0,font*0.87,escape_xml(line)));
         }
     }
     let mut x = padding;
@@ -379,7 +382,7 @@ fn node(
         if x + width > w {
             break;
         }
-        svg.push_str(&format!("<rect x=\"{x}\" y=\"{}\" width=\"{width}\" height=\"14\" rx=\"4\" fill=\"{text}\" opacity=\".12\"/><text x=\"{}\" y=\"{}\" font-size=\"10\" fill=\"{text}\">{}</text>",h-19.0,x+4.0,h-8.0,xml(badge)));
+        svg.push_str(&format!("<rect x=\"{x}\" y=\"{}\" width=\"{width}\" height=\"14\" rx=\"4\" fill=\"{text}\" opacity=\".12\"/><text x=\"{}\" y=\"{}\" font-size=\"10\" fill=\"{text}\">{}</text>",h-19.0,x+4.0,h-8.0,escape_xml(badge)));
         x += width + 3.0;
     }
     if n.has_source {
@@ -482,7 +485,8 @@ fn paint<'a>(input: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
-fn xml(value: &str) -> String {
+/// Escape XML text and attributes while retaining tab, carriage return, and newline controls.
+pub fn escape_xml(value: &str) -> String {
     value
         .chars()
         .filter(|c| !c.is_control() || matches!(c, '\t' | '\r' | '\n'))

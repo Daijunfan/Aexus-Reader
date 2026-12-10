@@ -30,6 +30,48 @@ pub(crate) fn trusted_main<R: Runtime>(window: &tauri::WebviewWindow<R>) -> bool
             })
 }
 
+#[derive(Default)]
+pub(crate) struct ControlListener(std::sync::Mutex<Option<String>>);
+
+impl ControlListener {
+    fn set(&self, id: String, ready: bool) -> bool {
+        if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) { return false; }
+        let Ok(mut current) = self.0.lock() else { return false };
+        if ready {
+            *current = Some(id);
+        } else if current.as_deref() == Some(id.as_str()) {
+            *current = None;
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn ready(&self) -> bool {
+        self.0.lock().is_ok_and(|current| current.is_some())
+    }
+
+    fn reset(&self) {
+        if let Ok(mut current) = self.0.lock() { *current = None; }
+    }
+}
+
+pub(crate) fn page_load<R: Runtime>(
+    webview: &tauri::Webview<R>, payload: &tauri::webview::PageLoadPayload<'_>,
+) {
+    if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+        if let Some(listener) = webview.try_state::<ControlListener>() { listener.reset(); }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn set_control_listener_ready<R: Runtime>(
+    window: tauri::WebviewWindow<R>, listener: State<'_, ControlListener>, listener_id: String, ready: bool,
+) -> bool {
+    // The ID only matches cleanup to a subscription; window trust remains the authority.
+    trusted_main(&window) && listener.set(listener_id, ready)
+}
+
 pub(crate) fn install<R: Runtime>(app: &tauri::App<R>, endpoint: Option<&str>) -> Result<()> {
     let window = app
         .get_webview_window("main")
@@ -47,6 +89,10 @@ pub(crate) fn install<R: Runtime>(app: &tauri::App<R>, endpoint: Option<&str>) -
                 trusted_main(&current),
                 "no_live_host: trusted main window is unavailable"
             );
+            if matches!(request, DesktopRequest::Control(r) if r.command != "app.screenshot") {
+                anyhow::ensure!(app_handle.try_state::<ControlListener>().is_some_and(|s| s.ready()),
+                    "no_live_host: control listener is not ready; retry");
+            }
             let target = EventTarget::webview_window("main");
             match request {
                 DesktopRequest::Presentation(r) => {
@@ -97,8 +143,10 @@ pub(crate) fn install<R: Runtime>(app: &tauri::App<R>, endpoint: Option<&str>) -
         },
     )?);
     let closing = Arc::clone(&host);
+    let closing_app = app.handle().clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
+            if let Some(listener) = closing_app.try_state::<ControlListener>() { listener.reset(); }
             // Joining the IPC worker must not block the Tauri event loop.
             let host = Arc::clone(&closing);
             let _ = std::thread::Builder::new()
@@ -131,24 +179,58 @@ pub(crate) fn get_host_window_mode<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn acknowledge_presentation<R: Runtime>(
+pub async fn acknowledge_presentation<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     host: State<'_, Arc<PresentationHost>>,
     request_id: String,
     applied: bool,
     error: Option<String>,
-) -> bool {
-    trusted_main(&window) && host.acknowledge(&request_id, applied, error)
+) -> Result<bool, String> {
+    if !trusted_main(&window) {
+        return Ok(false);
+    }
+    let host = Arc::clone(host.inner());
+    crate::commands::blocking(move || Ok(host.acknowledge(&request_id, applied, error))).await
 }
 
 #[tauri::command]
-pub fn acknowledge_control<R: Runtime>(
+pub async fn acknowledge_control<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     host: State<'_, Arc<PresentationHost>>,
     request_id: String,
     applied: bool,
     result: Option<serde_json::Value>,
     error: Option<String>,
-) -> bool {
-    trusted_main(&window) && host.acknowledge_control(&request_id, applied, result, error)
+) -> Result<bool, String> {
+    if !trusted_main(&window) {
+        return Ok(false);
+    }
+    let host = Arc::clone(host.inner());
+    crate::commands::blocking(move || {
+        Ok(host.acknowledge_control(&request_id, applied, result, error))
+    })
+    .await
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::ControlListener;
+
+    #[test]
+    fn old_listener_cleanup_preserves_the_new_subscription() {
+        let listener = ControlListener::default();
+        assert!(!listener.ready());
+        assert!(listener.set("old-page".into(), true));
+        assert!(listener.set("new-page".into(), true));
+        assert!(!listener.set("old-page".into(), false));
+        assert!(listener.ready());
+        listener.reset();
+        assert!(!listener.ready());
+        assert!(listener.set("reloaded-page".into(), true));
+        assert!(!listener.set("new-page".into(), false));
+        assert!(listener.ready());
+        assert!(listener.set("reloaded-page".into(), false));
+        assert!(!listener.ready());
+    }
 }

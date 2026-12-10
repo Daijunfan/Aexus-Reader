@@ -4,7 +4,7 @@ import { writeFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import type { Sheet } from "../../types/aexus";
 import { sceneBounds } from "./GraphSurfaceGeometry";
 import { exportLayoutSheet, resolveExportPaint } from "./GraphSurfacePalette";
-import { layoutResourcesForSheet } from "./MapLayoutResources";
+import { layoutResourcesForSheet, topicIndex } from "./MapLayoutResources";
 import { paintScene, type PaintOptions } from "./GraphSurfacePaint";
 import { resolveTopicImages } from "./GraphSurfaceImages";
 import { entries } from "./workbookEditing";
@@ -31,9 +31,10 @@ export async function saveOutput(title: string, extension: string, produce: () =
 }
 
 async function renderFullSheet(sheet: Sheet, host: HTMLElement, transparent: boolean, resources?: Record<string,string>) {
+  const index = topicIndex(sheet);
   const [layout, images] = await Promise.all([
-    api.computeMindmapLayout(exportLayoutSheet(sheet), false, layoutResourcesForSheet(sheet, resources)),
-    resolveTopicImages(sheet, resources)
+    api.computeMindmapLayout(exportLayoutSheet(sheet), false, layoutResourcesForSheet(sheet, resources, index)),
+    resolveTopicImages(sheet, resources, index)
   ]);
   const bounds = sceneBounds(layout, sheet), padding = 36;
   const width = Math.ceil(bounds.width + 2 * padding), height = Math.ceil(bounds.height + 2 * padding);

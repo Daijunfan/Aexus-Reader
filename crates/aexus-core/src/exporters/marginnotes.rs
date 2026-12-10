@@ -76,7 +76,9 @@ pub(super) fn import(
         .chain(board.books.iter())
         .chain(docs.keys())
         .filter_map(|key| docs.get(key))
-        .filter_map(|doc| seen.insert(doc.id.clone()).then(|| doc.id.clone()))
+        .map(|doc| doc.id.as_str())
+        .filter(|id| seen.insert(*id))
+        .map(str::to_owned)
         .collect();
     let mut study = StudySet::new(destination.title.unwrap_or(&board.title), ordered);
     study.folder_id = destination.folder.map(str::to_owned);

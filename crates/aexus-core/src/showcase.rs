@@ -109,6 +109,7 @@ fn install_document(
     }
     resources.push(directory);
     let native_page_count = doc.page_count;
+    if doc.format == crate::models::DocumentFormat::Epub { doc.title.clear(); }
     let pages = inspect_managed_document(db, doc)?;
     // Native Markdown pagination has one page per level-two section. Expose
     // those source sections using the same text and page-index storage as imports.

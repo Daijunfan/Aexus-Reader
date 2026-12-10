@@ -1,6 +1,8 @@
 import { useAexusStore } from "../../store/useAexusStore";
 import { navigator, sceneAction, setChrome } from "./workspaceSnapshotActions";
-import { observePage, type SceneContext } from "./workspaceSnapshotEvidence";
+import { decoded, observePage, onScreen, type SceneContext } from "./workspaceSnapshotEvidence";
+import { snapshotAppearanceReady } from "../common/snapshotPanels";
+import { activateShelfPreview } from "../library/ShelfItem";
 
 export const DOCUMENT_SCENES=[
   "document-reader","document-reader-horizontal","document-reader-two-page","document-reader-immersive",
@@ -37,14 +39,17 @@ export async function documentScene(c:SceneContext) {
   if(c.element(".ar-reader-page[data-shows-annotations=false]"))await sceneAction(c,"reader.annotations",{value:"true"});
   await setChrome(c,"progress",scene!=="document-reader-progress-hidden",".ar-reader-footer");
   const tab=scene.endsWith("-thumbnails")?5:scene.endsWith("-bookmarks")?1:scene.endsWith("-excerpts")?2:0;
-  if(!scene.endsWith("-immersive")) await navigator(c,tab);
+  const showsNavigator=epub || ["document-reader","document-reader-progress-preview","document-reader-drawer","document-reader-thumbnails","document-reader-bookmarks","document-reader-excerpts"].includes(scene);
+  if(!scene.endsWith("-immersive")) await navigator(c,showsNavigator?tab:null);
   if(scene.endsWith("-immersive")){
     await setChrome(c,"immersive",true,".doc-immersive-exit");
     await c.wait(()=>!c.element(".ar-reader-footer")&&!c.element(".ar-reader-header"),"immersive reader chrome");
   }
   if(scene.endsWith("-appearance")){
     await c.click(["阅读外观","Reading appearance"]);
-    await c.region("snapshotSurface","dialog.ax-theme-right[open]");
+    const appearance=await c.region("snapshotSurface","dialog.ax-theme-right[open]");
+    if(appearance.dataset.appearanceExpanded!=="true") await c.click(["更多设置","More settings"],appearance);
+    await c.wait(()=>appearance.dataset.appearanceExpanded==="true"&&snapshotAppearanceReady(appearance),"expanded native reading controls");
     if(epub) await c.region("epubTypography",".ax-type-settings");
   }else if(scene.includes("-attach-")){
     await c.click(["加入学习集","Add to study set"]);
@@ -61,5 +66,19 @@ export async function documentScene(c:SceneContext) {
   if(scene==="document-reader-research") await c.region("researchDrawer",".study-research");
   if(!scene.endsWith("-immersive") && scene!=="document-reader-progress-hidden") await c.region("readerProgressRail",".ar-reader-footer");
   await observePage(c,epub,display==="spread");
+  await c.wait(()=>{
+    const covers=Array.from(c.host.querySelectorAll<HTMLElement>(".doc-ws-tabs .doc-tab-cover > .al-cover[data-cover-ready]")).filter(onScreen);
+    let ready=true;
+    for(const cover of covers){
+      const id=cover.closest<HTMLElement>('button[role="tab"][data-document-id]')?.dataset.documentId??"unknown";
+      if(cover.dataset.coverReady==="failed")throw new Error("Document tab cover failed to load: "+id);
+      if(cover.dataset.coverReady==="pending")activateShelfPreview(cover);
+      if(cover.dataset.coverReady!=="ready"){ready=false;continue;}
+      const image=cover.querySelector<HTMLImageElement>("img");
+      if(image?.complete&&(!image.naturalWidth||!image.naturalHeight))throw new Error("Document tab cover could not be decoded: "+id);
+      if(image&&!decoded(image))ready=false;
+    }
+    return ready;
+  },"decoded visible document tab covers");
   return {activeDocumentID:doc.id};
 }

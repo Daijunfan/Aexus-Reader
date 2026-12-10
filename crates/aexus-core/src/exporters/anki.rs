@@ -49,13 +49,7 @@ fn capture_study(db: &AexusDatabase, study_id: &str) -> Result<Value> {
 }
 
 fn records(conn: &Connection, sql: &str, id: &str) -> Result<Vec<Value>> {
-    let mut stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map([id], |r| r.get::<_, String>(0))?;
-    let mut result = Vec::new();
-    for raw in rows {
-        result.push(serde_json::from_str(&raw?)?);
-    }
-    Ok(result)
+    crate::db::query_payloads(conn, sql, [id])
 }
 
 #[derive(Clone, Default)]

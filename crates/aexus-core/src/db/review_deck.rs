@@ -1,16 +1,19 @@
 use super::AexusDatabase;
 use crate::models::{Excerpt, MindMapNode};
-use aexus_mind::Workbook;
 use aexus_review::cloze::{has_cloze_markup, normalize_cloze_markup, parse_cloze_tokens};
 use aexus_review::{Flashcard, FlashcardQuestionMode as Mode, FlashcardState};
 use anyhow::{anyhow, ensure, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod cards;
 mod questions;
+mod refresh;
+#[cfg(test)]
+mod refresh_tests;
 mod sources;
+pub use refresh::ReviewQuestionRefresh;
 use cards::{save_generated, split_assignments, split_ordinal, update_existing};
 use questions::*;
 use sources::Sources;
@@ -25,6 +28,18 @@ pub struct ReviewDeckGenerationOptions {
     pub split_cloze: bool,
     pub color: Option<i32>,
     pub tags: Vec<String>,
+}
+
+pub(super) fn plain_cloze_text(text: &str) -> String {
+    cloze_text(text, ClozeText::Plain)
+}
+
+pub fn masked_cloze_text(text: &str) -> String {
+    cloze_text(text, ClozeText::Mask)
+}
+
+pub(super) fn is_split_cloze_id(id: &str) -> bool {
+    split_ordinal(id).is_some()
 }
 
 fn generation_mode(value: Option<&str>) -> Result<Mode> {
@@ -64,7 +79,7 @@ impl AexusDatabase {
         };
         self.with_transaction(|tx| {
         let title:String=tx.query_row("SELECT title FROM study_sets WHERE id=?1 AND is_trashed=0",[&selected],|r|r.get(0)).context("study is unavailable")?;
-        let sources=Sources::load(tx,&selected)?;
+        let sources=Sources::load(tx,selected)?;
         let canonical=|id:&str| sources.aliases.get(id).cloned().unwrap_or_else(||id.to_owned());
         let branch=options.branch_node_id.as_ref().map(|raw| -> Result<String> {
             let keys=sources.nodes.keys().chain(sources.aliases.keys()).map(|id| (id,canonical(id))).collect::<Vec<_>>();
@@ -136,7 +151,7 @@ impl AexusDatabase {
     }
 }
 
-fn pick<'a>(cards: &'a [Flashcard], raw: &str) -> Result<&'a Flashcard> {
+pub fn pick_review_card<'a>(cards: &'a [Flashcard], raw: &str) -> Result<&'a Flashcard> {
     let id = raw.trim();
     ensure!(!id.is_empty(), "empty card selector");
     if let Some(c) = cards.iter().find(|c| c.id == id) {
@@ -151,50 +166,4 @@ fn pick<'a>(cards: &'a [Flashcard], raw: &str) -> Result<&'a Flashcard> {
         .with_context(|| format!("Card {raw} not found in selected scope"))?;
     ensure!(matches.next().is_none(), "Ambiguous card prefix {raw}");
     Ok(first)
-}
-impl AexusDatabase {
-    pub fn refresh_existing_review_cards(
-        &self,
-        scope: Option<&str>,
-        deck: Option<&str>,
-        raw_ids: &[String],
-    ) -> Result<Value> {
-        self.with_transaction(|tx|{
-        let cards:Vec<Flashcard>={
-            let mut stmt=tx.prepare("SELECT f.payload_json FROM flashcards f LEFT JOIN study_sets s ON s.id=f.study_set_id
-                WHERE coalesce(s.is_trashed,0)=0 AND (?1 IS NULL OR f.study_set_id=?1) AND (?2 IS NULL OR f.deck_name=?2) ORDER BY f.id")?;
-            let mut cards=Vec::new();
-            for raw in stmt.query_map(params![scope,deck], |r|r.get::<_,String>(0))? {cards.push(serde_json::from_str(&raw?)?);}
-            cards
-        };
-        let selected:BTreeSet<String>=if raw_ids.is_empty(){cards.iter().map(|c|c.id.clone()).collect()}
-            else {raw_ids.iter().map(|id|Ok(pick(&cards,id)?.id.clone())).collect::<Result<_>>()?};
-        let mut sources=HashMap::new();let mut splits=HashMap::new();
-        let mut updated_ids=Vec::new();let (mut unchanged,mut unlinked,mut unavailable,mut unmatched)=(0usize,0usize,0usize,0usize);
-        for card in cards.iter().filter(|c|selected.contains(&c.id)){
-            if card.source_node_id.is_none() && card.source_excerpt_id.is_none(){unlinked+=1;continue;}
-            if !sources.contains_key(&card.study_set_id){sources.insert(card.study_set_id.clone(),Sources::load(tx,&card.study_set_id)?);}
-            let Some(mut updated)=sources[&card.study_set_id].derive(card)? else{unavailable+=1;continue;};
-            if !card.is_question_manually_edited.unwrap_or(false) && split_ordinal(&card.id).is_some() {
-                let key=(&card.study_set_id,&card.deck_name,card.source_node_id.as_deref(),
-                    if card.source_node_id.is_none(){card.source_excerpt_id.as_deref()}else{None});
-                let assignment=splits.entry(key).or_insert_with(||{
-                    let peers=cards.iter().filter(|c|c.study_set_id==card.study_set_id && c.deck_name==card.deck_name
-                        && split_ordinal(&c.id).is_some() && c.source_node_id==card.source_node_id
-                        && (c.source_node_id.is_some() || c.source_excerpt_id==card.source_excerpt_id)).collect::<Vec<_>>();
-                    split_assignments(&peers,&updated.cloze_markup)
-                });
-                let Some(&(g,i,count))=assignment.get(&card.id) else{unmatched+=1;continue;};
-                updated.question_mode=Mode::Cloze;updated.front_title=format!("{} ({i}/{count})",updated.front_title);
-                updated.cloze_markup=cloze_text(&updated.cloze_markup,ClozeText::Isolate(g));
-                updated.front_prompt=cloze_text(&updated.cloze_markup,ClozeText::Mask);
-            }
-            if &updated==card {unchanged+=1;continue;}
-            update_existing(tx,card,&updated)?;updated_ids.push(card.id.clone());
-        }
-        Ok(json!({"requestedCount":selected.len(),"updatedCount":updated_ids.len(),"updatedCardIDs":updated_ids,
-            "unchangedCount":unchanged,"skippedCount":unlinked+unavailable+unmatched,"missingCardCount":0,"unlinkedCardCount":unlinked,
-            "unavailableSourceCount":unavailable,"unmatchedSplitClozeCount":unmatched}))
-    })
-    }
 }

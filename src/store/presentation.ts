@@ -139,7 +139,7 @@ export async function requestPresentation(payload: unknown) {
       }
       deliver(request);
     };
-    if (route !== current) navigateThen(route, present);
+    if (route !== current) navigateThen(route, present, error => reject(error.message));
     else present();
     return;
   }

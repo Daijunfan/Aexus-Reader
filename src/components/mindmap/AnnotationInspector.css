@@ -1,0 +1,12 @@
+.mi-annotation .mi-heading strong { font-weight:600; }
+.mi-annotation .mi-group > .mi-field { margin-top:0; }
+.mi-annotation[data-kind=boundary] .mi-annotation-shape .mi-row > .mi-menu-select { width:112px; }
+.mi-annotation[data-kind=relationship] .mi-row > .mi-menu-select,
+.mi-annotation[data-kind=summary] .mi-row > .mi-menu-select { width:104px; }
+.mi-panel .mi-annotation-reset {
+  width:100%; height:26px; min-height:26px; margin-top:6px; padding:0 6px;
+}
+.mi-annotation-delete { padding:12px; }
+.mi-panel .mi-annotation-delete button {
+  width:100%; height:28px; min-height:28px; padding:0 6px; color:var(--status-danger,#bb3345);
+}

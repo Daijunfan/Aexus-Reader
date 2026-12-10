@@ -16,15 +16,12 @@ export async function navigator(c:SceneContext,tab:number|null) {
   await c.toggle(labels,tab!==null,"aria-expanded");
   if(tab===null) return;
   const panel=await c.region("readerSideDrawer",".ar-reader-nav");
-  const select=panel.querySelector<HTMLSelectElement>("select");
-  if(!select || !Array.from(select.options).some(o=>o.value===String(tab))) throw new Error("Reader navigation category unavailable");
-  if(select.value!==String(tab)){
-    select.value=String(tab);
-    select.dispatchEvent(new Event("change",{bubbles:true}));
-  }
-  await c.wait(()=>select.value===String(tab) && !!c.element(".ar-nav-list"),"selected reader navigation category");
+  const button=panel.querySelector<HTMLButtonElement>(`[data-reader-nav-tab="${tab}"]`);
+  if(!button) throw new Error("Reader navigation category unavailable");
+  if(button.getAttribute("aria-selected")!=="true") button.click();
+  await c.wait(()=>panel.dataset.readerNavIndex===String(tab)&&!!panel.querySelector(`[role="tabpanel"][data-nav-tab="${tab}"]`),"selected reader navigation category");
   if(tab===5) await c.wait(()=>{
-    const image=c.element(".ar-nav-thumb .ar-thumb-image img");
+    const image=panel.querySelector<HTMLImageElement>(".ar-page-preview .ar-thumb-image img");
     return image instanceof HTMLImageElement && image.complete && image.naturalWidth>0;
   },"decoded page thumbnail");
 }

@@ -300,11 +300,8 @@ pub(super) fn run(
             check_page(&doc, *page)?;
             rows.retain(|r| r.page_index == *page);
         }
-        return output.emit(&rows, || {
-            rows.iter()
-                .map(|n| format!("{}  P.{}  rev {}", n.id, n.page_index + 1, n.revision))
-                .collect::<Vec<_>>()
-                .join("\n")
+        return output.emit_rows(&rows, |n| {
+            format!("{}  P.{}  rev {}", n.id, n.page_index + 1, n.revision)
         });
     }
     let mut note = match &action {
@@ -333,7 +330,7 @@ pub(super) fn run(
                 .find(|n| n.source_excerpt_id.as_ref() == Some(&ex.id))
             {
                 anyhow::ensure!(
-                    expected.map_or(true, |r| r == note.revision),
+                    expected.is_none_or(|r| r == note.revision),
                     "note revision conflict"
                 );
                 return output.emit(note, || note.id.clone());
@@ -354,7 +351,7 @@ pub(super) fn run(
         Action::List { .. } | Action::Export { .. } => unreachable!(),
     };
     anyhow::ensure!(
-        expected.map_or(true, |r| r == note.revision),
+        expected.is_none_or(|r| r == note.revision),
         "note revision conflict: current {}",
         note.revision
     );
@@ -470,7 +467,7 @@ pub(super) fn run(
             };
             if let Some(note) = existing {
                 anyhow::ensure!(
-                    expected.map_or(true, |r| r == note.revision),
+                    expected.is_none_or(|r| r == note.revision),
                     "note revision conflict"
                 );
                 note

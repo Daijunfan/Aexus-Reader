@@ -23,24 +23,18 @@ fn checked_node(conn:&Connection,study_id:&str,node_id:&str,revision:i64)->Resul
     let (actual,book)=read_workbook(conn,study_id)?.context("工作簿尚未载入")?;
     ensure!(actual==revision,"revision conflict: expected {revision}, actual {actual}");
     let mut matched=None;
-    for sheet in &book.sheets{
-        let mut pending=vec![&sheet.root];pending.extend(&sheet.floating);
-        while let Some(topic)=pending.pop(){
-            if topic.id==node_id || legacy_id(topic)==Some(node_id) {
-                ensure!(matched.is_none(),"节点标识不唯一，请重新载入工作簿");
-                matched=Some(topic.clone());
-            }
-            pending.extend(&topic.children);
+    for (_,topic) in book.topics(){
+        if topic.id==node_id || legacy_id(topic)==Some(node_id) {
+            ensure!(matched.is_none(),"节点标识不唯一，请重新载入工作簿");
+            matched=Some(topic);
         }
     }
-    Ok((study,matched.context("节点已不在当前工作簿")?))
+    Ok((study,matched.context("节点已不在当前工作簿")?.clone()))
 }
 fn linked(conn:&Connection,study:&StudySet,topic:&Topic)->Result<Vec<Flashcard>>{
-    let mut q=conn.prepare("SELECT f.payload_json FROM flashcards f
+    super::query_payloads(conn, "SELECT f.payload_json FROM flashcards f
         WHERE f.study_set_id=?1 AND json_extract(f.payload_json,'$.sourceNodeID') IN (?2,?3)
-        ORDER BY f.due_at, f.rowid")?;
-    let rows=q.query_map(params![study.id,topic.id,legacy_id(topic)],|r|r.get::<_,String>(0))?;
-    let mut cards=vec![];for raw in rows{cards.push(serde_json::from_str(&raw?)?);}Ok(cards)
+        ORDER BY f.due_at, f.rowid", params![study.id,topic.id,legacy_id(topic)])
 }
 fn join(a:&str,b:&str,separator:&str)->String{
     [a,b].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(separator)

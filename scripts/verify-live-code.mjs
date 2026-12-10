@@ -40,7 +40,9 @@ async function selectLiteral(editor, literal, caretAtEnd = false) {
 export async function verifyLiveCode(page, readWorkbook) {
   const editor = page.locator('.lc-pane [data-livecode-editor="true"][role="textbox"][contenteditable="true"]');
   const mode = page.getByRole("combobox", {name: /^(脑图模式|Map mode)$/});
-  await mode.selectOption("code");
+  await page.locator('.mm-mode select:visible,.mm-mode-segments [data-map-mode-select="code"]:visible').waitFor({state:"visible"});
+  if (await mode.isVisible()) await mode.selectOption("code");
+  else await page.locator('.mm-mode-segments [data-map-mode-select="code"]').click();
   await editor.waitFor({state: "visible"});
   assert.equal(await editor.count(), 1);
   const before = await readWorkbook();

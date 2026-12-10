@@ -1,5 +1,6 @@
 import { useAexusStore } from "../../store/useAexusStore";
 import type { LiveReader } from "./readerLiveControls";
+import { readerZoomPreference } from "./readerZoom";
 
 export interface StatusViewport {
   pageIndex:number; zoomScale:number; displayMode:string; scrollFraction:number;
@@ -75,7 +76,7 @@ export function readMountedReaderStatus(host:HTMLElement,view:LiveReader|null,vi
       lineSpacing:numeric("reader.epub-line-spacing",1.5),paragraphSpacing:numeric("reader.epub-paragraph-spacing",.6),
       margin:numeric("reader.epub-margin",52),justified:boolean("reader.epub-justified",true)},
     viewport:viewportAnchor(view,viewport),mode:viewport?.displayMode??(view?.display==="spread"?"twoPage":view?.display==="single"?"singlePage":view?.display??setting("reader.display-mode","singlePage")),
-    zoom:view?.zoom??numeric("reader.zoom-scale",1),tool:view?.tool??setting("reader.tool-mode","selectText"),page:count?index+1:0,pageIndex:index,count,
+    zoom:view?.zoomPreference??readerZoomPreference(prefs),tool:view?.tool??setting("reader.tool-mode","selectText"),page:count?index+1:0,pageIndex:index,count,
     libraryVisible:!study&&visible(host,".doc-sidebar"),libraryEnabled:boolean("reader.library-visible",false),
     tabsVisible:mounted&&visible(host,".doc-ws-tabs,.study-doc-tabs"),tabsEnabled:boolean("reader.shows-tabs",true),
     sidebarVisible:mounted&&visible(root,".ar-reader-nav"),sidebarEnabled:root?.dataset.navigatorEnabled==="true",sidebarTab:configuredTab,

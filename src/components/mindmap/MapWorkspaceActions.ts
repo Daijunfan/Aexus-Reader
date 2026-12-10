@@ -90,6 +90,14 @@ function editable(element: Element | null) {
 // The scoped DOM keyboard capture and the hidden replay share this exact routing decision.
 function routeEscape(owner: Owner, host: HTMLElement): Receipt | null {
   const active = document.activeElement;
+  if (owner.composing() || active instanceof Element && active.closest('[data-composing="true"]')) return null;
+  const topicDetails = visible(host, '[data-map-topic-details][open]');
+  if (topicDetails) {
+    if (topicDetails.matches('[data-composing="true"]') || topicDetails.querySelector('[data-composing="true"]')) return null;
+    // The production dialog owns draft cancellation; never route through a canvas underneath it.
+    key(topicDetails, "Escape");
+    return {closed:() => !topicDetails.isConnected || !topicDetails.matches("[open]") || !topicDetails.getClientRects().length};
+  }
   const pitch = visible(host, ".mp-stage[open]");
   if (pitch) {
     const layer = visible(host,".mp-blackout") ?? visible(host,".mp-overview") ?? pitch;
@@ -271,6 +279,7 @@ function motionHost(owner:Owner) {
 }
 
 async function changeMotion(owner:Owner,latest:()=>Owner,request:LiveRequest,check:Check) {
+  ensure(!owner.host()?.querySelector('[data-map-topic-details][open]'), "Apply or cancel topic details before changing the canvas");
   const {observation:before,motion:clock}=motionHost(owner);
   const beforeHistory=snapshot(owner),sheet=sheetOf(owner),sid=sheet.id;
   const layoutOption=request.command==="mind.replay-layout-option";
@@ -378,7 +387,8 @@ export function useMapWorkspaceActions(owner: Owner) {
     const host = owner.host();
     if (!host) return;
     const onKey = (event: KeyboardEvent) => {
-      if (forwarded.has(event) || event.defaultPrevented || event.key !== "Escape" || event.isComposing ||
+      if (forwarded.has(event) || event.defaultPrevented || event.key !== "Escape" || event.isComposing || event.keyCode === 229 ||
+          latest.current.composing() || event.target instanceof Element && event.target.closest('[data-composing="true"]') ||
           event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || (scope && !scope.active())) return;
       const result = routeEscape(latest.current,host);
       if (!result) return;

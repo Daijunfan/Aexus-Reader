@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef } from "react";
+import { api } from "../../api/tauri";
 import { useLiveCommands } from "../../store/liveCommands";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { Sheet, Workbook } from "../../types/aexus";
 import type { StudyRecordScene } from "./StudyMapRecordEditor";
 import type { StudyGraphPanel } from "./StudyGraphOptions";
-import { findStudyMapSceneTarget, studyPanels, type StudyMapPanel } from "./StudyMapSceneTargets";
+import { eligibleStudyExcerptIDs, findStudyMapSceneTarget, studyPanels, type StudyMapPanel } from "./StudyMapSceneTargets";
 
 export { studyPanels } from "./StudyMapSceneTargets";
 interface Owner {
@@ -28,33 +29,44 @@ export function useStudyMapSnapshot(owner:Owner){
     if(!studyPanels.includes(scene))throw new Error("Unknown study map snapshot panel");
     const mode=scene.startsWith("outline-")?"outline":"map";
     const sheetID=sheet.id,book=start.book();
+    const {route,dbPath}=useAexusStore.getState();
     function check(){
       const app=useAexusStore.getState(),o=current.current;
-      if(req.signal?.aborted||!app.headlessHost||app.route.kind!=="study"||app.route.studySetId!==study||o.study!==study||
+      if(app.route!==route||app.dbPath!==dbPath||req.signal?.aborted||!app.headlessHost||app.route.kind!=="study"||app.route.studySetId!==study||o.study!==study||
          (req.studySetID&&req.studySetID!==study)||(req.args.studySetID&&req.args.studySetID!==study)||o.host()!==host||
          !measured(host)||o.sheet()?.id!==sheetID||o.book()!==book||(!discover&&o.inspectMode()!==mode))
         throw new Error("The active study, workbook, sheet or requested view changed");
+      return app;
     }
     check();
-    const target=findStudyMapSceneTarget(book,scene,sheetID);
-    if(!target)throw new Error("No worksheet in the active study has the records required for "+scene);
-    if(discover)return {scene,studySetID:study,...target};
-    if(target.sheetID!==sheetID||(req.args.sheetID&&req.args.sheetID!==sheetID)||(req.args.recordID&&req.args.recordID!==target.recordID))
-      throw new Error("The requested panel target no longer matches the active worksheet");
-    const {recordID,topicIDs}=target;
-    const query=()=>host.querySelector<HTMLElement>('[data-map-study-scene="'+scene+'"]');
-    const button=()=>host.querySelector<HTMLButtonElement>('[data-outline-open="'+scene+'"]');
-    const rows=()=>[...host.querySelectorAll<HTMLElement>(".mm-outline [role=treeitem][data-topic-id]")].filter(row=>row.dataset.sheetId===sheetID);
-    const rowFor=(id:string)=>rows().find(row=>row.dataset.topicId===id);
-    const marked=()=>rows().filter(row=>row.dataset.marked==="true"&&row.getAttribute("aria-selected")==="true");
-    const matchesRecord=(node:HTMLElement)=>!recordID||(node.dataset.mapRecord??node.dataset.ownerId)===recordID;
-    const matchesSelection=()=>!topicIDs||(marked().length===topicIDs.length&&topicIDs.every(id=>marked().some(row=>row.dataset.topicId===id)));
-    const deadline=performance.now()+6500;
-    async function wait<T>(read:()=>T|undefined|null|false):Promise<T>{
-      for(;;){check();const result=read();if(result)return result;if(performance.now()>=deadline)throw new Error("Study panel did not become ready: "+scene);
-        await new Promise(resolve=>setTimeout(resolve,16));}
-    }
     return (async()=>{
+      let excerptIDs:Set<string>|undefined;
+      if(scene==="mindmap-node-editor"){
+        const catalog=await api.studyExcerptCatalog(study);
+        const {studySets,documents}=check();
+        if(catalog.studySetID!==study)throw new Error("The excerpt catalog belongs to a different study");
+        const liveStudy=studySets.find(item=>item.id===study&&!item.isTrashed);
+        if(!liveStudy)throw new Error("The study is no longer available");
+        excerptIDs=eligibleStudyExcerptIDs(liveStudy,documents,catalog.excerpts);
+      }
+      const target=findStudyMapSceneTarget(book,scene,sheetID,excerptIDs);
+      if(!target)throw new Error("No worksheet in the active study has the records required for "+scene);
+      if(discover)return {scene,studySetID:study,...target};
+      if(target.sheetID!==sheetID||(req.args.sheetID&&req.args.sheetID!==sheetID)||(req.args.recordID&&req.args.recordID!==target.recordID))
+        throw new Error("The requested panel target no longer matches the active worksheet");
+      const {recordID,topicIDs}=target;
+      const query=()=>host.querySelector<HTMLElement>('[data-map-study-scene="'+scene+'"]');
+      const button=()=>host.querySelector<HTMLButtonElement>('[data-outline-open="'+scene+'"]');
+      const rows=()=>[...host.querySelectorAll<HTMLElement>(".mm-outline [role=treeitem][data-topic-id]")].filter(row=>row.dataset.sheetId===sheetID);
+      const rowFor=(id:string)=>rows().find(row=>row.dataset.topicId===id);
+      const marked=()=>rows().filter(row=>row.dataset.marked==="true"&&row.getAttribute("aria-selected")==="true");
+      const matchesRecord=(node:HTMLElement)=>!recordID||(node.dataset.mapRecord??node.dataset.ownerId)===recordID;
+      const matchesSelection=()=>!topicIDs||(marked().length===topicIDs.length&&topicIDs.every(id=>marked().some(row=>row.dataset.topicId===id)));
+      const deadline=performance.now()+6500;
+      async function wait<T>(read:()=>T|undefined|null|false):Promise<T>{
+        for(;;){check();const result=read();if(result)return result;if(performance.now()>=deadline)throw new Error("Study panel did not become ready: "+scene);
+          await new Promise(resolve=>setTimeout(resolve,16));}
+      }
       if(host.querySelector("[data-workbook-editing=true],.gs-editor,.mm-tree-text input"))throw new Error("The study map has an active draft");
       const existing=query(),ready=existing&&measured(existing)&&matchesRecord(existing)&&matchesSelection();
       if(!ready){

@@ -2,63 +2,44 @@ import { useMemo, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { api } from "../../api/tauri";
 import { useAexusStore } from "../../store/useAexusStore";
-import { HIGHLIGHT_PALETTE, type Flashcard, type Topic } from "../../types/aexus";
+import type { Flashcard } from "../../types/aexus";
+import { entries } from "../mindmap/workbookEditing";
+import { questionModes as modeNames } from "./ReviewQueueState";
 import { splitClozes, useResource, type Translate } from "./ReviewContent";
+import { CardColors, ClozeKeyword } from "./ReviewPanels";
 
 export type DeckAction = "generate" | "newCard" | "rename";
 export interface ReviewChange {studyID:string;deck:string;count:number;cardID?:string}
 interface Props {
   action:DeckAction; initial:string|null; initialDeck:string; cards:Flashcard[]; pending:boolean; t:Translate;
+  onCancel?: () => void;
   run:(operation:()=>Promise<ReviewChange>)=>Promise<void>;
 }
 
-const modeNames = {
-  cloze:["挖空","Cloze"], titleToContent:["标题到内容","Title to content"],
-  frontBack:["正反面","Front and back"], excerptToComment:["摘录到批注","Excerpt to comment"],
-} as const;
-
-function branchList(roots:Topic[]) {
-  const pending=roots.slice().reverse(),items:{id:string;title:string}[]=[];
-  while(pending.length) {
-    const node=pending.pop()!;
-    if(node.title.trim()) items.push({id:node.id,title:node.title});
-    for(let i=node.children.length-1;i>=0;i--) pending.push(node.children[i]);
-  }
-  return items;
-}
-
-export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,run}:Props) {
-  const sets=useAexusStore(s=>s.studySets).filter(s=>!s.isTrashed);
+export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,run,onCancel}:Props) {
+  const librarySets=useAexusStore(s=>s.studySets);
+  const sets=useMemo(()=>librarySets.filter(s=>!s.isTrashed),[librarySets]);
   const [scope,setScope]=useState(initial??sets[0]?.id??"");
   const queriedCards=useResource(useMemo(()=>action==="rename"&&scope&&scope!==initial?()=>api.listFlashcards(scope,false):null,[action,initial,scope]));
-  const scopedCards=scope===initial?cards.filter(c=>c.studySetID===scope):queriedCards?.data??[];
-  const available=[...new Set(scopedCards.map(c=>c.deckName))].sort((a,b)=>a.localeCompare(b));
+  const available=useMemo(()=>{
+    if(action!=="rename") return [];
+    const scoped=scope===initial?cards.filter(c=>c.studySetID===scope):queriedCards?.data??[];
+    return [...new Set(scoped.map(c=>c.deckName))].sort((a,b)=>a.localeCompare(b));
+  },[action,scope,initial,cards,queriedCards]);
   const [oldDeck,setOldDeck]=useState(()=>available.includes(initialDeck)?initialDeck:available[0]??"");
   const selectedDeck=available.includes(oldDeck)?oldDeck:available[0]??"";
-  const [deck,setDeck]=useState(()=>action==="rename"?oldDeck:initialDeck||sets.find(s=>s.id===scope)?.title||"");
+  const [deck,setDeck]=useState(()=>action==="rename"?"":initialDeck||sets.find(s=>s.id===scope)?.title||"");
   const [mode,setMode]=useState<Flashcard["questionMode"]>(action==="generate"?"titleToContent":"cloze");
-  const [branch,setBranch]=useState(""),[marked,setMarked]=useState(false),[split,setSplit]=useState(true);
+  const [branch,setBranch]=useState(""),[marked,setMarked]=useState(false),[split,setSplit]=useState(false);
   const [title,setTitle]=useState(""),[prompt,setPrompt]=useState(""),[back,setBack]=useState("");
-  const [markup,setMarkup]=useState(""),[word,setWord]=useState(""),[color,setColor]=useState(7),[error,setError]=useState("");
+  const [markup,setMarkup]=useState(""),[color,setColor]=useState(7);
   const workbook=useResource(useMemo(()=>action==="generate"&&scope?()=>api.getStudyWorkbook(scope):null,[scope,action]));
-  const branches=useMemo(()=>workbook?.data?branchList(workbook.data.workbook.sheets.flatMap(s=>[s.root,...s.floating])):[],[workbook]);
+  const branches=useMemo(()=>workbook?.data?.workbook.sheets.flatMap(sheet=>
+    entries(sheet).map(row=>row.topic).filter(topic=>topic.title.trim()))??[],[workbook]);
   function chooseScope(id:string) {
-    setScope(id);setBranch("");setError("");
-    const first=id===initial?cards.find(c=>c.studySetID===id)?.deckName??"":"";
-    setOldDeck(first);setDeck(action==="rename"?first:sets.find(s=>s.id===id)?.title??"");
-  }
-  function wrap() {
-    const needle=word.trim(),source=markup||back;
-    const parts=splitClozes(source);
-    if(!needle||/[{}\r\n]/.test(needle)){setError(t("请输入不含花括号或换行的关键词","Enter a term without braces or line breaks"));return;}
-    const used=new Set(parts.flatMap(p=>p.group===undefined?[]:[p.group]));
-    let group=1;while(used.has(group)&&group<=999)group++;
-    if(group>999){setError(t("挖空组已满","All cloze groups are in use"));return;}
-    const marker="{{c"+group+"::"+needle+"}}";
-    const chunks=source.split(/(\{\{[^{}]*\}\}|==[^=\r\n]+==|<span\b[^>]*>[\s\S]*?<\/span\s*>)/gi);
-    const i=chunks.findIndex((part,index)=>index%2===0&&part.includes(needle));
-    if(i<0){setError(t("正文中没有未标记的匹配词","No unmarked occurrence in the text"));return;}
-    chunks[i]=chunks[i].replace(needle,()=>marker);setMarkup(chunks.join(""));setWord("");setError("");
+    setScope(id);setBranch("");
+    setOldDeck(id===initial?cards.find(c=>c.studySetID===id)?.deckName??"":"");
+    setDeck(action==="rename"?"":sets.find(s=>s.id===id)?.title??"");
   }
   const isGenerate=action==="generate",isNew=action==="newCard";
   const createsDefault=isNew&&!sets.length;
@@ -85,29 +66,39 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
       return {studyID:card.studySetID,deck:card.deckName,count:1,cardID:card.id};
     });
   }
-  return <form onSubmit={submit} data-review-deck-action={action}>
+  const scopeSelect = <label>{t("来源学习集","Study set")}<select aria-label={t("来源学习集","Study set")} value={scope} onChange={e=>chooseScope(e.target.value)}>
+    {!sets.length && <option value="">{t("默认学习集","Default study set")}</option>}
+    {sets.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select></label>;
+  const sourceError = workbook?.error || queriedCards?.error;
+  return <form className="rv-form-fields" onSubmit={submit} data-review-deck-action={action}>
     <fieldset disabled={pending}>
-      {(isGenerate||sets.length>1||!scope) && <label>{t("来源学习集","Study set")}<select value={scope} onChange={e=>chooseScope(e.target.value)}>
-        {!sets.length && <option value="">{t("默认学习集","Default study set")}</option>}
-        {sets.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select></label>}
-      {action==="rename" && <label>{t("复习卡片组","Review deck")}<select value={selectedDeck} onChange={e=>{setOldDeck(e.target.value);setDeck(e.target.value);}}>
-        {available.map(name=><option key={name}>{name}</option>)}</select></label>}
-      <label>{action==="rename"?t("新名称","New name"):t("目标复习卡片组名称","Destination deck")}<input value={deck} autoComplete="off" onChange={e=>setDeck(e.target.value)}/></label>
-      {isGenerate && <label>{t("限定脑图分支","Limit to branch")}<select value={branch} onChange={e=>setBranch(e.target.value)}>
+      {isGenerate ? scopeSelect : (sets.length>1 || (action==="rename" && available.length>1)) &&
+        <details className="rv-ownership"><summary tabIndex={0} title={t("选择来源学习集及卡片组","Choose study set and deck")}>{action==="rename"?selectedDeck:sets.find(s=>s.id===scope)?.title} ▾</summary>
+          <div>{scopeSelect}{action==="rename" && <label>{t("复习卡片组","Review deck")}<select value={selectedDeck} onChange={e=>{setOldDeck(e.target.value);setDeck("");}}>
+            {available.map(name=><option key={name}>{name}</option>)}</select></label>}</div></details>}
+      <label>{isGenerate && t("目标复习卡片组名称","Destination deck")}
+        <input aria-label={action==="rename"?t("新名称","New name"):t("目标复习卡片组名称","Destination deck")}
+          placeholder={action==="rename"?t("请输入新的复习卡片组名称","Enter the new deck name"):t("所属复习卡片组名称","Deck name")}
+          value={deck} autoComplete="off" onChange={e=>setDeck(e.target.value)}/></label>
+      {isGenerate && <><label>{t("限定脑图分支（可选）","Limit to branch (optional)")}<select value={branch} onChange={e=>setBranch(e.target.value)}>
         <option value="">{t("整套学习集全部节点与摘录","All study nodes and excerpts")}</option>
-        {branches.map(n=><option value={n.id} key={n.id}>{n.title}</option>)}</select></label>}
-      {(isGenerate||isNew) && <label>{t("制卡模板","Question type")}<select value={mode} onChange={e=>setMode(e.target.value as Flashcard["questionMode"])}>
-        {(Object.keys(modeNames) as Flashcard["questionMode"][]).filter(m=>isGenerate||m!=="excerptToComment").map(m=><option key={m} value={m}>{t(modeNames[m][0],modeNames[m][1])}</option>)}</select></label>}
-      {isGenerate && <><label><input type="checkbox" checked={marked} onChange={e=>setMarked(e.target.checked)}/>{t("仅导入含挖空或重点标记的卡片","Only clozes or marked sources")}</label>
-        <label><input type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/>{t("多组挖空自动拆分为独立子卡片","Split cloze groups into separate cards")}</label></>}
-      {isNew && <><label>{t("卡片正面标题","Front title")}<input value={title} onChange={e=>setTitle(e.target.value)}/></label>
-        {mode==="cloze"?<><label>{t("挖空正文","Cloze text")}<textarea rows={3} value={markup} onChange={e=>setMarkup(e.target.value)}/></label>
-          <label>{t("关键词","Keyword")}<span><input value={word} onChange={e=>setWord(e.target.value)}/><button type="button" disabled={!word.trim()} onClick={wrap}>{t("挖空","Make cloze")}</button></span></label></>:
-          <label>{t("正面问题","Front question")}<textarea rows={2} value={prompt} onChange={e=>setPrompt(e.target.value)}/></label>}
-        <label>{t("背面答案","Back answer")}<textarea rows={3} value={back} onChange={e=>setBack(e.target.value)}/></label>
-        <div className="rv-color-choices" role="group" aria-label={t("卡片标色","Card color")}>{HIGHLIGHT_PALETTE.map(s=><button key={s.index} type="button" aria-label={t(s.name,"Color "+(s.index+1))} aria-pressed={color===s.index} style={{background:s.base}} onClick={()=>setColor(s.index)}/>)}</div></>}
-      {(error||workbook?.error||queriedCards?.error) && <p role="alert">{error||workbook?.error||queriedCards?.error}</p>}
-      <button className="rv-primary" disabled={!valid||pending}>{action==="rename"?t("保存新名称","Rename deck"):isNew?t("创建卡片","Create card"):t("生成卡片","Generate cards")}</button>
+        {branches.map(n=><option value={n.id} key={n.id}>{n.title}</option>)}</select></label>
+        <label>{t("普通卡片制卡模板","Card template")}<select value={mode} onChange={e=>setMode(e.target.value as Flashcard["questionMode"])}>
+          {(Object.keys(modeNames) as Flashcard["questionMode"][]).map(m=><option key={m} value={m}>{t(modeNames[m][0],modeNames[m][1])}</option>)}</select></label>
+        <div className="rv-checks"><label><input type="checkbox" checked={marked} onChange={e=>setMarked(e.target.checked)}/>{t("只导入含挖空或重点标记的卡片","Only clozes or marked sources")}</label>
+          <label><input type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/>{t("多组挖空自动拆分为独立子卡片","Split cloze groups into separate cards")}</label></div></>}
+      {isNew && <><div className="rv-modes" role="group" aria-label={t("制卡模板","Question type")}>
+        {([["cloze",t("挖空填空","Cloze")],["frontBack",t("正反闪卡","Front/back")],["titleToContent",t("标题问答","Title Q&A")]] as const).map(([m,label])=>
+          <button type="button" key={m} aria-pressed={m===mode} onClick={()=>setMode(m)}>{label}</button>)}</div>
+        <input aria-label={t("卡片正面标题","Front title")} placeholder={t("卡片正面（问题或概念标题）","Front title (question or concept)")} value={title} onChange={e=>setTitle(e.target.value)}/>
+        {mode==="cloze" ? <><ClozeKeyword source={markup||back} apply={setMarkup} t={t}/>
+          <textarea className="rv-cloze-text" aria-label={t("挖空正文","Cloze text")} placeholder={t("挖空语法：{{c1::答案::提示}}","Cloze syntax: {{c1::answer::hint}}")} value={markup} onChange={e=>setMarkup(e.target.value)}/></> :
+          <textarea className="rv-front-text" aria-label={t("正面问题","Front question")} placeholder={t("正面提问正文（可选，留空使用标题）","Question (optional if the title is filled)")} value={prompt} onChange={e=>setPrompt(e.target.value)}/>}
+        <textarea className="rv-back-text" aria-label={t("背面答案","Back answer")} placeholder={t("输入背面完整答案、公式推导或批注…","Enter the full answer, derivation or notes…")} value={back} onChange={e=>setBack(e.target.value)}/>
+        <CardColors value={color} change={setColor} t={t}/></>}
+      {sourceError && <p role="alert">{sourceError}</p>}
+      <footer className="rv-form-footer">{onCancel && <button type="button" onClick={onCancel}>{t("取消","Cancel")}</button>}
+        <button className="rv-primary" disabled={!valid||pending}>{action==="rename"?t("确定","Rename"):isNew?t("创建卡片","Create card"):t("添加到复习卡片组","Add to review deck")}</button></footer>
     </fieldset>
   </form>;
 }

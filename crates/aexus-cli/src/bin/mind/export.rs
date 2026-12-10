@@ -1,9 +1,12 @@
+use super::output::OutputTarget;
 use aexus_mind::{
-    svg_export::export_workbook_sheet_layer_svg, layout::compute_sheet_layout_with_resources, serialize_live_code,
+    svg_export::{escape_xml as xml, export_workbook_sheet_layer_svg},
+    layout::compute_sheet_layout_with_resources, serialize_live_code,
     write_xmind_bytes, LiveCodeFormat, Sheet, SvgExportOptions, Workbook,
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::borrow::Cow;
+use std::path::Path;
 
 #[path = "export_text.rs"]
 mod export_text;
@@ -78,6 +81,23 @@ fn scope<'a>(book: &'a Workbook, index: usize, options: &Options<'_>) -> Result<
     Ok(Cow::Owned(scoped))
 }
 
+/// Publish file exports through the shared destination policy. XMind can stream
+/// the already-scoped workbook; byte-oriented formats retain their existing codec.
+pub(super) fn write(
+    book: &Workbook,
+    index: usize,
+    options: Options<'_>,
+    target: OutputTarget,
+    path: &Path,
+) -> Result<()> {
+    if options.format.trim().eq_ignore_ascii_case("xmind") {
+        let book = scope(book, index, &options)?;
+        target.write_xmind(path, book.as_ref())
+    } else {
+        target.write(path, &export(book, index, options)?)
+    }
+}
+
 pub(super) fn export(book: &Workbook, index: usize, options: Options<'_>) -> Result<Vec<u8>> {
     let book = scope(book, index, &options)?;
     let first = &book.sheets[0];
@@ -109,16 +129,6 @@ pub(super) fn export(book: &Workbook, index: usize, options: Options<'_>) -> Res
         }
         other => bail!("unsupported output format: {other}"),
     })
-}
-
-fn xml(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
-        .collect::<String>()
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 struct Page {
@@ -265,6 +275,36 @@ mod tests {
         assert_eq!(one.metadata["activeSheetId"], book.sheets[1].id);
         assert_eq!(book.metadata["activeSheetId"], first);
     }
+    #[test]
+    fn streamed_xmind_file_preserves_the_selected_branch_scope() -> Result<()> {
+        let selected = Sheet::blank_mind_map("Selected", "Selected root");
+        let branch_id = selected.root.children[0].id.clone();
+        let mut book = Workbook::new(vec![Sheet::new("Other", Topic::new("Other root")), selected]);
+        book.resources.insert("resources/image.png".into(), "AQID".into());
+        book.metadata.insert("activeSheetId".into(), serde_json::json!(book.sheets[0].id));
+        let scoped_options = || Options {
+            format: "xmind",
+            dark: false,
+            transparent: false,
+            scale: 1.,
+            all_sheets: false,
+            render_code: false,
+            branch: Some(branch_id.as_str()),
+        };
+        let expected = aexus_mind::read_xmind_bytes(&export(&book, 1, scoped_options())?)?;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("branch.xmind");
+
+        write(&book, 1, scoped_options(), OutputTarget::New, &path)?;
+
+        let actual = aexus_mind::read_xmind_file(&path)?;
+        assert_eq!(actual, expected);
+        assert_eq!(actual.sheets.len(), 1);
+        assert_eq!(actual.sheets[0].root.id, branch_id);
+        assert_eq!(actual.resources, book.resources);
+        Ok(())
+    }
+
     #[test]
     fn pdf_has_one_page_per_sheet_in_authored_order() {
         let book = Workbook::new(vec![

@@ -1,17 +1,24 @@
 pub mod backup;
 pub mod db;
+pub mod document_folds;
 pub mod document_ops;
 pub mod epub_engine;
+pub mod excerpt;
 pub mod exporters;
+pub mod fold_export;
 pub mod anki_import;
 pub mod import;
+mod media_paths;
 pub mod models;
 pub mod ocr;
 pub mod pdf_engine;
 pub mod preferences;
 pub mod presentation;
+pub mod process_memory;
+pub mod reader;
 pub mod search;
 pub mod showcase;
+pub mod toc;
 pub mod tokens;
 pub mod versions;
 

@@ -128,11 +128,11 @@ fn recover(journal: &Path, targets: [&Path; 2]) -> Result<()> {
         clear_journal(journal)?;
         return Ok(());
     }
-    for i in 0..2 {
+    for (i, observed) in current.iter().enumerate() {
         ensure!(
-            current[i].is_none()
-                || current[i] == state.previous[i]
-                || current[i].as_deref() == Some(state.next[i].as_str()),
+            observed.is_none()
+                || observed == &state.previous[i]
+                || observed.as_deref() == Some(state.next[i].as_str()),
             "snapshot target changed independently; preserved recovery files at {}",
             journal.display()
         );
@@ -339,7 +339,7 @@ pub(crate) fn validate_capture_chrome(geometry: &Value) -> Result<()> {
         let id = item["identifier"].as_str().context("missing native identifier")?;
         let role = native_role(id).with_context(|| format!("unknown native identifier {id}"))?;
         ensure!(ids.insert(id) && item["role"] == role && item["label"].is_string(), "invalid or duplicate native element {id}");
-        ensure!(item.get("id").map_or(true, |alias| alias == id), "conflicting native id for {id}");
+        ensure!(item.get("id").is_none_or(|alias| alias == id), "conflicting native id for {id}");
         let mut occurrences = all.iter().filter(|el| el["identifier"] == id || el["id"] == id);
         ensure!(occurrences.next() == Some(item) && occurrences.next().is_none(),
             "native element {id} missing, duplicated or inconsistent in merged bounds");

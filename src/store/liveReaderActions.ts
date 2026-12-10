@@ -2,8 +2,8 @@ import type { CodableRect } from "../types/aexus";
 import { getStandaloneReaderTabIDs, closeBackgroundStandaloneReaderTab } from "../components/reader/DirectReaderControls";
 import { joinedSourceRects } from "../components/reader/readerSourceJump";
 import { studySession } from "../components/mindmap/WorkbookSession";
-import { hasLiveCodeDraft } from "../components/mindmap/LiveCodeSplit";
-import { hasStudyCardDraft } from "../components/study/StudyCards";
+import { hasLiveCodeDraft } from "../components/mindmap/LiveCodeDrafts";
+import { hasStudyCardDraft } from "../components/study/StudyCardModel";
 import type { LiveRequest, LiveResult } from "./liveCommands";
 import { useAexusStore, type AppRoute } from "./useAexusStore";
 

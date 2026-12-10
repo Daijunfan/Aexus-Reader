@@ -1,4 +1,5 @@
 use super::*;
+use aexus_core::document_ops::remap::{map_page, mapped, move_references, reorder_references};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -51,150 +52,6 @@ fn positions(ids: &[uuid::Uuid], args: &Args) -> Result<Vec<usize>> {
             Ok(page)
         })
         .collect()
-}
-
-fn mapped(page: i64, inverse: &[usize]) -> Result<usize> {
-    usize::try_from(page)
-        .ok()
-        .and_then(|i| inverse.get(i).copied())
-        .ok_or_else(|| anyhow!("stored anchor points outside the old page order: {page}"))
-}
-
-fn map_page(value: &mut Value, inverse: &[usize]) -> Result<()> {
-    if !value.is_null() {
-        *value = json!(mapped(
-            value
-                .as_i64()
-                .ok_or_else(|| anyhow!("invalid stored page index"))?,
-            inverse
-        )?);
-    }
-    Ok(())
-}
-
-// The workbook stores both old documentID/pageIndex keys and v4 aexus-prefixed keys.
-// Merged topics retain individual source objects. Only change anchors owned by this document.
-fn move_references(value: &mut Value, doc: Option<&str>, inverse: &[usize]) -> Result<()> {
-    match value {
-        Value::Object(obj) => {
-            let applies = |key: &str| {
-                doc.map_or(true, |id| {
-                    obj.get(key)
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.eq_ignore_ascii_case(id))
-                })
-            };
-            let regular = applies("documentID");
-            let prefixed = applies("aexusDocumentID");
-            let source = doc.is_some() && applies("sourceDocumentID");
-            let margin = doc.is_some() && applies("aexus.margin.documentID");
-            for (key, change) in [
-                ("pageIndex", regular),
-                ("aexusPageIndex", prefixed),
-                ("sourcePageIndex", source),
-                ("aexus.margin.pageIndex", margin),
-            ] {
-                if change {
-                    if let Some(page) = obj.get_mut(key) {
-                        map_page(page, inverse)?;
-                    }
-                }
-            }
-            for child in obj.values_mut() {
-                move_references(child, doc, inverse)?;
-            }
-        }
-        Value::Array(items) => {
-            for child in items {
-                move_references(child, doc, inverse)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn move_preferences(conn: &Connection, id: &str, inverse: &[usize]) -> Result<()> {
-    let prefix = format!("bookmark_note.{id}.");
-    let mut query = conn.prepare(
-        "SELECT key,value FROM app_kv WHERE substr(key,1,length(?1))=?1 OR key IN (?2,?3)",
-    )?;
-    let rows = query
-        .query_map(
-            params![
-                prefix,
-                format!("custom_toc.{id}"),
-                format!("virtual_toc.v1.{id}")
-            ],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut notes = Vec::new();
-    for (key, payload) in rows {
-        if let Some(index) = key.strip_prefix(&prefix) {
-            let previous = index.parse::<i64>()?;
-            let next = mapped(previous, inverse)?;
-            if next as i64 != previous {
-                conn.execute("DELETE FROM app_kv WHERE key=?1", [&key])?;
-                notes.push((format!("{prefix}{next}"), payload));
-            }
-        } else {
-            let mut items: Value = serde_json::from_str(&payload)?;
-            move_references(&mut items, None, inverse)?;
-            if serde_json::from_str::<Value>(&payload)? != items {
-                conn.execute(
-                    "UPDATE app_kv SET value=?2 WHERE key=?1",
-                    params![key, items.to_string()],
-                )?;
-            }
-        }
-    }
-    for (key, text) in notes {
-        conn.execute(
-            "INSERT INTO app_kv(key,value) VALUES(?1,?2)",
-            params![key, text],
-        )?;
-    }
-    Ok(())
-}
-
-fn move_graph(conn: &Connection, id: &str, inverse: &[usize]) -> Result<()> {
-    for (table, key) in [
-        ("study_mind_maps", "study_set_id"),
-        ("mindmap_nodes", "id"),
-        ("flashcards", "id"),
-    ] {
-        // instr filters candidates without interpreting user text as a SQL pattern.
-        let mut query = conn.prepare(&format!(
-            "SELECT {key},payload_json FROM {table} WHERE instr(lower(payload_json),lower(?1))>0"
-        ))?;
-        let rows = query.query_map([id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
-        let mut updates = Vec::new();
-        for row in rows {
-            let (key, payload) = row?;
-            let before: Value = serde_json::from_str(&payload)?;
-            let mut after = before.clone();
-            move_references(&mut after, Some(id), inverse)?;
-            if before != after {
-                updates.push((key, after));
-            }
-        }
-        drop(query);
-        let revision = if table == "study_mind_maps" {
-            ", revision=revision+1"
-        } else {
-            ""
-        };
-        for (row, after) in updates {
-            conn.execute(
-                &format!("UPDATE {table} SET payload_json=?2{revision} WHERE {key}=?1"),
-                params![row, after.to_string()],
-            )?;
-        }
-    }
-    Ok(())
 }
 
 fn move_rows(conn: &Connection, id: &str, inverse: &[usize]) -> Result<()> {
@@ -283,8 +140,7 @@ fn move_rows(conn: &Connection, id: &str, inverse: &[usize]) -> Result<()> {
         }
     }
     conn.execute_batch("DROP TABLE reorg_text; DROP TABLE reorg_positions")?;
-    move_graph(conn, id, inverse)?;
-    move_preferences(conn, id, inverse)
+    reorder_references(conn, id, inverse)
 }
 
 pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()> {

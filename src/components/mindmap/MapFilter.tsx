@@ -69,14 +69,29 @@ export function matches(n:Topic,c:Criteria,excerpts:ReturnType<typeof excerptInd
   return !c.withCloze || /\{\{c/i.test(n.title+"\n"+n.notes+"\n"+(primary?.text??"")) || !!primary?.clozeSpans?.length;
 }
 
-export function useMapFilter(sheet:Sheet|undefined,studySetId:string|undefined,open:boolean) {
-  const [criteria,setCriteria]=useState<Criteria>(empty);
+function hasConditions(criteria:Criteria) {
+  return Boolean(criteria.tags.length||criteria.documents.length||criteria.colors.length||criteria.withCloze||criteria.withComments);
+}
+
+export function useMapFilter(sheet:Sheet|undefined,studySetId:string|undefined,open:boolean,onActivate?:()=>void) {
+  const [criteria,updateCriteria]=useState<Criteria>(empty),[enabled,updateEnabled]=useState(false);
+  function setEnabled(next:boolean) {
+    if(next&&hasConditions(criteria))onActivate?.();
+    updateEnabled(next);
+  }
+  function setCriteria(next:Criteria|((previous:Criteria)=>Criteria)) {
+    const updated=typeof next==="function"?next(criteria):next;
+    if(hasConditions(updated))onActivate?.();
+    updateCriteria(updated);updateEnabled(true);
+  }
+  const reset=()=>{updateCriteria(empty);setEnabled(false);};
   const [snapshot,setSnapshot]=useState<{study?:string;excerpts:Excerpt[]}>({excerpts:[]});
   const [loading,setLoading]=useState(false),[error,setError]=useState(""),[revision,retry]=useState(0);
   const docs=useAexusStore(s=>s.documents),sets=useAexusStore(s=>s.studySets);
-  const active=Boolean(criteria.tags.length||criteria.documents.length||criteria.colors.length||criteria.withCloze||criteria.withComments);
+  const hasCriteria=hasConditions(criteria);
+  const active=enabled&&hasCriteria;
   const fetchSources=!!studySetId&&(open||active);
-  useEffect(()=>{setCriteria(empty);setError("");},[studySetId]);
+  useEffect(()=>{updateCriteria(empty);setEnabled(false);setError("");},[studySetId]);
   useEffect(()=>{
     if(!fetchSources){setLoading(false);return;}
     let current=true;setLoading(true);setError("");
@@ -85,13 +100,37 @@ export function useMapFilter(sheet:Sheet|undefined,studySetId:string|undefined,o
     return ()=>{current=false;};
   },[studySetId,fetchSources,sheet,revision]);
   const index=useMemo(()=>excerptIndex(snapshot.study===studySetId?snapshot.excerpts:[]),[snapshot,studySetId]);
+  const matchesTopic=(topic:Topic)=>matches(topic,criteria,index);
+  const disable=()=>setEnabled(false);
+  function disableForEditing(topicID:string,latestSheet:Sheet):boolean {
+    if(!active||topicID===latestSheet.root.id)return false;
+    const topic=collect(latestSheet).all.find(candidate=>candidate.id===topicID);
+    if(!topic)return false;
+    // Native displayedSheet retains ancestors of matching descendants as well as matches themselves.
+    const pending=[topic],seen=new Set<string>();
+    while(pending.length){
+      const candidate=pending.pop();if(!candidate||seen.has(candidate.id))continue;
+      seen.add(candidate.id);if(matchesTopic(candidate))return false;
+      pending.push(...candidate.children);
+    }
+    disable();return true;
+  }
   const {all,visible}=useMemo(()=>collect(sheet),[sheet]);
   const tags=useMemo(()=>{
     const totals=new Map<string,number>();
     for(const t of all)for(const tag of new Set(t.labels.map(normTag).filter(Boolean)))totals.set(tag,(totals.get(tag)??0)+1);
     return [...totals].sort(([a,ac],[b,bc])=>bc-ac||a.localeCompare(b,undefined,{numeric:true}));
   },[all]);
-  const ids=useMemo(()=>active?new Set(visible.filter(n=>matches(n,criteria,index)).map(n=>n.id)):null,[active,visible,criteria,index]);
+  const ids=useMemo(()=>{
+    if(!active||!sheet)return null;
+    const retained=new Set<string>([sheet.root.id]);
+    // Reverse preorder keeps every matching topic and its ancestors, including collapsed branches.
+    for(let position=all.length-1;position>=0;position--){
+      const topic=all[position];
+      if(matches(topic,criteria,index)||topic.children.some(child=>retained.has(child.id)))retained.add(topic.id);
+    }
+    return retained;
+  },[active,sheet,all,criteria,index]);
   const mounted=useMemo(()=>{
     const set=sets.find(s=>s.id===studySetId);
     const linked=new Set((set?.documentIDs??[]).map(key));
@@ -104,7 +143,7 @@ export function useMapFilter(sheet:Sheet|undefined,studySetId:string|undefined,o
     }
     return docs.filter(d=>linked.has(key(d.id))&&!d.isTrashed);
   },[sets,docs,studySetId,all]);
-  return {criteria,setCriteria,active,ids,tags,mounted,count:ids?.size??visible.length,loading,error,retry:()=>retry(v=>v+1),reset:()=>setCriteria(empty)};
+  return {criteria,setCriteria,enabled,setEnabled,hasCriteria,active,ids,tags,mounted,count:ids?.size??visible.length,loading,error,retry:()=>retry(v=>v+1),reset,disable,matchesTopic,disableForEditing};
 }
 type Filter=ReturnType<typeof useMapFilter>;
 export function MapFilter({filter:f,onClose,studyScene=false}:{filter:Filter;onClose:()=>void;studyScene?:boolean}){
@@ -129,8 +168,9 @@ export function MapFilter({filter:f,onClose,studyScene=false}:{filter:Filter;onC
   }
   return <div ref={ref} id="map-filter-panel" data-map-study-scene={studyScene?"mindmap-filter-panel":undefined} aria-busy={f.loading} role="dialog" tabIndex={-1} aria-label={tr("筛选","Filters")} className="gs-filter"
     onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();onClose();}}}>
-    <header><strong>{tr("筛选","Filters")}</strong><button type="button" onClick={f.reset} disabled={!f.active}>{tr("重置","Reset")}</button></header>
+    <header><strong>{tr("筛选","Filters")}</strong><button type="button" onClick={f.reset} disabled={!f.hasCriteria}>{tr("重置","Reset")}</button></header>
     <div className="gs-filter-body">
+      {studyScene&&f.hasCriteria&&row(tr("仅显示匹配摘录的主题","Show only topics matching excerpts"),f.enabled,()=>f.setEnabled(!f.enabled))}
       <h4>{tr("标签","Tags")}</h4>
       {f.tags.length?f.tags.map(([tag,count])=>row("#"+tag,f.criteria.tags.includes(tag),()=>toggle("tags",tag),count)):<p>{tr("暂无标签","No tags")}</p>}
       <h4>{tr("文档","Documents")}</h4>

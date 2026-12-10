@@ -2,9 +2,10 @@ import type { LiveRequest } from "../../store/liveCommands";
 import { useAexusStore, type AppRoute } from "../../store/useAexusStore";
 import { accessibleLabel, identifier, importedContent, localRoots } from "./liveElements";
 import { onScreen } from "../study/workspaceSnapshotEvidence";
+import { rememberCommonDialog } from "../study/workspaceSnapshotDrafts";
+import { assertNoOtherSnapshotDialog, excerptOverflow, snapshotAppearanceReady } from "./snapshotPanels";
 import { takeSnapshotRegions } from "../../store/liveSnapshotRegions";
 
-export const COMMON_SNAPSHOT_SCENES = ["omni-search", "shortcut-hud", "appearance-panel", "appearance-expanded-panel"] as const;
 const dialogs = {
   "omni-search": "dialog.ax-search[open]",
   "shortcut-hud": "dialog.ax-shortcuts[open]",
@@ -45,11 +46,11 @@ function firstVisible(scope: ParentNode, selector: string) {
   return Array.from(scope.querySelectorAll<HTMLElement>(selector)).find(el => Boolean(visibleRect(el)));
 }
 
-function box(el: HTMLElement, rect: DOMRect) {
+function box(el: Element, rect: DOMRect) {
   const id = identifier(el);
   const tag = el.tagName.toLowerCase();
   const role = el.getAttribute("role") || tag;
-  const label = el.getAttribute("aria-label") || el.title || (el.matches("button,input,select,textarea,summary,[role=menuitem]") ? accessibleLabel(el) : "");
+  const label = el.getAttribute("aria-label") || el.getAttribute("title") || (el instanceof HTMLElement && el.matches("button,input,select,textarea,summary,[role=menuitem]") ? accessibleLabel(el) : "");
   return { id, identifier:id, role, label:label?.slice(0,200) ?? "",
     x:rounded(rect.x), y:rounded(rect.y), width:rounded(rect.width), height:rounded(rect.height) };
 }
@@ -81,6 +82,8 @@ function requestedDialog(scene: string) {
   return Object.prototype.hasOwnProperty.call(dialogs, scene) ? dialogs[scene as keyof typeof dialogs] : null;
 }
 
+let preparedModal: {requestID:string; dialog:HTMLDialogElement} | undefined;
+
 export async function prepareCommonSnapshot(request: LiveRequest) {
   const state = requireHost(request);
   const scene = request.args.scene;
@@ -91,6 +94,7 @@ export async function prepareCommonSnapshot(request: LiveRequest) {
   if (!firstVisible(document, ".study-map .mm-workspace") || !firstVisible(document, ".study-doc .ar-reader")) {
     throw new Error("The requested panel requires both the mounted study map and the source reader.");
   }
+  assertNoOtherSnapshotDialog();
   state.setShowOmniSearch(scene === "omni-search");
   state.setShowShortcuts(scene === "shortcut-hud");
   const appearance = scene === "appearance-panel" || scene === "appearance-expanded-panel";
@@ -110,13 +114,20 @@ export async function prepareCommonSnapshot(request: LiveRequest) {
     } else if (!dialog.matches(":modal") || openCount !== 1) {
       phase.waiting(`waiting for a single modal dialog (open=${openCount}, modal=${dialog.matches(":modal")})`);
     } else {
+      assertNoOtherSnapshotDialog(dialog);
       const panelID = identifier(dialog);
-      if (!appearance) return {scene,panelID};
+      if (!appearance) {
+        preparedModal = {requestID:request.id,dialog};
+        return {scene,panelID};
+      }
       const panel = dialog.querySelector<HTMLElement>("[data-appearance-expanded]");
       const toggle = panel?.querySelector<HTMLButtonElement>('[data-ax-control="appearance-more"]');
-      if (panel && toggle && visibleRect(toggle) && !toggle.disabled) {
+      if (!snapshotAppearanceReady(dialog)) {
+        phase.waiting("waiting for the actual reader and a single enabled page mode");
+      } else if (panel && toggle && visibleRect(toggle) && !toggle.disabled) {
         const value = panel.dataset.appearanceExpanded;
         if (value === String(expanded) && toggle.getAttribute("aria-expanded") === value) {
+          preparedModal = {requestID:request.id,dialog};
           return {scene,panelID,appearanceExpanded:expanded};
         }
         phase.waiting(`waiting for expanded=${expanded} (panel=${value}, toggle=${toggle.getAttribute("aria-expanded")})`);
@@ -144,16 +155,22 @@ function measure(request: LiveRequest, workspaceRegions: ReadonlyMap<string,Elem
   const panelSelector = requestedDialog(scene);
   const commonPanel = panelSelector ? firstVisible(document, panelSelector) : undefined;
   if (panelSelector && !commonPanel) return waiting("waiting for visible " + panelSelector);
+  if (commonPanel) {
+    if (!(commonPanel instanceof HTMLDialogElement) || !commonPanel.matches(":modal"))
+      return waiting("waiting for the current common modal");
+    assertNoOtherSnapshotDialog(commonPanel);
+  }
   if (scene === "appearance-panel" || scene === "appearance-expanded-panel") {
     const expanded = String(scene === "appearance-expanded-panel");
+    if (!commonPanel || !snapshotAppearanceReady(commonPanel)) return waiting("waiting for the reading settings");
     const panel = commonPanel?.querySelector<HTMLElement>("[data-appearance-expanded]");
     if (panel?.dataset.appearanceExpanded !== expanded ||
         panel.querySelector('[data-ax-control="appearance-more"]')?.getAttribute("aria-expanded") !== expanded)
       return waiting("waiting for both appearance expansion markers to read " + expanded);
   }
 
-  const entries = new Map<HTMLElement,ReturnType<typeof box>>();
-  const record = (el: HTMLElement) => {
+  const entries = new Map<Element,ReturnType<typeof box>>();
+  const record = (el: Element) => {
     const previous = entries.get(el);
     if (previous) return previous;
     const rect = visibleRect(el);
@@ -170,7 +187,9 @@ function measure(request: LiveRequest, workspaceRegions: ReadonlyMap<string,Elem
   }
   if (route.kind !== "library") {
     for (const [key, node] of workspaceRegions) {
-      if (!(node instanceof HTMLElement) || !node.closest(localRoots)) return waiting("workspace region is outside mounted controls: " + key);
+      if (key === "excerptMore" && excerptOverflow(workspace) !== node)
+        return waiting("waiting for the expanded reader overflow control and its unique live menu");
+      if (!node.isConnected || !node.closest(localRoots)) return waiting("workspace region is outside mounted controls: " + key);
       const entry = record(node);
       if (!entry) return waiting("workspace region is outside visible geometry: " + key);
       keyRegions[key] = entry;
@@ -183,6 +202,10 @@ function measure(request: LiveRequest, workspaceRegions: ReadonlyMap<string,Elem
   for (const root of document.querySelectorAll<HTMLElement>(localRoots)) {
     record(root);
     for (const el of root.querySelectorAll<HTMLElement>(controls)) record(el);
+    if (route.kind === "library") for (const cover of root.querySelectorAll<HTMLElement>("[data-cover-ready]")) {
+      if (visibleRect(cover) && cover.dataset.coverReady !== "ready")
+        return waiting(`library cover ${identifier(cover)} is ${cover.dataset.coverReady}`);
+    }
     for (const img of root.querySelectorAll("img")) {
       if (visibleRect(img) && (!img.complete || img.naturalWidth === 0))
         return waiting(`image ${identifier(img)} is ${img.complete ? "missing decoded pixels" : "still loading"}`);
@@ -253,7 +276,18 @@ export async function snapshotBounds(request: LiveRequest) {
     const result = measure(request, workspaceRegions, phase.waiting);
     if (result) {
       const next = JSON.stringify(result);
-      if (previous && next === signature) return result;
+      if (previous && next === signature) {
+        const selector = requestedDialog(request.args.scene);
+        if (selector) {
+          const dialog = firstVisible(document,selector);
+          if (!(dialog instanceof HTMLDialogElement) || preparedModal?.requestID !== request.id ||
+            preparedModal.dialog !== dialog || identifier(dialog) !== result.keyRegions.snapshotSurface?.id)
+            throw new Error("The common modal changed during geometry capture");
+          rememberCommonDialog(request.id,dialog);
+          preparedModal = undefined;
+        }
+        return result;
+      }
       phase.waiting(previous ? "geometry samples differ: " + changedSample(previous, result) : "waiting for a second matching geometry sample");
       signature = next;
     }

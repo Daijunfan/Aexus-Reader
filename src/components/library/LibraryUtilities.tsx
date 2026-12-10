@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { join } from "@tauri-apps/api/path";
 import { api } from "../../api/tauri";
-import { useAexusStore } from "../../store/useAexusStore";
+import { useAexusFields } from "../../store/useAexusStore";
 import type { BackupManifest, BackupScheduleConfig, NotebookVersionInfo } from "../../types/aexus";
 import { LibraryDialog } from "./LibraryControls";
 
@@ -23,7 +23,7 @@ function useJob() {
 }
 
 export function VersionLibrary({ t }: { t: Translate }) {
-  const { studySets, refreshLibrary, showToast } = useAexusStore();
+  const { studySets, refreshLibrary, showToast } = useAexusFields("studySets", "refreshLibrary", "showToast");
   const studies = studySets.filter(study => !study.isTrashed);
   const [owner, setOwner] = useState("");
   const [note, setNote] = useState("");
@@ -72,7 +72,7 @@ export function VersionLibrary({ t }: { t: Translate }) {
 }
 
 export function BackupLibrary({ t }: { t: Translate }) {
-  const { showToast } = useAexusStore();
+  const { showToast } = useAexusFields("showToast");
   const [config, setConfig] = useState<BackupScheduleConfig>();
   const [history, setHistory] = useState<{path: string; manifest: BackupManifest}[]>([]);
   const [inspectedPath,setInspectedPath] = useState("");

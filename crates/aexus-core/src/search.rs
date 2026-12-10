@@ -1,6 +1,8 @@
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
 
+mod supplement;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedSearchQuery {
     pub fts_expression: String,
@@ -14,15 +16,13 @@ pub(crate) struct Atom {
     pub exact: bool,
     pub literal: bool,
 }
+fn quoted_fts(text: &str, exact: bool) -> String {
+    format!("\"{}\"{}", text.replace('"', "\"\""), if exact { "" } else { "*" })
+}
+
 impl Atom {
     pub fn fts(&self) -> Option<String> {
-        (!self.literal).then(|| {
-            format!(
-                "\"{}\"{}",
-                self.text.replace('"', "\"\""),
-                if self.exact { "" } else { "*" }
-            )
-        })
+        (!self.literal).then(|| quoted_fts(&self.text, self.exact))
     }
     pub fn needs_substring(&self) -> bool {
         self.literal || self.text.chars().any(cjk)
@@ -59,15 +59,6 @@ impl Expr {
                 ))
             }
             Self::File(_) => None,
-        }
-    }
-    pub fn needs_substring(&self) -> bool {
-        match self {
-            Self::Atom(a) => a.needs_substring(),
-            Self::Near(a, b, _) => a.needs_substring() || b.needs_substring(),
-            Self::Not(a, b) => a.needs_substring() || b.needs_substring(),
-            Self::And(xs) | Self::Or(xs) => xs.iter().any(Self::needs_substring),
-            Self::File(_) => false,
         }
     }
     fn extract_files(self, allow: bool, files: &mut Vec<String>) -> Result<Option<Self>> {
@@ -509,12 +500,42 @@ impl Parser {
 pub(crate) struct SearchPlan {
     pub parsed: ParsedSearchQuery,
     pub expression: Option<Expr>,
+    pub substring_terms: Option<Vec<String>>,
+    pub residual_match: Option<String>,
+    pub(crate) allows_literal_supplement: bool,
+    literal_supplement: supplement::LiteralSupplement,
 }
 pub(crate) fn plan(raw: &str) -> Result<SearchPlan> {
     let tokens = Lexer::lex(raw)?;
     let structured = tokens
         .iter()
         .any(|t| !matches!(t.token, Token::Word(_) | Token::File(_) | Token::End));
+    // Retain each original bare term: splitting "r-tree" is correct for MATCH,
+    // but searching "r" and "tree" separately would broaden literal fallback.
+    let mut substring_terms = Vec::new();
+    let mut residual = Vec::new();
+    let mut allow_substring = true;
+    for item in &tokens {
+        match &item.token {
+            Token::Word(s) => {
+                if s.to_uppercase() == *s && s.to_lowercase() != *s {
+                    allow_substring = false;
+                } else if s.chars().any(|c| cjk(c) || !c.is_alphanumeric()) {
+                    substring_terms.push(s.clone());
+                } else {
+                    residual.push(s.as_str());
+                }
+            }
+            Token::Or | Token::Not | Token::Near(_) | Token::Phrase(_) => allow_substring = false,
+            _ => {}
+        }
+    }
+    let residual_match = (allow_substring && !substring_terms.is_empty() && !residual.is_empty())
+        .then(|| residual.iter().map(|s| quoted_fts(s, false)).collect::<Vec<_>>().join(" AND "));
+    let allows_literal_supplement = tokens.iter().all(|item| matches!(item.token, Token::Word(_) | Token::End));
+    let literal_supplement = supplement::LiteralSupplement::new(
+        &tokens, allow_substring.then_some(substring_terms.as_slice()),
+    )?;
     let mut parser = Parser {
         tokens,
         idx: 0,
@@ -550,7 +571,15 @@ pub(crate) fn plan(raw: &str) -> Result<SearchPlan> {
             file_filters: files,
             raw_terms: terms,
         },
+        substring_terms: if expression.is_none() {
+            Some(Vec::new())
+        } else {
+            (allow_substring && !substring_terms.is_empty()).then_some(substring_terms)
+        },
+        residual_match,
         expression,
+        allows_literal_supplement,
+        literal_supplement,
     })
 }
 

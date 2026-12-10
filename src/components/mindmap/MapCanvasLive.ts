@@ -64,6 +64,7 @@ export interface CanvasSceneGeometry {
 }
 export interface CanvasPaintRecord {
   layout:SheetLayout; sheet:Sheet; view:Camera; selected:ReadonlySet<string>;
+  searchMatches?:ReadonlySet<string>|null;
   images:ReadonlyMap<string,HTMLImageElement>; usable:number; width:number; height:number;
   pixelWidth:number; pixelHeight:number; dpr:number;
   totalTopicCount:number;imagePreview?:{id:string;rect:Box}|null;
@@ -229,6 +230,16 @@ export function inspectCanvasGeometry(canvas:HTMLCanvasElement,paint:CanvasPaint
   }
   const models=new Map(paint.sheet.relationships.map(r=>[r.id,r]));
   for(const r of layout.relationships)if(frameOpacity(r)>0)put(result.annotations,r.id,relationBounds(ctx,r,models.get(r.id)?.lineShape==="straight"||r.lineStyle==="straight"));
+  if(layout.callouts?.length){
+    const owners=new Map(layout.nodes.map(node=>[node.id,node]));
+    for(const item of layout.callouts){
+      const owner=owners.get(item.topicId);
+      if(!owner||frameOpacity(owner)<=0||frameOpacity(item)<=0)continue;
+      if(view.scale<=.26&&owner.id!==paint.sheet.root.id&&!paint.selected.has(owner.id)&&!paint.searchMatches?.has(owner.id))continue;
+      // The body may remain visible while its owner is entirely outside the viewport.
+      put(result.annotations,item.topicId,item.bounds);
+    }
+  }
   ctx.restore();return result;
 }
 
@@ -280,7 +291,7 @@ export async function performCanvasLive(owner:CanvasLiveOwner,action:CanvasLiveA
   const [kind,a,b,c,d]=argv;
   if(kind==="type"){
     assertArity(argv,2);
-    if(!owner.editor||document.activeElement!==owner.editor)throw new Error("No active topic title editor");
+    if(!owner.editor||document.activeElement!==owner.editor)throw new Error("No active canvas text editor");
     flushSync(()=>owner.insert(a));check();return owner.state();
   }
   if(kind==="key"){
@@ -295,7 +306,7 @@ export async function performCanvasLive(owner:CanvasLiveOwner,action:CanvasLiveA
     }
     if(phase!=="down"){
       check();
-      const target=document.activeElement,editor=canvas.parentElement?.querySelector<HTMLTextAreaElement>(".gs-editor");
+      const target=document.activeElement,editor=canvas.parentElement?.querySelector<HTMLTextAreaElement>(".gs-editor,.gs-annotation-editor");
       if(target===canvas||target===editor&&target!==null)flushSync(()=>target.dispatchEvent(new KeyboardEvent("keyup",{key,...mods,bubbles:true,cancelable:true})));
       else if(phase==="up")throw new Error("No focused map control for key-up");
     }

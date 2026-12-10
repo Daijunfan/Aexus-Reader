@@ -1,6 +1,6 @@
 import type { LayoutNode, Sheet, Topic } from "../../types/aexus";
 import type { Box, Point } from "./GraphSurfaceGeometry";
-import { imageResourceName } from "./MapLayoutResources";
+import { imageResourceName, topicIndex } from "./MapLayoutResources";
 
 export function placedImage(node:LayoutNode,image?:HTMLImageElement):Box|undefined {
   const r=node.imageRect;
@@ -74,32 +74,128 @@ function source(topic: Topic, resources?: Resources) {
   return mime ? "data:image/" + mime + ";base64," + base64 : undefined;
 }
 
-const decoded = new WeakMap<Topic, { src:string; result:Promise<HTMLImageElement | null> }>();
-
-function decode(topic: Topic, src: string) {
-  const known = decoded.get(topic);
-  if (known?.src === src) return known.result;
-  const result = new Promise<HTMLImageElement | null>((resolve) => {
-    const image = new Image();
-    image.onload = () => resolve(image.naturalWidth && image.naturalHeight ? image : null);
-    image.onerror = () => resolve(null);
-    image.src = src;
-  });
-  decoded.set(topic, { src, result });
-  return result;
+/** Resolve the exact image content for each topic before reusing any pixels. */
+export function topicImageSources(index: ReadonlyMap<string, Topic>, resources?: Resources): Map<string, string> {
+  const sources = new Map<string, string>();
+  for (const topic of index.values()) {
+    const src = source(topic, resources);
+    if (src) sources.set(topic.id, src);
+  }
+  return sources;
 }
 
-export async function resolveTopicImages(sheet: Sheet, resources?: Resources): Promise<Map<string,HTMLImageElement>> {
-  const pending: Promise<void>[] = [], result = new Map<string,HTMLImageElement>();
-  const stack = [sheet.root, ...(sheet.floating ?? [])], seen = new Set<string>();
-  while (stack.length) {
-    const topic = stack.pop()!;
-    if (seen.has(topic.id)) continue;
-    seen.add(topic.id);
-    for (const child of topic.children) stack.push(child);
-    const src = source(topic, resources);
-    if (src) pending.push(decode(topic, src).then(image => { if (image) result.set(topic.id, image); }));
+interface DecodedImage {
+  result: Promise<HTMLImageElement | null>;
+  // Undefined is pending; null is a completed decode that could not produce pixels.
+  value?: HTMLImageElement | null;
+  cost: number;
+}
+
+// The cache retains reusable media, independently of the current sheet's images.
+// Bound tiny/failed entries as well as encoded text plus decoded RGBA storage.
+const IMAGE_CACHE_MAX_ENTRIES = 128;
+const IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const IMAGE_DECODE_CONCURRENCY = 4;
+const decoded = new Map<string, DecodedImage>();
+let decodedBytes = 0;
+
+function imageCost(src: string, image: HTMLImageElement | null = null): number {
+  const pixels = image ? image.naturalWidth * image.naturalHeight * 4 : 0;
+  return Math.min(IMAGE_CACHE_MAX_BYTES + 1, src.length * 2 + pixels);
+}
+
+function trimImageCache(): void {
+  while (decoded.size > IMAGE_CACHE_MAX_ENTRIES || decodedBytes > IMAGE_CACHE_MAX_BYTES) {
+    const oldest = decoded.entries().next();
+    if (oldest.done) break;
+    const [src, entry] = oldest.value;
+    decoded.delete(src);
+    decodedBytes -= entry.cost;
   }
-  await Promise.all(pending);
-  return result;
+}
+
+function loadImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise(resolve => {
+    const image = new Image();
+    const finish = (value: HTMLImageElement | null) => {
+      image.onload = null;
+      image.onerror = null;
+      resolve(value);
+    };
+    image.decoding = "async";
+    image.onload = () => {
+      if (!image.naturalWidth || !image.naturalHeight) { finish(null); return; }
+      // Loading alone may leave raster decoding until the first canvas draw.
+      if (typeof image.decode === "function") {
+        void image.decode().then(() => finish(image), () => finish(null));
+      } else finish(image);
+    };
+    image.onerror = () => finish(null);
+    try { image.src = src; } catch { finish(null); }
+  });
+}
+
+/** Read without changing cache order during React rendering. */
+export function cachedTopicImage(src: string): HTMLImageElement | null | undefined {
+  return decoded.get(src)?.value;
+}
+
+function decode(src: string): Promise<HTMLImageElement | null> {
+  const known = decoded.get(src);
+  if (known) {
+    decoded.delete(src);
+    decoded.set(src, known);
+    return known.result;
+  }
+  const entry: DecodedImage = { result: loadImage(src).catch(() => null), cost: imageCost(src) };
+  if (entry.cost > IMAGE_CACHE_MAX_BYTES) return entry.result;
+  decoded.set(src, entry);
+  decodedBytes += entry.cost;
+  trimImageCache();
+  void entry.result.then(image => {
+    entry.value = image;
+    // An evicted in-flight image still belongs to its caller, not to the cache.
+    if (decoded.get(src) !== entry) return;
+    decodedBytes -= entry.cost;
+    entry.cost = imageCost(src, image);
+    if (entry.cost > IMAGE_CACHE_MAX_BYTES) { decoded.delete(src); return; }
+    decodedBytes += entry.cost;
+    trimImageCache();
+  });
+  return entry.result;
+}
+
+/** Cancellation stops queued work; an in-flight decode can serve another canvas. */
+export async function resolveTopicImageSources(
+  sources: ReadonlyMap<string, string>,
+  signal?: AbortSignal,
+): Promise<Map<string, HTMLImageElement>> {
+  const images = new Map<string, HTMLImageElement>();
+  const pending = sources.entries();
+  const requestDecodes = new Map<string, Promise<HTMLImageElement | null>>();
+  async function worker(): Promise<void> {
+    while (!signal?.aborted) {
+      const next = pending.next();
+      if (next.done) return;
+      const [id, src] = next.value;
+      let result = requestDecodes.get(src);
+      if (!result) {
+        result = decode(src);
+        requestDecodes.set(src, result);
+      }
+      const image = await result;
+      if (signal?.aborted) return;
+      if (image) images.set(id, image);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(IMAGE_DECODE_CONCURRENCY, sources.size) }, () => worker()));
+  return images;
+}
+
+export async function resolveTopicImages(
+  sheet: Sheet,
+  resources?: Resources,
+  index: ReadonlyMap<string, Topic> = topicIndex(sheet),
+): Promise<Map<string, HTMLImageElement>> {
+  return resolveTopicImageSources(topicImageSources(index, resources));
 }

@@ -481,7 +481,7 @@ fn execute(host: &Host, command: BoundCommand, expected_study: Option<&str>) -> 
     let needs_complete = match &command {
         BoundCommand::Export { .. } => true,
         BoundCommand::Edit(edit) => matches!(
-            edit,
+            edit.as_ref(),
             Edit::Dump { .. }
                 | Edit::Layout { .. }
                 | Edit::Geometry { .. }
@@ -524,7 +524,7 @@ fn execute(host: &Host, command: BoundCommand, expected_study: Option<&str>) -> 
                 .unwrap_or_else(|| super::extension(&output))
                 .to_ascii_lowercase();
             let index = super::select_sheet(&book, sheet.as_deref().or(Some(active)))?;
-            let bytes = super::export::export(
+            super::export::write(
                 &book,
                 index,
                 super::export::Options {
@@ -536,8 +536,9 @@ fn execute(host: &Host, command: BoundCommand, expected_study: Option<&str>) -> 
                     render_code: false,
                     branch: branch.as_deref(),
                 },
+                super::OutputTarget::New,
+                &output,
             )?;
-            super::atomic_write(&output, &bytes, false)?;
             Ok(json!({"ok":true,"output":output,"format":format,"sheetID":book.sheets[index].id}))
         }
         BoundCommand::Edit(edit) => {
@@ -551,7 +552,7 @@ fn execute(host: &Host, command: BoundCommand, expected_study: Option<&str>) -> 
             ensure!(source.output.is_none() && source.if_file_revision.is_none() && !source.force,
                 "file output, overwrite and file revision options are unavailable on the live editor");
             let use_active = source.sheet.is_none()
-                && !matches!(&edit, Edit::Dump { .. } | Edit::Validate { .. });
+                && !matches!(edit.as_ref(), Edit::Dump { .. } | Edit::Validate { .. });
             let stored = if use_active {
                 book.metadata.insert("activeSheetId".into(), json!(active))
             } else {

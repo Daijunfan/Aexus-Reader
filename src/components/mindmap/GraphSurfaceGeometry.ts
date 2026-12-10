@@ -1,14 +1,16 @@
 import type { LayoutNode, Sheet, SheetLayout } from "../../types/aexus";
 import { fixedBoundaryRect } from "./workbookEditing";
-import { boundaryLabelRect,labelContext,labelRect,relationPoint,relationshipAnchor } from "./GraphSurfaceLabels";
+import { annotationSummaryTextRect,boundaryLabelRect,labelContext,relationPoint,relationshipAnchor } from "./GraphSurfaceLabels";
 
 export interface Point { x: number; y: number }
 export interface Box extends Point { width: number; height: number }
 export interface Camera extends Point { scale: number }
-export const stops = [.002, .005, .01, .02, .05, .1, .25, .5, .75, 1, 1.25, 1.5, 2, 3, 4];
+export const MIN_ZOOM = .002;
+export const MAX_ZOOM = 4;
+export const stops = [MIN_ZOOM, .005, .01, .02, .05, .1, .25, .5, .75, 1, 1.25, 1.5, 2, 3, MAX_ZOOM];
 export const world = (p: Point, c: Camera): Point => ({ x: (p.x-c.x)/c.scale, y: (p.y-c.y)/c.scale });
 export const screen = (p: Point, c: Camera): Point => ({ x: p.x*c.scale+c.x, y: p.y*c.scale+c.y });
-export const clampZoom = (value: number) => Math.min(4, Math.max(.002, value));
+export const clampZoom = (value: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
 export const intersects = (a: Box, b: Box) => a.x <= b.x+b.width && a.x+a.width >= b.x && a.y <= b.y+b.height && a.y+a.height >= b.y;
 export const contains = (b: Box,p: Point) => p.x>=b.x && p.x<=b.x+b.width && p.y>=b.y && p.y<=b.y+b.height;
 export const between = (a:Point,b:Point):Box => ({x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),width:Math.abs(a.x-b.x),height:Math.abs(a.y-b.y)});
@@ -20,7 +22,8 @@ export function filterLayout(layout:SheetLayout|null,sheet:Sheet,ids:ReadonlySet
   for(const frame of sheet.boundaries)if(!frame.topics.length&&fixedBoundaryRect(frame))boundaries.add(frame.id);
   return {...layout,nodes:layout.nodes.filter(n=>ids.has(n.id)),edges:layout.edges.filter(e=>ids.has(e.fromId)&&ids.has(e.toId)),
     boundaries:layout.boundaries.filter(b=>boundaries.has(b.id)),summaries:layout.summaries.filter(s=>summaries.has(s.id)),
-    relationships:layout.relationships.filter(r=>ids.has(r.sourceId)&&ids.has(r.targetId))};
+    relationships:layout.relationships.filter(r=>ids.has(r.sourceId)&&ids.has(r.targetId)),
+    callouts:(layout.callouts??[]).filter(item=>ids.has(item.topicId))};
 }
 export function sceneBounds(layout:SheetLayout,sheet?:Sheet): Box {
   // Rust's bounds include solver overscan. Measure visible geometry once so the
@@ -49,8 +52,9 @@ export function sceneBounds(layout:SheetLayout,sheet?:Sheet): Box {
   }
   for(const s of layout.summaries) {
     const left=s.labelX<s.braceX;extend(s.braceX-(left?26:2),s.braceY1-2,28,s.braceY2-s.braceY1+4);
-    if(s.title){const b=labelRect(ctx,s.title,{x:s.labelX,y:s.labelY});extend(b.x,b.y,b.width,b.height);}
+    if(s.title){const b=annotationSummaryTextRect(ctx,s);extend(b.x-7,b.y-4,b.width+14,b.height+8);}
   }
+  for(const item of layout.callouts??[]){const b=item.bounds;extend(b.x,b.y,b.width,b.height);}
   for(const edge of layout.edges)if(edge.kind==="matrix")for(const p of edge.points)extend(p.x,p.y);
   return Number.isFinite(left) ? {x:left,y:top,width:Math.max(1,right-left),height:Math.max(1,bottom-top)} : {x:0,y:0,width:1,height:1};
 }
@@ -93,12 +97,18 @@ export function quickAddRect(n:LayoutNode):Box{
   return {x:x-7.5,y:y-7.5,width:15,height:15};
 }
 
+/** Native stable layers: selected, then hovered, then depth; equal layers keep scene rank. */
+export function compareTopicLayers(a:LayoutNode,b:LayoutNode,selected:ReadonlySet<string>,hover:string|null):number {
+  const priority=(node:LayoutNode)=>selected.has(node.id)?2:node.id===hover?1:0;
+  return priority(a)-priority(b)||a.depth-b.depth;
+}
+
 // Padded buckets cover both the topic outline and its external disclosure button.
 export function buildIndex(nodes:LayoutNode[]) {
   const cellSize=200,buckets=new Map<string,LayoutNode[]>(),large:LayoutNode[]=[];
-  const byId=new Map<string,LayoutNode>();
+  const byId=new Map<string,LayoutNode>(),ranks=new Map<string,number>();let rank=0;
   for(const node of nodes) {
-    byId.set(node.id,node);
+    byId.set(node.id,node);ranks.set(node.id,rank++);
     const x1=Math.floor((node.x-32)/cellSize),x2=Math.floor((node.x+node.width+32)/cellSize);
     const y1=Math.floor((node.y-32)/cellSize),y2=Math.floor((node.y+node.height+32)/cellSize);
     if ((x2-x1+1)*(y2-y1+1)>100) {large.push(node);continue;}
@@ -107,6 +117,6 @@ export function buildIndex(nodes:LayoutNode[]) {
       if(group) group.push(node); else buckets.set(key,[node]);
     }
   }
-  return {byId,near(p:Point) { const group=buckets.get(Math.floor(p.x/cellSize)+","+Math.floor(p.y/cellSize))??[];
+  return {byId,ranks,near(p:Point) { const group=buckets.get(Math.floor(p.x/cellSize)+","+Math.floor(p.y/cellSize))??[];
     return large.length ? [...large,...group] : group; }};
 }

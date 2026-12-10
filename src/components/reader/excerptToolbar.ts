@@ -22,6 +22,7 @@ export function useExcerptToolbar(root:RefObject<HTMLElement|null>,hud:RefObject
       const w=bar.offsetWidth,h=bar.offsetHeight;
       const x=Math.max(view.left+5,Math.min(view.right-w-5,box.left+box.width/2-w/2));
       const top=box.top-h-6>=view.top?box.top-h-6:Math.min(view.bottom-h-5,Math.max(view.top+5,box.bottom+6));
+      bar.dataset.above=String(top<box.top);bar.style.setProperty("--excerpt-arrow",(box.left+box.width/2-x)+"px");
       bar.dataset.anchored="true";bar.style.left=(x-base.left)+"px";bar.style.top=(Math.max(4,top-base.top))+"px";
     }
     place();const observer=new ResizeObserver(place);observer.observe(bar);observer.observe(port);

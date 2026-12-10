@@ -1,8 +1,40 @@
+/* The native reader keeps an 820 pt paper sheet and independent text insets. */
+.ar-reader[data-reader-format="epub"] .ar-page-stack:not(.ar-epub-spread){background:var(--reader-paper-bg);box-shadow:var(--shadow-paper);border-inline:.5px solid var(--divider)}
+.ar-reader[data-reader-format="epub"] .ar-mode-continuous>.ar-reader-sheet + .ar-reader-sheet{margin-top:0}
+.ar-reader-article.ar-epub-article{max-width:none;width:100%;min-height:0;margin:0;padding:var(--ar-block-inset) var(--ar-inline-inset)}
+.ar-epub-article :is(h1,h2,h3,h4,h5,h6){font-family:"Times New Roman","Songti SC","Noto Serif CJK SC",serif;text-align:center;position:relative;line-height:1.66;white-space:normal;margin:0;padding-bottom:calc(var(--ar-text-size)*.42);font-weight:400}
+.ar-epub-article h1{font-size:1.64em;font-weight:700;padding-bottom:calc(var(--ar-text-size)*.5)}
+.ar-epub-article h2{font-size:1.38em;font-weight:700}
+.ar-epub-article h3{font-size:1.2em}
+.ar-epub-article :is(h4,h5,h6){font-size:1.08em}
+.ar-epub-article [data-reader-mixed-script="true"]{text-align:start}
+/* TextKit paragraph spacing is additive, including the gap before a quote.
+   Padding avoids HTML's adjacent-margin collapse and preserves column breaks. */
+.ar-reader-article.ar-epub-article p{position:relative;margin:0;padding-bottom:var(--ar-paragraph-space-px,9.6px)}
+.ar-reader-article.ar-epub-article blockquote{position:relative;isolation:isolate;font-size:.95em;color:var(--secondary-text);margin:0;padding:10px 14px calc(var(--ar-paragraph-space-px,9.6px) + 8px) 24px;border:0;background:transparent}
+.ar-epub-article blockquote::before{content:"";position:absolute;z-index:-1;left:8px;right:8px;top:3px;bottom:calc(var(--ar-paragraph-space-px,9.6px) + 1px);border-radius:6px;background:color-mix(in srgb,var(--subtle-surface) 58%,transparent)}
+:is([data-theme="darkBlack"],[data-theme="softGray"]) .ar-epub-article blockquote::before{background:color-mix(in srgb,var(--subtle-surface) 52%,transparent)}
+.ar-epub-article blockquote::after{content:"";position:absolute;left:8px;top:3px;bottom:calc(var(--ar-paragraph-space-px,9.6px) + 1px);width:3px;border-radius:1.5px;background:color-mix(in srgb,var(--accent) 78%,transparent)}
+.ar-reader-article.ar-epub-article blockquote>p{padding:0}
 .ar-page-stack.ar-epub-spread{display:block;width:100%;min-height:100%}
 .ar-page-stack.ar-epub-spread>.ar-reader-sheet{width:100%;overflow:visible}
-.ar-epub-spread .ar-reader-page.ar-epub-flow{width:var(--epub-flow-width,100%);height:var(--epub-port-height,100%);overflow:visible;
-  background:repeating-linear-gradient(90deg,var(--reader-paper-bg) 0, var(--reader-paper-bg) calc(var(--epub-port-width)/2 - 2px),var(--divider) calc(var(--epub-port-width)/2 - 1px),var(--reader-paper-bg) calc(var(--epub-port-width)/2))}
-.ar-epub-flow>.ar-reader-article{width:var(--epub-port-width);height:var(--epub-port-height);max-width:none;min-height:0;
-  margin:0;column-count:2;column-gap:var(--epub-column-gap);column-fill:auto;overflow:visible}
-.ar-epub-flow .ar-reader-article :is(img,table,figure,pre){break-inside:avoid;max-height:calc(var(--epub-port-height) - 80px);object-fit:contain}
-.ar-epub-leaf{pointer-events:none;position:absolute;inset-block:0}
+.ar-epub-spread .ar-reader-page.ar-epub-flow{width:var(--epub-flow-width,100%);height:var(--epub-port-height,100%);overflow:visible;background:transparent}
+.ar-epub-flow>.ar-reader-article.ar-epub-article{position:relative;width:var(--epub-article-width);height:var(--epub-content-height);max-width:none;min-height:0;margin:0 0 0 var(--epub-text-left);top:var(--epub-text-top);padding:0;column-count:2;column-gap:var(--epub-column-gap);column-fill:auto;overflow:visible}
+.ar-epub-flow .ar-reader-article :is(img,table,figure,pre){break-inside:avoid;max-height:var(--epub-content-height);object-fit:contain}
+/* EPUBSpreadCanvas shades the inner edge of each page independently of the text. */
+.ar-epub-flow{--epub-spine:#00000017;--epub-seam:color-mix(in srgb,var(--divider) 45%,transparent);--epub-paper-border:color-mix(in srgb,var(--divider) 72%,transparent);--epub-paper-shadow:0 1.5px 6px #0000001a}
+:is([data-theme="darkBlack"],[data-theme="softGray"]) .ar-epub-flow{--epub-spine:#00000047;--epub-seam:color-mix(in srgb,var(--divider) 55%,transparent);--epub-paper-border:color-mix(in srgb,var(--divider) 65%,transparent);--epub-paper-shadow:0 1.5px 8px #00000057}
+.ar-epub-leaf{pointer-events:none;position:absolute;z-index:-1;box-sizing:border-box;background-color:var(--reader-paper-bg);border:.5px solid var(--epub-paper-border);border-radius:3px;box-shadow:var(--epub-paper-shadow)}
+.ar-epub-leaf[data-epub-side="left"]{background-image:linear-gradient(to left,var(--epub-spine),transparent min(22px,8%))}
+.ar-epub-leaf[data-epub-side="right"]{background-image:linear-gradient(to right,var(--epub-spine),transparent min(22px,8%))}
+.ar-epub-leaf[data-epub-side="left"]::after{content:"";position:absolute;inset-block:var(--epub-seam-inset);right:calc(-1 * var(--epub-half-gutter));width:.5px;background:var(--epub-seam)}
+
+.ar-reader-surface:has(>.ar-epub-turn-outgoing){overflow:clip}
+.ar-reader-surface:has(>.ar-epub-turn-outgoing)>.ar-reader-scroll{pointer-events:none}
+.ar-epub-turn-outgoing{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+
+.ar-reader[data-text-margin=true]{--ar-note-margin:160px}
+.ar-reader[data-text-margin=true] .ar-reader-page:not(.ar-epub-flow)>.ar-reader-article{padding-right:calc(var(--ar-inline-inset,52px) + min(160px,30%))}
+.ar-reader[data-page-margin=both]{--ar-note-margin:276px;--ar-note-margin-left:96px;--ar-note-margin-top:24px;--ar-note-margin-bottom:36px}
+.ar-reader[data-page-margin=both] .ar-reader-page:not(.ar-epub-flow)>.ar-reader-article{padding-left:calc(var(--ar-inline-inset,52px) + min(96px,12%));padding-right:calc(var(--ar-inline-inset,52px) + min(180px,23%));padding-top:calc(var(--ar-block-inset,41.6px) + 24px);padding-bottom:calc(var(--ar-block-inset,41.6px) + 36px)}
+.ar-page-margin-expansion{width:100%;background:var(--reader-paper-bg)}

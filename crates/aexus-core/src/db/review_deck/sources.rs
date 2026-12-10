@@ -42,40 +42,21 @@ pub(super) struct Sources {
 
 impl Sources {
     pub(super) fn load(tx: &Connection, sid: &str) -> Result<Self> {
-        fn rows<T: serde::de::DeserializeOwned>(
-            tx: &Connection,
-            sql: &str,
-            sid: &str,
-        ) -> Result<Vec<T>> {
-            let mut q = tx.prepare(sql)?;
-            let mut result = Vec::new();
-            for raw in q.query_map([sid], |r| r.get::<_, String>(0))? {
-                result.push(serde_json::from_str(&raw?)?);
-            }
-            Ok(result)
-        }
-        let excerpts: HashMap<String, Excerpt> = rows::<Excerpt>(
+        let excerpts: HashMap<String, Excerpt> = crate::db::query_payloads::<Excerpt>(
             tx,
             "SELECT payload_json FROM excerpts WHERE study_set_id=?1",
-            sid,
+            [sid],
         )?
         .into_iter()
         .map(|e| (e.id.clone(), e))
         .collect();
-        let raw: Option<String> = tx
-            .query_row(
-                "SELECT payload_json FROM study_mind_maps WHERE study_set_id=?1",
-                [sid],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let stored = crate::db::read_workbook(tx, sid)?;
         let mut nodes = HashMap::new();
         let mut aliases = HashMap::new();
         let mut parents: HashMap<String, Vec<String>> = HashMap::new();
-        if let Some(raw) = raw {
+        if let Some((_, book)) = stored {
             // A stored workbook is authoritative: deleted topics must not reappear from
             // their legacy migration rows. Keep original IDs as aliases for native cards.
-            let book: Workbook = serde_json::from_str(&raw)?;
             for sheet in &book.sheets {
                 let mut stack = vec![&sheet.root];
                 stack.extend(&sheet.floating);
@@ -111,28 +92,7 @@ impl Sources {
                     node.doc = t.document_id().map(str::to_owned).or(node.doc);
                     node.page = t.page_index().or(node.page);
                     node.color = t.color_index().unwrap_or(node.color);
-                    let stored_ids = [
-                        "aexus.margin.excerptIDs",
-                        "aexusMergedExcerptIDs",
-                        "mergedExcerptIDs",
-                    ]
-                    .iter()
-                    .flat_map(|k| {
-                        t.extras
-                            .get(*k)
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                    })
-                    .filter_map(Value::as_str);
-                    for id in stored_ids.chain(
-                        t.extras
-                            .get("aexusSources")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|v| v["excerptID"].as_str()),
-                    ) {
+                    for id in crate::db::review_sync::node_source_ids(t) {
                         if node.excerpt.is_none() {
                             node.excerpt = Some(id.to_owned());
                         } else if node.excerpt.as_deref() != Some(id)
@@ -171,10 +131,10 @@ impl Sources {
                 }
             }
         } else {
-            for n in rows::<MindMapNode>(
+            for n in crate::db::query_payloads::<MindMapNode>(
                 tx,
                 "SELECT payload_json FROM mindmap_nodes WHERE study_set_id=?1",
-                sid,
+                [sid],
             )? {
                 parents.insert(
                     n.id.clone(),

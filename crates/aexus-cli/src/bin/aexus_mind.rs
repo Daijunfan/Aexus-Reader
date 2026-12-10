@@ -12,6 +12,8 @@ mod inspection;
 mod live;
 #[path = "mind/open.rs"]
 mod open;
+#[path = "mind/output.rs"]
+mod output;
 #[path = "mind/raster.rs"]
 mod raster;
 #[path = "mind/sheet_edit.rs"]
@@ -30,15 +32,15 @@ mod workbook_commands;
 use aexus_core::AexusDatabase;
 use aexus_mind::{
     layout::compute_sheet_layout_with_resources, parse_live_code, read_xmind_file,
-    write_xmind_bytes, LiveCodeFormat, Sheet, Skeleton, Topic, Workbook, MIND_MAP_THEMES,
+    LiveCodeFormat, Sheet, Skeleton, Topic, Workbook, MIND_MAP_THEMES,
 };
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 use serde_json::json;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
-use tempfile::NamedTempFile;
+use output::{atomic_write, OutputTarget};
 use workbook_commands::{parse_skeleton, select_sheet, Edit};
 
 #[derive(Parser)]
@@ -66,7 +68,7 @@ enum Commands {
     /// Capture the mounted desktop editor and measured scene bounds.
     UiSnapshot(standalone::Snapshot),
     #[command(flatten)]
-    Edit(Edit),
+    Edit(Box<Edit>),
     Revision {
         file: PathBuf,
     },
@@ -89,7 +91,8 @@ enum Commands {
         force: bool,
     },
     Open {
-        file: PathBuf,
+        #[command(flatten)]
+        workbook: WorkbookFile,
         #[arg(long, conflicts_with = "reveal")]
         app: Option<String>,
         #[arg(long)]
@@ -105,21 +108,24 @@ enum Commands {
     },
     Themes,
     New {
-        #[arg(short = 'o', long)]
+        #[arg(short = 'o', long, visible_alias = "file")]
         output: Option<PathBuf>,
         #[arg(conflicts_with = "output", required_unless_present = "output")]
         file: Option<PathBuf>,
         #[arg(long)]
         force: bool,
-        #[arg(long)]
+        #[arg(long, visible_alias = "sheet-title")]
         sheet: Option<String>,
-        #[arg(long, default_value = "中心主题")]
+        #[arg(long, visible_alias = "root", default_value = "中心主题")]
         title: String,
         #[arg(long, default_value = "mindmap")]
         skeleton: String,
+        #[arg(long)]
+        theme: Option<String>,
     },
     Import {
-        input: PathBuf,
+        #[command(flatten)]
+        workbook: WorkbookFile,
         #[arg(short = 'o', long)]
         output: PathBuf,
         #[arg(long)]
@@ -128,7 +134,8 @@ enum Commands {
         force: bool,
     },
     Info {
-        file: PathBuf,
+        #[command(flatten)]
+        workbook: WorkbookFile,
     },
     Render(RenderOptions),
     Export(RenderOptions),
@@ -141,6 +148,23 @@ enum Commands {
         #[command(subcommand)]
         action: StudyMindAction,
     },
+}
+
+#[derive(clap::Args)]
+struct WorkbookFile {
+    #[arg(required_unless_present = "file_option")]
+    file: Option<PathBuf>,
+    #[arg(long = "file", alias = "input", conflicts_with = "file")]
+    file_option: Option<PathBuf>,
+}
+
+impl WorkbookFile {
+    fn path(&self) -> &Path {
+        self.file
+            .as_deref()
+            .or(self.file_option.as_deref())
+            .expect("clap requires a workbook path")
+    }
 }
 
 #[derive(clap::Args)]
@@ -228,7 +252,7 @@ enum TemplateAction {
 #[derive(Subcommand)]
 enum BoundCommand {
     #[command(flatten)]
-    Edit(Edit),
+    Edit(Box<Edit>),
     #[command(visible_alias = "render")]
     Export {
         /// The optional alias for the active study workbook.
@@ -440,8 +464,13 @@ fn run(cli: Cli) -> Result<()> {
                 json!({"ok":true,"file":file,"sheets":book.sheets.len(),"topics":book.sheets.iter().map(Sheet::topic_count).sum::<usize>()})
             );
         }
-        Commands::Open { file, app, reveal } => {
-            open::open(&file, app.as_deref(), reveal)?;
+        Commands::Open {
+            workbook,
+            app,
+            reveal,
+        } => {
+            let file = workbook.path();
+            open::open(file, app.as_deref(), reveal)?;
             if cli.json {
                 emit!("{}", json!({"ok":true,"file":file,"reveal":reveal}));
             }
@@ -484,7 +513,7 @@ fn run(cli: Cli) -> Result<()> {
             anyhow::ensure!(
                 source.output.is_none()
                     || changed
-                    || matches!(edit, Edit::Batch { dry_run: true, .. }),
+                    || matches!(edit.as_ref(), Edit::Batch { dry_run: true, .. }),
                 "--output requires a mutation"
             );
             if changed {
@@ -496,12 +525,11 @@ fn run(cli: Cli) -> Result<()> {
                     "edit a .xmind or .json workbook to preserve all fields"
                 );
                 if let Some(target) = copy {
-                    let bytes = if format == "xmind" {
-                        write_xmind_bytes(&book)?
+                    if format == "xmind" {
+                        target.write_xmind(destination, &book)?;
                     } else {
-                        aexus_core::exporters::encode_workbook_json(&book)?
-                    };
-                    target.write(destination, &bytes)?;
+                        target.write(destination, &aexus_core::exporters::encode_workbook_json(&book)?)?;
+                    }
                 } else if let Some(revision) = revision {
                     aexus_core::exporters::save_workbook_file(path, &book, &revision)?;
                 } else {
@@ -546,6 +574,7 @@ fn run(cli: Cli) -> Result<()> {
             sheet,
             title,
             skeleton,
+            theme,
         } => {
             let output = output
                 .or(file)
@@ -553,13 +582,17 @@ fn run(cli: Cli) -> Result<()> {
             let target = OutputTarget::prepare(&output, force)?;
             let mut sheet = Sheet::blank_mind_map(sheet.as_deref().unwrap_or(&title), &title);
             sheet.skeleton = parse_skeleton(&skeleton)?;
+            if let Some(theme) = theme {
+                sheet.apply_theme(
+                    catalog::theme(&theme).ok_or_else(|| anyhow!("unknown theme {theme:?}"))?,
+                );
+            }
             let wb = Workbook::single_sheet(sheet);
-            let bytes = if extension(&output) == "json" {
-                aexus_core::exporters::encode_workbook_json(&wb)?
+            if extension(&output) == "json" {
+                target.write(&output, &aexus_core::exporters::encode_workbook_json(&wb)?)?;
             } else {
-                write_xmind_bytes(&wb)?
-            };
-            target.write(&output, &bytes)?;
+                target.write_xmind(&output, &wb)?;
+            }
             if cli.json {
                 emit!(
                     "{}",
@@ -570,26 +603,26 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Commands::Import {
-            input,
+            workbook,
             output,
             format,
             force,
         } => {
             let target = OutputTarget::prepare(&output, force)?;
-            let wb = load_any_workbook(&input, format.as_deref())?;
-            let bytes = match extension(&output).as_str() {
-                "json" => aexus_core::exporters::encode_workbook_json(&wb)?,
-                "xmind" => write_xmind_bytes(&wb)?,
+            let wb = load_any_workbook(workbook.path(), format.as_deref())?;
+            match extension(&output).as_str() {
+                "json" => target.write(&output, &aexus_core::exporters::encode_workbook_json(&wb)?)?,
+                "xmind" => target.write_xmind(&output, &wb)?,
                 _ => anyhow::bail!("import destination must be a .xmind or .json workbook"),
-            };
-            target.write(&output, &bytes)?;
+            }
             emit!(
                 "{}",
                 json!({"ok":true,"output":output,"sheets":wb.sheets.len()})
             );
         }
-        Commands::Info { file } => {
-            let wb = load_any_workbook(&file, None)?;
+        Commands::Info { workbook } => {
+            let file = workbook.path();
+            let wb = load_any_workbook(file, None)?;
             let summary: Vec<_> = wb
                 .sheets
                 .iter()
@@ -682,14 +715,7 @@ fn run(cli: Cli) -> Result<()> {
             let mut wb = load_any_workbook(&input, lang.as_deref())?;
             let idx = select_sheet(&wb, sheet.as_deref())?;
             if let Some(theme) = theme {
-                let t = MIND_MAP_THEMES
-                    .iter()
-                    .find(|t| {
-                        t.id.eq_ignore_ascii_case(&theme)
-                            || t.name_en.eq_ignore_ascii_case(&theme)
-                            || t.name_zh == theme
-                    })
-                    .ok_or_else(|| anyhow!("unknown theme {theme:?}"))?;
+                let t = catalog::theme(&theme).ok_or_else(|| anyhow!("unknown theme {theme:?}"))?;
                 for sheet in &mut wb.sheets {
                     sheet.apply_theme(t);
                 }
@@ -706,24 +732,28 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 1.
             });
-            let bytes = export::export(
-                &wb,
-                idx,
-                export::Options {
-                    format: &format,
-                    dark,
-                    transparent,
-                    scale,
-                    all_sheets: sheet.is_none(),
-                    render_code,
-                    branch: branch.as_deref(),
-                },
-            )?;
-            if let (Some(target), Some(path)) = (target, output.as_deref()) {
-                target.write(path, &bytes)?;
-            }
-            if copy {
-                clipboard::copy(&format, &bytes)?;
+            let options = export::Options {
+                format: &format,
+                dark,
+                transparent,
+                scale,
+                all_sheets: sheet.is_none(),
+                render_code,
+                branch: branch.as_deref(),
+            };
+            match (target, output.as_deref()) {
+                (Some(target), Some(path)) if !copy => {
+                    export::write(&wb, idx, options, target, path)?;
+                }
+                (target, path) => {
+                    let bytes = export::export(&wb, idx, options)?;
+                    if let (Some(target), Some(path)) = (target, path) {
+                        target.write(path, &bytes)?;
+                    }
+                    if copy {
+                        clipboard::copy(&format, &bytes)?;
+                    }
+                }
             }
             if cli.json {
                 emit!(
@@ -778,7 +808,7 @@ fn run(cli: Cli) -> Result<()> {
                     );
                     let index = select_sheet(&wb, sheet.as_deref())?;
                     let format = format.unwrap_or_else(|| extension(&output));
-                    let bytes = export::export(
+                    export::write(
                         &wb,
                         index,
                         export::Options {
@@ -790,8 +820,9 @@ fn run(cli: Cli) -> Result<()> {
                             render_code: false,
                             branch: branch.as_deref(),
                         },
+                        OutputTarget::New,
+                        &output,
                     )?;
-                    atomic_write(&output, &bytes, false)?;
                     emit!("{}", json!({"ok":true,"output":output,"revision":rev}));
                 }
                 StudyMindAction::Exec {
@@ -861,7 +892,7 @@ fn run(cli: Cli) -> Result<()> {
                     transparent,
                 } => {
                     let index = select_sheet(&wb, sheet.as_deref())?;
-                    let bytes = export::export(
+                    export::write(
                         &wb,
                         index,
                         export::Options {
@@ -873,8 +904,9 @@ fn run(cli: Cli) -> Result<()> {
                             render_code: false,
                             branch: branch.as_deref(),
                         },
+                        OutputTarget::New,
+                        &output,
                     )?;
-                    atomic_write(&output, &bytes, false)?;
                     if cli.json {
                         emit!("{}", json!({ "ok": true, "output": output }));
                     } else {
@@ -913,12 +945,11 @@ fn run(cli: Cli) -> Result<()> {
 fn save_new_workbook(path: &Path, book: &Workbook, force: bool) -> Result<()> {
     let target = OutputTarget::prepare(path, force)?;
     inspection::validate(book, false)?;
-    let bytes = match extension(path).as_str() {
-        "json" => aexus_core::exporters::encode_workbook_json(book)?,
-        "xmind" => write_xmind_bytes(book)?,
+    match extension(path).as_str() {
+        "json" => target.write(path, &aexus_core::exporters::encode_workbook_json(book)?),
+        "xmind" => target.write_xmind(path, book),
         _ => anyhow::bail!("workbook output must be .xmind or .json"),
-    };
-    target.write(path, &bytes)
+    }
 }
 
 /// Template history is ancillary. Once the workbook has committed, never suggest retrying the edit.
@@ -957,64 +988,6 @@ fn extension(path: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
-}
-
-/// A replacement of a previously opened XMind file uses the same revision and
-/// OS-level lock as a save from a desktop window. New files publish without clobbering.
-enum OutputTarget {
-    New,
-    Replace,
-    ExistingWorkbook(String),
-}
-
-impl OutputTarget {
-    fn prepare(path: &Path, force: bool) -> Result<Self> {
-        if !path.try_exists()? {
-            return Ok(Self::New);
-        }
-        anyhow::ensure!(
-            force,
-            "{} exists; pass --force to replace it",
-            path.display()
-        );
-        if matches!(extension(path).as_str(), "xmind" | "json") {
-            let (_, revision) = aexus_core::exporters::open_workbook_file(path)?;
-            return Ok(Self::ExistingWorkbook(revision));
-        }
-        Ok(Self::Replace)
-    }
-
-    fn write(self, path: &Path, bytes: &[u8]) -> Result<()> {
-        match self {
-            Self::New => atomic_write(path, bytes, false),
-            Self::Replace => atomic_write(path, bytes, true),
-            Self::ExistingWorkbook(revision) => {
-                let book = if extension(path) == "json" {
-                    aexus_core::exporters::decode_workbook_json(bytes)?
-                } else {
-                    aexus_mind::read_xmind_bytes(bytes)?
-                };
-                aexus_core::exporters::save_workbook_file(path, &book, &revision)?;
-                Ok(())
-            }
-        }
-    }
-}
-
-fn atomic_write(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut tmp = NamedTempFile::new_in(dir)?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
-    if replace {
-        tmp.persist(path)?;
-    } else {
-        tmp.persist_noclobber(path)?;
-    }
-    Ok(())
 }
 
 fn load_any_workbook(path: &Path, lang: Option<&str>) -> Result<Workbook> {

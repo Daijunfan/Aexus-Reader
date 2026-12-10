@@ -89,6 +89,11 @@ function assignPrimary(extras: Record<string,unknown>, source: Source) {
   }
 }
 
+/** Source affordances share the same native and legacy references as navigation. */
+export function topicHasSource(topic:Topic|undefined):boolean {
+  return !!topic&&readSources(topic).length>0;
+}
+
 /** Individual projections for source navigation. Native ID-only references are resolved by the reader's excerpt database. */
 export function sourcesFor(topic: Topic): Topic[] {
   const snapshots = new Map(archived(topic).map(item=>[item.id,item]));

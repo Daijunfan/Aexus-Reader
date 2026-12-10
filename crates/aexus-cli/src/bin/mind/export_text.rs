@@ -24,9 +24,9 @@ fn normalized(sheet: &Sheet) -> Sheet {
             .fold((0, 0), |(s, n), (a, b)| (s + a, n + b));
         if let Some(task) = t.task.as_mut() {
             if n == 0 {
-                return (i64::from(task.progress.clamp(0, 100)), 1);
+                return (task.progress.clamp(0, 100), 1);
             }
-            task.progress = ((sum + n / 2) / n) as i32;
+            task.progress = (sum + n / 2) / n;
         }
         (sum, n)
     }
@@ -367,7 +367,7 @@ pub(super) fn document(book: &Workbook, format: &str) -> String {
     let multi = book.sheets.len() > 1;
     match format{
         "csv"=>out.push_str("Sheet,Depth,Path,Title,Notes,Labels,Markers,Link,TaskProgress,TaskStart,TaskDue,TaskAssignee,Callout,Equation\n"),
-        "html"|"htm"=>{let _=write!(out,"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>body{{font:16px/1.6 system-ui,sans-serif;color:#1F2329;background:#fff;max-width:820px;margin:40px auto;padding:0 24px}}.label,.task{{font-size:.8em;background:#eef2f6;padding:2px 5px;border-radius:4px}}blockquote{{white-space:pre-wrap;border-inline-start:3px solid #cdd3da;padding-inline-start:12px}}</style></head><body>\n",xml(&book.sheets[0].root.title));}
+        "html"|"htm"=>{let _=writeln!(out,"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>body{{font:16px/1.6 system-ui,sans-serif;color:#1F2329;background:#fff;max-width:820px;margin:40px auto;padding:0 24px}}.label,.task{{font-size:.8em;background:#eef2f6;padding:2px 5px;border-radius:4px}}blockquote{{white-space:pre-wrap;border-inline-start:3px solid #cdd3da;padding-inline-start:12px}}</style></head><body>",xml(&book.sheets[0].root.title));}
         "mm"|"freemind"=>{out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<map version=\"1.0.1\">\n");
             if multi{let _=writeln!(out,"<node ID=\"ID_WORKBOOK\" TEXT=\"{}\">",xml(&book.sheets[0].title));}
             for (i,s) in book.sheets.iter().enumerate(){

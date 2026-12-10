@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "algorithm": "sha256",
+  "inputs": {
+    "Cargo.lock": "bdeded763bff76dfc91124d1f0a3ec083e79b7507bb78ece72575a2ad7b71e70",
+    "Cargo.toml": "f31491dd89ebd3a34f08eed629e93ab6602b51a82c4d0c2a187b3988dd5b63eb",
+    "crates/aexus-core/Cargo.toml": "599fdbe43a146d94c7dcf874643842c10bf727e13214e27d3ad996653dd3cc9e",
+    "crates/aexus-core/examples/export_ui_contracts.rs": "d7a2b007092f5bd75c60c432c20dfedd37050b68ee6fca517c386d2e778d0869",
+    "crates/aexus-core/src/models/theme.rs": "50f803f6597d7b97329fd00b074cc4dcca8f97f0f26187e461b1addda31aef7e",
+    "crates/aexus-core/src/tokens.rs": "73f79d844af56712421af2d9bac7a0132ce913fe02a815d0808787e78fc99ab5",
+    "crates/aexus-mind/Cargo.toml": "4b57adf57521901644af94da2fdc90883a25ee4677d0f59920c18ec44e99291d",
+    "crates/aexus-mind/src/model.rs": "99b83bb3042421e2550b086c26d2de33a292b39f0dc308d9948e18f72f4ca51a",
+    "scripts/generate-ui-contracts.mjs": "15fc465be5196f41f4b1c0f0b3cf74323736e17ab21687788b751545dce2c381"
+  },
+  "outputs": {
+    "contracts/ui.generated.ts": "0ac59f32bfb36a3ed54fdc5242cae8403bb46f7f4e38960630c8d920bc6dfa3b",
+    "contracts/themes.generated.css": "fba0d74106e4b03991bc54f24931e030ba3eb01374ff7d5d7da1d559915d729d"
+  }
+}

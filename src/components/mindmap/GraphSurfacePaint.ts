@@ -1,11 +1,15 @@
-import type { LayoutEdge, LayoutNode, LayoutRelationship, Sheet, SheetLayout, Topic } from "../../types/aexus";
+import type { LayoutCallout, LayoutEdge, LayoutNode, LayoutRelationship, Sheet, SheetLayout, Topic } from "../../types/aexus";
 import { splitClozes } from "../review/ReviewContent";
 import { drawMapFormula } from "./GraphSurfaceFormula";
 import { drawMapMarker, drawMapSticker } from "./GraphSurfaceMarkers";
-import { frameOpacity } from "./GraphSurfaceMotion";
+import { frameOpacity, frameTransition } from "./GraphSurfaceMotion";
+import { paintCallout } from "./GraphCalloutPaint";
+import { taskProgressPercent } from "./TaskProgressValue";
+import type { GraphAnnotationHit } from "./GraphAnnotationHit";
+import { annotationSummaryFill, paintAnnotationArrow as arrow, paintAnnotationSelection, paintAnnotationSummaryLabel, traceAnnotationBoundary as boundaryPath, traceAnnotationSummary } from "./GraphAnnotationSelection";
 import { paintDropCue, type GraphSurfaceTransient } from "./GraphSurfaceTransient";
 import { imageCorners, placedImage, topicAttachment } from "./GraphSurfaceImages";
-import { collapseHandle, collapsePoint, quickAddRect, intersects, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
+import { collapseHandle, collapsePoint, compareTopicLayers, quickAddRect, intersects, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
 
 type Context = CanvasRenderingContext2D;
 import { boundaryLabelRect, labelFont, labelRect, relationshipAnchor, systemFont } from "./GraphSurfaceLabels";
@@ -14,13 +18,18 @@ export { relationshipAnchor } from "./GraphSurfaceLabels";
 export interface PaintOptions {
   transparentBackground?:boolean;
   searchOpacity?:ReadonlyMap<string,number>;dropCue?:GraphSurfaceTransient["cue"];ghostAlpha?:number;
-  quickAdd?:boolean;
+  quickAdd?:boolean;hoverBadge?:BadgeKind|null;
+  relationshipTarget?:string|null;
+  calloutFill:string;calloutText:string;searchMatches?:ReadonlySet<string>|null;
   imageHandles?:boolean;imagePreview?:{id:string;rect:Box}|null;
   images?:ReadonlyMap<string,HTMLImageElement>;
   width:number; height:number; camera:Camera; viewport:Box; paper:string; ink:string; accent:string; dark:boolean; grid:boolean;
-  selected:Set<string>; hover:string|null; drop:string|null; editing:string|null; resize:boolean;
+  selected:Set<string>; selectedAnnotation?:GraphAnnotationHit|null; editingAnnotation?:GraphAnnotationHit|null; hover:string|null; drop:string|null; editing:string|null; resize:boolean;
   drag?:{id:string;at:Point}|null; marquee?:Box|null;
 }
+// Active CanvasTokens.Selection, expressed in CSS points before camera scaling.
+const selectionRing={outset:2.5,haloWidth:5.5,haloAlpha:.18,activeWidth:2,
+  hoverWidth:1.4,hoverAlpha:.42,relationshipFillAlpha:.10};
 function linePattern(value:string|undefined,width:number):number[] {
   if(value?.includes("dash")) return [width*3.5,width*2.3];
   if(value?.includes("dot")) return [.1,Math.max(width*2.4,2)];
@@ -59,23 +68,6 @@ function topicPath(ctx:Context,b:Box,value:string) {
   if(shape==="underline"||shape==="line"){ctx.moveTo(x,y+h);ctx.lineTo(x+w,y+h);return;}
   if(shape.includes("rect")&&!shape.includes("round")){ctx.rect(x,y,w,h);return;}
   ctx.roundRect(x,y,w,h,/pill|capsule/.test(shape)?h/2:Math.min(9,h/3));
-}
-function boundaryPath(ctx:Context,b:Box,shape:string) {
-  if(shape==="rectangle"||shape==="rect"){ctx.beginPath();ctx.rect(b.x,b.y,b.width,b.height);return;}
-  const wave=shape==="wave"||shape==="waves",scallop=shape==="scallop"||shape==="cloud";
-  if(!wave&&!scallop&&shape!=="tension"){round(ctx,b,14);return;}
-  const corners=[{x:b.x,y:b.y},{x:b.x+b.width,y:b.y},{x:b.x+b.width,y:b.y+b.height},{x:b.x,y:b.y+b.height}];
-  ctx.beginPath();ctx.moveTo(b.x,b.y);
-  for(let edge=0;edge<4;edge++){
-    const a=corners[edge],z=corners[(edge+1)%4],dx=z.x-a.x,dy=z.y-a.y,length=Math.max(1,Math.hypot(dx,dy));
-    const count=shape==="tension"?1:Math.min(500,Math.max(2,Math.round(length/(wave?18:20))));
-    for(let i=0;i<count;i++){
-      const t=(i+1)/count,mid=(i+.5)/count;
-      const offset=shape==="tension"?-Math.min(14,Math.min(b.width,b.height)*.14):scallop?6:(i%2?-4.5:4.5);
-      ctx.quadraticCurveTo(a.x+mid*dx+dy/length*offset,a.y+mid*dy-dx/length*offset,a.x+t*dx,a.y+t*dy);
-    }
-  }
-  ctx.closePath();
 }
 function cubic(points:Point[],t:number):Point {
   const [a,b,c,d]=points,u=1-t;
@@ -135,28 +127,70 @@ function branch(ctx:Context,e:LayoutEdge,topic:Topic|undefined,dark:boolean,opac
   }
   ctx.restore();
 }
-function branches(ctx:Context,layout:SheetLayout,sheet:Sheet,topics:Map<string,Topic>,o:PaintOptions) {
+interface Rail {x:number;top:number;bottom:number;color?:string;opacity:number}
+interface BranchStroke {edge:LayoutEdge;opacity:number;bounds:Box}
+interface PaintGeometry {
+  sheet:Sheet;
+  nodes:LayoutNode[];
+  rails:Map<string,Rail>;
+  strokes:BranchStroke[];
+  relationshipShapes:Map<string,string|null|undefined>;
+  summaries:ReadonlyMap<string,Sheet["summaries"][number]>;
+}
+const paintGeometryCache=new WeakMap<SheetLayout["edges"],PaintGeometry>();
+const calloutGeometryCache=new WeakMap<LayoutCallout[],ReadonlyMap<string,LayoutCallout>>();
+const noCallouts:ReadonlyMap<string,LayoutCallout>=new Map();
+function calloutGeometry(layout:SheetLayout):ReadonlyMap<string,LayoutCallout>{
+  const records=layout.callouts;if(!records?.length)return noCallouts;
+  let cached=calloutGeometryCache.get(records);
+  if(!cached){cached=new Map(records.map(item=>[item.topicId,item]));calloutGeometryCache.set(records,cached);}
+  return cached;
+}
+function paintGeometry(layout:SheetLayout,sheet:Sheet){
+  const cached=paintGeometryCache.get(layout.edges);
+  if(cached?.sheet===sheet&&cached.nodes===layout.nodes)return cached;
+  const rails=new Map<string,Rail>(),strokes:BranchStroke[]=[];
   const owners=new Map(layout.nodes.map(n=>[n.id,n]));
-  const rails=new Map<string,{x:number;top:number;bottom:number;color:string;opacity:number}>();
-  const strokes:{edge:LayoutEdge;opacity:number}[]=[];
   for(const edge of layout.edges){
-    const node=owners.get(edge.fromId);
-    if(edge.kind!=="tree"||edge.points.length!==3||!node){strokes.push({edge,opacity:frameOpacity(edge)});continue;}
-    const end=edge.points[2],left=node.resolvedSkeleton==="treeLeft";
-    const inset=Math.min(node.width*.35,sheet.options.compact?10:15);
-    const x=left?node.x+node.width-inset:node.x+inset,top=node.y+node.height;
-    if(end.y<=top||(left?end.x>=x-1:end.x<=x+1)){strokes.push({edge,opacity:frameOpacity(edge)});continue;}
-    const rail=rails.get(node.id);
-    if(rail){rail.bottom=Math.max(rail.bottom,end.y);rail.opacity=Math.max(rail.opacity,frameOpacity(edge));}
-    else rails.set(node.id,{x,top,bottom:end.y,color:node.id===sheet.root.id?o.ink:node.branchColor,opacity:frameOpacity(edge)});
-    strokes.push({edge:{...edge,points:[{x,y:end.y},end]},opacity:frameOpacity(edge)});
+    const opacity=frameOpacity(edge),node=owners.get(edge.fromId);
+    let stroke=edge;
+    if(edge.kind==="tree" && edge.points.length===3 && node){
+      const end=edge.points[2],left=node.resolvedSkeleton==="treeLeft";
+      const inset=Math.min(node.width*.35,sheet.options.compact?10:15);
+      const x=left?node.x+node.width-inset:node.x+inset,top=node.y+node.height;
+      if(end.y>top && (left?end.x<x-1:end.x>x+1)){
+        const rail=rails.get(node.id);
+        if(rail){rail.bottom=Math.max(rail.bottom,end.y);rail.opacity=Math.max(rail.opacity,opacity);}
+        else rails.set(node.id,{x,top,bottom:end.y,color:node.id===sheet.root.id?undefined:node.branchColor,opacity});
+        stroke={...edge,points:[{x,y:end.y},end]};
+      }
+    }
+    if(stroke.points.length<2 || stroke.width<=0 || stroke.dash==="none")continue;
+    let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+    for(const point of stroke.points){
+      minX=Math.min(minX,point.x);minY=Math.min(minY,point.y);
+      maxX=Math.max(maxX,point.x);maxY=Math.max(maxY,point.y);
+    }
+    // All Bézier controls, the full tapered width and hand-drawn displacement enclose the painted path.
+    const pad=stroke.width+1;
+    strokes.push({edge:stroke,opacity,bounds:{x:minX-pad,y:minY-pad,width:maxX-minX+2*pad,height:maxY-minY+2*pad}});
   }
-  ctx.save();ctx.globalAlpha=.72;ctx.lineWidth=Math.max(.85/o.camera.scale,1.8);
+  const summaries=new Map<string,Sheet["summaries"][number]>();
+  // Preserve the original first match for imported sheets with duplicate IDs.
+  for(const item of sheet.summaries)if(!summaries.has(item.id))summaries.set(item.id,item);
+  const geometry={sheet,nodes:layout.nodes,rails,strokes,summaries,relationshipShapes:new Map(sheet.relationships.map(r=>[r.id,r.lineShape]))};
+  paintGeometryCache.set(layout.edges,geometry);
+  return geometry;
+}
+function branches(ctx:Context,{rails,strokes}:PaintGeometry,topics:Map<string,Topic>,o:PaintOptions,v:Box){
+  ctx.save();ctx.lineWidth=Math.max(.85/o.camera.scale,1.8);
+  const pad=ctx.lineWidth/2;
   for(const rail of rails.values()){
-    ctx.globalAlpha=.72*rail.opacity;ctx.beginPath();ctx.moveTo(rail.x,rail.top);ctx.lineTo(rail.x,rail.bottom);ctx.strokeStyle=rail.color;ctx.stroke();
+    if(rail.x+pad<v.x || rail.x-pad>v.x+v.width || rail.bottom+pad<v.y || rail.top-pad>v.y+v.height)continue;
+    ctx.globalAlpha=.72*rail.opacity;ctx.beginPath();ctx.moveTo(rail.x,rail.top);ctx.lineTo(rail.x,rail.bottom);ctx.strokeStyle=rail.color??o.ink;ctx.stroke();
   }
   ctx.restore();
-  for(const {edge,opacity} of strokes)if(opacity>0)branch(ctx,edge,topics.get(edge.toId),o.dark,opacity);
+  for(const {edge,opacity,bounds} of strokes)if(opacity>0 && intersects(bounds,v))branch(ctx,edge,topics.get(edge.toId),o.dark,opacity);
 }
 function label(ctx:Context,text:string,x:number,y:number,bg:string,ink:string,stroke?:string,rect=labelRect(ctx,text,{x,y}),weight=550,shadowAlpha=0,strokeAlpha=1,lineWidth=.9) {
   ctx.font=labelFont(weight);round(ctx,rect,6);
@@ -165,22 +199,13 @@ function label(ctx:Context,text:string,x:number,y:number,bg:string,ink:string,st
   if(stroke){ctx.save();ctx.globalAlpha*=strokeAlpha;ctx.strokeStyle=stroke;ctx.lineWidth=lineWidth;ctx.stroke();ctx.restore();}
   ctx.fillStyle=ink;ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(text,x,y);
 }
-function arrow(ctx:Context,p:Point,from:Point,type:string,color:string,width:number){
-  if(!type||type==="none")return;
-  ctx.save();ctx.translate(p.x,p.y);ctx.rotate(Math.atan2(p.y-from.y,p.x-from.x));
-  const l=Math.max(7,width*4.5);ctx.fillStyle=color;ctx.strokeStyle=color;ctx.beginPath();
-  if(type.includes("circle")||type==="dot"){ctx.arc(-l/2,0,l/2,0,Math.PI*2);ctx.fill();}
-  else if(type.includes("diamond")){ctx.moveTo(0,0);ctx.lineTo(-l/2,l/3);ctx.lineTo(-l,0);ctx.lineTo(-l/2,-l/3);ctx.closePath();ctx.fill();}
-  else{ctx.moveTo(-l,-l*.46);ctx.lineTo(0,0);ctx.lineTo(-l,l*.46);if(type==="open"||type==="vee")ctx.stroke();else{ctx.closePath();ctx.fill();}}
-  ctx.restore();
-}
 function relationship(ctx:Context,r:LayoutRelationship,o:PaintOptions,lineShape?:string){
   ctx.strokeStyle=r.lineColor;ctx.lineWidth=Math.max(.85/o.camera.scale,r.lineWidth);ctx.setLineDash(r.lineStyle==="solid"?[]:(r.lineStyle==="dot"||r.lineStyle==="dotted")?[1.5,4]:[6,4]);
   const straight=lineShape==="straight"||r.lineStyle==="straight";
   ctx.beginPath();ctx.moveTo(r.p0.x,r.p0.y);
   if(straight)ctx.lineTo(r.p3.x,r.p3.y);else ctx.bezierCurveTo(r.c1.x,r.c1.y,r.c2.x,r.c2.y,r.p3.x,r.p3.y);
-  ctx.stroke();ctx.setLineDash([]);arrow(ctx,r.p0,straight?r.p3:r.c1,r.startArrow,r.lineColor,r.lineWidth);arrow(ctx,r.p3,straight?r.p0:r.c2,r.endArrow,r.lineColor,r.lineWidth);
-  if(r.title){const rect=relationshipAnchor(ctx,r,straight);label(ctx,r.title,rect.x+rect.width/2,rect.y+rect.height/2,o.paper,o.ink,r.lineColor,rect,500,o.dark ? .30 : .09,.42,Math.max(.75/o.camera.scale,1));}
+  ctx.stroke();ctx.setLineDash([]);arrow(ctx,r.p0,straight?r.p3:r.c1,r.startArrow,r.lineColor,Math.max(.85/o.camera.scale,r.lineWidth));arrow(ctx,r.p3,straight?r.p0:r.c2,r.endArrow,r.lineColor,Math.max(.85/o.camera.scale,r.lineWidth));
+  if(r.title&&!(o.editingAnnotation?.kind==="relationship"&&o.editingAnnotation.id===r.id)){const rect=relationshipAnchor(ctx,r,straight);label(ctx,r.title,rect.x+rect.width/2,rect.y+rect.height/2,o.paper,o.ink,r.lineColor,rect,500,o.dark ? .30 : .09,.42,Math.max(.75/o.camera.scale,1));}
 }
 function wrap(ctx:Context,value:string,maxWidth:number,rows:number) {
   const result:string[]=[];
@@ -201,7 +226,7 @@ function wrap(ctx:Context,value:string,maxWidth:number,rows:number) {
   }
   return result;
 }
-type BadgeKind = "notes"|"link"|"topicLink"|"attachment";
+export type BadgeKind = "notes"|"link"|"topicLink"|"attachment";
 function contentArea(node:LayoutNode):Box {
   const px=node.depth===0?24:15,py=node.depth===0?14:9;
   const r=node.textContentRect;
@@ -212,7 +237,7 @@ function contentArea(node:LayoutNode):Box {
 }
 function titleRow(node:LayoutNode,topic?:Topic):Box {
   const area=contentArea(node),task=topic?.task;
-  const metadata=task && (task.progress>0 || task.start || task.due || task.assignee) ? 18 : 0;
+  const metadata=task && (taskProgressPercent(task.progress)>0 || task.start || task.due || task.assignee) ? 18 : 0;
   const labels=node.labels.length?19:0,formula=node.equation?(node.fontSize||14)+8:0;
   return {...area,height:Math.max(1,area.height-labels-formula-metadata)};
 }
@@ -221,10 +246,11 @@ export function detailBadges(n:LayoutNode,topic?:Topic){
   if(topic?.notes || n.notesPreview)kinds.push("notes");
   if(topic?.link?.trim())kinds.push(/^xmind:#/i.test(topic.link.trim())?"topicLink":"link");
   if(topicAttachment(topic))kinds.push("attachment");
+  if(!kinds.length)return [];
   const content=contentArea(n),image=n.imageRect;
   const right=image && n.x+image.x>=content.x+content.width-1?content.x+content.width:n.x+n.width-10;
-  const row=titleRow(n,topic),end=right-6,y=row.y+row.height/2;
-  return kinds.map((kind,i)=>({kind,x:end-(kinds.length-i-1)*16,y}));
+  const row=titleRow(n,topic),start=Math.max(content.x,right-(kinds.length*16-4)),y=row.y+row.height/2;
+  return kinds.map((kind,i)=>({kind,x:start+6+i*16,y}));
 }
 export function taskPoint(n:LayoutNode,t?:Topic):Point {
   const row=titleRow(n,t),sticker=t?.sticker?.trim();
@@ -242,7 +268,7 @@ function readableInk(fill:string,fallback:string) {
   return (luminance+.05)/.05>=whiteContrast?"#000":"#fff";
 }
 function badgeGlyph(ctx:Context,x:number,y:number,kind:BadgeKind,color:string) {
-  ctx.save();ctx.translate(x-6,y-6);ctx.scale(12/14,12/13);ctx.strokeStyle=color;ctx.lineWidth=1.15;
+  ctx.save();ctx.translate(x-6,y-6);ctx.scale(12/14,12/13);ctx.strokeStyle=color;ctx.lineWidth=1.15;ctx.setLineDash([]);
   ctx.beginPath();
   if(kind==="notes"){
     ctx.moveTo(8.5,1.5);ctx.lineTo(3.5,1.5);ctx.quadraticCurveTo(2,1.5,2,3);ctx.lineTo(2,10.5);
@@ -259,6 +285,23 @@ function badgeGlyph(ctx:Context,x:number,y:number,kind:BadgeKind,color:string) {
     ctx.moveTo(6.5,7);ctx.lineTo(12,1.5);ctx.moveTo(8,1.5);ctx.lineTo(12,1.5);ctx.lineTo(12,5.5);
   }
   ctx.stroke();ctx.restore();
+}
+function drawTopicBadges(ctx:Context,n:LayoutNode,t:Topic|undefined,o:PaintOptions) {
+  // Keep the existing topic-details gate; callouts have their own .26 threshold.
+  if(o.camera.scale<=.20&&!o.selected.has(n.id)&&n.depth!==0)return;
+  const opacity=ctx.globalAlpha*frameOpacity(n)*(o.searchOpacity?.get(n.id)??1);if(opacity<=0)return;
+  const ink=t?.style?.textColor||n.effectiveText,hovered=o.hover===n.id;
+  for(const badge of detailBadges(n,t)){
+    const color=badge.kind==="notes"||/^(white|#fff(?:fff)?)$/i.test(ink)?ink:badge.kind==="link"?o.accent:badge.kind==="topicLink"?"#af52de":"#ff9500";
+    const active=hovered&&o.hoverBadge===badge.kind;
+    ctx.save();
+    if(active){
+      ctx.globalAlpha=opacity*.12;round(ctx,{x:badge.x-8.5,y:badge.y-8.5,width:17,height:17},3.5);
+      ctx.fillStyle=color;ctx.fill();
+    }
+    ctx.globalAlpha=opacity*(active ? .96 : badge.kind==="notes" ? .62 : .78);
+    badgeGlyph(ctx,badge.x,badge.y,badge.kind,color);ctx.restore();
+  }
 }
 function drawTopic(ctx:Context,n:LayoutNode,t:Topic|undefined,defaultFont:string|undefined,o:PaintOptions) {
   const {x,y,width:w,height:h}=n, selected=o.selected.has(n.id),hovered=o.hover===n.id,drop=o.drop===n.id;
@@ -278,11 +321,15 @@ function drawTopic(ctx:Context,n:LayoutNode,t:Topic|undefined,defaultFont:string
     ctx.globalAlpha=opacity*(underline ? .92 : style?.border ? 1 : n.depth===0 ? .25 : n.depth===1 ? .88 : .58);
     ctx.lineWidth=width;ctx.setLineDash(linePattern(n.borderDash,width));ctx.stroke();ctx.restore();
   }
-  if(selected||hovered||drop){
-    const pad=2.5/scale,b={x:x-pad,y:y-pad,width:w+2*pad,height:h+2*pad};
+  const relationshipTarget=o.relationshipTarget===n.id;
+  if(o.editing!==n.id&&(selected||hovered||drop||relationshipTarget)){
+    const pad=selectionRing.outset/scale,b={x:x-pad,y:y-pad,width:w+2*pad,height:h+2*pad};
+    const active=selected||drop||relationshipTarget;
     topicPath(ctx,b,plain?"rounded":n.shape);ctx.strokeStyle=o.accent;
-    if(selected||drop){ctx.globalAlpha=opacity*.18;ctx.lineWidth=5.5/scale;ctx.stroke();}
-    ctx.globalAlpha=opacity*((selected||drop)?1:.42);ctx.lineWidth=(selected||drop?2:1.4)/scale;ctx.stroke();ctx.globalAlpha=opacity;
+    if(relationshipTarget){ctx.globalAlpha=opacity*selectionRing.relationshipFillAlpha;ctx.fillStyle=o.accent;ctx.fill();}
+    if(active){ctx.globalAlpha=opacity*selectionRing.haloAlpha;ctx.lineWidth=selectionRing.haloWidth/scale;ctx.stroke();}
+    ctx.globalAlpha=opacity*(active?1:selectionRing.hoverAlpha);
+    ctx.lineWidth=(active?selectionRing.activeWidth:selectionRing.hoverWidth)/scale;ctx.stroke();ctx.globalAlpha=opacity;
     if(selected && o.resize && scale>=.3){ctx.fillStyle=o.accent;
       const height=Math.min(h*.52,16/scale),width=4.5/scale;
       for(const hx of [x-3.5/scale,x+w+3.5/scale]){
@@ -380,11 +427,6 @@ function drawTopic(ctx:Context,n:LayoutNode,t:Topic|undefined,defaultFont:string
     if(n.equation&&o.editing!==n.id){
       drawMapFormula(ctx,n.equation,{x:area.x,y:area.y+area.height-labelsHeight-font,width:area.width,height:font},ink);
     }
-    for(const badge of badges){
-      const color=badge.kind==="notes"||/^(white|#fff(?:fff)?)$/i.test(ink)?ink:badge.kind==="link"?o.accent:badge.kind==="topicLink"?"#af52de":"#ff9500";
-      ctx.save();ctx.globalAlpha=opacity*(hovered ? .96 : badge.kind==="notes" ? .62 : .78);
-      badgeGlyph(ctx,badge.x,badge.y,badge.kind,color);ctx.restore();
-    }
     if(tags.length){
       let tx=area.x;const ty=area.y+area.height-16;
       ctx.font="500 10px "+systemFont;
@@ -423,7 +465,7 @@ function drawTopic(ctx:Context,n:LayoutNode,t:Topic|undefined,defaultFont:string
   }
   ctx.restore();
 }
-export function paintScene(ctx:Context,sheet:Sheet,layout:SheetLayout|null,topics:Map<string,Topic>,o:PaintOptions) {
+export function paintScene(ctx:Context,sheet:Sheet,layout:SheetLayout|null,topics:Map<string,Topic>,o:PaintOptions,branchViewport=o.viewport) {
   if(!o.transparentBackground){
     // Replace the previous frame even when the workbook specifies translucent paper.
     ctx.save();ctx.globalCompositeOperation="copy";ctx.fillStyle=o.paper;ctx.fillRect(0,0,o.width,o.height);ctx.restore();
@@ -442,33 +484,48 @@ export function paintScene(ctx:Context,sheet:Sheet,layout:SheetLayout|null,topic
     ctx.save();ctx.strokeStyle=b.borderColor;ctx.globalAlpha=opacity*.88;ctx.lineWidth=Math.max(.85/scale,b.borderWidth);
     const dash=b.lineStyle==="solid"?[]:b.lineStyle==="dot"||b.lineStyle==="dotted"?[1.5,4]:[6,4];
     ctx.setLineDash(dash);if(b.borderWidth>0)ctx.stroke();ctx.restore();
-    if(b.title.trim()){const rect=boundaryLabelRect(ctx,b);
+    if(b.title.trim()&&!(o.editingAnnotation?.kind==="boundary"&&o.editingAnnotation.id===b.id)){const rect=boundaryLabelRect(ctx,b);
       label(ctx,b.title.trim(),rect.x+rect.width/2,rect.y+rect.height/2,b.borderColor,readableInk(b.borderColor,o.ink),undefined,rect,600,o.dark ? .25 : .10);}
     ctx.restore();
   }
-  branches(ctx,layout,sheet,topics,o);
+  const geometry=paintGeometry(layout,sheet);
+  branches(ctx,geometry,topics,o,branchViewport);
   for(const s of layout.summaries){
     const opacity=frameOpacity(s);if(!opacity)continue;ctx.save();ctx.globalAlpha=opacity;
-    const a=s.braceY1,b=s.braceY2,x=s.braceX,m=(a+b)/2;
-    const direction=s.labelX<x?-1:1,rail=x+10*direction,tip=x+17*direction;
-    ctx.strokeStyle=s.lineColor;ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(x,a);
-    if(s.braceShape==="square"||s.braceShape==="bracket"){ctx.lineTo(rail,a);ctx.lineTo(rail,b);ctx.lineTo(x,b);ctx.moveTo(rail,m);ctx.lineTo(tip,m);}
-    else if(s.braceShape==="round"){const radius=Math.min(14,(b-a)*.35);ctx.quadraticCurveTo(rail,a,rail,a+radius);ctx.lineTo(rail,b-radius);ctx.quadraticCurveTo(rail,b,x,b);ctx.moveTo(rail,m);ctx.lineTo(tip,m);}
-    else if(s.braceShape==="angled"||s.braceShape==="angle"){ctx.lineTo(tip,m);ctx.lineTo(x,b);}
-    else{ctx.bezierCurveTo(rail,a,rail,m-6,tip,m);ctx.bezierCurveTo(rail,m+6,rail,b,x,b);}
-    ctx.stroke();if(s.title)label(ctx,s.title,s.labelX,s.labelY,o.paper,o.ink,s.lineColor);ctx.restore();
+    ctx.strokeStyle=s.lineColor;ctx.lineWidth=Math.max(.85/scale,1.8);traceAnnotationSummary(ctx,s);ctx.stroke();
+    const model=geometry.summaries.get(s.id);
+    if(!(o.editingAnnotation?.kind==="summary"&&o.editingAnnotation.id===s.id))paintAnnotationSummaryLabel(ctx,s,model?.topicStyle?.fill??annotationSummaryFill(o.dark),model?.topicStyle?.textColor??o.ink,model?.topicStyle?.border??s.lineColor,scale);
+    ctx.restore();
   }
-  const relationModels=new Map(sheet.relationships.map(r=>[r.id,r]));
   for(const r of layout.relationships){
-    const model=relationModels.get(r.id);
-    const shape=model && "lineShape" in model && typeof model.lineShape==="string"?model.lineShape:undefined;
+    const shape=geometry.relationshipShapes.get(r.id)??undefined;
     const opacity=frameOpacity(r);if(!opacity)continue;ctx.save();ctx.globalAlpha=opacity;relationship(ctx,r,o,shape);ctx.restore();
   }
-  for(const n of layout.nodes)if(intersects(n,o.viewport))drawTopic(ctx,n,topics.get(n.id),sheet.globalFont??undefined,o);
+  if(o.selectedAnnotation)paintAnnotationSelection(ctx,o.selectedAnnotation,layout,sheet,topics,scale,o.accent,{paper:o.paper,ink:o.ink,dark:o.dark,editing:o.editingAnnotation});
+  const callouts=calloutGeometry(layout),calloutPadding=6/scale;
+  const candidates=layout.nodes.filter(node=>{
+    if(intersects({x:node.x-24,y:node.y-24,width:node.width+48,height:node.height+48},o.viewport))return true;
+    const callout=callouts.get(node.id);if(!callout)return false;
+    // Match paintCallout's screen-sized shadow/halo culling, even with an offscreen owner.
+    const b=callout.bounds;
+    return intersects({x:b.x-calloutPadding,y:b.y-calloutPadding,width:b.width+2*calloutPadding,height:b.height+2*calloutPadding},o.viewport);
+  });
+  const phase=(node:LayoutNode)=>frameTransition(node)?.phase==="retiring"?0:frameTransition(node)?.phase==="entering"?1:2;
+  candidates.sort((a,b)=>phase(a)-phase(b)||(phase(a)===1?b.depth-a.depth:compareTopicLayers(a,b,o.selected,o.hover)));
+  for(const node of candidates){
+    const topic=topics.get(node.id);drawTopic(ctx,node,topic,sheet.globalFont??undefined,o);
+    const callout=callouts.get(node.id);
+    if(callout)paintCallout(ctx,callout,node,topic,{palette:o,zoom:scale,viewport:o.viewport,accent:o.accent,dark:o.dark,
+      selected:o.selectedAnnotation?.kind==="callout"&&o.selectedAnnotation.id===node.id,
+      editing:o.editingAnnotation?.kind==="callout"&&o.editingAnnotation.id===node.id,
+      showDetails:scale>.26||node.id===sheet.root.id||o.selected.has(node.id)||!!o.searchMatches?.has(node.id),
+      opacity:Math.min(frameOpacity(node),frameOpacity(callout))*(o.searchOpacity?.get(node.id)??1)});
+    drawTopicBadges(ctx,node,topic,o);
+  }
   if(o.dropCue)paintDropCue(ctx,o.dropCue,scale,o.accent);
   if(o.drag){
     const n=layout.nodes.find(node=>node.id===o.drag?.id);
-    if(n){ctx.save();ctx.globalAlpha=o.ghostAlpha??.72;ctx.translate(o.drag.at.x-n.x+20/scale,o.drag.at.y-n.y+26/scale);drawTopic(ctx,n,topics.get(n.id),sheet.globalFont??undefined,o);ctx.restore();}
+    if(n){ctx.save();ctx.globalAlpha=o.ghostAlpha??.72;ctx.translate(o.drag.at.x-n.x+20/scale,o.drag.at.y-n.y+26/scale);drawTopic(ctx,n,topics.get(n.id),sheet.globalFont??undefined,o);drawTopicBadges(ctx,n,topics.get(n.id),o);ctx.restore();}
   }
   if(o.marquee){const b=o.marquee;ctx.fillStyle=o.accent;ctx.globalAlpha=.12;ctx.fillRect(b.x,b.y,b.width,b.height);
     ctx.globalAlpha=.8;ctx.lineWidth=1/scale;ctx.strokeStyle=o.accent;ctx.strokeRect(b.x,b.y,b.width,b.height);}

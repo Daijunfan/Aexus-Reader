@@ -1,4 +1,5 @@
 pub(super) mod frames;
+pub(super) mod links;
 use super::*;
 use aexus_mind::{ Point2D, Relationship, Sheet, Skeleton, Topic};
 use serde::de::DeserializeOwned;
@@ -7,12 +8,22 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 
 pub(super) fn source_rows<T: DeserializeOwned>(conn: &Connection, sql: &str, id: &str) -> Result<Vec<T>> {
-    let mut q = conn.prepare(sql)?;
-    let mut records = Vec::new();
-    for raw in q.query_map([id], |r| r.get::<_, String>(0))? {
-        records.push(serde_json::from_str(&raw?)?);
+    query_payloads(conn, sql, [id])
+}
+
+pub(crate) fn node_notes<'a>(
+    body: &str,
+    comments: impl IntoIterator<Item = (&'a str, bool)>,
+) -> String {
+    let mut notes = body.to_owned();
+    for (text, latex) in comments {
+        if text.is_empty() { continue; }
+        if !notes.is_empty() { notes.push_str("\n\n"); }
+        if latex { notes.push('$'); }
+        notes.push_str(text);
+        if latex { notes.push('$'); }
     }
-    Ok(records)
+    notes
 }
 
 fn topic_id(id: &str) -> String {
@@ -43,14 +54,8 @@ fn build_topic<'a>(
     if free { topic.position = Some(Point2D::new(node.x, node.y)); }
     topic.extras.insert("aexus.margin.legacyNodeID".into(), json!(node.id));
     topic.extras.insert("aexus.margin.nodeDetails".into(), serde_json::to_value(node)?);
-    let mut notes = vec![node.body_text.clone()];
-    for comment in &node.comments {
-        if !comment.content.is_empty() {
-            notes.push(if comment.kind == CommentBlockKind::Latex { format!("${}$", comment.content) } else { comment.content.clone() });
-        }
-    }
-    notes.retain(|s| !s.is_empty());
-    topic.notes = notes.join("\n\n");
+    topic.notes = node_notes(&node.body_text, node.comments.iter()
+        .map(|c| (c.content.as_str(), c.kind == CommentBlockKind::Latex)));
     let source_doc = node.document_id.as_deref().or_else(|| linked.first().map(|e| e.document_id.as_str()));
     topic.set_source_metadata(ids.first().map(String::as_str), source_doc, node.page_index.or_else(|| linked.first().map(|e| e.page_index)), Some(node.color_index));
     if !ids.is_empty() {
@@ -80,6 +85,12 @@ pub fn snapshot_study_workbook(conn: &Connection, study: &StudySet) -> Result<Wo
     project_workbook(conn, study)
 }
 
+/// Read the same hydrated graph while omitting the persisted resources map.
+pub(super) fn snapshot_study_workbook_text(conn: &Connection, study: &StudySet) -> Result<Workbook> {
+    if let Some((_, book)) = super::rows::read_text_workbook(conn, &study.id)? { return Ok(book); }
+    project_workbook(conn, study)
+}
+
 fn load_links(conn: &Connection, study: &str) -> Result<Vec<(CrossLink, serde_json::Value)>> {
     let rows: Vec<serde_json::Value> = source_rows(conn,
         "SELECT payload_json FROM cross_links WHERE study_set_id=?1 ORDER BY rowid", study)?;
@@ -89,6 +100,7 @@ fn load_links(conn: &Connection, study: &str) -> Result<Vec<(CrossLink, serde_js
 fn relationship(link: &CrossLink, raw: &serde_json::Value) -> Relationship {
     let mut result = Relationship::new(topic_id(&link.source_node_id), topic_id(&link.target_node_id), &link.label);
     result.id = topic_id(&link.id);
+    links::remember(&mut result, raw);
     result.native_fields.insert("aexus.margin.colorIndex".into(), json!(link.color_index));
     let field = |name: &str| raw.get(name).and_then(serde_json::Value::as_str).map(str::to_owned);
     result.line_color = field("lineColor");
@@ -137,7 +149,8 @@ fn project_workbook(conn: &Connection, study: &StudySet) -> Result<Workbook> {
         for node in roots.into_iter().chain(scoped) {
             if let Some(topic) = build_topic(node, &children, &by_node, &mut remaining, free, 0)? { tree.push(topic); }
         }
-        let root = if !free && tree.len() == 1 && tree[0].title == title {
+        let reuse_root = !free && tree.len() == 1 && tree[0].title == title;
+        let root = if reuse_root {
             tree.remove(0)
         } else {
             let mut root = Topic::new(title);
@@ -152,6 +165,7 @@ fn project_workbook(conn: &Connection, study: &StudySet) -> Result<Workbook> {
             MindMapLayoutStyle::TreeDown => Skeleton::Organization, _ => Skeleton::Mindmap,
         };
         if let Some(owner) = owner { sheet.extras.insert("aexus.margin.childMapID".into(), json!(owner)); }
+        if !reuse_root { super::projected_root::mark(&study.id, &mut sheet); }
         for (frame,raw) in frames.iter().filter(|(f,_)| f.child_mind_map_owner_id.as_deref()==owner) {
             let topics=frame.node_ids.iter().filter(|id|ids.contains(id.as_str())).map(|id|topic_id(id)).collect();
             sheet.boundaries.push(frames::boundary(frame,topics,raw));
@@ -180,6 +194,7 @@ fn project_workbook(conn: &Connection, study: &StudySet) -> Result<Workbook> {
         }
     }
     frames::mark(&mut book);
+    links::mark(&mut book);
     book.metadata.insert("aexus.margin.seenCaptures".into(), json!(seen));
     Ok(book)
 }

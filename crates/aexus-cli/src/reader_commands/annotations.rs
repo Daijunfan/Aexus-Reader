@@ -272,7 +272,7 @@ fn edit(
         ink_layer_id: None,
         text_geometry_anchor: None,
     });
-    let new_geometry = old.map_or(true, |m| m.kind != annotation_kind);
+    let new_geometry = old.is_none_or(|m| m.kind != annotation_kind);
     mark.kind = annotation_kind;
     mark.page_index = page;
     geometry(&mut mark, &changes, new_geometry)?;
@@ -369,9 +369,9 @@ pub(super) fn run(
                 .map(|raw| layer_id(raw, &layers))
                 .transpose()?;
             rows.retain(|a| {
-                page.map_or(true, |p| p == a.page_index)
-                    && k.map_or(true, |k| k == a.kind)
-                    && layer.as_ref().map_or(true, |l| {
+                page.is_none_or(|p| p == a.page_index)
+                    && k.is_none_or(|k| k == a.kind)
+                    && layer.as_ref().is_none_or(|l| {
                         let effective =
                             a.ink_layer_id
                                 .as_deref()
@@ -383,11 +383,8 @@ pub(super) fn run(
                         l.as_deref() == effective
                     })
             });
-            return output.emit(&rows, || {
-                rows.iter()
-                    .map(|a| format!("{}  P.{}  {:?}", a.id, a.page_index + 1, a.kind))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+            return output.emit_rows(&rows, |a| {
+                format!("{}  P.{}  {:?}", a.id, a.page_index + 1, a.kind)
             });
         }
         AnnotationAction::Get { .. } => {

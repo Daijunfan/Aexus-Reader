@@ -1,5 +1,6 @@
 //! Give the imported graph its own identities. Excerpt and document locators refer to
 //! separately owned records and deliberately never participate in this mapping.
+use super::package::Destination;
 use crate::db::{write_study, write_workbook, AexusDatabase};
 use crate::models::StudySet;
 use aexus_mind::Workbook;
@@ -343,8 +344,18 @@ impl ImportIds {
     }
 }
 
-pub(super) fn import(db: &AexusDatabase, mut book: Workbook, title: String) -> Result<StudySet> {
-    let mut study = StudySet::new(title, Vec::new());
+pub(super) fn import(db: &AexusDatabase, book: Workbook, title: String) -> Result<StudySet> {
+    import_with_options(db, book, title, Destination::default())
+}
+
+pub(super) fn import_with_options(
+    db: &AexusDatabase,
+    mut book: Workbook,
+    title: String,
+    destination: Destination<'_>,
+) -> Result<StudySet> {
+    let mut study = StudySet::new(destination.title.unwrap_or(&title), Vec::new());
+    study.folder_id = destination.folder.map(str::to_owned);
     let resources = std::mem::take(&mut book.resources);
     let manifest = std::mem::take(&mut book.manifest);
     let mut value = serde_json::to_value(book)?;
@@ -362,6 +373,7 @@ pub(super) fn import(db: &AexusDatabase, mut book: Workbook, title: String) -> R
     book.resources = resources;
     book.manifest = manifest;
     db.with_transaction(|conn| {
+        destination.validate(conn)?;
         for key in &ids.documents {
             if conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM documents WHERE id=? AND is_trashed=0)",

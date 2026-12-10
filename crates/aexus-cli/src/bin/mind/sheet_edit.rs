@@ -1,5 +1,5 @@
 use super::workbook_commands::{parse_skeleton, select_sheet, Source};
-use aexus_mind::{Sheet, Workbook, MIND_MAP_THEMES};
+use aexus_mind::{Sheet, Workbook};
 use anyhow::{anyhow, ensure, Result};
 use clap::{Args, ValueEnum};
 use serde_json::{json, Value};
@@ -141,14 +141,7 @@ impl SheetEdit {
             sheet.skeleton = parse_skeleton(v)?;
         }
         if let Some(v) = &self.theme {
-            let theme = MIND_MAP_THEMES
-                .iter()
-                .find(|t| {
-                    t.id.eq_ignore_ascii_case(v)
-                        || t.name_zh == v
-                        || t.name_en.eq_ignore_ascii_case(v)
-                })
-                .ok_or_else(|| anyhow!("unknown theme {v}"))?;
+            let theme = super::catalog::theme(v).ok_or_else(|| anyhow!("unknown theme {v}"))?;
             sheet.apply_theme(theme);
         }
         if let Some(v) = &self.background {

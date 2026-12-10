@@ -6,8 +6,10 @@ license.workspace = true
 
 [dependencies]
 plist = "1.10.5"
+png = "0.18"
 ttf-parser = "0.25.1"
 unicode-segmentation = "1"
+unicode-normalization = "0.1"
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
@@ -29,6 +31,9 @@ quick-xml.workspace = true
 tempfile.workspace = true
 aexus-mind = { path = "../aexus-mind" }
 aexus-review = { path = "../aexus-review" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile.workspace = true

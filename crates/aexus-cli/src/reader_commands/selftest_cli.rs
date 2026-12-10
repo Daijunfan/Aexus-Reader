@@ -79,17 +79,30 @@ pub(super) fn run(options: &Options, output: &Output) -> Result<()> {
                 )
                 .and_then(|dir| snapshots::audit(dir, &options.scene, &options.theme)),
             "scroll" | "click" => interact(name, options),
-            _ => unreachable!(),
+            _ => bail!("unsupported selftest check: {name}"),
         }
         .unwrap_or_else(|e| json!({"passed":false,"error":format!("{e:#}")}));
         let passed = evidence["passed"] == true;
         if !passed {
             failed.push(name);
         }
-        tests.push(json!({"name":name,"passed":passed,"elapsedMs":start.elapsed().as_secs_f64()*1000.0,"evidence":evidence}));
+        tests.push(json!({
+            "name": name,
+            "passed": passed,
+            "elapsedMs": start.elapsed().as_secs_f64() * 1000.0,
+            "evidence": evidence,
+        }));
     }
     let passed = failed.is_empty();
-    let report = json!({"passed":passed,"tests":tests,"scope":"Isolated local acceptance. Scroll and click use an invisible production WebView and real host acknowledgements. Formats, CPU rendering and screenshot matrix validation report their separate measurement scopes."});
+    let report = json!({
+        "passed": passed,
+        "tests": tests,
+        "scope": concat!(
+            "Isolated local acceptance. Scroll and click use an invisible production WebView ",
+            "and real host acknowledgements. Formats, CPU rendering and screenshot matrix ",
+            "validation report their separate measurement scopes.",
+        ),
+    });
     if let Some(path) = &options.out {
         let parent = path
             .parent()
@@ -129,24 +142,31 @@ pub(super) fn run(options: &Options, output: &Output) -> Result<()> {
 }
 
 pub(super) struct HiddenHost {
+    // Child owns the pipe writer until shutdown. An abrupt CLI exit closes it
+    // even when Drop cannot write the isolated stop marker.
     child: Child,
     stop_file: PathBuf,
 }
+
 impl Drop for HiddenHost {
     fn drop(&mut self) {
-        let _ = fs::write(&self.stop_file, b"");
-        for _ in 0..15 {
+        const SHUTDOWN_POLLS: usize = 15;
+        const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+        let _ = fs::File::create_new(&self.stop_file);
+        drop(self.child.stdin.take());
+        for _ in 0..SHUTDOWN_POLLS {
             if matches!(self.child.try_wait(), Ok(Some(_))) {
                 return;
             }
-            sleep(Duration::from_millis(100));
+            sleep(POLL_INTERVAL);
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
-pub(super) fn launch(root: &Path, selected: Option<&Path>) -> Result<HiddenHost> {
+fn desktop_executable(selected: Option<&Path>) -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let bin = exe.parent().context("missing CLI binary directory")?;
     let selected = selected
@@ -160,30 +180,51 @@ pub(super) fn launch(root: &Path, selected: Option<&Path>) -> Result<HiddenHost>
         locations.insert(0, contents.join("MacOS"));
     }
     let suffix = std::env::consts::EXE_SUFFIX;
-    let desktop = selected.or_else(|| {
-        locations.iter().flat_map(|dir| {
-            ["aexus-reader-app", "Aexus-Reader-cross"].into_iter().map(move |name| dir.join(format!("{name}{suffix}")))
-        }).find(|path| path.is_file())
-    })
-        .context("could not locate the installed Aexus desktop; use --headless-host to identify the matching product executable")?;
-    let path = desktop
+    let desktop = selected
+        .or_else(|| {
+            locations
+                .iter()
+                .flat_map(|dir| {
+                    ["aexus-reader-app", "Aexus-Reader-cross"]
+                        .into_iter()
+                        .map(move |name| dir.join(format!("{name}{suffix}")))
+                })
+                .find(|path| path.is_file())
+        })
+        .context(concat!(
+            "could not locate the installed Aexus desktop; ",
+            "use --headless-host to identify the matching product executable",
+        ))?;
+    desktop
         .canonicalize()
-        .context("cannot locate the specified desktop executable")?;
+        .context("cannot locate the specified desktop executable")
+}
+
+fn launch(root: &Path, selected: Option<&Path>) -> Result<HiddenHost> {
+    let path = desktop_executable(selected)?;
+    let database = root.join("reader.sqlite");
     let stop_file = root.join("stop");
+    let log = fs::File::create(root.join("desktop.log"))?;
     let mut cmd = Command::new(path);
     cmd.arg("--headless")
         .arg("--db")
-        .arg(root.join("reader.sqlite"))
+        .arg(&database)
+        .arg("--exit-on-stdin-eof")
         .arg("--stop-file")
-        .arg(&stop_file);
-    let log = fs::File::create(root.join("desktop.log"))?;
-    cmd.current_dir(root)
-        .env("AEXUS_READER_DB", root.join("reader.sqlite"))
+        .arg(&stop_file)
+        .current_dir(root)
+        .env("AEXUS_READER_DB", &database)
         .env_remove("AEXUS_READER_SOCK")
         .env_remove("AEXUS_READER_DEMO")
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     let child = cmd.spawn().context("start isolated hidden desktop")?;
     Ok(HiddenHost { child, stop_file })
 }
@@ -223,12 +264,12 @@ pub(super) fn start_ready(
             }
             bail!("isolated desktop exited before responding: {status}\n{detail}");
         }
-        let reply = request_control(database, "app.ping", json!({}), Duration::from_millis(1200));
-        if reply.is_ok() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            return Err(reply.unwrap_err()).context("isolated WebView did not acknowledge startup");
+        match request_control(database, "app.ping", json!({}), Duration::from_millis(1200)) {
+            Ok(_) => break,
+            Err(error) if Instant::now() >= deadline => {
+                return Err(error).context("isolated WebView did not acknowledge startup");
+            }
+            Err(_) => {}
         }
         sleep(Duration::from_millis(200));
     }
@@ -256,7 +297,11 @@ fn interact(check: &str, options: &Options) -> Result<Value> {
             .context("scroll selftest: open the imported stress PDF at its cover")?;
         let count = options.probes.pages;
         ensure!(count >= 2, "scroll selftest needs at least two PDF pages");
-        let mut evidence = json!({"passed":false,"documentID":doc.id,"pageCount":doc.page_count});
+        let mut evidence = json!({
+            "passed": false,
+            "documentID": doc.id,
+            "pageCount": doc.page_count,
+        });
         let steps = [
             ("initial", "reader.viewport", json!({}), 0),
             ("next", "reader.page", json!({"value":"next"}), 1),
@@ -269,26 +314,36 @@ fn interact(check: &str, options: &Options) -> Result<Value> {
                 let viewport = reply.get("viewport").unwrap_or(&reply);
                 evidence[stage] = viewport.clone();
                 ensure!(
-                    viewport["source"] == "renderer" && viewport["documentID"] == doc.id
+                    viewport["source"] == "renderer"
+                        && viewport["documentID"] == doc.id
                         && viewport["pageCount"].as_u64() == Some(count as u64),
                     "viewport does not identify the actual stress PDF"
                 );
                 ensure!(
                     viewport["pageIndex"].as_u64() == Some(expected_page as u64),
-                    "expected page index {expected_page}, observed {}", viewport["pageIndex"]
+                    "expected page index {expected_page}, observed {}",
+                    viewport["pageIndex"]
                 );
                 if matches!(stage, "last" | "first") {
-                    let y = viewport["scrollY"].as_f64().filter(|v| v.is_finite())
+                    let y = viewport["scrollY"]
+                        .as_f64()
+                        .filter(|v| v.is_finite())
                         .context("renderer did not report a finite scroll offset")?;
-                    let maximum = viewport["scrollableHeight"].as_f64()
+                    let maximum = viewport["scrollableHeight"]
+                        .as_f64()
                         .filter(|v| v.is_finite() && *v >= 0.0)
                         .context("renderer did not report a valid scrollable height")?;
                     if stage == "last" {
-                        ensure!((maximum - y).abs() <= 1.0,
-                            "last page is active but physical scroll offset {y} is not at the bottom {maximum}");
+                        ensure!(
+                            (maximum - y).abs() <= 1.0,
+                            "last page is active but physical scroll offset {y} is not at the \
+                             bottom {maximum}"
+                        );
                     } else {
-                        ensure!(viewport["isAtCover"] == true && y.abs() <= 1.0,
-                            "scroll did not restore the cover at its top edge (offset {y})");
+                        ensure!(
+                            viewport["isAtCover"] == true && y.abs() <= 1.0,
+                            "scroll did not restore the cover at its top edge (offset {y})"
+                        );
                     }
                 }
                 Ok(())
@@ -302,15 +357,29 @@ fn interact(check: &str, options: &Options) -> Result<Value> {
                 evidence["error"] = json!(format!("{stage} ({command}): {error:#}"));
                 // Observe where the failed action left the renderer. Do not replay
                 // navigation or use this observation to turn a failure into a pass.
-                match request_control(&database, "reader.viewport", json!({}), Duration::from_secs(2)) {
-                    Ok(reply) => evidence["viewportAfterFailure"] = reply.get("viewport").cloned().unwrap_or(reply),
-                    Err(error) => evidence["viewportAfterFailureError"] = json!(format!("{error:#}")),
+                let observed = request_control(
+                    &database,
+                    "reader.viewport",
+                    json!({}),
+                    Duration::from_secs(2),
+                );
+                match observed {
+                    Ok(reply) => {
+                        evidence["viewportAfterFailure"] =
+                            reply.get("viewport").cloned().unwrap_or(reply);
+                    }
+                    Err(error) => {
+                        evidence["viewportAfterFailureError"] = json!(format!("{error:#}"));
+                    }
                 }
                 return Ok(evidence);
             }
         }
         evidence["passed"] = json!(true);
-        evidence["scope"] = json!("Real PDF imported into a temporary library. Verified native page advance, end/cover scroll and measured viewport.");
+        evidence["scope"] = json!(concat!(
+            "Real PDF imported into a temporary library. Verified native page advance, ",
+            "end/cover scroll and measured viewport.",
+        ));
         return Ok(evidence);
     }
     invoke(&database, "app.open", json!({"section":"documents"}))?;
@@ -346,9 +415,18 @@ fn interact(check: &str, options: &Options) -> Result<Value> {
                 == Some(section),
             "click did not navigate to {section}"
         );
-        clicks.push(json!({"control":id,"route":route["activeRoute"],"bounds":activation.pointer("/clickResult/frame")}));
+        clicks.push(json!({
+            "control": id,
+            "route": route["activeRoute"],
+            "bounds": activation.pointer("/clickResult/frame"),
+        }));
     }
-    Ok(
-        json!({"passed":true,"clicks":clicks,"scope":"Production library hit-testing, enabled controls and observed route changes in an isolated hidden WebView."}),
-    )
+    Ok(json!({
+        "passed": true,
+        "clicks": clicks,
+        "scope": concat!(
+            "Production library hit-testing, enabled controls and observed route changes ",
+            "in an isolated hidden WebView.",
+        ),
+    }))
 }

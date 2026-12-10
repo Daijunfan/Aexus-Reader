@@ -1,6 +1,7 @@
 import type { LayoutEdge, SheetLayout } from "../../types/aexus";
 import type { Box, Camera, Point } from "./GraphSurfaceGeometry";
 import { cameraEase, reflowEase, GraphSurfaceTransient } from "./GraphSurfaceTransient";
+import { projectCalloutGeometry } from "./GraphCalloutGeometry";
 
 const mix=(a:number,b:number,t:number)=>a+(b-a)*t;
 const point=(a:Point,b:Point,t:number)=>({x:mix(a.x,b.x,t),y:mix(a.y,b.y,t)});
@@ -21,6 +22,9 @@ interface Transition {phase:"entering"|"retiring";alpha:number}
 const transitions=new WeakMap<object,Transition>();
 export function frameTransition(item:object){return transitions.get(item);}
 export function frameOpacity(item:object){return transitions.get(item)?.alpha??1;}
+export function inheritFrameTransition<T extends object>(source:object,target:T):T{
+  const transition=transitions.get(source);if(transition)transitions.set(target,transition);return target;
+}
 function tag<T extends object>(item:T,phase:Transition["phase"],alpha:number){transitions.set(item,{phase,alpha});return item;}
 const edgeKey=(e:LayoutEdge)=>JSON.stringify([e.fromId,e.toId,e.kind]);
 export function presentedLayout(from:SheetLayout,to:SheetLayout,t:number):SheetLayout{
@@ -67,7 +71,15 @@ export function presentedLayout(from:SheetLayout,to:SheetLayout,t:number):SheetL
     const next={...r,p0:point(old?.p0??r.p0,r.p0,t),c1:point(old?.c1??r.p0,r.c1,t),c2:point(old?.c2??r.p0,r.c2,t),p3:point(old?.p3??r.p0,r.p3,t),lineWidth:mix(old?.lineWidth??0,r.lineWidth,t)};return old?next:tag(next,"entering",t);
   });
   for(const r of oldRelations.values())relationships.push(tag({...r,c1:point(r.c1,r.p0,t),c2:point(r.c2,r.p0,t),p3:point(r.p3,r.p0,t),lineWidth:r.lineWidth*(1-t)},"retiring",frameOpacity(r)*(1-t)));
-  return {...to,nodes,edges,boundaries,summaries,relationships};
+  const oldCallouts=new Map((from.callouts??[]).map(item=>[item.topicId,item]));
+  const owners=new Map(nodes.map(node=>[node.id,node]));
+  const callouts=(to.callouts??[]).flatMap(item=>{
+    const owner=owners.get(item.topicId);if(!owner)return [];
+    const previous=oldCallouts.get(item.topicId);
+    const body=previous?box(previous.body,item.body,t):item.body;
+    return [inheritFrameTransition(owner,{...projectCalloutGeometry(item,owner,body)})];
+  });
+  return {...to,nodes,edges,boundaries,summaries,relationships,callouts};
 }
 
 export class GraphSurfaceMotion {
@@ -123,7 +135,8 @@ export class GraphSurfaceMotion {
       ...layout.edges.map(e=>({owner:e.fromId,kind:e.kind,points:e.points.map(pos),...metadata(e)})),
       ...layout.boundaries.map(b=>({owner:b.id,kind:"boundary",rect:[...pos(b),b.width*c.scale,b.height*c.scale],...metadata(b)})),
       ...layout.summaries.map(s=>({owner:s.id,kind:"summary",points:[pos({x:s.braceX,y:s.braceY1}),pos({x:s.braceX,y:s.braceY2}),pos({x:s.labelX,y:s.labelY})],...metadata(s)})),
-      ...layout.relationships.map(r=>({owner:r.id,kind:"relationship",points:[r.p0,r.c1,r.c2,r.p3].map(pos),...metadata(r)}))
+      ...layout.relationships.map(r=>({owner:r.id,kind:"relationship",points:[r.p0,r.c1,r.c2,r.p3].map(pos),...metadata(r)})),
+      ...(layout.callouts??[]).map(item=>({owner:item.topicId,kind:"callout",rect:[...pos(item.body),item.body.width*c.scale,item.body.height*c.scale],points:item.tail.map(pos),...metadata(item)}))
     ];
   }
   telemetry():Record<string,number>{
@@ -138,7 +151,7 @@ export class GraphSurfaceMotion {
       }
     };
     const scene=this.layout;stats(scene?.nodes??[],"Node");stats(scene?.edges??[],"Edge");
-    stats(scene?[...scene.boundaries,...scene.summaries,...scene.relationships]:[],"Decoration");
+    stats(scene?[...scene.boundaries,...scene.summaries,...scene.relationships,...(scene.callouts??[])]:[],"Decoration");
     const visibleEdges=new Set<string>(),retiringEdges=new Set<string>();
     let finiteRetiring=true;
     for(const e of scene?.edges??[]){

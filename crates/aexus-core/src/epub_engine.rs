@@ -43,15 +43,20 @@ struct Package {
     ncx: Option<String>,
 }
 
+enum ReadMode {
+    Reader,
+    Index { include_cover: bool },
+}
+
 pub fn parse_epub(path: &Path) -> Result<ParsedEpub> {
-    read_book(path, false).map(|(book, _)| book)
+    read_book(path, ReadMode::Reader).map(|(book, _)| book)
 }
 
-pub(crate) fn parse_epub_with_cover(path: &Path) -> Result<(ParsedEpub, Option<Vec<u8>>)> {
-    read_book(path, true)
+pub(crate) fn index_epub(path: &Path, include_cover: bool) -> Result<(ParsedEpub, Option<Vec<u8>>)> {
+    read_book(path, ReadMode::Index { include_cover })
 }
 
-fn read_book(path: &Path, want_cover: bool) -> Result<(ParsedEpub, Option<Vec<u8>>)> {
+fn open_package(path: &Path) -> Result<(ZipArchive<File>, Package)> {
     let mut archive = ZipArchive::new(File::open(path)?)?;
     let opf = if let Ok(container) = read_part(&mut archive, "META-INF/container.xml") {
         let xml = decode(&container)?;
@@ -78,6 +83,16 @@ fn read_book(path: &Path, want_cover: bool) -> Result<(ParsedEpub, Option<Vec<u8
             .to_owned()
     };
     let package = parse_package(&decode(&read_part(&mut archive, &opf)?)?, &opf)?;
+    Ok((archive, package))
+}
+
+/// Read only the ZIP directory, container and OPF, without walking the spine.
+pub(crate) fn package_title(path: &Path) -> Result<String> {
+    Ok(open_package(path)?.1.title)
+}
+
+fn read_book(path: &Path, mode: ReadMode) -> Result<(ParsedEpub, Option<Vec<u8>>)> {
+    let (mut archive, package) = open_package(path)?;
     let names = package
         .spine
         .iter()
@@ -91,11 +106,10 @@ fn read_book(path: &Path, want_cover: bool) -> Result<(ParsedEpub, Option<Vec<u8
         })
         .collect::<Result<HashMap<String, i32>>>()?;
     ensure!(!names.is_empty(), "EPUB has no reading order");
-    let media: HashMap<&str, &str> = package
-        .items
-        .values()
-        .map(|v| (v.path.as_str(), v.mime.as_str()))
-        .collect();
+    let media = match mode {
+        ReadMode::Reader => package.items.values().map(|v| (v.path.as_str(), v.mime.as_str())).collect(),
+        ReadMode::Index { .. } => HashMap::new(),
+    };
     let mut toc = Vec::new();
     if let Some(nav) = package
         .items
@@ -127,14 +141,13 @@ fn read_book(path: &Path, want_cover: bool) -> Result<(ParsedEpub, Option<Vec<u8
         let item = &package.items[id];
         let source = decode(&read_part(&mut archive, &item.path)?)?;
         let idx = i32::try_from(i)?;
-        let mut rendered = render_chapter(
-            &source,
-            &item.path,
-            &mut archive,
-            &media,
-            &names,
-            &mut budget,
-        )?;
+        let html = matches!(mode, ReadMode::Reader).then_some(HtmlResources {
+            zip: &mut archive,
+            media: &media,
+            spine: &names,
+            budget,
+        });
+        let mut rendered = render_chapter(&source, &item.path, html)?;
         if let Some(t) = toc.iter().find(|t| t.page_index == idx) {
             rendered.2 = t.title.clone();
         }
@@ -171,7 +184,7 @@ fn read_book(path: &Path, want_cover: bool) -> Result<(ParsedEpub, Option<Vec<u8
             })
             .collect();
     }
-    let cover = if want_cover {
+    let cover = if matches!(mode, ReadMode::Index { include_cover: true }) {
         package
             .items
             .values()
@@ -214,9 +227,9 @@ fn read_part(zip: &mut ZipArchive<File>, name: &str) -> Result<Vec<u8>> {
 fn decode(bytes: &[u8]) -> Result<String> {
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         let little = bytes[0] == 0xff;
-        ensure!(bytes.len() % 2 == 0, "invalid EPUB UTF-16 resource");
-        let u: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+        let pairs = bytes[2..].chunks_exact(2);
+        ensure!(pairs.remainder().is_empty(), "invalid EPUB UTF-16 resource");
+        let u: Vec<u16> = pairs
             .map(|b| {
                 if little {
                     u16::from_le_bytes([b[0], b[1]])
@@ -473,20 +486,85 @@ fn allowed(tag: &str) -> bool {
     )
 }
 
-/// Render inert semantic XHTML. Only images from this book's manifest become data URLs.
+/// Resources available only when rendering chapter HTML. Indexing reads XHTML text without opening inline media.
+struct HtmlResources<'a> {
+    zip: &'a mut ZipArchive<File>,
+    media: &'a HashMap<&'a str, &'a str>,
+    spine: &'a HashMap<String, i32>,
+    budget: usize,
+}
+
+impl HtmlResources<'_> {
+    fn open_tag(
+        &mut self, html: &mut String, path: &str, e: &BytesStart<'_>, tag: &str, empty: bool,
+    ) -> Result<()> {
+        html.push('<');
+        html.push_str(tag);
+        for key in ["id", "title", "alt", "lang", "dir", "colspan", "rowspan"] {
+            if let Some(value) = attr(e, key.as_bytes())? {
+                html.push_str(&format!(" {key}=\"{}\"", escape(&value)));
+            }
+        }
+        if tag == "a" {
+            if let Some(href) = attr(e, b"href")? {
+                if let Ok(target) = resolve(path, &href) {
+                    if let Some(idx) = self.spine.get(&target) {
+                        let anchor = href.split_once('#').map(|(_, s)| s).unwrap_or("");
+                        if target == path && !anchor.is_empty() {
+                            html.push_str(&format!(" href=\"#{}\"", escape(anchor)));
+                        } else {
+                            html.push_str(&format!(" href=\"#aexus-chapter-{idx}\" data-aexus-chapter=\"{idx}\""));
+                            if !anchor.is_empty() {
+                                html.push_str(&format!(" data-aexus-fragment=\"{}\"", escape(anchor)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if tag == "img" {
+            if let Some(src) = attr(e, b"src")? {
+                if let Ok(target) = resolve(path, &src) {
+                    if let Some(&mime) = self.media.get(target.as_str()) {
+                        if matches!(
+                            mime,
+                            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                        ) {
+                            let data = read_part(self.zip, &target)?;
+                            let len = data.len().saturating_mul(4) / 3 + 64;
+                            ensure!(
+                                html.len() + len <= self.budget,
+                                "EPUB images exceed in-memory reading limit"
+                            );
+                            html.push_str(" src=\"data:");
+                            html.push_str(mime);
+                            html.push_str(";base64,");
+                            base64::engine::general_purpose::STANDARD.encode_string(data, html);
+                            html.push('"');
+                        }
+                    }
+                }
+            }
+        }
+        html.push('>');
+        if empty && !matches!(tag, "br" | "hr" | "img") {
+            html.push_str(&format!("</{tag}>"));
+        }
+        Ok(())
+    }
+}
+
 fn render_chapter(
     source: &str,
     path: &str,
-    zip: &mut ZipArchive<File>,
-    media: &HashMap<&str, &str>,
-    spine: &HashMap<String, i32>,
-    budget: &mut usize,
+    mut resources: Option<HtmlResources<'_>>,
 ) -> Result<(String, String, String)> {
-    let xml = source
-        .replace("&nbsp;", "&#160;")
-        .replace("&mdash;", "&#8212;")
-        .replace("&ndash;", "&#8211;")
-        .replace("&copy;", "&#169;");
+    let mut xml = std::borrow::Cow::Borrowed(source);
+    for (named, numeric) in [("&nbsp;", "&#160;"), ("&mdash;", "&#8212;"), ("&ndash;", "&#8211;"), ("&copy;", "&#169;")] {
+        if xml.contains(named) {
+            xml = std::borrow::Cow::Owned(xml.replace(named, numeric));
+        }
+    }
     let mut reader = Reader::from_str(&xml);
     let mut html = String::new();
     let mut plain = String::new();
@@ -499,7 +577,8 @@ fn render_chapter(
         let event = reader.read_event()?;
         match event {
             Event::Start(ref e) | Event::Empty(ref e) => {
-                let tag = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                let name = e.local_name();
+                let tag = std::str::from_utf8(name.as_ref())?;
                 let empty = matches!(event, Event::Empty(_));
                 if tag == "body" {
                     body = true;
@@ -511,7 +590,7 @@ fn render_chapter(
                 }
                 if skip > 0
                     || matches!(
-                        tag.as_str(),
+                        tag,
                         "script" | "style" | "iframe" | "object" | "form" | "template"
                     )
                 {
@@ -520,65 +599,17 @@ fn render_chapter(
                     }
                     continue;
                 }
-                if !allowed(&tag) {
+                if !allowed(tag) {
                     continue;
                 }
-                if matches!(tag.as_str(), "h1" | "h2" | "h3") && title.is_empty() {
+                if matches!(tag, "h1" | "h2" | "h3") && title.is_empty() {
                     heading = true;
                 }
-                html.push('<');
-                html.push_str(&tag);
-                for key in ["id", "title", "alt", "lang", "dir", "colspan", "rowspan"] {
-                    if let Some(value) = attr(e, key.as_bytes())? {
-                        html.push_str(&format!(" {key}=\"{}\"", escape(&value)));
-                    }
-                }
-                if tag == "a" {
-                    if let Some(href) = attr(e, b"href")? {
-                        if let Ok(target) = resolve(path, &href) {
-                            if let Some(idx) = spine.get(&target) {
-                                let anchor = href.split_once('#').map(|(_, s)| s).unwrap_or("");
-                                if target == path && !anchor.is_empty() {
-                                    html.push_str(&format!(" href=\"#{}\"", escape(anchor)));
-                                } else {
-                                    html.push_str(&format!(" href=\"#aexus-chapter-{idx}\" data-aexus-chapter=\"{idx}\""));
-                                    if !anchor.is_empty(){
-                                        html.push_str(&format!(" data-aexus-fragment=\"{}\"",escape(anchor)));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if tag == "img" {
-                    if let Some(src) = attr(e, b"src")? {
-                        if let Ok(target) = resolve(path, &src) {
-                            if let Some(&mime) = media.get(target.as_str()) {
-                                if matches!(
-                                    mime,
-                                    "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-                                ) {
-                                    let data = read_part(zip, &target)?;
-                                    let len = data.len().saturating_mul(4) / 3 + 64;
-                                    ensure!(
-                                        html.len() + len <= *budget,
-                                        "EPUB images exceed in-memory reading limit"
-                                    );
-                                    html.push_str(&format!(
-                                        " src=\"data:{mime};base64,{}\"",
-                                        base64::engine::general_purpose::STANDARD.encode(data)
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-                html.push('>');
-                if empty && !matches!(tag.as_str(), "br" | "hr" | "img") {
-                    html.push_str(&format!("</{tag}>"));
+                if let Some(resources) = &mut resources {
+                    resources.open_tag(&mut html, path, e, tag, empty)?;
                 }
                 if matches!(
-                    tag.as_str(),
+                    tag,
                     "br" | "p" | "li" | "h1" | "h2" | "h3" | "tr" | "div"
                 ) && !plain.ends_with('\n')
                 {
@@ -587,7 +618,9 @@ fn render_chapter(
             }
             Event::Text(t) if body && skip == 0 => {
                 let val = t.unescape()?;
-                html.push_str(&escape(&val));
+                if resources.is_some() {
+                    html.push_str(&escape(&val));
+                }
                 plain.push_str(&val);
                 if heading {
                     title.push_str(&val);
@@ -595,11 +628,14 @@ fn render_chapter(
             }
             Event::CData(t) if body && skip == 0 => {
                 let val = std::str::from_utf8(&t)?;
-                html.push_str(&escape(val));
+                if resources.is_some() {
+                    html.push_str(&escape(val));
+                }
                 plain.push_str(val);
             }
             Event::End(e) => {
-                let tag = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                let name = e.local_name();
+                let tag = std::str::from_utf8(name.as_ref())?;
                 if !body {
                     continue;
                 }
@@ -611,10 +647,10 @@ fn render_chapter(
                     body = false;
                     continue;
                 }
-                if matches!(tag.as_str(), "h1" | "h2" | "h3") {
+                if matches!(tag, "h1" | "h2" | "h3") {
                     heading = false;
                 }
-                if allowed(&tag) && !matches!(tag.as_str(), "br" | "hr" | "img") {
+                if resources.is_some() && allowed(tag) && !matches!(tag, "br" | "hr" | "img") {
                     html.push_str(&format!("</{tag}>"));
                 }
             }

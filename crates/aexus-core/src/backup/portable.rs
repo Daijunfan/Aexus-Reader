@@ -1,6 +1,7 @@
 mod sources;
 use super::package::{checked_path, transfer, Inventory, InventoryFile};
 use super::LibraryBackupMode;
+use crate::media_paths::walk_paths;
 use anyhow::{anyhow, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -121,44 +122,6 @@ fn selected(
     }
     let omitted = all.difference(&kept).cloned().collect();
     Ok((kept, omitted))
-}
-
-fn walk_paths(v: &mut Value, map: &mut impl FnMut(&str, &str) -> Result<String>) -> Result<bool> {
-    let mut changed = false;
-    match v {
-        Value::Object(obj) => {
-            for (k, value) in obj {
-                if matches!(
-                    k.as_str(),
-                    "filePath"
-                        | "originalFilePath"
-                        | "basePDFPath"
-                        | "basePdfPath"
-                        | "coverImagePath"
-                        | "imagePath"
-                        | "mediaPath"
-                        | "audioPath"
-                ) {
-                    if let Some(s) = value.as_str().filter(|s| !s.is_empty()) {
-                        let new = map(k, s)?;
-                        if new != s {
-                            *value = Value::String(new);
-                            changed = true;
-                        }
-                    }
-                } else {
-                    changed |= walk_paths(value, map)?;
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                changed |= walk_paths(item, map)?;
-            }
-        }
-        _ => (),
-    }
-    Ok(changed)
 }
 
 fn rewrite(

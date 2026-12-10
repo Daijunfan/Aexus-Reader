@@ -72,25 +72,7 @@ export function checksFrames(expect: ReplayStep | undefined) {
   return !!expect && ["visible","absent","geometry","homeVisible","homeHittable"].some(key=>Object.hasOwn(expect,key));
 }
 
-const booleanFields = new Set(["home","result","failure","routerHandled","windowShouldClose","liveOK","dirty","canUndo","canRedo","editing","minimap","focused","unchangedDocument","unchangedSelection","nativeChrome","homeVisible","homeHittable","windowAlive"]);
-const stringFields = new Set(["mode","selectedTitle","selectedParent","focus","filePath","active","liveMode","liveMessage","query","sameCanvas"]);
-export function validateExpect(expect: unknown, allowed: readonly string[]) {
-  if (!isObject(expect) || !Object.keys(expect).length) throw new Error("Expected a non-empty set of assertions");
-  for (const [key,value] of Object.entries(expect)) {
-    if (!allowed.includes(key)) throw new Error("Unknown assertion: " + key);
-    if (booleanFields.has(key) && typeof value !== "boolean") throw new Error("Expected a Boolean for " + key);
-    if (stringFields.has(key) && typeof value !== "string") throw new Error("Expected a string for " + key);
-    if (["topicCount","revisionDelta","documentCount","sheetIndex"].includes(key) && !Number.isSafeInteger(value)) throw new Error("Expected an integer for " + key);
-    if (key === "zoom" && (typeof value !== "number" || !Number.isFinite(value))) throw new Error("Expected a finite zoom value");
-    if (["selection","visible","absent","preserved","missing"].includes(key) && (!Array.isArray(value) || value.some(x=>typeof x !== "string" || !x))) throw new Error("Expected a list of names for " + key);
-    if (key === "geometry") {
-      if (!isObject(value) || !Object.keys(value).length) throw new Error("Expected named geometry");
-      for (const dims of Object.values(value)) {
-        if (!isObject(dims) || !Object.keys(dims).length || !Object.entries(dims).every(([dim,n])=>["x","y","width","height"].includes(dim) && typeof n === "number" && Number.isFinite(n))) throw new Error("Expected measured geometry dimensions");
-      }
-    }
-  }
-}
+export { validateExpect } from "./replayValidation";
 
 export function assertReplayState(expect: ReplayStep, before: ReplayObservation, after: ReplayObservation, extra: LiveResult = {}) {
   let count = 0;

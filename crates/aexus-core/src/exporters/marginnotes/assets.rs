@@ -199,7 +199,7 @@ fn sniff(payload: &[u8]) -> Option<(&'static str, bool, bool)> {
     audio.map(|ext| (ext, false, true))
 }
 
-fn find_payload<'a>(value: &'a plist::Value) -> Option<(&'static str, bool, bool, &'a [u8])> {
+fn find_payload(value: &plist::Value) -> Option<(&'static str, bool, bool, &[u8])> {
     // Do not instantiate keyed archive classes. Only embedded byte data has a media interpretation.
     let mut pending = vec![value];
     while let Some(next) = pending.pop() {

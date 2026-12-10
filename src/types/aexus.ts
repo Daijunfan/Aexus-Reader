@@ -1,9 +1,7 @@
-export type ThemePreset =
-  | "lightWhite"
-  | "darkBlack"
-  | "softGray"
-  | "warmParchment"
-  | "eyeCareGreen";
+import type { SkeletonDescriptor, SkeletonKey } from "./mapSkeletons";
+import type { ThemePreset } from "./themePresets";
+
+export type { ThemePreset } from "./themePresets";
 
 export type DocumentFormat = "pdf" | "epub" | "markdown" | "image" | "media";
 
@@ -37,30 +35,7 @@ export type ReaderToolMode =
 
 export type MindMapViewTab = "map" | "outline" | "tasks" | "code";
 
-export type SkeletonKey =
-  | "mindmap"
-  | "clockwise"
-  | "counterclockwise"
-  | "left"
-  | "right"
-  | "logic"
-  | "logicLeft"
-  | "bracket"
-  | "bracketLeft"
-  | "organization"
-  | "organizationUp"
-  | "tree"
-  | "treeLeft"
-  | "timelineHorizontal"
-  | "timelineHorizontalUp"
-  | "timelineHorizontalDown"
-  | "timelineVertical"
-  | "fishboneLeft"
-  | "fishboneRight"
-  | "matrix"
-  | "matrixColumn"
-  | "treeTable"
-  | "treeTableVertical";
+export type { SkeletonDescriptor, SkeletonKey } from "./mapSkeletons";
 
 export interface CodablePoint {
   x: number;
@@ -161,7 +136,7 @@ export interface AexusDocument {
 
 export interface StudySet {
   inkLayersByDocument?: Record<string, ReaderInkLayerState> | null;
-  attachedNotebooks?: { id: string; sourceDocumentID: string; notebookDocumentID: string; pageOffset: number }[] | null;
+  attachedNotebooks?: { id?: string; sourceDocumentID: string; notebookDocumentID: string; pageOffset: number }[] | null;
   id: string;
   title: string;
   documentIDs: string[];
@@ -313,7 +288,7 @@ export interface TopicStyle {
 export interface TaskInfo {
   start?: string | null;
   due?: string | null;
-  progress: number;
+  progress: number | string;
   assignee: string;
 }
 
@@ -340,6 +315,7 @@ export interface Topic {
   task?: TaskInfo | null;
   callout?: string | null;
   calloutOffset?: CodablePoint | null;
+  calloutStyle?: TopicStyle | null;
   sticker?: string | null;
   collapsed: boolean;
   position?: CodablePoint | null;
@@ -527,9 +503,28 @@ export interface LayoutRelationship {
   endArrow: string;
 }
 
+export interface LayoutCallout {
+  topicId: string;
+  text: string;
+  body: LayoutRect;
+  textRect: LayoutRect;
+  tail: CodablePoint[];
+  bounds: LayoutRect;
+  cornerRadius: number;
+  fontSize: number;
+}
+
+export interface CanvasPalette {
+  paper: string;
+  ink: string;
+  usesHostPaper: boolean;
+  calloutFill: string;
+  calloutText: string;
+}
+
 export interface SheetLayout {
-  /** Older layouts omit the sheet's resolved paper, ink and host-paper eligibility. */
-  canvasPalette?: { paper: string; ink: string; usesHostPaper: boolean };
+  /** Older saved layouts may omit the resolved palette; current backend replies include it. */
+  canvasPalette?: CanvasPalette;
   sheetId: string;
   skeleton: SkeletonKey;
   nodes: LayoutNode[];
@@ -537,6 +532,7 @@ export interface SheetLayout {
   boundaries: LayoutBoundary[];
   summaries: LayoutSummary[];
   relationships: LayoutRelationship[];
+  callouts: LayoutCallout[];
   boundsMinX: number;
   boundsMinY: number;
   boundsMaxX: number;
@@ -544,6 +540,8 @@ export interface SheetLayout {
   topicCount: number;
   wordCount: number;
 }
+
+export type ReviewTab = "deckHome" | "dueStage" | "cramAllStage" | "incorrect" | "cardBrowser" | "statsHeatmap";
 
 export interface Flashcard {
   imagePath?: string | null;
@@ -620,7 +618,13 @@ export interface ReviewStats {
   averageStability: number;
   averageDifficulty: number;
   streakDays: number;
-  heatmap: { date: string; count: number; level: number }[];
+  longestStreakDays: number;
+  activeDays: number;
+  averageRetrievability: number;
+  heatmap: { date: string; count: number; level: number; ratings: number[]; isFuture: boolean }[];
+  forecast: { date: string; dueCount: number; learningCount: number; reviewCount: number }[];
+  stabilityDistribution: number[];
+  decks: { name: string; totalCards: number; newDue: number; learningDue: number; reviewDue: number }[];
 }
 
 export interface SearchHit {
@@ -680,12 +684,7 @@ export interface LibraryStats {
   dueFlashcardCount: number;
   versionCount: number;
   tagCounts: Record<string, number>;
-}
-
-export interface SkeletonDescriptor {
-  key: SkeletonKey;
-  title: string;
-  supportsTapered: boolean;
+  documentCardCounts?: Record<string, number>;
 }
 
 export interface PdfExportOptions {
@@ -722,6 +721,8 @@ export interface PdfRenderedTile {
   heightPx: number;
   pageWidthPt: number;
   pageHeightPt: number;
+  /** Affine from normalized, top-left bitmap coordinates to native PDF points. */
+  displayToPage?: readonly [number, number, number, number, number, number];
   pngBase64: string;
 }
 
@@ -752,7 +753,6 @@ export interface ParsedEpub {
 export interface BootstrapState {
   appVersion: string;
   platform: string;
-  pdfiumAvailable: boolean;
   dbPath: string;
   theme: ThemePreset;
   folders: CategoryFolder[];
@@ -763,36 +763,5 @@ export interface BootstrapState {
   skeletons: SkeletonDescriptor[];
 }
 
-export const HIGHLIGHT_PALETTE = [
-  { index: 0, name: "浅柠檬黄", base: "#FFFFAA", cardHeader: "#D6B024", cardTintLight: "#FFF9C4", cardTintDark: "#3B3519" },
-  { index: 1, name: "浅薄荷绿", base: "#BEFFBE", cardHeader: "#52B762", cardTintLight: "#DCFBE0", cardTintDark: "#1D3722" },
-  { index: 2, name: "浅天空蓝", base: "#ADD2FF", cardHeader: "#5693E3", cardTintLight: "#DCEBFF", cardTintDark: "#1E2D44" },
-  { index: 3, name: "浅樱花粉", base: "#FFAABE", cardHeader: "#DE708E", cardTintLight: "#FDE2EA", cardTintDark: "#3D212B" },
-  { index: 4, name: "明亮柠檬黄", base: "#FFFF00", cardHeader: "#D19E14", cardTintLight: "#FFF59E", cardTintDark: "#403612" },
-  { index: 5, name: "鲜翠嫩绿", base: "#00FF00", cardHeader: "#2DA642", cardTintLight: "#D4F8D6", cardTintDark: "#1A3820" },
-  { index: 6, name: "冰川亮青", base: "#00BEFF", cardHeader: "#2299DD", cardTintLight: "#D4F0FE", cardTintDark: "#193142" },
-  { index: 7, name: "绯红重点", base: "#FF0000", cardHeader: "#D8484E", cardTintLight: "#FDE0E1", cardTintDark: "#401E21" },
-  { index: 8, name: "琥珀亮橙", base: "#FF8000", cardHeader: "#E6833A", cardTintLight: "#FDE6CE", cardTintDark: "#402B19" },
-  { index: 9, name: "松石深绿", base: "#008040", cardHeader: "#228450", cardTintLight: "#D5F0E0", cardTintDark: "#183325" },
-  { index: 10, name: "皇家深蓝", base: "#003EB3", cardHeader: "#3462C8", cardTintLight: "#DAE4FB", cardTintDark: "#1D2742" },
-  { index: 11, name: "胭脂深红", base: "#CF1B11", cardHeader: "#BF352C", cardTintLight: "#FADCD9", cardTintDark: "#3D1E1D" },
-  { index: 12, name: "素雅纯白", base: "#FFFFFF", cardHeader: "#9CA3AF", cardTintLight: "#FAFBFD", cardTintDark: "#2B2F38" },
-  { index: 13, name: "浅雾银灰", base: "#DADADA", cardHeader: "#8A919C", cardTintLight: "#ECEEF2", cardTintDark: "#272B33" },
-  { index: 14, name: "石板中灰", base: "#B4B4B4", cardHeader: "#6A717D", cardTintLight: "#E2E5EB", cardTintDark: "#22262E" },
-  { index: 15, name: "丁香浅紫", base: "#C39DE0", cardHeader: "#9C78C8", cardTintLight: "#ECE4F8", cardTintDark: "#2F233E" },
-] as const;
-
-export const QUICK_SWATCH_INDICES = [0, 1, 2, 3, 15, 8];
-
-export const THEME_OPTIONS: {
-  preset: ThemePreset;
-  label: string;
-  fill: string;
-  border: string;
-}[] = [
-  { preset: "lightWhite", label: "白色", fill: "#FFFFFF", border: "#C8CDD6" },
-  { preset: "warmParchment", label: "棕褐色", fill: "#F5EBD6", border: "#CBBCA0" },
-  { preset: "eyeCareGreen", label: "绿色", fill: "#CFE3C4", border: "#99B58C" },
-  { preset: "softGray", label: "灰色", fill: "#4C4B4E", border: "#76757A" },
-  { preset: "darkBlack", label: "暗黑", fill: "#222428", border: "#4E535E" },
-];
+export { HIGHLIGHT_PALETTE } from "./highlightPalette";
+export { THEME_OPTIONS } from "./themePresets";

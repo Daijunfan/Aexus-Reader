@@ -2,11 +2,13 @@ use crate::AppState;
 use aexus_core::models::{CodableRect, DocumentFormat};
 use anyhow::{ensure, Context, Result};
 use std::path::Path;
-use tauri::{AppHandle, Runtime, State};
+#[cfg(target_os = "macos")]
+mod worker;
+
+use tauri::State;
 
 #[tauri::command]
-pub async fn get_pdf_selection_lines<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn get_pdf_selection_lines(
     state: State<'_, AppState>,
     document_id: String,
     page_index: i32,
@@ -33,7 +35,7 @@ pub async fn get_pdf_selection_lines<R: Runtime>(
         if rects.is_empty() {
             return Ok(Vec::new());
         }
-        select(app, Path::new(&doc.file_path), page_index, &rects)
+        select(Path::new(&doc.file_path), page_index, &rects)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -41,8 +43,7 @@ pub async fn get_pdf_selection_lines<R: Runtime>(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn select<R: Runtime>(
-    _: AppHandle<R>,
+fn select(
     path: &Path,
     index: i32,
     rects: &[CodableRect],
@@ -51,8 +52,7 @@ fn select<R: Runtime>(
 }
 
 #[cfg(target_os = "macos")]
-fn select<R: Runtime>(
-    app: AppHandle<R>,
+fn select(
     path: &Path,
     index: i32,
     rects: &[CodableRect],
@@ -64,13 +64,8 @@ fn select<R: Runtime>(
     } else {
         rects.to_vec()
     };
-    let file = path.to_owned();
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    app.run_on_main_thread(move || {
-        let result = objc2::rc::autoreleasepool(|_| mac::selection(&file, index as usize, &masks));
-        let _ = tx.send(result);
-    })?;
-    let groups = rx.recv().context("系统 PDF 选区读取中断")??;
+    let page_index = usize::try_from(index).context("页码超出范围")?;
+    let groups = worker::selection(path.to_owned(), page_index, masks)?;
     let flat = groups.iter().flatten().copied().collect::<Vec<_>>();
     let mut screen = normalize_native_pdf_rects(path, index, &flat)?.into_iter();
     Ok(groups
@@ -95,6 +90,9 @@ mod mac {
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSURL};
 
+    const SELECTION_CLIP_MARGIN_PT: f64 = 2.0;
+    const MINIMUM_LINE_EXTENT_PT: f64 = 1.0;
+
     // A direct reference keeps PDFKit linked even when release builds strip unused frameworks.
     #[link(name = "PDFKit", kind = "framework")]
     extern "C" {
@@ -108,7 +106,7 @@ mod mac {
         masks: &[CodableRect],
     ) -> Result<Vec<Vec<CodableRect>>> {
         let url = NSURL::from_file_path(path).context("PDF 文件路径无效")?;
-        // PDFDocument owns this PDFPage and every selection stays on its creating main thread.
+        // PDFDocument owns this PDFPage; all objects stay on the dedicated owner thread.
         let document: Option<Retained<NSObject>> = unsafe {
             let class = &PDF_DOCUMENT_CLASS;
             let allocated: Allocated<NSObject> = msg_send![class, alloc];
@@ -159,11 +157,11 @@ mod mac {
             return;
         }
         // ReaderPDFGeometry.tightPerLineRects admits two points around the original selection.
-        let left = x.max(mask.x - 2.);
-        let bottom = y.max(mask.y - 2.);
-        let right = (x + w).min(mask.x + mask.width + 2.);
-        let top = (y + h).min(mask.y + mask.height + 2.);
-        if right - left > 1. && top - bottom > 1. {
+        let left = x.max(mask.x - SELECTION_CLIP_MARGIN_PT);
+        let bottom = y.max(mask.y - SELECTION_CLIP_MARGIN_PT);
+        let right = (x + w).min(mask.x + mask.width + SELECTION_CLIP_MARGIN_PT);
+        let top = (y + h).min(mask.y + mask.height + SELECTION_CLIP_MARGIN_PT);
+        if right - left > MINIMUM_LINE_EXTENT_PT && top - bottom > MINIMUM_LINE_EXTENT_PT {
             group.push(CodableRect {
                 x: left,
                 y: bottom,

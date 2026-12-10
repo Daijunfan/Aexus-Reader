@@ -4,7 +4,8 @@ import { sceneContext, onScreen, type SceneContext } from "./workspaceSnapshotEv
 import { DOCUMENT_SCENES, documentScene } from "./workspaceSnapshotDocument";
 import { READER_EXTRA_SCENES, prepareReaderScene } from "../reader/readerSnapshotScenes";
 import { CARD_SCENES,prepareCardScene } from "./workspaceSnapshotCards";
-import { hasRichDraft } from "./StudyCardModel";
+import { dismissWorkspaceControls } from "./workspaceSnapshotDismiss";
+import { rememberSnapshotDrafts } from "./workspaceSnapshotDrafts";
 import { STUDY_SCENES, studyScene } from "./workspaceSnapshotStudy";
 import { readLiveCodeTextGeometry } from "../mindmap/LiveCodeTextGeometry";
 import { liveCodeInputSelector } from "../mindmap/LiveCodeDocument";
@@ -39,7 +40,7 @@ async function prepareMounted(c:SceneContext,kind:"document"|"study"|"review"):P
   const {scene}=c.req.args,host=c.host,state=useAexusStore.getState();
   c.register("workspace",host);
   c.check("dismiss previous workspace controls");
-  await dismissPrevious(c);
+  if(activeHost===host)await dismissWorkspaceControls(c);
   activeHost=host;
   if(state.settings["excerpt.recall-mask"]==="true") {
     c.check("reset persisted recall mask");
@@ -70,46 +71,23 @@ async function prepareMounted(c:SceneContext,kind:"document"|"study"|"review"):P
     detail={...detail,liveCodeTextGeometry:readLiveCodeTextGeometry(pane)};
   }
   const paintedSelection=c.paintedSelection();
+  rememberSnapshotDrafts(c);
   return {scene,...detail,...(paintedSelection?{paintedSelection}:{}),workspaceRegions};
 }
 
 let activeHost:HTMLElement|null=null;
-async function dismissPrevious(c:SceneContext) {
-  if(activeHost!==c.host) return;
-  const preview=c.element(".ar-rail-preview");
-  if(preview){
-    const slider=preview.closest(".ar-reader-footer")?.querySelector<HTMLInputElement>(".ar-page-track input");
-    if(slider){
-      slider.dispatchEvent(new PointerEvent("pointerout",{bubbles:true,pointerType:"mouse",relatedTarget:c.host}));
-      await c.wait(()=>!preview.isConnected,"closed previous page preview");
-    }
-  }
-  // Close surfaces left by a prior capture via their production dismissal handlers.
-  for(let i=0;i<5;i++) {
+
+/** Close the previous, unchanged workspace before the next request changes its theme or route. */
+export async function dismissPreparedWorkspaceSnapshot(req: LiveRequest): Promise<void> {
+  const host=activeHost;
+  if (!host?.isConnected) return;
+  const state=useAexusStore.getState();
+  if (!state.headlessHost || !state.ready || req.signal?.aborted || !onScreen(host))
+    throw new Error("The previous snapshot workspace is not available");
+  const c=sceneContext(req,host);
+  try {
+    c.check("dismiss unchanged controls before changing appearance");
+    await dismissWorkspaceControls(c);
     c.check();
-    const dialog=Array.from(c.host.querySelectorAll<HTMLDialogElement>("dialog[open]")).filter(onScreen).at(-1);
-    const popup=c.element(".study-card-popover,[data-map-study-scene],#map-filter-panel") ?? c.element(".rv-panel,.ar-reader-pop,.ar-virtual-pages,.ar-jump,[data-reader-pen-box]") ??
-      (c.host.matches(".study-shell")?document.querySelector<HTMLElement>(".study-popup"):null);
-    if(dialog instanceof HTMLDialogElement) {
-      dialog.dispatchEvent(new Event("cancel",{bubbles:false,cancelable:true}));
-      await c.wait(()=>!dialog.isConnected||!dialog.open,"dismissed prior reader dialog");
-    }else if(popup && onScreen(popup)){
-      if(popup.matches("[data-reader-pen-box]")) {
-        const docID=popup.closest<HTMLElement>(".ar-reader")?.dataset.documentId;
-        window.dispatchEvent(new CustomEvent("aexus-presentation",{detail:{id:crypto.randomUUID(),surface:"reader-pen-box",isPresented:false,documentID:docID}}));
-        await c.wait(()=>!popup.isConnected,"closed prior pen box");
-        continue;
-      }
-      const close=c.button(["关闭","Close","完成","Done","取消","Cancel"],popup);
-      if(close) close.click();
-      else popup.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
-      await c.wait(()=>!popup.isConnected||!onScreen(popup),"dismissed prior workspace panel");
-    }else {
-      const editor=c.element(".study-rich-card");
-      if(!editor)break;
-      if(hasRichDraft(useAexusStore.getState().dbPath,editor.dataset.studyId??""))throw new Error("The card editor has a pending draft");
-      await c.click(["收起卡片编辑器","Close card editor"],editor);
-      await c.wait(()=>!editor.isConnected,"closed prior card editor");
-    }
-  }
+  } catch (error) { throw c.failure(error); }
 }

@@ -74,7 +74,7 @@ impl Rect {
         Ok(b)
     }
 }
-pub(super) fn inherited(doc: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option<Object>> {
+pub fn inherited(doc: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option<Object>> {
     let mut visited = HashSet::new();
     loop {
         ensure!(visited.insert(id), "cyclic PDF page inheritance");
@@ -101,7 +101,7 @@ fn box_rect(doc: &Document, id: ObjectId, key: &[u8]) -> Result<Option<Rect>> {
     }
     Ok(Some(Rect::new(n[0], n[1], n[2], n[3])))
 }
-pub(super) struct Geometry {
+pub struct Geometry {
     media: Rect,
     crop: Rect,
     rotation: i64,
@@ -109,6 +109,13 @@ pub(super) struct Geometry {
     pub h: f64,
 }
 impl Geometry {
+    /// Native MediaBox, clipped CropBox, and normalized page rotation.
+    pub fn page_boxes(&self) -> ([f64; 4], [f64; 4], i64) {
+        let m = self.media;
+        let c = self.crop;
+        ([m.x, m.y, m.r, m.t], [c.x, c.y, c.r, c.t], self.rotation)
+    }
+
     pub fn read(doc: &Document, id: ObjectId) -> Result<Self> {
         let media = box_rect(doc, id, b"MediaBox")?.context("missing PDF MediaBox")?;
         let crop = box_rect(doc, id, b"CropBox")?.unwrap_or(media);
@@ -141,7 +148,7 @@ impl Geometry {
             h,
         })
     }
-    pub fn matrix(&self) -> [f64; 6] {
+    pub(super) fn matrix(&self) -> [f64; 6] {
         let c = self.crop;
         match self.rotation {
             90 => [0., 1., -1., 0., c.r, c.y],
@@ -150,22 +157,22 @@ impl Geometry {
             _ => [1., 0., 0., 1., c.x, c.y],
         }
     }
-    pub fn native_anchor(&self, p: &CodablePoint) -> f64 {
+    pub(super) fn native_anchor(&self, p: &CodablePoint) -> f64 {
         let raw = (
             self.media.x + p.x * self.media.w(),
             self.media.y + p.y * self.media.h(),
         );
         self.upright(raw).1.clamp(0., self.h)
     }
-    pub fn native(&self, p: Point) -> Point {
+    pub(super) fn native(&self, p: Point) -> Point {
         let [a, b, c, d, e, f] = self.matrix();
         (a * p.0 + c * p.1 + e, b * p.0 + d * p.1 + f)
     }
-    pub fn upright(&self, p: Point) -> Point {
+    pub(super) fn upright(&self, p: Point) -> Point {
         let [a, b, c, d, e, f] = self.matrix();
         (a * (p.0 - e) + b * (p.1 - f), c * (p.0 - e) + d * (p.1 - f))
     }
-    pub fn point(&self, x: f64, y: f64, normalized: bool) -> Result<Point> {
+    pub(super) fn point(&self, x: f64, y: f64, normalized: bool) -> Result<Point> {
         ensure!(
             x.is_finite() && y.is_finite(),
             "invalid PDF mark coordinates"
@@ -176,15 +183,15 @@ impl Geometry {
             self.upright((x, y))
         })
     }
-    pub fn rect(&self, r: &CodableRect) -> Result<Rect> {
+    pub(super) fn rect(&self, r: &CodableRect) -> Result<Rect> {
         let a = self.point(r.x, r.y, r.is_normalized)?;
         let b = self.point(r.x + r.width, r.y + r.height, r.is_normalized)?;
         Ok(Rect::new(a.0, a.1, b.0, b.1))
     }
-    pub fn native_bounds(&self, r: Rect) -> Result<Rect> {
+    pub(super) fn native_bounds(&self, r: Rect) -> Result<Rect> {
         Rect::bounds(&r.corners().map(|p| self.native(p)))
     }
-    pub fn isolate(&self, doc: &mut Document, id: ObjectId) -> Result<()> {
+    pub(super) fn isolate(&self, doc: &mut Document, id: ObjectId) -> Result<()> {
         let c = self.crop;
         let begin = doc.add_object(Stream::new(
             dictionary! {},
@@ -197,7 +204,7 @@ impl Geometry {
         doc.get_dictionary_mut(id)?.set("Contents", contents);
         Ok(())
     }
-    pub fn resize(&self, doc: &mut Document, id: ObjectId, width: f64, height: f64) -> Result<()> {
+    pub(super) fn resize(&self, doc: &mut Document, id: ObjectId, width: f64, height: f64) -> Result<()> {
         let b = self
             .native_bounds(Rect::new(0., 0., width, height))?
             .array();

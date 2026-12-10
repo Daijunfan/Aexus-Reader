@@ -1,4 +1,4 @@
-export const liveCodeInputSelector = '[data-livecode-editor="true"][role="textbox"]';
+export { liveCodeInputSelector } from "./LiveCodeInputSelector";
 
 export interface CodeSelection { anchor: number; focus: number }
 export interface CodePoint { node: Node; offset: number }
@@ -175,11 +175,6 @@ export function indexCodeDocument(editor: HTMLElement): CodeDocumentIndex { retu
 export function readLiveCodeText(editor: HTMLElement): string {
   if (editor.tagName === "TEXTAREA") return (editor as HTMLTextAreaElement).value;
   return buildDocument(editor, false).text;
-}
-export { readLiveCodeText as readCodeText };
-
-export function readCodePoint(editor: HTMLElement, node: Node, offset: number): number | null {
-  return indexCodeDocument(editor).offsetOf(node, offset);
 }
 
 export function readCodeSelection(editor: HTMLElement, index?: CodeDocumentIndex): CodeSelection | null {

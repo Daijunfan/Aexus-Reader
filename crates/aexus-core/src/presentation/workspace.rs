@@ -60,10 +60,9 @@ pub(super) fn validate(command: &str, args: &Value, fields: &Map<String, Value>)
     };
     let theme = || -> Result<()> {
         ensure!(
-            matches!(
-                args["theme"].as_str(),
-                Some("lightWhite" | "warmParchment" | "eyeCareGreen" | "softGray" | "darkBlack")
-            ),
+            args["theme"].as_str().is_some_and(|raw| {
+                crate::ThemePreset::ALL.iter().any(|preset| preset.as_str() == raw)
+            }),
             "unknown theme"
         );
         Ok(())
@@ -127,28 +126,24 @@ pub(super) fn validate(command: &str, args: &Value, fields: &Map<String, Value>)
                 "snapshot-file requires an absolute JSON destination"
             );
         }
-        "mind.open" | "mind.save" => {
-            if command == "mind.open" || !fields.is_empty() {
-                ensure!(fields.len() == 1, "{command} requires only a path");
-                required("path", 8192)?;
-                let path =
-                    std::path::Path::new(args["path"].as_str().context("missing workbook path")?);
-                ensure!(
-                    path.is_absolute()
-                        && path
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("xmind")
-                                || ext.eq_ignore_ascii_case("json")),
-                    "{command} requires an absolute workbook filename"
-                );
-            }
+        "mind.open" | "mind.save" if command == "mind.open" || !fields.is_empty() => {
+            ensure!(fields.len() == 1, "{command} requires only a path");
+            required("path", 8192)?;
+            let path =
+                std::path::Path::new(args["path"].as_str().context("missing workbook path")?);
+            ensure!(
+                path.is_absolute()
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("xmind")
+                            || ext.eq_ignore_ascii_case("json")),
+                "{command} requires an absolute workbook filename"
+            );
         }
-        "mind.new" | "mind.template" | "mind.template-sheet" => {
-            if command != "mind.new" || !fields.is_empty() {
-                ensure!(fields.len() == 1, "{command} requires only value");
-                required("value", 8192)?;
-            }
+        "mind.new" | "mind.template" | "mind.template-sheet" if command != "mind.new" || !fields.is_empty() => {
+            ensure!(fields.len() == 1, "{command} requires only value");
+            required("value", 8192)?;
         }
         "mind.snapshot-scene" => {
             ensure!(

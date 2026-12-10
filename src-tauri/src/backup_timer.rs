@@ -25,11 +25,7 @@ pub fn install<R: tauri::Runtime>(app: &tauri::App<R>) -> std::io::Result<()> {
         .name("aexus-local-backup".into())
         .spawn(move || {
             let mut wait = Duration::from_secs(5);
-            loop {
-                match signal.recv_timeout(wait) {
-                    Err(RecvTimeoutError::Timeout) => {}
-                    _ => break,
-                }
+            while let Err(RecvTimeoutError::Timeout) = signal.recv_timeout(wait) {
                 let Some(db) = db.upgrade() else {
                     break;
                 };

@@ -1,142 +1,14 @@
-use super::*;
-use aexus_core::models::TocItem;
+use super::{document, excerpt_merge, study_set, Output};
+use aexus_core::{
+    models::{now_millis, StudySet, TocItem},
+    toc::{capture_toc_snapshot, TocSnapshot},
+    AexusDatabase,
+};
+use aexus_mind::Topic;
+use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
-use std::path::Path;
+use serde_json::json;
 
-fn pdf(doc: &AexusDocument, path: &Path) -> Result<Vec<TocItem>> {
-    let file = lopdf::Document::load(path)?;
-    let numbers: std::collections::HashMap<_, _> = file
-        .get_pages()
-        .into_iter()
-        .map(|(n, id)| (id, n - 1))
-        .collect();
-    fn walk(
-        outlines: &[lopdf::Outline],
-        doc: &str,
-        prefix: &str,
-        depth: i32,
-        pages: &std::collections::HashMap<lopdf::ObjectId, u32>,
-    ) -> Result<Vec<TocItem>> {
-        anyhow::ensure!(depth <= 256, "PDF outline is nested too deeply");
-        let mut items: Vec<TocItem> = Vec::new();
-        for entry in outlines {
-            match entry {
-                lopdf::Outline::Destination(dest) => {
-                    let Some(page) = dest
-                        .page()
-                        .and_then(|o| o.as_reference().ok())
-                        .and_then(|k| pages.get(&k))
-                    else {
-                        continue;
-                    };
-                    let label = dest
-                        .title()
-                        .map(lopdf::decode_text_string)
-                        .transpose()?
-                        .unwrap_or_default();
-                    let index = items.len();
-                    let key = if prefix.is_empty() {
-                        index.to_string()
-                    } else {
-                        format!("{prefix}.{index}")
-                    };
-                    items.push(TocItem {
-                        id: format!("source-toc:{doc}:{key}"),
-                        title: if label.trim().is_empty() {
-                            format!("Section {}", index + 1)
-                        } else {
-                            label
-                        },
-                        page_index: i32::try_from(*page)?,
-                        level: depth,
-                        children: vec![],
-                    });
-                }
-                lopdf::Outline::SubOutlines(children) => {
-                    if let Some(parent) = items.last_mut() {
-                        let key = parent.id.rsplit(':').next().unwrap_or("");
-                        parent.children = walk(children, doc, key, depth + 1, pages)?;
-                    } else {
-                        items.extend(walk(children, doc, prefix, depth, pages)?);
-                    }
-                }
-            }
-        }
-        Ok(items)
-    }
-    match file.get_outlines(None, None, &mut Default::default()) {
-        Ok(Some(outline)) => walk(&outline, &doc.id, "", 0, &numbers),
-        Ok(None) | Err(lopdf::Error::NoOutlines) => Ok(Vec::new()),
-        Err(_) => Ok(aexus_core::pdf_engine::inspect_pdf(path)?.2),
-    }
-}
-pub(super) fn effective(doc: &AexusDocument) -> Result<Vec<TocItem>> {
-    if let Some(toc) = &doc.custom_toc {
-        return Ok(toc.clone());
-    }
-    let path = Path::new(&doc.file_path);
-    let item = |n: usize, title: String, page_index: i32, level: i32| TocItem {
-        id: format!("source-toc:{}:{n}", doc.id),
-        title,
-        page_index,
-        level,
-        children: vec![],
-    };
-    match doc.format {
-        DocumentFormat::Pdf => pdf(doc, path),
-        DocumentFormat::Epub => {
-            let book = aexus_core::epub_engine::parse_epub(path)?;
-            if !book.toc.is_empty() {
-                return Ok(book.toc);
-            }
-            Ok(book
-                .chapters
-                .into_iter()
-                .enumerate()
-                .map(|(i, c)| item(i, c.title, c.index, 0))
-                .collect())
-        }
-        DocumentFormat::Markdown => {
-            let text = aexus_core::import::read_office_or_text(
-                path,
-                path.extension().and_then(|s| s.to_str()).unwrap_or("txt"),
-            )?;
-            let mut result = Vec::new();
-            let mut fence = None;
-            for (i, line) in text.lines().enumerate() {
-                let line = line.trim();
-                if let Some(c @ ('`' | '~')) = line.chars().next() {
-                    let n = line.chars().take_while(|a| *a == c).count();
-                    if n >= 3 {
-                        match fence {
-                            None => fence = Some((c, n)),
-                            Some((open, size))
-                                if open == c && n >= size && line[n..].trim().is_empty() =>
-                            {
-                                fence = None
-                            }
-                            _ => {}
-                        }
-                        continue;
-                    }
-                }
-                if fence.is_some() {
-                    continue;
-                }
-                let n = line.bytes().take_while(|c| *c == b'#').count();
-                if (1..=6).contains(&n)
-                    && line[n..].starts_with(char::is_whitespace)
-                    && !line[n..].trim().is_empty()
-                {
-                    result.push(item(i, line[n..].trim().to_owned(), 0, n as i32 - 1));
-                }
-            }
-            Ok(result)
-        }
-        DocumentFormat::Image => Ok(vec![item(0, doc.title.clone(), 0, 0)]),
-        DocumentFormat::Media => Ok(vec![]),
-    }
-}
 struct Builder<'a> {
     connection: &'a Connection,
     study: &'a str,
@@ -166,28 +38,76 @@ impl Builder<'_> {
         Ok(nodes)
     }
 }
+
+fn import_outline(db: &AexusDatabase, snapshot: &TocSnapshot, target: &str) -> Result<()> {
+    let doc = snapshot.document();
+    let items = snapshot.items();
+    let study = study_set(db, target, false)?;
+    db.with_conn(|connection| {
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        snapshot.check_in(&tx).map_err(|error| {
+            if error.downcast_ref::<aexus_core::toc::TocConflict>().is_some() {
+                anyhow::anyhow!("document outline changed during import")
+            } else {
+                error
+            }
+        })?;
+        let _: i32 = tx.query_row(
+            "SELECT 1 FROM documents WHERE id=? AND is_trashed=0",
+            [&doc.id],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(!doc.is_trashed, "document outline changed during import");
+        let raw: String = tx.query_row(
+            "SELECT payload_json FROM study_sets WHERE id=? AND is_trashed=0",
+            [&study.id],
+            |row| row.get(0),
+        )?;
+        let live: StudySet = serde_json::from_str(&raw)?;
+        let mut workbook = aexus_core::db::snapshot_study_workbook(&tx, &live)?;
+        let revision: i64 = tx.query_row(
+            "SELECT coalesce((SELECT revision FROM study_mind_maps WHERE study_set_id=?),0)",
+            [&study.id],
+            |row| row.get(0),
+        )?;
+        let root = &mut workbook.sheets.first_mut().context("empty workbook")?.root;
+        let parent = excerpt_merge::row_key(root).to_owned();
+        let now = now_millis();
+        let mut builder = Builder {
+            connection: &tx,
+            study: &study.id,
+            doc: &doc.id,
+            count: 0,
+            now,
+        };
+        root.children.extend(builder.branch(items, &parent, 1)?);
+        if !live.document_ids.contains(&doc.id) {
+            let mut ids = live.document_ids;
+            ids.push(doc.id.clone());
+            tx.execute(
+                "UPDATE study_sets SET updated_at=?2,payload_json=json_set(payload_json,'$.documentIDs',json(?3),'$.updatedAt',?2) WHERE id=?1",
+                params![study.id, now, json!(ids).to_string()],
+            )?;
+        }
+        if !items.is_empty() {
+            aexus_core::db::write_workbook(&tx, &study.id, &workbook, Some(revision))?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+}
+
 pub(super) fn run(db: &AexusDatabase, out: &Output, id: &str, target: Option<&str>) -> Result<()> {
     let doc = document(db, id, false)?;
-    let items = effective(&doc)?;
+    let snapshot = capture_toc_snapshot(db, &doc.id)?;
+    anyhow::ensure!(
+        !snapshot.document().is_trashed,
+        "document not found: {}",
+        id.trim()
+    );
+    let items = snapshot.items();
     if let Some(target) = target {
-        let study = study_set(db, target, false)?;
-        db.with_conn(|c|{
-            let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let raw:String=tx.query_row("SELECT payload_json FROM documents WHERE id=? AND is_trashed=0",[&doc.id],|r|r.get(0))?;
-            let latest:AexusDocument=serde_json::from_str(&raw)?;
-            anyhow::ensure!(doc.updated_at==latest.updated_at && doc.custom_toc==latest.custom_toc && doc.file_path==latest.file_path,"document outline changed during import");
-            let raw:String=tx.query_row("SELECT payload_json FROM study_sets WHERE id=? AND is_trashed=0",[&study.id],|r|r.get(0))?;
-            let live:StudySet=serde_json::from_str(&raw)?;
-            let mut wb=aexus_core::db::snapshot_study_workbook(&tx,&live)?;
-            let revision:i64=tx.query_row("SELECT coalesce((SELECT revision FROM study_mind_maps WHERE study_set_id=?),0)",[&study.id],|r|r.get(0))?;
-            let root=&mut wb.sheets.first_mut().context("empty workbook")?.root;
-            let parent=excerpt_merge::row_key(root).to_owned();let now=now_millis();
-            let mut b=Builder{connection:&tx,study:&study.id,doc:&doc.id,count:0,now};
-            root.children.extend(b.branch(&items,&parent,1)?);
-            if !live.document_ids.contains(&doc.id){let mut ids=live.document_ids;ids.push(doc.id.clone());tx.execute("UPDATE study_sets SET updated_at=?2,payload_json=json_set(payload_json,'$.documentIDs',json(?3),'$.updatedAt',?2) WHERE id=?1",params![study.id,now,json!(ids).to_string()])?;}
-            if !items.is_empty(){aexus_core::db::write_workbook(&tx,&study.id,&wb,Some(revision))?;}
-            tx.commit()?;Ok(())
-        })?;
+        import_outline(db, &snapshot, target)?;
     }
     fn flatten<'a>(items: &'a [TocItem], flat: &mut Vec<&'a TocItem>) {
         for row in items {
@@ -196,7 +116,7 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, id: &str, target: Option<&st
         }
     }
     let mut rows = Vec::new();
-    flatten(&items, &mut rows);
+    flatten(items, &mut rows);
     if out.quiet {
         return out.emit(
             &rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
@@ -209,4 +129,121 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, id: &str, target: Option<&st
             .collect::<Vec<_>>()
             .join("\n")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aexus_core::models::{AexusDocument, DocumentFormat};
+    use aexus_mind::{Sheet, Workbook};
+
+    fn fixture() -> Result<(AexusDatabase, AexusDocument, StudySet)> {
+        let db = AexusDatabase::open_in_memory()?;
+        let mut doc = AexusDocument::new("Outline", "not-opened.pdf", DocumentFormat::Pdf, 3, 0);
+        doc.custom_toc = Some(vec![TocItem {
+            id: "chapter".into(),
+            title: "Chapter".into(),
+            page_index: 1,
+            level: 0,
+            children: Vec::new(),
+        }]);
+        db.upsert_document(&doc)?;
+        let study = StudySet::new("Target", Vec::new());
+        db.create_study_with_workbook(
+            &study,
+            &Workbook::single_sheet(Sheet::new("Map", Topic::new("Root"))),
+        )?;
+        Ok((db, doc, study))
+    }
+
+    fn import_state(db: &AexusDatabase, study: &str) -> Result<serde_json::Value> {
+        db.with_conn(|connection| {
+            let payload: String = connection.query_row(
+                "SELECT payload_json FROM study_sets WHERE id=?",
+                [study],
+                |row| row.get(0),
+            )?;
+            let workbook: (i64, String) = connection.query_row(
+                "SELECT revision,payload_json FROM study_mind_maps WHERE study_set_id=?",
+                [study],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let mut statement = connection.prepare(
+                "SELECT payload_json FROM mindmap_nodes WHERE study_set_id=? ORDER BY id",
+            )?;
+            let nodes = statement
+                .query_map([study], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(json!({"study":payload,"workbook":workbook,"nodes":nodes}))
+        })
+    }
+
+    #[test]
+    fn import_rejects_setting_changes_after_capture() -> Result<()> {
+        for (prefix, initial, changed) in [
+            ("virtual_toc.v1.", None, Some(r#"{"version":1,"items":[]}"#)),
+            ("custom_toc.", None, Some("[]")),
+            ("virtual_toc.v1.", Some(r#"{"version":1,"items":[]}"#), None),
+            ("custom_toc.", Some("invalid JSON"), Some("also invalid JSON")),
+        ] {
+            let (db, doc, study) = fixture()?;
+            let key = format!("{prefix}{}", doc.id);
+            if let Some(value) = initial {
+                db.set_kv(&key, value)?;
+            }
+            let snapshot = capture_toc_snapshot(&db, &doc.id)?;
+            let before = import_state(&db, &study.id)?;
+            if let Some(value) = changed {
+                db.set_kv(&key, value)?;
+            } else {
+                db.with_conn(|connection| {
+                    connection.execute("DELETE FROM app_kv WHERE key=?", [&key])?;
+                    Ok(())
+                })?;
+            }
+            let error = import_outline(&db, &snapshot, &study.id)
+                .expect_err("a KV-only change must invalidate the prepared import");
+            assert_eq!(error.to_string(), "document outline changed during import");
+            assert_eq!(import_state(&db, &study.id)?, before);
+            assert_eq!(db.get_kv(&key)?.as_deref(), changed);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn import_rejects_a_trashed_index_even_when_payload_is_unchanged() -> Result<()> {
+        let (db, doc, study) = fixture()?;
+        let snapshot = capture_toc_snapshot(&db, &doc.id)?;
+        let before = import_state(&db, &study.id)?;
+        db.with_conn(|connection| {
+            connection.execute("UPDATE documents SET is_trashed=1 WHERE id=?", [&doc.id])?;
+            Ok(())
+        })?;
+        let error = import_outline(&db, &snapshot, &study.id)
+            .expect_err("the active-document index must still be checked in the import transaction");
+        // Core now captures the active index in the same typed snapshot guard.
+        assert_eq!(error.to_string(), "document outline changed during import");
+        assert_eq!(import_state(&db, &study.id)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_import_rolls_back_nodes_study_link_and_workbook() -> Result<()> {
+        let (db, doc, study) = fixture()?;
+        let snapshot = capture_toc_snapshot(&db, &doc.id)?;
+        let before = import_state(&db, &study.id)?;
+        db.with_conn(|connection| {
+            connection.execute_batch(
+                "CREATE TRIGGER reject_outline_workbook BEFORE INSERT ON study_mind_maps
+                 BEGIN SELECT RAISE(ABORT,'cannot persist outline'); END",
+            )?;
+            Ok(())
+        })?;
+        let error = import_outline(&db, &snapshot, &study.id)
+            .expect_err("the workbook trigger must abort the import");
+        assert!(error.to_string().contains("cannot persist outline"));
+        assert!(error.downcast_ref::<rusqlite::Error>().is_some());
+        assert_eq!(import_state(&db, &study.id)?, before);
+        Ok(())
+    }
 }

@@ -10,10 +10,13 @@
       "files": {
         "MacOS/aexus-reader": "resources/cli/aexus-reader",
         "MacOS/aexus-mind": "resources/cli/aexus-mind"
-      }
+      },
+      "signingIdentity": "-",
+      "entitlements": "Entitlements.plist"
     },
     "resources": {
       "resources/native-pdfium/": "resources/pdfium/"
     }
-  }
+  },
+  "identifier": "com.aexus.reader.cross"
 }

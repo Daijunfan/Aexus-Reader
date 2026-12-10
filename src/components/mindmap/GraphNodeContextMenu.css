@@ -1,0 +1,81 @@
+.gnc-menu,
+.gnc-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.gs-menu .gnc-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  min-height: 22px;
+  padding: 2px 8px 2px 5px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+}
+
+.gnc-check,
+.gnc-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: inherit;
+}
+
+.gnc-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.gnc-shortcut {
+  flex: none;
+  margin-inline-start: 18px;
+  color: var(--secondary-text);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.gnc-separator {
+  flex: none;
+  height: .5px;
+  margin: 5px 8px;
+  background: var(--divider);
+}
+
+.gs-menu .gnc-item[aria-checked="true"] {
+  background: transparent;
+  font-weight: 400;
+}
+
+.gs-context .gnc-menu .gnc-item[aria-checked="true"] {
+  color: var(--primary-text);
+}
+
+.gs-menu .gnc-item:hover:not(:disabled),
+.gs-menu .gnc-item:focus-visible,
+.gs-menu .gnc-item[aria-expanded="true"] {
+  background: var(--hover-fill);
+  outline: none;
+}
+
+.gs-menu .gnc-item:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.gs-context.gnc-submenu {
+  z-index: 6;
+}

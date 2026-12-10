@@ -2,6 +2,15 @@ use anyhow::Result;
 use serde_json::Value;
 use std::io::{self, Write};
 
+pub(super) fn error(yaml_mode: bool, code: i32, detail: &str) {
+    let record = serde_json::json!({"ok": false, "exitCode": code, "error": detail});
+    if yaml_mode {
+        let _ = yaml(&mut io::stderr().lock(), &record);
+    } else {
+        eprintln!("{record}");
+    }
+}
+
 pub(super) fn yaml(writer: &mut impl Write, value: &Value) -> Result<()> {
     block(writer, value, 0, false)?;
     writeln!(writer)?;
@@ -82,4 +91,91 @@ fn block(writer: &mut impl Write, value: &Value, depth: usize, inline_first: boo
         scalar => serde_json::to_writer(writer, scalar)?,
     }
     Ok(())
+}
+
+pub(super) struct Output {
+    pub(super) yaml: bool,
+    pub(super) json: bool,
+    pub(super) jsonl: bool,
+    pub(super) quiet: bool,
+}
+
+impl Output {
+    pub(super) fn emit_rows<T: serde::Serialize>(
+        &self,
+        rows: &[T],
+        line: impl Fn(&T) -> String,
+    ) -> Result<()> {
+        self.emit(&rows, || {
+            let mut body = String::new();
+            for (index, row) in rows.iter().enumerate() {
+                if index > 0 {
+                    body.push('\n');
+                }
+                body.push_str(&line(row));
+            }
+            body
+        })
+    }
+
+    pub(super) fn emit<T: serde::Serialize>(&self, record: &T, human: impl FnOnce() -> String) -> Result<()> {
+        let mut writer = io::stdout().lock();
+        if self.yaml {
+            yaml(&mut writer, &serde_json::to_value(record)?)?;
+        } else if self.json {
+            if std::io::IsTerminal::is_terminal(&writer) {
+                serde_json::to_writer_pretty(&mut writer, record)?;
+            } else {
+                serde_json::to_writer(&mut writer, record)?;
+            }
+            writeln!(writer)?;
+        } else if self.jsonl || self.quiet {
+            let value = serde_json::to_value(record)?;
+            let rows = value
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(&value));
+            for row in rows {
+                if self.jsonl {
+                    serde_json::to_writer(&mut writer, row)?;
+                    writeln!(writer)?;
+                } else {
+                    let id = [
+                        "id",
+                        "topicId",
+                        "fileExtension",
+                        "studySetID",
+                        "excerptID",
+                        "entityID",
+                        "key",
+                        "tag",
+                        "name",
+                        "out",
+                        "outputPath",
+                        "database",
+                        "snapshotID",
+                        "snapshotId",
+                        "path",
+                    ]
+                    .iter()
+                    .find_map(|k| row.get(*k).and_then(|v| v.as_str()))
+                    .or_else(|| row.pointer("/studySet/id").and_then(|v| v.as_str()))
+                    .or_else(|| row.as_str());
+                    if let Some(id) = id {
+                        writeln!(writer, "{id}")?;
+                    } else if let Some(page) = row.get("pageIndex").and_then(|v| v.as_i64()) {
+                        writeln!(writer, "{page}")?;
+                    } else if row.is_number() {
+                        writeln!(writer, "{row}")?;
+                    }
+                }
+            }
+        } else {
+            let body = human();
+            if !body.is_empty() {
+                writeln!(writer, "{body}")?;
+            }
+        }
+        Ok(())
+    }
 }

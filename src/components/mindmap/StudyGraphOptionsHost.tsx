@@ -4,7 +4,7 @@ import { useAexusStore } from "../../store/useAexusStore";
 import type { MindMapViewTab, Sheet, StudyViewMode, Workbook } from "../../types/aexus";
 import type { PresentationRequest } from "../../types/presentation";
 import { modes } from "../study/StudyControls";
-import { activeStudyShell, isStudyLayoutStyle, restyleStudyMap } from "./StudyMapAppearance";
+import { activeStudyShell, isStudyLayoutStyle } from "./StudyMapAppearance";
 import { StudyGraphOptions, type StudyGraphPanel, type StudyGraphLayoutStyle, type StudyGraphPlan } from "./StudyGraphOptions";
 import { studySession } from "./WorkbookSession";
 import { entries } from "./workbookEditing";
@@ -16,8 +16,7 @@ interface Props {
   onGrid():Commit; onPanel:(panel:StudyGraphPanel)=>void; onClose():void;
   onApply:(expected:Workbook,plan:StudyGraphPlan)=>Commit;
   onNavigate:(sheetId:string,topicId:string)=>Commit;
-  onRestyleCommitted():Promise<unknown>; onExitFocus():Commit;
-  onPrepare?():Promise<boolean>;
+  onLayout(style:StudyGraphLayoutStyle):Promise<void>; onExitFocus():Commit;
 }
 
 function visibleCard(study:string) {
@@ -86,17 +85,10 @@ export function StudyGraphOptionsHost(props:Props) {
     }while(performance.now()<deadline);
     throw new Error("The study display mode was not persisted");
   }
-  function restyle(style:StudyGraphLayoutStyle) {
-    return restyleStudyMap(study,style,{
-      book:()=>latest.current.book,
-      prepare:()=>latest.current.onPrepare?.()??Promise.resolve(true),
-      reload:()=>latest.current.onRestyleCommitted()
-    });
-  }
   return <StudyGraphOptions panel={panel} workbook={props.book} sheet={props.sheet} selectedIds={props.selectedIds}
     grid={props.grid} mode={props.mode} cardOpen={cardOpen} layoutStyle={stored?.layoutStyle}
     focusedBranch={!!props.focus} onExitFocus={props.onExitFocus} onClose={props.onClose} onPanel={props.onPanel}
     onApply={props.onApply} onNavigate={props.onNavigate} onEditCard={editCard} onCloseCard={closeCard}
-    onOutline={toggleOutline} onStyle={()=>props.onPanel("mindmap-style-panel")} onLayout={restyle} onGrid={props.onGrid}
-    onOrganize={()=>{if(!stored||!isStudyLayoutStyle(stored.layoutStyle))throw new Error("The current study layout is unavailable");return restyle(stored.layoutStyle);}}/>;
+    onOutline={toggleOutline} onStyle={()=>props.onPanel("mindmap-style-panel")} onLayout={props.onLayout} onGrid={props.onGrid}
+    onOrganize={()=>{if(!stored||!isStudyLayoutStyle(stored.layoutStyle))throw new Error("The current study layout is unavailable");return props.onLayout(stored.layoutStyle);}}/>;
 }

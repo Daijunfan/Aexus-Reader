@@ -7,7 +7,7 @@ const regions=new Map<string,Promise<CodableRect>>();
 export function smartCrop(documentId:string,page:number,fileIdentity:string){
   const key=JSON.stringify([documentId,page,fileIdentity]), cached=regions.get(key);
   if(cached)return cached;
-  const work=api.renderPdfPage(documentId,page,.5,"lightWhite").then(async tile=>{
+  const work=api.renderPdfPage(documentId,page,.5,"lightWhite",true).then(async tile=>{
     const img=new Image();img.src="data:image/png;base64,"+tile.pngBase64;await img.decode();
     const w=180,h=Math.min(512,Math.max(120,Math.round(w*tile.pageHeightPt/tile.pageWidthPt)));
     const c=document.createElement("canvas");c.width=w;c.height=h;
@@ -30,5 +30,5 @@ export function smartCrop(documentId:string,page:number,fileIdentity:string){
   });
   regions.set(key,work);
   if(regions.size>128){const oldest=regions.keys().next().value;if(oldest)regions.delete(oldest);}
-  void work.catch(()=>regions.delete(key));return work;
+  void work.catch(()=>{if(regions.get(key)===work)regions.delete(key);});return work;
 }

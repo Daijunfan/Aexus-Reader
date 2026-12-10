@@ -1,4 +1,8 @@
+mod callouts;
+
+use crate::color::{brightness, inspector_trim, DARK_PAPER_LUMINANCE};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,337 +27,152 @@ pub struct MindMapColorTheme {
     pub light_canvas_bg: &'static str,
 }
 
+// Branch palettes derive their header and outline colors from the first branch.
+// Business and Warm have independent outline colors and keep their full definitions.
+struct BranchPalette {
+    id: &'static str,
+    names: [&'static str; 2],
+    root: [&'static str; 2],
+    ink: &'static str,
+    paper: &'static str,
+    dark_paper: &'static str,
+    rainbow: [&'static str; 6],
+    boundary: &'static str,
+    relationship: &'static str,
+    summary: &'static str,
+}
+
+impl BranchPalette {
+    const fn theme(self) -> MindMapColorTheme {
+        MindMapColorTheme {
+            id: self.id,
+            name_zh: self.names[0],
+            name_en: self.names[1],
+            root_fill: self.root[0],
+            root_border: self.root[0],
+            root_text: self.root[1],
+            main_fill: self.rainbow[0],
+            main_border: self.rainbow[0],
+            main_text: self.ink,
+            sub_fill: self.paper,
+            sub_border: self.rainbow[0],
+            sub_text: self.ink,
+            rainbow: self.rainbow,
+            boundary_color: self.boundary,
+            relationship_color: self.relationship,
+            summary_color: self.summary,
+            dark_canvas_bg: self.dark_paper,
+            light_canvas_bg: self.paper,
+        }
+    }
+}
+
 pub const MIND_MAP_THEMES: &[MindMapColorTheme] = &[
-    MindMapColorTheme {
-        id: "aurora",
-        name_zh: "极光",
-        name_en: "Aurora",
-        root_fill: "#25334D",
-        root_border: "#25334D",
-        root_text: "#FFFFFF",
-        main_fill: "#F18A82",
-        main_border: "#F18A82",
-        main_text: "#25334D",
-        sub_fill: "#F8F9FC",
-        sub_border: "#F18A82",
-        sub_text: "#25334D",
-        rainbow: [
-            "#F18A82", "#F2BA66", "#78BDA2", "#6FADE0", "#A596DF", "#DA91BC",
-        ],
-        boundary_color: "#6FADE0",
-        relationship_color: "#E06D68",
-        summary_color: "#7C8AA5",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#F8F9FC",
-    },
-    MindMapColorTheme {
-        id: "classic",
-        name_zh: "经典",
-        name_en: "Classic",
-        root_fill: "#05052E",
-        root_border: "#05052E",
-        root_text: "#FFFFFF",
-        main_fill: "#FF453A",
-        main_border: "#FF453A",
-        main_text: "#17171B",
-        sub_fill: "#FFFFFF",
-        sub_border: "#FF453A",
-        sub_text: "#17171B",
-        rainbow: [
-            "#FF453A", "#FFA344", "#F5D51B", "#00BF88", "#468BFA", "#9870DB",
-        ],
-        boundary_color: "#468BFA",
-        relationship_color: "#FF453A",
-        summary_color: "#6B7280",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#FFFFFF",
-    },
-    MindMapColorTheme {
-        id: "midnight",
-        name_zh: "午夜",
-        name_en: "Midnight",
-        root_fill: "#5269C7",
-        root_border: "#5269C7",
-        root_text: "#FFFFFF",
-        main_fill: "#7D9DF6",
-        main_border: "#7D9DF6",
-        main_text: "#E8ECF6",
-        sub_fill: "#191D27",
-        sub_border: "#7D9DF6",
-        sub_text: "#E8ECF6",
-        rainbow: [
-            "#7D9DF6", "#64C5B3", "#E2AB76", "#BD98E9", "#EE94AD", "#A0BACD",
-        ],
-        boundary_color: "#7D9DF6",
-        relationship_color: "#EE94AD",
-        summary_color: "#9AA7C0",
-        dark_canvas_bg: "#191D27",
-        light_canvas_bg: "#191D27",
-    },
-    MindMapColorTheme {
-        id: "paper",
-        name_zh: "纸张",
-        name_en: "Paper",
-        root_fill: "#55463A",
-        root_border: "#55463A",
-        root_text: "#FFFFFF",
-        main_fill: "#C78160",
-        main_border: "#C78160",
-        main_text: "#413A32",
-        sub_fill: "#FAF8F1",
-        sub_border: "#C78160",
-        sub_text: "#413A32",
-        rainbow: [
-            "#C78160", "#B29A55", "#7B9872", "#6E9CA7", "#A18DAD", "#B78D90",
-        ],
-        boundary_color: "#8C7B6B",
-        relationship_color: "#C78160",
-        summary_color: "#7D7063",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#FAF8F1",
-    },
-    MindMapColorTheme {
-        id: "ocean",
-        name_zh: "海洋",
-        name_en: "Ocean",
-        root_fill: "#214A76",
-        root_border: "#214A76",
-        root_text: "#FFFFFF",
-        main_fill: "#397AC4",
-        main_border: "#397AC4",
-        main_text: "#163B5C",
-        sub_fill: "#F2F8FD",
-        sub_border: "#397AC4",
-        sub_text: "#163B5C",
-        rainbow: [
-            "#397AC4", "#2195AA", "#48A597", "#788FD6", "#527DB4", "#86ADC8",
-        ],
-        boundary_color: "#397AC4",
-        relationship_color: "#2195AA",
-        summary_color: "#527DB4",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#F2F8FD",
-    },
-    MindMapColorTheme {
-        id: "forest",
-        name_zh: "森林",
-        name_en: "Forest",
-        root_fill: "#2D5B42",
-        root_border: "#2D5B42",
-        root_text: "#FFFFFF",
-        main_fill: "#5D906B",
-        main_border: "#5D906B",
-        main_text: "#2B4935",
-        sub_fill: "#F5F8F2",
-        sub_border: "#5D906B",
-        sub_text: "#2B4935",
-        rainbow: [
-            "#5D906B", "#87A966", "#B0A35D", "#549B95", "#78946A", "#A78869",
-        ],
-        boundary_color: "#5D906B",
-        relationship_color: "#A78869",
-        summary_color: "#6C826E",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#F5F8F2",
-    },
-    MindMapColorTheme {
-        id: "lavender",
-        name_zh: "薰衣草",
-        name_en: "Lavender",
-        root_fill: "#6354A6",
-        root_border: "#6354A6",
-        root_text: "#FFFFFF",
-        main_fill: "#8B75CC",
-        main_border: "#8B75CC",
-        main_text: "#433666",
-        sub_fill: "#FAF7FF",
-        sub_border: "#8B75CC",
-        sub_text: "#433666",
-        rainbow: [
-            "#8B75CC", "#B47FBD", "#D68DA5", "#7C99CE", "#76B1AA", "#C09B75",
-        ],
-        boundary_color: "#8B75CC",
-        relationship_color: "#D68DA5",
-        summary_color: "#7F73A6",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#FAF7FF",
-    },
-    MindMapColorTheme {
-        id: "monochrome",
-        name_zh: "黑白",
-        name_en: "Monochrome",
-        root_fill: "#252525",
-        root_border: "#252525",
-        root_text: "#FFFFFF",
-        main_fill: "#555555",
-        main_border: "#555555",
-        main_text: "#303030",
-        sub_fill: "#FFFFFF",
-        sub_border: "#555555",
-        sub_text: "#303030",
-        rainbow: [
-            "#555555", "#777777", "#999999", "#444444", "#666666", "#888888",
-        ],
-        boundary_color: "#666666",
-        relationship_color: "#333333",
-        summary_color: "#555555",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#FFFFFF",
-    },
-    MindMapColorTheme {
-        id: "sunset",
-        name_zh: "落日",
-        name_en: "Sunset",
-        root_fill: "#9E463F",
-        root_border: "#9E463F",
-        root_text: "#FFFFFF",
-        main_fill: "#D66C63",
-        main_border: "#D66C63",
-        main_text: "#613A39",
-        sub_fill: "#FFF8F4",
-        sub_border: "#D66C63",
-        sub_text: "#613A39",
-        rainbow: [
-            "#D66C63", "#E29A57", "#CB7C94", "#A382C1", "#CA936B", "#80A9A2",
-        ],
-        boundary_color: "#D66C63",
-        relationship_color: "#E29A57",
-        summary_color: "#A66A67",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#FFF8F4",
-    },
-    MindMapColorTheme {
-        id: "morandi",
-        name_zh: "莫兰迪",
-        name_en: "Morandi",
-        root_fill: "#7B8584",
-        root_border: "#7B8584",
-        root_text: "#FFFFFF",
-        main_fill: "#B9A4A1",
-        main_border: "#B9A4A1",
-        main_text: "#4B5354",
-        sub_fill: "#F5F2ED",
-        sub_border: "#B9A4A1",
-        sub_text: "#4B5354",
-        rainbow: [
-            "#B9A4A1", "#C6B699", "#A0B0A2", "#99A9B9", "#B3A4B9", "#D0ADA0",
-        ],
-        boundary_color: "#99A9B9",
-        relationship_color: "#B9A4A1",
-        summary_color: "#858F8E",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#F5F2ED",
-    },
-    MindMapColorTheme {
-        id: "academic",
-        name_zh: "学术",
-        name_en: "Academic",
-        root_fill: "#243C73",
-        root_border: "#243C73",
-        root_text: "#FFFFFF",
-        main_fill: "#3A67A6",
-        main_border: "#3A67A6",
-        main_text: "#263C63",
-        sub_fill: "#F5F7FA",
-        sub_border: "#3A67A6",
-        sub_text: "#263C63",
-        rainbow: [
-            "#3A67A6", "#5D8DCD", "#8AA9C6", "#5975AD", "#7D90B0", "#527E94",
-        ],
-        boundary_color: "#3A67A6",
-        relationship_color: "#243C73",
-        summary_color: "#5975AD",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#F5F7FA",
-    },
-    MindMapColorTheme {
-        id: "candy",
-        name_zh: "糖果",
-        name_en: "Candy",
-        root_fill: "#BD5D93",
-        root_border: "#BD5D93",
-        root_text: "#FFFFFF",
-        main_fill: "#F3A3BF",
-        main_border: "#F3A3BF",
-        main_text: "#674368",
-        sub_fill: "#FFFAFD",
-        sub_border: "#F3A3BF",
-        sub_text: "#674368",
-        rainbow: [
-            "#F3A3BF", "#F7C77A", "#90D5BE", "#9BC8F2", "#C6B2F5", "#F0B1A8",
-        ],
-        boundary_color: "#BD5D93",
-        relationship_color: "#F3A3BF",
-        summary_color: "#A67EA6",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#FFFAFD",
-    },
-    MindMapColorTheme {
-        id: "frost",
-        name_zh: "霜色",
-        name_en: "Frost",
-        root_fill: "#383D47",
-        root_border: "#383D47",
-        root_text: "#FFFFFF",
-        main_fill: "#E95F59",
-        main_border: "#E95F59",
-        main_text: "#293341",
-        sub_fill: "#FFFFFF",
-        sub_border: "#E95F59",
-        sub_text: "#293341",
-        rainbow: [
-            "#E95F59", "#F2AC4C", "#69B785", "#55A3DD", "#9F83D8", "#E488AE",
-        ],
-        boundary_color: "#55A3DD",
-        relationship_color: "#E95F59",
-        summary_color: "#7B8494",
-        dark_canvas_bg: "#1B1C20",
-        light_canvas_bg: "#FFFFFF",
-    },
-    MindMapColorTheme {
-        id: "neon",
-        name_zh: "夜霓虹",
-        name_en: "Night Neon",
-        root_fill: "#363D54",
-        root_border: "#363D54",
-        root_text: "#F6F8FF",
-        main_fill: "#F87CB8",
-        main_border: "#F87CB8",
-        main_text: "#E8EBFA",
-        sub_fill: "#141823",
-        sub_border: "#F87CB8",
-        sub_text: "#E8EBFA",
-        rainbow: [
-            "#F87CB8", "#FFD46B", "#76E8B5", "#69C7F6", "#AD98FF", "#F9A78C",
-        ],
-        boundary_color: "#69C7F6",
-        relationship_color: "#F87CB8",
-        summary_color: "#AD98FF",
-        dark_canvas_bg: "#141823",
-        light_canvas_bg: "#141823",
-    },
-    MindMapColorTheme {
-        id: "graphite",
-        name_zh: "石墨",
-        name_en: "Graphite",
-        root_fill: "#D3D8DF",
-        root_border: "#D3D8DF",
-        root_text: "#212327",
-        main_fill: "#E5A16F",
-        main_border: "#E5A16F",
-        main_text: "#F0F2F4",
-        sub_fill: "#202327",
-        sub_border: "#E5A16F",
-        sub_text: "#F0F2F4",
-        rainbow: [
-            "#E5A16F", "#9BC6A8", "#80A9D5", "#B2A4D7", "#CF9BB4", "#D5C28A",
-        ],
-        boundary_color: "#80A9D5",
-        relationship_color: "#E5A16F",
-        summary_color: "#A3ACB8",
-        dark_canvas_bg: "#202327",
-        light_canvas_bg: "#202327",
-    },
+    BranchPalette {
+        id: "aurora", names: ["极光", "Aurora"],
+        root: ["#25334D", "#FFFFFF"], ink: "#25334D",
+        paper: "#F8F9FC", dark_paper: "#1B1C20",
+        rainbow: ["#F18A82", "#F2BA66", "#78BDA2", "#6FADE0", "#A596DF", "#DA91BC"],
+        boundary: "#6FADE0", relationship: "#E06D68", summary: "#7C8AA5",
+    }.theme(),
+    BranchPalette {
+        id: "classic", names: ["经典", "Classic"],
+        root: ["#05052E", "#FFFFFF"], ink: "#17171B",
+        paper: "#FFFFFF", dark_paper: "#1B1C20",
+        rainbow: ["#FF453A", "#FFA344", "#F5D51B", "#00BF88", "#468BFA", "#9870DB"],
+        boundary: "#468BFA", relationship: "#FF453A", summary: "#6B7280",
+    }.theme(),
+    BranchPalette {
+        id: "midnight", names: ["午夜", "Midnight"],
+        root: ["#5269C7", "#FFFFFF"], ink: "#E8ECF6",
+        paper: "#191D27", dark_paper: "#191D27",
+        rainbow: ["#7D9DF6", "#64C5B3", "#E2AB76", "#BD98E9", "#EE94AD", "#A0BACD"],
+        boundary: "#7D9DF6", relationship: "#EE94AD", summary: "#9AA7C0",
+    }.theme(),
+    BranchPalette {
+        id: "paper", names: ["纸张", "Paper"],
+        root: ["#55463A", "#FFFFFF"], ink: "#413A32",
+        paper: "#FAF8F1", dark_paper: "#1B1C20",
+        rainbow: ["#C78160", "#B29A55", "#7B9872", "#6E9CA7", "#A18DAD", "#B78D90"],
+        boundary: "#8C7B6B", relationship: "#C78160", summary: "#7D7063",
+    }.theme(),
+    BranchPalette {
+        id: "ocean", names: ["海洋", "Ocean"],
+        root: ["#214A76", "#FFFFFF"], ink: "#163B5C",
+        paper: "#F2F8FD", dark_paper: "#1B1C20",
+        rainbow: ["#397AC4", "#2195AA", "#48A597", "#788FD6", "#527DB4", "#86ADC8"],
+        boundary: "#397AC4", relationship: "#2195AA", summary: "#527DB4",
+    }.theme(),
+    BranchPalette {
+        id: "forest", names: ["森林", "Forest"],
+        root: ["#2D5B42", "#FFFFFF"], ink: "#2B4935",
+        paper: "#F5F8F2", dark_paper: "#1B1C20",
+        rainbow: ["#5D906B", "#87A966", "#B0A35D", "#549B95", "#78946A", "#A78869"],
+        boundary: "#5D906B", relationship: "#A78869", summary: "#6C826E",
+    }.theme(),
+    BranchPalette {
+        id: "lavender", names: ["薰衣草", "Lavender"],
+        root: ["#6354A6", "#FFFFFF"], ink: "#433666",
+        paper: "#FAF7FF", dark_paper: "#1B1C20",
+        rainbow: ["#8B75CC", "#B47FBD", "#D68DA5", "#7C99CE", "#76B1AA", "#C09B75"],
+        boundary: "#8B75CC", relationship: "#D68DA5", summary: "#7F73A6",
+    }.theme(),
+    BranchPalette {
+        id: "monochrome", names: ["黑白", "Monochrome"],
+        root: ["#252525", "#FFFFFF"], ink: "#303030",
+        paper: "#FFFFFF", dark_paper: "#1B1C20",
+        rainbow: ["#555555", "#777777", "#999999", "#444444", "#666666", "#888888"],
+        boundary: "#666666", relationship: "#333333", summary: "#555555",
+    }.theme(),
+    BranchPalette {
+        id: "sunset", names: ["落日", "Sunset"],
+        root: ["#9E463F", "#FFFFFF"], ink: "#613A39",
+        paper: "#FFF8F4", dark_paper: "#1B1C20",
+        rainbow: ["#D66C63", "#E29A57", "#CB7C94", "#A382C1", "#CA936B", "#80A9A2"],
+        boundary: "#D66C63", relationship: "#E29A57", summary: "#A66A67",
+    }.theme(),
+    BranchPalette {
+        id: "morandi", names: ["莫兰迪", "Morandi"],
+        root: ["#7B8584", "#FFFFFF"], ink: "#4B5354",
+        paper: "#F5F2ED", dark_paper: "#1B1C20",
+        rainbow: ["#B9A4A1", "#C6B699", "#A0B0A2", "#99A9B9", "#B3A4B9", "#D0ADA0"],
+        boundary: "#99A9B9", relationship: "#B9A4A1", summary: "#858F8E",
+    }.theme(),
+    BranchPalette {
+        id: "academic", names: ["学术", "Academic"],
+        root: ["#243C73", "#FFFFFF"], ink: "#263C63",
+        paper: "#F5F7FA", dark_paper: "#1B1C20",
+        rainbow: ["#3A67A6", "#5D8DCD", "#8AA9C6", "#5975AD", "#7D90B0", "#527E94"],
+        boundary: "#3A67A6", relationship: "#243C73", summary: "#5975AD",
+    }.theme(),
+    BranchPalette {
+        id: "candy", names: ["糖果", "Candy"],
+        root: ["#BD5D93", "#FFFFFF"], ink: "#674368",
+        paper: "#FFFAFD", dark_paper: "#1B1C20",
+        rainbow: ["#F3A3BF", "#F7C77A", "#90D5BE", "#9BC8F2", "#C6B2F5", "#F0B1A8"],
+        boundary: "#BD5D93", relationship: "#F3A3BF", summary: "#A67EA6",
+    }.theme(),
+    BranchPalette {
+        id: "frost", names: ["霜色", "Frost"],
+        root: ["#383D47", "#FFFFFF"], ink: "#293341",
+        paper: "#FFFFFF", dark_paper: "#1B1C20",
+        rainbow: ["#E95F59", "#F2AC4C", "#69B785", "#55A3DD", "#9F83D8", "#E488AE"],
+        boundary: "#55A3DD", relationship: "#E95F59", summary: "#7B8494",
+    }.theme(),
+    BranchPalette {
+        id: "neon", names: ["夜霓虹", "Night Neon"],
+        root: ["#363D54", "#F6F8FF"], ink: "#E8EBFA",
+        paper: "#141823", dark_paper: "#141823",
+        rainbow: ["#F87CB8", "#FFD46B", "#76E8B5", "#69C7F6", "#AD98FF", "#F9A78C"],
+        boundary: "#69C7F6", relationship: "#F87CB8", summary: "#AD98FF",
+    }.theme(),
+    BranchPalette {
+        id: "graphite", names: ["石墨", "Graphite"],
+        root: ["#D3D8DF", "#212327"], ink: "#F0F2F4",
+        paper: "#202327", dark_paper: "#202327",
+        rainbow: ["#E5A16F", "#9BC6A8", "#80A9D5", "#B2A4D7", "#CF9BB4", "#D5C28A"],
+        boundary: "#80A9D5", relationship: "#E5A16F", summary: "#A3ACB8",
+    }.theme(),
     MindMapColorTheme {
         id: "business",
         name_zh: "商务石墨",
@@ -408,6 +227,37 @@ pub fn mind_map_theme(id: &str) -> &'static MindMapColorTheme {
         .unwrap_or(&MIND_MAP_THEMES[0])
 }
 
+// Foundation's caseInsensitiveCompare uses Unicode case folding. These are
+// the non-ASCII folds that can occur in the 15 native ASCII IDs/names.
+fn inspector_theme_key(value: &str) -> Cow<'_, str> {
+    let value = inspector_trim(value);
+    if value.is_ascii() {
+        return Cow::Borrowed(value);
+    }
+    let mut folded = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            'ſ' => folded.push('s'),
+            'ß' | 'ẞ' => folded.push_str("ss"),
+            'ﬅ' | 'ﬆ' => folded.push_str("st"),
+            _ => folded.push(ch),
+        }
+    }
+    Cow::Owned(folded)
+}
+
+/// Native ThemePalette.lookup has no legacy cross-platform or Chinese aliases.
+pub(crate) fn native_inspector_theme(value: &str) -> &'static MindMapColorTheme {
+    let key = inspector_theme_key(value);
+    MIND_MAP_THEMES
+        .iter()
+        .find(|theme| {
+            !matches!(theme.id, "business" | "warm")
+                && (theme.id.eq_ignore_ascii_case(&key) || theme.name_en.eq_ignore_ascii_case(&key))
+        })
+        .unwrap_or(&MIND_MAP_THEMES[0])
+}
+
 impl crate::model::Sheet {
     /// Theme changes reset the previous paper so the new workbook palette is visible.
     pub fn apply_theme(&mut self, theme: &MindMapColorTheme) {
@@ -424,6 +274,10 @@ pub struct CanvasPalette {
     pub paper: String,
     pub ink: String,
     pub uses_host_paper: bool,
+    #[serde(default = "callouts::default_fill")]
+    pub callout_fill: String,
+    #[serde(default = "callouts::default_text")]
+    pub callout_text: String,
 }
 
 impl Default for CanvasPalette {
@@ -444,7 +298,7 @@ fn dark_theme(theme: &MindMapColorTheme) -> bool {
 }
 
 /// NSColor.canvasHex accepts one optional hash and RGB/RGBA in either length.
-fn canvas_hex(color: &str) -> Option<String> {
+pub(crate) fn canvas_hex(color: &str) -> Option<String> {
     let hex = color.trim();
     let hex = hex.strip_prefix('#').unwrap_or(hex);
     if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -488,9 +342,9 @@ fn channels(hex: &str) -> Option<[f64; 3]> {
     Some([(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255].map(f64::from))
 }
 
-fn dark_paper(hex: &str) -> bool {
-    channels(hex).is_some_and(|[r, g, b]| {
-        0.2126 * (r / 255.) + 0.7152 * (g / 255.) + 0.0722 * (b / 255.) < 0.4
+pub(crate) fn dark_paper(hex: &str) -> bool {
+    channels(hex).is_some_and(|rgb| {
+        brightness(rgb.map(|channel| channel / 255.0)) < DARK_PAPER_LUMINANCE
     })
 }
 
@@ -559,12 +413,15 @@ fn resolved(
     let paper = explicit.unwrap_or_else(|| fallback.to_owned());
     let dark = dark_paper(&paper);
     let ink = if adapted { "#ECEEF2" } else { theme.sub_text }.to_owned();
+    let (callout_fill, callout_text) = callouts::colors(theme.id, adapted);
     ResolvedCanvas {
         theme,
         palette: CanvasPalette {
             paper,
             ink,
             uses_host_paper,
+            callout_fill: callout_fill.to_owned(),
+            callout_text: callout_text.to_owned(),
         },
         adapted,
         dark,

@@ -15,7 +15,7 @@ export const STUDY_SCENES=[
 ] as const;
 
 const defaultRootScenes=new Set([
-  "study-split","study-split-inspector","study-split-livecode","study-split-doc-left","study-split-doc-top","study-split-map-top","research-drawer",
+  "study-split","study-split-inspector","study-split-livecode","mindmap-livecode","mindmap-frame-editor","study-split-doc-left","study-split-doc-top","study-split-map-top","research-drawer","mindmap-detail",
 ]);
 
 function activePopup() {
@@ -95,21 +95,21 @@ export async function studyScene(c:SceneContext) {
     if(!(Number(telemetry.nodeCount)>0) || telemetry.studySetID!==study.id)
       throw new Error("Snapshot requires the active study workbook and a real topic");
     const target=MAP_EDITOR_SCENES.some(id=>id===scene)?await selectMapEditorTarget(c,study.id,telemetry.activeSheetID):undefined;
-    if(scene==="mindmap-detail" || outline){
+    if(outline){
       c.check("load active worksheet for topic selection");
       const {workbook}=await api.getStudyWorkbook(study.id);
       const sheet=workbook.sheets.find(s=>s.id===(target?.sheetID??telemetry.activeSheetID));
       if(!sheet)throw new Error("The active workbook sheet is unavailable");
-      const focus=(outline&&sheet.root.collapsed?undefined:sheet.root.children[0])??sheet.floating[0]??(!outline?sheet.root:null);
+      const focus=(sheet.root.collapsed?undefined:sheet.root.children[0])??sheet.floating[0];
       if(focus) {
         const chosen=await sceneAction(c,"mind.select",{topic:focus.id,sheetID:sheet.id});
         if(!Array.isArray(chosen.selectedNodeIDs)||!chosen.selectedNodeIDs.includes(focus.id))throw new Error("Topic selection did not apply");
       }
-      if(outline) await c.region("outline",focus?".mm-outline [role=treeitem][aria-selected=true]":".mm-outline [role=treeitem]");
+      await c.region("outline",focus?".mm-outline [role=treeitem][aria-selected=true]":".mm-outline [role=treeitem]");
     }else if(defaultRootScenes.has(scene)) {
       c.check("resolve the active worksheet root");
       const {workbook}=await api.getStudyWorkbook(study.id);
-      const sheet=workbook.sheets.find(item=>item.id===telemetry.activeSheetID);
+      const sheet=workbook.sheets.find(item=>item.id===(target?.sheetID??telemetry.activeSheetID));
       if(!sheet)throw new Error("The active worksheet could not be matched to the study workbook");
       const chosen=await sceneAction(c,"mind.select",{topic:"root",sheetID:sheet.id});
       if(chosen.studySetID!==study.id || chosen.activeSheetID!==sheet.id || !Array.isArray(chosen.selectedNodeIDs) ||
@@ -195,7 +195,9 @@ export async function studyScene(c:SceneContext) {
     throw new Error(`Rendered ${orientation} split disagrees with its panes: leading ${first[size]} (expected ${expected}), divider ${thickness}, edge deltas ${extentErrors.join(", ")}`);
 
   if(scene==="page-jump-panel") {
-    const pop=await studyPopup(c,doc.format==="epub"?["跳转到章节","Go to chapter"]:["跳转到页码","Go to page number"]);
+    const menu=await studyPopup(c,["更多","More"]);
+    await c.click(doc.format==="epub"?["跳转到指定章节…","Go to chapter…"]:["跳转到指定页码…","Go to page number…"],menu);
+    const pop=await c.wait(()=>{const popup=activePopup();return popup?.querySelector(".study-workspace-jump")?popup:null;},"workspace page jump popover");
     const form=await c.wait(()=>pop.querySelector<HTMLElement>(".study-workspace-jump form"),"workspace page navigation controls");
     if(!onScreen(form)||form.closest<HTMLElement>(".study-workspace-jump")?.dataset.documentId!==doc.id || !form.querySelector("input")?.value)
       throw new Error("Page navigation did not read the primary document");
@@ -217,7 +219,7 @@ export async function studyScene(c:SceneContext) {
     "workspace-split-layout-panel":[["分栏布局","Split layout"],".study-option"],
     "study-quick-manage-panel":[[study.title],"form input"],
     "study-attach-documents-panel":[["关联文档","Attach document"],"input[type=search]"],
-    "document-list-panel":[["切换文档","Switch document"],".study-option"],
+    "document-list-panel":[["切换文档","Switch document"],".study-document-select"],
   };
   const panel=panels[scene];
   if(panel) {

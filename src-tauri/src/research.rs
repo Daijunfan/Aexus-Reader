@@ -82,7 +82,7 @@ impl Page {
             .with_on_page_load_handler(move |event,url| {
                 if !external(&url) {return}
                 let mut s=load.borrow_mut(); s.url=Some(url);
-                s.loading=matches!(event,wry::PageLoadEvent::Started); s.loaded=!s.loading;
+                s.loading=matches!(event,wry::PageLoadEvent::Started); s.loaded = !s.loading;
                 if s.loading {s.error=None;}
             }).build_as_child(window).map_err(|e|anyhow::anyhow!("{e}"))?;
         #[cfg(target_os="windows")]
@@ -120,6 +120,16 @@ pub async fn research_web<R:Runtime>(window:WebviewWindow<R>, session_id:String,
     if session_id.is_empty()||session_id.len()>100||!session_id.bytes().all(|c|c.is_ascii_alphanumeric()||b"-_".contains(&c)){
         return Err("网页会话编号无效".into());
     }
+    #[cfg(target_os = "windows")]
+    let pdf_stage = if action == "savePdf" {
+        Some(Arc::new(crate::commands::blocking(|| {
+            platform::PdfStage::new().map_err(crate::commands::map_err)
+        }).await?))
+    } else {
+        None
+    };
+    #[cfg(target_os = "windows")]
+    let native_pdf_stage = pdf_stage.clone();
     let handle=window.app_handle().clone();
     let (send,recv)=mpsc::sync_channel(1);
     handle.run_on_main_thread(move || {
@@ -145,7 +155,11 @@ pub async fn research_web<R:Runtime>(window:WebviewWindow<R>, session_id:String,
                     ensure!(path.is_absolute()&&path.extension().is_some_and(|e|e.eq_ignore_ascii_case("pdf")),"需要绝对 PDF 输出路径");
                     let state=page.status()?;ensure!(state.loaded && !state.loading,"网页尚未加载");
                     let revision=page.revision.load(Ordering::SeqCst);
-                    let (tx,rx)=mpsc::channel(); platform::pdf(&page.view,tx)?;
+                    let (tx,rx)=mpsc::channel();
+                    #[cfg(target_os = "macos")]
+                    platform::pdf(&page.view, tx)?;
+                    #[cfg(target_os = "windows")]
+                    platform::pdf(&page.view, tx, native_pdf_stage.context("missing PDF staging directory")?)?;
                     return Ok(Reply::Pdf(state,path,rx,Arc::clone(&page.revision),revision));
                 }
                 "status"=>{}, _=>anyhow::bail!("未知的网页操作"),
@@ -155,6 +169,9 @@ pub async fn research_web<R:Runtime>(window:WebviewWindow<R>, session_id:String,
         let _=send.send(result);
     }).map_err(|e|e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || -> Result<WebState> {
+        // Keep temporary output alive through native completion, including dispatch errors.
+        #[cfg(target_os = "windows")]
+        let _pdf_stage = pdf_stage;
         match recv.recv_timeout(Duration::from_secs(20))?? {
             Reply::State(s)=>Ok(s),
             Reply::Pdf(s,path,rx,generation,revision)=>{
@@ -227,9 +244,6 @@ struct WindowFrame {
 }
 
 fn capture_window_frame<R: Runtime>(window: &WebviewWindow<R>, spec: Option<SnapshotSize>) -> Result<WindowFrame> {
-    let hidden = window.try_state::<crate::presentation::HostWindowMode>().is_some_and(|mode| mode.hidden);
-    if hidden { crate::headless::verify_hidden(window.app_handle())?; }
-    let initial = window.inner_size()?;
     let (bytes, size) = capture_pixels(window, spec)?;
     #[cfg(target_os = "macos")]
     let (png, chrome) = macos_chrome::composite(window, bytes, size)?;
@@ -240,8 +254,6 @@ fn capture_window_frame<R: Runtime>(window: &WebviewWindow<R>, spec: Option<Snap
         "windowVisible": window.is_visible()?,
         "elements": []
     }));
-    ensure!(window.inner_size()? == initial, "window size changed during native capture");
-    if hidden { crate::headless::verify_hidden(window.app_handle())?; }
     Ok(WindowFrame { png, size, chrome })
 }
 
@@ -251,6 +263,14 @@ pub(crate) fn capture_main<R: Runtime>(
     spec: Option<SnapshotSize>,
     content_only: bool,
 ) -> Result<Value> {
+    // Both content and window captures must preserve an isolated host's visibility
+    // and native dimensions. Standalone workbooks normally request content only.
+    let hidden = window.try_state::<crate::presentation::HostWindowMode>().is_some_and(|mode| mode.hidden);
+    if hidden {
+        crate::headless::verify_hidden(window.app_handle())
+            .map_err(|error| anyhow::anyhow!("capture-before: {error:#}"))?;
+    }
+    let initial = window.inner_size()?;
     let (png, size, chrome) = if content_only {
         let (png, size) = capture_pixels(window, spec)?;
         (png, size, None)
@@ -258,6 +278,11 @@ pub(crate) fn capture_main<R: Runtime>(
         let frame = capture_window_frame(window, spec)?;
         (frame.png, frame.size, Some(frame.chrome))
     };
+    ensure!(window.inner_size()? == initial, "window size changed during native capture");
+    if hidden {
+        crate::headless::verify_hidden(window.app_handle())
+            .map_err(|error| anyhow::anyhow!("capture-after: {error:#}"))?;
+    }
     publish(path, &png)?;
     let mut receipt = json!({"ok":true,"outputPath":path,"width":size.0,"height":size.1,
         "byteCount":png.len(),"source":"renderer","captureScope":if content_only {"content"} else {"window"}});
@@ -266,9 +291,62 @@ pub(crate) fn capture_main<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn research_dictionary<R:Runtime>(window:WebviewWindow<R>,term:String)->Result<Value,String> {
-    if !super::presentation::trusted_main(&window) {return Err("仅本地主界面可查词".into());}
-    let term=term.trim();
-    if term.is_empty() || term.encode_utf16().count()>2048 {return Err("词条长度无效".into());}
-    Ok(platform::dictionary(term))
+pub async fn research_dictionary<R: Runtime>(
+    window: WebviewWindow<R>,
+    term: String,
+) -> Result<Value, String> {
+    if !super::presentation::trusted_main(&window) {
+        return Err("仅本地主界面可查词".into());
+    }
+    let term = dictionary_term(&term)?.to_owned();
+    crate::commands::blocking(move || Ok(platform::dictionary(&term))).await
+}
+
+fn dictionary_term(term: &str) -> Result<&str, String> {
+    let term = term.trim();
+    if term.is_empty() || term.encode_utf16().count() > 2048 {
+        return Err("词条长度无效".into());
+    }
+    Ok(term)
+}
+
+#[tauri::command]
+pub async fn present_reader_definition<R: Runtime>(
+    window: WebviewWindow<R>,
+    mode: tauri::State<'_, crate::presentation::HostWindowMode>,
+    term: String,
+) -> Result<(), String> {
+    if !super::presentation::trusted_main(&window) {
+        return Err("仅本地主界面可打开系统词典".into());
+    }
+    if mode.hidden || mode.headless || mode.mind_workbook_path.is_some() {
+        return Err("静默或回放会话不可打开系统词典面板".into());
+    }
+    if !window.is_visible().map_err(crate::commands::map_err)? {
+        return Err("系统词典需要可见的主工作区".into());
+    }
+    let term = dictionary_term(&term)?;
+    #[cfg(target_os = "macos")]
+    {
+        let term = term.to_owned();
+        let current_window = window.clone();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        window.with_webview(move |native| {
+            if sender.is_closed() {
+                return;
+            }
+            let result = if super::presentation::trusted_main(&current_window) {
+                platform::present_definition(native, &term).map_err(crate::commands::map_err)
+            } else {
+                Err("词典请求的阅读器宿主已离开本地工作区".into())
+            };
+            let _ = sender.send(result);
+        }).map_err(crate::commands::map_err)?;
+        receiver.await.map_err(|_| "词典请求的阅读器宿主已关闭".to_owned())?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = term;
+        Err("当前平台未提供系统词典面板".into())
+    }
 }

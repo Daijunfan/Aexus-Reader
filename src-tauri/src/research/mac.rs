@@ -2,8 +2,9 @@ use super::{Bytes,WebState};
 use anyhow::{anyhow,Context,Result};
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSBitmapImageFileType,NSBitmapImageRep,NSImage};
-use objc2_foundation::{NSData,NSDictionary,NSError,NSNumber,NSString};
+use objc2::AnyThread;
+use objc2_app_kit::{NSApplication,NSBitmapImageFileType,NSBitmapImageRep,NSEvent,NSImage};
+use objc2_foundation::{NSAttributedString,NSData,NSDictionary,NSError,NSNumber,NSString};
 use objc2_web_kit::{WKSnapshotConfiguration,WKWebView};
 use serde_json::{json,Value};
 use wry::{WebView,WebViewExtMacOS};
@@ -62,16 +63,35 @@ pub(super) fn capture(native:tauri::webview::PlatformWebview,width_points:Option
     Ok(())
 }
 
+pub(super) fn present_definition(native: tauri::webview::PlatformWebview, term: &str) -> Result<()> {
+    let marker = objc2::MainThreadMarker::new().context("系统词典需要在 AppKit 主线程运行")?;
+    // The live WKWebView is borrowed only for Tauri's main-thread callback.
+    let webview = unsafe { native.inner().cast::<WKWebView>().as_ref() }.context("阅读视图已关闭")?;
+    let window = webview.window().context("阅读窗口已关闭")?;
+    let app = NSApplication::sharedApplication(marker);
+    anyhow::ensure!(app.isActive() && window.isVisible() && window.isKeyWindow(), "系统词典需要前台阅读窗口");
+    let content = window.contentView().context("阅读窗口没有内容视图")?;
+    let mouse = window.convertPointFromScreen(NSEvent::mouseLocation());
+    let anchor = content.convertPoint_fromView(mouse, None);
+    let attributed = NSAttributedString::initWithString(NSAttributedString::alloc(), &NSString::from_str(term));
+    content.showDefinitionForAttributedString_atPoint(Some(&attributed), anchor);
+    Ok(())
+}
+
 #[repr(C)]
 struct CFRange {location:isize,length:isize}
 #[link(name="CoreServices",kind="framework")]
 unsafe extern "C" {
     fn DCSCopyTextDefinition(dictionary:*const std::ffi::c_void,term:*const NSString,range:CFRange)->*mut NSString;
 }
-pub(super) fn dictionary(term:&str)->Value {
-    let range=CFRange{location:0,length:term.encode_utf16().count() as isize};
-    let word=NSString::from_str(term);
-    // The Core Foundation Copy rule transfers a retained, toll-free-bridged CFString to the caller.
-    let result=unsafe{Retained::from_raw(DCSCopyTextDefinition(std::ptr::null(),&*word,range))};
-    json!({"available":true,"definition":result.map(|s|s.to_string())})
+pub(super) fn dictionary(term: &str) -> Value {
+    objc2::rc::autoreleasepool(|_| {
+        let range = CFRange { location: 0, length: term.encode_utf16().count() as isize };
+        let word = NSString::from_str(term);
+        // The Copy rule transfers a retained, toll-free-bridged CFString to this worker.
+        let result = unsafe {
+            Retained::from_raw(DCSCopyTextDefinition(std::ptr::null(), &*word, range))
+        };
+        json!({"available":true,"definition":result.map(|s|s.to_string())})
+    })
 }

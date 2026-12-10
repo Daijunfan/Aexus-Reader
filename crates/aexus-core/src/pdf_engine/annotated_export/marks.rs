@@ -7,25 +7,20 @@ pub(super) fn located(
     path: &Path,
     index: i32,
     queries: Vec<String>,
+    execution: &PdfExportWork,
 ) -> Result<HashMap<String, Vec<CodableRect>>> {
+    execution.check()?;
     if queries.is_empty() {
         return Ok(HashMap::new());
     }
-    let path = path.to_owned();
-    super::super::with_pdfium(move |pdfium| {
+    super::super::with_pdf_page_work(path, index, execution, move |page, _, execution| {
         use pdfium_render::prelude::PdfSearchOptions;
-        let pdf = pdfium
-            .load_pdf_from_file(&path, None)
-            .map_err(|e| anyhow::anyhow!("open PDF for text lookup: {e}"))?;
-        let page = pdf
-            .pages()
-            .get(super::super::checked_page_index(index, pdf.pages().len())?)
-            .map_err(|e| anyhow::anyhow!("read PDF page: {e}"))?;
         let text = page
             .text()
             .map_err(|e| anyhow::anyhow!("read PDF text: {e}"))?;
         let mut map = HashMap::new();
         for query in queries {
+            execution.check()?;
             if map.contains_key(&query) {
                 continue;
             }
@@ -36,6 +31,7 @@ pub(super) fn located(
             let mut rects = Vec::new();
             if let Some(segments) = search.find_next() {
                 for s in segments.iter() {
+                    execution.check()?;
                     let b = s.bounds();
                     rects.push(CodableRect {
                         x: b.left().value.into(),
@@ -93,36 +89,31 @@ pub(super) fn popup(ex: &Excerpt, node: Option<&MindMapNode>) -> String {
 }
 pub(super) fn finish(
     doc: &mut Document,
-    page: ObjectId,
-    g: &Geometry,
-    font: &Fonts,
+    target: ExportPage<'_>,
     canvas: Canvas,
     bounds: Rect,
     mut spec: Dictionary,
-    mode: PdfExportMode,
 ) -> Result<()> {
-    let form = canvas.form(doc, g, font, bounds)?;
-    if mode == PdfExportMode::Flattened {
-        return draw_form(doc, page, form);
+    let form = canvas.form(doc, target.geometry, target.fonts, bounds)?;
+    if target.options.mode == PdfExportMode::Flattened {
+        return draw_form(doc, target.id, form);
     }
     spec.set("Type", "Annot");
-    spec.set("Rect", g.native_bounds(bounds)?.array());
+    spec.set("Rect", target.geometry.native_bounds(bounds)?.array());
     spec.set("F", 4);
-    spec.set("P", page);
+    spec.set("P", target.id);
     spec.set("T", utf16("Aexus Reader", true));
     spec.set("AP", dictionary! {"N"=>form});
-    append_annot(doc, page, spec)
+    append_annot(doc, target.id, spec)
 }
 pub(super) fn excerpt(
     doc: &mut Document,
-    page: ObjectId,
-    g: &Geometry,
-    font: &Fonts,
+    target: ExportPage<'_>,
     ex: &Excerpt,
     node: Option<&MindMapNode>,
     rects: &[Rect],
-    options: &PdfExportOptions,
 ) -> Result<()> {
+    let g = target.geometry;
     let sw = swatch(ex.color_index);
     let color = rgb(sw.base);
     let edge = rgb(sw.card_header);
@@ -161,8 +152,8 @@ pub(super) fn excerpt(
             spec.set("QuadPoints", raw_points(g, &r.corners()));
             r
         };
-        finish(doc, page, g, font, canvas, bbox, spec, options.mode)?;
-        if i == 0 && options.include_popup_notes && !note.is_empty() {
+        finish(doc, target, canvas, bbox, spec)?;
+        if i == 0 && target.options.include_popup_notes && !note.is_empty() {
             let x = (r.r + 3.).min((g.w - 18.).max(0.));
             let y = (r.t - 16.).clamp(0., (g.h - 16.).max(0.));
             let icon = Rect::new(x, y, x + 14., y + 14.);
@@ -175,20 +166,17 @@ pub(super) fn excerpt(
                 c.line(&[(x + 3., y + off), (x + 10., y + off)]);
             }
             let spec = dictionary! {"Subtype"=>"Text","Name"=>"Comment","NM"=>utf16(&format!("{}-comment",ex.id),true),"C"=>nums(edge),"Contents"=>utf16(&note,true)};
-            finish(doc, page, g, font, c, icon, spec, options.mode)?;
+            finish(doc, target, c, icon, spec)?;
         }
     }
     Ok(())
 }
 pub(super) fn stroke(
     doc: &mut Document,
-    page: ObjectId,
-    g: &Geometry,
-    font: &Fonts,
-    annotation: &PageAnnotation,
-    mode: PdfExportMode,
+    target: ExportPage<'_>,
+    a: &PageAnnotation,
 ) -> Result<bool> {
-    let a = annotation;
+    let g = target.geometry;
     let r = g.rect(&a.rect)?;
     let mut pts = a
         .points
@@ -286,6 +274,6 @@ pub(super) fn stroke(
             r.padded(width / 2.)
         }
     };
-    finish(doc, page, g, font, c, bounds, spec, mode)?;
+    finish(doc, target, c, bounds, spec)?;
     Ok(true)
 }

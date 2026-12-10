@@ -166,7 +166,8 @@ try {
     $decoder = AwaitResult ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
     $bitmap = AwaitResult ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied)) ([Windows.Graphics.Imaging.SoftwareBitmap])
     try {
-        $requested=@(ConvertFrom-Json -InputObject $env:AEXUS_OCR_LANGUAGES | Where-Object { $_ })
+        # Windows PowerShell emits JSON arrays as one pipeline object.
+        $requested=ConvertFrom-Json -InputObject $env:AEXUS_OCR_LANGUAGES
         $engines=@()
         $seen=@{}
         if ($requested.Count -eq 0) {

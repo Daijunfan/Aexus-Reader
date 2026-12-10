@@ -1,11 +1,19 @@
 mod anki;
 mod outline;
-pub use outline::{export_study_outline_configured,export_study_outline_scoped,scoped_study_workbook};
+pub use outline::{checked_export_path, export_study_outline_configured, export_study_outline_scoped,
+    scoped_study_workbook, write_export, write_export_bytes, ExportTarget};
 mod markdown;
 mod markdown_media;
 mod marginnotes;
 mod opml;
+mod outline_import;
 mod package;
+mod native_json;
+mod native_clipboard;
+pub use native_clipboard::{
+    decode_native_clipboard, encode_native_clipboard, NativeClipboardFormat,
+    NativeClipboardRepresentations, NativeClipboardSelection,
+};
 mod workbook_json;
 pub use workbook_json::{read as decode_workbook_json, encode as encode_workbook_json};
 mod workbook_create;

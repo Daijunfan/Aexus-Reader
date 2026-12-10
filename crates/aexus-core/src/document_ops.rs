@@ -14,9 +14,16 @@ mod conversion;
 pub use conversion::{convert_document, document_formats};
 pub(crate) use conversion::{read_image, requires_conversion};
 mod inherit;
+mod organizer;
+pub use organizer::{
+    apply_organizer_batch, close_organizer_source, prepare_organizer_source, OrganizerBatch,
+    OrganizerDestination, OrganizerError, OrganizerErrorCode, OrganizerPendingRegion,
+    OrganizerRegionSource, OrganizerResult, OrganizerSelection, OrganizerSelectionKind,
+    OrganizerSourceGuard, OrganizerSourceSnapshot,
+};
 mod outline;
 pub(crate) use outline::{install_source_bookmarks,source_bookmarks,SourceBookmark};
-mod remap;
+pub mod remap;
 mod retire;
 mod selection;
 mod sync;
@@ -52,7 +59,7 @@ fn lookup(c: &Connection, table: &'static str, token: &str) -> Result<Value> {
         .first()
         .with_context(|| format!("{table} record not found: {token}"))?;
     ensure!(
-        !rows.get(1).is_some_and(|(_, second)| second == rank),
+        rows.get(1).is_none_or(|(_, second)| second != rank),
         "ambiguous {table} record: {token}"
     );
     Ok(serde_json::from_str(record)?)
@@ -99,10 +106,11 @@ fn scope_attach(c: &Connection, scope: &str, id: &str) -> Result<()> {
         .context("invalid study document list")?;
     if !docs.iter().any(|d| d == id) {
         docs.push(json!(id));
-        study["updatedAt"] = json!(now_millis());
+        let stamp = now_millis();
+        study["updatedAt"] = json!(stamp);
         c.execute(
             "UPDATE study_sets SET payload_json=?1,updated_at=?2 WHERE id=?3",
-            params![study.to_string(), now_millis(), scope],
+            params![study.to_string(), stamp, scope],
         )?;
     }
     Ok(())
@@ -147,9 +155,11 @@ fn handle(
     action: &str,
     target: Option<&str>,
     o: &Value,
+    prepared_pages: Option<Vec<Value>>,
     published: &mut Option<TempPath>,
 ) -> Result<Value> {
     ensure!(o.is_object(), "expected options object");
+    selection::reject_region_source(o)?;
     let scope = if let Some(s) = o["studyset"].as_str() {
         string(&lookup(c, "study_sets", s)?, "id")?.to_owned()
     } else {
@@ -227,7 +237,10 @@ fn handle(
             if !creating && old.is_none() {
                 layout["basePDFPath"] = doc["filePath"].clone();
             }
-            pages.extend(selection::input(c, o, &scope)?);
+            pages.extend(match prepared_pages {
+                Some(verified) => verified,
+                None => selection::input(c, o, &scope)?,
+            });
         }
         "edit" | "replacePages" => {
             ensure!(
@@ -470,12 +483,12 @@ pub fn reorg_document(
     let res = if matches!(action, "source" | "list") {
         db.with_conn(|c| {
             let tx = c.transaction()?;
-            let v = handle(&tx, &dir, action, target, options, &mut file)?;
+            let v = handle(&tx, &dir, action, target, options, None, &mut file)?;
             tx.commit()?;
             Ok(v)
         })
     } else {
-        db.with_transaction(|c| handle(c, &dir, action, target, options, &mut file))
+        db.with_transaction(|c| handle(c, &dir, action, target, options, None, &mut file))
     };
     if res.is_ok() {
         if let Some(ref mut f) = file {

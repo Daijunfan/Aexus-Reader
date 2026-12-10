@@ -1,0 +1,32 @@
+/* AexusTokens.darkFloatingHUD / ExcerptHUD: shared across all five paper themes. */
+.ar-excerpt-hud,.ar-excerpt-menu {
+  --excerpt-hud-bg:#333333fa; --excerpt-hud-hover:#474747; --excerpt-hud-text:#fff;
+  --excerpt-hud-secondary:#d8d8d8; --excerpt-hud-divider:#5c5c5c;
+  --excerpt-hud-danger:#ff6b6b; --excerpt-hud-link:#6eb5ff;
+}
+.ar-excerpt-menu {
+  position:fixed; z-index:950; box-sizing:border-box; width:244px; max-width:calc(100vw - 16px);
+  border:0; border-radius:7px; background:var(--excerpt-hud-bg); color:var(--excerpt-hud-text); box-shadow:0 3px 10px #0003;
+  font:500 11.5px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; text-align:left;
+}
+.ar-excerpt-menu::after {
+  content:""; position:absolute; bottom:-6px; left:var(--excerpt-menu-arrow,50%); width:12px; height:6.5px;
+  transform:translateX(-50%); background:var(--excerpt-hud-bg); clip-path:polygon(0 0,50% 100%,100% 0); pointer-events:none;
+}
+.ar-excerpt-menu[data-below=true]::after { top:-6px; bottom:auto; clip-path:polygon(0 100%,50% 0,100% 100%); }
+.ar-excerpt-menu-scroll { box-sizing:border-box; height:100%; overflow:auto; overscroll-behavior:contain; scrollbar-width:none; padding:6px; border-radius:inherit; }
+.ar-excerpt-menu-scroll::-webkit-scrollbar { display:none; }
+.ar-excerpt-menu button {
+  box-sizing:border-box; display:block; width:100%; min-width:0; height:28px; padding:0 8px;
+  border:0; border-radius:5px; background:transparent; color:inherit; text-align:left; font:inherit;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer;
+}
+.ar-excerpt-menu button:not(:disabled):hover,.ar-excerpt-menu button:focus-visible,.ar-excerpt-menu button[aria-checked=true] { background:var(--excerpt-hud-hover); }
+.ar-excerpt-menu button:focus-visible { outline:1px solid #ffffffb8; outline-offset:-1px; }
+.ar-excerpt-menu button:disabled { color:var(--excerpt-hud-secondary); cursor:default; }
+.ar-excerpt-menu button[data-destructive=true] { color:var(--excerpt-hud-danger); }
+.ar-excerpt-menu button[aria-checked=true] { color:var(--excerpt-hud-link); }
+.ar-excerpt-menu hr { border:0; height:.5px; margin:4px 0; background:var(--excerpt-hud-divider); }
+.ar-excerpt-menu-label { box-sizing:border-box; height:18px; padding:0 8px; color:var(--excerpt-hud-secondary); font-size:11px; font-weight:400; }
+.ar-excerpt-menu-margins { display:flex; gap:4px; padding:0 6px 4px; }
+.ar-excerpt-menu-margins button { flex:1; }

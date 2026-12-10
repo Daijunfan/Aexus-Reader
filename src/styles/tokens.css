@@ -1,61 +1,47 @@
+@import "../../contracts/themes.generated.css";
+
 /* Semantic surfaces and document ink follow AexusCore/AexusTokens.swift. */
 :root,
-[data-theme="lightWhite"] {
+[data-theme="lightWhite"],
+[data-theme="warmParchment"],
+[data-theme="eyeCareGreen"] {
   color-scheme: light;
   --is-dark: 0;
-  --window-bg: #F2F2F2;
-  --sidebar-bg: #FFFFFF;
-  --toolbar-bg: #FFFFFF;
+  --highlight-blend: multiply;
+  --hover-fill: color-mix(in srgb, var(--primary-text) 6%, transparent);
+  --pressed-fill: color-mix(in srgb, var(--primary-text) 10%, transparent);
+}
+
+[data-theme="darkBlack"],
+[data-theme="softGray"] {
+  color-scheme: dark;
+  --is-dark: 1;
+  --highlight-blend: screen;
+  --hover-fill: color-mix(in srgb, var(--primary-text) 8.5%, transparent);
+  --pressed-fill: color-mix(in srgb, var(--primary-text) 14%, transparent);
+}
+
+:root,
+[data-theme="lightWhite"] {
   --floating-bar-bg: #FFFFFFFA;
-  --reader-backdrop: #F2F2F2;
-  --reader-page-tint: #FFFFFF00;
-  --mindmap-bg: #F2F2F2;
-  --mindmap-grid-dot: #D9D9D929;
-  --card-bg: #FFFFFF;
-  --card-elevated: #FFFFFF;
-  --card-border: #D7D7D7;
-  --primary-text: #1C1C1E;
-  --secondary-text: #606367;
-  --muted-text: #747378;
-  --divider: #E4E4E4;
-  --accent: #458FF4;
   --selection-fill: #458FF41F;
-  --sidebar-selection: #EDF7FF;
   --segmented-track: #E0E0E0;
   --segmented-thumb: #FFFFFF;
-  --doc-tab-bg: #F3F4F6;
-  --mindmap-subbar-bg: #FFFFFF;
   --default-branch-wire: #909090;
-  --cross-link-accent: #2B995A;
-  --split-handle-idle: #BDBDBD;
   --subtle-surface: #F1F2F4;
-  --dashed-separator: #D4D4D4;
   --status-danger: #D94842;
   --status-warning: #C08A2E;
   --status-success: #299657;
-  --notebook-cover-spine: #CFD7E3;
-  --notebook-cover-fill-top: #FAFBFD;
-  --notebook-cover-fill-bottom: #EFF2F7;
-  --folder-back: #E2E5EC;
-  --folder-front-top: #F5F6F8;
-  --folder-front-bottom: #E8EBF0;
   --virtual-cover-spine: #DCE2EB;
-  --virtual-cover-fill-top: #FDFDFB;
-  --virtual-cover-fill-bottom: #F6F7F9;
-  --virtual-cover-band: #458FF447;
+  --virtual-cover-top: #FDFDFB;
+  --virtual-cover-bottom: #F6F7F9;
+  --folder-front-bottom: #E8EBF0;
   --library-folder-mid-paper: #FFFFFF;
-  --selection-check-blue: #458FF4;
   --shelf-bg: #F2F2F2;
-  --library-folder-top-lip: #FFFFFFE0;
-  --reader-paper-bg: #FFFFFF;
-  --reader-paper-ink: #1C1D20;
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.06);
   --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.14);
   --shadow-hud: 0 3.5px 12px rgba(0, 0, 0, 0.16);
   --shadow-paper: 0 2px 10px rgba(0, 0, 0, 0.10);
-  --highlight-blend: multiply;
-  --hover-fill: color-mix(in srgb, var(--primary-text) 6%, transparent);
-  --pressed-fill: color-mix(in srgb, var(--primary-text) 10%, transparent);
   /* ReaderBigFolderCoverView mixes its base surfaces with blue-gray ink. */
   --folder-cover-back: #9DABC0;
   --folder-cover-front-top: #9EADC1;
@@ -64,61 +50,25 @@
 }
 
 [data-theme="darkBlack"] {
-  color-scheme: dark;
-  --is-dark: 1;
-  --window-bg: #212121;
-  --sidebar-bg: #1A1A1A;
-  --toolbar-bg: #212121;
   --floating-bar-bg: #2A2A2AFA;
-  --reader-backdrop: #111113;
-  --reader-page-tint: #1A1A1D29;
-  --mindmap-bg: #212121;
-  --mindmap-grid-dot: #3C3C3C26;
-  --card-bg: #1A1A1D;
-  --card-elevated: #2A2A2E;
-  --card-border: #3A3A3F;
-  --primary-text: #E2E2E2;
-  --secondary-text: #B4B4B4;
-  --muted-text: #8E8E93;
-  --divider: #363636;
-  --accent: #458FF4;
   --selection-fill: #458FF42E;
-  --sidebar-selection: #458FF42E;
   --segmented-track: #151515;
   --segmented-thumb: #3A3A3A;
-  --doc-tab-bg: #212121;
-  --mindmap-subbar-bg: #212121;
   --default-branch-wire: #8E8E93;
-  --cross-link-accent: #48BF7A;
-  --split-handle-idle: #525252;
   --subtle-surface: #2E2E2E;
-  --dashed-separator: #444444;
   --status-danger: #EE6B66;
   --status-warning: #D2A24F;
   --status-success: #48BF7A;
-  --notebook-cover-spine: #353A46;
-  --notebook-cover-fill-top: #2B2F38;
-  --notebook-cover-fill-bottom: #24272F;
-  --folder-back: #22242A;
-  --folder-front-top: #303238;
-  --folder-front-bottom: #26282E;
   --virtual-cover-spine: #323640;
-  --virtual-cover-fill-top: #282A30;
-  --virtual-cover-fill-bottom: #222429;
-  --virtual-cover-band: #458FF457;
+  --virtual-cover-top: #282A30;
+  --virtual-cover-bottom: #222429;
+  --folder-front-bottom: #26282E;
   --library-folder-mid-paper: #40444E;
-  --selection-check-blue: #458FF4;
   --shelf-bg: #212121;
-  --library-folder-top-lip: #FFFFFF24;
-  --reader-paper-bg: #222224;
-  --reader-paper-ink: #DCDCE0;
   --shadow-card: 0 1px 4px rgba(0, 0, 0, 0.34);
   --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.52);
   --shadow-hud: 0 4px 14px rgba(0, 0, 0, 0.48);
   --shadow-paper: 0 3px 14px rgba(0, 0, 0, 0.42);
-  --highlight-blend: screen;
-  --hover-fill: color-mix(in srgb, var(--primary-text) 8.5%, transparent);
-  --pressed-fill: color-mix(in srgb, var(--primary-text) 14%, transparent);
   /* ReaderBigFolderCoverView mixes its base surfaces with blue-gray ink. */
   --folder-cover-back: #434C5A;
   --folder-cover-front-top: #525B6B;
@@ -127,61 +77,25 @@
 }
 
 [data-theme="softGray"] {
-  color-scheme: dark;
-  --is-dark: 1;
-  --window-bg: #4C4B4E;
-  --sidebar-bg: #444346;
-  --toolbar-bg: #4C4B4E;
   --floating-bar-bg: #57565AFA;
-  --reader-backdrop: #3D383C;
-  --reader-page-tint: #4C4B4E29;
-  --mindmap-bg: #4C4B4E;
-  --mindmap-grid-dot: #79787B26;
-  --card-bg: #555457;
-  --card-elevated: #59585B;
-  --card-border: #6C6B6F;
-  --primary-text: #F8F8FA;
-  --secondary-text: #D0CFD3;
-  --muted-text: #AAA9AD;
-  --divider: #666569;
-  --accent: #72B2FF;
   --selection-fill: #72B2FF38;
-  --sidebar-selection: #72B2FF38;
   --segmented-track: #38373A;
   --segmented-thumb: #68676B;
-  --doc-tab-bg: #444346;
-  --mindmap-subbar-bg: #444346;
   --default-branch-wire: #B2B1B5;
-  --cross-link-accent: #52C784;
-  --split-handle-idle: #828185;
   --subtle-surface: #444346;
-  --dashed-separator: #707074;
   --status-danger: #F07570;
   --status-warning: #E0AD4E;
   --status-success: #52C784;
-  --notebook-cover-spine: #484C56;
-  --notebook-cover-fill-top: #3E4148;
-  --notebook-cover-fill-bottom: #36383E;
-  --folder-back: #34363C;
-  --folder-front-top: #45484F;
-  --folder-front-bottom: #383A40;
   --virtual-cover-spine: #464A52;
-  --virtual-cover-fill-top: #3E4046;
-  --virtual-cover-fill-bottom: #36383E;
-  --virtual-cover-band: #458FF457;
+  --virtual-cover-top: #3E4046;
+  --virtual-cover-bottom: #36383E;
+  --folder-front-bottom: #383A40;
   --library-folder-mid-paper: #565962;
-  --selection-check-blue: #458FF4;
   --shelf-bg: #4C4B4E;
-  --library-folder-top-lip: #FFFFFF24;
-  --reader-paper-bg: #4C4B4E;
-  --reader-paper-ink: #DFDFE2;
   --shadow-card: 0 1px 4px rgba(0, 0, 0, 0.25);
   --shadow-popover: 0 8px 22px rgba(0, 0, 0, 0.42);
   --shadow-hud: 0 4px 12px rgba(0, 0, 0, 0.36);
   --shadow-paper: 0 3px 12px rgba(0, 0, 0, 0.30);
-  --highlight-blend: screen;
-  --hover-fill: color-mix(in srgb, var(--primary-text) 8.5%, transparent);
-  --pressed-fill: color-mix(in srgb, var(--primary-text) 14%, transparent);
   /* ReaderBigFolderCoverView mixes its base surfaces with blue-gray ink. */
   --folder-cover-back: #5A616E;
   --folder-cover-front-top: #6B7482;
@@ -190,61 +104,25 @@
 }
 
 [data-theme="warmParchment"] {
-  color-scheme: light;
-  --is-dark: 0;
-  --window-bg: #EFE8DA;
-  --sidebar-bg: #F8F2E2;
-  --toolbar-bg: #F8F2E2;
   --floating-bar-bg: #FCF8EFFA;
-  --reader-backdrop: #EFE8DA;
-  --reader-page-tint: #F8F2E257;
-  --mindmap-bg: #EFE8DA;
-  --mindmap-grid-dot: #C9C1B029;
-  --card-bg: #F8F2E2;
-  --card-elevated: #FCF8EF;
-  --card-border: #D9D1C0;
-  --primary-text: #3F3528;
-  --secondary-text: #6F6659;
-  --muted-text: #9A9183;
-  --divider: #E0D8C8;
-  --accent: #458FF4;
   --selection-fill: #458FF41F;
-  --sidebar-selection: #458FF41F;
   --segmented-track: #E8E0D0;
   --segmented-thumb: #FCF8EF;
-  --doc-tab-bg: #EFE8DA;
-  --mindmap-subbar-bg: #F8F2E2;
   --default-branch-wire: #A59B89;
-  --cross-link-accent: #359A5C;
-  --split-handle-idle: #BEB4A2;
   --subtle-surface: #EFE8DA;
-  --dashed-separator: #D3C9B6;
   --status-danger: #C8463B;
   --status-warning: #B5781E;
   --status-success: #2E8E53;
-  --notebook-cover-spine: #D2C3AA;
-  --notebook-cover-fill-top: #FBF4E4;
-  --notebook-cover-fill-bottom: #EFE5CE;
-  --folder-back: #DDD3BC;
-  --folder-front-top: #F6F0E2;
-  --folder-front-bottom: #E7DEC9;
   --virtual-cover-spine: #D9CDB7;
-  --virtual-cover-fill-top: #FDF8EC;
-  --virtual-cover-fill-bottom: #F3EBDA;
-  --virtual-cover-band: #458FF447;
+  --virtual-cover-top: #FDF8EC;
+  --virtual-cover-bottom: #F3EBDA;
+  --folder-front-bottom: #E7DEC9;
   --library-folder-mid-paper: #FFF9EE;
-  --selection-check-blue: #458FF4;
   --shelf-bg: #EFE8DA;
-  --library-folder-top-lip: #FFFBF2CC;
-  --reader-paper-bg: #F8F2E2;
-  --reader-paper-ink: #000000;
   --shadow-card: 0 1px 3px rgba(63, 53, 40, 0.07);
   --shadow-popover: 0 6px 20px rgba(63, 53, 40, 0.16);
   --shadow-hud: 0 3.5px 12px rgba(63, 53, 40, 0.16);
   --shadow-paper: 0 2px 10px rgba(63, 53, 40, 0.11);
-  --highlight-blend: multiply;
-  --hover-fill: color-mix(in srgb, var(--primary-text) 6%, transparent);
-  --pressed-fill: color-mix(in srgb, var(--primary-text) 10%, transparent);
   /* ReaderBigFolderCoverView mixes its base surfaces with blue-gray ink. */
   --folder-cover-back: #9FA3A3;
   --folder-cover-front-top: #A4ABB2;
@@ -253,61 +131,25 @@
 }
 
 [data-theme="eyeCareGreen"] {
-  color-scheme: light;
-  --is-dark: 0;
-  --window-bg: #DCEBC7;
-  --sidebar-bg: #E7F4D4;
-  --toolbar-bg: #E7F4D4;
   --floating-bar-bg: #F6FDE9FA;
-  --reader-backdrop: #DCEBC7;
-  --reader-page-tint: #F1FBE257;
-  --mindmap-bg: #DCEBC7;
-  --mindmap-grid-dot: #B4C99A2E;
-  --card-bg: #EEF9DD;
-  --card-elevated: #F6FDE9;
-  --card-border: #C2D7A9;
-  --primary-text: #2B4033;
-  --secondary-text: #45694D;
-  --muted-text: #708E74;
-  --divider: #C3D7AB;
-  --accent: #458FF4;
   --selection-fill: #458FF41F;
-  --sidebar-selection: #458FF41F;
   --segmented-track: #D3E5BC;
   --segmented-thumb: #F6FDE9;
-  --doc-tab-bg: #DFEECB;
-  --mindmap-subbar-bg: #E7F4D4;
   --default-branch-wire: #7F9A74;
-  --cross-link-accent: #249B5C;
-  --split-handle-idle: #A6BC94;
   --subtle-surface: #DCEBC7;
-  --dashed-separator: #B7CCA1;
   --status-danger: #C9473E;
   --status-warning: #B57E22;
   --status-success: #2B8F52;
-  --notebook-cover-spine: #B8D194;
-  --notebook-cover-fill-top: #EEFBD6;
-  --notebook-cover-fill-bottom: #DDF0BC;
-  --folder-back: #C6DDA3;
-  --folder-front-top: #E9F8CE;
-  --folder-front-bottom: #D6EBB4;
   --virtual-cover-spine: #C0D79B;
-  --virtual-cover-fill-top: #F1FCDA;
-  --virtual-cover-fill-bottom: #E1F2C2;
-  --virtual-cover-band: #458FF447;
+  --virtual-cover-top: #F1FCDA;
+  --virtual-cover-bottom: #E1F2C2;
+  --folder-front-bottom: #D6EBB4;
   --library-folder-mid-paper: #F4FDE2;
-  --selection-check-blue: #458FF4;
   --shelf-bg: #DCEBC7;
-  --library-folder-top-lip: #F5FFE2D1;
-  --reader-paper-bg: #F1FBE2;
-  --reader-paper-ink: #000000;
   --shadow-card: 0 1px 3px rgba(43, 64, 51, 0.07);
   --shadow-popover: 0 6px 20px rgba(43, 64, 51, 0.15);
   --shadow-hud: 0 3.5px 12px rgba(43, 64, 51, 0.16);
   --shadow-paper: 0 2px 10px rgba(43, 64, 51, 0.11);
-  --highlight-blend: multiply;
-  --hover-fill: color-mix(in srgb, var(--primary-text) 6%, transparent);
-  --pressed-fill: color-mix(in srgb, var(--primary-text) 10%, transparent);
   /* ReaderBigFolderCoverView mixes its base surfaces with blue-gray ink. */
   --folder-cover-back: #86A993;
   --folder-cover-front-top: #8FB0A4;
@@ -315,19 +157,16 @@
   --folder-cover-mouth: #628D8A;
 }
 
+/* AexusTokens.Elevation.modalScrim; set directly on backdrops for older WebKit. */
+:root,
+[data-theme],
+::backdrop { --modal-scrim: rgb(0 0 0 / .24); }
+:is([data-theme="darkBlack"],[data-theme="softGray"]),
+:is([data-theme="darkBlack"],[data-theme="softGray"])::backdrop,
+:is([data-theme="darkBlack"],[data-theme="softGray"]) ::backdrop { --modal-scrim: rgb(0 0 0 / .48); }
+
 :root {
-  --canvas-bg: var(--mindmap-bg);
   --chip-bg: var(--subtle-surface);
-  --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
-  --library-sidebar-width: 280px;
-  --toolbar-height: 32px;
-  --subbar-height: 34px;
-  --hud-height: 36px;
-  --radius-control: 6px;
-  --radius-card: 6.5px;
-  --radius-cover: 3px;
-  --radius-panel: 10px;
-  --radius-sheet: 12px;
   --hairline: .5px;
   --on-accent: #fff;
 }
@@ -356,13 +195,14 @@ body,
 input,
 textarea,
 [contenteditable="true"],
-[data-livecode-editor="true"][role="textbox"],
-.selectable-text {
+[data-livecode-editor="true"][role="textbox"] {
   -webkit-user-select: text;
   user-select: text;
 }
 
 button {
+  -webkit-appearance: none;
+  appearance: none;
   font-family: inherit;
   font-size: inherit;
   color: inherit;
@@ -392,31 +232,6 @@ textarea:focus-visible {
 }
 :where(:not(.lc-scroll))::-webkit-scrollbar-thumb:hover {
   background: rgba(128, 128, 128, 0.45);
-}
-
-.icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 26px;
-  min-width: 26px;
-  padding: 0 5px;
-  border-radius: 6px;
-  color: var(--secondary-text);
-  transition: background 110ms ease, color 110ms ease;
-}
-.icon-btn:hover {
-  background: var(--hover-fill);
-  color: var(--primary-text);
-}
-.icon-btn:disabled {
-  opacity: 0.36;
-  cursor: not-allowed;
-  pointer-events: none;
-}
-.icon-btn.active {
-  background: var(--selection-fill);
-  color: var(--accent);
 }
 
 .pill-btn {
@@ -452,51 +267,6 @@ textarea:focus-visible {
   pointer-events: none;
 }
 
-.segmented {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--segmented-track);
-  gap: 2px;
-}
-.segmented button {
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 5px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--secondary-text);
-  transition: background 130ms ease, color 130ms ease;
-}
-.segmented button.active {
-  background: var(--segmented-thumb);
-  color: var(--primary-text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-
-.cloze-hidden {
-  display: inline-block;
-  padding: 1px 8px;
-  margin: 0 2px;
-  border-radius: 5px;
-  background: var(--selection-fill);
-  border: 1px dashed var(--accent);
-  color: var(--accent);
-  font-weight: 600;
-  cursor: pointer;
-}
-.cloze-revealed {
-  display: inline-block;
-  padding: 1px 8px;
-  margin: 0 2px;
-  border-radius: 5px;
-  background: var(--selection-fill);
-  border-bottom: 2px solid var(--accent);
-  color: var(--primary-text);
-  font-weight: 600;
-}
-
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -506,18 +276,6 @@ textarea:focus-visible {
   justify-content: center;
   z-index: 900;
   backdrop-filter: blur(2px);
-}
-.modal-card {
-  background: var(--card-elevated);
-  border: 1px solid var(--card-border);
-  border-radius: 12px;
-  box-shadow: var(--shadow-popover);
-  color: var(--primary-text);
-  max-width: 92vw;
-  max-height: 86vh;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
 }
 button, input, textarea, select { font-family: inherit; }
 button { padding: 0; }

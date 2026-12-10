@@ -151,13 +151,13 @@ fn add_sources(topic: &mut Topic, doc: &str, pages: usize, ids: &mut Vec<String>
         Some((n % pages) as i32),
         Some((n % 16) as i32),
     );
-    if n % 5 == 0 {
+    if n.checked_rem(5) == Some(0) {
         topic.notes = format!(
             "Key theorem {n}: {{{{c1::O(log N + K)}}}} on page {}.",
             n % pages + 1
         );
     }
-    if n % 7 == 0 {
+    if n.checked_rem(7) == Some(0) {
         topic.labels.push("formula".into());
     }
     for child in &mut topic.children {

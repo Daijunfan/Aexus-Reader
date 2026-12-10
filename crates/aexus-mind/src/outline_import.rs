@@ -357,7 +357,7 @@ fn plain_topic(line: &str) -> Topic {
     }
     if progress.is_some() {
         if let Some((prefix, n)) = text.strip_suffix("%)").and_then(|s| s.rsplit_once(" (")) {
-            if let Ok(n) = n.trim().parse::<i32>() {
+            if let Ok(n) = n.trim().parse::<i64>() {
                 progress = Some(n.clamp(0, 100));
                 text = prefix.trim_end();
             }

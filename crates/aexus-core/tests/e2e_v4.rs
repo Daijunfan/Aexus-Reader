@@ -11,7 +11,8 @@ use aexus_core::pdf_engine::generate_blank_notebook_pdf;
 use aexus_core::preferences::PreferenceCatalog;
 use aexus_core::showcase::seed_demo_workspace_if_empty;
 use aexus_core::versions::{
-    compact_versions, list_versions, preview_version_restore, restore_version, save_study_version,
+    compact_versions, list_versions, preview_version_restore, restore_version, save_document_version,
+    save_study_version,
 };
 use aexus_core::AexusDatabase;
 use aexus_mind::{
@@ -22,6 +23,24 @@ use aexus_review::{
     compute_review_stats, export_apkg, ApkgExportOptions, FSRSv5Scheduler, ReviewAlgorithm,
     ReviewRating,
 };
+
+#[test]
+fn restoring_document_version_restores_the_saved_title() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = AexusDatabase::open(tmp.path().join("reader.sqlite")).unwrap();
+    let source = tmp.path().join("Original title.md");
+    std::fs::write(&source, "Notebook contents").unwrap();
+    let mut document = import_local_document(&db, &source, None).unwrap();
+    let version = save_document_version(&db, &document.id, "manual", "").unwrap();
+
+    document.title = "Renamed".into();
+    db.upsert_document(&document).unwrap();
+    restore_version(&db, &version.id).unwrap();
+
+    let restored = db.get_document(&document.id).unwrap().unwrap();
+    assert_eq!(restored.title, version.owner_title);
+    assert_eq!(restored.file_path, document.file_path);
+}
 
 #[test]
 fn full_cross_platform_lifecycle_e2e() {
@@ -105,7 +124,9 @@ fn full_cross_platform_lifecycle_e2e() {
     let logs = db.list_review_logs(Some(study_id)).unwrap();
     let review_stats = compute_review_stats(&cards, &logs, now_millis());
     assert_eq!(review_stats.reviewed_today, today_before + 1);
-    assert_eq!(review_stats.heatmap.len(), 365);
+    // The native calendar uses 53 complete Sunday-to-Saturday weeks.
+    assert_eq!(review_stats.heatmap.len(), 53 * 7);
+    assert_eq!(review_stats.forecast.len(), 14);
 
     let sm2 = FSRSv5Scheduler::new(ReviewAlgorithm::Sm2, 0.90);
     let sm2_p = sm2.schedule(&cards[0], ReviewRating::Easy, None, 1000, now_millis());

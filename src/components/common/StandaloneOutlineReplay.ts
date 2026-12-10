@@ -5,13 +5,7 @@ import { waitForLiveValue } from "../../store/liveWait";
 import { entries } from "../mindmap/workbookEditing";
 import { isObject, requireReplayHost, type ReplayShell } from "./StandaloneReplayTypes";
 
-function equal(a: unknown, b: unknown): boolean {
-  if (Object.is(a,b)) return true;
-  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v,i)=>equal(v,b[i]));
-  if (!isObject(a) || !isObject(b)) return false;
-  const fields = Object.keys(a);
-  return fields.length === Object.keys(b).length && fields.every(key=>Object.hasOwn(b,key) && equal(a[key],b[key]));
-}
+import { equal } from "./replayValidation";
 
 export async function performOutlineReplay(request: LiveRequest, shell: ReplayShell): Promise<LiveResult> {
   requireReplayHost(request,shell);

@@ -122,12 +122,7 @@ pub(super) fn edit_label(command: &Commands) -> Option<&'static str> {
         Commands::Link { action, .. } if !matches!(action, LinkAction::List) => {
             Some("Edit cross-link")
         }
-        Commands::Review {
-            action: ReviewAction::Extended(a),
-        } if a.mutates_history() => Some("Edit flashcards"),
-        Commands::Review {
-            action: ReviewAction::Undo { .. },
-        } => Some("Edit flashcards"),
+        Commands::Review { action } if action.mutates_history() => Some("Edit flashcards"),
         _ => None,
     }
 }

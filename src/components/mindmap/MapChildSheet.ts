@@ -1,5 +1,5 @@
 import type { Sheet, Topic, Workbook } from "../../types/aexus";
-import { entries, newSheet, newTopic } from "./workbookEditing";
+import { entries, newSheet, topicReferences } from "./workbookEditing";
 
 const childMapID = "aexus.margin.childMapID";
 const legacyID = "aexus.margin.legacyNodeID";
@@ -46,26 +46,16 @@ export function childSheetPlan(book: Workbook, current: Sheet, ownerID: string) 
   child.extras[childMapID] = key;
   // Migration uses a separate synthetic root for the child scope. The original
   // owner keeps its identity, source and styles in the parent sheet.
-  child.root = newTopic(owner.title);
   child.root.style = structuredClone(owner.style);
   child.root.link = "xmind:#" + owner.id;
   child.root.children = owner.children;
 
-  const moved = new Set(entries(child).map(row => row.topic.id));
-  moved.delete(child.root.id);
-  const aliases = new Map<string, string | null>();
-  const actual = new Set(rows.map(row => row.topic.id));
-  for (const {topic} of rows) {
-    for (const alias of [topic.foreignID, topic.extras[legacyID]]) {
-      if (typeof alias !== "string" || !alias || actual.has(alias)) continue;
-      if (!aliases.has(alias) || aliases.get(alias) === topic.id) aliases.set(alias, topic.id);
-      else aliases.set(alias, null);
-    }
-  }
+  const childRows = entries(child);
+  const moved = new Set(childRows.slice(1).map(row => row.topic.id));
+  const refs = topicReferences(rows);
   function resolve(reference: string) {
-    if (actual.has(reference)) return reference;
-    const id = aliases.get(reference);
-    if (!id) throw new Error("Cannot move an annotation with a missing or ambiguous endpoint");
+    const id = refs.get(reference);
+    if (typeof id !== "string") throw new Error("Cannot move an annotation with a missing or ambiguous endpoint");
     return id;
   }
   function projected(references: string[]): string[] | null {
@@ -82,19 +72,17 @@ export function childSheetPlan(book: Workbook, current: Sheet, ownerID: string) 
     child.relationships.push({...link, source:ids[0], target:ids[1]});
     return false;
   });
-  parent.boundaries = parent.boundaries.filter(group => {
-    const topics = projected(group.topics);
-    if (!topics) return true;
-    child.boundaries.push({...group, topics});
-    return false;
-  });
-  parent.summaries = parent.summaries.filter(group => {
-    const topics = projected(group.topics);
-    if (!topics) return true;
-    child.summaries.push({...group, topics});
-    return false;
-  });
-  for (const {topic} of entries(child)) {
+  function transferGroups<T extends {topics:string[]}>(groups:T[], destination:T[]) {
+    return groups.filter(group => {
+      const topics = projected(group.topics);
+      if (!topics) return true;
+      destination.push({...group, topics});
+      return false;
+    });
+  }
+  parent.boundaries = transferGroups(parent.boundaries, child.boundaries);
+  parent.summaries = transferGroups(parent.summaries, child.summaries);
+  for (const {topic} of childRows) {
     if (topic !== child.root) updateDetails(topic, "childMindMapOwnerID", key);
   }
   updateDetails(owner, "hasChildMindMap", true);

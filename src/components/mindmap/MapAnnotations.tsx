@@ -12,6 +12,7 @@ interface Props {
   sheet: Sheet;
   selectedIds: string[];
   initialGroup?: Group;
+  initialItemId?: string | null;
   onEdit(mutate: (sheet: Sheet) => void): void;
   onClose(): void;
 }
@@ -213,9 +214,9 @@ export function MapAnnotations(props: Props) {
   const t = useText();
   const dialog = useRef<HTMLDialogElement>(null);
   const [group, setGroup] = useState<Group>(props.initialGroup ?? "boundaries");
-  const [itemId, setItemId] = useState<string | null>(null);
+  const [itemId, setItemId] = useState<string | null>(props.initialItemId ?? null);
   const [revision, setRevision] = useState(0);
-  useEffect(() => { setGroup(props.initialGroup ?? "boundaries"); setItemId(null); }, [props.initialGroup]);
+  useEffect(() => { setGroup(props.initialGroup ?? "boundaries"); setItemId(props.initialItemId ?? null); }, [props.initialGroup, props.initialItemId]);
   const groupLabels = { boundaries:t("外框","Boundaries"), summaries:t("概要","Summaries"), relationships:t("联系","Relationships") };
   useEffect(() => {
     const element = dialog.current;

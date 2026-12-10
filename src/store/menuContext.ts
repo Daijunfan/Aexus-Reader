@@ -1,36 +1,94 @@
 import { useEffect } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { api } from "../api/tauri";
+import { api, type MenuContext } from "../api/tauri";
+import type { SplitOrientation } from "../types/aexus";
 import { useAexusStore } from "./useAexusStore";
 
 const editable = 'input:not([type=button]):not([type=submit]), textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
 const modal = 'dialog[open], [aria-modal="true"], .modal-backdrop, [role="menu"]:not([hidden])';
 
+function visibleElement(element: HTMLElement): boolean {
+  if (!element.isConnected || !element.getClientRects().length
+    || element.closest('[inert], [hidden], [aria-hidden="true"]')) return false;
+  const style = getComputedStyle(element);
+  if (style.visibility === "hidden" || style.visibility === "collapse") return false;
+  for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
+    if (Number((ancestor === element ? style : getComputedStyle(ancestor)).opacity) === 0) return false;
+    // All application dialogs use showModal; their top layer ignores ancestor opacity.
+    if (ancestor instanceof HTMLDialogElement && ancestor.open) break;
+  }
+  return true;
+}
+
 function visible(selector: string): boolean {
-  return Array.from(document.querySelectorAll<HTMLElement>(selector)).some(element =>
-    element.getClientRects().length > 0 && !element.closest('[inert], [hidden], [aria-hidden="true"]'));
+  return Array.from(document.querySelectorAll<HTMLElement>(selector)).some(visibleElement);
+}
+
+export function menuFocusContext() {
+  const surfaces = Array.from(document.querySelectorAll<HTMLElement>(modal)).filter(visibleElement);
+  const state = useAexusStore.getState();
+  const only = surfaces.length === 1 ? surfaces[0] : undefined;
+  const globalHud = Boolean(only instanceof HTMLDialogElement && only.open && (
+    state.showOmniSearch && !state.showShortcuts && only.matches("dialog.ax-search")
+    || state.showShortcuts && !state.showOmniSearch && only.matches("dialog.ax-shortcuts")
+  ));
+  return {
+    editing: Boolean(document.activeElement?.closest(editable)),
+    modal: surfaces.length > 0,
+    globalHud,
+  };
+}
+
+export function targetStudyID(state=useAexusStore.getState()):string|null {
+  const route=state.route;
+  const id=route.kind==="study" && document.querySelector<HTMLElement>(".study-shell")?.dataset.studySetId===route.studySetId ? route.studySetId
+    : route.kind==="review" && document.querySelector<HTMLElement>(".rv-workspace")?.dataset.reviewDeckId===route.studySetId ? route.studySetId
+    : route.kind==="library" ? document.querySelector<HTMLElement>(".al-library")?.dataset.menuStudyId : null;
+  return id && state.studySets.some(study=>study.id===id && !study.isTrashed) ? id : null;
+}
+
+export function editHistoryOwner(): HTMLElement | undefined {
+  const owners = Array.from(document.querySelectorAll<HTMLElement>(".mm-workspace[data-undo-title], .ar-reader[data-undo-title]"))
+    .filter(el => el.getClientRects().length && !el.closest('[inert],[hidden],[aria-hidden="true"]'));
+  const focused = owners.find(el => el.contains(document.activeElement));
+  if (focused) return focused;
+  return owners.find(el => el.classList.contains("mm-workspace")) ?? owners.find(el => el.dataset.readerRole === "primary");
+}
+
+export function editHistoryTitles() {
+  const owner = editHistoryOwner();
+  return {undoTitle:owner?.dataset.undoTitle || null,redoTitle:owner?.dataset.redoTitle || null};
 }
 
 export function useNativeMenuContext(ready: boolean) {
   useEffect(() => {
     if (!ready || !isTauri()) return;
     let disposed = false;
-    let frame = 0;
+    let queued = false;
     let sent = "";
     let busy = false;
     let dirty = false;
+    const tracked = ".mm-workspace,.ar-reader,.ar-reader-body,.study-shell,.rv-workspace,.al-library,"+modal;
+    let contextNodes:Element[] = [];
 
     async function update() {
-      frame = 0;
+      queued = false;
       if (disposed) return;
-      if (busy) { dirty = true; return; }
+      contextNodes = Array.from(document.querySelectorAll(tracked));
       const state = useAexusStore.getState();
-      const context = {
+      const study = state.route.kind === "study" ? document.querySelector<HTMLElement>(".study-shell") : null;
+      const split = study?.dataset.splitOrientation as SplitOrientation | undefined;
+      const context: MenuContext = {
         route: state.route.kind,
         hasMap: (state.route.kind === "study" || state.route.kind === "workbook") && visible(".mm-workspace"),
         hasDocument: visible(".ar-reader-body"),
-        editing: Boolean(document.activeElement?.closest(editable)),
-        modal: visible(modal),
+        ...menuFocusContext(),
+        hasSelectedTopic: study?.dataset.hasSelectedTopic === "true",
+        hasTargetStudy: Boolean(targetStudyID(state)),
+        ...editHistoryTitles(),
+        splitOrientation: split ?? null,
+        canUndoRating: state.route.kind === "review" && visible('.rv-workspace[data-can-undo-rating="true"]'),
+        reviewAlgorithm: state.settings["review.algorithm"] === "sm2" ? "sm2" : "fsrs",
       };
       // Reapply after a language change rebuilds the native menu tree.
       const digest = JSON.stringify([state.settings.language, context]);
@@ -50,16 +108,32 @@ export function useNativeMenuContext(ready: boolean) {
     }
 
     function schedule() {
-      if (!disposed && !frame) frame = requestAnimationFrame(() => { void update(); });
+      if (disposed || queued) return;
+      if (busy) { dirty = true; return; }
+      // Menu eligibility follows focus and ownership even when the WebView stops painting.
+      queued = true;
+      queueMicrotask(() => { void update(); });
     }
 
     const unsubscribe = useAexusStore.subscribe((state, previous) => {
-      if (state.route !== previous.route || state.settings.language !== previous.settings.language) schedule();
+      if (state.route !== previous.route || state.studySets !== previous.studySets || state.showOmniSearch !== previous.showOmniSearch || state.showShortcuts !== previous.showShortcuts || state.settings.language !== previous.settings.language || state.settings["review.algorithm"] !== previous.settings["review.algorithm"]) schedule();
     });
-    const observer = new MutationObserver(schedule);
+    // Rendering a PDF tile, moving a canvas label or typing text does not change the menu.
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        if (!(record.target instanceof Element)) continue;
+        if (record.type==="attributes") {
+          if (!["style", "class"].includes(record.attributeName ?? "") || contextNodes.some(node=>record.target.contains(node))) {schedule();return;}
+        } else {
+          for (const node of [...record.addedNodes,...record.removedNodes]) {
+            if (node instanceof Element && (node.matches(tracked) || node.childElementCount>0 && node.querySelector(tracked))) {schedule();return;}
+          }
+        }
+      }
+    });
     observer.observe(document.body, {
       subtree: true, childList: true, attributes: true,
-      attributeFilter: ["open", "role", "hidden", "inert", "aria-modal", "aria-hidden", "style"],
+      attributeFilter: ["open", "role", "hidden", "inert", "aria-modal", "aria-hidden", "style", "class", "data-can-undo-rating", "data-split-orientation", "data-has-selected-topic", "data-menu-study-id", "data-study-set-id", "data-review-deck-id", "data-undo-title", "data-redo-title"],
     });
     document.addEventListener("focusin", schedule);
     document.addEventListener("focusout", schedule);
@@ -67,7 +141,6 @@ export function useNativeMenuContext(ready: boolean) {
     schedule();
     return () => {
       disposed = true;
-      cancelAnimationFrame(frame);
       unsubscribe();
       observer.disconnect();
       document.removeEventListener("focusin", schedule);

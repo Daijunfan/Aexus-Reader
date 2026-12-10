@@ -203,12 +203,16 @@ pub(super) enum Edit {
         source: Source,
         #[arg(long)]
         id: String,
+        #[arg(long)]
+        collapsed: Option<bool>,
     },
     Expand {
         #[command(flatten)]
         source: Source,
         #[arg(long)]
         id: String,
+        #[arg(long)]
+        collapsed: Option<bool>,
     },
     Sheet(super::sheet_edit::SheetEdit),
     #[command(visible_alias = "relation")]
@@ -236,8 +240,10 @@ pub(super) enum Edit {
     Validate {
         #[command(flatten)]
         source: Source,
-        #[arg(long, visible_alias = "strict")]
+        #[arg(long)]
         geometry: bool,
+        #[arg(long)]
+        strict: bool,
     },
     MarkerAdd {
         #[command(flatten)]
@@ -319,8 +325,11 @@ impl Edit {
         if let Self::Dump { .. } = self {
             return Ok((serde_json::to_value(book)?, false));
         }
-        if let Self::Validate { geometry, .. } = self {
-            return Ok((inspection::validate(book, *geometry)?, false));
+        if let Self::Validate {
+            geometry, strict, ..
+        } = self
+        {
+            return Ok((inspection::validate(book, *geometry || *strict)?, false));
         }
         let i = select_sheet(book, self.source().sheet.as_deref())?;
         let query = match self {
@@ -556,12 +565,12 @@ impl Edit {
                 ensure!(sheet.remove_topic(&key).is_some(), "cannot remove root");
                 json!({"id":key})
             }
-            Self::Collapse { id, .. } | Self::Expand { id, .. } => {
+            Self::Collapse { id, collapsed, .. } | Self::Expand { id, collapsed, .. } => {
                 let key = resolve(sheet, id)?.id.clone();
                 let t = sheet
                     .find_mut(&key)
                     .ok_or_else(|| anyhow!("unknown topic"))?;
-                t.collapsed = matches!(self, Self::Collapse { .. });
+                t.collapsed = collapsed.unwrap_or(matches!(self, Self::Collapse { .. }));
                 json!({"id":key,"collapsed":t.collapsed})
             }
             Self::Relationship(g) => return relations(sheet, g),

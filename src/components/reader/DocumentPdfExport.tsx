@@ -4,7 +4,8 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { CheckCircle2, FileDown, FileText, X } from "lucide-react";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
-import { THEME_OPTIONS, type AexusDocument, type PdfExportOptions, type PdfExportSummary, type ThemePreset } from "../../types/aexus";
+import type { AexusDocument, PdfExportOptions, PdfExportSummary, ThemePreset } from "../../types/aexus";
+import { THEME_OPTIONS } from "../../types/themePresets";
 import { parseRanges, rangeText } from "./DocumentPdfExportRanges";
 import { DocumentPdfExportPages } from "./DocumentPdfExportPages";
 import "./DocumentPdfExport.css";
@@ -22,7 +23,7 @@ function suggestedName(title:string,mode:OutputMode) {
   if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem)) stem="_"+stem;
   return stem+"-"+mode+".pdf";
 }
-const englishThemes:Record<ThemePreset,string>={lightWhite:"White",warmParchment:"Sepia",eyeCareGreen:"Green",softGray:"Gray",darkBlack:"Black"};
+const englishThemeOverrides:Partial<Record<ThemePreset,string>>={lightWhite:"White",darkBlack:"Black"};
 
 export function DocumentPdfExport({documents,activeDocumentId,studySetId,onClose}:Props) {
   const t=useText();
@@ -114,7 +115,7 @@ export function DocumentPdfExport({documents,activeDocumentId,studySetId,onClose
           <label><input type="checkbox" checked={notes && excerpts} onChange={e=>setExcerpts(e.target.checked)}/>{t("包含摘录与卡片","Include excerpts and cards")}</label>
           <label><input type="checkbox" checked={notes && annotations} onChange={e=>setAnnotations(e.target.checked)}/>{t("包含页面批注","Include page annotations")}</label>
           <label><input type="checkbox" checked={notes && comments} onChange={e=>setComments(e.target.checked)}/>{t("包含评论","Include comments")}</label>
-          <label className="doc-pdf-row">{t("页边主题","Margin theme")}<select value={theme} disabled={!margin} onChange={e=>setTheme(e.target.value as ThemePreset)}>{THEME_OPTIONS.map(p=><option key={p.preset} value={p.preset}>{t(p.label,englishThemes[p.preset])}</option>)}</select></label>
+          <label className="doc-pdf-row">{t("页边主题","Margin theme")}<select value={theme} disabled={!margin} onChange={e=>setTheme(e.target.value as ThemePreset)}>{THEME_OPTIONS.map(p=><option key={p.preset} value={p.preset}>{t(p.label,englishThemeOverrides[p.preset]??p.englishLabel)}</option>)}</select></label>
         </fieldset>
         <label className="doc-pdf-row">{t("页码范围","Pages")}<select value={selection} onChange={e=>{const kind=e.target.value as typeof selection;setSelection(kind);if(kind!=="range")setShowPages(false);setError("");}}>
           <option value="all">{t("全部页面","All pages")}</option><option value="annotated">{t("仅有摘录或批注的页面","Pages with excerpts or annotations")}</option><option value="range">{t("指定页码","Page range")}</option></select></label>

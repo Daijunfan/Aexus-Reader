@@ -1,0 +1,87 @@
+/* ShortcutCheatSheetHUDView: native 720 × 540 surface, five groups and two-line rows. */
+.ax-shortcuts {
+  width: 720px;
+  height: 540px;
+  container: shortcut-guide / inline-size;
+  --shortcut-border-alpha: 85%;
+  border-color: color-mix(in srgb, var(--card-border) var(--shortcut-border-alpha), transparent);
+}
+:is([data-theme="darkBlack"],[data-theme="softGray"]) .ax-shortcuts { --shortcut-border-alpha: 90%; }
+.ax-shortcuts::backdrop { background: rgb(0 0 0 / .24); }
+:is([data-theme="darkBlack"],[data-theme="softGray"]) .ax-shortcuts::backdrop { background: rgb(0 0 0 / .54); }
+.ax-shortcuts .ax-head {
+  display: grid;
+  grid-template-columns: 18px minmax(0,1fr) 196px 28px;
+  gap: 8px 10px;
+  padding: 10px 16px;
+  background: var(--toolbar-bg);
+}
+.ax-shortcuts .ax-head h2 { font-size: 12px; font-weight: 600; min-width: 0; }
+.ax-shortcuts .ax-shortcut-close { grid-column: 4; grid-row: 1; width: 28px; height: 28px; }
+.ax-shortcut-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 196px;
+  height: 28px;
+  padding: 0 8px;
+  border: var(--hairline) solid var(--divider);
+  border-radius: 6px;
+  background: var(--subtle-surface);
+  color: var(--muted-text);
+}
+.ax-shortcut-search:focus-within { border-color: var(--accent); }
+.ax-shortcut-search:focus-within > svg { color: var(--accent); }
+.ax-shortcut-search > svg { flex: none; }
+.ax-shortcuts .ax-shortcut-search input[type="search"] {
+  width: 0;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 400;
+  outline: none;
+}
+.ax-shortcut-search input::-webkit-search-cancel-button { -webkit-appearance: none; }
+.ax-shortcut-search input::placeholder { color: var(--muted-text); opacity: 1; }
+.ax-shortcuts .ax-shortcut-clear { display: grid; place-items: center; width: 16px; height: 16px; flex: none; padding: 0; color: var(--muted-text); }
+.ax-shortcuts .ax-filters { padding: 8px 16px; overflow-x: auto; scrollbar-width: none; background: var(--sidebar-bg); }
+.ax-shortcuts .ax-filters::-webkit-scrollbar { display: none; }
+.ax-shortcuts .ax-pills { flex-wrap: nowrap; width: max-content; gap: 6px; }
+.ax-shortcuts .ax-pills button { flex: none; height: 25px; padding: 0 10px; border-radius: 6px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+.ax-shortcuts .ax-pills button[aria-pressed="true"] { font-weight: 600; }
+.ax-shortcuts-body { position: relative; flex: 1; min-height: 0; background: var(--card-bg); }
+.ax-shortcuts-body::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 24px;
+  pointer-events: none;
+  background: linear-gradient(transparent 0%, color-mix(in srgb,var(--card-bg) 72%,transparent) 55%, var(--card-bg) 100%);
+}
+.ax-shortcut-list { height: 100%; padding: 16px 16px 32px; }
+.ax-shortcut-list section + section { margin-top: 16px; }
+.ax-shortcut-list h3 { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0; margin: 0 0 8px; color: var(--secondary-text); font-size: 11px; font-weight: 600; }
+.ax-shortcut-list h3 small { color: var(--muted-text); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.ax-shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px; border-bottom: var(--hairline) solid var(--divider); background: var(--card-bg); }
+.ax-shortcut-row:hover { background: var(--hover-fill); }
+.ax-shortcut-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2.5px; }
+.ax-shortcut-copy strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12.5px; line-height: 1.35; font-weight: 600; }
+.ax-shortcut-copy p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--secondary-text); font-size: 11px; line-height: 1.35; }
+.ax-shortcut-keys { display: inline-flex; align-items: center; flex: none; gap: 3.5px; white-space: nowrap; }
+.ax-shortcut-keys > span { color: var(--muted-text); font-size: 10px; font-weight: 500; }
+.ax-shortcuts kbd { border-radius: 5px; font-size: 11px; line-height: 14px; font-weight: 400; }
+.ax-shortcuts .ax-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 36px 0; }
+.ax-shortcuts .ax-empty svg { margin: 0; color: var(--muted-text); opacity: 1; }
+.ax-shortcuts .ax-empty strong { color: var(--primary-text); font-size: 13px; font-weight: 600; }
+.ax-shortcuts .ax-empty p { color: var(--muted-text); font-size: 11px; }
+.ax-shortcuts .ax-foot { height: 30px; min-height: 30px; justify-content: flex-start; gap: 12px; padding: 0 16px; background: var(--toolbar-bg); }
+.ax-shortcut-hint { display: inline-flex; align-items: center; min-width: 0; gap: 4px; white-space: nowrap; }
+.ax-shortcut-hint > span { overflow: hidden; text-overflow: ellipsis; }
+.ax-shortcut-total { margin-left: auto; flex: none; color: var(--muted-text); font-variant-numeric: tabular-nums; }
+@container shortcut-guide (max-width: 559px) {
+  .ax-shortcuts .ax-head { grid-template-columns: 18px minmax(0,1fr) 28px; }
+  .ax-shortcuts .ax-shortcut-close { grid-column: 3; }
+  .ax-shortcut-search { grid-column: 1 / -1; grid-row: 2; width: 100%; }
+}

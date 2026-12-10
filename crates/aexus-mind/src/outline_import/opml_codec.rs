@@ -61,7 +61,7 @@ fn custom_attrs(element: &Element, known: &[&str], fields: &mut HashMap<String, 
         .attrs
         .iter()
         .filter(|(key, value)| {
-            !known.contains(&key.as_str()) && !(key.as_str() == "type" && value.as_str() == "link")
+            !(known.contains(&key.as_str()) || key.as_str() == "type" && value.as_str() == "link")
         })
         .filter_map(|(key, value)| {
             element

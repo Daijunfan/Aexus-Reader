@@ -1,4 +1,6 @@
-import type { SkeletonKey, Workbook } from "../../types/aexus";
+import type { Workbook } from "../../types/aexus";
+import { isSkeletonKey } from "../../types/mapSkeletons";
+import { isTaskProgressValue } from "./TaskProgressValue";
 
 type JsonObject = Record<string, unknown>;
 type FieldType = "string" | "boolean" | "number";
@@ -8,15 +10,6 @@ const updateLimit = 1024 * 1024;
 const encoder = new TextEncoder();
 const unpairedSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const fallback = "Use file exec or study exec for this workbook.";
-
-const skeletonNames: Record<SkeletonKey, true> = {
-  mindmap: true, clockwise: true, counterclockwise: true, left: true, right: true,
-  logic: true, logicLeft: true, bracket: true, bracketLeft: true,
-  organization: true, organizationUp: true, tree: true, treeLeft: true,
-  timelineHorizontal: true, timelineHorizontalUp: true, timelineHorizontalDown: true,
-  timelineVertical: true, fishboneLeft: true, fishboneRight: true,
-  matrix: true, matrixColumn: true, treeTable: true, treeTableVertical: true,
-};
 
 function fail(reason: string): never {
   throw new Error(reason + ". " + fallback);
@@ -92,7 +85,7 @@ function addID(row: JsonObject, path: string, seen: Set<string>) {
 }
 
 function skeleton(value: unknown, path: string) {
-  if (typeof value !== "string" || !Object.hasOwn(skeletonNames, value)) fail(path + " has an unknown skeleton");
+  if (!isSkeletonKey(value)) fail(path + " has an unknown skeleton");
 }
 
 function point(value: unknown, path: string) {
@@ -127,9 +120,8 @@ function topic(value: unknown, path: string, ids: Set<string>) {
     const task = object(row.task, taskPath);
     fields(task, taskPath, "assignee", "string");
     fields(task, taskPath, "start due", "string", true);
-    const progress = task.progress;
-    if (typeof progress !== "number" || !Number.isInteger(progress) || progress < -2147483648 || progress > 2147483647) {
-      fail(taskPath + ".progress must be a 32-bit integer");
+    if (!isTaskProgressValue(task.progress)) {
+      fail(taskPath + ".progress must be a safe integer number or a canonical signed 64-bit decimal string");
     }
   }
   if (row.image != null && typeof row.image !== "string") {

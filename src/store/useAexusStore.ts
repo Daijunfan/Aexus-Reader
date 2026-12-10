@@ -1,10 +1,12 @@
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { api } from "../api/tauri";
-import { THEME_OPTIONS } from "../types/aexus";
+import { DEFAULT_THEME_PRESET, requireThemePreset } from "../types/themePresets";
 import type {
   AexusDocument,
   CategoryFolder,
   LibraryStats,
+  ReviewTab,
   SkeletonDescriptor,
   StudySet,
   ThemePreset,
@@ -15,7 +17,7 @@ export type AppRoute =
   | { kind: "workbook"; path: string }
   | { kind: "document"; documentId: string; initialPage?: number }
   | { kind: "study"; studySetId: string; initialDocId?: string; initialPage?: number }
-  | { kind: "review"; studySetId?: string | null };
+  | { kind: "review"; studySetId?: string | null; initialTab?: ReviewTab; initialDeckName?: string };
 
 export interface StandaloneFileStatus {
   standalone: true;
@@ -39,6 +41,15 @@ export function getUnavailableWorkspaceRoute(originalRoute?: AppRoute): AppRoute
   return null;
 }
 
+/** Subscribe only to the fields rendered by a component. */
+export function useAexusFields<K extends keyof AexusStore>(...keys: K[]): Pick<AexusStore, K> {
+  return useAexusStore(useShallow((state: AexusStore) => {
+    const selected = {} as Pick<AexusStore, K>;
+    for (const key of keys) selected[key] = state[key];
+    return selected;
+  }));
+}
+
 interface AexusStore {
   standaloneFile: StandaloneFileStatus | null;
   ready: boolean;
@@ -46,7 +57,6 @@ interface AexusStore {
   appVersion: string;
   platform: string;
   readonly headlessHost: boolean;
-  pdfiumAvailable: boolean;
   dbPath: string;
   theme: ThemePreset;
   route: AppRoute;
@@ -81,13 +91,55 @@ let workspaceRevision = 0;
 let settingWriteRevision = 0;
 let toastTimer: number | undefined;
 
+// Older library reads may still publish unrelated rows after a Study commit.
+const activeStudyReads = new Set<Set<string>>();
+
+function beginStudyRead() {
+  const committed = new Set<string>();
+  activeStudyReads.add(committed);
+  return {
+    merge(incoming: StudySet[], current: StudySet[]): StudySet[] {
+      if (!committed.size) return incoming;
+      const retained = new Map(current.filter(row => committed.has(row.id)).map(row => [row.id, row]));
+      const result: StudySet[] = [];
+      for (const row of incoming) {
+        if (!committed.has(row.id)) result.push(row);
+        else {
+          const latest = retained.get(row.id);
+          if (latest) result.push(latest);
+          retained.delete(row.id);
+        }
+      }
+      return result.concat([...retained.values()]);
+    },
+    finish() { activeStudyReads.delete(committed); },
+  };
+}
+
+/** The mounted Study owner checks its route and queue before adopting a committed receipt. */
+export function adoptCommittedStudy(study: StudySet, expectedDbPath: string): boolean {
+  const state = useAexusStore.getState();
+  if (!state.ready || state.dbPath !== expectedDbPath || study.isTrashed) return false;
+  const index = state.studySets.findIndex(row => row.id === study.id && !row.isTrashed);
+  if (index < 0) return false;
+  const studySets = state.studySets.slice();
+  studySets[index] = study;
+  for (const read of activeStudyReads) read.add(study.id);
+  useAexusStore.setState({ studySets });
+  return true;
+}
+
 // Serialize edits to each preference so a slower earlier write cannot overwrite a newer one.
 const pendingSettings = new Map<string, Promise<string>>();
 
-function persistSetting(key: string, value: string) {
+/** Serialize by public key. The caller checks ownership again before publishing the receipt. */
+export function persistSetting(key: string, value: string, checkOwner?: () => void): Promise<string> {
   settingWriteRevision += 1;
   const previous = pendingSettings.get(key);
-  const save = () => api.setSetting(key, value);
+  const save = async () => {
+    checkOwner?.();
+    return api.setSetting(key, value);
+  };
   const task = previous ? previous.then(save, save) : save();
   pendingSettings.set(key, task);
   const clear = () => {
@@ -136,9 +188,8 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
   appVersion: "",
   platform: "",
   headlessHost: false,
-  pdfiumAvailable: false,
   dbPath: "",
-  theme: "lightWhite",
+  theme: DEFAULT_THEME_PRESET,
   route: { kind: "library", section: "documents" },
   folders: [],
   documents: [],
@@ -157,8 +208,8 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
     if (get().ready) return Promise.resolve();
     set({ bootstrapError: null });
     const hostMode = api.hostWindowMode().catch(() => null);
-    bootstrapTask = Promise.all([api.bootstrap(), api.listSettings(), hostMode]).then(([state, settings, mode]) => {
-      const theme = THEME_OPTIONS.find((option) => option.preset === settings.theme)?.preset ?? state.theme;
+    bootstrapTask = Promise.all([api.bootstrap(), hostMode]).then(([state, mode]) => {
+      const { settings, theme } = state;
       document.documentElement.dataset.theme = theme;
       const path = mode?.mindWorkbookPath;
       set({
@@ -188,19 +239,29 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
       }
       const writeRevision = settingWriteRevision;
       const readRevision = ++libraryRevision;
-      const snapshot = await api.bootstrap();
-      check();
-      if (readRevision !== libraryRevision || writeRevision !== settingWriteRevision) continue;
-      const settings = reviewSettings(snapshot.settings);
-      const theme = THEME_OPTIONS.find((option) => option.preset === settings.theme)?.preset ?? snapshot.theme;
-      document.documentElement.dataset.theme = theme;
-      set({ ...snapshot, settings, theme });
-      return;
+      const read = beginStudyRead();
+      try {
+        const snapshot = await api.bootstrap();
+        check();
+        if (readRevision !== libraryRevision || writeRevision !== settingWriteRevision) continue;
+        const settings = reviewSettings(snapshot.settings);
+        const theme = snapshot.theme;
+        document.documentElement.dataset.theme = theme;
+        set(state => ({
+          ...snapshot, settings, theme,
+          studySets: snapshot.dbPath === state.dbPath
+            ? read.merge(snapshot.studySets, state.studySets) : snapshot.studySets,
+        }));
+        return;
+      } finally {
+        read.finish();
+      }
     }
   },
 
   refreshLibrary: async () => {
     const revision = ++libraryRevision;
+    const read = beginStudyRead();
     try {
       const [folders, documents, studySets, stats] = await Promise.all([
         api.listFolders(),
@@ -208,11 +269,15 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
         api.listStudySets(true),
         api.libraryStats(),
       ]);
-      if (revision === libraryRevision) set({ folders, documents, studySets, stats });
+      if (revision === libraryRevision) set(state => ({
+        folders, documents, studySets: read.merge(studySets, state.studySets), stats,
+      }));
     } catch (error) {
       const label = englishUI(get().settings) ? "Could not refresh the library" : "文库刷新失败";
       if (revision === libraryRevision) get().showToast(`${label} · ${reason(error)}`);
       throw error;
+    } finally {
+      read.finish();
     }
   },
 
@@ -239,13 +304,22 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
 
   setSetting: async (key, value) => {
     try {
-      const reviewKey = reviewSettingKeys.find((pair) => key === pair.key || key === pair.native);
-      const publicKey = reviewKey?.key ?? key;
-      const saved = await persistSetting(publicKey, value);
-      const theme = key === "theme" ? THEME_OPTIONS.find((option) => option.preset === saved)?.preset : undefined;
+      const normalizedKey = key.trim().toLowerCase();
+      const reviewKey = reviewSettingKeys.find((pair) =>
+        normalizedKey === pair.key.toLowerCase() || normalizedKey === pair.native.toLowerCase());
+      const themeSetting = normalizedKey === "theme" || normalizedKey === "theme_preset";
+      const languageSetting = normalizedKey === "language" || normalizedKey === "ui.language";
+      const publicKey = themeSetting ? "theme" : languageSetting ? "language" : reviewKey?.key ?? key;
+      const saved = await persistSetting(publicKey, themeSetting ? requireThemePreset(value) : value);
+      const theme = themeSetting ? requireThemePreset(saved) : undefined;
       if (theme) document.documentElement.dataset.theme = theme;
       set((state) => ({
-        settings: { ...state.settings, [publicKey]: saved, ...(reviewKey && { [reviewKey.native]: saved }) },
+        settings: {
+          ...state.settings, [publicKey]: theme ?? saved,
+          ...(reviewKey && { [reviewKey.native]: saved }),
+          ...(languageSetting && Object.hasOwn(state.settings, "ui.language") && { "ui.language": saved }),
+          ...(theme && Object.hasOwn(state.settings, "theme_preset") && { theme_preset: theme }),
+        },
         ...(theme && { theme }),
       }));
     } catch (error) {

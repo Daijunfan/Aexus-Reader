@@ -17,19 +17,13 @@ export interface MapReplayObservation {
 }
 type Dispatch=(command:string,args:Record<string,string>)=>Promise<Row>;
 type Observer=()=>MapReplayObservation|Promise<MapReplayObservation>;
-const obj=(v:unknown):v is Row=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+import { directedAssertions, equal as same, isObject as obj, readReplaySteps, validateCanvasSteps, validateWorkspaceSteps } from "../common/replayValidation";
 const own=(o:object,k:string)=>Object.prototype.hasOwnProperty.call(o,k);
 const strings=(v:unknown):v is string[]=>Array.isArray(v)&&v.every(s=>typeof s==="string");
 const finite=(v:unknown):v is number=>typeof v==="number"&&Number.isFinite(v);
 const pair=(v:unknown):v is [number,number]=>Array.isArray(v)&&v.length===2&&v.every(finite);
 function str(value:unknown,key:string):string {if(typeof value!=="string")throw new Error("Expected string: "+key);return value;}
 function num(value:unknown,key:string,fallback?:number):number {if(value===undefined&&fallback!==undefined)return fallback;if(!finite(value))throw new Error("Expected finite number: "+key);return value;}
-function same(a:unknown,b:unknown):boolean {
-  if(a===b)return true;
-  if(Array.isArray(a)&&Array.isArray(b))return a.length===b.length&&a.every((item,i)=>same(item,b[i]));
-  if(obj(a)&&obj(b)){const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>own(b,k)&&same(a[k],b[k]));}
-  return false;
-}
 function walk(roots:Topic[]) {
   const stack=[...roots].reverse().map(topic=>({topic,parent:null as Topic|null})),rows:typeof stack=[];
   while(stack.length){
@@ -38,70 +32,11 @@ function walk(roots:Topic[]) {
   }
   return rows;
 }
-const meta=new Set(["action","expect","expectRevisionDelta","label","remember","rememberPoint"]);
-const supportedWorkspace=new Set("assert map show-map outline show-outline code show-code pitch show-pitch zen show-zen tasks show-tasks close-mode marker markers inspector find insert details notes boundary-style boundary-details minimap zoom-in zoom-out zoom-reset focus fit child sibling undo redo escape outline-edit-commit outline-save-json".split(" "));
-const wsFields="mode selection selectedTitle selectedParent topicCount revisionDelta canUndo canRedo editing dirty minimap focused focus zoom visible absent geometry unchangedDocument unchangedSelection routerHandled".split(" ");
-const mapFields="topicCount visibleTopicCount relationshipCount boundaryCount summaryCount floatingCount selectionCount childCount editing canUndo canRedo marked annotationsValid idsUnique floating collapsed visible selected zoom zoomMin zoomMax imageAspect tolerance editorText topic title parent pointFrom sameSubtreeAs disjointFrom selection children boundaryStyles boundaryStylesWithin imageSize delta annotationsWithin".split(" ");
-const actionFields:Record<string,string[]>={
-  assert:mapFields,remember:["topic"],click:["topic","point","relative","count","modifiers"],key:["key","modifiers","phase"],type:["text"],
-  hover:["topic","point","relative","modifiers","damage","damageRectCount"],
-  drag:["topic","target","delta","targetOffset","targetEdge","destination","to","relative","modifiers"],
-  "drag-hold":["topic","target","delta","targetOffset","targetEdge","destination","to","relative","modifiers"],"pointer-up":[],
-  magnify:["topic","point","relative","amount","modifiers","assertAnchor"],scroll:["topic","point","relative","dx","dy","precise","modifiers"],
-  "commit-input":["result"],"resize-image":["topic","corner","factor","cancel"],"undo-editor-before-refresh":["completion"],
-  mark:["text"],unmark:[],"save-workbook":["path"],"motion-begin":[],"motion-end":[],"motion-change":["property","value","topic"],
-  "motion-tick":["time","draw"],"motion-sample":["time","path","scale"]
-};
-function validateExpect(expect:unknown,workspace:boolean):Row {
-  if(!obj(expect)||!Object.keys(expect).length)throw new Error("Expected a nonempty assertion object");
-  const allowed=workspace?wsFields:mapFields;
-  const integer="topicCount visibleTopicCount relationshipCount boundaryCount summaryCount floatingCount selectionCount childCount revisionDelta".split(" ");
-  const bool="editing canUndo canRedo marked annotationsValid idsUnique floating collapsed selected dirty minimap focused unchangedDocument unchangedSelection routerHandled".split(" ");
-  for(const [k,v] of Object.entries(expect)){
-    if(!allowed.includes(k))throw new Error("Unknown expectation: "+k);
-    let valid:boolean;
-    if(integer.includes(k))valid=Number.isSafeInteger(v);
-    else if(bool.includes(k)||(!workspace&&k==="visible"))valid=typeof v==="boolean";
-    else if(["zoom","zoomMin","zoomMax","imageAspect","tolerance"].includes(k))valid=finite(v);
-    else if(["imageSize","delta"].includes(k))valid=pair(v);
-    else if(["selection","children","visible","absent","boundaryStyles","boundaryStylesWithin"].includes(k))valid=strings(v)&&
-      (!["visible","absent"].includes(k)||v.length>0)&&(!k.startsWith("boundaryStyles")||v.every(s=>["solid","dashed","dotted"].includes(s)));
-    else if(k==="annotationsWithin")valid=obj(v)&&Object.keys(v).length>0&&Object.entries(v).every(([n,c])=>["relationships","boundaries","summaries"].includes(n)&&Number.isSafeInteger(c)&&Number(c)>=0);
-    else if(k==="geometry")valid=obj(v)&&Object.keys(v).length>0&&Object.values(v).every(b=>obj(b)&&Object.keys(b).length>0&&Object.entries(b).every(([d,n])=>["x","y","width","height"].includes(d)&&finite(n)));
-    else valid=typeof v==="string";
-    if(!valid)throw new Error("Invalid expectation value: "+k);
-  }
-  if(!workspace){
-    if("delta" in expect||"tolerance" in expect)if(!("pointFrom" in expect))throw new Error("Coordinate expectation requires pointFrom");
-    if("title childCount imageSize imageAspect parent floating collapsed visible selected children pointFrom annotationsWithin boundaryStylesWithin sameSubtreeAs disjointFrom".split(" ").some(k=>k in expect)&&!("topic" in expect))throw new Error("Topic expectation requires topic");
-  }
-  return expect;
-}
-function directedAssertions(s:Row){return Object.fromEntries(Object.entries(s).filter(([key])=>!meta.has(key)));}
-function stepsOf(kind:ReplayKind,raw:string):Row[] {
-  const root:unknown=JSON.parse(raw);
-  if(obj(root)&&root.version!==undefined&&root.version!==1)throw new Error("Unsupported replay document version");
-  const steps=Array.isArray(root)?root:obj(root)?root.steps:undefined,workspace=kind==="workspaceActions";
-  if(!Array.isArray(steps)||!steps.length||steps.length>(workspace?200:1000))throw new Error("Expected an action array or version 1 document within the step limit");
-  for(const [i,value] of steps.entries()){
-    try{
-      if(!obj(value)||typeof value.action!=="string")throw new Error("A named action is required");
-      const {action}=value;
-      if(workspace?!supportedWorkspace.has(action):!own(actionFields,action))throw new Error("Unknown action: "+action);
-      const fields=workspace?["action","expect","label",...(action==="escape"?["responderFallback"]:[]),...(action.startsWith("outline-")?["text"]:[])]:[...meta,...actionFields[action]];
-      for(const k of Object.keys(value))if(!fields.includes(k))throw new Error("Unknown action field: "+k);
-      if(value.expect!==undefined)validateExpect(value.expect,workspace);
-      if(value.label!==undefined)str(value.label,"label");
-      for(const key of ["remember","rememberPoint"])if(value[key]!==undefined&&!str(value[key],key).length)throw new Error("Remembered names cannot be empty");
-      if(workspace&&action==="assert"&&value.expect===undefined)throw new Error("assert requires expect");
-      if(!workspace&&action==="assert")validateExpect(directedAssertions(value),false);
-      if(value.expectRevisionDelta!==undefined&&!Number.isSafeInteger(value.expectRevisionDelta))throw new Error("Expected integer revision delta");
-      if(value.responderFallback!==undefined&&typeof value.responderFallback!=="boolean")throw new Error("responderFallback requires a boolean");
-      if(workspace&&action.startsWith("outline-")&&(!str(value.text,"text").trim()||str(value.text,"text").length>4096))throw new Error("Invalid Outline text");
-      if(workspace&&obj(value.expect)&&"routerHandled" in value.expect&&action!=="escape")throw new Error("routerHandled requires escape");
-    }catch(error){throw new Error("Replay step "+(i+1)+": "+String(error));}
-  }
-  return steps as Row[];
+function stepsOf(kind: ReplayKind, raw: string): Row[] {
+  const workspace = kind === "workspaceActions";
+  const steps = readReplaySteps(raw, workspace ? 200 : 1000);
+  if (workspace) validateWorkspaceSteps(steps); else validateCanvasSteps(steps);
+  return steps;
 }
 function selection(o:MapReplayObservation) {
   const ids=o.state.selectedNodeIDs??o.state.selection;
@@ -392,7 +327,7 @@ export async function replayMapActions(kind:ReplayKind,raw:string,run:Dispatch,o
       if(!editing)canvas?.focus({preventScroll:true});
       if(phase==="up")return gesture(["key",key,names,"up"]);
       if(!editing&&(keys.metaKey||keys.ctrlKey)&&key==="z")return command(keys.shiftKey?"mind.redo":"mind.undo");
-      if((keys.metaKey||keys.ctrlKey)&&["c","v","x"].includes(key)){
+      if((keys.metaKey||keys.ctrlKey)&&!keys.altKey&&!keys.shiftKey&&["c","v","x"].includes(key)){
         if(editing||!o.branchClipboard)throw new Error("Private branch clipboard requires the active graphic map");
         const operation:BranchOperation=key==="c"?"copy":key==="v"?"paste":"cut";
         flushSync(()=>o.branchClipboard!(operation,clipboard));

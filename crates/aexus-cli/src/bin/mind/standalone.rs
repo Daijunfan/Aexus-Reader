@@ -174,7 +174,7 @@ impl Owned {
                 Workbook::new(vec![sheet])
             });
             let path = base.join("session.xmind");
-            super::atomic_write(&path, &aexus_mind::write_xmind_bytes(&wb)?, false)?;
+            super::OutputTarget::New.write_xmind(&path, &wb)?;
             path
         };
         let mut cmd = Command::new(executable(host)?);
@@ -285,7 +285,15 @@ impl Headless {
             println!("Headless session ready at {name}");
         }
         std::io::stdout().flush()?;
+        // Child::wait closes attached stdin. Keep this pipe open until the host
+        // exits so that waiting for the session does not itself signal EOF.
+        let keepalive = host
+            .child
+            .stdin
+            .take()
+            .context("missing standalone host lifetime pipe")?;
         let code = host.child.wait()?;
+        drop(keepalive);
         ensure!(code.success(), "standalone host exited: {code}");
         Ok(())
     }

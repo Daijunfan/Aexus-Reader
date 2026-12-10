@@ -293,6 +293,10 @@ pub(super) fn restore_document_image(conn: &Connection, image: &DatabaseImage) -
     for key in ["bookmarks", "pdfReadingFolds"] {
         set_optional(&mut current, key, saved.get(key));
     }
+    let owner = saved["documentRefs"].get(id).unwrap_or(&saved);
+    if let Some(title) = owner["title"].as_str() {
+        current["title"] = json!(title);
+    }
     current["inkLayers"] = layers;
     current["isTrashed"] = json!(false);
     db::write_document(conn, &serde_json::from_value(current.clone())?)?;
@@ -594,7 +598,11 @@ impl Graph {
                 );
                 if !study {
                     sources.add(conn, &data)?;
-                    docs.insert(doc.to_string(), read_json(conn, "documents", doc)?);
+                    let mut live = read_json(conn, "documents", doc)?;
+                    if let Some(title) = data["title"].as_str().filter(|_| doc == id) {
+                        live["title"] = json!(title);
+                    }
+                    docs.insert(doc.to_string(), live);
                     continue;
                 }
                 let live = read_json(conn, "documents", doc)

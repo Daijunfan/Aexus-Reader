@@ -1,10 +1,12 @@
 //! Native frame and relationship commands share one transactional workbook edit with the database rows.
 use super::*;
-use aexus_mind::{Boundary, Relationship, Sheet};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use aexus_core::db::{frame_member_rect, GraphAnnotationEdit};
+use aexus_mind::{Boundary, Relationship};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::Value;
 
 #[derive(clap::Args)]
+#[group(skip)]
 pub(super) struct FrameCreate {
     #[arg(long, short = 't', default_value = "知识分组")]
     title: String,
@@ -16,6 +18,7 @@ pub(super) struct FrameCreate {
     color: String,
 }
 #[derive(clap::Args)]
+#[group(skip)]
 pub(super) struct LinkCreate {
     #[arg(long, visible_alias = "source")]
     from: String,
@@ -108,65 +111,7 @@ fn manual_rect(raw: &str) -> Result<CodableRect> {
     })
 }
 
-fn members_rect(c: &Connection, study: &str, sheet: &Sheet, ids: &[String]) -> Result<CodableRect> {
-    if ids.is_empty() {
-        return Ok(CodableRect {
-            x: 100.0,
-            y: 100.0,
-            width: 420.0,
-            height: 260.0,
-            is_normalized: false,
-        });
-    }
-    let mut expanded = sheet.clone();
-    fn expand(t: &mut aexus_mind::Topic) {
-        t.collapsed = false;
-        for child in &mut t.children {
-            expand(child)
-        }
-    }
-    expand(&mut expanded.root);
-    for t in &mut expanded.floating {
-        expand(t);
-    }
-    let scene = aexus_mind::layout::compute_sheet_layout(&expanded, false);
-    let mut bounds: Option<(f64, f64, f64, f64)> = None;
-    for key in ids {
-        let t = sheet.find(key).context("frame member disappeared")?;
-        let native: Option<(f64, f64, f64, f64)> = c
-            .query_row(
-                "SELECT x,y,width,height FROM mindmap_nodes WHERE id=? AND study_set_id=?",
-                params![excerpt_merge::row_key(t), study],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        let (x, y, w, h) = match native {
-            Some(r) => r,
-            None => {
-                let n = scene
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == *key)
-                    .context("frame member has no geometry")?;
-                (n.x, n.y, n.width, n.height)
-            }
-        };
-        bounds = Some(match bounds {
-            None => (x, y, x + w, y + h),
-            Some((a, b, d, e)) => (a.min(x), b.min(y), d.max(x + w), e.max(y + h)),
-        });
-    }
-    let (x, y, right, bottom) = bounds.context("empty frame bounds")?;
-    Ok(CodableRect {
-        x: x - 26.0,
-        y: y - 32.0,
-        width: right - x + 52.0,
-        height: bottom - y + 64.0,
-        is_normalized: false,
-    })
-}
-
-fn insert_frame(c: &Connection, study: &str, wb: &mut Workbook, a: FrameCreate) -> Result<Value> {
+fn insert_frame(c: &Connection, study: &str, wb: &mut Workbook, a: FrameCreate) -> Result<(Value, CodableRect)> {
     let color = excerpt_merge::color(&a.color)?;
     let swatch = &aexus_core::tokens::highlight_palette()[color as usize];
     let mut ids = Vec::new();
@@ -187,16 +132,8 @@ fn insert_frame(c: &Connection, study: &str, wb: &mut Workbook, a: FrameCreate) 
         .context("no study sheet")?;
     let rect = match &a.rect {
         Some(v) => manual_rect(v)?,
-        None => members_rect(c, study, s, &ids)?,
+        None => frame_member_rect(s, &ids, Some((c, study)))?,
     };
-    let members = ids
-        .iter()
-        .map(|key| {
-            s.find(key)
-                .map(|t| excerpt_merge::row_key(t).to_owned())
-                .context("missing frame member")
-        })
-        .collect::<Result<Vec<_>>>()?;
     let pinned = a.rect.is_some() || ids.is_empty();
     let mut b = Boundary::new(ids, nonempty(&a.title, "frame title")?);
     b.border_color = Some(swatch.base.to_owned());
@@ -209,86 +146,12 @@ fn insert_frame(c: &Connection, study: &str, wb: &mut Workbook, a: FrameCreate) 
             json!({"x":rect.x,"y":rect.y,"width":rect.width,"height":rect.height}),
         );
     }
-    let row = MindMapFrame {
-        id: b.id.clone(),
-        study_set_id: study.to_owned(),
-        child_mind_map_owner_id: s
-            .extras
-            .get("aexus.margin.childMapID")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        title: b.title.clone(),
-        node_ids: members,
-        rect,
-        color_index: color,
-        created_at: now_millis(),
-    };
-    let mut native = serde_json::to_value(&row)?;
-    if pinned && !row.node_ids.is_empty() {
-        native["aexus.margin.frameRect"] = b.native_fields["aexus.margin.frameRect"].clone();
-    }
-    let merged = joined(serde_json::to_value(&b)?, native.clone());
-    c.execute(
-        "INSERT INTO mindmap_frames(id,study_set_id,payload_json) VALUES(?,?,?)",
-        params![row.id, study, native.to_string()],
-    )?;
+    let graph = serde_json::to_value(&b)?;
     s.boundaries.push(b);
-    Ok(merged)
+    Ok((graph, rect))
 }
 
-fn update_details(topic: &mut Topic, to: &str, connected: bool) {
-    if let Some(value) = topic
-        .extras
-        .get_mut("aexus.margin.nodeDetails")
-        .filter(|v| v.is_object())
-    {
-        let mut ids = excerpt_merge::strings(value.get("linkedNodeIDs"));
-        if connected {
-            if !ids.iter().any(|id| id == to) {
-                ids.push(to.to_owned());
-            }
-        } else {
-            ids.retain(|id| id != to);
-        }
-        value["linkedNodeIDs"] = json!(ids);
-        value["updatedAt"] = json!(now_millis());
-    }
-}
-fn update_neighbor(
-    c: &Connection,
-    study: &str,
-    from: &str,
-    to: &str,
-    connected: bool,
-) -> Result<()> {
-    let payload: Option<String> = c
-        .query_row(
-            "SELECT payload_json FROM mindmap_nodes WHERE id=? AND study_set_id=?",
-            params![from, study],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(payload) = payload {
-        let mut row: Value = serde_json::from_str(&payload)?;
-        let mut ids = excerpt_merge::strings(row.get("linkedNodeIDs"));
-        if connected {
-            if !ids.iter().any(|x| x == to) {
-                ids.push(to.to_owned());
-            }
-        } else {
-            ids.retain(|x| x != to);
-        }
-        let now = now_millis();
-        row["linkedNodeIDs"] = json!(ids);
-        row["updatedAt"] = json!(now);
-        c.execute(
-            "UPDATE mindmap_nodes SET updated_at=?,payload_json=? WHERE id=? AND study_set_id=?",
-            params![now, serde_json::to_string(&row)?, from, study],
-        )?;
-    }
-    Ok(())
-}
-fn insert_link(c: &Connection, study: &str, wb: &mut Workbook, a: LinkCreate) -> Result<Value> {
+fn insert_link(wb: &mut Workbook, a: LinkCreate) -> Result<Value> {
     let (i, from) = resolve_topic(wb, &a.from)?;
     let (j, to) = resolve_topic(wb, &a.to)?;
     anyhow::ensure!(
@@ -296,8 +159,6 @@ fn insert_link(c: &Connection, study: &str, wb: &mut Workbook, a: LinkCreate) ->
         "cross-link endpoints must be distinct topics on the same study sheet"
     );
     let s = &mut wb.sheets[i];
-    let src = excerpt_merge::row_key(s.find(&from).context("missing source")?).to_owned();
-    let dst = excerpt_merge::row_key(s.find(&to).context("missing target")?).to_owned();
     let color = excerpt_merge::color(&a.color)?;
     let style = if a.bidirectional {
         CrossLinkStyle::Bidirectional
@@ -328,29 +189,10 @@ fn insert_link(c: &Connection, study: &str, wb: &mut Workbook, a: LinkCreate) ->
     );
     rel.native_fields
         .insert("aexus.margin.colorIndex".into(), json!(color));
-    let row = CrossLink {
-        id: rel.id.clone(),
-        study_set_id: study.to_owned(),
-        source_node_id: src.clone(),
-        target_node_id: dst.clone(),
-        label: a.label,
-        color_index: color,
-        style,
-        control_offset: CodablePoint { x: 0.0, y: 0.0 },
-        created_at: now_millis(),
-    };
-    c.execute("INSERT INTO cross_links(id,study_set_id,source_node_id,target_node_id,payload_json) VALUES(?,?,?,?,?)",params![row.id,study,src,dst,serde_json::to_string(&row)?])?;
-    update_neighbor(c, study, &src, &dst, true)?;
-    update_neighbor(c, study, &dst, &src, true)?;
-    let merged = joined(serde_json::to_value(&rel)?, serde_json::to_value(&row)?);
-    if let Some(t) = s.find_mut(&from) {
-        update_details(t, &dst, true);
-    }
-    if let Some(t) = s.find_mut(&to) {
-        update_details(t, &src, true);
-    }
+    rel.native_fields.insert("aexus.margin.legacyLinkID".into(), json!(rel.id));
+    let result = serde_json::to_value(&rel)?;
     s.relationships.push(rel);
-    Ok(merged)
+    Ok(result)
 }
 
 fn joined(mut graph: Value, native: Value) -> Value {
@@ -457,32 +299,6 @@ fn delete(
                 .retain(|r| !same(&r.id, &r.native_fields));
         }
     }
-    if frames {
-        c.execute(
-            "DELETE FROM mindmap_frames WHERE study_set_id=? AND id=? COLLATE NOCASE",
-            params![study, id],
-        )?;
-    } else {
-        c.execute(
-            "DELETE FROM cross_links WHERE study_set_id=? AND id=? COLLATE NOCASE",
-            params![study, id],
-        )?;
-        if let (Some(src), Some(dst)) = (row["sourceNodeID"].as_str(), row["targetNodeID"].as_str())
-        {
-            let keep:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM cross_links WHERE study_set_id=?1 AND ((source_node_id=?2 AND target_node_id=?3) OR (source_node_id=?3 AND target_node_id=?2)))",params![study,src,dst],|r|r.get(0))?;
-            if !keep {
-                update_neighbor(c, study, src, dst, false)?;
-                update_neighbor(c, study, dst, src, false)?;
-                for (key, other) in [(src, dst), (dst, src)] {
-                    if let Ok((i, topic)) = resolve_topic(wb, key) {
-                        if let Some(t) = wb.sheets[i].find_mut(&topic) {
-                            update_details(t, other, false);
-                        }
-                    }
-                }
-            }
-        }
-    }
     Ok(json!({"id":id,"deleted":true}))
 }
 
@@ -545,26 +361,44 @@ pub(super) fn run(
         if listing {
             return Ok(json!(records(&tx, &id, &wb, frames)?));
         }
-        let mut value = match action {
-            GraphAction::Frame(FrameAction::Create(a)) => insert_frame(&tx, &id, &mut wb, a)?,
-            GraphAction::Link(LinkAction::Create(a)) => insert_link(&tx, &id, &mut wb, a)?,
-            GraphAction::Frame(FrameAction::Delete { id: t })
-            | GraphAction::Link(LinkAction::Delete { id: t }) => {
-                delete(&tx, &mut wb, &id, frames, &t)?
-            }
-            _ => unreachable!(),
-        };
         let revision: i64 = tx.query_row(
             "SELECT coalesce((SELECT revision FROM study_mind_maps WHERE study_set_id=?),0)",
             [&id],
             |r| r.get(0),
         )?;
-        value["revision"] = json!(aexus_core::db::write_workbook(
-            &tx,
-            &id,
-            &wb,
-            Some(revision)
-        )?);
+        let initial = (revision == 0 && !frames).then(|| wb.clone());
+        let (mut value, frame_rect) = match action {
+            GraphAction::Frame(FrameAction::Create(a)) => {
+                let (graph, rect) = insert_frame(&tx, &id, &mut wb, a)?;
+                (graph, Some(rect))
+            }
+            GraphAction::Link(LinkAction::Create(a)) => (insert_link(&mut wb, a)?, None),
+            GraphAction::Frame(FrameAction::Delete { id: t })
+            | GraphAction::Link(LinkAction::Delete { id: t }) => {
+                (delete(&tx, &mut wb, &id, frames, &t)?, None)
+            }
+            _ => unreachable!(),
+        };
+        let key = value["id"].as_str().context("Missing graph annotation ID")?;
+        let edit = match (frame_rect, del.is_some(), frames) {
+            (Some(rect), _, _) => Some(GraphAnnotationEdit::CreateFrame(key, rect)),
+            (_, true, true) => Some(GraphAnnotationEdit::DeleteFrame(key)),
+            (_, true, false) => Some(GraphAnnotationEdit::DeleteLink(key)),
+            _ => None,
+        };
+        let next = aexus_core::db::write_graph_workbook(
+            &tx, &id, &wb, Some(revision), initial.as_ref(), edit,
+        )?;
+        if del.is_none() {
+            let table = if frames { "mindmap_frames" } else { "cross_links" };
+            let raw: String = tx.query_row(
+                &format!("SELECT payload_json FROM {table} WHERE study_set_id=? AND id=?"),
+                params![id, key],
+                |r| r.get(0),
+            )?;
+            value = joined(value, serde_json::from_str(&raw)?);
+        }
+        value["revision"] = json!(next);
         tx.commit()?;
         Ok(value)
     })?;

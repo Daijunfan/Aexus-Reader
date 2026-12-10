@@ -1,5 +1,5 @@
 mod records;
-use crate::AexusDatabase;
+use crate::{AexusDatabase, ThemePreset};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,7 @@ enum Rule {
     UrlTemplate,
 }
 macro_rules! catalog {
-    ($(($key:literal,$storage:literal,$category:literal,$default:literal,$description:literal,$rule:expr)),+ $(,)?) => {
+    ($(($key:literal,$storage:literal,$category:literal,$default:expr,$description:literal,$rule:expr)),+ $(,)?) => {
         impl PreferenceCatalog {
             pub const ALL: &'static [PreferenceDef] = &[
                 $(PreferenceDef{key:$key,category:$category,default_value:$default,description:$description}),+
@@ -37,7 +37,7 @@ macro_rules! catalog {
 }
 // Public keys and the original v3 storage keys must both address the same setting.
 catalog! {
-    ("theme", "theme_preset", "theme", "lightWhite", "Global reading theme preset", Rule::Choice(&["lightWhite", "warmParchment", "softGray", "darkBlack", "eyeCareGreen"])),
+    ("theme", "theme_preset", "theme", ThemePreset::DEFAULT.as_str(), "Global reading theme preset", Rule::Choice(ThemePreset::KEYS)),
     ("history.auto-versions", "history.auto_versions", "history", "false", "Auto snapshot versions on idle/leave", Rule::Bool),
     ("reader.extended-note-mode", "reader.extended_note_mode", "reader", "embedded", "Extended note layout mode", Rule::Choice(&["embedded", "margin"])),
     ("reader.extended-note-margin-width", "reader.extended_note_margin_width", "reader", "0", "Extended note margin column width in points", Rule::Number(0.000, 4096.000)),
@@ -115,6 +115,11 @@ impl PreferenceCatalog {
             "invalid preference text"
         );
         match key {
+            "theme" => {
+                return ThemePreset::from_str_loose(value)
+                    .map(|preset| preset.as_str().to_owned())
+                    .context("invalid theme preset");
+            }
             "language" => {
                 let locale = value.replace('_', "-").to_ascii_lowercase();
                 if locale == "en" || locale.starts_with("en-") {
@@ -124,12 +129,6 @@ impl PreferenceCatalog {
                     return Ok("zh-CN".into());
                 }
                 bail!("unsupported interface language {value}");
-            }
-            "theme" => {
-                return Ok(crate::models::ThemePreset::from_str_loose(value)
-                    .context("invalid theme preset")?
-                    .as_str()
-                    .into())
             }
             "review.algorithm" => {
                 return Ok(aexus_review::ReviewAlgorithm::from_str_opt(value)

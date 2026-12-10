@@ -15,7 +15,7 @@ export const REVIEW_SCENES=[
 
 async function exportPanel(c:SceneContext,studyID:string,pickDeck:boolean) {
   const config=await c.region("exportConfiguration","[data-review-surface=export] [data-review-export-config=md]");
-  if(config.querySelector<HTMLSelectElement>("fieldset > label select")?.value!==studyID)
+  if(config.querySelector<HTMLSelectElement>("select[data-review-export-study]")?.value!==studyID)
     throw new Error("The export configuration belongs to a different study set");
   if(!pickDeck) {
     const hierarchy=Array.from(config.querySelectorAll("select")).find(control=>control.value==="headingsAndBullets");
@@ -55,7 +55,7 @@ export async function reviewScene(c:SceneContext) {
   };
   const editCard=scene==="review-edit-card"?(await api.listFlashcards(route.studySetId,false))[0]:undefined;
   if(scene==="review-edit-card" && !editCard) throw new Error("Editing a card requires a populated deck");
-  const panel=panels[scene],tab=editCard?"cramAllStage":panel?"deckHome":scene==="review-stats"?"statsHeatmap":"dueStage";
+  const panel=panels[scene],tab=editCard?"cramAllStage":panel?.[0]==="filter"?"dueStage":panel?"deckHome":scene==="review-stats"?"statsHeatmap":"dueStage";
   const back=["review-back","review-card","review-source-card","library-review-session"].includes(scene);
   const drawer=scene==="review-card"?"originalBookPDF":scene==="review-source-card"?"sourceCard":"closed";
   await c.wait(()=>Number(c.host.dataset.reviewRead)>0,"initial review read");
@@ -76,25 +76,36 @@ export async function reviewScene(c:SceneContext) {
     throw new Error("The live review stage did not acknowledge this snapshot state");
   await c.region("reviewStage",'[data-review-page="'+tab+'"]');
   if(tab==="statsHeatmap") {
-    await c.region("reviewStatistics",".rv-workbench .rv-stats");
-    await c.region("reviewHeatmap",".rv-workbench .rv-heat");
+    await c.region("reviewStatistics",".rv-analytics .rv-kpis");
+    await c.region("reviewHeatmap",".rv-analytics .rv-calendar");
+    await c.wait(()=>c.host.querySelectorAll("[data-review-day]").length===371 && c.host.querySelectorAll("[data-review-forecast-day]").length===14,"complete review calendar and forecast");
   }else if(tab==="dueStage"||tab==="cramAllStage"){
     const card=await c.region("flashcardCard",".rv-paper");
     if(!receipt.cardID || card.dataset.cardId!==receipt.cardID)throw new Error("The due card did not render");
-    await c.wait(()=>!!card.querySelector(".rv-question")?.textContent?.trim() || !!card.querySelector("h2")?.textContent?.trim(),"card question");
-    await c.wait(()=>c.host.querySelectorAll(".rv-ratings button:not(:disabled)").length===4,"four scheduling previews");
+    await c.wait(()=>!!card.querySelector(".rv-question,.rv-answer")?.textContent?.trim() || !!card.querySelector("h2")?.textContent?.trim(),"card question");
+    if(back) await c.wait(()=>c.host.querySelectorAll(".rv-ratings button:not(:disabled)").length===4,"four scheduling previews after reveal");
+    else {
+      await c.region("reviewShowAnswer","[data-review-show-answer]");
+      if(c.host.querySelector(".rv-ratings"))throw new Error("A hidden answer must not expose rating controls");
+    }
     await c.wait(()=>c.button(["翻转卡片","Flip card"])?.getAttribute("aria-pressed")===String(back),"requested card side");
-  }else await c.region("reviewDeckList",".rv-deck-line");
+  }else await c.region("reviewDeckList",".rv-deck-grid");
 
   if(drawer!=="closed"){
-    await c.region("reviewSource",".rv-source");
+    const source=await c.region("reviewSource",".rv-source");
+    if(!receipt.cardID||source.dataset.sourceCard!==receipt.cardID)
+      throw new Error("The source drawer belongs to a different review card");
     if(drawer==="originalBookPDF") {
       const img=await c.wait(()=>{
         const image=c.host.querySelector<HTMLImageElement>(".rv-source-page .rv-pdf img");
         return decoded(image)?image:null;
       },"decoded review source PDF");
       c.register("reviewSourcePage",img);
-    }else await c.wait(()=>c.element(".rv-source-card")?.textContent?.trim(),"source card content");
+    }else await c.wait(()=>{
+      const article=source.querySelector<HTMLElement>('.rv-source-card[data-source-ready="true"]');
+      if(!article||!article.textContent?.trim()||source.dataset.sourceCard!==receipt.cardID)return false;
+      return !article.querySelector("[data-source-image-pending]")&&Array.from(article.querySelectorAll("img")).every(image=>decoded(image));
+    },"loaded source card content and decoded images");
   }
   if(panel){
     const [key,labels]=panel;
@@ -115,7 +126,7 @@ export async function reviewScene(c:SceneContext) {
     }
     await c.region("snapshotSurface",'[data-review-surface="'+key+'"]');
     const content=["generate","newCard","rename"].includes(key)?'form[data-review-deck-action="'+key+'"]':key==="stats"?".rv-stats dd":key==="edit"?"[data-review-surface=edit] form[data-card-id] textarea":
-      key==="deck"?"[data-review-surface=deck] .rv-row":'[data-review-surface="'+key+'"] select';
+      key==="settings"?'[data-review-surface=settings] button[data-review-setting="algorithm.fsrs"]':key==="filter"?'[data-review-surface=filter] .rv-filter-list button[data-control-id="review.filter.due"]':key==="deck"?"[data-review-surface=deck] .rv-row":'[data-review-surface="'+key+'"] select';
     await c.region("reviewPanelContent",content);
   }
   return {activeReviewDeckID:studySetID};

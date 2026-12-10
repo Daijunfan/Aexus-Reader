@@ -375,6 +375,8 @@ pub fn apply_active_restore(
             copy_table(&src, &tx, t, g)?;
         }
         settings(&src, &tx, g)?;
+        crate::db::projected_root::repair(&tx, None, first_imported_fts)?;
+        crate::db::page_titles::repair(&tx, first_imported_fts)?;
         if exists(&tx,"margin_fts")? {
             tx.execute("INSERT INTO margin_fts(entity_kind,entity_id,study_set_id,document_id,page_index,title,body,tags) SELECT entity_kind,entity_id,study_set_id,document_id,page_index,title,body,tags FROM aexus_fts WHERE rowid>?",[first_imported_fts])?;
             tx.execute("INSERT OR REPLACE INTO app_kv(key,value) VALUES('migration.swift-v3-index-v1','1')",[])?;
@@ -395,9 +397,7 @@ pub fn apply_active_restore(
         tx.commit()?;
         Ok(())
     });
-    if let Err(e) = result {
-        return Err(e);
-    }
+    result?;
     let _retained = stage.keep();
     drop(src);
     // Remove only the private staging database. Assets are already durable at their final paths.

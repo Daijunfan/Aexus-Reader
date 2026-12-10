@@ -9,6 +9,17 @@ pub(super) fn row_id(topic: &Topic) -> &str {
     topic.extras.get(LEGACY_ID).and_then(Value::as_str).unwrap_or(&topic.id)
 }
 
+/// Callers have already resolved a canonical ID; foreign aliases cannot redirect a write.
+pub(super) fn exact_topic_mut<'a>(sheet: &'a mut Sheet, id: &str) -> Option<&'a mut Topic> {
+    let mut pending = vec![&mut sheet.root];
+    pending.extend(&mut sheet.floating);
+    while let Some(topic) = pending.pop() {
+        if topic.id == id { return Some(topic); }
+        pending.extend(&mut topic.children);
+    }
+    None
+}
+
 fn linked_topic(book: &Workbook, ex: &Excerpt) -> Option<(usize,String)> {
     let mut by_source = None;
     for (index,sheet) in book.sheets.iter().enumerate() {
@@ -56,31 +67,8 @@ pub(super) fn path_to<'a>(sheet: &'a Sheet, id: &str) -> Result<Vec<(&'a Topic,u
 }
 
 pub(super) fn project_node(conn:&Connection, study:&str, topic:&Topic, parent:Option<&str>, owner:Option<&str>, order:usize, time:f64) -> Result<Value> {
-    let id=row_id(topic);
-    let existing:Option<(String,String)>=conn.query_row("SELECT study_set_id,payload_json FROM mindmap_nodes WHERE id=?",
-        [id],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
-    if let Some((scope,raw))=existing {
-        anyhow::ensure!(scope==study,"node belongs to another study set");
-        return Ok(serde_json::from_str(&raw)?);
-    }
-    let pos=topic.position.as_ref();
-    let x=pos.map_or(if parent.is_none(){80.}else{370.},|p|p.x);
-    let y=pos.map_or(140.+116.*order as f64,|p|p.y);
-    let mut row=json!({"id":id,"studySetID":study,"parentID":parent,"childMindMapOwnerID":owner,"hasChildMindMap":false,
-        "title":topic.title,"bodyText":topic.notes,"excerptID":topic.excerpt_id(),"mergedExcerptIDs":[],
-        "documentID":topic.document_id(),"pageIndex":topic.page_index(),"comments":[],"tags":topic.labels,
-        "colorIndex":topic.color_index().unwrap_or(0),"x":x,"y":y,"width":236.0,"height":92.0,
-        "isCollapsed":topic.collapsed,"sortOrder":order,"linkedNodeIDs":[],"createdAt":time,"updatedAt":time});
-    if let Some(details)=topic.extras.get(DETAILS).and_then(Value::as_object) {
-        row.as_object_mut().expect("literal object").extend(details.clone());
-    }
-    row["id"]=json!(id);
-    row["studySetID"]=json!(study);
-    conn.execute("INSERT INTO mindmap_nodes(id,study_set_id,parent_id,sort_order,x,y,width,height,updated_at,payload_json)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![id,study,row["parentID"].as_str(),row["sortOrder"].as_i64().unwrap_or(order as i64),
-            row["x"].as_f64().unwrap_or(x),row["y"].as_f64().unwrap_or(y),row["width"].as_f64().unwrap_or(236.),
-            row["height"].as_f64().unwrap_or(92.),time,serde_json::to_string(&row)?])?;
-    Ok(row)
+    use super::node_projection::{NodeProjection, WriteMode};
+    NodeProjection::new(conn, study, WriteMode::Ordinary).node(topic, parent, owner, order, time)
 }
 
 fn card_title(ex:&Excerpt) -> String {
@@ -167,7 +155,7 @@ impl AexusDatabase {
                 detail=project_node(conn,&study.id,node,parent,owner,order,time)?;
                 parent=Some(row_id(node));
             }
-            let node=sheet.find_mut(&target).context("linked card was removed")?;
+            let node=exact_topic_mut(sheet,&target).context("linked card was removed")?;
             let node_key=row_id(node).to_owned();
             let block=CommentBlock{id:uuid::Uuid::new_v4().to_string().to_uppercase(),kind,content:content.to_owned(),
                 image_path:image_path.map(str::to_owned),drawing_strokes:Vec::new(),created_at:time};

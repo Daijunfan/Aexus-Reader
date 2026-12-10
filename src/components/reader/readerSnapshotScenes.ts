@@ -1,4 +1,5 @@
 import { epubViewport } from "./epubPagination";
+import { excerptContent } from "./ReaderExcerptMenuActions";
 import { api } from "../../api/tauri";
 import type { AexusDocument, PageAnnotation } from "../../types/aexus";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -44,7 +45,7 @@ async function prepareInk(c:SceneContext,doc:AexusDocument,scope:string){
   }else if(c.req.args.scene.endsWith("-visible"))c.register("readerAnnotation",actual);
   else{
     await navigator(c,3);
-    await c.region("snapshotSurface",".ar-reader-nav .ar-nav-line");
+    await c.region("snapshotSurface",".ar-reader-nav .ar-annotation-row[data-annotation-id]");
   }
 }
 
@@ -61,7 +62,7 @@ async function showSelectedExcerpt(c:SceneContext,doc:AexusDocument,scope:string
   const marker=await c.wait(()=>c.host.querySelector<HTMLButtonElement>('button[data-excerpt-id="'+CSS.escape(source.id)+'"]'),"real excerpt geometry");
   marker.scrollIntoView({block:"center"});await c.wait(()=>onScreen(marker),"visible excerpt geometry");
   marker.click();const bar=await c.region("snapshotSurface",".ar-excerpt-hud");
-  if(!bar.querySelector("blockquote")?.textContent?.includes(source.text))throw new Error("The excerpt toolbar did not bind its source");
+  if(bar.querySelector("blockquote")?.textContent!==excerptContent(source))throw new Error("The excerpt toolbar did not bind its source");
   const active=await c.wait(()=>Array.from(c.host.querySelectorAll<HTMLButtonElement>('button[data-excerpt-id="'+CSS.escape(source.id)+'"]')).find(onScreen),"active excerpt geometry");
   c.register("pdfSelectionAnchor",active);
   return bar;
@@ -82,9 +83,12 @@ async function preparePen(c:SceneContext,reader:HTMLElement,kind:string){
   else{
     const dismiss=box.querySelector<HTMLButtonElement>(".ar-pen-panel header button:last-child");if(dismiss){dismiss.click();await c.wait(()=>!box.querySelector(".ar-pen-panel"),"closed initial pen panel");}
     if(kind!=="left"&&kind!=="capsule"){
-      if(kind==="overview"||side||kind==="dock"){
+      if(kind==="overview"||side||kind==="dock"||kind==="rules"){
         await clickControl(c,box,'[data-pen-action="overview"]');
         if(kind!=="overview")await clickControl(c,box,'[data-pen-link="'+kind+'"]');
+      }else if(kind.endsWith("Width") && box.dataset.compact!=="true"){
+        const preset=await c.wait(()=>box.querySelector<HTMLButtonElement>("[data-pen-width]"),"inline stroke preset");
+        preset.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}));
       }else await clickControl(c,box,'[data-pen-action="'+(kind.endsWith("Width")?"width":kind)+'"]');
       const panel=await c.wait(()=>Array.from(box.querySelectorAll<HTMLElement>('[data-pen-panel="'+kind+'"]')).find(onScreen),"active pen panel");
       const content=kind==="brush"?panel.querySelectorAll(".ar-swatches button").length===16:kind==="rules"?panel.querySelectorAll("input[type=checkbox]").length>=3:
@@ -105,7 +109,7 @@ async function preparePagination(c:SceneContext,reader:HTMLElement,spread:boolea
   const leaves=await c.wait(()=>{
     const flow=reader.querySelector<HTMLElement>(".ar-epub-flow");if(!flow||Number(flow.dataset.epubLeaves)<1)return false;
     const a=flow.querySelector<HTMLElement>('[data-epub-leaf="0"]'),b=flow.querySelector<HTMLElement>('[data-epub-leaf="1"]'),article=flow.querySelector("article");
-    if(!onScreen(a)||!onScreen(b)||!article||Math.abs(a.getBoundingClientRect().right-b.getBoundingClientRect().left)>2)return false;
+    if(!onScreen(a)||!onScreen(b)||!article||Math.abs(b.getBoundingClientRect().left-a.getBoundingClientRect().right-(port.clientWidth>600?16:10))>.5)return false;
     const walker=document.createTreeWalker(article,NodeFilter.SHOW_TEXT),range=document.createRange(),parts:DOMRect[]=[];
     while(walker.nextNode()){if(!walker.currentNode.textContent?.trim())continue;range.selectNodeContents(walker.currentNode);parts.push(...Array.from(range.getClientRects()));}
     article.querySelectorAll("img").forEach(img=>parts.push(img.getBoundingClientRect()));
@@ -144,13 +148,23 @@ export async function prepareReaderScene(c:SceneContext):Promise<Record<string,u
     await c.click(["阅读显示","Reader display"],reader);await c.click(["组合虚拟 PDF","Assemble virtual PDF"],reader);
     const panel=await c.region("snapshotSurface",".ar-virtual-pages");
     const total=Math.min(3,doc.pageCount);for(let i=0;i<total;i++){
-      await c.click(["加入","Add page"],panel);await c.wait(()=>panel.querySelectorAll("ol li").length===i+1,"source page selection");
+      await c.click(["加入清单","Add to list"],panel);await c.wait(()=>panel.querySelectorAll("ol li").length===i+1,"source page selection");
     }
     c.register("virtualPageSelection",panel.querySelector("ol")!);
   }else if(scene.endsWith("excerpt-bar")||scene==="study-excerpt-palette"||scene==="reader-excerpt-overflow-panel"){
     const bar=await showSelectedExcerpt(c,doc,scope);
     if(scene==="study-excerpt-palette"){await clickControl(c,bar,'[data-excerpt-action="palette"]');const colors=await c.region("excerptPalette","[data-excerpt-palette=true]");if(colors.querySelectorAll("button").length!==16)throw new Error("Full excerpt palette unavailable");}
-    if(scene==="reader-excerpt-overflow-panel"){await clickControl(c,bar,'[data-excerpt-action="overflow"]');const more=await c.region("excerptMore","[data-excerpt-overflow=true]");if(!c.button(["复制","Copy"],more)||!c.button(["删除","Delete"],more))throw new Error("Excerpt actions unavailable");}
+    if(scene==="reader-excerpt-overflow-panel"){
+      await clickControl(c,bar,'[data-excerpt-action="overflow"]');
+      const more=await c.wait(()=>{
+        const id=bar.querySelector('[data-excerpt-action="overflow"]')?.getAttribute("aria-controls");
+        const panel=id?document.getElementById(id):null;
+        return panel?.dataset.excerptOverflow==="true"&&onScreen(panel)?panel:false;
+      },"real excerpt overflow");
+      c.register("excerptMore",more);
+      for(const action of ["cloze","contents","recognize","delete","clear"])
+        if(!more.querySelector('[data-excerpt-menu-action="'+action+'"]'))throw new Error("Excerpt action unavailable: "+action);
+    }
   }
   else if(scene.endsWith("page-jump-panel")){
     await c.click(["页码或百分比跳转","Go to page or percentage"],reader);

@@ -31,20 +31,42 @@ export function fixedBoundaryRect(boundary:Boundary):CodableRect|undefined {
   if(typeof x==="number"&&typeof y==="number"&&typeof width==="number"&&typeof height==="number"&&[x,y,width,height].every(Number.isFinite)&&width>0&&height>0)return {x,y,width,height};
 }
 
-export function removeBranches(sheet:Sheet, ids:string[]) {
-  const removed = new Set<string>();
-  const selected = new Set(ids.filter(id=>id!==sheet.root.id));
-  for (const {topic,parent} of entries(sheet)) {
-    if (selected.has(topic.id) || (parent && removed.has(parent.id))) {
-      removed.add(topic.id);
-      const siblings = parent?.children ?? sheet.floating;
-      const index = siblings.findIndex(t=>t.id===topic.id);
-      if(index>=0) siblings.splice(index,1);
+/** Canonical IDs take precedence over unique foreign and legacy annotation references. */
+export function topicReferences(rows: Entry[]) {
+  const refs = new Map<string, string | null>();
+  for (const {topic} of rows) {
+    for (const alias of [topic.foreignID, topic.extras["aexus.margin.legacyNodeID"]]) {
+      if (typeof alias !== "string" || !alias) continue;
+      const found = refs.get(alias);
+      refs.set(alias, found === undefined || found === topic.id ? topic.id : null);
     }
   }
-  sheet.boundaries = sheet.boundaries.map(b=>({...b,topics:b.topics.filter(t=>!removed.has(t))})).filter(b=>b.topics.length||!!fixedBoundaryRect(b));
-  sheet.summaries = sheet.summaries.map(s=>({...s,topics:s.topics.filter(t=>!removed.has(t))})).filter(s=>s.topics.length);
-  sheet.relationships = sheet.relationships.filter(r=>!removed.has(r.source)&&!removed.has(r.target));
+  for (const {topic} of rows) refs.set(topic.id, topic.id);
+  return refs;
+}
+
+export function removeBranches(sheet:Sheet, ids:string[], rows=entries(sheet), check?:(node:Topic)=>void) {
+  const selected = new Set(ids.filter(id => id !== sheet.root.id)), removed = new Set<string>();
+  const families = new Map<Topic[],Set<string>>();
+  for (const {topic,parent} of rows) {
+    if (!selected.has(topic.id) && !(parent && removed.has(parent.id))) continue;
+    check?.(topic);
+    removed.add(topic.id);
+    const siblings = parent?.children ?? sheet.floating;
+    const drop = families.get(siblings) ?? new Set<string>();
+    drop.add(topic.id);
+    families.set(siblings,drop);
+  }
+  for (const [siblings,drop] of families) {
+    let count = 0;
+    for (const topic of siblings) if (!drop.delete(topic.id)) siblings[count++] = topic;
+    siblings.length = count;
+  }
+  if (!sheet.boundaries.length && !sheet.summaries.length && !sheet.relationships.length) return;
+  const refs = topicReferences(rows), keep = (id:string) => !removed.has(refs.get(id) ?? id);
+  sheet.boundaries = sheet.boundaries.map(b=>({...b,topics:b.topics.filter(keep)})).filter(b=>b.topics.length||!!fixedBoundaryRect(b));
+  sheet.summaries = sheet.summaries.map(s=>({...s,topics:s.topics.filter(keep)})).filter(s=>s.topics.length);
+  sheet.relationships = sheet.relationships.filter(r=>keep(r.source)&&keep(r.target));
 }
 
 export function moveTopic(sheet:Sheet, id:string, target:string) {

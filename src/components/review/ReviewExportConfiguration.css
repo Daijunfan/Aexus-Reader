@@ -1,0 +1,69 @@
+.rv-shade > .rv-panel[data-review-surface=export] {
+  width:min(560px,calc(100vw - 24px));max-height:min(760px,calc(100dvh - 40px));
+  padding:16px;gap:0;overflow:hidden;border-radius:10px;background:var(--card-bg);
+}
+.rv-export-config {display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0;font-size:12px;line-height:1.25}
+.rv-export-config > .rv-export-header {display:flex;align-items:center;justify-content:flex-start;gap:10px;flex:none}
+.rv-export-heading-icon {display:flex;align-items:center;justify-content:center;width:24px;height:24px;flex:none;border-radius:6px;background:var(--selection-fill);color:var(--accent)}
+.rv-export-header > div {flex:1;min-width:0}
+.rv-export-header h2 {margin:0 0 2px;font-size:13px;line-height:16px;font-weight:600;color:var(--primary-text)}
+.rv-export-config label.rv-export-study {display:flex;flex-direction:row;align-items:center;gap:0;font-size:11px;line-height:13px;color:var(--secondary-text);min-width:0}
+.rv-export-study > span {flex:none}
+.rv-export-config .rv-export-study select {appearance:none;-webkit-appearance:none;min-width:0;max-width:100%;border:0;padding:0;background:none;border-radius:2px;color:inherit;font:inherit;text-overflow:ellipsis;cursor:pointer}
+.rv-export-config .rv-export-study select option {background:var(--card-bg);color:var(--primary-text)}
+.rv-workspace .rv-export-close {width:24px;height:24px;flex:none;padding:0;border-radius:6px;color:var(--muted-text)}
+.rv-export-divider {height:.5px;flex:none;width:100%;margin:0;border:0;background:var(--divider)}
+.rv-panel .rv-export-config > fieldset {display:flex;flex-direction:column;gap:12px;min-height:0;min-width:0;flex:1}
+.rv-export-scroll {display:flex;flex-direction:column;gap:12px;min-height:0;overflow:auto;overscroll-behavior:contain}
+.rv-export-formats {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;flex:none}
+.rv-workspace .rv-export-formats button {height:34px;min-width:0;justify-content:flex-start;gap:8px;padding:0 10px;border:.5px solid var(--card-border);border-radius:6px;background:var(--subtle-surface);color:var(--primary-text);font-size:12px;line-height:15px;font-weight:500;text-align:start;transition:background .12s,transform .12s}
+.rv-workspace .rv-export-formats button > span:not(.rv-export-format-icon) {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rv-export-format-icon {display:flex;align-items:center;justify-content:center;width:18px;height:18px;flex:none;color:var(--secondary-text)}
+.rv-export-format-check {margin-inline-start:auto;flex:none;color:var(--accent)}
+.rv-workspace .rv-export-formats button[aria-pressed=true] {background:var(--selection-fill);border-color:var(--accent);box-shadow:inset 0 0 0 .5px var(--accent);color:var(--primary-text);font-weight:600}
+.rv-workspace .rv-export-formats button[aria-pressed=true] .rv-export-format-icon {color:var(--accent)}
+.rv-workspace .rv-export-formats button:hover:enabled {background:color-mix(in srgb,var(--hover-fill) 40%,var(--subtle-surface))}
+.rv-workspace .rv-export-formats button[aria-pressed=true]:hover:enabled {background:var(--selection-fill);filter:brightness(1.04)}
+.rv-workspace .rv-export-formats button:active:enabled {transform:scale(.985)}
+.rv-export-settings {display:flex;flex-direction:column;gap:8px;padding:12px;flex:none;border:.5px solid var(--card-border);border-radius:10px;background:var(--subtle-surface)}
+.rv-export-settings > h3 {margin:0;color:var(--muted-text);font-size:11px;line-height:13px;font-weight:600}
+.rv-export-config label.rv-export-row {display:flex;flex-direction:row;align-items:center;gap:8px;min-width:0;font-size:11.5px;line-height:14px;font-weight:500;color:var(--secondary-text)}
+.rv-export-row > span:first-child {flex:none}
+.rv-export-select {position:relative;min-width:0;flex:1}
+.rv-export-config .rv-export-select select {appearance:none;-webkit-appearance:none;width:100%;height:26px;min-width:0;padding:0 24px 0 8px;border:.5px solid var(--card-border);border-radius:6px;background:var(--subtle-surface);color:var(--primary-text);font:inherit;cursor:pointer}
+.rv-export-select > svg {position:absolute;right:8px;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--muted-text)}
+.rv-export-config label.rv-export-check {display:flex;flex-direction:row;align-items:center;gap:8px;min-height:17px;padding:1px 0;margin:0;border-radius:5px;color:var(--primary-text);font-size:12px;line-height:15px;transition:background .12s,transform .12s}
+.rv-export-check:has(input:enabled) {cursor:pointer}
+.rv-export-check:has(input:enabled):hover {background:var(--hover-fill)}
+.rv-export-check:has(input:enabled):active {transform:scale(.99)}
+.rv-export-check:has(input:disabled) {opacity:.48}
+.rv-export-check > span:first-child {position:relative;width:15px;height:15px;flex:none}
+.rv-export-config .rv-export-check input[type=checkbox] {appearance:none;-webkit-appearance:none;width:15px;height:15px;display:block;margin:0;padding:0;border:1px solid color-mix(in srgb,var(--muted-text) calc(45% + var(--is-dark) * 17%),transparent);border-radius:4px;background:var(--window-bg);cursor:pointer}
+.rv-export-config .rv-export-check input[type=checkbox]:checked {background:var(--accent);border-color:var(--accent)}
+.rv-export-check input + svg {display:none;position:absolute;inset:0;margin:auto;color:var(--on-accent);pointer-events:none}
+.rv-export-check input:checked + svg {display:block}
+.rv-export-check > span:last-child {min-width:0}
+.rv-export-config .rv-export-footer {display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none}
+.rv-workspace .rv-export-footer button {height:29px;min-width:0;gap:6px;border:.5px solid var(--card-border);border-radius:6px;padding:0 10px;font-size:11.5px;line-height:14px;font-weight:500;transition:background .12s,transform .12s}
+.rv-workspace .rv-export-footer .rv-primary {margin-inline-start:auto;align-self:auto;padding-inline:16px;border-color:var(--accent);background:var(--accent);color:var(--on-accent);font-size:12px;font-weight:600}
+.rv-workspace .rv-export-footer .rv-primary:hover:enabled {background:var(--accent);filter:brightness(1.04)}
+.rv-workspace .rv-export-footer button:active:enabled {transform:scale(.97)}
+.rv-export-decks {position:relative;display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;justify-self:start}
+.rv-export-deck-label {flex:none;color:var(--secondary-text);font-size:11.5px;font-weight:500}
+.rv-workspace .rv-export-decks > button {min-width:0;padding:5px 8px;gap:6px;border:.5px solid var(--card-border);background:var(--card-bg);font-size:11.5px;font-weight:500}
+.rv-export-decks > button > svg {color:var(--muted-text)}
+.rv-export-decks [role=listbox] {position:fixed;z-index:2;display:grid;gap:4px;width:max-content;min-width:min(180px,calc(100vw - 16px));max-width:calc(100vw - 16px);overflow:auto;overscroll-behavior:contain;padding:8px;border:.5px solid var(--divider);border-radius:8px;background:var(--floating-bar-bg);box-shadow:var(--shadow-popover)}
+.rv-export-decks [role=listbox] > hr {height:.5px;min-height:.5px;width:100%;border:0;margin:2px 0;background:var(--divider)}
+.rv-workspace .rv-export-decks [role=option] {justify-content:space-between;gap:8px;min-width:0;padding:5px 8px;border-radius:5px;font-size:12px;line-height:1.2;font-weight:500}
+.rv-export-decks > button > span,.rv-export-decks [role=option] > span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rv-workspace .rv-export-decks [role=option][aria-selected=true] {color:var(--accent);background:var(--selection-fill);font-weight:600}
+.rv-export-config output {overflow-wrap:anywhere}
+@media (max-width:580px) {
+  .rv-shade > .rv-panel[data-review-surface=export] {padding:12px}
+  .rv-export-formats {grid-template-columns:1fr}
+  .rv-export-header h2 {font-size:12px}
+  .rv-export-config label.rv-export-study {flex-wrap:wrap}
+}
+@media (prefers-reduced-motion:reduce) {
+  .rv-workspace .rv-export-formats button,.rv-workspace .rv-export-footer button,.rv-export-config label.rv-export-check {transition:none}
+}

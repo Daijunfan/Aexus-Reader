@@ -61,8 +61,10 @@ fn pixels(svg: &str, scale: f32, opaque: bool) -> Result<(Vec<u8>, u32, u32, f32
         scale.is_finite() && scale > 0.0,
         "Export scale must be finite and positive"
     );
-    let mut options = usvg::Options::default();
-    options.languages = vec!["zh-CN".into(), "zh".into(), "en".into()];
+    let mut options = usvg::Options {
+        languages: vec!["zh-CN".into(), "zh".into(), "en".into()],
+        ..Default::default()
+    };
     // The workbook exporter embeds assets as data URLs. There is no base
     // directory for resolving filesystem links in this in-memory document.
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
@@ -166,10 +168,8 @@ fn append_pdf_page(
     pages: lopdf::ObjectId,
     rgb: Vec<u8>,
     alpha: Option<Vec<u8>>,
-    width: u32,
-    height: u32,
-    page_width: f32,
-    page_height: f32,
+    (width, height): (u32, u32),
+    (page_width, page_height): (f32, f32),
 ) -> Result<lopdf::ObjectId> {
     // A page's default coordinate system is limited to 14,400 × 14,400.
     // PDF 1.6 UserUnit preserves the full physical size for larger maps.
@@ -226,7 +226,7 @@ pub(super) fn render_pdf<'a>(
             .any(|p| p[3] != 255)
             .then(|| Vec::with_capacity(rgba.len() / 4));
         pack_rgb(&mut rgba, alpha.as_mut());
-        let id = append_pdf_page(&mut doc, pages, rgba, alpha, width, height, w, h)?;
+        let id = append_pdf_page(&mut doc, pages, rgba, alpha, (width, height), (w, h))?;
         kids.push(id.into());
     }
     ensure!(!kids.is_empty(), "empty PDF workbook");

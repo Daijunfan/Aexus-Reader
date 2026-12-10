@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
+import { isRetryablePdfSelectionError } from "../../api/pdfSelection";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument, CodableRect, Excerpt } from "../../types/aexus";
 
@@ -9,6 +10,8 @@ export interface PdfSelectionLines {
   error?: string;
 }
 const ready:PdfSelectionLines={status:"ready"},loading:PdfSelectionLines={status:"loading"};
+// Three retries span a brief queue overload without replaying admitted native work.
+const selectionRetryDelaysMs = [250, 1000, 4000] as const;
 
 export function pdfPageSource(doc:AexusDocument,index:number) {
   const occurrence=doc.filePath?undefined:doc.virtualPDF?.pages[index];
@@ -30,18 +33,30 @@ export function usePdfSelectionLines(doc:AexusDocument,page:number,study:string,
   const key=inputs.length?JSON.stringify([db,study,doc.id,page,doc.filePath,doc.fileSize,doc.virtualPDF?.pages[page]?.id,
     sourceId,sourcePage,generation,inputs]):"";
   const flight=useRef<{key:string;promise:Promise<CodableRect[][]>}|null>(null);
+  const currentKey=useRef(key);
+  const report=useRef(onError);
   const [resolved,setResolved]=useState<{key:string;value:PdfSelectionLines}|null>(null);
+  // An abandoned concurrent render must not invalidate the committed page request.
+  useLayoutEffect(()=>{
+    currentKey.current=key;
+    report.current=onError;
+  },[key,onError]);
   useEffect(()=>{
     if(!key)return;
     let current=true;
+    let retry=0;
+    let retryTimer:number|undefined;
+    const ownsRequest=()=>current && currentKey.current===key;
     const rects=inputs.flatMap(e=>e.rects);
+    setResolved({key,value:loading});
     async function load() {
+      if(!ownsRequest())return;
       let request:typeof flight.current=null;
       try {
         request=flight.current?.key===key?flight.current:{key,promise:api.getPdfSelectionLines(sourceId,sourcePage,rects)};
         flight.current=request;
         const groups=await request.promise;
-        if(!current)return;
+        if(!ownsRequest())return;
         if(!Array.isArray(groups)||groups.length!==rects.length)throw new Error("Incomplete PDF selection line response");
         const byExcerpt=new Map<string,CodableRect[]>();let offset=0;
         for(const item of inputs){
@@ -57,17 +72,29 @@ export function usePdfSelectionLines(doc:AexusDocument,page:number,study:string,
         }
         setResolved({key,value:{status:"ready",byExcerpt}});
       }catch(reason){
-        if(current){
-          const error=reason instanceof Error?reason.message:String(reason);
-          setResolved({key,value:{status:"error",error}});onError(reason);
+        if(!ownsRequest())return;
+        const delay=selectionRetryDelaysMs[retry];
+        if(isRetryablePdfSelectionError(reason) && delay!==undefined){
+          retry+=1;
+          retryTimer=window.setTimeout(()=>{
+            retryTimer=undefined;
+            void load();
+          },delay);
+          return;
         }
+        const error=reason instanceof Error?reason.message:String(reason);
+        setResolved({key,value:{status:"error",error}});
+        report.current(reason);
       }finally{
         if(flight.current===request)flight.current=null;
       }
     }
     void load();
-    return ()=>{current=false;};
-  },[key,onError]);
+    return ()=>{
+      current=false;
+      if(retryTimer!==undefined)window.clearTimeout(retryTimer);
+    };
+  },[key]);
   if(doc.format!=="pdf")return ready;
   if(!active)return loading;
   if(!key)return ready;

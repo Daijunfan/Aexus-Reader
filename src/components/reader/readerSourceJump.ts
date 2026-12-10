@@ -1,5 +1,5 @@
 import type { AexusDocument, CodableRect, Excerpt } from "../../types/aexus";
-import { readerFrame } from "./readerLiveControls";
+import { readerFrame } from "./readerFrame";
 
 export interface Bounds { x:number;y:number;width:number;height:number }
 export function readJumpRect(raw:string|undefined, normalized:string|undefined):CodableRect|undefined {

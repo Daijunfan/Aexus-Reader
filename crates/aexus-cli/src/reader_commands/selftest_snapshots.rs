@@ -7,164 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) const SCENES: &[&str] = &[
-    "library-docs",
-    "library-docs-list",
-    "library-folder",
-    "library-studysets",
-    "library-studysets-list",
-    "library-review",
-    "library-empty",
-    "library-backup",
-    "library-versions",
-    "library-trash",
-    "document-reader",
-    "document-reader-epub",
-    "document-reader-epub-paged",
-    "document-reader-epub-two-page",
-    "document-reader-epub-appearance",
-    "document-reader-epub-immersive",
-    "document-reader-epub-immersive-writing",
-    "document-reader-epub-immersive-recall",
-    "document-reader-progress-preview",
-    "document-reader-epub-progress-preview",
-    "document-reader-horizontal",
-    "document-reader-two-page",
-    "document-reader-annotations",
-    "document-reader-immersive",
-    "document-reader-immersive-writing",
-    "document-reader-immersive-recall",
-    "document-reader-research",
-    "document-reader-library",
-    "document-reader-tabs-hidden",
-    "document-reader-dimmed",
-    "document-reader-annotations-hidden",
-    "document-reader-annotations-visible",
-    "document-reader-progress-hidden",
-    "review-filters",
-    "study-navigator",
-    "export-page-selection-thumbnails",
-    "review-source-card",
-    "document-reader-drawer",
-    "document-reader-thumbnails",
-    "document-reader-bookmarks",
-    "document-reader-excerpts",
-    "document-reader-appearance",
-    "document-reader-attach-study-set",
-    "document-reader-attach-new-study-set",
-    "document-reader-open-document",
-    "document-reader-virtual-pdf-editor",
-    "document-reader-excerpt-bar",
-    "study-split",
-    "study-split-inspector",
-    "study-split-livecode",
-    "mindmap-livecode",
-    "study-excerpt-bar",
-    "study-pen-box",
-    "mindmap-detail",
-    "outline",
-    "card-editor",
-    "review-deck",
-    "review-card",
-    "review-front",
-    "study-drawer",
-    "omni-search",
-    "review-stats",
-    "library-review-list",
-    "study-split-doc-left",
-    "study-split-doc-top",
-    "study-split-map-top",
-    "study-comparison",
-    "research-drawer",
-    "shortcut-hud",
-    "appearance-panel",
-    "review-back",
-    "study-thumbnails",
-    "study-annotations",
-    "study-bookmarks",
-    "study-excerpts",
-    "study-pen-box-left",
-    "library-review-selected",
-    "library-review-list-selected",
-    "library-review-session",
-    "library-review-returned",
-    "library-notebook-creation",
-    "library-create-folder",
-    "library-create-category",
-    "library-create-subcategory",
-    "library-new-study-set",
-    "library-document-info",
-    "library-study-set-info",
-    "library-filter",
-    "library-rename-folder",
-    "library-edit-tags",
-    "library-attach-documents",
-    "library-move-folder",
-    "review-settings",
-    "review-statistics-panel",
-    "review-generate-deck",
-    "review-new-card",
-    "review-rename-deck",
-    "review-edit-card",
-    "export-configuration-panel",
-    "reader-pen-expanded-panel",
-    "reader-pen-collapsed-panel",
-    "reader-pen-toolbar",
-    "reader-pen-tools-panel",
-    "reader-reading-options",
-    "mindmap-node-editor",
-    "mindmap-cross-link-editor",
-    "mindmap-frame-editor",
-    "appearance-expanded-panel",
-    "workspace-split-layout-panel",
-    "study-quick-manage-panel",
-    "study-attach-documents-panel",
-    "page-jump-panel",
-    "study-excerpt-palette",
-    "mindmap-filter-panel",
-    "outline-filter-panel",
-    "library-settings",
-    "mindmap-style-panel",
-    "outline-sort-panel",
-    "review-deck-selector-panel",
-    "export-deck-picker-panel",
-    "library-rename-document",
-    "library-rename-study-set",
-    "library-edit-study-set-tags",
-    "library-edit-document-tags-batch",
-    "library-edit-study-set-tags-batch",
-    "library-move-documents",
-    "library-move-study-sets",
-    "library-new-subfolder",
-    "library-filter-study-sets",
-    "document-list-panel",
-    "library-create-actions-panel",
-    "library-review-options-panel",
-    "reader-pen-options-overview-panel",
-    "reader-pen-options-brush-panel",
-    "reader-pen-options-rules-panel",
-    "reader-pen-options-dock-panel",
-    "reader-dock-panel",
-    "reader-more-tools-panel",
-    "reader-pen-width-panel",
-    "reader-highlighter-width-panel",
-    "reader-excerpt-overflow-panel",
-    "reader-page-jump-panel",
-    "reader-secondary-page-jump-panel",
-    "mindmap-options-panel",
-    "mindmap-hierarchy-panel",
-    "mindmap-hierarchy-row-options-panel",
-    "outline-expand-level-panel",
-    "outline-more-panel",
-    "outline-batch-color-panel",
-    "card-review-actions-panel",
-    "card-color-panel",
-    "card-comment-actions-panel",
-    "card-image-panel",
-    "card-formula-panel",
-    "card-hierarchy-panel",
-    "card-more-panel",
-];
+
 pub(crate) const THEMES: &[&str] = &[
     "lightWhite",
     "warmParchment",
@@ -172,7 +15,7 @@ pub(crate) const THEMES: &[&str] = &[
     "softGray",
     "darkBlack",
 ];
-pub(crate) const SIDE_BY_SIDE: &[&str] = &[
+const SIDE_BY_SIDE: &[&str] = &[
     "study-split",
     "study-split-inspector",
     "study-split-livecode",
@@ -200,6 +43,27 @@ pub(crate) const SIDE_BY_SIDE: &[&str] = &[
     "page-jump-panel",
     "document-list-panel",
 ];
+
+const STACKED: &str = "stacked";
+
+/// Required workspace layout, independent of the measured capture geometry.
+pub(crate) fn expected_pane_arrangement(scene: &str) -> Option<&'static str> {
+    if NATIVE_SURFACES.contains(&scene) {
+        return None;
+    }
+    if matches!(scene, "study-split-doc-top" | "study-split-map-top") {
+        Some(STACKED)
+    } else if SIDE_BY_SIDE.contains(&scene)
+        || ["reader-", "outline-", "card-"]
+            .iter()
+            .any(|prefix| scene.starts_with(prefix))
+    {
+        Some("side-by-side")
+    } else {
+        None
+    }
+}
+
 pub(crate) const NATIVE_SURFACES: &[&str] = &[
     "library-context-menu",
     "document-context-menu",
@@ -428,19 +292,12 @@ fn validate(c: &Capture, file: &Path) -> Result<bool> {
             && f.height >= 0.),
         "invalid element bounds"
     );
-    let s = c.scene.as_str();
-    let arrangement = if matches!(s, "study-split-doc-top" | "study-split-map-top") {
-        Some(("stacked", c.left_delta_pt))
-    } else if SIDE_BY_SIDE.contains(&s)
-        || ["reader-", "outline-", "card-"]
-            .iter()
-            .any(|p| s.starts_with(p))
-    {
-        Some(("side-by-side", c.top_delta_pt))
-    } else {
-        None
-    };
-    if let Some((layout, delta)) = arrangement {
+    if let Some(layout) = expected_pane_arrangement(&c.scene) {
+        let delta = if layout == STACKED {
+            c.left_delta_pt
+        } else {
+            c.top_delta_pt
+        };
         ensure!(
             c.pane_arrangement.as_deref() == Some(layout),
             "incorrect pane arrangement"
@@ -531,7 +388,7 @@ fn validate(c: &Capture, file: &Path) -> Result<bool> {
 }
 
 pub(super) fn audit(directory: &Path, scenes: &[String], themes: &[String]) -> Result<Value> {
-    let scenes = expected(scenes, SCENES)?;
+    let scenes = expected(scenes, &crate::scene_cli::scene_names()?)?;
     let themes = expected(themes, THEMES)?;
     let mut expected = BTreeSet::new();
     for scene in &scenes {

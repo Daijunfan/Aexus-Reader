@@ -12,7 +12,7 @@ interface Owner {
   revision():number|null;
   available():boolean;
   commitInput():Promise<boolean>;
-  apply(before:Workbook,next:Workbook,revision:number|null):Promise<boolean>;
+  apply(before:Workbook,next:Workbook,revision:number|null):Promise<Workbook|null>;
   select(sheetId:string,ids:string[]):void;
   ready(book:Workbook,sheetId:string):boolean;
   inspect():MapTelemetry;
@@ -38,15 +38,16 @@ export function useMapActionCommands(owner:Owner){
     const before=model.book();
     const {studySetID: _study,...args}=request.args;
     const next=planMapAction(before,selected,action,args,themes);
-    if(next.workbook!==before&&!await model.apply(before,next.workbook,model.revision()))throw new Error("Workbook changed before the action could be applied");
+    const applied=next.workbook===before?before:await model.apply(before,next.workbook,model.revision());
+    if(applied===null)throw new Error("Workbook changed before the action could be applied");
     check();
     current.current.select(next.sheetId,next.ids);
     const deadline=performance.now()+3000;
     while(true){
       check();
       const active=current.current;
-      if(active.book()!==next.workbook)throw new Error("Workbook changed during the live action");
-      if(active.ready(next.workbook,next.sheetId))return {...active.inspect(),applied:true,action};
+      if(active.book()!==applied)throw new Error("Workbook changed during the live action");
+      if(active.ready(applied,next.sheetId))return {...active.inspect(),applied:true,action};
       if(performance.now()>deadline)throw new Error("The action was applied but the workspace did not confirm the new layout in time");
       await new Promise(resolve=>setTimeout(resolve,16));
     }

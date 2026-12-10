@@ -1,3 +1,8 @@
+import { api } from "../../api/tauri";
+import { studySession } from "../mindmap/WorkbookSession";
+import { sourcesFor } from "../mindmap/SourceMerge";
+import { entries } from "../mindmap/workbookEditing";
+import { bodyOf, rawDetail } from "./StudyCardModel";
 import { studyPanels, type StudyMapSceneTarget } from "../mindmap/StudyMapSceneTargets";
 import { sceneAction } from "./workspaceSnapshotActions";
 import { onScreen, type SceneContext } from "./workspaceSnapshotEvidence";
@@ -35,6 +40,22 @@ export async function prepareMapEditorScene(c:SceneContext, studyID:string, targ
   if(needsRecord && (!recordID || result.recordID!==recordID))
     throw new Error("The requested workbook editor has no selected record");
   const panel=await c.region("snapshotSurface",'[data-map-study-scene="'+scene+'"]');
+  if(scene==="mindmap-node-editor"){
+    const session=studySession(studyID),book=session.snapshot().book;
+    const sheet=book?.sheets[target.sheetIndex];
+    if(!recordID||!sheet||sheet.id!==sheetID)throw new Error("The selected card lost its worksheet");
+    const topic=entries(sheet).find(row=>row.topic.id===recordID)?.topic;
+    if(!topic)throw new Error("The selected card is missing from the requested worksheet");
+    const catalog=await api.studyExcerptCatalog(studyID);
+    c.check();
+    const excerptIDs=new Set(catalog.excerpts.filter(row=>row.studySetID===studyID&&row.id.trim()).map(row=>row.id));
+    const bindings=[rawDetail(topic).excerptID,...sourcesFor(topic).map(source=>source.extras.aexusExcerptID)];
+    const body=bodyOf(topic).replace(/\r\n?/g,"\n"),field=panel.querySelector("textarea");
+    if(session.snapshot().book!==book||catalog.studySetID!==studyID||!bindings.some(id=>typeof id==="string"&&excerptIDs.has(id))||
+      !panel.matches("form[data-map-record]")||panel.dataset.mapRecord!==recordID||!c.host.contains(panel)||
+      !body.trim()||!field||!onScreen(field)||field.value!==body)
+      throw new Error("The visible editor must contain the selected excerpt card's actual body");
+  }
   const control=await c.wait(()=>Array.from(panel.querySelectorAll<HTMLElement>(
     'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[role=menuitem],[role=checkbox]',
   )).find(onScreen),"the requested workbook panel controls");

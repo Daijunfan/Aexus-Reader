@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Search } from "lucide-react";
 import { HIGHLIGHT_PALETTE, type Sheet, type Topic, type TaskInfo } from "../../types/aexus";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -8,6 +8,8 @@ import { StandaloneOwnerContext } from "../../store/standaloneOwner";
 import { useText } from "../../store/i18n";
 import { entries, moveTopic, newTopic, removeBranches, reorderTopic, type Entry } from "./workbookEditing";
 import { sourcesFor } from "./SourceMerge";
+import { taskProgressPercent } from "./TaskProgressValue";
+import { topicTaskProgressState } from "./TopicTaskProgress";
 import "./editor.css";
 import "./OutlineDetail.css";
 
@@ -17,6 +19,7 @@ interface OutlineProps {
   onAddChild:(id:string)=>void; onToggleCollapse:(id:string)=>void; onEdit?:MutateSheet;
   onShowMap?:(id:string)=>void; onJumpSource?:(id:string)=>void;
   studySetId?:string; allSheets?:Sheet[]; focusId?:string|null;
+  displaySheet?:Sheet; onHiddenEdit?:()=>void;
   onEditAll?:(update:(sheets:Sheet[])=>void)=>void;
   onSelectMany?:(ids:string[])=>void;
   onNavigateSheet?:(sheetId:string,topicId:string)=>void;
@@ -54,16 +57,20 @@ function treeAction(sheet:Sheet,id:string,action:OutlineAction,title:string):str
   return id;
 }
 
-export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,onToggleCollapse,onEdit,onShowMap,onJumpSource,studySetId,allSheets,focusId,onEditAll,onSelectMany,onNavigateSheet}:OutlineProps) {
+export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,onToggleCollapse,onEdit,onShowMap,onJumpSource,studySetId,allSheets,focusId,onEditAll,onSelectMany,onNavigateSheet,displaySheet,onHiddenEdit}:OutlineProps) {
   const scope=useContext(StandaloneOwnerContext);
   const t=useText(), rows=useMemo(()=>entries(sheet),[sheet]);
   const [query,setQuery]=useState(""), [editing,setEditing]=useState(""), [draft,setDraft]=useState("");
   const [details,setDetails]=useState<string|null>(null), [notes,setNotes]=useState(""), [labels,setLabels]=useState("");
   const [menu,setMenu]=useState<{id:string;x:number;y:number}|null>(null);
   const [drop,setDrop]=useState<{id:string;place:"before"|"after"|"into"}|null>(null);
-  const panel=useRef<HTMLDivElement>(null), search=useRef<HTMLInputElement>(null), cancelled=useRef(false);
+  const panel=useRef<HTMLDivElement>(null), search=useRef<HTMLInputElement>(null), cancelled=useRef(false), typedEntry=useRef(false);
   const focused=useRef(new Map<string,HTMLDivElement>()), term=query.trim().toLocaleLowerCase();
-  const model=useOutlineStudy(sheet,allSheets,studySetId,focusId,query,()=>setQuery(""));
+  const model=useOutlineStudy(sheet,allSheets,studySetId,focusId,query,()=>setQuery(""),
+    displaySheet,studySetId?editing||details||undefined:undefined);
+  useLayoutEffect(()=>{
+    if(model.hiddenEdit)onHiddenEdit?.();
+  },[model.hiddenEdit,onHiddenEdit]);
   const projected=model.filtered,filtered=projected.filter(row=>row.sheetId===sheet.id);
   const [marked,setMarked]=useState<string[]>([]),selectionAnchor=useRef<string|null>(null);
   const [localRecall,setLocalRecall]=useState(false),[actionError,setActionError]=useState("");
@@ -72,7 +79,9 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
   const markedSet=new Set(marked);
   const selectedRows=projected.filter(row=>markedSet.has(row.key));
   const modelFiltered=!!term||model.active;
-  const current=filtered.find(row=>row.topic.id===selectedTopicId)??filtered[0];
+  const lead=filtered.find(row=>row.topic.id===selectedTopicId)??filtered[0];
+  // Sibling indices and commands must resolve against the complete, unprojected tree.
+  const current=displaySheet&&lead?rows.find(row=>row.topic.id===lead.topic.id):lead;
   const changeMarked=(list:OutlineEntry[],lead?:OutlineEntry)=>{
     const next=[...new Set(list.map(row=>row.key))];
     setMarked(next);
@@ -126,14 +135,14 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
   const selectionVisible=filtered.some(item=>item.topic.id===selectedTopicId);
   const menuRow = rows.find(row=>row.topic.id===menu?.id);
   const showRow = (id:string) => {const key=JSON.stringify([sheet.id,id]);selectionAnchor.current=key;setMarked([key]);onSelect(id);requestAnimationFrame(()=>{if(selectionAnchor.current===key)focused.current.get(id)?.focus();});};
-  const begin = (topic:Topic) => { cancelled.current=false;setEditing(topic.id);setDraft(topic.title);setMenu(null); };
+  const begin = (topic:Topic,initialText?:string) => { cancelled.current=false;typedEntry.current=initialText!==undefined;setEditing(topic.id);setDraft(initialText??topic.title);setMenu(null); };
   const run = (id:string,action:OutlineAction) => {
     if (!onEdit) return;
     setMenu(null); let target:string|null=null;
     onEdit(s=>{ target=treeAction(s,id,action,t("主题","Topic")); });
     if (target) {
       setQuery("");
-      if (["after","before","parent"].includes(action)) { onSelect(target); cancelled.current=false;setDraft(t("主题","Topic"));setEditing(target); }
+      if (["after","before","parent"].includes(action)) { onSelect(target); cancelled.current=false;typedEntry.current=false;setDraft(t("主题","Topic"));setEditing(target); }
       else showRow(target);
     }
   };
@@ -153,7 +162,7 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
     document.addEventListener("pointerdown",dismiss,true);return ()=>document.removeEventListener("pointerdown",dismiss,true);
   },[menu,scope]);
   const keyRow=(e:React.KeyboardEvent<HTMLDivElement>,row:Entry,index:number)=>{
-    if (e.nativeEvent.isComposing || e.keyCode===229 || e.target!==e.currentTarget) return;
+    if (scope?.active()===false || e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode===229 || e.target!==e.currentTarget) return;
     const {topic,parent}=row, modifier=e.metaKey||e.ctrlKey;
     const navigate=(i:number)=>showRow(filtered[Math.max(0,Math.min(filtered.length-1,i))].topic.id);
     if (e.key==="ContextMenu" || (e.shiftKey&&e.key==="F10")) {
@@ -171,7 +180,7 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
     else if(e.key===" "||e.key==="F2"||e.key==="Enter")begin(topic);
     else if(e.key==="Tab"&&onEdit){if(!e.shiftKey&&topic.id===sheet.root.id)onAddChild(topic.id);else run(topic.id,e.shiftKey?"outdent":"indent");}
     else if((e.key==="Delete"||e.key==="Backspace")&&onEdit)run(topic.id,"delete");
-    else if(e.key.toLowerCase()==="l"&&onJumpSource&&sourcesFor(topic).length)onJumpSource(topic.id);
+    else if(!e.altKey&&Array.from(e.key).length===1&&!/[\u0000-\u001f\u007f-\u009f\uf700-\uf8ff]/.test(e.key))begin(topic,e.key);
     else return;
     e.preventDefault();e.stopPropagation();
   };
@@ -232,7 +241,7 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
         onDragEnd={()=>setDrop(null)} onDrop={e=>{const id=e.dataTransfer.getData("application/x-aexus-topic");setDrop(null);if(id&&onEdit){e.preventDefault();const place=placement(e);model.setSort("manualOrder");onEdit(s=>place==="into"?moveTopic(s,id,topic.id):reorderTopic(s,id,topic.id,place));}}}>
         {topic.children.length?<button disabled={modelFiltered} aria-label={t("展开或折叠","Expand or collapse")} onClick={()=>onToggleCollapse(topic.id)}>{modelFiltered||!topic.collapsed?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>:<span className="mm-leaf">•</span>}
         {typeof topic.extras.aexusColorIndex==="number"&&HIGHLIGHT_PALETTE[topic.extras.aexusColorIndex]&&<i className="os-row-color" style={{background:HIGHLIGHT_PALETTE[topic.extras.aexusColorIndex].base}}/>}
-        <div className="mm-tree-text">{editing===topic.id?<input value={draft} autoFocus onFocus={e=>e.target.select()} onChange={e=>setDraft(e.target.value)}
+        <div className="mm-tree-text">{editing===topic.id?<input value={draft} autoFocus onFocus={e=>{if(typedEntry.current)e.target.setSelectionRange(e.target.value.length,e.target.value.length);else e.target.select();}} onChange={e=>setDraft(e.target.value)}
           onBlur={()=>{if(!cancelled.current&&draft.trim()&&draft.trim()!==topic.title)onRename(topic.id,draft.trim());setEditing("");}}
           onKeyDown={e=>{if(e.nativeEvent.isComposing||e.keyCode===229)return;if(e.key==="Escape"||e.key==="Enter"){cancelled.current=e.key==="Escape";e.preventDefault();e.stopPropagation();e.currentTarget.blur();showRow(topic.id);}}}/>:<strong>{showText(topic.title)}</strong>}
           {topic.notes&&<small>{showText(topic.notes)}</small>}{topic.labels.length>0&&<span>{topic.labels.join(" · ")}</span>}</div>
@@ -274,37 +283,31 @@ function day(s?:string|null) {
   const n=Date.parse(prefix+"T00:00:00Z")/dayMs;
   return Number.isFinite(n)&&iso(n)===prefix?n:null;
 }
-const blankTask = ():TaskInfo=>({progress:0,assignee:""});
+type TaskEditorDraft = Omit<TaskInfo,"progress"> & {progress:number};
+type TaskEditorPatch = Partial<TaskEditorDraft>;
+const blankTask = ():TaskEditorDraft=>({progress:0,assignee:""});
 
-function taskProgress(rows:Entry[]) {
-  const totals=new Map<string,{sum:number;count:number}>(), progress=new Map<string,number>();
-  for(const {topic,parent} of [...rows].reverse()){
-    const r=totals.get(topic.id)??{sum:0,count:0};
-    if(!r.count&&topic.task){r.sum=Math.max(0,Math.min(100,topic.task.progress));r.count=1;}
-    progress.set(topic.id,r.count?Math.floor(r.sum/r.count):0);
-    if(parent){const p=totals.get(parent.id)??{sum:0,count:0};totals.set(parent.id,{sum:p.sum+r.sum,count:p.count+r.count});}
-  }
-  return progress;
+function taskProgress(sheet:Sheet) {
+  const {summaries}=topicTaskProgressState([sheet.root,...sheet.floating]);
+  return new Map<string,number>([...summaries].map(([id,total])=>[id,total.count?Math.floor(total.total/total.count):0]));
 }
-function editTask(sheet:Sheet,id:string,patch:Partial<TaskInfo>|null) {
+function editTask(sheet:Sheet,id:string,patch:TaskEditorPatch|null) {
   const rows=entries(sheet), owner=rows.find(row=>row.topic.id===id)?.topic;
   if(!owner)return;
-  owner.task=patch ? {...blankTask(),...owner.task,...patch} : null;
-  if(patch?.progress!=null){
-    const affected=new Set([id]);
-    for(const {topic,parent} of rows) if(parent&&affected.has(parent.id)){
-      affected.add(topic.id);
-      if(topic.task)topic.task.progress=patch.progress;
-    }
+  const request=patch?.progress===undefined?undefined:{id,progress:taskProgressPercent(Math.trunc(patch.progress))};
+  owner.task=patch ? {...blankTask(),...owner.task,...patch,...(request?{progress:request.progress}:{})} : null;
+  // Unedited leaf progress remains raw. Only explicit progress cascades; normal updates aggregate parents.
+  const {updates}=topicTaskProgressState([sheet.root,...sheet.floating],request);
+  for(const {topic} of rows){
+    const updated=updates.get(topic.id);
+    if(updated)topic.task=updated;
   }
-  const totals=taskProgress(rows);
-  for(const {topic} of rows)if(topic.task)topic.task.progress=totals.get(topic.id)??0;
 }
 interface DragRange {id:string;mode:"move"|"start"|"due";x:number;from:number;to:number;delta:number}
 
 export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopicId}:TaskProps) {
   const t=useText(), rows=useMemo(()=>entries(sheet),[sheet]);
-  const progress=useMemo(()=>taskProgress(rows),[rows]);
+  const progress=useMemo(()=>taskProgress(sheet),[sheet]);
   const paths=useMemo(()=>{
     const result=new Map<string,string>();
     rows.forEach(({topic,parent})=>result.set(topic.id,[parent?result.get(parent.id):"",topic.title].filter(Boolean).join(" / ")));
@@ -312,7 +315,8 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
   },[rows]);
   const [query,setQuery]=useState(""),[filter,setFilter]=useState("all"),[scale,setScale]=useState(14);
   const [sort,setSort]=useState(false),[editId,setEditId]=useState(""),[includeToday,setToday]=useState(false);
-  const [draft,setDraft]=useState<TaskInfo>(blankTask), baseline=useRef<TaskInfo>(blankTask());
+  const [draft,setDraft]=useState<TaskEditorDraft>(blankTask), baseline=useRef<TaskEditorDraft>(blankTask());
+  const progressEdited=useRef(false);
   const [drag,setDrag]=useState<DragRange|null>(null);
   const scroll=useRef<HTMLDivElement>(null);
   const tasks=rows.map(r=>r.topic).filter(n=>n.task);
@@ -330,19 +334,21 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
   const stride=Math.max(1,Math.ceil(72/unit));
   const open=(node:Topic)=>{
     const current={...blankTask(),...node.task,progress:progress.get(node.id)??0};
-    baseline.current=current;setDraft({...current});setEditId(node.id);
+    baseline.current=current;progressEdited.current=false;setDraft({...current});setEditId(node.id);
   };
-  const apply=(id:string,patch:Partial<TaskInfo>|null)=>{
+  const apply=(id:string,patch:TaskEditorPatch|null)=>{
     if(onEdit)onEdit(s=>editTask(s,id,patch));
-    else if(patch?.progress!=null)onToggleTask(id,patch.progress);
+    else if(patch?.progress!=null)onToggleTask(id,taskProgressPercent(Math.trunc(patch.progress)));
   };
   const save=()=>{
-    const patch:Partial<TaskInfo>={};
+    const original=rows.find(row=>row.topic.id===editId)?.topic, patch:TaskEditorPatch={};
     if(draft.assignee!==baseline.current.assignee)patch.assignee=draft.assignee;
-    if(draft.progress!==baseline.current.progress)patch.progress=draft.progress;
+    if(progressEdited.current&&original){
+      const {updates}=topicTaskProgressState([original],{id:original.id,progress:draft.progress});
+      if(!original.task||updates.size)patch.progress=draft.progress;
+    }
     if(draft.start!==baseline.current.start)patch.start=draft.start;
     if(draft.due!==baseline.current.due)patch.due=draft.due;
-    const original=rows.find(row=>row.topic.id===editId)?.topic;
     if(original&&(!original.task || Object.keys(patch).length))apply(editId,patch);
     setEditId("");
   };
@@ -383,7 +389,7 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
               if(!drag||drag.id!==n.id)return;
               const delta=Math.round((e.clientX-drag.x)/unit);
               if(delta) {
-                const [nextStart,nextDue]=range(drag,delta), patch:Partial<TaskInfo>={};
+                const [nextStart,nextDue]=range(drag,delta), patch:TaskEditorPatch={};
                 if(n.task?.start||drag.mode!=="move")patch.start=iso(nextStart);
                 if(n.task?.due||drag.mode!=="move")patch.due=iso(nextDue);
                 apply(n.id,patch);
@@ -401,7 +407,7 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
         {(["start","due"] as const).map(key=><label key={key}>{key==="start"?t("开始日期","Start date"):t("截止日期","Due date")}
           <input type="date" value={draft[key]?.slice(0,10)??""} min={key==="due"?draft.start?.slice(0,10):undefined} max={key==="start"?draft.due?.slice(0,10):undefined}
             onChange={e=>setDraft({...draft,[key]:e.target.value||null})}/></label>)}</>}
-      <label>{t("进度","Progress")} {draft.progress}%<input type="range" min="0" max="100" step="5" value={draft.progress} onChange={e=>setDraft({...draft,progress:+e.target.value})}/></label>
+      <label>{t("进度","Progress")} {draft.progress}%<input type="range" min="0" max="100" step="5" value={draft.progress} onChange={e=>{progressEdited.current=true;setDraft({...draft,progress:taskProgressPercent(Math.trunc(Number(e.currentTarget.value)))});}}/></label>
       <div>{onShowMap&&<button type="button" onClick={()=>onShowMap(editId)}>{t("在图中显示","Show on map")}</button>}
         {onEdit&&rows.some(r=>r.topic.id===editId&&r.topic.task)&&<button type="button" onClick={()=>{apply(editId,null);setEditId("");}}>{t("移除任务","Remove task")}</button>}
         <button type="button" onClick={()=>setEditId("")}>{t("取消","Cancel")}</button><button type="submit">{t("保存","Save")}</button></div>

@@ -239,7 +239,7 @@ fn state(db: &AexusDatabase, out: &Output, requested: Option<String>, offline: b
         .flatten();
     let (mut nodes, mut frames, mut links) = (0, 0, 0);
     if let Some((_, wb)) = book {
-        nodes = all_topics(&wb).len();
+        nodes = all_topics(&wb).count();
         for sh in &wb.sheets {
             frames += sh.boundaries.len();
             links += sh.relationships.len();
@@ -273,7 +273,7 @@ fn state(db: &AexusDatabase, out: &Output, requested: Option<String>, offline: b
     "focusedNodeID":focused.or(setting("focused_node")?),"focusedBranchNodeID":setting("focused_branch")?,"activeChildMindMapOwnerID":setting("active_child_map")?,
     "counts":counts,"guiOnline":live.is_some(),"guiPID":l["pid"]});
     if out.quiet {
-        return out.emit(&sid.unwrap_or(""), || String::new());
+        return out.emit(&sid.unwrap_or(""), String::new);
     }
     out.emit(&info, || {
         format!(

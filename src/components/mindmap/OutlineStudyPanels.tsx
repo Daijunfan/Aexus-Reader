@@ -59,7 +59,8 @@ function ranked(sheet: Sheet, focus: string | null | undefined, sort:Sort, index
   return {ordered,sourceText};
 }
 
-export function useOutlineStudy(sheet:Sheet,allSheets:Sheet[]|undefined,study:string|undefined,focusId:string|null|undefined,query:string,clearQuery:()=>void) {
+export function useOutlineStudy(sheet:Sheet,allSheets:Sheet[]|undefined,study:string|undefined,focusId:string|null|undefined,query:string,clearQuery:()=>void,
+  displaySheet?:Sheet,editingID?:string) {
   const [open,setOpen]=useState<OutlinePanel|null>(null),[sort,setSort]=useState<Sort>("manualOrder");
   const [whole,setWhole]=useState(false),[criteria,setCriteria]=useState<Rule>(empty);
   const [loaded,setLoaded]=useState<{study:string;items:Excerpt[]}|null>(null),[error,setError]=useState(""),[pending,setPending]=useState(false),[retry,setRetry]=useState(0);
@@ -89,29 +90,51 @@ export function useOutlineStudy(sheet:Sheet,allSheets:Sheet[]|undefined,study:st
     }
     return docs.filter(d=>!d.isTrashed && linked.has(d.id.toLowerCase()));
   },[available,study,studies,docs]);
-  const groups=useMemo(()=>(whole?available:[sheet]).map(s=>ranked(s,whole?null:focusId,sort,index)),[available,sheet,whole,focusId,sort,index]);
+  // Only the active sheet has a host projection. Keep scope and the source tree intact for edits.
+  const displayed=useMemo(()=>displaySheet?.id===sheet.id?
+    new Map(entries(displaySheet).map(({topic})=>[topic.id,topic])):null,[displaySheet,sheet.id]);
+  const groups=useMemo(()=>(whole?available:[sheet]).map(s=>{
+    const focus=whole||!focusId||(displayed&&!displayed.has(focusId))?null:focusId;
+    const group=ranked(s,focus,sort,index);
+    // Inserting a sibling or parent of the focused root can start editing outside that branch.
+    return focus&&editingID&&!group.ordered.some(row=>row.topic.id===editingID)?ranked(s,null,sort,index):group;
+  }),[available,sheet,whole,focusId,sort,index,displayed,editingID]);
   const projected=useMemo(()=>{
     const filtered:OutlineEntry[]=[],scope:OutlineEntry[]=[];
+    let hiddenEdit=false;
     for(const {ordered,sourceText} of groups) {
       for(const row of ordered)scope.push(row);
+      const current=ordered[0]?.sheetId===sheet.id,view=current?displayed:null;
       const visible=new Set<string>(),direct=new Set<string>(),hidden=new Set<string>();
+      // Preserve the keyed editor and its ancestor path while the host clears a filter,
+      // even if the original sheet has a collapsed ancestor.
+      const editingPath=new Set<string>();
+      if(current&&editingID)editingPath.add(editingID);
       for(let i=ordered.length-1;i>=0;i--){
-        const {topic,parent}=ordered[i];
+        const {topic,parent}=ordered[i],editing=editingPath.has(topic.id);
+        if(view&&!view.has(topic.id)){
+          if(!editing)continue;
+          hiddenEdit=true;
+        }
+        if(editing&&parent)editingPath.add(parent.id);
         const hit=(!active||matches(topic,criteria,index))&&(!term||
           [topic.title,topic.notes,topic.link,...topic.labels,...topic.markers,topic.callout,topic.equation,sourceText.get(topic.id)]
             .some(value=>typeof value==="string"&&value.toLocaleLowerCase().includes(term)));
-        if(hit){visible.add(topic.id);direct.add(topic.id);}
+        if(hit||editing)visible.add(topic.id);
+        if(hit)direct.add(topic.id);
         if(parent&&visible.has(topic.id))visible.add(parent.id);
       }
       for(const row of ordered){
-        if(!term&&!active&&row.parent&&(row.parent.collapsed||hidden.has(row.parent.id)))hidden.add(row.topic.id);
-        if(visible.has(row.topic.id)&&!hidden.has(row.topic.id))filtered.push({...row,ancestorOnly:!direct.has(row.topic.id)});
+        const id=row.topic.id;
+        if(!view&&!term&&!active&&row.parent&&(row.parent.collapsed||hidden.has(row.parent.id)))hidden.add(id);
+        if(visible.has(id)&&(!hidden.has(id)||editingPath.has(id)))
+          filtered.push({...row,topic:view?.get(id)??row.topic,ancestorOnly:!direct.has(id)});
       }
     }
-    return {filtered,scope};
-  },[groups,term,active,criteria,index]);
+    return {filtered,scope,hiddenEdit};
+  },[groups,term,active,criteria,index,sheet.id,displayed,editingID]);
   return {open,setOpen,sort,setSort,whole,setWhole,criteria,setCriteria,active,pending:pending||!!(needsSource&&loaded?.study!==study&&!error),error,retry:()=>setRetry(i=>i+1),
-    hasQuery:!!term,reset:()=>{setWhole(false);setCriteria(empty);clearQuery();},mounted,tags,filtered:projected.filtered,scope:projected.scope};
+    hasQuery:!!term,reset:()=>{setWhole(false);setCriteria(empty);clearQuery();},mounted,tags,...projected};
 }
 type Model=ReturnType<typeof useOutlineStudy>;
 const labels = {

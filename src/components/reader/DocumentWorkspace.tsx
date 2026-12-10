@@ -1,41 +1,50 @@
+import { ReaderImmersiveChrome } from "./ReaderImmersiveChrome";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { BookOpen, ChevronsUpDown, FileDown, Globe, Home, Maximize2, Minimize2, Network, PanelLeft, Plus, X } from "lucide-react";
+import { BookOpen, FileDown, Globe, Maximize2, Network, Plus } from "lucide-react";
 import { open as openFiles } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api/tauri";
 import { useLiveCommands } from "../../store/liveCommands";
+import { hasInputFocus } from "../../store/desktopCommands";
 import { assertLiveDocument, readerBoolean, renderedTabs, reorderedTabs, confirmReaderChrome, confirmStandaloneTabs,
   getStandaloneReaderTabIDs, setStandaloneReaderTabs as setOpenIds, useStandaloneReaderTabs } from "./DirectReaderControls";
-import { useAexusStore } from "../../store/useAexusStore";
+import { useAexusStore, useAexusFields } from "../../store/useAexusStore";
 import type { PresentationRequest } from "../../types/presentation";
 import { finishPresentation } from "../../store/presentationAck";
 import { useText } from "../../store/i18n";
 import type { Excerpt, ReaderToolMode } from "../../types/aexus";
 import { ThemePopover } from "../common/ThemePopover";
 import { DocumentReaderPane, supportedReaderTools } from "./DocumentReaderPane";
+import { useReaderOrganizer } from "./useReaderOrganizer";
+import { useReaderResearchCommand } from "./readerResearchCommand";
 import { DocumentToolbar } from "./DocumentToolbar";
 import { StudyResearchDrawer, runResearchBrowser } from "../study/StudyResearchDrawer";
 import { DocumentAttachSheet } from "./DocumentAttachSheet";
 import { DocumentPdfExport } from "./DocumentPdfExport";
-import { DocumentBrowser, DocumentIcon } from "./DocumentBrowser";
+import { DocumentBrowser } from "./DocumentBrowser";
+import { DocumentTabContent, DocumentTabCloseGlyph } from "./DocumentTabContent";
+import { ReaderGlyph } from "../common/ReaderGlyph";
 import "./DocumentWorkspace.css";
 
 interface Props { documentId: string; initialPage?: number }
 
 export function DocumentWorkspace({ documentId, initialPage }: Props) {
-  const { documents, folders, ready, platform, settings, setSetting, setRoute, refreshLibrary, showToast } = useAexusStore();
+  const { documents, folders, ready, platform, settings, setSetting, setRoute, refreshLibrary, showToast } = useAexusFields("documents", "folders", "ready", "platform", "settings", "setSetting", "setRoute", "refreshLibrary", "showToast");
   const t = useText();
   const docs = documents.filter(d => !d.isTrashed);
   const doc = docs.find(d => d.id === documentId);
   const openIds = useStandaloneReaderTabs();
   const sidebar = (settings["reader.library-visible"] ?? settings["reader.library_visible"]) === "true";
   const immersive = settings["reader.immersive"] === "true";
-  const showTabs = (settings["reader.shows-tabs"] ?? settings["reader.shows_tabs"]) !== "false";
+  const [immersiveDockVisible,setImmersiveDockVisible]=useState(true);
+  useEffect(()=>{if(immersive)setImmersiveDockVisible(true);},[immersive]);
+  const tabsPreference = (settings["reader.shows-tabs"] ?? settings["reader.shows_tabs"]) !== "false";
   const research = (settings["reader.inspector-visible"] ?? settings["reader.inspector_visible"]) === "true";
   const [researchRequest,setResearchRequest] = useState<{id:string;text:string} | null>(null);
   const [sourceExcerpts,setSourceExcerpts] = useState<{docId:string;rows:Excerpt[]} | null>(null);
   const [excerptRevision,setExcerptRevision] = useState(0);
   const selectedTerm = useRef("");
   const root = useRef<HTMLElement>(null);
+  useReaderResearchCommand({studySetID:null,documentID:documentId,getHost:()=>root.current?.dataset.organizerExpanded === 'true' ? null : root.current});
   function changeVisibility(key: string, value: boolean) {
     void setSetting(key,String(value)).catch(error => showToast(String(error)));
   }
@@ -45,6 +54,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   const [tool, setTool] = useState<ReaderToolMode>("selectText");
   const [color, setColor] = useState(1);
   const [pageJumpOwner,setPageJumpOwner]=useState<string|null>(null);
+  const [navigatorRequest,setNavigatorRequest]=useState<{documentID:string;isPresented:boolean}|null>(null);
   const [jump, setJump] = useState<{ documentId: string; pageIndex: number; excerptId?:string; nonce: number } | null>(null);
   const researchLocation = useRef<{docId:string;pageIndex:number;excerptId?:string} | null>(null);
   const [importing, setImporting] = useState(false);
@@ -61,6 +71,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     if (useAexusStore.getState().documents.some(d => d.id === documentId && !d.isTrashed)) setOpenIds(ids => ids.includes(documentId) ? ids : [...ids, documentId]);
     setSurface(null);
     setPageJumpOwner(null);
+    setNavigatorRequest(null);
     const location = researchLocation.current;
     researchLocation.current = null;
     setJump(location?.docId === documentId ? {documentId, pageIndex:location.pageIndex, excerptId:location.excerptId, nonce:++pageNonce.current} : null);
@@ -84,6 +95,9 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   const visibleIds = openIds.filter(id => docs.some(d => d.id === id));
   if (doc && !visibleIds.includes(doc.id)) visibleIds.push(doc.id);
   const tabCount=visibleIds.length;
+  const openDocs = visibleIds.map(id => docs.find(item => item.id === id)!);
+  const organizer = useReaderOrganizer({host:root, source:doc, tabs:openDocs, study:"", available:!immersive});
+  const showTabs = tabsPreference || organizer.expanded;
   useLayoutEffect(()=>{
     const strip=tabs.current;
     if (!strip || !tabCount) return;
@@ -202,6 +216,42 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     return ()=>cancelAnimationFrame(frame);
   },[pageJumpOwner,documentId,surface,immersive]);
 
+  const requestNavigator=useCallback(async()=>{
+    if (!doc || importLock.current) return;
+    const id=doc.id;
+    const reader=root.current?.querySelector<HTMLElement>('.ar-reader[data-reader-role="primary"]');
+    const isPresented=immersive || reader?.dataset.navigatorEnabled!=="true";
+    if (immersive) {
+      try {await setSetting("reader.immersive","false");}
+      catch(error) {showToast(String(error));return;}
+    }
+    if (mountedDocument.current===id) setNavigatorRequest({documentID:id,isPresented});
+  },[doc,immersive,setSetting,showToast]);
+
+  useEffect(()=>{
+    if (!navigatorRequest) return;
+    if (navigatorRequest.documentID!==documentId || surface || immersive) {setNavigatorRequest(null);return;}
+    let frame:number;
+    const present=()=>{
+      const route=useAexusStore.getState().route, host=root.current;
+      if (!host?.isConnected || mountedDocument.current!==documentId || route.kind!=="document" || route.documentId!==documentId) {setNavigatorRequest(null);return;}
+      const reader=host.querySelector<HTMLElement>('.ar-reader[data-reader-role="primary"]');
+      if (!reader || reader.dataset.readerDocumentId!==documentId) {setNavigatorRequest(null);return;}
+      if (!reader.offsetWidth || !reader.offsetHeight) {frame=requestAnimationFrame(present);return;}
+      window.dispatchEvent(new CustomEvent("aexus-reader-navigator",{detail:navigatorRequest}));
+      setNavigatorRequest(null);
+    };
+    frame=requestAnimationFrame(present);
+    return ()=>cancelAnimationFrame(frame);
+  },[navigatorRequest,documentId,surface,immersive]);
+
+  const toggleRecallMask=useCallback(()=>{
+    const enabled=useAexusStore.getState().settings["excerpt.recall-mask"]!=="true";
+    void setSetting("excerpt.recall-mask",String(enabled)).then(()=>{
+      showToast(enabled?t("已开启荧光笔遮挡回忆模式","Recall mask enabled"):t("已关闭荧光笔遮挡回忆模式","Recall mask disabled"));
+    }).catch(error=>showToast(String(error)));
+  },[setSetting,showToast,t]);
+
   useEffect(() => {
     function nativeAction(ev: Event) {
       const id = (ev as CustomEvent<string>).detail;
@@ -232,29 +282,35 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
       }
     }
     function key(ev: KeyboardEvent) {
-      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || window.document.querySelector("dialog[open]")) return;
-      const target = ev.target instanceof HTMLElement ? ev.target : null;
-      if (ev.key === "Escape" && (surface || immersive)) {
-        ev.preventDefault();
+      const target=ev.target instanceof Element?ev.target:document.activeElement;
+      const state=useAexusStore.getState();
+      if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode===229 || ev.getModifierState("AltGraph") ||
+        !doc || !root.current?.isConnected || state.route.kind!=="document" || state.route.documentId!==documentId ||
+        state.showOmniSearch || state.showShortcuts || importLock.current || hasInputFocus(target) ||
+        (target!==document.activeElement && hasInputFocus()) || target?.closest('dialog,[role="dialog"]')) return;
+      const mod=platform==="macos" ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
+      const shiftOnly=ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey;
+      const key=ev.key.toLowerCase();
+      const consume=()=>{ev.preventDefault();ev.stopImmediatePropagation();};
+      if (ev.key==="Escape" && !ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey && (surface || immersive)) {
+        consume();
         if (surface) setSurface(null); else setImmersive(false);
         return;
       }
-      if (target?.closest('input,textarea,select,[contenteditable="true"],[role="menu"],[role="dialog"]')) return;
-      if (useAexusStore.getState().showOmniSearch || useAexusStore.getState().showShortcuts) return;
-      if (doc && (ev.metaKey || ev.ctrlKey) && ev.shiftKey && !ev.altKey && (ev.code === "KeyM" || ev.key.toLowerCase() === "m")) {
-        if (ev.repeat || surface || importLock.current || document.querySelector('[aria-modal="true"]')) return;
-        ev.preventDefault();
-        ev.stopImmediatePropagation();
-        const enabled=useAexusStore.getState().settings["excerpt.recall-mask"]!=="true";
-        void setSetting("excerpt.recall-mask",String(enabled)).then(()=>{
-          showToast(enabled?t("已开启荧光笔遮挡回忆模式","Recall mask enabled"):t("已关闭荧光笔遮挡回忆模式","Recall mask disabled"));
-        }).catch(error=>showToast(String(error)));
-        return;
+      if (surface || pageJumpOwner || organizer.expanded) return;
+      if (mod && !ev.shiftKey && !ev.altKey && (key==="0" || ev.code==="Digit0")) {
+        consume();void requestNavigator();return;
       }
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "g" && !ev.altKey && !ev.shiftKey) {
-        if (ev.repeat || !doc || doc.format === "media") return;
-        ev.preventDefault();
-        void requestPageJump();
+      if ((shiftOnly && (key==="s" || ev.code==="KeyS")) ||
+        (mod && ev.shiftKey && !ev.altKey && (key==="d" || ev.code==="KeyD"))) {
+        consume();captureSelection();toggleResearch();return;
+      }
+      if ((shiftOnly && (key==="z" || ev.code==="KeyZ")) ||
+        (mod && ev.shiftKey && !ev.altKey && (key==="m" || ev.code==="KeyM"))) {
+        consume();toggleRecallMask();return;
+      }
+      if (mod && key==="g" && !ev.altKey && !ev.shiftKey && doc.format!=="media") {
+        consume();void requestPageJump();
       }
     }
     function outside(ev: PointerEvent) {
@@ -271,7 +327,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
       window.removeEventListener("keydown", key);
       window.removeEventListener("pointerdown", outside);
     };
-  }, [doc, documentId, surface, immersive, sidebar, importFiles, requestPageJump, setSetting, showToast, t]);
+  }, [doc, documentId, surface, immersive, organizer.expanded, sidebar, research, platform, pageJumpOwner, importFiles, requestPageJump, requestNavigator, toggleRecallMask, setSetting, showToast, t]);
 
   useLiveCommands(request => {
     const aliases: Record<string,string> = {tabs:"reader.tabs",research:"reader.research",
@@ -289,7 +345,8 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     if (!appTabs && !reorder && !option && command !== "reader.research" && command !== "reader.browser") return undefined;
     const host = assertLiveDocument(request,root.current,documentId);
     // Menus and file dialogs retain ownership of their current interaction.
-    if (!doc || surface || importing || host.querySelector('[role="dialog"],[role="menu"]')) throw new Error("The document reader is unavailable or busy");
+    const openSurface = '[role="dialog"],[role="menu"],[data-toc-menu-open]';
+    if (!doc || (organizer.expanded && !appTabs && !reorder) || surface || importing || host.querySelector(openSurface)) throw new Error("The document reader is unavailable or busy");
     if (appTabs) {
       const keys = Object.keys(request.args);
       if (command === "app.reader-tabs") {
@@ -303,7 +360,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
       return (async () => {
         await refreshLibrary();
         assertLiveDocument(request,root.current,documentId);
-        if (host.querySelector('[role="dialog"],[role="menu"]') || importLock.current) throw new Error("The reader is busy");
+        if (host.querySelector(openSurface) || importLock.current) throw new Error("The reader is busy");
         const ids = getStandaloneReaderTabIDs();
         const index = ids.indexOf(target);
         if (index < 0) throw new Error("Reader tab not found");
@@ -382,8 +439,13 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     selectedTerm.current=selection?.anchorNode && root.current?.querySelector(".ar-reader")?.contains(selection.anchorNode) ? selection.toString().trim() : "";
   }
   function toggleResearch() {
-    if (!research && selectedTerm.current) setResearchRequest({id:crypto.randomUUID(),text:selectedTerm.current});
-    changeVisibility("reader.inspector-visible",!research);
+    const next=immersive || !research, query=selectedTerm.current;
+    void (async()=>{
+      if (immersive) await setSetting("reader.immersive","false");
+      if (mountedDocument.current!==documentId || !root.current?.isConnected) return;
+      if (next && query) setResearchRequest({id:crypto.randomUUID(),text:query});
+      await setSetting("reader.inspector-visible",String(next));
+    })().catch(error=>showToast(String(error)));
   }
   function enterImmersive() { setSurface(null);setImmersive(true); }
   const tabStrip = <div className="doc-ws-tabs" ref={tabs} role="tablist" aria-label={t("已打开的文档", "Open documents")}>
@@ -391,9 +453,9 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
       const tab = docs.find(d => d.id === id)!;
       return <div key={id} className={"doc-ws-tab" + (id === documentId ? " active" : "")} draggable
         onDragStart={e => { setTabOrderDrag(id); e.dataTransfer.setData("text/plain", id); }}
-        onDragEnd={() => setTabOrderDrag(null)} onDragOver={e => { if (tabOrderDrag) e.preventDefault(); }}
+        onDragEnd={() => setTabOrderDrag(null)} onDragOver={e => { if (!organizer.over(e,id) && tabOrderDrag) e.preventDefault(); }}
         onDrop={e => {
-          if (!tabOrderDrag || tabOrderDrag === id) return;
+          if (organizer.drop(e,id) || !tabOrderDrag || tabOrderDrag === id) return;
           e.preventDefault();
           const next = visibleIds.filter(v => v !== tabOrderDrag);
           next.splice(visibleIds.indexOf(id), 0, tabOrderDrag);
@@ -407,16 +469,16 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
             const next = (visibleIds.indexOf(id) + (e.key === "ArrowLeft" ? -1 : 1) + visibleIds.length) % visibleIds.length;
             openDoc(visibleIds[next]);
             tabs.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
-          }}><DocumentIcon doc={tab} /><span>{tab.title}</span></button>
-        <button className="doc-tab-close" aria-label={t("关闭", "Close") + " " + tab.title} onClick={() => closeTab(id)}><X size={12} /></button>
+          }}><DocumentTabContent document={tab} active={id === documentId}/></button>
+        <button className="doc-tab-close" aria-label={t("关闭", "Close") + " " + tab.title} onClick={() => closeTab(id)}><span><DocumentTabCloseGlyph/></span></button>
       </div>;
     })}
   </div>;
   const browserProps = { docs, folders, current: documentId, openIds: visibleIds, importing, onOpen: openDoc, onImport: importFiles, translate: t };
-  return <section ref={root} data-active-document={documentId} data-open-reader-tabs={JSON.stringify(visibleIds)} className="doc-ws" aria-label={t("文档阅读器", "Document reader")}>
+  return <section ref={root} data-organizer-expanded={organizer.expanded} data-immersive={immersive} data-immersive-dock={immersiveDockVisible} data-research-enabled={research} data-active-document={documentId} data-open-reader-tabs={JSON.stringify(visibleIds)} className="doc-ws" aria-label={t("文档阅读器", "Document reader")}>
     {!immersive && <header className={"doc-ws-title" + (platform === "macos" ? " mac" : "")} data-tauri-drag-region>
-      <div><button className="doc-icon" aria-pressed={sidebar} title={t("文档侧栏", "Document sidebar")} aria-label={t("文档侧栏", "Document sidebar")} onClick={() => setSidebar(!sidebar)}><PanelLeft size={17} /></button>
-        <button className="doc-icon" aria-label={t("返回文档库", "Back to library")} title={t("返回文档库", "Back to library")} onClick={goHome}><Home size={16} /></button>
+      <div><button className="doc-icon" aria-pressed={sidebar} title={t("文档侧栏", "Document sidebar")} aria-label={t("文档侧栏", "Document sidebar")} onClick={() => setSidebar(!sidebar)}><ReaderGlyph kind="sidebar" size={18}/></button>
+        <button className="doc-icon" aria-label={t("返回文档库", "Back to library")} title={t("返回文档库", "Back to library")} onClick={goHome}><ReaderGlyph kind="home" size={18}/></button>
         <span className="doc-mode">{t("文档", "Document")}</span></div>
       <strong data-tauri-drag-region title={doc.title}>{doc.title}</strong>
       <button className="doc-text-btn" onClick={() => setSurface("attach")}><Network size={14} />{t("加入学习集", "Add to study set")}</button>
@@ -424,10 +486,12 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     <div className="doc-ws-body">
       {sidebar && !immersive && <DocumentBrowser {...browserProps} kind="sidebar" onClose={() => setSidebar(false)} />}
       <main className="doc-ws-stage">
-        <DocumentReaderPane key={doc.id} document={doc} studySetId="" toolMode={activeTool}
+        <DocumentReaderPane key={doc.id} organizer={organizer} document={doc} studySetId="" toolMode={activeTool}
           onToolChange={setTool} onExcerptCreated={()=>setExcerptRevision(v=>v+1)} activeColorIndex={color} onSelectColor={setColor} initialPage={initialPage} jumpRequest={jump?.documentId === documentId ? jump : null} immersive={immersive}
           onDocumentUpdated={() => { void refreshLibrary().catch(err => showToast(String(err))); }}
           headerCenter={showTabs ? tabStrip : undefined}
+          immersiveToolbar={actions=><ReaderImmersiveChrome documents={openDocs} document={doc} actions={actions} tool={activeTool} supportedTools={supported}
+            appearanceOpen={surface==="appearance"} onTool={setTool} onHome={goHome} onExit={()=>setImmersive(false)} onOpen={openDoc} onAttach={()=>setSurface("attach")} onAppearance={()=>setSurface("appearance")} onDockVisible={setImmersiveDockVisible}/>}
           directToolbar={actions=><DocumentToolbar format={doc.format} actions={actions} tool={activeTool} onTool={setTool}
             appearance={surface==="appearance"} onAppearance={()=>setSurface(current=>current==="appearance"?null:"appearance")}
             onImmersive={enterImmersive} research={research} captureSelection={captureSelection} onResearch={toggleResearch}/>}
@@ -438,12 +502,11 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
             {doc.format==="pdf" && <button onClick={()=>{dismiss();setSurface("pdf-export");}}><FileDown size={14}/>{t("导出 PDF","Export PDF")}</button>}
           </>}
           headerRightExtra={<>{showTabs && <label className="doc-ws-open-tabs" title={t("打开的标签列表", "Select an open tab")}>
-            <ChevronsUpDown size={15} /><select value={documentId} onChange={e => openDoc(e.target.value)} aria-label={t("打开的标签列表", "Select an open tab")}>
+            <ReaderGlyph kind="documentList" size={15}/><select value={documentId} onChange={e => openDoc(e.target.value)} aria-label={t("打开的标签列表", "Select an open tab")}>
               {visibleIds.map(id => <option key={id} value={id}>{docs.find(d => d.id === id)?.title}</option>)}
             </select></label>}
-            <button className="doc-icon" aria-label={t("打开文档", "Open document")} title={t("打开文档", "Open document")}
+            <button className="doc-icon" {...organizer.createDrop} aria-label={t("打开文档", "Open document")} title={t("打开文档", "Open document")}
               onClick={() => setSurface("picker")}><Plus size={17} /></button></>} />
-        {immersive && <button className="doc-immersive-exit" onClick={() => setImmersive(false)} title={t("退出沉浸阅读 (Esc)", "Exit immersive reading (Esc)")} aria-label={t("退出沉浸阅读", "Exit immersive reading")}><Minimize2 size={17} /></button>}
         {surface === "appearance" && <div ref={menu} className="doc-ws-pop"><ThemePopover anchor="right" onClose={() => setSurface(null)} reading={{documentId:doc.id, colorIndex:color, onColor:setColor, continuousPdfSpread:true, markdownPaging:true}} /></div>}
       </main>
       {research && !immersive && <StudyResearchDrawer study={null} documents={documents}

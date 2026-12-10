@@ -1,4 +1,4 @@
-import type {LayoutRelationship} from "../../types/aexus";
+import type {LayoutRelationship,LayoutSummary} from "../../types/aexus";
 import type {Box,Point} from "./GraphSurfaceGeometry";
 export const systemFont='-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif';
 export const labelFont=(weight:number)=>weight+" 12px "+systemFont;
@@ -13,6 +13,23 @@ function measure(ctx:CanvasRenderingContext2D|null,text:string,weight:number){
 export function labelRect(ctx:CanvasRenderingContext2D|null,text:string,p:Point,weight=550):Box {
   const size=measure(ctx,text,weight),width=size.width+16,height=size.height+7;
   return {x:p.x-width/2,y:p.y-height/2,width,height};
+}
+/** The active AnnotationLayout uses 13-point medium summary text. */
+export function annotationSummaryTextRect(ctx:CanvasRenderingContext2D|null,summary:LayoutSummary):Box {
+  const lines=summary.title.split(/\r?\n/);
+  let width=0,lineHeight=16;
+  if(ctx){
+    ctx.save();
+    try{
+      ctx.font="500 13px "+systemFont;
+      const metrics=lines.map(line=>ctx.measureText(line));
+      width=Math.max(0,...metrics.map(metric=>metric.width));
+      const measured=metrics[0].fontBoundingBoxAscent+metrics[0].fontBoundingBoxDescent;
+      if(Number.isFinite(measured)&&measured>0)lineHeight=measured;
+    }finally{ctx.restore();}
+  }else width=Math.max(0,...lines.map(line=>[...line].length*13));
+  const height=lineHeight*lines.length;
+  return {x:summary.labelX-width/2,y:summary.labelY-height/2,width,height};
 }
 export function boundaryLabelRect(ctx:CanvasRenderingContext2D|null,b:Box&{title:string}):Box{
   const size=measure(ctx,b.title.trim(),600),width=Math.ceil(size.width)+14,height=Math.max(18,Math.ceil(size.height)+6);

@@ -1,6 +1,6 @@
 use super::{
     selftest_cli::{
-        snapshots::{NATIVE_SURFACES, SCENES, SIDE_BY_SIDE, THEMES},
+        snapshots::{expected_pane_arrangement, NATIVE_SURFACES, THEMES},
         start_ready,
     },
     Output,
@@ -74,41 +74,51 @@ struct DesktopScene<'a> {
     kind: &'a str,
 }
 
+fn desktop_scenes() -> Result<Vec<DesktopScene<'static>>> {
+    let desktop: Vec<DesktopScene<'_>> = serde_json::from_str(DESKTOP_CATALOG)?;
+    let mut names = std::collections::HashSet::new();
+    for entry in &desktop {
+        ensure!(!entry.scene.is_empty() && !entry.production_source.is_empty()
+            && !entry.category.is_empty() && !entry.kind.is_empty(), "desktop scene has incomplete metadata");
+        ensure!(names.insert(entry.scene), "duplicate desktop scene: {}", entry.scene);
+    }
+    // Independent fingerprint of the original ordered matrix, deliberately separate
+    // from descriptive metadata. Removing/replacing a scene must not silently pass audit.
+    ensure!(desktop.len() == 156, "incomplete desktop scene catalog: expected 156, found {}", desktop.len());
+    let ordered = desktop.iter().map(|entry| entry.scene).collect::<Vec<_>>().join("\n");
+    ensure!(aexus_core::sha256_hex(ordered.as_bytes()) ==
+        "2657d610b58b8f1ce54111ec8fc8094b228024aaaac3c234f18bacd8af87a79d",
+        "desktop scene membership or order changed");
+    Ok(desktop)
+}
+
+pub(crate) fn scene_names() -> Result<Vec<&'static str>> {
+    Ok(desktop_scenes()?.into_iter().map(|entry| entry.scene).collect())
+}
+
 fn available_entries() -> Result<Vec<Value>> {
-    let desktop = serde_json::from_str::<Vec<DesktopScene<'_>>>(DESKTOP_CATALOG)?;
-    let mut by_name = std::collections::BTreeMap::new();
+    let desktop = desktop_scenes()?;
+    let mut rows = Vec::with_capacity(desktop.len() + NATIVE_SURFACES.len());
     for entry in desktop {
-        ensure!(
-            !entry.production_source.is_empty()
-                && !entry.category.is_empty()
-                && !entry.kind.is_empty(),
-            "desktop scene has incomplete metadata"
-        );
-        ensure!(
-            by_name.insert(entry.scene, entry).is_none(),
-            "duplicate desktop scene"
-        );
-    }
-    let mut rows = Vec::with_capacity(SCENES.len() + NATIVE_SURFACES.len());
-    for &name in SCENES {
-        let entry = by_name
-            .remove(name)
-            .with_context(|| format!("desktop registry is missing {name}"))?;
-        let arrangement = if matches!(name, "study-split-doc-top" | "study-split-map-top") {
-            Some("stacked")
-        } else if SIDE_BY_SIDE.contains(&name) {
-            Some("side-by-side")
+        let name = entry.scene;
+        let limitations = if entry.kind == "production-panel" {
+            vec!["The panel and its geometry are measured in the isolated production WebView."]
         } else {
-            None
+            vec![]
         };
-        rows.push(json!({"scene":name,"category":entry.category,"kind":entry.kind,"availability":"renderable",
-            "productionSource":entry.production_source,"presentationSites":[entry.production_source],
-            "expectedPaneArrangement":arrangement,"themes":THEMES,"limitations":if entry.kind=="production-panel"{vec!["The panel and its geometry are measured in the isolated production WebView."]}else{vec![]}}));
+        rows.push(json!({
+            "scene": name,
+            "category": entry.category,
+            "kind": entry.kind,
+            "availability": "renderable",
+            "productionSource": entry.production_source,
+            "presentationSites": [entry.production_source],
+            "expectedPaneArrangement": expected_pane_arrangement(name),
+            "themes": THEMES,
+            "limitations": limitations,
+        }));
     }
-    ensure!(
-        by_name.is_empty(),
-        "desktop registry includes unknown native scene names"
-    );
+
     for name in NATIVE_SURFACES {
         rows.push(json!({"scene":name,"category":"native","kind":"system-surface","availability":"unsupported","productionSource":"Native operating-system surface","presentationSites":[],"themes":THEMES,"limitations":["System-owned surfaces are excluded from headless WebView captures."]}));
     }
@@ -125,18 +135,13 @@ pub(super) fn catalog(out: &Output, options: &Args) -> Result<()> {
         }
         return Ok(());
     }
-    out.emit(&rows, || {
-        rows.iter()
-            .map(|r| {
-                format!(
-                    "{}  {}  {}",
-                    r["scene"].as_str().unwrap_or_default(),
-                    r["category"].as_str().unwrap_or_default(),
-                    r["availability"].as_str().unwrap_or_default()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+    out.emit_rows(&rows, |r| {
+        format!(
+            "{}  {}  {}",
+            r["scene"].as_str().unwrap_or_default(),
+            r["category"].as_str().unwrap_or_default(),
+            r["availability"].as_str().unwrap_or_default()
+        )
     })
 }
 
@@ -194,7 +199,7 @@ pub(super) fn run_path(source: &Path, out: &Output, options: Args) -> Result<()>
     } else {
         options.theme.as_deref().unwrap_or("lightWhite")
     };
-    let scenes = selection(scene, SCENES, false)?;
+    let scenes = selection(scene, &scene_names()?, false)?;
     let themes = selection(theme, THEMES, true)?;
     let (width, height) = match options.size {
         Some(size) => {

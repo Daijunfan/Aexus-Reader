@@ -72,25 +72,28 @@ fn image_node(n:&Node,ar:&mut Archive,rels:&HashMap<String,String>)->Option<Read
     image::load_from_memory(&entry(ar,name).ok()?).ok().map(ReadingBlock::Image)
 }
 fn flag(n:&Node,name:&str)->bool{n.list(name).first().is_some_and(|s|!matches!(s.attr("w:val"),Some("0"|"false"|"off")))}
-fn word_nodes(n:&Node,bold:bool,italic:bool,size:f64,ar:&mut Archive,rels:&HashMap<String,String>,runs:&mut Vec<ReadingRun>,out:&mut Vec<ReadingBlock>){
-    let mut b=bold;let mut i=italic;let mut sz=size;
+#[derive(Clone, Copy)]
+struct RunStyle { bold: bool, italic: bool, size: f64 }
+
+fn word_nodes(n:&Node,style:RunStyle,ar:&mut Archive,rels:&HashMap<String,String>,runs:&mut Vec<ReadingRun>,out:&mut Vec<ReadingBlock>){
+    let RunStyle { mut bold, mut italic, mut size } = style;
     if n.name=="r"{if let Some(props)=n.children.iter().find(|c|c.name=="rPr"){
-        b|=flag(props,"b");i|=flag(props,"i");
-        if let Some(v)=props.list("sz").first().and_then(|c|c.attr("w:val")).and_then(|s|s.parse::<f64>().ok()){sz=(v/2.).clamp(6.,72.);}
+        bold |= flag(props,"b"); italic |= flag(props,"i");
+        if let Some(v)=props.list("sz").first().and_then(|c|c.attr("w:val")).and_then(|s|s.parse::<f64>().ok()){size=(v/2.).clamp(6.,72.);}
     }}
     let text=match n.name.as_str(){"t"=>Some(n.text.as_str()),"tab"=>Some("\t"),"br"|"cr"=>Some("\n"),_=>None};
-    if let Some(text)=text{runs.push(ReadingRun{text:text.to_owned(),bold:b,italic:i,size:sz,code:false});return;}
+    if let Some(text)=text{runs.push(ReadingRun{text:text.to_owned(),bold,italic,size,code:false});return;}
     if matches!(n.name.as_str(),"blip"|"imagedata"){if let Some(img)=image_node(n,ar,rels){
         if !runs.is_empty(){out.push(ReadingBlock::Rich(std::mem::take(runs)));}out.push(img);
     }return;}
-    if n.name!="del"{for c in &n.children{word_nodes(c,b,i,sz,ar,rels,runs,out);}}
+    if n.name!="del"{for c in &n.children{word_nodes(c,RunStyle { bold, italic, size },ar,rels,runs,out);}}
 }
 fn docx(ar:&mut Archive)->Result<Vec<ReadingBlock>>{
     let part="word/document.xml";let doc=member(ar,part)?;let rel=rels(ar,part)?;let mut out=vec![];
     for p in doc.list("p"){
         let heading=p.list("pStyle").first().and_then(|c|c.attr("w:val")).unwrap_or("").to_ascii_lowercase();
         let size=match heading.as_str(){"title"|"heading1"=>24.,"heading2"=>20.,s if s.starts_with("heading")=>16.,_=>12.};
-        let mut runs=vec![];word_nodes(p,size>12.,false,size,ar,&rel,&mut runs,&mut out);
+        let mut runs=vec![];word_nodes(p,RunStyle { bold: size>12., italic: false, size },ar,&rel,&mut runs,&mut out);
         if !runs.is_empty(){out.push(ReadingBlock::Rich(runs));}
     }Ok(out)
 }

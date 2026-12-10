@@ -19,11 +19,25 @@ fn manual_study(conn:&Connection,id:&str,deck:&str)->Result<String>{
     Ok(study.id)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualReviewCardInput {
+    pub study_set_id: Option<String>,
+    pub deck_name: String,
+    pub question_mode: FlashcardQuestionMode,
+    pub front_title: String,
+    pub front_prompt: String,
+    pub back_content: String,
+    pub cloze_markup: String,
+    pub color_index: i32,
+}
+
 impl AexusDatabase{
-    pub fn create_manual_review_card(&self,study_set_id:&str,deck_name:&str,question_mode:FlashcardQuestionMode,
-        front_title:&str,front_prompt:&str,back_content:&str,cloze_markup:&str,color_index:i32)->Result<Flashcard>{
+    pub fn create_manual_review_card(&self, input: &ManualReviewCardInput) -> Result<Flashcard> {
+        let ManualReviewCardInput { study_set_id, deck_name, question_mode, front_title,
+            front_prompt, back_content, cloze_markup, color_index } = input;
         let deck=deck_name.trim();
-        let markup=if question_mode==FlashcardQuestionMode::Cloze{normalize_cloze_markup(cloze_markup)}else{String::new()};
+        let markup=if *question_mode==FlashcardQuestionMode::Cloze{normalize_cloze_markup(cloze_markup)}else{String::new()};
         let has_cloze=has_cloze_markup(&markup);
         let plain=preview(&markup,false);
         let prompt=front_prompt.trim();
@@ -32,13 +46,13 @@ impl AexusDatabase{
         }else{front_title.trim().to_owned()};
         let prompt=if has_cloze{preview(&markup,true)}else if prompt.is_empty(){title.clone()}else{prompt.to_owned()};
         self.with_transaction(|conn|{
-            let study=manual_study(conn,study_set_id,deck)?;
+            let study=manual_study(conn,study_set_id.as_deref().unwrap_or_default(),deck)?;
             let mut card=Flashcard::new(&study,if deck.is_empty(){"默认卡片组"}else{deck},
                 if title.is_empty(){"新复习闪卡"}else{&title},&prompt,
-                if back_content.trim().is_empty(){&plain}else{back_content});
-            card.question_mode=question_mode;
+                if back_content.trim().is_empty(){plain.as_str()}else{back_content.as_str()});
+            card.question_mode = *question_mode;
             card.cloze_markup=if has_cloze{markup}else{String::new()};
-            card.color_index=color_index;
+            card.color_index = *color_index;
             write_card(conn,&card)?;
             Ok(card)
         })

@@ -6,6 +6,17 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+/// Manual layout retains the sheet's current skeleton.
+pub(super) fn automatic_skeleton(style: MindMapLayoutStyle) -> Option<Skeleton> {
+    match style {
+        MindMapLayoutStyle::TreeRight => Some(Skeleton::Tree),
+        MindMapLayoutStyle::Framework => Some(Skeleton::Logic),
+        MindMapLayoutStyle::TreeDown => Some(Skeleton::Organization),
+        MindMapLayoutStyle::Radial => Some(Skeleton::Mindmap),
+        MindMapLayoutStyle::Freeform => None,
+    }
+}
+
 fn expand(topic: &mut Topic) {
     topic.collapsed = false;
     for child in &mut topic.children {
@@ -68,14 +79,8 @@ pub fn restyle(
     let mut count = 0;
     for sheet in &mut book.sheets {
         let freeform = new == MindMapLayoutStyle::Freeform;
-        if !freeform {
-            sheet.skeleton = match new {
-                MindMapLayoutStyle::TreeRight => Skeleton::Tree,
-                MindMapLayoutStyle::Framework => Skeleton::Logic,
-                MindMapLayoutStyle::TreeDown => Skeleton::Organization,
-                MindMapLayoutStyle::Radial => Skeleton::Mindmap,
-                MindMapLayoutStyle::Freeform => unreachable!(),
-            };
+        if let Some(skeleton) = automatic_skeleton(new) {
+            sheet.skeleton = skeleton;
             sheet.root.skeleton = None;
             sheet.options.free_position = false;
         }
@@ -119,6 +124,43 @@ pub fn restyle(
     Ok((count, revision))
 }
 
+/// Apply a guarded layout in the caller's transaction; history owns capture and canonical readback.
+pub(super) fn set_study_graph_layout_in(
+    conn: &Connection,
+    id: &str,
+    expected_revision: i64,
+    expected_style: MindMapLayoutStyle,
+    style: MindMapLayoutStyle,
+) -> Result<(StudySet, i64)> {
+    anyhow::ensure!(expected_revision >= 0, "工作簿版本号无效");
+    let raw: String = conn.query_row(
+        "SELECT payload_json FROM study_sets WHERE id=? AND is_trashed=0",
+        [id], |row| row.get(0),
+    ).optional()?.context("学习集不存在或已移至回收站")?;
+    let mut current: StudySet = serde_json::from_str(&raw)?;
+    anyhow::ensure!(
+        current.id == id && !current.is_trashed && current.layout_style == expected_style,
+        "学习集布局已更改，请刷新"
+    );
+    let now = now_millis().max(current.updated_at + 1.);
+    let (_, revision) = restyle(conn, &current, style, now, Some(expected_revision))?;
+    current.layout_style = style;
+    current.updated_at = now;
+    // Change only the requested metadata. Imported Swift and newer client keys stay intact.
+    let style = serde_json::to_value(style)?;
+    let key = style.as_str().context("无效的排布样式")?;
+    // SQLite's JSON REAL formatter keeps only 15 digits. Bind JSON text so a future
+    // fractional clock stays identical to the indexed REAL and exact history guard.
+    let clock = serde_json::to_string(&now)?;
+    let changed = conn.execute(
+        "UPDATE study_sets SET updated_at=?1,payload_json=json_set(payload_json,'$.layoutStyle',?2,'$.updatedAt',json(?4))
+         WHERE id=?3 AND is_trashed=0",
+        params![now, key, id, clock],
+    )?;
+    anyhow::ensure!(changed == 1, "学习集已失效");
+    Ok((current, revision))
+}
+
 impl AexusDatabase {
     pub fn set_study_graph_layout(
         &self,
@@ -127,22 +169,8 @@ impl AexusDatabase {
         expected_style: MindMapLayoutStyle,
         style: MindMapLayoutStyle,
     ) -> Result<(StudySet, i64)> {
-        anyhow::ensure!(expected_revision >= 0, "工作簿版本号无效");
-        self.with_transaction(|conn|{
-            let raw:String=conn.query_row("SELECT payload_json FROM study_sets WHERE id=? AND is_trashed=0",[id],|r|r.get(0))
-                .optional()?.context("学习集不存在或已移至回收站")?;
-            let mut current:StudySet=serde_json::from_str(&raw)?;
-            anyhow::ensure!(current.id==id && !current.is_trashed && current.layout_style==expected_style,"学习集布局已更改，请刷新");
-            let now=now_millis().max(current.updated_at+1.);
-            let (_,revision)=restyle(conn,&current,style,now,Some(expected_revision))?;
-            current.layout_style=style;
-            current.updated_at=now;
-            // Change only the requested metadata. Imported Swift and newer client keys stay intact.
-            let style=serde_json::to_value(style)?;
-            let key=style.as_str().context("无效的排布样式")?;
-            let changed=conn.execute("UPDATE study_sets SET updated_at=?1,payload_json=json_set(payload_json,'$.layoutStyle',?2,'$.updatedAt',?1) WHERE id=?3 AND is_trashed=0",params![now,key,id])?;
-            anyhow::ensure!(changed==1,"学习集已失效");
-            Ok((current,revision))
+        self.with_transaction(|conn| {
+            set_study_graph_layout_in(conn, id, expected_revision, expected_style, style)
         })
     }
 }

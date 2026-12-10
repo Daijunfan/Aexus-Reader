@@ -1,10 +1,10 @@
 .mm-host,.mm-workspace,.mm-detail{display:flex;flex-direction:column;position:relative;flex:1 1 0%;min-width:0;min-height:0;width:100%;height:100%;color:var(--primary-text);background:var(--mindmap-bg,var(--window-bg));font:13px -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
-.mm-workspace{isolation:isolate;overflow:hidden;outline:none}
+.mm-workspace{isolation:isolate;overflow:hidden;outline:none;container-type:inline-size;container-name:mindmap-workspace}
 .mm-workspace.mm-zen{position:fixed;inset:0;z-index:999;width:100vw;height:100vh}
-.mm-body{display:flex;flex:1;position:relative;min-height:0;min-width:0;overflow:hidden}
+.mm-body,.mm-content{display:flex;flex:1;position:relative;min-height:0;min-width:0;overflow:hidden}
 /* SwiftUI places both the editor edge and its divider on the current display's pixel grid. */
 @supports (flex-basis: round(nearest, 42%, 1px)) {
-  .mm-body > .lc-pane {
+  .mm-content > .lc-pane {
     flex-basis: round(nearest, var(--lc-pane-width, 42%), var(--mm-rule-height, 1px));
     min-width: round(nearest, min(280px, 48%), var(--mm-rule-height, 1px));
     max-width: round(nearest, 65%, var(--mm-rule-height, 1px));
@@ -13,7 +13,7 @@
 .mm-surface{position:relative;min-width:0;min-height:0;flex:1;height:100%}
 .mm-bar,.mm-tools,.mm-sheetbar{display:flex;align-items:center;flex-shrink:0;min-width:0;gap:4px;background:var(--toolbar-bg);border-block-end:1px solid var(--divider)}
 .mm-bar{height:34px;padding-inline:7px;overflow-x:auto;scrollbar-width:none}
-.study-shell .mm-workspace>.mm-bar{background:var(--doc-tab-bg)}
+.study-shell .mm-workspace>.mm-bar{background:var(--doc-tab-bg);padding-inline:8px}
 .mm-workspace>.mm-bar,.mm-workspace>.mm-sheetbar{border-block:0}
 .mm-workspace-rule{flex:none;height:var(--mm-rule-height,var(--hairline,.5px));background:var(--divider)}
 .mm-bar button,.mm-mode,.mm-sheetbar button,.mm-tools button,.mm-pop button,.mm-error button,.mm-menu button,.mm-tree-row button,.mm-searchbox button,.mm-detail button{font:inherit;color:inherit;line-height:1.2;border-radius:5px;cursor:pointer}
@@ -23,7 +23,29 @@
 .mm-bar button[aria-pressed=true],.mm-tools button[aria-pressed=true]{color:var(--accent);background:var(--selection-fill)}
 .mm-spacer{flex:1;min-width:0}
 .mm-mode select,.mm-tools select,.mm-tools input,.mm-pop input,.mm-sheetbar input{border:1px solid var(--divider);background:var(--card-bg);color:inherit;border-radius:5px;min-width:0;padding:3px 5px;font:inherit}
-.mm-mode select{background:var(--subtle-surface);max-width:96px}
+.mm-mode{position:relative;flex:none;font-size:11.5px;font-weight:500}
+.mm-mode select{appearance:none;-webkit-appearance:none;height:24px;padding:0 21px 0 8px;border:0;border-radius:6px;box-shadow:inset 0 0 0 var(--mm-rule-height,1px) var(--divider);background:var(--subtle-surface);max-width:96px;cursor:pointer}
+.mm-mode>svg{position:absolute;inset-inline-end:8px;top:50%;transform:translateY(-50%);color:var(--secondary-text);pointer-events:none}
+.mm-bar .mm-excerpt-picker{flex:none;height:24px;min-height:24px;padding:0 8px;gap:4px;border:0;border-radius:6px;box-shadow:inset 0 0 0 var(--hairline,.5px) var(--divider);background:var(--subtle-surface);color:var(--primary-text);font-size:11.5px;font-weight:500}
+.mm-mode select{transition:background-color 120ms ease-out,box-shadow 120ms ease-out,color 120ms ease-out}
+.mm-bar .mm-excerpt-picker{transition:background-color 110ms ease-out,box-shadow 110ms ease-out,color 110ms ease-out}
+.mm-mode select:hover,.mm-bar .mm-excerpt-picker:hover{background:var(--hover-fill)}
+.mm-excerpt-controls{display:flex;align-items:center;gap:3px;flex:none}
+.mm-bar .mm-excerpt-picker[data-active=true]{color:var(--accent);font-weight:600;background:var(--selection-fill);box-shadow:inset 0 0 0 var(--hairline,.5px) color-mix(in srgb,var(--accent) 45%,transparent)}
+.mm-bar .mm-excerpt-clear,.mm-bar .mm-excerpt-clear:hover{min-width:20px;width:20px;height:24px;padding:0;background:transparent;color:var(--secondary-text)}
+@media(prefers-reduced-motion:reduce){.mm-mode select,.mm-bar .mm-excerpt-picker{transition:none}}
+.mm-mode-segments,.mm-toolbar-history,.mm-toolbar-annotations,.mm-toolbar-markers{display:none}
+.mm-bar .mm-toolbar-annotations button,.mm-bar .mm-toolbar-history button,.mm-bar .mm-toolbar-markers button{width:26px;height:26px;min-width:26px;padding:0}
+.mm-surface[data-relationship-pending=true] canvas{cursor:crosshair}
+.mm-toolbar-divider{height:14px;width:var(--mm-rule-height,.5px);background:var(--divider);flex:none;margin-inline:2px}
+@container mindmap-workspace (min-width:930px){
+  .mm-bar>.mm-mode{display:none}
+  .mm-mode-segments{display:flex;align-items:center;gap:2px;padding:2px;background:var(--subtle-surface);border:var(--mm-rule-height,.5px) solid var(--divider);border-radius:6px;flex:none}
+  .mm-mode-segments button{font-size:11.5px;font-weight:500;min-height:20px;height:20px;padding:0 7.5px;color:var(--secondary-text)}
+  .mm-mode-segments button[aria-pressed=true]{color:var(--primary-text);font-weight:600;background:var(--card-bg);box-shadow:0 .5px 1px #0001}
+  .mm-toolbar-history,.mm-toolbar-annotations,.mm-toolbar-markers{display:flex;align-items:center;gap:4px;flex:none}
+}
+@container mindmap-workspace (max-width:459px){.mm-bar>button>span{display:none}}
 .mm-sheetbar,.mm-foot{height:34px;border:0;border-top:1px solid var(--divider);background:var(--toolbar-bg);padding:0 10px;color:var(--secondary-text)}
 .mm-sheetbar>div{display:flex;align-items:center;gap:3px;overflow:auto;flex:1;scrollbar-width:none}
 .mm-sheetbar button{max-width:185px;display:block;overflow:hidden;text-overflow:ellipsis;font-size:12px}
@@ -32,6 +54,7 @@
 .mm-dismiss{position:absolute;inset:0;z-index:11}
 .mm-menu,.mm-searchbox,.mm-pop{position:absolute;z-index:12;padding:6px;background:var(--card-bg);color:var(--primary-text);border:1px solid var(--divider);border-radius:10px;box-shadow:0 8px 28px #0003}
 .mm-menu,.mm-searchbox{right:10px;top:34px;min-width:175px}
+.study-shell .mm-more-menu{box-sizing:border-box;min-width:min(175px,calc(100% - 20px));max-width:calc(100% - 20px);max-height:calc(100% - 42px);overflow:auto;overflow-wrap:anywhere}
 .mm-menu button,.mm-searchbox section button{display:block;width:100%;padding:7px 9px;border:0;background:transparent;text-align:start;font-size:12px}
 .mm-workspace button:disabled,.mm-detail button:disabled{cursor:default;opacity:.45}
 .mm-searchbox>div{display:flex;align-items:center;gap:6px}.mm-searchbox input{flex:1;min-width:0;border:0;background:transparent;color:inherit}

@@ -1,4 +1,5 @@
-use super::{curve_point, Point2D, Rect};
+use super::geometry::{curve_point, Rect};
+use crate::model::Point2D;
 
 pub(super) struct Branch {
     pub(super) from: usize,
@@ -191,6 +192,11 @@ pub(super) fn route(source: usize, target: usize, label: Option<(f64, f64)>,
     let mut best = alternatives[0];
     let mut best_score = score(&best, 0, source, target, label, obs);
     for (i, curve) in alternatives.into_iter().enumerate().skip(1) {
+        // Each penalty is nonnegative and i is the candidate's initial cost.
+        // Ties keep the earlier path, so no later candidate can improve the result.
+        if i as u64 >= best_score {
+            break;
+        }
         let cost = score(&curve, i, source, target, label, obs);
         if cost < best_score {
             best_score = cost;

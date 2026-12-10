@@ -1,3 +1,4 @@
+use super::PdfExportWork;
 use crate::models::*;
 use crate::AexusDatabase;
 use anyhow::{bail, ensure, Context, Result};
@@ -12,6 +13,7 @@ mod marks;
 mod reading;
 pub(crate) use reading::{write_quickstart,write_reading_blocks,write_reading_pdf,ReadingBlock,ReadingRun};
 mod page;
+pub use page::{inherited as inherited_pdf_page_attribute, Geometry as PdfPageGeometry};
 mod panel;
 mod publish;
 pub(super) use publish::ensure_distinct;
@@ -61,6 +63,15 @@ pub struct PdfExportSummary {
     pub byte_size: u64,
 }
 
+#[derive(Clone, Copy)]
+struct ExportPage<'a> {
+    id: ObjectId,
+    geometry: &'a page::Geometry,
+    fonts: &'a page::Fonts,
+    options: &'a PdfExportOptions,
+    work: &'a PdfExportWork,
+}
+
 pub fn export_document_pdf(
     db: &AexusDatabase,
     document_id: Option<&str>,
@@ -68,6 +79,19 @@ pub fn export_document_pdf(
     out: &Path,
     options: &PdfExportOptions,
 ) -> Result<PdfExportSummary> {
+    export_document_pdf_with_work(db, document_id, study_set_id, out, options, &PdfExportWork::default())
+}
+
+/// Controlled exports publish internal staging PDFs; the caller owns its final commit gate.
+pub(crate) fn export_document_pdf_with_work(
+    db: &AexusDatabase,
+    document_id: Option<&str>,
+    study_set_id: Option<&str>,
+    out: &Path,
+    options: &PdfExportOptions,
+    execution: &PdfExportWork,
+) -> Result<PdfExportSummary> {
+    execution.check()?;
     ensure!(options.margin_width.is_finite(), "invalid margin width");
     let theme = ThemePreset::from_str_loose(&options.theme).context("unknown PDF export theme")?;
     let study = study_set_id
@@ -79,8 +103,10 @@ pub fn export_document_pdf(
         .transpose()?;
     let document = resolve_document(db, document_id, study.as_ref())?;
     let storage = db.storage_root();
-    let data = Records::load(db, &document, study.as_ref())?;
+    let data = Records::load(db, &document, study.as_ref(), execution)?;
+    execution.check()?;
     let placement = panel::Placement::load(db)?;
+    execution.check()?;
     let work = TempDir::new()?;
     let mut protected = vec![];
     let source = reading_source(
@@ -89,6 +115,7 @@ pub fn export_document_pdf(
         work.path(),
         &mut HashSet::new(),
         &mut protected,
+        execution,
     )?;
     for path in data
         .notes
@@ -103,6 +130,7 @@ pub fn export_document_pdf(
                 .filter_map(|b| b.image_path.as_deref()),
         )
     {
+        execution.check()?;
         if let Ok(p) = panel::media_path(&storage, path) {
             protected.push(p);
         }
@@ -110,6 +138,7 @@ pub fn export_document_pdf(
     let out = publish::destination(out, &protected)?;
     let mut stage = NamedTempFile::new_in(out.parent().context("missing output directory")?)?;
     let mut doc = Document::load(&source).context("read source PDF")?;
+    execution.check()?;
     ensure!(!doc.is_encrypted(), "source PDF is locked");
     let pages = doc.get_pages();
     ensure!(!pages.is_empty(), "source PDF has no pages");
@@ -124,7 +153,7 @@ pub fn export_document_pdf(
         byte_size: 0,
     };
     if options.mode == PdfExportMode::Source && pages.len() == selected.len() {
-        std::io::copy(&mut fs::File::open(&source)?, stage.as_file_mut())?;
+        execution.copy(&mut fs::File::open(&source)?, stage.as_file_mut())?;
     } else {
         let discard = pages
             .keys()
@@ -136,9 +165,11 @@ pub fn export_document_pdf(
             let font = page::make_fonts(&mut doc)?;
             let mut ordered = Vec::new();
             for num in &selected {
+                execution.check()?;
                 let id = pages[num];
                 let ix = i32::try_from(*num - 1)?;
                 let g = page::Geometry::read(&doc, id)?;
+                let target = ExportPage { id, geometry: &g, fonts: &font, options, work: execution };
                 let excerpts = data
                     .excerpts
                     .iter()
@@ -166,13 +197,14 @@ pub fn export_document_pdf(
                     })
                     .map(|e| e.text.clone())
                     .collect();
-                let fallback = marks::located(&source, ix, queries)?;
+                let fallback = marks::located(&source, ix, queries, execution)?;
                 let mut items = Vec::new();
                 for ex in excerpts {
+                    execution.check()?;
                     let node = data.node(ex);
                     let mut rects = ex.rects.clone();
                     if rects.is_empty() {
-                        if let Some(r) = node.and_then(|n| n.highlight_rect.clone()) {
+                        if let Some(r) = node.and_then(|n| n.highlight_rect) {
                             rects.push(r);
                         }
                     }
@@ -183,35 +215,42 @@ pub fn export_document_pdf(
                         .iter()
                         .map(|r| g.rect(r))
                         .collect::<Result<Vec<_>>>()?;
-                    marks::excerpt(&mut doc, id, &g, &font, ex, node, &rects, options)?;
+                    marks::excerpt(&mut doc, target, ex, node, &rects)?;
                     items.push((ex, node, rects));
                     summary.baked_excerpt_count += 1;
                 }
                 for ann in anns {
-                    if marks::stroke(&mut doc, id, &g, &font, ann, options.mode)? {
+                    execution.check()?;
+                    if marks::stroke(&mut doc, target, ann)? {
                         summary.baked_stroke_count += 1;
                     }
                 }
-                let output = panel::compose(
-                    &mut doc, id, &g, &font, theme, &storage, &items, &notes, options, &placement,
-                )?;
-                ordered.extend(output);
+                execution.check()?;
+                ordered.extend(panel::compose(
+                    &mut doc, target, theme, &storage, &items, &notes, &placement,
+                )?);
+                execution.check()?;
             }
             summary.exported_page_count = ordered.len();
             page::install_order(&mut doc, &ordered)?;
         }
+        execution.check()?;
         doc.prune_objects();
         if options.mode == PdfExportMode::Flattened {
-            publish::flatten(&mut doc)?;
+            publish::flatten(&mut doc, execution)?;
         }
+        execution.check()?;
         doc.save_to(stage.as_file_mut())?;
     }
+    execution.check()?;
     stage.as_file().sync_all()?;
+    execution.check()?;
     summary.byte_size = stage.as_file().metadata()?.len();
     ensure!(summary.byte_size > 0, "PDF writer produced no data");
     stage
         .persist(&out)
         .with_context(|| format!("publish {}", out.display()))?;
+    execution.check()?;
     Ok(summary)
 }
 
@@ -250,7 +289,9 @@ fn reading_source(
     work: &Path,
     visiting: &mut HashSet<String>,
     protected: &mut Vec<PathBuf>,
+    execution: &PdfExportWork,
 ) -> Result<PathBuf> {
+    execution.check()?;
     let stored = PathBuf::from(&document.file_path);
     let stored = if stored.is_absolute() {
         stored
@@ -270,6 +311,7 @@ fn reading_source(
     );
     let mut paths = HashMap::new();
     for p in &layout.pages {
+        execution.check()?;
         if paths.contains_key(&p.document_id) {
             continue;
         }
@@ -279,12 +321,12 @@ fn reading_source(
             .context("virtual PDF source is unavailable")?;
         paths.insert(
             p.document_id.clone(),
-            reading_source(db, &d, work, visiting, protected)?,
+            reading_source(db, &d, work, visiting, protected, execution)?,
         );
     }
     visiting.remove(&document.id);
     let path = work.join(format!("{}.pdf", uuid::Uuid::new_v4()));
-    super::materialize_virtual_pdf(layout, &paths, &path)?;
+    super::materialize_virtual_pdf_with_work(layout, &paths, &path, execution)?;
     Ok(path)
 }
 
@@ -295,7 +337,8 @@ struct Records {
     nodes: Vec<MindMapNode>,
 }
 impl Records {
-    fn load(db: &AexusDatabase, d: &AexusDocument, study: Option<&StudySet>) -> Result<Self> {
+    fn load(db: &AexusDatabase, d: &AexusDocument, study: Option<&StudySet>, execution: &PdfExportWork) -> Result<Self> {
+        execution.check()?;
         let mut scopes = Vec::new();
         if let Some(s) = study {
             scopes.push((
@@ -311,6 +354,7 @@ impl Records {
                 Some(d.ink_layers.clone().unwrap_or_default()),
             ));
             for s in db.list_study_sets(false)? {
+                execution.check()?;
                 let layer = s
                     .ink_layers_by_document
                     .as_ref()
@@ -332,9 +376,11 @@ impl Records {
             let mut ann=conn.prepare("SELECT payload_json FROM page_annotations WHERE coalesce(study_set_id,'')=? AND document_id=? AND payload_json IS NOT NULL ORDER BY page_index,created_at,id")?;
             let mut nodes=conn.prepare("SELECT payload_json FROM mindmap_nodes WHERE study_set_id=? AND payload_json IS NOT NULL")?;
             for (sid,layers) in scopes {
-                for row in ex.query_map([&sid,&d.id],|r|r.get::<_,String>(0))?{out.excerpts.push(serde_json::from_str(&row?)?);}
+                execution.check()?;
+                for row in ex.query_map([&sid,&d.id],|r|r.get::<_,String>(0))?{execution.check()?;out.excerpts.push(serde_json::from_str(&row?)?);}
                 let mut reference=Vec::new();let mut active=Vec::new();
                 for row in ann.query_map([&sid,&d.id],|r|r.get::<_,String>(0))? {
+                    execution.check()?;
                     let mut mark:PageAnnotation=serde_json::from_str(&row?)?;
                     if let Some(layers)=&layers {
                         let id=mark.ink_layer_id.as_deref().or_else(||(mark.kind!=AnnotationKind::Textbox).then_some("default"));
@@ -346,7 +392,7 @@ impl Records {
                     active.push(mark);
                 }
                 out.annotations.extend(reference);out.annotations.extend(active);
-                for row in nodes.query_map([&sid],|r|r.get::<_,String>(0))?{out.nodes.push(serde_json::from_str(&row?)?);}
+                for row in nodes.query_map([&sid],|r|r.get::<_,String>(0))?{execution.check()?;out.nodes.push(serde_json::from_str(&row?)?);}
             }
             Ok(())
         })?;

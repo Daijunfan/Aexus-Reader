@@ -105,7 +105,9 @@ export function useMapLiveCommands(owner:Owner) {
     if(["fit","center","zoom"].includes(command))camera(model);
     const traceMode=(step:string)=>{if(command==="mode"&&value==="code")r.reportPhase?.("mind.mode code · "+step);};
     traceMode("commit active input");
-    if(!await model.commitInput())throw new Error("Pending workbook edits could not be committed");
+    // Study history captures the original host and revokes the editor before its first await.
+    const recordedHistory=!!model.studySetId&&(command==="undo"||command==="redo");
+    if(!recordedHistory&&!await model.commitInput())throw new Error("Pending workbook edits could not be committed");
     model=current.current;active(model,r);
     const next=model.active();
     if(model.host()!==before||next.sheetId!==initial.sheetId||next.ids.length!==initial.ids.length||next.ids.some((id,i)=>id!==initial.ids[i]))throw new Error("Workspace or selection changed while committing the active edit");

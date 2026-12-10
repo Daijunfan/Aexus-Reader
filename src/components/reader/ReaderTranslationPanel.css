@@ -1,0 +1,25 @@
+.ax-dialog.ax-reader-translation {
+  inset: auto;
+  width: 360px;
+  margin: 0;
+  overflow: auto;
+}
+.ax-dialog.ax-reader-translation::backdrop { background: transparent; }
+.ar-translation-languages, .ar-translation-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.ar-translation-languages select { flex: 1; }
+.ar-translation-output {
+  min-height: 75px;
+  max-height: min(36vh, 260px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ar-translation-footer { border-top: .5px solid var(--divider); }
+.ar-translation-footer button { display: inline-flex; align-items: center; gap: 5px; }

@@ -116,21 +116,10 @@ pub(super) fn rects(value: &Value) -> Result<Vec<CodableRect>> {
     Ok(result)
 }
 fn chapters(c: &Connection, src: &Value, names: &[String], count: usize) -> Result<Vec<usize>> {
-    let id = string(src, "id")?;
-    let custom: Option<String> = c
-        .query_row(
-            "SELECT value FROM app_kv WHERE key IN (?1,?2) ORDER BY key LIMIT 1",
-            params![format!("custom_toc.{id}"), format!("virtual_toc.v1.{id}")],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let items: Vec<TocItem> = if let Some(s) = custom {
-        serde_json::from_str(&s)?
-    } else if src["customToc"].is_array() {
-        serde_json::from_value(src["customToc"].clone())?
-    } else {
-        crate::pdf_engine::inspect_pdf(Path::new(string(src, "filePath")?))?.2
-    };
+    let document: AexusDocument = serde_json::from_value(src.clone())?;
+    let storage_root = c.path().filter(|path| !path.is_empty())
+        .and_then(|path| Path::new(path).parent()).unwrap_or_else(|| Path::new("."));
+    let items = crate::toc::effective_toc_in(c, storage_root, &document)?;
     fn flat<'a>(items: &'a [TocItem], depth: usize, v: &mut Vec<(&'a TocItem, usize)>) {
         for x in items {
             v.push((x, depth.max(x.level.max(0) as usize)));
@@ -173,7 +162,41 @@ fn chapters(c: &Connection, src: &Value, names: &[String], count: usize) -> Resu
     }
     Ok(result)
 }
+/// One occurrence for each ordered logical page, even for overlapping selections.
+pub(super) fn new_occurrence(
+    source: &str, page: usize, upstream: Option<&Value>, kind: &str,
+    regions: &[CodableRect], ids: &[String],
+) -> Value {
+    json!({
+        "id": new_id(),
+        "documentID": upstream.map(|p| &p["documentID"]).cloned().unwrap_or_else(|| json!(source)),
+        "pageIndex": upstream.and_then(|p| p["pageIndex"].as_i64()).unwrap_or(page as i64),
+        "sourceOccurrenceID": upstream.map(|p| &p["id"]),
+        "sourceSelection": {
+            "documentID": source, "firstPage": page, "lastPage": page, "kind": kind,
+            "rects": regions, "excerptIDs": ids,
+        },
+        "sourceExcerptIds": ids,
+    })
+}
+
+// Serialized arrays contain full identities; only historical string inputs use CSV.
+pub(super) fn stored_excerpt_ids(raw: &Value) -> Result<Vec<String>> {
+    if let Some(ids) = raw.as_array().filter(|ids| ids.iter().all(Value::is_string)) {
+        return ids.iter().map(|v| {
+            v.as_str().filter(|id| !id.trim().is_empty()).map(str::to_owned).context("empty excerpt ID")
+        }).collect();
+    }
+    tokens(raw, true)
+}
+
+pub(super) fn reject_region_source(value: &Value) -> Result<()> {
+    ensure!(value.get("regionSource").is_none(), "regionSource requires a prepared organizer batch");
+    Ok(())
+}
+
 fn push_selection(c: &Connection, spec: &Value, out: &mut Vec<Value>) -> Result<()> {
+    reject_region_source(spec)?;
     let src = lookup(c, "documents", string(spec, "documentID")?)?;
     ensure!(src["format"] == "pdf", "source is not PDF");
     let count = page_count(&src)?;
@@ -198,8 +221,7 @@ fn push_selection(c: &Connection, spec: &Value, out: &mut Vec<Value>) -> Result<
             src["virtualPDF"].is_null() || up.is_some(),
             "stale source layout"
         );
-        out.push(json!({"id":new_id(),"documentID":up.map(|x|&x["documentID"]).unwrap_or(&src["id"]),"pageIndex":up.and_then(|x|x["pageIndex"].as_i64()).unwrap_or(i as i64),
-            "sourceOccurrenceID":up.map(|x|&x["id"]),"sourceSelection":{"documentID":src_id,"firstPage":i,"lastPage":i,"kind":kind,"rects":scopes,"excerptIDs":ids},"sourceExcerptIds":ids}));
+        out.push(new_occurrence(src_id, i, up, kind, &scopes, &ids));
     }
     Ok(())
 }
@@ -210,6 +232,7 @@ pub(super) fn edit(c: &Connection, entries: &Value, prior: &[Value]) -> Result<V
     let mut output = Vec::with_capacity(entries.len());
     let mut kept = HashSet::new();
     for entry in entries {
+        reject_region_source(entry)?;
         match (entry.get("occurrenceID"), entry.get("selection")) {
             (Some(id), None) => {
                 let id = id.as_str().context("invalid occurrence ID")?;
@@ -262,7 +285,7 @@ pub(super) fn input(c: &Connection, o: &Value, scope: &str) -> Result<Vec<Value>
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             ensure!(rows.len() == 1, "unknown or ambiguous excerpt {token}");
-            let (exid, p) = rows.into_iter().next().unwrap();
+            let (exid, p) = rows.into_iter().next().context("unknown excerpt")?;
             if !ex_by_page.contains_key(&p) {
                 in_order.push(p);
             }
@@ -308,4 +331,48 @@ pub(super) fn input(c: &Connection, o: &Value, scope: &str) -> Result<Vec<Value>
         "empty or oversized page selection"
     );
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chapters_share_virtual_payload_precedence_inside_an_existing_transaction() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let mut document = AexusDocument::new("Selection", "not-opened.pdf", DocumentFormat::Pdf, 3, 0);
+        document.custom_toc = Some(vec![TocItem {
+            id: "payload".into(), title: "Payload".into(), page_index: 0,
+            level: 0, children: Vec::new(),
+        }]);
+        let legacy = json!([{
+            "id": "legacy", "title": "Legacy", "pageIndex": 0, "level": 0, "children": [],
+        }]);
+        let virtual_tree = json!({"version":1,"items":[{
+            "id": "active", "title": "Active", "pageIndex": 1, "level": 0, "children": [],
+        }]});
+        db.with_transaction(|connection| {
+            let custom_key = format!("custom_toc.{}", document.id);
+            let virtual_key = format!("virtual_toc.v1.{}", document.id);
+            connection.execute("INSERT INTO app_kv(key,value) VALUES(?1,?2)",
+                params![custom_key, legacy.to_string()])?;
+            connection.execute("INSERT INTO app_kv(key,value) VALUES(?1,?2)",
+                params![virtual_key, virtual_tree.to_string()])?;
+            let payload = serde_json::to_value(&document)?;
+            assert_eq!(chapters(connection, &payload, &["active".into()], 3)?, [1, 2]);
+            assert!(chapters(connection, &payload, &["legacy".into()], 3).is_err());
+
+            connection.execute("UPDATE app_kv SET value=?2 WHERE key=?1",
+                params![virtual_key, r#"{"version":1,"items":[]}"#])?;
+            assert!(chapters(connection, &payload, &["payload".into()], 3).is_err());
+
+            connection.execute("UPDATE app_kv SET value=?2 WHERE key=?1",
+                params![virtual_key, r#"{"version":2,"items":[]}"#])?;
+            assert_eq!(chapters(connection, &payload, &["payload".into()], 3)?, [0, 1, 2]);
+            document.custom_toc = Some(Vec::new());
+            let payload = serde_json::to_value(&document)?;
+            assert!(chapters(connection, &payload, &["legacy".into()], 3).is_err());
+            Ok(())
+        })
+    }
 }

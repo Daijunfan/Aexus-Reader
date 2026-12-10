@@ -1,11 +1,16 @@
 import {
-  ArrowUpDown, BookOpen, ChevronDown, Ellipsis, Eraser, Globe, Hand, Highlighter,
-  Lasso, List, Maximize2, MessageSquarePlus, MoveUpRight, Palette, Pencil, ScanText,
-  Search, Settings, Square, SquareDashed, TextCursorInput, Type,
+  ArrowUpDown, BookOpen, ChevronDown, Ellipsis, Eraser, Hand, Highlighter,
+  Lasso, MessageSquarePlus, MoveUpRight, Pencil, ScanText,
+  Square, SquareDashed, TextCursorInput, Type,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { useCallback, useState } from "react";
+import { createPortal } from "react-dom";
+import { ActionMenu } from "../common/ActionMenu";
+import { ReaderGlyph } from "../common/ReaderGlyph";
+import { StudyReaderGlyph } from "../study/StudyReaderGlyph";
 import { useText } from "../../store/i18n";
-import { useAexusStore } from "../../store/useAexusStore";
+import { useAexusFields } from "../../store/useAexusStore";
 import type { AexusDocument, ReaderToolMode } from "../../types/aexus";
 import { displayForFormat, persistReaderDisplay } from "./readerDisplay";
 import { supportedReaderTools, type DirectReaderActions } from "./DocumentReaderPane";
@@ -27,7 +32,9 @@ interface Props {
 
 export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppearance,onImmersive,research,captureSelection,onResearch}:Props) {
   const t=useText();
-  const {settings,setSetting,setShowOmniSearch,showToast}=useAexusStore();
+  const [searchMenu,setSearchMenu]=useState<DOMRect|null>(null);
+  const closeSearchMenu=useCallback(()=>setSearchMenu(null),[]);
+  const { settings, setSetting, setShowOmniSearch, showToast } = useAexusFields("settings", "setSetting", "setShowOmniSearch", "showToast");
   const supported=supportedReaderTools(format);
   const mode=displayForFormat(format,settings["reader.display-mode"]??settings["reader.display_mode"]);
   const paired=(settings["reader.two-page-continuous"]??settings["reader.two_page_continuous"])==="true";
@@ -43,16 +50,16 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
   return <div className="doc-ws-tools" data-tauri-drag-region role="toolbar" aria-label={t("阅读工具","Reading tools")}>
     {supported.length>0 && <>
       <label className="doc-tool-menu doc-control-select" title={t("阅读工具","Reading tools")}>
-        <Settings size={18}/><ChevronDown size={10}/>
+        <ReaderGlyph kind="gear" size={18}/><ChevronDown size={10}/>
         <select aria-label={t("阅读工具","Reading tools")} value={tool} onChange={ev=>onTool(ev.target.value as ReaderToolMode)}>
           {tools.filter(([id])=>supported.includes(id)).map(([id,,zh,en])=><option key={id} value={id}>{t(zh,en)}</option>)}
         </select>
       </label>
       <div className="doc-primary-tools">
         {tools.slice(0,4).filter(([id])=>supported.includes(id)).map(([id,Icon,zh,en])=><button key={id} type="button"
-          className="doc-icon doc-tool" aria-pressed={id===tool} aria-label={t(zh,en)} title={t(zh,en)} onClick={()=>onTool(id)}><Icon size={18} strokeWidth={1.5}/></button>)}
+          className="doc-icon doc-tool" aria-pressed={id===tool} aria-label={t(zh,en)} title={t(zh,en)} onClick={()=>onTool(id)}>{id==="hand"?<ReaderGlyph kind="hand" size={18}/>:id==="selectText"?<StudyReaderGlyph kind="textCursor"/>:id==="rectExcerpt"?<StudyReaderGlyph kind="marqueeSelect"/>:id==="lassoExcerpt"?<ReaderGlyph kind="lasso" size={18}/>:<Icon size={18} strokeWidth={1.5}/>}</button>)}
       </div>
-      <button className="doc-icon ar-menu-trigger" title={t("笔盒","Pen box")} aria-label={t("笔盒","Pen box")} aria-expanded={actions.penOpen} onClick={actions.togglePen}><Pencil size={18}/></button>
+      <button className="doc-icon ar-menu-trigger" title={t("笔盒","Pen box")} aria-label={t("笔盒","Pen box")} aria-expanded={actions.penOpen} onClick={actions.togglePen}><ReaderGlyph kind="pen" size={18}/></button>
     </>}
     <span className="doc-flex-space" data-tauri-drag-region/>
     {hasLayout && <label className="doc-reading-mode doc-control-select" title={t("阅读模式","Reading mode")}>
@@ -64,15 +71,16 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
         {format!=="markdown" && <option value="spread">{mode==="spread"||(format==="pdf" && mode==="continuous" && paired)?"✓ ":""}{t("双页模式","Facing pages")}</option>}
       </select>
     </label>}
-    <button className="doc-icon" data-doc-popover-toggle title={t("阅读外观","Reading appearance")} aria-label={t("阅读外观","Reading appearance")} aria-expanded={appearance} onClick={onAppearance}><Palette size={18}/></button>
-    <button className="doc-icon doc-immersive-button" title={t("沉浸阅读","Immersive reading")} aria-label={t("沉浸阅读","Immersive reading")} onClick={onImmersive}><Maximize2 size={17}/></button>
-    <button className="doc-icon" title={t("全局搜索","Search library")} aria-label={t("全局搜索","Search library")} onClick={()=>setShowOmniSearch(true)}><Search size={18}/></button>
-    <div className="doc-page-finder"><button className="doc-icon" title={t("文档导航","Document navigator")} aria-label={t("文档导航","Document navigator")} aria-expanded={actions.navigatorOpen} onClick={actions.toggleNavigator}><List size={18}/></button>
+    <button className="doc-icon" data-doc-popover-toggle title={t("阅读外观","Reading appearance")} aria-label={t("阅读外观","Reading appearance")} aria-expanded={appearance} onClick={onAppearance}><ReaderGlyph kind="appearance" size={18}/></button>
+    <button className="doc-icon doc-immersive-button" title={t("沉浸阅读","Immersive reading")} aria-label={t("沉浸阅读","Immersive reading")} onClick={onImmersive}><ReaderGlyph kind="immersive" size={18}/></button>
+    <button className="doc-icon" title={t("文档内查找；右键搜索全部文档与摘录","Find in document; right-click to search the library")} aria-label={t("文档内查找","Find in document")} onClick={()=>{if(appearance)onAppearance();actions.openFind();}} onContextMenu={event=>{event.preventDefault();event.currentTarget.focus();setSearchMenu(new DOMRect(event.clientX,event.clientY,0,0));}}><ReaderGlyph kind="documentSearch" size={18}/></button>
+    <div className="doc-page-finder"><button className="doc-icon" title={t("文档导航","Document navigator")} aria-label={t("文档导航","Document navigator")} aria-expanded={actions.navigatorOpen} onClick={actions.toggleNavigator}><ReaderGlyph kind="pageFinder" size={18}/></button>
       <label className="doc-control-select" title={t("选择书页查找分栏","Page Finder category")}><ChevronDown size={10}/><select aria-label={t("选择书页查找分栏","Page Finder category")} value="" onChange={ev=>actions.selectNavigatorTab(Number(ev.target.value))}>
         <option disabled hidden value="">{t("选择分栏","Select category")}</option>{navTabs.map((name,i)=><option key={i} value={i}>{actions.navigatorOpen && actions.navigatorTab===i?"✓ ":""}{name}</option>)}
       </select></label>
     </div>
-    <button className="doc-icon doc-research-button" title={t("研究","Research")} aria-label={t("研究","Research")} aria-pressed={research} onPointerDown={captureSelection} onClick={onResearch}><Globe size={17}/></button>
+    <button className="doc-icon doc-research-button" title={t("研究","Research")} aria-label={t("研究","Research")} aria-pressed={research} onPointerDown={captureSelection} onClick={onResearch}><ReaderGlyph kind="research" size={18}/></button>
     <button className="doc-icon ar-menu-trigger" title={t("文档更多设置","More document settings")} aria-label={t("阅读显示","Reader display")} aria-expanded={actions.displayOpen} onClick={actions.toggleDisplay}><Ellipsis size={18}/></button>
+    {searchMenu&&createPortal(<ActionMenu anchor={searchMenu} close={closeSearchMenu} items={[{title:t("搜索全部文档与摘录","Search all documents and excerpts"),run:()=>setShowOmniSearch(true)}]}/>,document.body)}
   </div>;
 }

@@ -1,4 +1,4 @@
-import { readerFrame } from "./readerLiveControls";
+import { readerFrame } from "./readerFrame";
 import { create } from "zustand";
 import type { LiveRequest, LiveResult } from "../../store/liveCommands";
 import { useAexusStore } from "../../store/useAexusStore";

@@ -1,6 +1,7 @@
+import { editHistoryTitles, menuFocusContext, targetStudyID } from "./menuContext";
 import { navigateThen } from "./workspaceNavigation";
 import { open } from "@tauri-apps/plugin-dialog";
-import { THEME_OPTIONS } from "../types/aexus";
+import { nextThemePreset, requireThemePreset } from "../types/themePresets";
 import { textFor } from "./i18n";
 import { useAexusStore, type AppRoute } from "./useAexusStore";
 
@@ -29,25 +30,33 @@ export async function openWorkbook() {
 
 export function desktopCommand(id: string) {
   const state = useAexusStore.getState();
-  if (!state.ready) return;
+  if (!state.ready || !nativeMenuCommandAllowed(id)) return;
+  if (id === "review.sync_current" && !targetStudyID(state)) return;
+  if ((id === "edit.undo" || id === "edit.redo") && (hasInputFocus() || !editHistoryTitles()[id === "edit.undo" ? "undoTitle" : "redoTitle"])) return;
   if (id === "file.open_mindmap") { void openWorkbook(); return; }
   if (id in sections) {
     state.setActiveFolderId(null);
     state.setRoute({kind: "library", section: sections[id]});
     return;
   }
-  if (id === "search.omni") { state.setShowOmniSearch(true); return; }
-  if (id === "help.shortcuts") { state.setShowShortcuts(true); return; }
+  if (id === "search.omni" || id === "search.advanced") { state.setShowOmniSearch(true); return; }
+  if (id === "help.shortcuts") { state.setShowShortcuts(!state.showShortcuts); return; }
   if (id === "review.start_all") { state.setRoute({kind: "review", studySetId: null}); return; }
   if (id.startsWith("theme.")) {
     const key = id.slice(6);
-    const index = THEME_OPTIONS.findIndex(option => option.preset === state.theme);
-    const wanted = key === "warmPaper" ? "warmParchment" : key === "eyeGreen" ? "eyeCareGreen" : key;
-    const option = key === "cycle" ? THEME_OPTIONS[(index + 1) % THEME_OPTIONS.length]
-      : THEME_OPTIONS.find(item => item.preset === wanted);
-    if (option) void state.setTheme(option.preset);
+    try {
+      const preset = key === "cycle" ? nextThemePreset(state.theme) : requireThemePreset(key);
+      void state.setTheme(preset);
+    } catch (error) {
+      state.showToast(error instanceof Error ? error.message : String(error));
+    }
     return;
   }
+  if (id === "review.algorithm.fsrs" || id === "review.algorithm.sm2") {
+    void state.setSetting("review.algorithm", id.endsWith(".sm2") ? "sm2" : "fsrs").catch(error => state.showToast(String(error)));
+    return;
+  }
+  if (id === "file.new_folder" && state.route.kind !== "library") return;
   if (id.startsWith("file.") && state.route.kind !== "library") {
     const section = id === "file.new_study" || id === "file.import_pkg" ? "studySets" : "documents";
     navigateThen({kind: "library", section}, () =>
@@ -57,18 +66,34 @@ export function desktopCommand(id: string) {
   window.dispatchEvent(new CustomEvent("aexus-menu-action", { detail: id }));
 }
 
+// macOS Cmd+/ uses WK editor handling followed by the native menu fallback.
 const sharedAccelerators = new Set([
   "theme.cycle", "file.new_study", "file.new_folder", "file.import_docs", "file.import_pkg",
-  "view.toggle_sidebar", "search.omni", "help.shortcuts",
+  "view.toggle_sidebar", "search.omni", "search.advanced",
+  "study.toggle_card_inspector", "review.sync_current", "review.undo_rating", "edit.undo", "edit.redo",
 ]);
 
+const globalHudCommands = new Set(["search.omni", "search.advanced", "help.shortcuts"]);
+
+export function nativeMenuCommandAllowed(id: string) {
+  const focus = menuFocusContext();
+  return !focus.modal || focus.globalHud && globalHudCommands.has(id);
+}
+
 export function nativeAccelerator(id: string) {
+  const state = useAexusStore.getState();
+  if (state.platform === "windows") {
+    const focus = menuFocusContext();
+    if (id === "review.sync_current" && focus.editing) return false;
+    if (id === "search.omni" && state.route.kind === "study" && focus.globalHud) return false;
+  }
   return sharedAccelerators.has(id)
-    || (useAexusStore.getState().platform === "macos" && id in sections && id !== "nav.trash");
+    || (state.platform === "macos"
+      && (id === "help.shortcuts" || (id in sections && id !== "nav.trash")));
 }
 
 export function hasModalFocus() {
-  return Boolean(document.querySelector('dialog[open], [aria-modal="true"], .modal-backdrop, [role="menu"]:not([hidden])'));
+  return menuFocusContext().modal;
 }
 
 export function hasInputFocus(target: EventTarget | null = document.activeElement) {
@@ -79,20 +104,29 @@ export function hasInputFocus(target: EventTarget | null = document.activeElemen
 
 export function keyCommand(event: KeyboardEvent): string | undefined {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
-  if (hasInputFocus(event.target)) return;
   const {route, platform} = useAexusStore.getState();
   const mac = platform === "macos";
-  const mod = mac ? event.metaKey : event.ctrlKey;
-  if (!mod) return;
+  const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  if (!mod || hasModalFocus()) return;
   const key = event.key.toLowerCase();
-  if (event.altKey) return !event.shiftKey && (key === "i" || event.code === "KeyI") && (route.kind === "study" || route.kind === "workbook") ? "study.toggle_inspector" : undefined;
+  // Only these native-menu actions fall back through an unconsumed Windows text key.
+  if (platform === "windows" && !event.altKey) {
+    if (!event.shiftKey && key === "/") return "help.shortcuts";
+    if (event.shiftKey && key === "r" && targetStudyID()) return "review.sync_current";
+  }
+  if (hasInputFocus(event.target)) return;
+  if (event.altKey) return !event.shiftKey && (key === "i" || event.code === "KeyI") && route.kind === "study" ? "study.toggle_card_inspector" : undefined;
   if (event.shiftKey) {
-    if (key === "f") return "search.omni";
+    if (key === "f") return "search.advanced";
+    if (key === "r" && targetStudyID()) return "review.sync_current";
+    if (key === "z" && editHistoryTitles().redoTitle) return "edit.redo";
     if (key === "t") return "theme.cycle";
-    if (key === "n") return "file.new_folder";
+    if (key === "n" && route.kind === "library") return "file.new_folder";
     if (key === "i") return "file.import_pkg";
     return;
   }
+  if (key === "z" && route.kind === "review" && document.querySelector('.rv-workspace[data-can-undo-rating="true"]')) return "review.undo_rating";
+  if (key === "z" && editHistoryTitles().undoTitle) return "edit.undo";
   // Within a Windows study editor, Ctrl+1…6 selects the active workspace mode.
   if (!mac && route.kind === "study" && /^[1-6]$/.test(key)) return;
   return ({

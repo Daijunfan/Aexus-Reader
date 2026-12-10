@@ -1,16 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Eraser, Hand, Highlighter, Lasso, MessageSquarePlus, PenTool, ScanText, SquareDashed, Type } from "lucide-react";
+import { ReaderGlyph } from "../common/ReaderGlyph";
 import type { ReaderToolMode, SplitOrientation, StudySet, StudyViewMode } from "../../types/aexus";
 import { api } from "../../api/tauri";
+import { StudyReaderGlyph } from "./StudyReaderGlyph";
 
 export const toolsForReader = [
-  ["hand", Hand, "抓手", "Pan"], ["selectText", Type, "划词摘录", "Text excerpt"],
-  ["rectExcerpt", SquareDashed, "框选摘录", "Rectangle excerpt"], ["lassoExcerpt", Lasso, "套索摘录", "Lasso excerpt"],
-  ["extendNote", MessageSquarePlus, "页边笔记", "Page note"], ["pen", PenTool, "钢笔", "Pen"],
-  ["highlighter", Highlighter, "荧光笔", "Highlighter"], ["eraser", Eraser, "橡皮擦", "Eraser"],
-  ["ocrBox", ScanText, "框选识别", "Recognize text"]
-] as const satisfies ReadonlyArray<readonly [ReaderToolMode, typeof Hand, string, string]>;
+  ["hand", <ReaderGlyph kind="hand"/>, "抓手", "Pan"], ["selectText", <StudyReaderGlyph kind="textCursor"/>, "划词摘录", "Text excerpt"],
+  ["rectExcerpt", <StudyReaderGlyph kind="marqueeSelect"/>, "框选摘录", "Rectangle excerpt"], ["lassoExcerpt", <ReaderGlyph kind="lasso"/>, "套索摘录", "Lasso excerpt"],
+  ["extendNote", <StudyReaderGlyph kind="pageNote"/>, "页边笔记", "Page note"], ["pen", <ReaderGlyph kind="pen"/>, "钢笔", "Pen"],
+  ["highlighter", <ReaderGlyph kind="highlighter"/>, "荧光笔", "Highlighter"], ["eraser", <ReaderGlyph kind="eraser"/>, "橡皮擦", "Eraser"],
+  ["ocrBox", <StudyReaderGlyph kind="visionOCR"/>, "框选识别", "Recognize text"]
+] as const satisfies ReadonlyArray<readonly [ReaderToolMode, ReactNode, string, string]>;
 export const orientations: [SplitOrientation, string, string, number][] = [
   ["leftMapRightDoc", "左图右文", "Map left", .54], ["leftDocRightMap", "左文右图", "Document left", .46],
   ["topMapBottomDoc", "上图下文", "Map above", .5], ["topDocBottomMap", "上文下图", "Document above", .5]
@@ -21,14 +22,14 @@ export const modes: [StudyViewMode, string, string][] = [
   ["outlineOnly", "独立大纲", "Outline"], ["reviewMode", "复习", "Review"]
 ];
 
-export function Control({ label, active, disabled, readerTool, onClick, children }: {
-  label: string; active?: boolean; disabled?: boolean; readerTool?: boolean; onClick: () => void; children: ReactNode;
+export function Control({ label, active, disabled, readerTool, controlId, onClick, children }: {
+  label: string; active?: boolean; disabled?: boolean; readerTool?: boolean; controlId?: string; onClick: () => void; children: ReactNode;
 }) {
-  return <button type="button" className={readerTool ? "study-control study-reader-tool" : "study-control"} title={label} aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick}>{children}</button>;
+  return <button type="button" data-control-id={controlId} className={readerTool ? "study-control study-reader-tool" : "study-control"} title={label} aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick}>{children}</button>;
 }
 
-export function Popup({ anchor, close, children, label, trigger }: {
-  anchor: DOMRect | null; close: () => void; children: ReactNode; label: string; trigger?:HTMLElement|null;
+export function Popup({ anchor, close, children, label, trigger, className = "" }: {
+  anchor: DOMRect | null; close: () => void; children: ReactNode; label: string; trigger?:HTMLElement|null; className?:string;
 }) {
   const el = useRef<HTMLDivElement>(null);
   const dismiss=useRef(close);
@@ -59,7 +60,7 @@ export function Popup({ anchor, close, children, label, trigger }: {
     document.dispatchEvent(new CustomEvent("aexus-study-popup-opened",{detail:surface}));
     restoreFocus.current=true;
     opener.current=trigger ?? (previousFocus instanceof HTMLElement && previousFocus.matches(".study-menu-trigger") ? previousFocus : null);
-    (el.current?.querySelector<HTMLElement>("[autofocus], input, button, select") ?? el.current)?.focus();
+    (el.current?.querySelector<HTMLElement>("[autofocus], [data-autofocus]") ?? el.current?.querySelector<HTMLElement>("input, select") ?? el.current?.querySelector<HTMLElement>("button") ?? el.current)?.focus();
     return () => {
       observer.disconnect();
       document.removeEventListener("aexus-study-popup-opened",opened);
@@ -90,7 +91,7 @@ export function Popup({ anchor, close, children, label, trigger }: {
       document.removeEventListener("keydown",esc);
     };
   }, [close]);
-  return createPortal(<div tabIndex={-1} className="study-popup" ref={el} role="dialog" aria-label={label} style={pos}>{children}</div>, document.body);
+  return createPortal(<div tabIndex={-1} className={"study-popup "+className} ref={el} role="dialog" aria-label={label} style={pos}>{children}</div>, document.body);
 }
 
 // Read the latest persisted entity at the head of each queued partial update.

@@ -1,3 +1,5 @@
+mod dictionary;
+
 use super::{Bytes,WebState};
 use anyhow::{ensure,Context,Result};
 use serde_json::{json,Value};
@@ -33,19 +35,53 @@ pub(super) fn watch_failures(view:&WebView,state:std::rc::Rc<std::cell::RefCell<
     Ok(())
 }
 
-pub(super) fn pdf(view:&WebView,tx:Bytes)->Result<()> {
-    let core:ICoreWebView2_7=view.webview().cast().context("WebView2 运行时不支持输出 PDF")?;
-    let temporary=tempfile::tempdir()?;
-    let pdf=temporary.path().join("research.pdf");
-    let filename=HSTRING::from(pdf.as_os_str());
-    let callback=PrintToPdfCompletedHandler::create(Box::new(move |result,completed|{
-        let output=(|| -> Result<Vec<u8>> {
-            result?;ensure!(completed,"WebView2 打印失败");
-            let data=std::fs::read(&pdf)?;drop(temporary);Ok(data)
-        })();
-        let _=tx.send(output);Ok(())
+pub(super) struct PdfStage {
+    path: std::path::PathBuf,
+    // The last owner only closes the channel, even when WebView2 drops its callback on the UI thread.
+    _release: std::sync::mpsc::Sender<()>,
+}
+
+impl PdfStage {
+    // Called on a blocking worker before entering the WebView2 apartment.
+    pub(super) fn new() -> Result<Self> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("research.pdf");
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        // Own cleanup from creation onward. Drop never has to schedule work on a
+        // possibly stopped async runtime, and a late/discarded native callback is safe.
+        drop(std::thread::Builder::new()
+            .name("aexus-web-pdf-cleanup".into())
+            .spawn(move || {
+                let _ = released.recv();
+                drop(directory);
+            })?);
+        Ok(Self { path, _release: release })
+    }
+}
+
+pub(super) fn pdf(
+    view: &WebView,
+    tx: Bytes,
+    temporary: std::sync::Arc<PdfStage>,
+) -> Result<()> {
+    let core: ICoreWebView2_7 = view.webview().cast().context("WebView2 运行时不支持输出 PDF")?;
+    let pdf = temporary.path.clone();
+    let filename = HSTRING::from(pdf.as_os_str());
+    let callback = PrintToPdfCompletedHandler::create(Box::new(move |result, completed| {
+        // WebView2 completes on its UI apartment. File reads and directory cleanup
+        // belong to a worker; the owned stage also survives a late native callback.
+        drop(tauri::async_runtime::spawn_blocking(move || {
+            let output = (|| -> Result<Vec<u8>> {
+                result?;
+                ensure!(completed, "WebView2 打印失败");
+                Ok(std::fs::read(&pdf)?)
+            })();
+            drop(temporary);
+            let _ = tx.send(output);
+        }));
+        Ok(())
     }));
-    unsafe{core.PrintToPdf(&filename,None::<&ICoreWebView2PrintSettings>,&callback)?};
+    unsafe { core.PrintToPdf(&filename, None::<&ICoreWebView2PrintSettings>, &callback)? };
     Ok(())
 }
 
@@ -86,4 +122,7 @@ pub(super) fn capture(native:tauri::webview::PlatformWebview,_width_points:Optio
     unsafe{core.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,&stream,&callback)?};
     Ok(())
 }
-pub(super) fn dictionary(_term:&str)->Value {json!({"available":false,"definition":null})}
+pub(super) fn dictionary(term: &str) -> Value {
+    let (available, definition) = dictionary::lookup(term);
+    json!({ "available": available, "definition": definition })
+}

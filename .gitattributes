@@ -1,1 +1,8 @@
 crates/aexus-core/src/showcase/*.md text eol=lf
+
+# Contract digests must survive Windows checkout without newline rewriting.
+*.rs text eol=lf
+Cargo.toml text eol=lf
+Cargo.lock text eol=lf
+contracts/* text eol=lf
+scripts/generate-ui-contracts.mjs text eol=lf

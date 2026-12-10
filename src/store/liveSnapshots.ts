@@ -1,8 +1,8 @@
 import { api } from "../api/tauri";
 import type { AexusDocument } from "../types/aexus";
-import { COMMON_SNAPSHOT_SCENES } from "../components/common/snapshotBounds";
-import { findStudyMapSceneTarget } from "../components/mindmap/StudyMapSceneTargets";
-import { prepareWorkspaceSnapshot } from "../components/study/workspaceSnapshots";
+import { requireThemePreset } from "../types/themePresets";
+import { eligibleStudyExcerptIDs, findStudyMapSceneTarget } from "../components/mindmap/StudyMapSceneTargets";
+import { dismissPreparedWorkspaceSnapshot, prepareWorkspaceSnapshot } from "../components/study/workspaceSnapshots";
 import { librarySnapshotSection, recordLibraryReviewReturn } from "../components/library/librarySnapshots";
 import { useAexusStore, type AppRoute } from "./useAexusStore";
 import type { LiveRequest, LiveResult } from "./liveCommands";
@@ -11,8 +11,49 @@ import sceneCatalog from "./snapshotSceneCatalog.json";
 
 // This catalog is also consumed by the standalone reader CLI without starting a WebView.
 const nativeScenes = new Set(sceneCatalog.map(entry => entry.scene));
-const commonScenes = new Set<string>(COMMON_SNAPSHOT_SCENES);
+const commonScenes = new Set(["omni-search", "shortcut-hud", "appearance-panel", "appearance-expanded-panel"]);
 const reviewScenes = new Set(["library-review-session","export-configuration-panel","export-deck-picker-panel"]);
+
+// Reference-only composition is separate from the product route actually captured.
+// Native's offscreen modal chrome also wraps several real anchored popovers.
+interface NativeSurfaceComposition {
+  source: string;
+  backgroundReviewTab: "deckHome" | "cramAllStage";
+  presentation: "offscreen-modal" | "offscreen-anchored-popover";
+  nativeProductPresentation: "anchored-popover" | "sheet";
+  parentExportSheetIncluded?: false;
+}
+
+function reviewSurfaceComposition(
+  surface: string,
+  nativeProductPresentation: NativeSurfaceComposition["nativeProductPresentation"],
+  backgroundReviewTab: NativeSurfaceComposition["backgroundReviewTab"] = "deckHome",
+): NativeSurfaceComposition {
+  return {
+    source: "ReviewStudioView.snapshotSurface." + surface,
+    backgroundReviewTab,
+    presentation: "offscreen-modal",
+    nativeProductPresentation,
+  };
+}
+
+const nativeSurfaceCompositions: Readonly<Partial<Record<string, NativeSurfaceComposition>>> = {
+  "review-filters": reviewSurfaceComposition("filters", "anchored-popover"),
+  "review-settings": reviewSurfaceComposition("settings", "anchored-popover"),
+  "review-statistics-panel": reviewSurfaceComposition("statistics", "anchored-popover"),
+  "review-generate-deck": reviewSurfaceComposition("generateDeck", "anchored-popover"),
+  "review-new-card": reviewSurfaceComposition("newCard", "anchored-popover"),
+  "review-rename-deck": reviewSurfaceComposition("renameDeck", "sheet"),
+  // Native's content preparation selects a real card in the cram queue before mounting its base.
+  "review-edit-card": reviewSurfaceComposition("editCard", "anchored-popover", "cramAllStage"),
+  "export-configuration-panel": reviewSurfaceComposition("exportConfiguration", "sheet"),
+  "export-deck-picker-panel": {
+    source: "AexusExportSheetView.deckPickerSnapshot",
+    backgroundReviewTab: "deckHome", presentation: "offscreen-anchored-popover",
+    nativeProductPresentation: "anchored-popover",
+    parentExportSheetIncluded: false,
+  },
+};
 
 const recordScenes = new Set([
   "mindmap-node-editor","mindmap-cross-link-editor","mindmap-frame-editor",
@@ -66,8 +107,20 @@ async function sceneRoute(scene: string, req: LiveRequest): Promise<AppRoute> {
     for (const target of ordered) {
       if (req.signal?.aborted) throw new Error("Snapshot expired");
       if (scene === "outline-batch-color-panel" && !target.documentIDs.some(id => readable.has(id))) continue;
+      let excerptIDs: Set<string> | undefined;
+      if (scene === "mindmap-node-editor") {
+        const rows = await api.listExcerpts(target.id, null);
+        if (req.signal?.aborted) throw new Error("Snapshot expired");
+        const current = useAexusStore.getState();
+        if (current.dbPath !== state.dbPath || current.route !== state.route) throw new Error("Snapshot workspace changed");
+        const owner = current.studySets.find(item => item.id === target.id);
+        if (!owner) continue;
+        excerptIDs = eligibleStudyExcerptIDs(owner, current.documents, rows);
+        if (!excerptIDs.size) continue;
+      }
       const {workbook} = await api.getStudyWorkbook(target.id);
-      if (findStudyMapSceneTarget(workbook,scene)) {
+      if (req.signal?.aborted) throw new Error("Snapshot expired");
+      if (findStudyMapSceneTarget(workbook, scene, undefined, excerptIDs)) {
         chosen = target;
         break;
       }
@@ -142,17 +195,32 @@ async function prepareScene(
   applyTheme: Run, runOwner: Run,
 ): Promise<LiveResult> {
   if (!useAexusStore.getState().headlessHost) throw new Error("Snapshot preparation requires an isolated headless host");
-  const {scene,theme} = req.args;
+  const {scene} = req.args;
+  const theme = requireThemePreset(req.args.theme);
   if (!nativeScenes.has(scene)) throw new Error("Unknown native snapshot scene");
   const width = Number(req.args.width), height = Number(req.args.height), scale = Number(req.args.scale);
   if (![width,height].every(size => Number.isSafeInteger(size) && size > 0) || !Number.isFinite(scale) || scale < 1 || scale > 3) {
     throw new Error("Invalid snapshot dimensions or scale");
   }
+  const { route: previousRoute, dbPath, theme: previousTheme } = useAexusStore.getState();
+  const checkPreviousWorkspace = () => {
+    if (req.signal?.aborted) throw new Error("Snapshot expired");
+    const current = useAexusStore.getState();
+    if (!current.ready || !current.headlessHost || current.route !== previousRoute ||
+        current.dbPath !== dbPath || current.theme !== previousTheme) {
+      throw new Error("The previous snapshot workspace changed before applying the theme");
+    }
+  };
+  checkPreviousWorkspace();
   req.reportPhase?.("fixture · select source for " + scene);
   const route = await sceneRoute(scene,req);
-  if (req.signal?.aborted) throw new Error("Snapshot expired");
+  checkPreviousWorkspace();
+  // Changing the theme would mutate the very form state used to detect a dirty panel.
+  req.reportPhase?.("dismiss previous prepared workspace before appearance change");
+  await dismissPreparedWorkspaceSnapshot(req);
+  checkPreviousWorkspace();
   req.reportPhase?.("theme · apply " + theme);
-  await applyTheme(req);
+  await applyTheme({...req,args:{...req.args,theme}});
   const state = useAexusStore.getState();
   state.setShowOmniSearch(false);
   state.setShowShortcuts(false);
@@ -169,7 +237,7 @@ async function prepareScene(
     req.reportPhase?.(command === "snapshot-bounds" ? "bounds · measure committed scene geometry" :
       `owner · ${command} · prepare ${target} mode and content`);
     if (req.signal?.aborted) throw new Error("Snapshot expired");
-    const commandRequest = {...req,command,args:{...req.args,scene:target}};
+    const commandRequest = {...req,command,args:{...req.args,scene:target,theme}};
     if (command === "snapshot-prepare-workspace") {
       const targetRequest = route.kind === "study" ? {...commandRequest,studySetID:route.studySetId,documentID:route.initialDocId} :
         route.kind === "document" ? {...commandRequest,documentID:route.documentId} : commandRequest;
@@ -232,7 +300,18 @@ async function prepareScene(
     throw new Error("Snapshot scene, geometry or theme changed before capture");
   }
   // The shared collector measures document/map splits. The comparison owner measures the two document panes.
-  const report: LiveResult = {...prepared,...bounds,scene,theme};
+  const referenceComposition = nativeSurfaceCompositions[scene];
+  const reviewTab = route.kind === "review"
+    ? document.querySelector<HTMLElement>(".rv-stage[data-review-page], .rv-stage [data-review-page]")?.dataset.reviewPage
+    : undefined;
+  const report: LiveResult = {
+    ...prepared, ...bounds, scene, theme,
+    ...(referenceComposition && { referenceComposition }),
+    capturePresentation: {
+      host: "isolated-headless", presentation: "product-workspace", route: route.kind,
+      ...(reviewTab && { reviewTab }),
+    },
+  };
   for (const field of ["paneArrangement","topDeltaPt","leftDeltaPt","widthDeltaPt"]) {
     if (bounds[field] == null && prepared[field] != null) report[field] = prepared[field];
   }

@@ -1,10 +1,9 @@
 import { useContext, useLayoutEffect, useRef } from "react";
 import { StandaloneOwnerContext } from "./standaloneOwner";
-import { navigateThen } from "./workspaceNavigation";
+import { isWorkspaceMounted, navigateThen } from "./workspaceNavigation";
 import { getUnavailableWorkspaceRoute, useAexusStore, type AppRoute } from "./useAexusStore";
-import { THEME_OPTIONS } from "../types/aexus";
+import { resolveThemePreset } from "../types/themePresets";
 import { waitForLiveValue } from "./liveWait";
-import { prepareLiveSnapshot } from "./liveSnapshots";
 import { guardLiveDeparture, runReaderRouteAction } from "./liveReaderActions";
 import { getStandaloneReaderTabIDs } from "../components/reader/DirectReaderControls";
 import { librarySelectionKind, librarySelectionSection } from "../components/library/librarySnapshots";
@@ -123,6 +122,9 @@ async function changeRoute(destination: AppRoute, req: LiveRequest) {
       navigateThen(destination, () => {
         req.signal?.removeEventListener("abort", abort);
         if (req.signal?.aborted) abort(); else resolve();
+      }, error => {
+        req.signal?.removeEventListener("abort", abort);
+        reject(error);
       });
     });
   }
@@ -153,13 +155,13 @@ async function openWorkspace(req: LiveRequest) {
 }
 
 async function applyTheme(req: LiveRequest): Promise<LiveResult> {
-  const selected = THEME_OPTIONS.find(option => option.preset === req.args.theme);
-  if (!selected) throw new Error("Unknown appearance preset");
-  await useAexusStore.getState().setTheme(selected.preset);
-  if (req.signal?.aborted || useAexusStore.getState().theme !== selected.preset || document.documentElement.dataset.theme !== selected.preset) {
+  const preset = resolveThemePreset(req.args.theme);
+  if (!preset) throw new Error("Unknown appearance preset");
+  await useAexusStore.getState().setTheme(preset);
+  if (req.signal?.aborted || useAexusStore.getState().theme !== preset || document.documentElement.dataset.theme !== preset) {
     throw new Error("The active appearance did not match the requested theme");
   }
-  return {activeTheme: selected.preset};
+  return {activeTheme: preset};
 }
 
 async function searchWorkspace(req: LiveRequest) {
@@ -215,6 +217,7 @@ export async function dispatchLiveCommand(request: LiveRequest): Promise<LiveRes
   const route = state.route;
   const cmd = request.command;
   if (request.signal?.aborted) throw new Error("Live request expired");
+  if (!isWorkspaceMounted(route)) await waitForLiveValue(() => isWorkspaceMounted(route) || null, request.signal);
   const readerAction = runReaderRouteAction(request, changeRoute, requireOwner, activeStatus);
   if (readerAction !== undefined) return readerAction;
   if (cmd === "app.open" || cmd === "open") return openWorkspace(request);
@@ -222,7 +225,10 @@ export async function dispatchLiveCommand(request: LiveRequest): Promise<LiveRes
   if (cmd === "app.reload") return reloadWorkspace(request);
   if (cmd === "app.search") return searchWorkspace(request);
   if (cmd === "app.set-theme") return applyTheme(request);
-  if (cmd === "app.snapshot-prepare") return prepareLiveSnapshot(request,changeRoute,applyTheme,requireOwner);
+  if (cmd === "app.snapshot-prepare") {
+    const { prepareLiveSnapshot } = await import("./liveSnapshots");
+    return prepareLiveSnapshot(request, changeRoute, applyTheme, requireOwner);
+  }
   const studyID = route.kind === "study" || route.kind === "review" ? route.studySetId : null;
   const otherTab = ["tab-reorder","reader.tab-reorder","reader.tabs-reorder"].includes(cmd);
   if ((request.studySetID && request.studySetID !== studyID)

@@ -46,6 +46,7 @@
 }
 
 .lc-pane {
+  --lc-hairline: var(--mm-rule-height, var(--hairline, 1px));
   --lc-gutter: 36px;
   --lc-ink: #1f2329;
   --lc-fence: #6b7280;
@@ -67,6 +68,9 @@
   --lc-gutter-ink: #6b7280;
   --lc-active-number: #1f2937;
   --lc-editor: var(--card-elevated);
+  --lc-gutter-bg: var(--mindmap-subbar-bg);
+  --lc-gutter-divider: var(--divider);
+  --lc-gutter-divider-width: .5px;
   position: relative;
   display: flex;
   flex: 0 0 var(--lc-pane-width, 42%);
@@ -77,7 +81,7 @@
   max-width: 65%;
   container-type: inline-size;
   color: var(--primary-text);
-  background: var(--mindmap-subbar-bg);
+  background: var(--lc-editor);
   /* Swift gives the editor its entire fractional width and lays the divider beside it. */
   margin-inline-end: var(--mm-rule-height, var(--hairline, 1px));
   box-sizing: border-box;
@@ -102,23 +106,28 @@
   --lc-comment: #7c9ba0;
   --lc-gutter-ink: #8a93a6;
   --lc-active-number: #dce2ee;
+  --lc-gutter-divider-width: 1px;
 }
+/* Native dark gutter roles multiply chrome by .86/.86/.88 and add .12/.12/.14 to its separator. */
+[data-theme="darkBlack"] .lc-pane { --lc-gutter-bg:#1c1c1d; --lc-gutter-divider:#55555a; }
+[data-theme="softGray"] .lc-pane { --lc-gutter-bg:#3a3a3e; --lc-gutter-divider:#85848d; }
 .lc-toolbar {
   box-sizing: border-box;
-  flex: 0 0 36px;
+  flex: 0 0 calc(36px + var(--lc-hairline));
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 0 10px;
-  background: var(--mindmap-subbar-bg);
-  border-bottom: 1px solid var(--divider);
+  background: color-mix(in srgb, var(--mindmap-subbar-bg) 85%, var(--lc-editor));
+  border-bottom: var(--lc-hairline) solid var(--divider);
   z-index: 2;
   white-space: nowrap;
 }
 .lc-footer {
-  flex-basis: 38px;
+  --lc-copy-padding: 8px;
+  flex-basis: calc(38px + var(--lc-hairline));
   border: none;
-  border-top: 1px solid var(--divider);
+  border-top: var(--lc-hairline) solid var(--divider);
 }
 .lc-toolbar button {
   box-sizing: border-box;
@@ -131,13 +140,16 @@
   padding: 0 8px;
   font: 500 11.5px/1.2 system-ui, sans-serif;
   color: var(--primary-text);
-  border: 1px solid var(--divider);
+  border: 0;
+  box-shadow: inset 0 0 0 var(--lc-hairline) var(--lc-button-border, var(--divider));
   border-radius: 6px;
   background: var(--subtle-surface);
   cursor: pointer;
-  transition: background-color 110ms;
+  appearance: none;
 }
-.lc-toolbar button:hover { background: var(--pressed-fill); }
+.lc-toolbar:not(.lc-footer) > button { gap: 4px; }
+.lc-toolbar button:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--pressed-fill); }
+.lc-toolbar button:disabled { cursor: default; }
 .lc-toolbar button:focus-visible, .lc-divider:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .lc-spacer { flex: 1; min-width: 0; }
 .lc-segment {
@@ -146,31 +158,34 @@
   padding: 2px;
   background: var(--subtle-surface);
   border-radius: 7px;
-  border: 1px solid var(--divider);
+  border: 0;
+  box-shadow: inset 0 0 0 var(--lc-hairline) var(--divider);
 }
 .lc-segment button {
   height: 22px;
   padding: 0 8px;
   border: 0;
+  box-shadow: none;
   border-radius: 5px;
   font-size: 11px;
   color: var(--secondary-text);
   background: transparent;
 }
 .lc-segment button[aria-pressed="true"] {
-  background: var(--lc-editor);
+  background: var(--card-elevated);
   color: var(--primary-text);
   font-weight: 600;
   box-shadow: 0 0.5px 1px #00000010;
 }
-.lc-toolbar .lc-status { height: 22px; padding-inline: 8px; gap: 5px; border: 0; border-radius: 20px; color: var(--secondary-text); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.lc-toolbar .lc-status { height: 22px; padding-inline: 8px; gap: 5px; border: 0; box-shadow: none; border-radius: 20px; color: var(--secondary-text); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .lc-status[aria-disabled="true"] { cursor: default; }
 .lc-status i { height: 6.5px; width: 6.5px; border-radius: 50%; background: var(--status-warning); }
 .lc-status.lc-ok i { background: #22c55e; }
 .lc-toolbar .lc-status.lc-alert { color: #d97805; font-weight: 600; background: rgb(245 158 11 / 14%); }
 .lc-footer button { height: 26px; gap: 4px; padding-inline: 9px; }
-.lc-footer .lc-png { font-weight: 600; color: var(--accent); background: var(--selection-fill); border-color: color-mix(in srgb, var(--accent) 42%, transparent); }
-:is([data-theme="darkBlack"], [data-theme="softGray"]) .lc-footer .lc-png { color: #8fc9ff; background: color-mix(in srgb, var(--accent) 24%, transparent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.lc-footer > .lc-png + .lc-menu-anchor > button { gap: 3px; padding-inline: var(--lc-copy-padding); }
+.lc-footer .lc-png { font-weight: 600; color: var(--accent); background: var(--selection-fill); --lc-button-border: color-mix(in srgb, var(--accent) 28%, transparent); }
+:is([data-theme="darkBlack"], [data-theme="softGray"]) .lc-footer .lc-png { color: #8fc9ff; background: color-mix(in srgb, var(--accent) 24%, transparent); --lc-button-border: color-mix(in srgb, var(--accent) 50%, transparent); }
 .lc-code-icon { display: block; flex: none; }
 .lc-menu-anchor { position: relative; min-width: 0; }
 .lc-menu {
@@ -192,7 +207,7 @@
 }
 .lc-menu.lc-right { left: auto; right: 0; }
 .lc-menu.lc-up { top: auto; bottom: calc(100% + 4px); }
-.lc-menu button { width: 100%; display: flex; justify-content: flex-start; padding: 5px 8px; min-height: 26px; height: auto; border: 0; text-align: start; font-weight: 450; background: transparent; }
+.lc-menu button { width: 100%; display: flex; justify-content: flex-start; padding: 5px 8px; min-height: 26px; height: auto; border: 0; box-shadow: none; text-align: start; font-weight: 450; background: transparent; }
 .lc-menu span, .lc-diagnostics { font-size: 11.5px; overflow-wrap: anywhere; }
 .lc-diagnostics { width: min(240px, 85cqw); padding: 10px; }
 .lc-diagnostics p { line-height: 1.5; margin: 6px 0; }
@@ -204,12 +219,12 @@
   flex: 1 1 0;
   min-height: 0;
   overflow: auto;
-  background: linear-gradient(to right, var(--sidebar-bg) 0, var(--sidebar-bg) calc(var(--lc-gutter) - 1px),
-    var(--divider) calc(var(--lc-gutter) - 1px), var(--divider) var(--lc-gutter), var(--lc-editor) var(--lc-gutter));
+  background: linear-gradient(to right, var(--lc-gutter-bg) 0, var(--lc-gutter-bg) calc(var(--lc-gutter) - var(--lc-gutter-divider-width)),
+    var(--lc-gutter-divider) calc(var(--lc-gutter) - var(--lc-gutter-divider-width)), var(--lc-gutter-divider) var(--lc-gutter), var(--lc-editor) var(--lc-gutter));
 }
 /* TextKit insets each edge by the 10 pt text container plus 5 pt line-fragment padding. */
 .lc-paper {
-  --lc-paper-inset: 5px max(0px, calc(15px - var(--lc-track-width, 0px))) 12px 15px;
+  --lc-paper-inset: 12px max(0px, calc(15px - var(--lc-track-width, 0px))) 12px 15px;
   min-height: 100%;
   position: relative;
 }
@@ -307,15 +322,16 @@
   .lc-toolbar .lc-status { padding-inline: 7px; }
 }
 @container (width < 330px) {
-  .lc-footer { gap: 4px; padding-inline: 8px; }
+  .lc-footer { --lc-copy-padding: 6px; gap: 4px; padding-inline: 8px; }
   .lc-footer button { padding-inline: 6px; }
 }
 @container (width < 315px) {
   .lc-toolbar:not(.lc-footer) { padding-inline: 6px; }
+  .lc-toolbar:not(.lc-footer) > button, .lc-toolbar:not(.lc-footer) > .lc-menu-anchor > button:not(.lc-status) { padding-inline: 5px; }
   .lc-toolbar:not(.lc-footer) .lc-status { gap: 0; padding-inline: 6px; }
 }
 @container (width < 295px) {
-  .lc-footer { padding-inline: 6px; }
+  .lc-footer { --lc-copy-padding: 5px; padding-inline: 6px; }
 }
 @container (max-width: 280px) {
   .lc-toolbar { padding-inline: 4px; gap: 2px; }

@@ -1,0 +1,24 @@
+.rv-cloze-flow {
+  --cloze-row-gap: 8px;
+  display: flex;
+  flex-direction: column;
+  row-gap: var(--cloze-row-gap);
+  font-size: 15.5px;
+  font-weight: 500;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* The inline formatter measures each soft wrap, including taller buttons.
+   Trim the two outer halves of the leading at each explicit line break. */
+.rv-cloze-line {
+  line-height: calc(1.2em + var(--cloze-row-gap));
+  margin-block: calc(var(--cloze-row-gap) / -2);
+  white-space: break-spaces;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  text-autospace: no-autospace;
+}
+.rv-cloze-line button.rv-cloze { margin-block: calc(var(--cloze-row-gap) / 2); }
+.rv-cloze-punctuation { font-feature-settings: "halt" 1; line-break: anywhere; }
+.rv-cloze-empty { height: 6px; line-height: 6px; font-size: 0; }

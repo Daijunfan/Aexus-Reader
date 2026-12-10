@@ -1,4 +1,7 @@
+mod media;
 mod native;
+
+use media::{capture_media, restore_media, MediaObject};
 use crate::db::AexusDatabase;
 use crate::models::{
     now_millis, Excerpt, NotebookVersionInfo, PageAnnotation, PdfExtendedNote, StudySet,
@@ -109,177 +112,6 @@ struct DatabaseImage {
     tables: BTreeMap<String, TableImage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     media: BTreeMap<String, MediaObject>,
-}
-
-#[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
-struct MediaObject {
-    hash: String,
-    extension: String,
-}
-
-fn map_media(
-    value: &mut serde_json::Value,
-    transform: &mut impl FnMut(&str) -> Result<String>,
-) -> Result<()> {
-    match value {
-        serde_json::Value::Array(items) => {
-            for item in items {
-                map_media(item, transform)?;
-            }
-        }
-        serde_json::Value::Object(fields) => {
-            for (key, item) in fields {
-                if matches!(key.as_str(), "imagePath" | "audioPath" | "mediaPath") {
-                    if let Some(path) = item.as_str().filter(|p| !p.is_empty()) {
-                        let changed = transform(path)?;
-                        if changed != path {
-                            *item = serde_json::Value::String(changed);
-                        }
-                    }
-                } else {
-                    map_media(item, transform)?;
-                }
-            }
-        }
-        _ => (),
-    }
-    Ok(())
-}
-
-fn map_image_media(
-    image: &mut DatabaseImage,
-    mut transform: impl FnMut(&str) -> Result<String>,
-) -> Result<()> {
-    for table in image.tables.values_mut() {
-        let Some(i) = table.columns.iter().position(|k| k == "payload_json") else {
-            continue;
-        };
-        for row in &mut table.rows {
-            let Some(Cell::Text(raw)) = row.get_mut(i) else {
-                continue;
-            };
-            if !["imagePath", "audioPath", "mediaPath"]
-                .iter()
-                .any(|key| raw.contains(key))
-            {
-                continue;
-            }
-            let mut value: serde_json::Value = serde_json::from_str(raw)?;
-            let mut changed = false;
-            map_media(&mut value, &mut |old| {
-                let new = transform(old)?;
-                changed |= new != old;
-                Ok(new)
-            })?;
-            if changed {
-                *raw = serde_json::to_string(&value)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn media_key(raw: &str) -> String {
-    hex::encode(Sha256::digest(raw.as_bytes()))
-}
-
-fn capture_media(
-    conn: &Connection,
-    image: &mut DatabaseImage,
-    save: bool,
-    root: &std::path::Path,
-) -> Result<()> {
-    let mut assets = BTreeMap::new();
-    map_image_media(image, |raw| {
-        let key = media_key(raw);
-        if assets.contains_key(&key) || raw.contains("://") || raw.starts_with("data:") {
-            return Ok(raw.into());
-        }
-        let path = std::path::Path::new(raw);
-        let path = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            root.join(path)
-        };
-        let bytes = std::fs::read(&path)
-            .map_err(|err| anyhow!("无法读取版本媒体 {}: {err}", path.display()))?;
-        let hash = hex::encode(Sha256::digest(&bytes));
-        let extension = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .filter(|e| e.len() <= 12 && e.chars().all(|c| c.is_ascii_alphanumeric()))
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if save {
-            conn.execute(
-                "INSERT OR IGNORE INTO notebook_version_objects(hash,bytes) VALUES(?,?)",
-                params![hash, bytes],
-            )?;
-        }
-        assets.insert(key, MediaObject { hash, extension });
-        Ok(raw.into())
-    })?;
-    image.media = assets;
-    Ok(())
-}
-
-fn restore_media(
-    conn: &Connection,
-    image: &mut DatabaseImage,
-    version_id: &str,
-    root: &std::path::Path,
-) -> Result<()> {
-    use std::io::Write;
-    let assets = image.media.clone();
-    let mut resolved: BTreeMap<String, String> = BTreeMap::new();
-    map_image_media(image, |raw| {
-        let key = media_key(raw);
-        let Some(asset) = assets.get(&key) else {
-            return Ok(raw.to_owned());
-        };
-        if let Some(path) = resolved.get(&key) {
-            return Ok(path.clone());
-        }
-        let bytes:Vec<u8>=conn.query_row("SELECT o.bytes FROM notebook_version_objects o JOIN notebook_version_refs r ON r.hash=o.hash
-            WHERE r.version_id=? AND r.role='media' AND r.name=? AND r.hash=?",params![version_id,key,asset.hash],|r|r.get(0))?;
-        anyhow::ensure!(
-            hex::encode(Sha256::digest(&bytes)) == asset.hash
-                && asset.extension.chars().all(|c| c.is_ascii_alphanumeric()),
-            "版本媒体校验失败"
-        );
-        let original = std::path::Path::new(raw);
-        if original.is_absolute() && std::fs::read(original).is_ok_and(|data| data == bytes) {
-            return Ok(raw.to_owned());
-        }
-        let folder = root.join("Media").join("VersionAssets");
-        std::fs::create_dir_all(&folder)?;
-        let physical = std::fs::canonicalize(&folder)?;
-        anyhow::ensure!(
-            physical.starts_with(std::fs::canonicalize(root)?),
-            "版本媒体位置必须位于资料库内"
-        );
-        let mut target = folder.join(&asset.hash);
-        if !asset.extension.is_empty() {
-            target.set_extension(&asset.extension);
-        }
-        if !target.exists() {
-            let mut temp = tempfile::NamedTempFile::new_in(&folder)?;
-            temp.write_all(&bytes)?;
-            temp.as_file().sync_all()?;
-            if let Err(err) = temp.persist_noclobber(&target) {
-                if err.error.kind() != std::io::ErrorKind::AlreadyExists {
-                    return Err(err.error.into());
-                }
-            }
-        }
-        anyhow::ensure!(
-            std::fs::symlink_metadata(&target)?.is_file() && std::fs::read(&target)? == bytes,
-            "版本媒体路径碰撞"
-        );
-        let result = target.to_string_lossy().into_owned();
-        resolved.insert(key, result.clone());
-        Ok(result)
-    })
 }
 
 fn table_name<'a>(conn: &Connection, name: &'a str) -> Result<&'a str> {
@@ -548,7 +380,7 @@ pub fn list_versions(
 enum Target {
     Native(native::Graph),
     Full(DatabaseImage),
-    Legacy(StudyVersionSnapshot),
+    Legacy(Box<StudyVersionSnapshot>),
 }
 
 fn load(conn: &Connection, id: &str) -> Result<(NotebookVersionInfo, Target)> {
@@ -591,7 +423,7 @@ fn load(conn: &Connection, id: &str) -> Result<(NotebookVersionInfo, Target)> {
                 && snap.flashcards.iter().all(|v| v.study_set_id == owner),
             "旧版本记录不属于该学习集"
         );
-        Target::Legacy(snap)
+        Target::Legacy(Box::new(snap))
     };
     Ok((info, target))
 }
@@ -622,9 +454,6 @@ pub fn preview_version_restore(db: &AexusDatabase, version_id: &str) -> Result<V
         conn.execute_batch("ROLLBACK TO version_sources_preview; RELEASE version_sources_preview")?;
         let (count_ex, count_fc, workbook_changed) = match target {
             Target::Native(graph) => graph.preview(&current)?,
-            Target::Full(image) if info.owner_kind == "document" => {
-                (image.tables["excerpts"].rows.len(), 0, false)
-            }
             Target::Full(image) => {
                 let get = |name: &str| {
                     image
@@ -632,11 +461,16 @@ pub fn preview_version_restore(db: &AexusDatabase, version_id: &str) -> Result<V
                         .get(name)
                         .ok_or_else(|| anyhow!("快照缺少 {name}"))
                 };
-                (
-                    get("excerpts")?.rows.len(),
-                    get("flashcards")?.rows.len(),
-                    get("study_mind_maps")? != &current.tables["study_mind_maps"],
-                )
+                let excerpts = get("excerpts")?.rows.len();
+                if info.owner_kind == "document" {
+                    (excerpts, 0, false)
+                } else {
+                    (
+                        excerpts,
+                        get("flashcards")?.rows.len(),
+                        get("study_mind_maps")? != &current.tables["study_mind_maps"],
+                    )
+                }
             }
             Target::Legacy(s) => {
                 let wb = conn
@@ -721,13 +555,26 @@ fn restore_image(conn: &Connection, image: &DatabaseImage) -> Result<()> {
             insert.execute(params_from_iter(row.iter().map(Cell::as_sql)))?;
         }
     }
-    if let Some(rev) = previous_revision {
-        conn.execute(
-            "UPDATE study_mind_maps SET revision=max(revision,?)+1 WHERE study_set_id=?",
-            params![rev, image.owner],
-        )?;
+    if let Some(previous) = previous_revision {
+        let restored: Option<i64> = conn
+            .query_row(
+                "SELECT revision FROM study_mind_maps WHERE study_set_id=?",
+                [&image.owner],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(restored) = restored {
+            let revision = previous
+                .max(restored)
+                .checked_add(1)
+                .ok_or_else(|| anyhow!("脑图版本号溢出"))?;
+            conn.execute(
+                "UPDATE study_mind_maps SET revision=? WHERE study_set_id=?",
+                params![revision, image.owner],
+            )?;
+        }
     }
-    Ok(())
+    crate::db::projected_root::repair(conn, Some(&image.owner), 0)
 }
 
 fn restore_legacy(conn: &Connection, snap: &StudyVersionSnapshot) -> Result<()> {

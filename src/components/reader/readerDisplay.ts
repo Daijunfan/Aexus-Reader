@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import type { RefObject } from "react";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument } from "../../types/aexus";
@@ -21,6 +21,7 @@ export async function persistReaderDisplay(mode:ReaderDisplay) {
 
 /** One trackpad gesture turns one measured text viewport, even if momentum continues. */
 export function useTextPageWheel(port:RefObject<HTMLDivElement|null>,paged:boolean,turn:(forward:boolean)=>void) {
+  const turnPage = useEffectEvent(turn);
   useEffect(()=>{
     const host=port.current;
     if(!paged||!host)return;
@@ -32,7 +33,7 @@ export function useTextPageWheel(port:RefObject<HTMLDivElement|null>,paged:boole
       event.preventDefault();
       const now=event.timeStamp;
       if(event.deltaMode!==WheelEvent.DOM_DELTA_PIXEL){
-        if(now-lastTurn>=120){lastTurn=now;turn(delta>0);}
+        if(now-lastTurn>=120){lastTurn=now;turnPage(delta>0);}
         return;
       }
       if(now-previous>250){travel=0;turned=false;}
@@ -40,14 +41,14 @@ export function useTextPageWheel(port:RefObject<HTMLDivElement|null>,paged:boole
       if(turned)return;
       if(travel*delta<0)travel=0;
       travel+=delta;
-      if(Math.abs(travel)>=24){turned=true;lastTurn=now;turn(travel>0);}
+      if(Math.abs(travel)>=24){turned=true;lastTurn=now;turnPage(travel>0);}
     }
     host.addEventListener("wheel",wheel,{passive:false});
     return ()=>host.removeEventListener("wheel",wheel);
-  },[port,paged,turn]);
+  },[port,paged]);
 }
 
 export function moveTextViewport(port:HTMLElement,direction:number) {
   const view=epubViewport(port);
-  scrollEpubView(port,Math.max(0,Math.min(view.views-1,view.step+direction)));
+  void scrollEpubView(port,Math.max(0,Math.min(view.views-1,view.step+direction)));
 }
