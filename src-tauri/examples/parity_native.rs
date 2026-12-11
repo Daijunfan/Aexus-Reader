@@ -32,6 +32,7 @@ fn main() -> Result<()> {
         let thread = MainThreadMarker::new().context("main UI thread required")?;
         NSApplication::sharedApplication(thread).setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     }
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut app = desktop_builder(AexusDatabase::open(db_path)?).build(context)?;
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Prohibited);

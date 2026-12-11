@@ -10,6 +10,15 @@ on:
         description: "Release tag to create or update (e.g. v1.0.0)"
         required: true
         default: "v1.0.0"
+      platform:
+        description: "Platforms to build (all, windows, macos)"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
 
 permissions:
   contents: read
@@ -20,6 +29,7 @@ concurrency:
 
 jobs:
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: windows-latest
     env:
       AEXUS_PDFIUM_PATH: ${{ github.workspace }}/src-tauri/resources/pdfium
@@ -184,6 +194,7 @@ jobs:
           include-hidden-files: true
 
   macos:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos'
     runs-on: macos-latest
     env:
       CI: "true"
@@ -271,20 +282,23 @@ jobs:
           include-hidden-files: true
 
   publish:
+    if: always() && (needs.windows.result == 'success' || needs.windows.result == 'skipped') && (needs.macos.result == 'success' || needs.macos.result == 'skipped') && (needs.windows.result == 'success' || needs.macos.result == 'success')
     needs: [windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
+        if: needs.windows.result == 'success'
         with:
           name: windows-release-assets
           path: release-dist
       - uses: actions/download-artifact@v4
+        if: needs.macos.result == 'success'
         with:
           name: macos-release-assets
           path: release-dist
-      - name: Publish GitHub Release with verified macOS DMG and Windows EXE
+      - name: Publish GitHub Release with verified macOS DMG and/or Windows EXE
         working-directory: release-dist
         shell: bash
         env:
@@ -302,16 +316,19 @@ jobs:
             sed $'s/\r$//' "$2" | cmp - <(sha256sum "$1")
             sed $'s/\r$//' "$2" | sha256sum --strict --check -
           }
-          verify_manifest "Aexus-Reader-Windows-x64-setup.exe" "SHA256SUMS-Windows-x64.txt"
-          verify_manifest "Aexus-Reader-macOS-arm64.dmg" "SHA256SUMS-macOS-arm64.txt"
-          sha256sum Aexus-Reader-macOS-arm64.dmg Aexus-Reader-Windows-x64-setup.exe > SHA256SUMS.txt
-          files=(
-            Aexus-Reader-macOS-arm64.dmg
-            Aexus-Reader-Windows-x64-setup.exe
-            SHA256SUMS-macOS-arm64.txt
-            SHA256SUMS-Windows-x64.txt
-            SHA256SUMS.txt
-          )
+          files=()
+          if [ -f "Aexus-Reader-macOS-arm64.dmg" ]; then
+            verify_manifest "Aexus-Reader-macOS-arm64.dmg" "SHA256SUMS-macOS-arm64.txt"
+            files+=(Aexus-Reader-macOS-arm64.dmg SHA256SUMS-macOS-arm64.txt)
+          fi
+          if [ -f "Aexus-Reader-Windows-x64-setup.exe" ]; then
+            verify_manifest "Aexus-Reader-Windows-x64-setup.exe" "SHA256SUMS-Windows-x64.txt"
+            files+=(Aexus-Reader-Windows-x64-setup.exe SHA256SUMS-Windows-x64.txt)
+          fi
+          if [ -f "Aexus-Reader-macOS-arm64.dmg" ] && [ -f "Aexus-Reader-Windows-x64-setup.exe" ]; then
+            sha256sum Aexus-Reader-macOS-arm64.dmg Aexus-Reader-Windows-x64-setup.exe > SHA256SUMS.txt
+            files+=(SHA256SUMS.txt)
+          fi
           NOTES="$(cat <<EOF
           ## Aexus Reader ${TAG} (macOS & Windows)
 
@@ -329,11 +346,6 @@ jobs:
 
           #### Windows（Windows 10 / 11 x64）
           1. 下载下方 \`Aexus-Reader-Windows-x64-setup.exe\` 双击安装（自动包含 \`aexus-reader.exe\`、\`aexus-mind.exe\` 与 PDFium）。
-
-          ### SHA-256 校验和
-          \`\`\`text
-          $(cat SHA256SUMS.txt)
-          \`\`\`
           EOF
           )"
           if gh release view "$TAG" >/dev/null 2>&1; then
