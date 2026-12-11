@@ -163,7 +163,6 @@ jobs:
               database = $env:AEXUS_READER_DB
               studyID = $study.id
               nodePath = (Get-Command node.exe).Source
-              matrixOut = (Join-Path $scope 'ui-matrix')
             }
             $payload = @{ script=$smoke; params=$params } | ConvertTo-Json -Depth 3 -Compress
             $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
@@ -181,17 +180,6 @@ jobs:
             windows-release/Aexus-Reader-Windows-x64-setup.exe
             windows-release/SHA256SUMS-Windows-x64.txt
           if-no-files-found: error
-
-      - name: Retain the installed Windows UI matrix
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: windows-installed-ui-matrix-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/aexus-install-check/ui-matrix/
-          if-no-files-found: warn
-          compression-level: 0
-          retention-days: 7
-          include-hidden-files: true
 
   macos:
     if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos'
@@ -251,11 +239,6 @@ jobs:
           mounted=true
           app="$mount/Aexus Reader.app"
           node scripts/verify-macos-bundle.mjs "$app" "$RUNNER_TEMP/macos-smoke.json"
-          node scripts/capture-ui-matrix.mjs \
-            --reader "$app/Contents/MacOS/aexus-reader" \
-            --host "$app/Contents/MacOS/aexus-reader-app" \
-            --out "$RUNNER_TEMP/macos-ui-matrix" \
-            --catalog "$GITHUB_WORKSPACE/Docs/audits/2026-12-10-v4-ui/reproduce/scenes.json"
           (cd "$stage" && shasum -a 256 "$name" > SHA256SUMS-macOS-arm64.txt)
       - uses: actions/upload-artifact@v4
         with:
@@ -270,16 +253,6 @@ jobs:
           name: macos-smoke-evidence
           path: ${{ runner.temp }}/macos-smoke.json
           if-no-files-found: ignore
-      - name: Retain the installed macOS UI matrix
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: macos-installed-ui-matrix-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/macos-ui-matrix/
-          if-no-files-found: warn
-          compression-level: 0
-          retention-days: 7
-          include-hidden-files: true
 
   publish:
     if: always() && (needs.windows.result == 'success' || needs.windows.result == 'skipped') && (needs.macos.result == 'success' || needs.macos.result == 'skipped') && (needs.windows.result == 'success' || needs.macos.result == 'success')
