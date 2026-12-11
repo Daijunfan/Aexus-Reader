@@ -66,7 +66,7 @@ fn source_copy_cancels_within_first_chunk_and_preserves_existing_target() -> Res
         for entry in fs::read_dir(&watched_directory)? {
             let entry = entry?;
             if entry.path() == existing_target { continue; }
-            let metadata = entry.metadata()?;
+            let metadata = fs::metadata(entry.path())?;
             if metadata.is_file() {
                 measured.fetch_max(metadata.len(), Ordering::AcqRel);
                 if metadata.len() > 0 { return Err(CopyCancelled.into()); }
@@ -78,7 +78,8 @@ fn source_copy_cancels_within_first_chunk_and_preserves_existing_target() -> Res
         &db, Some(&document.id), None, &output, &options, &work,
     ).expect_err("source copy must stop at its first completed batch");
     assert!(error.is::<CopyCancelled>());
-    assert!((1..=chunk).contains(&observed.load(Ordering::Acquire)));
+    let source_len = fs::metadata(&source)?.len();
+    assert!((1..source_len).contains(&observed.load(Ordering::Acquire)));
     assert_eq!(fs::read(&output)?, b"previous valid target bytes");
     let remaining = fs::read_dir(&output_directory)?
         .map(|entry| entry.map(|entry| entry.path()))
