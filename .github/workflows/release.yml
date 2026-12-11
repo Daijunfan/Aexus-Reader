@@ -1,113 +1,344 @@
-name: Release macOS DMG
+name: Release (macOS DMG & Windows EXE)
 
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v3.12.1)'
+        description: "Release tag to create or update (e.g. v1.0.0)"
         required: true
-        default: 'v3.12.1'
+        default: "v1.0.0"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release-dmg:
-    name: Build & Publish macOS DMG (Apple Silicon)
-    runs-on: macos-26
-    timeout-minutes: 45
-
+  windows:
+    runs-on: windows-latest
+    env:
+      AEXUS_PDFIUM_PATH: ${{ github.workspace }}/src-tauri/resources/pdfium
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Resolve release tag
-        id: meta
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Prepare the standard-user WebView2 test launcher
+        shell: pwsh
         run: |
+          $gsudo = Get-Command gsudo.exe -ErrorAction SilentlyContinue
+          if (!$gsudo) {
+            choco install gsudo --version=2.6.1 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the standard-user process launcher' }
+            $launcher = Join-Path $env:SystemDrive 'tools/gsudo/Current/gsudo.exe'
+            if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) {
+              $launcher = (Get-Command gsudo.exe -ErrorAction Stop).Source
+            }
+          } else { $launcher = $gsudo.Source }
+          $groups = & $launcher --direct --integrity Medium --wait whoami.exe /groups
+          if ($LASTEXITCODE -ne 0 -or !($groups | Select-String -SimpleMatch 'S-1-16-8192')) { throw 'Could not launch the verifier at medium integrity' }
+          "AEXUS_TEST_LAUNCHER=$launcher" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Verify embedded document sizes after Windows checkout
+        shell: pwsh
+        run: |
+          $samples = 'crates/aexus-core/src/showcase'
+          $workspace = Get-Content -Raw -Encoding utf8 (Join-Path $samples 'workspace.json') | ConvertFrom-Json
+          foreach ($document in $workspace.documents) {
+            $file = Get-Item -LiteralPath (Join-Path $samples $document.filePath)
+            if ($file.Length -ne $document.fileSize) { throw "Showcase size differs after checkout: $($file.Name)" }
+          }
+      - run: npm ci
+      - run: npm run check:brand
+      - name: Verify UI contracts against Rust domain registries
+        run: npm run check:contracts:full
+      - run: node scripts/fetch-pdfium.mjs win32 x64
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo test -p aexus-core --locked --test pdfium_bundle -- --ignored
+      - run: cargo test -p aexus-core --locked --lib -- --ignored
+      - name: Build and stage the native command-line tools
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p aexus-cli --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force src-tauri/resources/cli | Out-Null
+          Copy-Item target/release/aexus-reader.exe,target/release/aexus-mind.exe src-tauri/resources/cli/
+      - name: Build the x64 NSIS installer
+        shell: pwsh
+        run: |
+          $config = @{ bundle = @{ resources = @{
+            'resources/pdfium/pdfium.dll' = 'resources/pdfium/pdfium.dll'
+            'resources/native-pdfium/LICENSE' = 'resources/pdfium/LICENSE'
+            'resources/native-pdfium/licenses/' = 'resources/pdfium/licenses/'
+            'resources/cli/aexus-reader.exe' = 'aexus-reader.exe'
+            'resources/cli/aexus-mind.exe' = 'aexus-mind.exe'
+          } } }
+          $config | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM src-tauri/release-resources.json
+          npx --no-install tauri build --bundles nsis --config src-tauri/release-resources.json
+      - name: Check the installer and write its Windows checksum
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem target/release/bundle/nsis -Filter '*-setup.exe' -File)
+          if ($setup.Count -ne 1) { throw "Expected one NSIS installer, found $($setup.Count)" }
+          $stage = New-Item -ItemType Directory -Force windows-release
+          $name = 'Aexus-Reader-Windows-x64-setup.exe'
+          Copy-Item -LiteralPath $setup[0].FullName -Destination (Join-Path $stage $name)
+          $install = Join-Path $env:RUNNER_TEMP 'aexus-installed'
+          $process = Start-Process -FilePath $setup[0].FullName -ArgumentList @('/S', "/D=$install") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "NSIS exited with $($process.ExitCode)" }
+          foreach ($file in @('aexus-reader-app.exe','aexus-reader.exe','aexus-mind.exe','resources/pdfium/pdfium.dll')) {
+            if (!(Test-Path -LiteralPath (Join-Path $install $file) -PathType Leaf)) { throw "Missing installed file: $file" }
+          }
+          Remove-Item Env:AEXUS_PDFIUM_PATH -ErrorAction SilentlyContinue
+          $env:AEXUS_READER_DB = Join-Path $env:RUNNER_TEMP 'aexus-install-check/reader.sqlite'
+          Push-Location $env:RUNNER_TEMP
+          try {
+            $readerReport = & (Join-Path $install 'aexus-reader.exe') selftest --json
+            if ($LASTEXITCODE -ne 0) { throw 'Installed reader CLI selftest failed' }
+            $report = ($readerReport -join [Environment]::NewLine) | ConvertFrom-Json
+            if ($report.pdfiumAvailable -ne $true) { throw 'Installed CLI could not load its PDFium DLL' }
+            & (Join-Path $install 'aexus-mind.exe') skeletons --json
+            if ($LASTEXITCODE -ne 0) { throw 'Installed mind CLI failed' }
+            $reader = Join-Path $install 'aexus-reader.exe'
+            & $reader library seed-demo --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot seed the isolated installed-application fixture' }
+            $sets = (& $reader study list --json | Out-String) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw 'Installed CLI cannot read the new fixture' }
+            $study = @($sets | Where-Object { $_.documentIDs.Count -eq 3 }) | Select-Object -First 1
+            if (!$study) { throw 'Missing seeded three-document study' }
+            $mind = Join-Path $install 'aexus-mind.exe'
+            $book = Join-Path $env:RUNNER_TEMP 'installed-study.xmind'
+            & $mind --json study $study.id --db $env:AEXUS_READER_DB export --format xmind -o $book | Out-Null
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $book -PathType Leaf)) { throw 'Installed mind CLI failed to export the seeded workbook' }
+            & $mind --json validate $book | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Installed mind CLI could not read back the exported workbook' }
+            $mapPng = Join-Path $env:RUNNER_TEMP 'installed-map.png'
+            $mapBounds = Join-Path $env:RUNNER_TEMP 'installed-map.json'
+            & $mind --json ui-snapshot $book --scene map --appearance light --width 1320 --height 840 --scale 2 --output $mapPng --geometry $mapBounds | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Installed mind CLI or its standalone WebView2 failed to capture the workbook' }
+            $geometry = Get-Content -Raw -LiteralPath $mapBounds | ConvertFrom-Json
+            $pngHash = (Get-FileHash -LiteralPath $mapPng -Algorithm SHA256).Hash
+            if ($geometry.pixelWidth -ne 2640 -or $geometry.pixelHeight -ne 1680 -or $geometry.elementCount -lt 1 -or $geometry.imageSHA256 -ne $pngHash) { throw 'Installed mind capture dimensions, element count or image receipt failed' }
+            foreach ($scene in @('code','code-mermaid')) {
+              $png = Join-Path $env:RUNNER_TEMP "installed-$scene.png"
+              $bounds = Join-Path $env:RUNNER_TEMP "installed-$scene.json"
+              & $mind --json ui-snapshot $book --scene $scene --appearance dark --width 1320 --height 840 --scale 2 --output $png --geometry $bounds | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "Installed Live Code scene failed: $scene" }
+              $g = Get-Content -Raw -LiteralPath $bounds | ConvertFrom-Json
+              if ($g.scene -ne $scene -or $g.mode -ne 'code' -or $g.geometry.namedElements.'livecode.pane'.width -le 0 -or $g.geometry.namedElements.canvas.width -le 0 -or $g.topicCount -lt 1 -or $g.pixelWidth -ne 2640 -or $g.pixelHeight -ne 1680 -or $g.imageSHA256 -ne (Get-FileHash $png -Algorithm SHA256).Hash) { throw "Invalid installed scene receipt: $scene" }
+            }
+            $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $scope = Split-Path -Parent $env:AEXUS_READER_DB
+            icacls $scope /grant "*${sid}:(OI)(CI)M" /T /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not grant the runner account access to its test database' }
+            icacls $install /grant "*${sid}:(OI)(CI)RX" /T /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not read the test installation as the runner account' }
+            $smoke = Join-Path $env:GITHUB_WORKSPACE 'scripts/verify-installed-reader.ps1'
+            $params = @{
+              install = $install
+              database = $env:AEXUS_READER_DB
+              studyID = $study.id
+              nodePath = (Get-Command node.exe).Source
+              matrixOut = (Join-Path $scope 'ui-matrix')
+            }
+            $payload = @{ script=$smoke; params=$params } | ConvertTo-Json -Depth 3 -Compress
+            $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
+            $command = '$ErrorActionPreference = "Stop"; $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + $data + '")) | ConvertFrom-Json -AsHashtable; $arguments = $p.params; & $p.script @arguments'
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+            & $env:AEXUS_TEST_LAUNCHER --direct --integrity Medium --wait pwsh.exe -NoProfile -NonInteractive -EncodedCommand $encoded
+            if ($LASTEXITCODE -ne 0) { throw 'Installed standard-user desktop, editor and UI matrix verification failed' }
+          } finally { Pop-Location }
+          $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $stage $name)).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding ascii (Join-Path $stage 'SHA256SUMS-Windows-x64.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: |
+            windows-release/Aexus-Reader-Windows-x64-setup.exe
+            windows-release/SHA256SUMS-Windows-x64.txt
+          if-no-files-found: error
+
+      - name: Retain the installed Windows UI matrix
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-installed-ui-matrix-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aexus-install-check/ui-matrix/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+          include-hidden-files: true
+
+  macos:
+    runs-on: macos-latest
+    env:
+      CI: "true"
+      TAURI_BUNDLER_DMG_IGNORE_CI: "false"
+      AEXUS_PDFIUM_PATH: ${{ github.workspace }}/src-tauri/resources/native-pdfium
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Require an arm64 macOS runner
+        run: test "$(uname -m)" = arm64
+      - run: npm ci
+      - run: npm run check:brand
+      - name: Verify UI contracts against Rust domain registries
+        run: npm run check:contracts:full
+      - run: node scripts/fetch-pdfium.mjs darwin arm64 src-tauri/resources/native-pdfium
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo test -p aexus-core --locked --test pdfium_bundle -- --ignored
+      - run: cargo test -p aexus-core --locked --lib -- --ignored
+      - name: Stage the CLI and native PDFium, then build the macOS DMG
+        run: npx --no-install tauri build --target aarch64-apple-darwin --bundles dmg --ci
+      - name: Mount and verify the macOS DMG without opening a window
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$GITHUB_WORKSPACE/macos-release"
+          mkdir -p "$stage"
+          shopt -s nullglob
+          images=(target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          name=Aexus-Reader-macOS-arm64.dmg
+          cp "${images[0]}" "$stage/$name"
+          hdiutil verify "$stage/$name"
+          mount=$(mktemp -d "$RUNNER_TEMP/aexus-mount.XXXXXX")
+          mounted=false
+          cleanup() {
+            if [ "$mounted" = true ]; then hdiutil detach "$mount" -quiet; fi
+            rmdir "$mount"
+          }
+          trap cleanup EXIT
+          hdiutil attach "$stage/$name" -mountpoint "$mount" -nobrowse -noautoopen -readonly -quiet
+          mounted=true
+          app="$mount/Aexus Reader.app"
+          node scripts/verify-macos-bundle.mjs "$app" "$RUNNER_TEMP/macos-smoke.json"
+          node scripts/capture-ui-matrix.mjs \
+            --reader "$app/Contents/MacOS/aexus-reader" \
+            --host "$app/Contents/MacOS/aexus-reader-app" \
+            --out "$RUNNER_TEMP/macos-ui-matrix" \
+            --catalog "$GITHUB_WORKSPACE/Docs/audits/2026-12-10-v4-ui/reproduce/scenes.json"
+          (cd "$stage" && shasum -a 256 "$name" > SHA256SUMS-macOS-arm64.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-assets
+          path: |
+            macos-release/Aexus-Reader-macOS-arm64.dmg
+            macos-release/SHA256SUMS-macOS-arm64.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-smoke-evidence
+          path: ${{ runner.temp }}/macos-smoke.json
+          if-no-files-found: ignore
+      - name: Retain the installed macOS UI matrix
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-installed-ui-matrix-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/macos-ui-matrix/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+          include-hidden-files: true
+
+  publish:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-release-assets
+          path: release-dist
+      - name: Publish GitHub Release with verified macOS DMG and Windows EXE
+        working-directory: release-dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag }}"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
-          VERSION="${TAG#v}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          verify_manifest() {
+            test -s "$1"
+            sed $'s/\r$//' "$2" | cmp - <(sha256sum "$1")
+            sed $'s/\r$//' "$2" | sha256sum --strict --check -
+          }
+          verify_manifest "Aexus-Reader-Windows-x64-setup.exe" "SHA256SUMS-Windows-x64.txt"
+          verify_manifest "Aexus-Reader-macOS-arm64.dmg" "SHA256SUMS-macOS-arm64.txt"
+          sha256sum Aexus-Reader-macOS-arm64.dmg Aexus-Reader-Windows-x64-setup.exe > SHA256SUMS.txt
+          files=(
+            Aexus-Reader-macOS-arm64.dmg
+            Aexus-Reader-Windows-x64-setup.exe
+            SHA256SUMS-macOS-arm64.txt
+            SHA256SUMS-Windows-x64.txt
+            SHA256SUMS.txt
+          )
+          NOTES="$(cat <<EOF
+          ## Aexus Reader ${TAG} (macOS & Windows)
 
-      - name: Show toolchain
-        run: |
-          sw_vers
-          uname -m
-          swift --version
-
-      - name: Build verified macOS DMG installer
-        env:
-          AEXUS_BUILD_JOBS: "4"
-          AEXUS_HEADLESS_DMG: "1"
-        run: |
-          chmod +x Scripts/package_app.sh Scripts/build_dmg.sh
-          ./Scripts/build_dmg.sh \
-            --out-dir "$PWD/dist-release" \
-            --name "Aexus-Reader-macOS-arm64.dmg" \
-            --version "${{ steps.meta.outputs.version }}"
-
-      - name: Smoke-test mounted DMG bundle & CLI
-        run: |
-          MNT="$(mktemp -d /tmp/aexus-dmg-verify.XXXXXX)"
-          hdiutil attach "$PWD/dist-release/Aexus-Reader-macOS-arm64.dmg" -mountpoint "$MNT" -nobrowse -readonly -quiet
-          trap 'hdiutil detach "$MNT" -quiet -force || true; rm -rf "$MNT"' EXIT
-          test -d "$MNT/Reader.app"
-          test -L "$MNT/Applications"
-          codesign --verify --deep --strict "$MNT/Reader.app"
-          AEXUS_HEADLESS_TEST=1 "$MNT/Reader.app/Contents/Resources/bin/aexus-reader" --version --json
-          "$MNT/Reader.app/Contents/MacOS/aexus-mind" --version
-
-      - name: Prepare release notes
-        run: |
-          cat > release-notes.md <<'NOTES'
-          ## Aexus Reader ${{ steps.meta.outputs.tag }} (macOS Apple Silicon)
-
-          > 原生 macOS 深度精读 · 多骨架双向脑图 · 实时 Markdown/Mermaid 双向代码 · FSRS v5 记忆复习 · 100% 本地优先开源工作台。
+          > 跨平台深度精读 · 23 骨架 Canvas 2D 双向脑图 · 实时 Markdown/Mermaid 代码 · FSRS v5 科学复习 · 100% 本地优先开源工作台。
 
           ### 一键安装 / One-Click Install
 
-          1. 下载下方 **`Aexus-Reader-macOS-arm64.dmg`**（内含 `Reader.app`、`aexus-reader` 与 `aexus-mind` 双命令行工具）。
-          2. 双击挂载后，将 **`Reader.app`** 拖入 **`Applications`** 文件夹。
-          3. 首次打开若 macOS 提示未公证开发者签名（开源社区免费自签构建），在终端执行一行命令即可立即启动：
-             ```bash
-             xattr -cr /Applications/Reader.app
-             ```
+          #### macOS（Apple Silicon M1–M4，macOS 14.0+）
+          1. 下载下方 \`Aexus-Reader-macOS-arm64.dmg\`（内置 \`Aexus Reader.app\`、\`aexus-reader\` 与 \`aexus-mind\` 双 CLI）。
+          2. 双击挂载并将 **\`Aexus Reader.app\`** 拖入 **\`Applications\`**。
+          3. 开源自签构建首次启动若触发 Gatekeeper，终端执行一行命令即可打开：
+             \`\`\`bash
+             xattr -cr "/Applications/Aexus Reader.app"
+             \`\`\`
 
-          ### 校验和 / SHA-256
+          #### Windows（Windows 10 / 11 x64）
+          1. 下载下方 \`Aexus-Reader-Windows-x64-setup.exe\` 双击安装（自动包含 \`aexus-reader.exe\`、\`aexus-mind.exe\` 与 PDFium）。
 
-          ```text
-          NOTES
-          cat "$PWD/dist-release/SHA256SUMS.txt" >> release-notes.md
-          cat >> release-notes.md <<'NOTES'
-          ```
-
-          完整更新说明请参见 [CHANGELOG.md](https://github.com/Daijunfan/Aexus-Reader/blob/main/CHANGELOG.md)。
-          NOTES
-
-      - name: Publish GitHub Release with DMG assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          VER="${{ steps.meta.outputs.version }}"
-          ASSETS=(
-            "$PWD/dist-release/Aexus-Reader-macOS-arm64.dmg"
-            "$PWD/dist-release/Aexus-Reader-${VER}-macOS-arm64.dmg"
-            "$PWD/dist-release/SHA256SUMS.txt"
-          )
+          ### SHA-256 校验和
+          \`\`\`text
+          $(cat SHA256SUMS.txt)
+          \`\`\`
+          EOF
+          )"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-            gh release edit "$TAG" --notes-file release-notes.md --latest
+            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release edit "$TAG" --title "Aexus Reader ${TAG} (macOS & Windows)" --notes "$NOTES" --latest
           else
-            gh release create "$TAG" "${ASSETS[@]}" \
-              --title "Aexus Reader ${TAG}" \
-              --notes-file release-notes.md \
-              --latest
+            gh release create "$TAG" "${files[@]}" --target "${GITHUB_SHA}" --title "Aexus Reader ${TAG} (macOS & Windows)" --notes "$NOTES" --latest
           fi

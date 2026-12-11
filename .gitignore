@@ -1,16 +1,35 @@
+# OS & Editors
 .DS_Store
-/.build/
-/build/
-/dist/
-/DerivedData/
-/*.dmg
-/*.pkg
-/*.xcodeproj
-/*.xcworkspace
-.swiftpm/
+Thumbs.db
+.vscode/
+.idea/
+
+# Rust / Cargo
+/target/
+**/target/
+*.rs.bk
+
+# Node / Frontend / Tauri
+node_modules/
+dist/
+build/
+.vite/
+src-tauri/target/
+src-tauri/gen/
+
+# Local test databases & logs
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
-__pycache__/
-*.pyc
-Docs/Validation/
+*.log
+
+# Downloaded native PDFium binaries (fetched automatically by scripts/fetch-pdfium.mjs)
+src-tauri/resources/pdfium/*.dylib
+src-tauri/resources/pdfium/*.dll
+src-tauri/resources/pdfium/*.so
+src-tauri/resources/pdfium/.*.json
+src-tauri/resources/cli/
+src-tauri/release-resources.json
+
+src-tauri/resources/native-pdfium/*.dylib
+src-tauri/resources/native-pdfium/.*.json

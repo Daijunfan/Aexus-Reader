@@ -1,4 +1,4 @@
-name: CI
+name: CI (macOS & Windows)
 
 on:
   push:
@@ -6,47 +6,75 @@ on:
   pull_request:
     branches: [main]
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  build-and-test:
-    name: Build & Test (macOS Apple Silicon)
-    runs-on: macos-26
-    timeout-minutes: 35
+  verify:
+    env:
+      AEXUS_PDFIUM_PATH: ${{ github.workspace }}/src-tauri/resources/pdfium
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            platform: darwin
+            arch: arm64
+          - os: windows-latest
+            platform: win32
+            arch: x64
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Show toolchain
-        run: |
-          sw_vers
-          swift --version
-          xcodebuild -version || true
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
 
-      - name: Audit repository hygiene
-        run: |
-          if git grep -n "/Users/" -- Sources/ Tests/ README.md README.en.md Scripts/ 2>/dev/null; then
-            echo "::error::Absolute /Users/ path detected in tracked files"
-            exit 1
-          fi
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
-      - name: Build all targets
-        run: swift build -j 4
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
 
-      - name: Run full headless test suite
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Brand & path hygiene check
+        run: npm run check:brand
+
+      - name: Fetch platform PDFium binary
         env:
-          AEXUS_HEADLESS_TEST: "1"
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/fetch-pdfium.mjs ${{ matrix.platform }} ${{ matrix.arch }}
+
+      - name: Verify UI contracts against Rust domain registries
+        run: npm run check:contracts:full
+
+      - name: TypeScript check & production frontend build
+        run: npm run build
+
+      - name: Run Rust workspace unit & integration tests
+        run: cargo test --workspace --locked
+
+      - name: Lint all Rust targets
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Render and select text with packaged PDFium
+        run: cargo test -p aexus-core --locked --test pdfium_bundle -- --ignored
+
+      - name: Restore page order and source bookmarks from a portable backup
+        run: cargo test -p aexus-core --locked --lib -- --ignored
+
+      - name: Build dual CLIs & run selftest
+        shell: bash
         run: |
-          set +e
-          AEXUS_CLI_BIN="$PWD/.build/debug/aexus-reader" swift test 2>&1 | tee swift-test.log
-          STATUS=${PIPESTATUS[0]}
-          set -e
-          if [ "$STATUS" -ne 0 ]; then
-            grep -E "error: -\[|Test Case .* failed" swift-test.log | head -n 30 | while IFS= read -r line; do
-              echo "::error::${line}"
-            done
-            exit "$STATUS"
-          fi
+          cargo build --release --bin aexus-reader --bin aexus-mind
+          ./target/release/aexus-reader selftest --json
+          ./target/release/aexus-mind skeletons --json
