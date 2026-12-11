@@ -16,7 +16,8 @@ import { useGraphDragMotion } from "./useGraphDragMotion";
 import { useGraphKeyboardNavigation } from "./GraphKeyboardNavigation";
 import { useGraphRelationshipDrag, type GraphRelationshipDragCommit } from "./useGraphRelationshipDrag";
 import { useGraphCalloutDrag, type GraphCalloutDragCommit } from "./useGraphCalloutDrag";
-import { startGraphSurfaceRenderer, type GraphSurfacePaintRecord } from "./GraphSurfaceRenderer";
+import { createGraphFrame, startGraphSurfaceRenderer, type GraphSurfacePaintRecord } from "./GraphSurfaceRenderer";
+import type { DropTarget } from "./GraphSurfaceTransient";
 import type { LayoutNode, Sheet, SheetLayout, SkeletonDescriptor, Topic } from "../../types/aexus";
 import { between, buildIndex, clampZoom, collapsePoint, compareTopicLayers, contains, quickAddRect, filterLayout, fitCamera, intersects, sceneBounds, screen, stops, world, MAX_ZOOM, MIN_ZOOM, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
 import { detailBadges, taskPoint, type BadgeKind } from "./GraphSurfacePaint";
@@ -139,7 +140,7 @@ type ContextMenuState={point:Point;worldPoint:Point;target:ContextTarget|null;sh
 type Gesture = {
   mode:"pan"|"topic"|"marquee"|"resize"|"image"|"relationship"|"callout";
   image?:{rect:Box;corner:number;sheet:Sheet};
-  pointer:number; start:Point; at:Point; camera:Camera;
+  pointer:number; start:Point; at:Point; camera:Camera; offset?:Point;
   id?:string; leftEdge?:boolean; moved:boolean; secondary?:boolean;
 };
 const startCamera:Camera={x:0,y:0,scale:1};
@@ -185,6 +186,8 @@ export function GraphSurface(props:GraphSurfaceProps) {
   const spaceKey=useRef({down:false,panned:false});
   const camera=useRef<Camera>(startCamera);
   const [motion]=useState(()=>new GraphSurfaceMotion());
+  const [frames]=useState(createGraphFrame),[moves]=useState(createGraphFrame);
+  useLayoutEffect(()=>()=>{frames.cancel();moves.cancel();},[frames,moves]);
   const animateTo=useRef<{camera:Camera;duration:number}|null>(null),renderNow=useRef<(()=>void)|null>(null);
   const lastPaint=useRef<GraphSurfacePaintRecord|null>(null);
   const hitCache=useRef<{frame:SheetLayout;index:ReturnType<typeof buildIndex>}|null>(null);
@@ -294,7 +297,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
     if(!layout||!bounds||!size.width||!size.height)return;
     const key=sheet.id+"/"+sheet.skeleton,old=frame.current;
     const changedSheet=key!==old.key,changedSize=old.width!==usable||old.height!==size.height;
-    if(changedSheet){manual.current=false;drag.current=null;setGesture(null);setMenu(null);setDetail(null);editing.current=null;setEdit(null);setExtra([]);}
+    if(changedSheet){manual.current=false;updateDrag(null);pointers.current.clear();pinch.current=null;setMenu(null);setDetail(null);editing.current=null;setEdit(null);setExtra([]);}
     // A skeleton change alone does not request another fit for the same excerpt results.
     if((changedSize||(changedSheet&&!excerptView.current))&&!excerptView.current?.pending){
       if(!manual.current){const anchor=index.byId.get(selectedTopicId??sheet.root.id)??nodes[0];changeCamera(fitCamera(bounds,usable,size.height,anchor));}
@@ -535,20 +538,64 @@ export function GraphSurface(props:GraphSurfaceProps) {
     }
     return found;
   }
-  function validDrop(id:string,at:Point):{target:string;side:"child"|"before"|"after"}|null{
-    const hit=nodeAt(at);if(!hit||(!props.onReparentTopic&&!props.onReorderTopic))return null;
-    let p:LayoutNode|undefined=hit;
-    const seen=new Set<string>();
-    while(p){if(p.id===id||seen.has(p.id))return null;seen.add(p.id);p=p.parentId?index.byId.get(p.parentId):undefined;}
-    const fraction=(at.y-hit.y)/Math.max(1,hit.height);
-    if(hit.parentId && props.onReorderTopic && (fraction<.2||fraction>.8)){
-      const side:"before"|"after"=fraction<.2?"before":"after";
-      return {target:hit.id,side};
+  const lastDrop=useRef<string|null>(null);
+  // Build once per dragged subtree, even when a zoomed-out pointer radius
+  // intersects thousands of descendants. Consult the unfiltered topology.
+  const movingId=gesture?.mode==="topic"&&gesture.moved?gesture.id:null;
+  const forbidden=useMemo(()=>{
+    if(!movingId)return null;
+    const blocked=new Set<string>(),pending=[movingId];
+    while(pending.length){
+      const key=pending.pop()!;
+      if(blocked.has(key))continue;
+      blocked.add(key);
+      const topic=modelTopics.get(key);
+      if(topic)for(const child of topic.children)pending.push(child.id);
     }
-    return props.onReparentTopic?{target:hit.id,side:"child" as const}:null;
+    return blocked;
+  },[movingId,modelTopics]);
+  function validDrop(id:string,at:Point,scale=presentedCamera().scale,previous:string|null=null):DropTarget|null{
+    if(!props.onReparentTopic&&!props.onReorderTopic)return null;
+    const shown=presentedIndex(),radius=32/scale;
+    let best=Infinity,hit:LayoutNode|undefined,prior:LayoutNode|undefined,priorDistance=Infinity;
+    for(const n of shown.inRect({x:at.x-radius,y:at.y-radius,width:2*radius,height:2*radius})){
+      if(!index.byId.has(n.id))continue;
+      if(id===movingId&&forbidden){
+        if(forbidden.has(n.id))continue;
+      }else{
+        // Pointerup can beat the first coalesced move.
+        let parent:LayoutNode|undefined=n,remaining=index.byId.size;
+        while(parent&&parent.id!==id&&remaining-- > 0)parent=parent.parentId?index.byId.get(parent.parentId):undefined;
+        if(parent)continue;
+      }
+      const distance=Math.hypot(Math.max(0,n.x-at.x,at.x-n.x-n.width),Math.max(0,n.y-at.y,at.y-n.y-n.height));
+      const score=distance+.001*Math.hypot(n.x+n.width/2-at.x,n.y+n.height/2-at.y);
+      if(n.id===previous){prior=n;priorDistance=distance;}
+      if(score<best||(score===best&&hit&&n.id<hit.id)){best=score;hit=n;}
+    }
+    if(prior&&priorDistance<=radius&&priorDistance<=best+5/scale)hit=prior;
+    else if(best>radius)return null;
+    if(!hit)return null;
+    const parent=hit.parentId?index.byId.get(hit.parentId):undefined;
+    if(parent&&props.onReorderTopic){
+      const s=parent.resolvedSkeleton;
+      const horizontal=["organization","organizationUp","timelineHorizontal","timelineHorizontalUp","timelineHorizontalDown",
+        "fishboneLeft","fishboneRight","matrix","treeTableVertical"].includes(s);
+      const size=horizontal?hit.width:hit.height;
+      const delta=(horizontal?at.x-hit.x:at.y-hit.y)-size/2;
+      if(Math.abs(delta)>size*.36){
+        const reverse=s==="fishboneRight"||(s==="counterclockwise"?hit.side>0:
+          (s==="clockwise"||s==="mindmap"&&parent.id===sheet.root.id)&&hit.side<0);
+        const leading=delta<0;
+        return {target:hit.id,side:leading!==reverse?"before":"after",horizontal,leading};
+      }
+    }
+    return props.onReparentTopic?{target:hit.id,side:"child"}:null;
   }
-  const dragged=gesture?.mode==="topic"&&gesture.moved&&gesture.id?{id:gesture.id,at:world(gesture.at,view)}:null;
-  const drop=dragged?validDrop(dragged.id,dragged.at):null;
+  const dragged=gesture?.mode==="topic"&&gesture.moved&&gesture.id&&gesture.offset?
+    {id:gesture.id,at:world(gesture.at,view),offset:gesture.offset}:null;
+  const drop=dragged?validDrop(dragged.id,dragged.at,view.scale,lastDrop.current):null;
+  useLayoutEffect(()=>{lastDrop.current=drop?.target??null;},[drop?.target]);
   const collapsedDrop=drop?.side==="child"?index.byId.get(drop.target):undefined;
   useGraphDragMotion({
     sheetId:sheet.id,active:!!gesture&&!readOnly&&gesture.moved&&(gesture.mode==="topic"||gesture.mode==="marquee"||gesture.mode==="relationship"||gesture.mode==="callout"),
@@ -608,14 +655,14 @@ export function GraphSurface(props:GraphSurfaceProps) {
     const el=canvas.current,colors=palette.current;
     if(!el||!colors||!size.width||!size.height)return;
     return startGraphSurfaceRenderer({
-      sceneKey,sheet,layout,relationshipPreview:relationshipDrag.preview,calloutPreview:calloutDrag.preview,topics,nodeById:index.byId,view,viewport:{...size,usable},
+      sceneKey,sheet,layout,relationshipPreview:relationshipDrag.preview,calloutPreview:calloutDrag.preview,topics,index,view,viewport:{...size,usable},
       paint:{...colors,images,grid:!!props.showGrid,quickAdd,selected,searchMatches,selectedAnnotation:annotations.selected,editingAnnotation:annotations.draft?.annotation,relationshipTarget:relationshipDrag.preview?.targetID,hover,hoverBadge,imageHandles,imagePreview,editing:edit?.id??null,resize,drag:dragged,marquee},
       mediaReady,feedback:{dimmed,drop},
       resizing:gesture?.mode==="resize"&&gesture.id&&gesture.moved?{
         nodeId:gesture.id,start:gesture.start,at:gesture.at,leftEdge:!!gesture.leftEdge,
       }:null,
     },{
-      canvas:el,motion,animateTo,lastPaint,renderedScene,hoverRequests,
+      canvas:el,frames,motion,animateTo,lastPaint,renderedScene,hoverRequests,
       editor:{input:rootInput,topic:editing,positionAnnotation(presentation,presented){
         const annotation=annotations.draft?.annotation,ctx=canvas.current?.getContext("2d");
         const rect=annotation&&ctx&&presentation?annotationEditorRect(ctx,presentation,sheet,topics,annotation,presented.scale):null;
@@ -778,9 +825,20 @@ export function GraphSurface(props:GraphSurfaceProps) {
 
     setMenu({point:at,worldPoint:point,target,sheetID:sheet.id,selection});
   }
-  function updateDrag(next:Gesture|null){drag.current=next;setGesture(next);}
+  function updateDrag(next:Gesture|null){
+    if(!next){moves.cancel();lastDrop.current=null;}
+    drag.current=next;setGesture(next);
+  }
+  // Coalesce native samples, not the gesture's final commit. Use the latest
+  // committed view and callbacks even if React updated between two samples.
+  const moveHandler=useRef(applyMove);
+  useLayoutEffect(()=>{moveHandler.current=applyMove;});
+  useLayoutEffect(()=>()=>{
+    moves.cancel();pointers.current.clear();pinch.current=null;drag.current=null;lastDrop.current=null;
+  },[moves,sheet.id]);
   function down(e:PointerEvent<HTMLCanvasElement>){
     if(!canInteract()||composing.current||e.button>2)return;
+    moves.cancel();lastDrop.current=null;
     secondaryContext.current=false;
     if(!annotations.commit())return;
     navigation.reset();finishEdit(true);e.currentTarget.focus({preventScroll:true});setZoomMenu(false);setMenu(null);
@@ -852,7 +910,10 @@ export function GraphSurface(props:GraphSurfaceProps) {
         return;
       }
       choose([node.id],node.id);
-      if(!readOnly && node.id!==sheet.root.id && (props.onReparentTopic||props.onReorderTopic||props.onMoveFloating)){make("topic",node.id);return;}
+      if(!readOnly && node.id!==sheet.root.id && (props.onReparentTopic||props.onReorderTopic||props.onMoveFloating)){
+        updateDrag({mode:"topic",pointer:e.pointerId,start:at,at,camera:c,id:node.id,moved:false,
+          offset:{x:p.x-node.x,y:p.y-node.y}});return;
+      }
       make("pan");return;
     }
     if(!multi)choose([]);
@@ -860,26 +921,36 @@ export function GraphSurface(props:GraphSurfaceProps) {
     make("pan");
   }
   function move(e:PointerEvent<HTMLCanvasElement>){
+    const pointerId=e.pointerId,at=local({x:e.clientX,y:e.clientY});
+    if(pointers.current.has(pointerId))pointers.current.set(pointerId,at);
+    const d=drag.current;
+    if(!pinch.current&&!d){applyMove(pointerId,at);return;}
+    if(!pinch.current&&d?.pointer!==pointerId)return;
+    // Remember a threshold crossing even if the pointer returns before rAF.
+    if(d&&!d.moved&&Math.hypot(at.x-d.start.x,at.y-d.start.y)>(d.secondary?SECONDARY_PAN_THRESHOLD:POINTER_DRAG_THRESHOLD))
+      drag.current={...d,moved:true};
+    moves.schedule(()=>moveHandler.current(pointerId,at));
+  }
+  function applyMove(pointerId:number,at:Point){
     if(!canInteract())return;
-    const at=local({x:e.clientX,y:e.clientY}),c=presentedCamera();
-    if(pointers.current.has(e.pointerId))pointers.current.set(e.pointerId,at);
+    const c=presentedCamera();
     if(pinch.current && pointers.current.size>=2){
       const [a,b]=[...pointers.current.values()],start=pinch.current,ratio=Math.hypot(b.x-a.x,b.y-a.y)/start.distance;
       const scale=clampZoom(start.camera.scale*ratio),anchor=world(start.center,start.camera);
       manual.current=true;changeCamera({x:(a.x+b.x)/2-anchor.x*scale,y:(a.y+b.y)/2-anchor.y*scale,scale});return;
     }
     const d=drag.current;
-    if(!d||d.pointer!==e.pointerId){
+    if(!d||d.pointer!==pointerId){
       const p=world(at,c),hit=nodeAt(p),old=hover&&index.byId.get(hover);
       const close=old&&(Math.hypot(p.x-collapsePoint(old).x,p.y-collapsePoint(old).y)<12||(c.scale>.35&&contains(quickAddRect(old),p)));
       requestHover(hit?.id??(close?hover:null),hit?badgeAt(hit,p)?.kind:null);return;
     }
     if(d.mode==="relationship"){
-      relationshipDrag.move({pointerId:e.pointerId,screen:at,point:world(at,c)});
+      relationshipDrag.move({pointerId,screen:at,point:world(at,c)});
       const current=relationshipDrag.current();updateDrag(current?{...d,at,moved:current.moved}:null);return;
     }
     if(d.mode==="callout"){
-      calloutDrag.move({pointerId:e.pointerId,screen:at,point:world(at,c)});
+      calloutDrag.move({pointerId,screen:at,point:world(at,c)});
       const current=calloutDrag.current();updateDrag(current?{...d,at,moved:current.moved}:null);return;
     }
     const dx=at.x-d.start.x,dy=at.y-d.start.y;
@@ -888,10 +959,20 @@ export function GraphSurface(props:GraphSurfaceProps) {
     updateDrag({...d,at,moved});
   }
   function up(e:PointerEvent<HTMLCanvasElement>,cancelled=false){
-    pointers.current.delete(e.pointerId);
+    const pointerId=e.pointerId;
+    const active=drag.current;
+    if(pinch.current||active?.pointer===pointerId)moves.cancel();
+    // A pointerup can carry the only sample beyond the drag threshold.
+    if(!cancelled&&canInteract()&&(pinch.current||active?.pointer===pointerId&&active.mode==="pan")){
+      const end=local({x:e.clientX,y:e.clientY});
+      if(pointers.current.has(pointerId))pointers.current.set(pointerId,end);
+      applyMove(pointerId,end);
+    }
+    pointers.current.delete(pointerId);
     if(pinch.current){if(pointers.current.size<2)pinch.current=null;updateDrag(null);return;}
     const d=drag.current;
-    if(!d||d.pointer!==e.pointerId)return;
+    if(!d||d.pointer!==pointerId)return;
+    const previous=lastDrop.current;
     updateDrag(null);
     if(d.mode==="relationship"){
       if(cancelled)relationshipDrag.cancel(e.pointerId);
@@ -908,16 +989,17 @@ export function GraphSurface(props:GraphSurfaceProps) {
       if(!cancelled&&!d.moved)openContextMenu(local({x:e.clientX,y:e.clientY}));
       return;
     }
-    if(!canInteract()||cancelled||!d.moved)return;
+    if(!canInteract()||cancelled||readOnly||d.mode==="pan")return;
     const at=local({x:e.clientX,y:e.clientY}),p=world(at,presentedCamera());
-    if(d.mode==="marquee"){const rect=between(world(d.start,d.camera),p),ids=nodes.filter(n=>intersects(rect,n)).map(n=>n.id);choose([...selected,...ids]);}
+    if(!d.moved&&Math.hypot(at.x-d.start.x,at.y-d.start.y)<=POINTER_DRAG_THRESHOLD)return;
+    if(d.mode==="marquee"){const rect=between(world(d.start,d.camera),p),ids=index.inRect(rect).map(n=>n.id);choose([...selected,...ids]);}
     if(d.mode==="resize"&&d.id){const n=index.byId.get(d.id);if(n)props.onResizeTopic?.(d.id,Math.round(Math.max(64,Math.min(2400,n.width+(at.x-d.start.x)/d.camera.scale*(d.leftEdge?-1:1)))));}
     if(d.mode==="image"&&d.id&&d.image&&sheet===d.image.sheet){
       const rect=resizedImage(d.image.rect,d.image.corner,(at.x-d.start.x)/d.camera.scale,(at.y-d.start.y)/d.camera.scale);
       if(Math.abs(rect.width-d.image.rect.width)>.01||Math.abs(rect.height-d.image.rect.height)>.01)props.onResizeImage?.(d.id,rect.width,rect.height);
     }
     if(d.mode==="topic"&&d.id){
-      const target=validDrop(d.id,p);
+      const target=validDrop(d.id,p,presentedCamera().scale,previous);
       if(target?.side==="child")props.onReparentTopic?.(d.id,target.target);
       else if(target)props.onReorderTopic?.(d.id,target.target,target.side);
       else if(!nodeAt(p) && (sheet.options.freePosition||sheet.floating.some(t=>t.id===d.id))){
@@ -1113,8 +1195,9 @@ export function GraphSurface(props:GraphSurfaceProps) {
         const candidates=[[usable-24,size.height-24],[24,size.height-24],[usable-24,24],[24,24]];
         for(const [x,y] of candidates){
           const p={x:origin.left+x,y:origin.top+y};
-          const point=worldAt(p);
-          if(!calloutAt(point)&&!nodeAt(point)&&!annotationAt(point)&&document.elementFromPoint(p.x,p.y)===element)return p;
+          const point=worldAt(p),radius=32/presentedCamera().scale;
+          const nearby=presentedIndex().inRect({x:point.x-radius,y:point.y-radius,width:radius*2,height:radius*2});
+          if(!nearby.length&&!calloutAt(point)&&!annotationAt(point)&&document.elementFromPoint(p.x,p.y)===element)return p;
         }
         throw new Error("No exposed empty canvas corner for a floating topic");
       },
@@ -1172,6 +1255,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
       aria-label={tr("脑图画布","Mind map canvas")+(selectedNode?" · "+selectedNode.title:"")}
       onPointerDown={down} onPointerMove={move} onPointerUp={e=>up(e)} onPointerCancel={e=>up(e,true)}
       onLostPointerCapture={e=>{
+        if(pinch.current||drag.current?.pointer===e.pointerId)moves.cancel();
         pointers.current.delete(e.pointerId);if(pointers.current.size<2)pinch.current=null;relationshipDrag.cancel(e.pointerId);calloutDrag.cancel(e.pointerId);
         if(drag.current?.pointer===e.pointerId){secondaryContext.current=!!drag.current.secondary;updateDrag(null);}
       }}

@@ -29,6 +29,53 @@ pub struct WorkbookEnvelope {
     pub workbook: Workbook,
 }
 
+fn same_node_id(candidate: &str, query: &str) -> bool {
+    candidate == query || (query.len() == 36 && candidate.eq_ignore_ascii_case(query)
+        && uuid::Uuid::parse_str(query).is_ok())
+}
+
+fn matches_topic(topic: &Topic, query: &str) -> bool {
+    [
+        Some(topic.id.as_str()),
+        topic.foreign_id.as_deref(),
+        topic.extras.get("aexus.margin.legacyNodeID").and_then(serde_json::Value::as_str),
+        topic.extras.get("aexusLegacyNodeID").and_then(serde_json::Value::as_str),
+    ].into_iter().flatten().any(|id| same_node_id(id, query))
+}
+
+// Only the owner ID crosses IPC. Keep the library's candidate order and the
+// previous preference for an existing card over a matching workbook topic.
+#[tauri::command]
+pub async fn resolve_card_owner(
+    state: State<'_, AppState>,
+    candidates: Vec<String>,
+    document_id: Option<String>,
+    node_id: String,
+) -> CmdResult<Option<String>> {
+    db_work(state, move |db| {
+        if candidates.is_empty() || node_id.is_empty() { return Ok(None); }
+        let scope = if candidates.len() == 1 { Some(candidates[0].as_str()) } else { None };
+        let owners: std::collections::HashSet<_> = db.list_flashcards(scope, None).map_err(map_err)?
+            .into_iter().filter(|card| {
+                (document_id.is_none() || card.document_id == document_id)
+                    && [Some(card.id.as_str()), card.source_node_id.as_deref(), card.source_excerpt_id.as_deref()]
+                        .into_iter().flatten().any(|id| same_node_id(id, &node_id))
+            }).map(|card| card.study_set_id).collect();
+        if let Some(id) = candidates.iter().find(|id| owners.contains(*id)) {
+            return Ok(Some(id.clone()));
+        }
+        for id in candidates {
+            // Avoid creating a blank workbook for a study with no graph.
+            if let Some((_, book)) = db.get_study_workbook(&id).map_err(map_err)? {
+                if book.topics().any(|(_, topic)| matches_topic(topic, &node_id)) {
+                    return Ok(Some(id));
+                }
+            }
+        }
+        Ok(None)
+    }).await
+}
+
 #[tauri::command]
 pub async fn get_study_workbook(state: State<'_, AppState>, study_set_id: String) -> CmdResult<WorkbookEnvelope> {
     db_work(state, move |db| {
@@ -211,9 +258,9 @@ fn build_all_skeleton_previews() -> Vec<SkeletonPreview> {
 }
 
 #[tauri::command]
-pub fn get_skeleton_previews() -> CmdResult<Vec<SkeletonPreview>> {
+pub async fn get_skeleton_previews() -> CmdResult<Vec<SkeletonPreview>> {
     static CACHE: OnceLock<Vec<SkeletonPreview>> = OnceLock::new();
-    Ok(CACHE.get_or_init(build_all_skeleton_previews).clone())
+    blocking(|| Ok(CACHE.get_or_init(build_all_skeleton_previews).clone())).await
 }
 
 #[tauri::command]
@@ -241,4 +288,35 @@ pub async fn open_workbook_file(path: String) -> CmdResult<FileWorkbook> {
 #[tauri::command]
 pub async fn save_workbook_file(path: String, workbook: Workbook, expected_revision: String) -> CmdResult<String> {
     blocking(move || aexus_core::exporters::save_workbook_file(std::path::Path::new(&path), &workbook, &expected_revision).map_err(map_err)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_lookup_folds_uuid_case_only() {
+        let mut topic = Topic::new("Title");
+        topic.foreign_id = Some("ForeignNode".into());
+        topic.extras.insert("aexus.margin.legacyNodeID".into(), serde_json::json!("fedcbafe-0000-0000-0000-0123456789ab"));
+        assert!(matches_topic(&topic, "FEDCBAFE-0000-0000-0000-0123456789AB"));
+        assert!(matches_topic(&topic, "ForeignNode"));
+        assert!(!matches_topic(&topic, "foreignnode"));
+    }
+
+    #[test]
+    fn compact_layout_preserves_defaults_and_source_flags() {
+        let compact: Sheet = serde_json::from_value(serde_json::json!({
+            "id": "s", "root": { "id": "root", "title": "主题", "style": { "bold": false },
+                "children": [{ "id": "child", "title": "文本", "notes": "one two", "extras": { "aexusExcerptID": "e" } }]
+            }
+        })).unwrap();
+        let full: Sheet = serde_json::from_value(serde_json::to_value(&compact).unwrap()).unwrap();
+        let layout = |sheet: &Sheet| compute_sheet_layout_for_surface(sheet, false, None, None, None);
+        let small = layout(&compact);
+        assert_eq!(small, layout(&full));
+        assert!(!small.nodes[0].bold);
+        assert!(small.nodes[1].has_source);
+        assert_eq!(small.word_count, 4);
+    }
 }

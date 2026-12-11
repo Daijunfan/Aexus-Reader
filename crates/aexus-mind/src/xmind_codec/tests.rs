@@ -52,6 +52,111 @@ fn updates_and_clears_standard_relationship_properties() {
 }
 
 #[test]
+fn callout_edits_leave_opaque_and_secondary_records_intact() {
+    let tail = json!({"id":"r-callout","title":"Secondary","vendor":7});
+    let mut raw = json!({"id":"s","rootTopic":{"id":"r","children":{
+        "callout":[{"vendor":"opaque"},tail]}}});
+    let mut sheet = decode_sheet(&raw).unwrap();
+    assert!(sheet.root.callout.is_none());
+    assert_eq!(encode_sheet(&sheet).unwrap()["rootTopic"]["children"]["callout"],
+               raw["rootTopic"]["children"]["callout"]);
+    raw["rootTopic"]["children"]["callout"][0] = json!({"id":"first","title":"Primary"});
+    sheet = decode_sheet(&raw).unwrap();
+    sheet.root.callout = None;
+    let cleared = encode_sheet(&sheet).unwrap();
+    assert_eq!(cleared["rootTopic"]["children"]["callout"], json!([tail]));
+    let mut reopened = decode_sheet(&cleared).unwrap();
+    assert!(reopened.root.callout.is_none());
+    reopened.root.callout = Some("New".into());
+    let saved = encode_sheet(&reopened).unwrap();
+    let list = &saved["rootTopic"]["children"]["callout"];
+    assert_eq!(list[0]["title"], "New");
+    assert_ne!(list[0]["id"], tail["id"]);
+    assert_eq!(list[1], tail);
+}
+
+#[test]
+fn clearing_coordinates_keeps_vendor_fields_and_clears_legacy_fallback() {
+    let raw = json!({"id":"s","rootTopic":{"id":"a","position":{"x":"5pt","y":2,"vendor":true},
+        "children":{"attached":[{"id":"b"}]}},
+        "relationships":[{"id":"r","end1Id":"a","end2Id":"b",
+            "controlPoints":{"0":{"x":"4pt","y":7,"tag":"keep"},"1":{"angle":2,"amount":1}},
+            "control1":{"x":4,"y":7,"legacy":true}}]});
+    let mut sheet = decode_sheet(&raw).unwrap();
+    assert_eq!(sheet.root.position.unwrap().x, 5.0);
+    assert_eq!(sheet.relationships[0].control1.unwrap().x, 4.0);
+    let saved = encode_sheet(&sheet).unwrap();
+    assert_eq!(saved["rootTopic"]["position"], raw["rootTopic"]["position"]);
+    assert_eq!(saved["relationships"][0]["controlPoints"], raw["relationships"][0]["controlPoints"]);
+    sheet.root.position = None;
+    sheet.relationships[0].control1 = None;
+    let cleared = encode_sheet(&sheet).unwrap();
+    assert_eq!(cleared["rootTopic"]["position"], json!({"vendor":true}));
+    let edge = &cleared["relationships"][0];
+    assert_eq!(edge["controlPoints"]["0"], json!({"tag":"keep"}));
+    assert_eq!(edge["controlPoints"]["1"], json!({"angle":2,"amount":1}));
+    assert_eq!(edge["control1"], json!({"legacy":true}));
+    assert!(decode_sheet(&cleared).unwrap().relationships[0].control1.is_none());
+}
+
+#[test]
+fn style_resets_remove_only_recognized_values() {
+    let raw = json!({"id":"s","rootTopic":{"id":"a","style":{"properties":{
+        "fo:font-size":18,"fo:font-weight":"700","fo:font-style":"oblique",
+        "fo:text-decoration":"underline,line-through vendor-token","svg:fill-opacity":"42%",
+        "border-line-pattern":"dot","line-pattern":"dash","line-width":"1.5pt"}}}});
+    let mut sheet = decode_sheet(&raw).unwrap();
+    assert_eq!(sheet.root.style.fill_opacity, Some(0.42));
+    assert_eq!(sheet.root.style.bold, Some(true));
+    assert_eq!(sheet.root.style.italic, Some(true));
+    assert_eq!(sheet.root.style.border_dash.as_deref(), Some("dotted"));
+    assert_eq!(sheet.root.style.branch_dash.as_deref(), Some("dashed"));
+    assert_eq!(sheet.root.style.line_width, 1.5);
+    assert_eq!(encode_sheet(&sheet).unwrap()["rootTopic"]["style"]["properties"],
+               raw["rootTopic"]["style"]["properties"]);
+    sheet.root.style = Default::default();
+    let out = encode_sheet(&sheet).unwrap();
+    let p = &out["rootTopic"]["style"]["properties"];
+    assert_eq!(p["fo:text-decoration"], "vendor-token");
+    for key in ["fo:font-size","fo:font-weight","fo:font-style","border-line-pattern","line-pattern","svg:fill-opacity"] {
+        assert!(p.get(key).is_none());
+    }
+    assert_eq!(decode_sheet(&out).unwrap().root.style, sheet.root.style);
+}
+
+#[test]
+fn native_equation_and_task_extensions_follow_edits_and_removal() {
+    let raw = json!({"id":"s","rootTopic":{"id":"r","extensions":[
+        {"provider":"vendor","content":{"unknown":42}},
+        {"provider":"org.xmind.ui.mathjax","content":[{"content":"x+y","tag":"keep"}]},
+        {"provider":"org.xmind.ui.task","content":{"progress":49.6,"end":"2026-05-03","tag":1}}]}});
+    let mut sheet = decode_sheet(&raw).unwrap();
+    assert_eq!(sheet.root.equation.as_deref(), Some("x+y"));
+    let task = sheet.root.task.as_mut().unwrap();
+    assert_eq!(task.due.as_deref(), Some("2026-05-03"));
+    assert_eq!(task.progress, 50);
+    task.progress = 110;
+    task.due = None;
+    sheet.root.equation = Some("z".into());
+    let mut saved = encode_sheet(&sheet).unwrap();
+    let root = &mut saved["rootTopic"];
+    assert_eq!(root["aexus"]["task"]["progress"], 110);
+    assert_eq!(root["extensions"][1]["content"][0]["tag"], "keep");
+    assert_eq!(root["extensions"][2]["content"]["tag"], 1);
+    root.as_object_mut().unwrap().remove("aexus");
+    let mut standard = decode_sheet(&saved).unwrap();
+    assert_eq!(standard.root.equation.as_deref(), Some("z"));
+    assert_eq!(standard.root.task.as_ref().unwrap().progress, 100);
+    assert!(standard.root.task.as_ref().unwrap().due.is_none());
+    standard.root.equation = None;
+    standard.root.task = None;
+    let cleared = encode_sheet(&standard).unwrap();
+    assert_eq!(cleared["rootTopic"]["extensions"], json!([raw["rootTopic"]["extensions"][0]]));
+    let reopened = decode_sheet(&cleared).unwrap();
+    assert!(reopened.root.task.is_none() && reopened.root.equation.is_none());
+}
+
+#[test]
 fn preserves_foreign_records_resources_and_multiple_sheets() {
     let raw = json!({"id":"cover","title":"Cover","vendorSheet":{"code":77},
         "rootTopic":{"id":"a","title":"Root","children":{

@@ -5,6 +5,7 @@ import { saveStudyAs } from "../../api/studyExport";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, type LibraryStudyPreview } from "../../api/tauri";
 import { useAexusFields, useAexusStore } from "../../store/useAexusStore";
+import { hasInputFocus } from "../../store/desktopCommands";
 import { useText } from "../../store/i18n";
 import { useLiveCommands } from "../../store/liveCommands";
 import { librarySelectionKind, prepareLibrarySnapshot, selectLibraryCard } from "./librarySnapshots";
@@ -15,6 +16,7 @@ import { THEME_OPTIONS } from "../../types/aexus";
 import { ThemePopover } from "../common/ThemePopover";
 import type { PackageOwner } from "./LibraryPackageExport";
 import { ActionMenu, type LibraryAction } from "./LibraryControls";
+import { LibraryFilterPopover, type FilterGroup } from "./LibraryFilterPopover";
 import { LibrarySidebar, categoryDescendants, libraryCategories, type LibSection } from "./LibrarySidebar";
 import { ShelfItem, DocumentShelfItem, FolderCover, formatName, invalidateDocumentCovers } from "./ShelfItem";
 import { DeckCover, StudyShelfItem, StudyPreviewBatch } from "./ShelfPreviews";
@@ -30,6 +32,7 @@ import "./library.css";
 const DocumentPdfExport=lazy(()=>import("../common/DocumentPdfExport").then(module=>({default:module.DocumentPdfExport})));
 const LibraryPackageExport=lazy(()=>import("./LibraryPackageExport").then(module=>({default:module.LibraryPackageExport})));
 
+const naturalOrder = new Intl.Collator(undefined,{numeric:true});
 const directStudyFormats = ["xmind","md","opml","svg","apkg"] as const;
 type StudyExportFormat = typeof directStudyFormats[number] | "png" | "opkg" | "pdf";
 type MenuState = { anchor: DOMRect; items: LibraryAction[]; surface?: string };
@@ -100,10 +103,13 @@ export function LibraryWorkspace() {
   const busyRef=useRef(false);
   const headMenu=useRef<HTMLButtonElement>(null);
   const filterButton=useRef<HTMLButtonElement>(null);
+  const composingSearch = useRef(false);
+  const focusedItem = useRef<string | null>(null);
   const search=useRef<HTMLInputElement>(null);
   const activeDocs=useMemo(() => documents.filter(d => !d.isTrashed),[documents]);
   const activeStudies=useMemo(() => studySets.filter(s => !s.isTrashed),[studySets]);
   const docsById = useMemo(() => new Map(activeDocs.map(doc => [doc.id,doc])), [activeDocs]);
+  const studiesById = useMemo(() => new Map(activeStudies.map(study => [study.id,study])), [activeStudies]);
   const folderNames = useMemo(() => new Map(folders.map(f => [f.id,f.name])), [folders]);
   const previewBatch = useMemo(() => new StudyPreviewBatch(view==="grid"), [studySets,stats,view]);
   const decks = useMemo(() => {
@@ -130,26 +136,33 @@ export function LibraryWorkspace() {
   const categoryTree=useMemo(()=>libraryCategories(categories,stats?.tagCounts ?? {}),[categories,stats?.tagCounts]);
   const activeCategoryScope=useMemo(()=>activeTag ? categoryDescendants(activeTag,categoryTree.children) : null,[activeTag,categoryTree]);
   const upperQuery=query.trim().toLocaleLowerCase();
-  const match = useCallback((value:string) => value.toLocaleLowerCase().includes(upperQuery), [upperQuery]);
+  const match = useCallback((value:string) => !upperQuery || value.toLocaleLowerCase().includes(upperQuery), [upperQuery]);
   const sections: Record<LibSection,string>={ documents:t("文档","Documents"), studySets:t("学习集","Study sets"), review:t("复习卡片组","Review decks"), versions:t("版本库","Version history"), backup:t("备份与恢复","Backup and restore"), trash:t("回收站","Trash") };
   const folder=folders.find(f => f.id===activeFolderId);
   const title=section==="documents" || section==="studySets" ? folder?.name ?? (activeTag ? "# " + activeTag : sections[section]) : sections[section];
-  const scopeNames: Record<Scope,string>={all:t("全部","All"),pinned:t("收藏","Starred"),recent:t("最近阅读","Recently read"),uncategorized:t("无标签","Untagged")};
-  const readStatusNames: Record<ReadStatus,string>={all:t("全部状态","All status"),unread:t("未读","Unread"),reading:t("在读","In progress"),completed:t("已读完","Completed"),linked:t("已关联学习集","In a study set"),bookmarked:t("有书签","Bookmarked")};
+  const scopeNames: Record<Scope,string>={all:t("全部","All"),pinned:t("收藏","Starred"),recent:t("最近","Recent"),uncategorized:t("未分类","Uncategorized")};
+  const readStatusNames: Record<ReadStatus,string>={all:t("全部状态","All status"),unread:t("未读","Unread"),reading:t("阅读中","In progress"),completed:t("已读完","Completed"),linked:t("已关联学习集","In a study set"),bookmarked:t("含书签","Bookmarked")};
   const allTrashedEntries=section==="trash" ? [...documents.filter(d=>d.isTrashed).map(d=>({kind:"document" as const,id:d.id,title:d.title})),...studySets.filter(s=>s.isTrashed).map(s=>({kind:"study" as const,id:s.id,title:s.title}))] : [];
   const allEntries=allTrashedEntries.filter(e=>match(e.title));
   const folderScope = useMemo(() => {
     if (!activeFolderId) return null;
+    const children = new Map<string,string[]>();
+    for (const folder of folders) {
+      if (!folder.parentID) continue;
+      const group = children.get(folder.parentID);
+      if (group) group.push(folder.id);
+      else children.set(folder.parentID,[folder.id]);
+    }
     const scope = new Set<string>([activeFolderId]);
-    for (const id of scope) for (const f of folders) if (f.parentID === id) scope.add(f.id);
+    for (const id of scope) for (const child of children.get(id) ?? []) scope.add(child);
     return scope;
   }, [folders, activeFolderId]);
   const linkedDocs = useMemo(() => new Set(readStatus === "linked" ? activeStudies.flatMap(study => study.documentIDs) : []), [activeStudies, readStatus]);
-  const visibleDocs = useMemo(() => activeDocs.filter(doc => {
+  const visibleDocs = useMemo(() => section !== "documents" ? [] : activeDocs.filter(doc => {
     if (folderScope && (!doc.folderID || !folderScope.has(doc.folderID))) return false;
     if (activeCategoryScope && !doc.tags.some(tag=>activeCategoryScope.has(tag))) return false;
     if (format !== "all" && doc.format !== format) return false;
-    if (![doc.title, doc.filePath, ...doc.tags].some(match)) return false;
+    if (!match(doc.title) && !match(doc.filePath) && !doc.tags.some(match)) return false;
     if (scope === "pinned" && !doc.isPinned) return false;
     if (scope === "recent" && (doc.lastOpenedAt ?? doc.updatedAt) < Date.now() - 7 * 86400000) return false;
     if (scope === "uncategorized" && doc.tags.length > 0) return false;
@@ -165,7 +178,7 @@ export function LibraryWorkspace() {
     if (a.isPinned !== b.isPinned) return Number(b.isPinned) - Number(a.isPinned);
     let cmp: number;
     switch (sort) {
-      case "name": cmp = a.title.localeCompare(b.title, undefined, { numeric:true }); break;
+      case "name": cmp = naturalOrder.compare(a.title,b.title); break;
       case "created": cmp = b.createdAt - a.createdAt; break;
       case "updated": cmp = b.updatedAt - a.updatedAt; break;
       case "pages": cmp = b.pageCount - a.pageCount; break;
@@ -174,16 +187,19 @@ export function LibraryWorkspace() {
       case "recent": cmp = (b.lastOpenedAt ?? b.updatedAt) - (a.lastOpenedAt ?? a.updatedAt); break;
     }
     return (reverse ? -cmp : cmp) || a.id.localeCompare(b.id);
-  }), [activeDocs,folderScope,activeCategoryScope,format,match,scope,readStatus,sort,reverse,linkedDocs]);
+  }), [section,activeDocs,folderScope,activeCategoryScope,format,match,scope,readStatus,sort,reverse,linkedDocs]);
   const subfolders = useMemo(() => {
     if (activeTag || scope !== "all" || readStatus !== "all" || (section !== "studySets" && (section !== "documents" || format !== "all"))) return [];
     return folders.filter(f=>(f.parentID ?? null)===(activeFolderId ?? null) && match(f.name))
-      .sort((a,b)=>a.sortOrder-b.sortOrder || a.name.localeCompare(b.name,undefined,{numeric:true}));
+      .sort((a,b)=>a.sortOrder-b.sortOrder || naturalOrder.compare(a.name,b.name));
   }, [activeTag,scope,readStatus,section,format,folders,activeFolderId,match]);
-  const filteredStudies=useMemo(() => section==="documents" ? [] : activeStudies.filter(s => {
+  const filteredStudies=useMemo(() => section!=="studySets" && section!=="review" ? [] : activeStudies.filter(s => {
     if (folderScope && (!s.folderID || !folderScope.has(s.folderID))) return false;
-    const matchesLinkedDoc = s.documentIDs.some(id => { const d = docsById.get(id); return d ? match(d.title) : false; });
-    if (!(match(s.title) || s.tags.some(match) || matchesLinkedDoc) || (activeCategoryScope && !s.tags.some(tag=>activeCategoryScope.has(tag)))) return false;
+    if (activeCategoryScope && !s.tags.some(tag=>activeCategoryScope.has(tag))) return false;
+    if (!match(s.title) && !s.tags.some(match) && !s.documentIDs.some(id => {
+      const d = docsById.get(id);
+      return d && match(d.title);
+    })) return false;
     if (scope === "pinned") return s.isPinned;
     if (scope === "uncategorized") return !s.tags.length;
     if (scope === "recent") return s.updatedAt >= Date.now() - 7 * 86400000;
@@ -233,7 +249,7 @@ export function LibraryWorkspace() {
     return filteredStudies.slice().sort((a,b)=>{
       if(a.isPinned!==b.isPinned) return Number(b.isPinned)-Number(a.isPinned);
       const av=value(a), bv=value(b);
-      const cmp=sort==="name" ? a.title.localeCompare(b.title,undefined,{numeric:true}) :
+      const cmp=sort==="name" ? naturalOrder.compare(a.title,b.title) :
         av===undefined || bv===undefined ? b.updatedAt-a.updatedAt : bv-av;
       return (reverse ? -cmp : cmp) || a.id.localeCompare(b.id);
     });
@@ -242,8 +258,12 @@ export function LibraryWorkspace() {
     if(tag) setActiveTag(tag); else setActiveFolderId(id);
     setMenu(null); setRoute({kind:"library",section:to}); setQuery(""); setFind(false); setScope("all"); setReadStatus("all"); setFormat("all"); selectOne([]); setSelect(false); setError("");
   }
-  useEffect(() => {selectOne([]);setSelect(false);setQuery("");setFind(false);setError("");},[section,activeFolderId,activeTag]);
-  useEffect(() => {if(find) search.current?.focus();},[find]);
+  useEffect(() => {
+    selectOne([]); setSelect(false); setError("");
+    // Changes made inside the popover refine the current search.
+    if (menu?.surface !== "library-filter") { setQuery(""); setFind(false); }
+  }, [section,activeFolderId,activeTag]);
+  useEffect(() => { if (find) search.current?.focus(); else composingSearch.current=false; },[find]);
   useEffect(() => {
     if(section!=="review") return;
     let current=true; setCards(null);
@@ -354,7 +374,8 @@ export function LibraryWorkspace() {
         else {setDragging(false);if(payload.type==="drop"){
           const point=payload.position;
           const target=document.elementFromPoint(point.x/window.devicePixelRatio,point.y/window.devicePixelRatio);
-          const dest=target?.closest<HTMLElement>("[data-library-folder]")?.dataset.libraryFolder ?? dropFolder.current;
+          const rootDrop = target?.closest('[data-control-id="reader.sidebar.row.documents"], [data-control-id="reader.sidebar.row.studysets"]');
+          const dest = rootDrop ? null : target?.closest<HTMLElement>("[data-library-folder]")?.dataset.libraryFolder ?? dropFolder.current;
           dropHandler.current(payload.paths,dest,dropTag.current);
         }}
       }).then(fn=>{if(disposed)fn();else release=fn;}).catch(e=>{if(!disposed)setError(String(e));});
@@ -380,18 +401,49 @@ export function LibraryWorkspace() {
     const names={recent:t("最近打开","Last opened"),size:t("文件大小","File size"),progress:t("阅读进度","Reading progress"),created:t("导入时间","Import date"),updated:t("修改时间","Modified"),name:t("名称","Name"),pages:t("页数","Pages")};
     return [...(Object.keys(names) as Array<keyof typeof names>).map(s=>({...action(names[s],()=>setSort(s)),checked:sort===s})),{...action(t("反转顺序","Reverse order"),()=>setReverse(!reverse)),separatorBefore:true,checked:reverse,toggle:true}];
   }
-  function filterItems():LibraryAction[] {
-    const tags = [...new Set((section === "documents" ? activeDocs : activeStudies).flatMap(record => record.tags))].sort((a,b)=>a.localeCompare(b));
-    const scopes:Scope[] = ["all","recent","pinned","uncategorized"];
-    const statuses:ReadStatus[] = section === "documents" ? ["all","unread","reading","completed","bookmarked","linked"] : [];
-    const formats:Format[]=section === "documents" ? ["all","pdf","epub","markdown","image","media"] : [];
-    return [
-      ...formats.map(f=>({...action(f==="all"?t("所有格式","All formats"):f==="image"?t("图像","Images"):f==="media"?t("媒体","Media"):formatName[f],()=>setFormat(f)),checked:format===f})),
-      ...scopes.map((s,i)=>({...action(scopeNames[s],()=>setScope(s)),checked:scope===s,separatorBefore:i===0 && formats.length>0})),
-      ...statuses.map((st,i)=>({...action(readStatusNames[st],()=>setReadStatus(st)),checked:readStatus===st,separatorBefore:i===0})),
-      ...tags.map((tag,i)=>({...action("# "+tag,()=>setActiveTag(activeTag===tag ? null : tag)),checked:activeTag===tag,separatorBefore:i===0})),
-      {...action(t("重置","Reset"),clearFilters),separatorBefore:true},
-    ];
+  const filterTags = useMemo(() => {
+    if (menu?.surface !== "library-filter") return [];
+    const counts = new Map<string, number>();
+    for (const record of section === "documents" ? activeDocs : activeStudies) {
+      for (const tag of record.tags) if (tag) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    return [...counts].sort(([a,n], [b,m]) => m - n || naturalOrder.compare(a,b));
+  }, [menu?.surface, section, activeDocs, activeStudies]);
+
+  function filterGroups(): FilterGroup[] {
+    const scopes: Scope[] = ["all","recent","pinned","uncategorized"];
+    const groups: FilterGroup[] = [{
+      kind: "scope", title: t("书库范围","Library scope"),
+      choices: scopes.map(value => ({
+        label: scopeNames[value], active: scope === value,
+        run: () => { setScope(value); if (value !== "all" && activeFolderId) setActiveFolderId(null); }
+      }))
+    }];
+    if (section === "documents") {
+      const formats: Format[] = ["all","pdf","epub","markdown","image","media"];
+      const labels: Record<Format,string> = {
+        ...formatName, all: t("全部","All"), markdown: "Markdown", image: t("图片","Images"), media: t("音视频","Media")
+      };
+      const statuses: ReadStatus[] = ["all","unread","reading","completed","bookmarked","linked"];
+      groups.push({
+        kind: "format", title: t("文档格式","Document format"),
+        choices: formats.map(value => ({
+          label: labels[value], active: format === value, run: () => setFormat(format === value ? "all" : value)
+        }))
+      }, {
+        kind: "status", title: t("阅读状态","Reading status"),
+        choices: statuses.map(value => ({
+          label: readStatusNames[value], active: readStatus === value, run: () => setReadStatus(value)
+        }))
+      });
+    }
+    groups.push({
+      kind: "tags", title: t("标签过滤","Filter by tag"),
+      choices: filterTags.map(([tag,count]) => ({
+        label: "#" + tag, count, active: activeTag === tag, run: () => setActiveTag(activeTag === tag ? null : tag)
+      }))
+    });
+    return groups;
   }
   function importQuickstart() {
     void perform(async()=>{
@@ -435,7 +487,7 @@ export function LibraryWorkspace() {
       show(anchor,[
         action(t("导入本地文档…","Import local documents…"),()=>importFiles()),
         action(t("新建笔记本…","New notebook…"),()=>setSheet({type:"notebook",parent:activeFolderId}),"library.createBlankNotebook"),
-        action(t("新建学习集…","New study set…"),()=>newStudy(section === "documents" ? selected : [])),
+        action(t("新建学习集…","New study set…"),()=>newStudy(section === "documents" ? chosen : [])),
         action(t("新建文件夹…","New folder…"),()=>setSheet({type:"folder",parent:activeFolderId})),
         action(t("导入学习集备份…","Import study set backup…"),()=>packageImportMenu(anchor)),
         {...action(t("打开本地入门实验学习集","Open local introductory study set"),importQuickstart),actionKey:"quickstart"},
@@ -445,7 +497,7 @@ export function LibraryWorkspace() {
   function shellItems(anchor: DOMRect): LibraryAction[] {
     const { theme, setTheme } = useAexusStore.getState();
     return [
-      action(t("新建学习集…","New study set…"),()=>newStudy(selected)),
+      action(t("新建学习集…","New study set…"),()=>newStudy(section==="documents" ? chosen : [])),
       action(t("导入本地文档…","Import local documents…"),()=>importFiles()),
       action(t("新建文件夹…","New folder…"),()=>setSheet({type:"folder",parent:activeFolderId})),
       {...action(t("最近打开的文档","Recently opened documents"),()=>{navigate("documents");setScope("recent");}),separatorBefore:true},
@@ -574,7 +626,7 @@ export function LibraryWorkspace() {
       if (s === "library-new-folder") setSheet({type:"folder",parent:folderID ?? activeFolderId});
       else if (s === "library-new-studyset") setSheet({type:"study",documents:documentID ? [documentID] : [],parent:folderID ?? activeFolderId});
       else if (s === "library-sort") show(headMenu.current?.getBoundingClientRect() ?? new DOMRect(80,64,0,0),sortItems(),s);
-      else if (s === "library-filter") show(filterButton.current?.getBoundingClientRect() ?? headMenu.current?.getBoundingClientRect() ?? new DOMRect(80,86,0,0),filterItems(),s);
+      else if (s === "library-filter") show(filterButton.current?.getBoundingClientRect() ?? headMenu.current?.getBoundingClientRect() ?? new DOMRect(80,86,0,0),[],s);
       else if (s === "library-move") {
         const entry:Entry | undefined = documentID ? {kind:"document",id:documentID}
           : studySetID ? {kind:"study",id:studySetID} : folderID ? {kind:"folder",id:folderID} : undefined;
@@ -600,15 +652,18 @@ export function LibraryWorkspace() {
     if (pendingRequest.current) finishPresentation(pendingRequest.current, false, "The library closed before confirming.");
   }, []);
   function toggleOne(id:string) {
+    focusedItem.current = id;
     setSelection(previous => updateLibrarySelection(orderedIDs, previous, id, "toggle"));
   }
   function selectOne(ids:string[]) {
+    focusedItem.current = ids[0] ?? null;
     setSelection(replaceLibrarySelection(ids));
   }
   function activateCard(event:MouseEvent<HTMLButtonElement>, id:string, ordered:string[], open:()=>void) {
     if (platform === "macos" && event.ctrlKey) return;
     const toggle = platform === "macos" ? event.metaKey : event.ctrlKey;
     if (event.shiftKey) {
+      focusedItem.current = id;
       setSelection(previous => updateLibrarySelection(ordered, previous, id, toggle ? "additiveRange" : "range"));
     } else if (toggle || select) {
       toggleOne(id);
@@ -668,7 +723,7 @@ export function LibraryWorkspace() {
     const entry:Entry={kind:"study",id:s.id};
     const linked=linkedByStudy.get(s.id) ?? [];
     const common={itemID:s.id,selected:selectedSet.has(s.id),batchMode:select,onToggle:()=>toggleOne(s.id)};
-    if (!review) return <StudyShelfItem key={s.id} {...common} study={s} linked={linked} folder={folderNames.get(s.folderID ?? "")}
+    if (!review) return <StudyShelfItem key={s.id} {...common} study={s} draggableId={s.id} linked={linked} folder={folderNames.get(s.folderID ?? "")}
       rows={view==="rows"} batch={previewBatch} summary={rankItems?.[s.id]} moreControlId={"reader.library.studySet.more."+s.id}
       onOpen={event=>activateCard(event,s.id,orderedIDs,()=>openEntry(entry))} onMenu={event=>entityMenu(entry,rect(event))}/>;
     const deck=decks.get(s.id), due=deck?.due ?? 0, total=deck?.total ?? 0, fresh=deck?.fresh ?? 0;
@@ -691,42 +746,109 @@ export function LibraryWorkspace() {
     ...shellItems(headMenu.current?.getBoundingClientRect() ?? new DOMRect())];
   const shelfClass=view==="grid"?"al-grid":"al-rows";
   const empty=(label:string,button?:string,run?:()=>void)=><div className="al-empty"><FolderSearch size={34} strokeWidth={1.25}/><h3>{label}</h3>{button && <button className="al-primary" onClick={run}>{button}</button>}</div>;
-  const filtered=Boolean(query || format!=="all" || scope!=="all" || readStatus!=="all" || activeTag);
-  function clearFilters(){setFind(false);setQuery("");setFormat("all");setScope("all");setReadStatus("all");if(activeTag)setActiveTag(null);}
-  const chosen = orderedIDs.filter(id=>selectedSet.has(id));
+  const filterIndicator = Boolean(format !== "all" || readStatus !== "all" || activeTag || (scope !== "all" && scope !== "recent"));
+  const hasFilters = filterIndicator || scope !== "all";
+  const filtered = Boolean(query || hasFilters);
+  function resetFilters() { setFormat("all"); setScope("all"); setReadStatus("all"); if (activeTag) setActiveTag(null); }
+  function clearFilters() { setFind(false); setQuery(""); resetFilters(); }
+  const chosen = useMemo(() => selectedSet.size ? orderedIDs.filter(id=>selectedSet.has(id)) : [], [orderedIDs,selectedSet]);
   const menuStudyID = (section==="studySets" || (section==="review" && cards!==null)) && selected.length===1 && chosen.length===1 ? chosen[0] : undefined;
   const selectionActive = select || chosen.length > 0;
   const selectedEntries = chosen.map(id => ({kind:section === "documents" ? "document" as const : "study" as const,id}));
   const toggleSelection=()=>{setSelect(!selectionActive);selectOne([]);};
   const allSelectedPinned = selectedEntries.length > 0 && selectedEntries.every(entry =>
-    entry.kind === "document"
-      ? documents.find(x => x.id === entry.id)?.isPinned === true
-      : studySets.find(x => x.id === entry.id)?.isPinned === true
+    (entry.kind === "document" ? docsById : studiesById).get(entry.id)?.isPinned === true
   );
-  const moveEntryToFolder = (entryId: string, folderId: string | null) => {
-    const batchIds = selectedSet.has(entryId) ? chosen : [entryId];
-    void perform(async () => {
-      for (const id of batchIds) {
-        const d = documents.find(v => v.id === id);
-        if (d) { await api.updateDocument({ ...d, folderID: folderId }); continue; }
-        const s = studySets.find(v => v.id === id);
-        if (s) await api.updateStudySet({ ...s, folderID: folderId });
+
+  // Mirror LibraryKeyboardAndSelection.swift without consuming keys from editors or dialogs.
+  useEffect(() => {
+    if (busy || sheet || menu || appearance || packageOwner || pdfOwner ||
+      section === "backup" || section === "versions" || (section === "review" && cards === null)) return;
+    function shelfKey(event:KeyboardEvent) {
+      const state = useAexusStore.getState();
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey ||
+        state.route !== route || state.showOmniSearch || state.showShortcuts || hasInputFocus(event.target)) return;
+      const mod = platform === "macos" ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      const plain = !event.metaKey && !event.ctrlKey;
+      const key = event.key.toLowerCase();
+      if (mod && !event.shiftKey && key === "f") {
+        event.preventDefault();
+        setFind(true);
+        search.current?.focus();
+        return;
       }
-      await refreshLibrary();
-    });
-  };
-  const trashEntry = (entryId: string) => {
-    const batchIds = selectedSet.has(entryId) ? chosen : [entryId];
-    void perform(async () => {
-      for (const id of batchIds) {
-        const d = documents.find(v => v.id === id);
-        if (d) { await api.updateDocument({ ...d, isTrashed: true }); continue; }
-        const s = studySets.find(v => v.id === id);
-        if (s) await api.updateStudySet({ ...s, isTrashed: true });
+      if (plain && !event.shiftKey && key === "escape") {
+        if (selectionActive) { event.preventDefault(); setSelect(false); selectOne([]); }
+        else if (find) { event.preventDefault(); setQuery(""); setFind(false); }
+        return;
       }
-      await refreshLibrary();
+      if (section === "trash" || !orderedIDs.length) return;
+      if (mod && !event.shiftKey && key === "a") {
+        event.preventDefault();
+        setSelect(true);
+        selectOne(orderedIDs);
+        return;
+      }
+      const cursor = focusedItem.current;
+      const current = cursor && selectedSet.has(cursor) && chosen.includes(cursor) ? cursor : chosen[0];
+      if (plain && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(event.key)) {
+        event.preventDefault();
+        const pane = scrollPane.current;
+        const stride = view === "grid" ? Number(pane?.style.getPropertyValue("--shelf-count")) || 1 : 1;
+        const delta = key === "arrowleft" ? -1 : key === "arrowright" ? 1 : key === "arrowup" ? -stride : stride;
+        const index = current ? Math.min(orderedIDs.length - 1, Math.max(0, orderedIDs.indexOf(current) + delta)) : 0;
+        const id = orderedIDs[index];
+        focusedItem.current = id;
+        setSelection(previous => event.shiftKey
+          ? updateLibrarySelection(orderedIDs,previous,id,"range")
+          : replaceLibrarySelection([id]));
+        const button = pane?.querySelector<HTMLButtonElement>('.al-card-open[data-library-id="' + CSS.escape(id) + '"]');
+        button?.focus({preventScroll:true});
+        button?.scrollIntoView({block:"nearest",inline:"nearest"});
+        return;
+      }
+      if (!current || event.shiftKey || event.repeat) return;
+      const button = event.target instanceof Element ? event.target.closest("button") : null;
+      if (plain && button && button.dataset.libraryId !== current) return;
+      const entry:Entry = {kind:section === "documents" ? "document" : "study",id:current};
+      if (plain && key === "enter") {
+        event.preventDefault();
+        if (section === "review") setRoute({kind:"review",studySetId:current});
+        else openEntry(entry);
+      } else if ((plain && key === " ") || (mod && key === "i")) {
+        event.preventDefault();
+        setSheet({type:"info",entry});
+      } else if ((plain || mod) && section !== "review" && (key === "delete" || key === "backspace")) {
+        event.preventDefault();
+        setSheet({type:"trash",entries:selectedEntries});
+      }
+    }
+    window.addEventListener("keydown",shelfKey);
+    return () => window.removeEventListener("keydown",shelfKey);
+  });
+  function updateDraggedEntries(entryId:string, change:{folderID:string|null} | {isTrashed:true}) {
+    if ((section !== "documents" && section !== "studySets") || !orderedIDs.includes(entryId)) return;
+    const ids = selectedSet.has(entryId) ? chosen : [entryId];
+    void perform(async () => {
+      // A document and a study can have the same external ID. Only update
+      // visible rows of the dragged kind and refresh even on partial failure.
+      try {
+        for (const id of ids) {
+          if (section === "documents") {
+            const doc = docsById.get(id);
+            if (doc) await api.updateDocument({...doc,...change});
+          } else {
+            const study = studiesById.get(id);
+            if (study) await api.updateStudySet({...study,...change});
+          }
+        }
+      } finally {
+        await refreshLibrary();
+      }
     });
-  };
+  }
+  const moveEntryToFolder = (entryId:string,folderID:string|null) => updateDraggedEntries(entryId,{folderID});
+  const trashEntry = (entryId:string) => updateDraggedEntries(entryId,{isTrashed:true});
   const folderCards=subfolders.map(f=><div className="al-folder-tile" key={f.id} data-library-folder={f.id} onDragOver={e=>{if(e.dataTransfer.types.includes("application/x-aexus-document")){e.preventDefault();e.currentTarget.classList.add("al-drop-target");}}}
             onDragLeave={e=>{if(!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget))e.currentTarget.classList.remove("al-drop-target");}}
             onDrop={e=>{e.currentTarget.classList.remove("al-drop-target");const id=e.dataTransfer.getData("application/x-aexus-document");if(!id)return;e.preventDefault();moveEntryToFolder(id,f.id);}}>
@@ -734,8 +856,13 @@ export function LibraryWorkspace() {
               moreControlId={"reader.library.folder.more." + f.id} title={f.name} onOpen={()=>navigate(section==="studySets"?"studySets":"documents",f.id)} onMenu={e=>entityMenu({kind:"folder",id:f.id},rect(e))}><FolderCover/></ShelfItem></div>);
 
   return <div className="al-library" ref={libraryRoot} data-library-section={section} data-menu-study-id={menuStudyID} data-snapshot-request={snapshotRequest || undefined} aria-label={t("资料库","Library")}>
-    <div id="library-sidebar" className="al-sidebar-slot" data-expanded={sidebar} inert={!sidebar}><LibrarySidebar section={section} categories={categoryTree} showTags={showTags} toggle={()=>setSidebarVisible(false)} nav={navigate} onSelectRecent={()=>{navigate("studySets");setScope("recent");}} newCategory={parentName=>setSheet({type:"newTag",parentName})}
-      categoryMenu={(parentName,anchor)=>show(anchor,[action(t("新建子分类…","New subcategory…"),()=>setSheet({type:"newTag",parentName}))])} newFolder={()=>setSheet({type:"folder",parent:activeFolderId})}
+    <div id="library-sidebar" className="al-sidebar-slot" data-expanded={sidebar} inert={!sidebar}><LibrarySidebar section={section} recentScope={scope==="recent"} categories={categoryTree} showTags={showTags} toggle={()=>setSidebarVisible(false)} nav={navigate} onSelectRecent={()=>{navigate("studySets");setScope("recent");}} newCategory={parentName=>setSheet({type:"newTag",parentName})}
+      categoryMenu={(parentName,anchor)=>show(anchor,[action(t("新建子分类…","New subcategory…"),()=>setSheet({type:"newTag",parentName}))])} newFolder={()=>setSheet({type:"folder",parent:null})}
+      folderActions={(anchor,expand)=>show(anchor,[
+        action(t("新建文件夹…","New folder…"),()=>{expand();setSheet({type:"folder",parent:null});}),
+        ...(activeFolderId ? [action(t("新建子文件夹…","New subfolder…"),()=>{expand();setSheet({type:"folder",parent:activeFolderId});})] : []),
+        action(t("导入到当前文件夹…","Import into current folder…"),()=>importFiles()),
+      ])}
       menuOpen={menu?.surface === "library-sidebar"} showMenu={anchor=>show(anchor,shellItems(anchor),"library-sidebar")} folderMenu={(id,pos)=>entityMenu({kind:"folder",id},pos)}
       onMove={(id,folderId)=>moveEntryToFolder(id,folderId)} onTrash={trashEntry}/></div>
     <main className="al-main">
@@ -749,9 +876,23 @@ export function LibraryWorkspace() {
       </header>
       {["documents","studySets","review","trash"].includes(section) && <div className="al-actions">
         <div className="al-tools">{section!=="trash" && <button data-control-id="reader.library.batchSelectButton" aria-pressed={selectionActive} onClick={toggleSelection}>{selectionActive?t("完成","Done"):t("选择","Select")}</button>}
-          {find ? <label className="al-find"><Search size={13}/><input data-control-id="reader.library.searchField" ref={search} aria-label={t("搜索","Search")} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Escape"){setFind(false);setQuery("");}}}/><button className="al-icon" aria-label={t("清除搜索","Clear search")} onClick={()=>{setQuery("");setFind(false);}}><X size={12}/></button></label> : <button className="al-icon al-search-toggle" aria-label={t("搜索","Search")} onClick={()=>setFind(true)}><LibraryGlyph name="search" size={18.5}/></button>}
+          {find ? <label className="al-find"><Search size={13}/><input data-control-id="reader.library.searchField" ref={search} aria-label={t("搜索","Search")} defaultValue={query}
+            onCompositionStart={()=>{composingSearch.current=true;}}
+            onCompositionEnd={e=>{composingSearch.current=false;setQuery(e.currentTarget.value);}}
+            onChange={e=>{if(!composingSearch.current) setQuery(e.currentTarget.value);}}
+            onKeyDown={e=>{
+              if (e.key!=="Escape" || composingSearch.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode===229) return;
+              e.preventDefault();
+              e.currentTarget.blur();
+              if (!query) setFind(false);
+            }}/><button className="al-icon" aria-label={t("清除搜索","Clear search")} onClick={()=>{setQuery("");setFind(false);}}><X size={12}/></button></label> : <button className="al-icon al-search-toggle" aria-label={t("搜索","Search")} onClick={()=>setFind(true)}><LibraryGlyph name="search" size={18.5}/></button>}
         </div>
-        {section!=="trash" && <button className="al-center-button" data-control-id="reader.library.filterButton" ref={filterButton} aria-haspopup="menu" aria-expanded={menu?.surface === "library-filter"} onClick={e=>show(rect(e),filterItems(),"library-filter")}>{format!=="all"?formatName[format]:readStatus!=="all"?readStatusNames[readStatus]:scopeNames[scope]}<ChevronDown size={10}/></button>}
+        {section!=="trash" && <button className="al-center-button" data-control-id="reader.library.filterButton" ref={filterButton}
+          aria-label={t("显示范围与筛选","Scope and filters")} data-filtered={filterIndicator || undefined}
+          aria-haspopup="menu" aria-expanded={menu?.surface === "library-filter"}
+          onClick={e=>menu?.surface === "library-filter" ? closeMenu() : show(rect(e),[],"library-filter")}>
+          {filterIndicator ? t("筛选","Filter") : scopeNames[scope]}<ChevronDown size={10}/>
+        </button>}
         <div className="al-tools">{section!=="trash" && <button className="al-primary" data-control-id="reader.library.newButton" disabled={busy}
           aria-haspopup="menu" aria-expanded={menu?.surface === "library-review-options" || menu?.surface === "library-creation"}
           onClick={event=>primaryMenu(rect(event))}>{section === "review" ? <ReaderGlyph kind="play" size={14}/> : <Plus size={17}/>}
@@ -789,8 +930,8 @@ export function LibraryWorkspace() {
         <button disabled={!chosen.length} onClick={()=>void perform(async()=>{
           const targetPin = !allSelectedPinned;
           for (const entry of selectedEntries) {
-            if (entry.kind === "document") { const d = documents.find(x => x.id === entry.id); if (d && d.isPinned !== targetPin) await api.updateDocument({...d, isPinned: targetPin}); }
-            else { const s = studySets.find(x => x.id === entry.id); if (s && s.isPinned !== targetPin) await api.updateStudySet({...s, isPinned: targetPin}); }
+            if (entry.kind === "document") { const d = docsById.get(entry.id); if (d && d.isPinned !== targetPin) await api.updateDocument({...d, isPinned: targetPin}); }
+            else { const s = studiesById.get(entry.id); if (s && s.isPinned !== targetPin) await api.updateStudySet({...s, isPinned: targetPin}); }
           }
           await refreshLibrary();
         })}><Star size={13} strokeWidth={1.6}/>{allSelectedPinned ? t("取消收藏","Unpin") : t("收藏","Pin")}</button>
@@ -825,7 +966,10 @@ export function LibraryWorkspace() {
         })}>{t("恢复","Restore")}</button><button className="al-danger" onClick={()=>setSheet({type:"purge",entries:[e]})}>{t("永久删除","Delete permanently")}</button></div></div>)}</div>:empty(allTrashedEntries.length>0?t("没有匹配的回收站项目","No matching items in Trash"):t("回收站为空","Trash is empty"),allTrashedEntries.length>0?t("清除搜索","Clear search"):undefined,allTrashedEntries.length>0?()=>{setQuery("");setFind(false);}:undefined))}
       </div>
     </main>
-    {menu && <ActionMenu {...menu} close={closeMenu}/>}
+    {menu?.surface === "library-filter"
+      ? <LibraryFilterPopover anchor={menu.anchor} trigger={filterButton} groups={filterGroups()} reset={hasFilters ? resetFilters : undefined} close={closeMenu}/>
+      : menu && <ActionMenu {...menu} close={closeMenu}/>}
+
     {sheet && <LibrarySheet key={JSON.stringify(sheet)} request={sheet} close={()=>setSheet(null)} completed={()=>{setSheet(null);setSelect(false);selectOne([]);}}/>}
     <Suspense fallback={null}>{packageOwner && <LibraryPackageExport owner={packageOwner} onClose={() => setPackageOwner(null)}/>}
     {pdfOwner && <DocumentPdfExport title={pdfOwner.title} documentId={pdfOwner.kind === "document" ? pdfOwner.id : undefined}

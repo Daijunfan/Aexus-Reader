@@ -121,7 +121,8 @@ export function useReviewReload(owner:Owner, epoch:number){
     if(cmd && ((cmd.studySetID!==null && cmd.studySetID!==scope) || (prior?.applied && prior.requestID===cmd.requestID)))cmd=null;
     if(cmd && ((await readQueue()).command!==raw || (cmd.expiresAt!==undefined && cmd.expiresAt<=Date.now())))cmd=null;
     check();
-    const read:ReviewRead={cards:cards.filter(c=>available.has(c.studySetID)),logs,command:cmd,stamp:id};
+    const read:ReviewRead={cards:cards.filter(c=>available.has(c.studySetID)),
+      logs:scope ? logs : logs.filter(row=>available.has(row.studySetID)),command:cmd,stamp:id};
     if(searchCardID){
       const selected=read.cards.find(card=>card.id===searchCardID && card.studySetID===scope);
       if(delivery.error || cmd || !selected){

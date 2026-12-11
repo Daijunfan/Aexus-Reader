@@ -13,7 +13,7 @@ fn image_page(
 ) -> Result<()> {
     let tile = render_pdf_page_png_for_export(source, page.orig, scale as f32, work)?;
     work.check()?;
-    let image = image::load_from_memory(&aexus_mind::decode_resource(&tile.png_base64)?)?.into_rgb8();
+    let image = image::load_from_memory(&tile.png)?.into_rgb8();
     require(image.width() > 0 && image.height() > 0
         && (image.width(), image.height()) == (tile.width_px, tile.height_px),
         FoldExportErrorKind::Pdf, "Invalid raster tile dimensions")?;

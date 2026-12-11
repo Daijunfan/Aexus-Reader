@@ -45,11 +45,11 @@ interface PageProps {
   onNote: (page: number, anchorY: number,anchorX:number) => void;
   onError: (error: unknown) => void;
   onRatio?: (heightOverWidth: number, widthPt:number,heightPt:number,matrix?:readonly number[]) => void;
-  jumpRect?: CodableRect; jumpKey?: number; jumpColor?: number;
+  jumpRect?: CodableRect; jumpKey?: number; jumpColor?: number; jumpQuoteId?: string;
   jumpMarkerRef?: RefCallback<HTMLSpanElement>;
   imageUrl?: string; children?: ReactNode;
 }
-export function tileAffine(tile:PdfRenderedTile|null):readonly number[]|undefined{
+export function tileAffine(tile:Pick<PdfRenderedTile,"displayToPage">|null):readonly number[]|undefined{
   const matrix=tile&&"displayToPage" in tile?tile.displayToPage:null;
   return Array.isArray(matrix)&&matrix.length===6&&matrix.every(n=>typeof n==="number"&&Number.isFinite(n))?matrix:undefined;
 }
@@ -116,14 +116,14 @@ export function ReaderPage(props: PageProps) {
   function writeMark(value:PageAnnotation,text=false){try{const mark=geometry.capture(value);if(text)props.onTextbox(mark);else props.onInk(mark);}catch(e){onError(e instanceof Error&&e.message.startsWith("EPUB ")?t("此处尚无可定位的章节文字，请在正文排版完成后重试",e.message):e);}}
   const [decodeError,setDecodeError]=useState<{src:string|null;retry:number;message:string}|null>(null);
   const [retry,setRetry]=useState(0);
-  const [size,setSize]=useState({w:0,h:0});
+  const [size,setSize]=useState({w:0,h:0,dpr:1});
   // Materialized virtual PDFs carry their own durable copy of every page.
   const {sourceId,sourcePage}=pdfPageSource(doc,index);
   const isPdf = doc.format === "pdf", raster = isPdf || doc.format === "image";
   function measurePaper(){
     const el=paper.current;if(!el)return;
-    const w=el.clientWidth,h=el.clientHeight;
-    setSize(s=>s.w===w&&s.h===h?s:{w,h});
+    const w=el.clientWidth,h=el.clientHeight,dpr=window.devicePixelRatio||1;
+    setSize(s=>s.w===w&&s.h===h&&s.dpr===dpr?s:{w,h,dpr});
   }
   useLayoutEffect(()=>{
     const el=paper.current;if(!el)return;
@@ -132,8 +132,15 @@ export function ReaderPage(props: PageProps) {
     observer.observe(el);window.addEventListener("resize",measurePaper);
     return()=>{observer.disconnect();window.removeEventListener("resize",measurePaper);};
   },[]);
-  const {paintKey,tile,tileGeneration,tileError,spans,textStatus,textGeneration,textError}=
-    usePdfPageContent(doc,index,generation,retry,theme,Boolean(props.activePdfPage),size.w,paper,image,
+  useLayoutEffect(()=>{
+    if(!isPdf)return;
+    // A move between displays can change backing pixels without changing CSS dimensions.
+    const resolution=window.matchMedia("(resolution: "+size.dpr+"dppx)");
+    resolution.addEventListener("change",measurePaper);
+    return()=>resolution.removeEventListener("change",measurePaper);
+  },[isPdf,size.dpr]);
+  const {paintKey,tile,tileUrl,tileGeneration,tileError,spans,textStatus,textGeneration,textError}=
+    usePdfPageContent(doc,index,generation,retry,theme,Boolean(props.activePdfPage),size.w,size.dpr,paper,image,
       value=>props.onRatio?.(value.pageHeightPt/value.pageWidthPt,value.pageWidthPt,value.pageHeightPt,tileAffine(value)),onError);
   useLayoutEffect(()=>{measurePaper();},[tile,props.children]);
   useLayoutEffect(()=>{if(!isPdf && size.w>0 && size.h>0)props.onRatio?.(size.h/size.w,size.w,size.h);},[isPdf,size.w,size.h]);
@@ -143,6 +150,8 @@ export function ReaderPage(props: PageProps) {
   useLayoutEffect(()=>{
     if(!raster && paper.current)setQuotes(projectQuotes(paper.current,props.excerpts.filter(e=>e.kind==="text" && e.rects.length>0)));
   },[size.w,size.h,props.excerpts,raster,index]);
+  // Stored text coordinates drift when line wrapping, fonts or the split ratio change.
+  const jumpRect=(props.jumpQuoteId?quotes.get(props.jumpQuoteId)?.[0]:undefined)??props.jumpRect;
   const excerptRows = useMemo(() => annotationsVisible ? props.excerpts.flatMap(ex => {
     const rects = isPdf && ex.kind==="text"
       ? props.selectionLines.byExcerpt?.get(ex.id) ?? pdfHighlightRuns(ex.rects,spans,w,h,displayToPage)
@@ -150,7 +159,7 @@ export function ReaderPage(props: PageProps) {
     return rects.map((rect,index)=>({ex,index,box:position(pageRect(rect,w,h,displayToPage))}));
   }) : [], [annotationsVisible,props.excerpts,isPdf,props.selectionLines.byExcerpt,spans,w,h,displayToPage,quotes]);
   const interaction:ReaderToolMode = doc.format==="image" && tool==="selectText"?"ocrBox":tool;
-  const src=isPdf ? (tile ? "data:image/png;base64,"+tile.pngBase64 : null) : (props.imageUrl ?? null);
+  const src=(isPdf ? tileUrl : props.imageUrl) ?? null;
   const loadError=tileError||(decodeError&&decodeError.retry===retry&&decodeError.src===(src??null)?decodeError.message:"");
   useLayoutEffect(()=>{
     const img=image.current;
@@ -170,7 +179,11 @@ export function ReaderPage(props: PageProps) {
       }
       try{
         if(!matches())return;
-        await afterPdfPaint(img!,signal,performance.now()+8000);
+        // A decoded continuous page can move into view in this same update.
+        // Publish the paint receipt only once that update has actually finished.
+        const painting=afterPdfPaint(img!,signal,performance.now()+8000);
+        img!.dataset.pdfDecoded=paintKey;
+        await painting;
         if(!matches()||!img!.getBoundingClientRect().width)return;
         img!.dataset.pdfPaintReady=paintKey;
         img!.dispatchEvent(new Event("aexus-pdf-painted",{bubbles:true}));
@@ -178,13 +191,13 @@ export function ReaderPage(props: PageProps) {
         // A hidden or detached owner cannot acknowledge a frame. Visibility may resume it.
       }finally{pending=false;}
     }
-    delete img.dataset.pdfPaintReady;
+    delete img.dataset.pdfDecoded;delete img.dataset.pdfPaintReady;
     void present();
     img.addEventListener("load",present);
     document.addEventListener("visibilitychange",present);
     window.addEventListener("pageshow",present);
     return()=>{
-      controller.abort();delete img.dataset.pdfPaintReady;
+      controller.abort();delete img.dataset.pdfDecoded;delete img.dataset.pdfPaintReady;
       img.removeEventListener("load",present);
       document.removeEventListener("visibilitychange",present);
       window.removeEventListener("pageshow",present);
@@ -461,8 +474,8 @@ export function ReaderPage(props: PageProps) {
           });
         }}/>;
     })}
-    {props.jumpRect && <span key={props.jumpKey} ref={props.jumpMarkerRef} className="ar-jump-marker"
-      data-reader-pulse={props.jumpKey} aria-hidden="true" style={{...position(pageRect(props.jumpRect,w,h,displayToPage)),
+    {jumpRect && <span key={props.jumpKey} ref={props.jumpMarkerRef} className="ar-jump-marker"
+      data-reader-pulse={props.jumpKey} aria-hidden="true" style={{...position(pageRect(jumpRect,w,h,displayToPage)),
         color:props.jumpColor===undefined?undefined:palette(props.jumpColor).cardHeader}}/>}
     {props.notes.map((note,i)=><button type="button" key={note.id} className="ar-note-pin"
       title={note.blocks.map(b=>b.content).filter(Boolean).join("\n") || t("页边笔记","Margin note")}

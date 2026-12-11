@@ -51,3 +51,23 @@
 .ar-pen-panel .ar-pen-presets button{flex-direction:column;height:42px;width:52px;background:var(--subtle-surface)}
 .ar-fill-styles{display:flex;gap:4px}.ar-fill-styles button{flex:1}.ar-pen-panel .ar-swatches{gap:5px;grid-template-columns:repeat(8,minmax(20px,1fr))}
 .ar-tool-shapeRect,.ar-tool-shapeArrow,.ar-tool-textbox{cursor:crosshair}
+.ar-pen-box .ar-pen-panel[data-pen-panel=rules]{width:min(268px,calc(100vw - 32px));max-height:min(480px,calc(100vh - 178px));padding:12px;gap:10px}
+.ar-pen-panel[data-pen-panel=rules]>*{flex:none}
+.ar-pen-panel[data-pen-panel=rules] header{font-size:13px}
+.ar-pen-panel[data-pen-panel=rules] header button{padding:2px}
+.ar-pen-rules,.ar-pen-rule-tools,.ar-pen-ocr{display:flex;flex-direction:column;gap:1px}
+.ar-pen-rule{display:flex;align-items:center;gap:8px;padding:0 4px;height:27px;font-size:12px;font-weight:500;cursor:pointer}
+.ar-pen-rule span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ar-pen-rule svg,.ar-pen-rule-tools svg{width:16px;height:14px;flex:none;color:var(--secondary-text)}
+.ar-pen-rule:has(input:checked) svg,.ar-pen-ocr svg,.ar-pen-ocr strong span{color:var(--accent)}
+.ar-pen-rule input[type=checkbox]{appearance:none;-webkit-appearance:none;width:28px;height:16px;flex:none;cursor:pointer;background:var(--divider);border:none;border-radius:8px;padding:0 1.75px;margin:0;display:flex;align-items:center}
+.ar-pen-rule input[type=checkbox]:checked{background:var(--accent);justify-content:flex-end}
+.ar-pen-rule input[type=checkbox]::before{content:"";width:12.5px;height:12.5px;border-radius:50%;background:var(--segmented-thumb)}
+.ar-pen-rule-tools{border-top:.5px solid var(--divider);padding-top:8px;gap:2px}
+.ar-reader .ar-pen-rule-tools button{height:28px;padding:0 5px;gap:8px;justify-content:flex-start;font-size:12px;font-weight:500}
+.ar-pen-ocr{gap:8px;font-size:12px}
+.ar-pen-ocr strong,.ar-pen-ocr>div{display:flex;align-items:center;gap:8px}
+.ar-pen-ocr strong span{margin-left:auto;font-variant-numeric:tabular-nums;font-size:10px}
+.ar-reader .ar-pen-ocr button{flex:1;height:26px;background:var(--subtle-surface);padding:0 2px;white-space:nowrap;font-weight:500}
+.ar-reader .ar-pen-ocr button:first-child{background:var(--accent);color:var(--on-accent)}
+.ar-reader .ar-pen-ocr button:hover:not(:disabled){filter:brightness(.94)}

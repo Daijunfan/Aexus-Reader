@@ -1,9 +1,8 @@
 use super::ReaderError;
 use crate::models::{AexusDocument, CodableRect, DocumentFormat};
 use crate::ocr::{run_offline_ocr, OcrResult};
-use crate::pdf_engine::render_pdf_page_png;
+use crate::pdf_engine::render_pdf_page_bytes_with_priority;
 use crate::AexusDatabase;
-use base64::Engine as _;
 use std::path::Path;
 
 const OCR_PDF_RENDER_SCALE: f32 = 2.0;
@@ -49,15 +48,16 @@ fn page_image(document: &AexusDocument, page_index: i32) -> Result<image::Dynami
     match document.format {
         DocumentFormat::Image => Ok(image::open(&document.file_path)?),
         DocumentFormat::Pdf => {
-            let tile = render_pdf_page_png(
+            let tile = render_pdf_page_bytes_with_priority(
                 Path::new(&document.file_path),
                 page_index,
                 OCR_PDF_RENDER_SCALE,
                 false,
                 None,
+                true,
+                false,
             )?;
-            let bytes = base64::engine::general_purpose::STANDARD.decode(&tile.png_base64)?;
-            Ok(image::load_from_memory(&bytes)?)
+            Ok(image::load_from_memory(&tile.png)?)
         }
         _ => Err(ReaderError::UnsupportedOcrDocument),
     }

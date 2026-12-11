@@ -5,7 +5,7 @@ import { useText } from "../../store/i18n";
 import { NotePaper,NoteMargin } from "./NotePaper";
 import { useAexusStore } from "../../store/useAexusStore";
 import { readerFrame } from "./readerFrame";
-import { observeContinuousSheet } from "./readerContinuousViewport";
+import { destinationReady, observeContinuousSheet, releaseContinuousAnchor } from "./readerContinuousViewport";
 import { ReaderPage, tileAffine } from "./ReaderPage";
 import { api } from "../../api/tauri";
 import { pdfPageSource, usePdfSelectionLines } from "./pdfSelectionLines";
@@ -20,7 +20,7 @@ const GEOMETRY_RENDER_SCALE = .35;
 export function ReaderSheet({continuous,activePage,onView,onExpand,focus,rowsGeneration,previewedFolds,...props}:Omit<ComponentProps<typeof ReaderPage>,"selectionLines">&{
   rowsGeneration:number;
   previewedFolds?:ReadonlySet<string>;
-  focus?:{rects:CodableRect[];nonce:number;colorIndex?:number;pulseOwner?:object};
+  focus?:{rects:CodableRect[];nonce:number;colorIndex?:number;pulseOwner?:object;quoteId?:string};
   continuous:boolean;activePage:boolean;onView:(p:number)=>void;onExpand:(id:string)=>void
 }){
   const body=useRef<HTMLDivElement>(null);
@@ -102,14 +102,23 @@ export function ReaderSheet({continuous,activePage,onView,onExpand,focus,rowsGen
     if(!near || (consumed.current?.pulse===pulse && consumed.current.id===focusId) ||
        (props.doc.format==="pdf" && !metrics))return;
     const pending=new AbortController();
-    void readerFrame(pending.signal).then(()=>{
-      if(pending.signal.aborted || pulse.expired())return;
+    void readerFrame(pending.signal).then(async()=>{
       const sheet=root.current;if(!sheet)return;
+      const continuousPdf=continuous && props.doc.format==="pdf";
+      if(continuousPdf){
+        // Wait for every exposed slice before centering an excerpt. A queued
+        // page-top alignment must not run later and move the excerpt away.
+        const deadline=performance.now()+8000;
+        while(!destinationReady(sheet))await readerFrame(pending.signal,deadline);
+      }
+      if(pending.signal.aborted || pulse.expired() || sheet!==root.current || !sheet.isConnected)return;
       const candidates=Array.from(sheet.querySelectorAll<HTMLElement>(target?'[data-reader-pulse="'+nonce+'"]':".ar-highlight-current"));
       const hit=candidates.find(el=>{
         const r=el.getBoundingClientRect(),clip=el.closest(".ar-page-slice")?.getBoundingClientRect();
         return r.width>0 && r.height>0 && (!clip || (r.top<clip.bottom && r.bottom>clip.top));
       });
+      const port=continuousPdf && sheet.closest<HTMLElement>(".ar-reader-scroll");
+      if(port && (hit || !focus?.rects.length))releaseContinuousAnchor(port,props.index);
       if(hit){
         hit.scrollIntoView({block:"center",inline:"nearest"});
         consumed.current={pulse,id:focusId};
@@ -121,14 +130,14 @@ export function ReaderSheet({continuous,activePage,onView,onExpand,focus,rowsGen
       }
     }).catch(()=>{});
     return()=>pending.abort();
-  },[focusId,pulse,near,metrics,target?.y,props.activeExcerpt,props.excerpts.length]);
+  },[focusId,pulse,near,metrics,target?.y,props.activeExcerpt,props.excerpts.length,continuous,props.doc.format,props.index]);
   const pdf=props.doc.format==="pdf",paperWidth=Math.max(1,(metrics?.w??612)*region.width);
   const visibleNotes=(pdf?props.notes:[]).filter(n=>n.anchorY>=region.y && n.anchorY<=region.y+region.height && !folds.some(f=>n.anchorY>f.from && n.anchorY<f.to))
     .map(n=>opensMargin&&n.displayMode==="collapsed"?{...n,displayMode:"margin" as const}:n).sort((a,b)=>a.anchorY-b.anchorY);
   const openPaper=(n:typeof props.notes[number])=>props.onEditNote(props.notes.find(original=>original.id===n.id)??n);
   const margins=visibleNotes.filter(n=>n.displayMode==="margin"),gutter=pdf && (opensMargin||margins.length>0);
   const gutterWidth=preferredMargin>0?preferredMargin:Math.min(320,Math.max(180,paperWidth*.45));
-  const pageProps={...props,estimatedPdfAspect:ratio,activePdfPage:activePage,selectionLines,notes:pdf?[]:props.notes,onRatio:measured,jumpRect:target,jumpKey:nonce,jumpColor:focus?.colorIndex,jumpMarkerRef:pulse?.attach};
+  const pageProps={...props,estimatedPdfAspect:ratio,activePdfPage:activePage,selectionLines,notes:pdf?[]:props.notes,onRatio:measured,jumpRect:target,jumpQuoteId:focus?.quoteId,jumpKey:nonce,jumpColor:focus?.colorIndex,jumpMarkerRef:pulse?.attach};
   const displaySlice=(from:number,to:number,key:string)=><div key={key} className="ar-page-slice" style={{paddingTop:(to-from)*ratio*100/region.width+"%"}}>
     <div style={{position:"absolute",top:0,width:(100/region.width)+"%",left:(-region.x*100/region.width)+"%",marginTop:(-from*ratio*100/region.width)+"%"}}><ReaderPage {...pageProps}/></div>
   </div>;

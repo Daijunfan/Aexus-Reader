@@ -27,17 +27,29 @@ impl FSRSv5Parameters {
     }
 
     pub fn with_retention(desired_retention: f64) -> Self {
-        let clamped = if desired_retention.is_finite() {
-            desired_retention.clamp(0.70, 0.97)
-        } else {
-            0.90
-        };
         Self {
             weights: Self::DEFAULT_WEIGHTS.to_vec(),
-            desired_retention: clamped,
+            desired_retention: normalized_retention(desired_retention),
             maximum_interval_days: 36500.0,
             enable_fuzz: false,
         }
+    }
+}
+
+// Public fields can also arrive via serde without passing through the constructor.
+pub(super) fn normalized_retention(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.70, 0.97)
+    } else {
+        0.90
+    }
+}
+
+pub(super) fn interval_limit(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(1.0)
+    } else {
+        36500.0
     }
 }
 

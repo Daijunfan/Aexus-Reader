@@ -1,6 +1,5 @@
 import { finishPresentation, nativePresentationPending } from "./presentationAck";
 import { api } from "../api/tauri";
-import type { Topic } from "../types/aexus";
 import { navigateThen } from "./workspaceNavigation";
 import { useAexusStore, type AppRoute } from "./useAexusStore";
 import { textFor } from "./i18n";
@@ -8,35 +7,24 @@ import { isPresentationRequest, type PresentationRequest } from "../types/presen
 
 let requestNumber = 0;
 
-function sameID(value: unknown, id: string) {
-  if (value === id) return true;
-  return typeof value === "string" && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
-    && value.toLowerCase() === id.toLowerCase();
-}
-
-function containsTopic(topics: Topic[], id: string) {
-  const pending = [...topics];
-  while (pending.length) {
-    const topic = pending.pop()!;
-    if ([topic.id, topic.foreignID, topic.extras?.["aexus.margin.legacyNodeID"], topic.extras?.aexusLegacyNodeID]
-      .some(value => sameID(value, id))) return true;
-    for (const child of topic.children) pending.push(child);
-  }
-  return false;
-}
-
 export async function requestPresentation(payload: unknown) {
-  const number = ++requestNumber;
   const state = useAexusStore.getState();
   const t = textFor(state.settings.language ?? state.settings["ui.language"]);
   if (!isPresentationRequest(payload)) {
     state.showToast(t("无法识别界面请求", "Invalid presentation request"));
     return;
   }
+  const number = ++requestNumber;
   const request = payload;
   const native = nativePresentationPending(request);
   const { surface, isPresented, documentID, studySetID, folderID, nodeID } = request;
   const current = state.route;
+  const ownsRequest = (route: AppRoute) => {
+    const latest = useAexusStore.getState();
+    return number === requestNumber && (!native || nativePresentationPending(request))
+      && latest.route === route && latest.dbPath === state.dbPath;
+  };
+  const superseded = () => finishPresentation(request, false, t("界面请求已被替代", "Presentation was superseded"));
   const reject = (message: string) => {
     finishPresentation(request, false, message);
     state.showToast(message);
@@ -65,40 +53,17 @@ export async function requestPresentation(payload: unknown) {
       // A node-only request may arrive while the library is visible. Resolve its real owner.
       const candidates = study ? [study] : state.studySets.filter(s =>
         !s.isTrashed && (!doc || s.documentIDs.includes(doc.id)));
-      let found = false;
       try {
-        const cards = await api.listFlashcards(study?.id ?? null, false);
-        if (number !== requestNumber || (native && !nativePresentationPending(request)) || useAexusStore.getState().route !== current) {
-          finishPresentation(request, false, t("界面请求已被替代", "Presentation was superseded"));
+        const id = await api.resolveCardOwner(candidates.map(item => item.id), doc?.id ?? null, nodeID);
+        if (!ownsRequest(current)) return superseded();
+        study = useAexusStore.getState().studySets.find(item => item.id === id && !item.isTrashed);
+        if (!study) {
+          reject(t("未找到这个脑图节点", "The mind-map topic could not be found"));
           return;
         }
-        const owners = new Set(cards.filter(card =>
-          (!doc || card.documentID === doc.id) && [card.id, card.sourceNodeID, card.sourceExcerptID].some(value => sameID(value, nodeID))
-        ).map(card => card.studySetID));
-        const linked = candidates.find(candidate => owners.has(candidate.id));
-        if (linked) {
-          study = linked;
-          found = true;
-        }
-        for (const candidate of (linked ? [] : candidates)) {
-          const {workbook} = await api.getStudyWorkbook(candidate.id);
-          if (number !== requestNumber || (native && !nativePresentationPending(request)) || useAexusStore.getState().route !== current) {
-            finishPresentation(request, false, t("界面请求已被替代", "Presentation was superseded"));
-            return;
-          }
-          if (workbook.sheets.some(sheet => containsTopic([sheet.root, ...sheet.floating], nodeID))) {
-            study = candidate;
-            found = true;
-            break;
-          }
-        }
       } catch (error) {
-        if (number === requestNumber) reject(String(error));
-        else finishPresentation(request, false, String(error));
-        return;
-      }
-      if (!found) {
-        reject(t("未找到这个脑图节点", "The mind-map topic could not be found"));
+        if (ownsRequest(current)) reject(String(error));
+        else superseded();
         return;
       }
     }
@@ -132,14 +97,29 @@ export async function requestPresentation(payload: unknown) {
       reject(t("请先打开对应的学习集或文档", "Open the relevant study set or document first"));
       return;
     }
+    // Recheck ownership both before navigating and after a deferred workbook departure.
+    const available = () => {
+      const latest = useAexusStore.getState();
+      const ownerID = study?.id ?? (route.kind === "study" || route.kind === "review" ? route.studySetId : null);
+      const owner = ownerID ? latest.studySets.find(item => item.id === ownerID && !item.isTrashed) : null;
+      return (!ownerID || !!owner) && (!folderID || latest.folders.some(item => item.id === folderID))
+        && (!documentID || (latest.documents.some(item => item.id === documentID && !item.isTrashed)
+          && (!owner || owner.documentIDs.includes(documentID))));
+    };
+    const unavailable = () => reject(t("找不到指定的文库项目", "The requested library item is unavailable"));
+    if (!available()) return unavailable();
     const present = () => {
-      if (native && !nativePresentationPending(request)) return;
+      if (!ownsRequest(route)) return superseded();
+      if (!available()) return unavailable();
       if (surface.startsWith("library-") && folderID && !["library-move", "library-rename-folder"].includes(surface)) {
         state.setActiveFolderId(folderID);
       }
       deliver(request);
     };
-    if (route !== current) navigateThen(route, present, error => reject(error.message));
+    if (route !== current) navigateThen(route, present, error => {
+      if (ownsRequest(route)) reject(error.message);
+      else superseded();
+    });
     else present();
     return;
   }

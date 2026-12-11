@@ -152,9 +152,10 @@ export function filterReviewCards(cards:Flashcard[], opt:ReviewOptions, mode:str
   });
 }
 
-export function studyQueue(filtered:Flashcard[], tab:ReviewTab, done:string[], incorrect:Set<string>, now:number){
+export function studyQueue(filtered:Flashcard[], tab:ReviewTab, done:ReadonlySet<string>, incorrect:Set<string>, now:number){
   if(tab==="cardBrowser")return filtered;
-  if(tab==="incorrect")return filtered.filter(c=>incorrect.has(c.id));
-  if(tab==="cramAllStage")return filtered;
-  return filtered.filter(c=>c.dueAt<=now||done.includes(c.id));
+  if(tab==="incorrect")return filtered.filter(c=>incorrect.has(c.id)&&!done.has(c.id));
+  if(tab==="cramAllStage")return filtered.filter(c=>!done.has(c.id));
+  // A practice result never suppresses a scheduled review, including a due learning step.
+  return filtered.filter(c=>c.dueAt<=now);
 }

@@ -66,6 +66,8 @@ export function useNativeMenuContext(ready: boolean) {
     let disposed = false;
     let queued = false;
     let sent = "";
+    let failed = "";
+    let retry: number | undefined;
     let busy = false;
     let dirty = false;
     const tracked = ".mm-workspace,.ar-reader,.ar-reader-body,.study-shell,.rv-workspace,.al-library,"+modal;
@@ -80,6 +82,8 @@ export function useNativeMenuContext(ready: boolean) {
       const split = study?.dataset.splitOrientation as SplitOrientation | undefined;
       const context: MenuContext = {
         route: state.route.kind,
+        theme: state.theme,
+        preserveImageColors: state.settings["reader.preserve-image-colors"] !== "false",
         hasMap: (state.route.kind === "study" || state.route.kind === "workbook") && visible(".mm-workspace"),
         hasDocument: visible(".ar-reader-body"),
         ...menuFocusContext(),
@@ -97,10 +101,21 @@ export function useNativeMenuContext(ready: boolean) {
       try {
         await api.setMenuContext(context);
         sent = digest;
+        failed = "";
+        window.clearTimeout(retry);
       } catch (error) {
-        // Report once per context even if the reader continues to paint its contents.
-        sent = digest;
-        if (!disposed) state.showToast(String(error));
+        // A failed update can leave only part of the menu applied. Refresh once,
+        // then wait for another focus/ownership event without spamming toasts.
+        sent = "";
+        if (!disposed && failed !== digest) {
+          failed = digest;
+          window.clearTimeout(retry);
+          retry = window.setTimeout(schedule, 250);
+        } else if (!disposed && retry !== undefined) {
+          window.clearTimeout(retry);
+          retry = undefined;
+          state.showToast(String(error));
+        }
       } finally {
         busy = false;
         if (dirty && !disposed) { dirty = false; schedule(); }
@@ -116,7 +131,11 @@ export function useNativeMenuContext(ready: boolean) {
     }
 
     const unsubscribe = useAexusStore.subscribe((state, previous) => {
-      if (state.route !== previous.route || state.studySets !== previous.studySets || state.showOmniSearch !== previous.showOmniSearch || state.showShortcuts !== previous.showShortcuts || state.settings.language !== previous.settings.language || state.settings["review.algorithm"] !== previous.settings["review.algorithm"]) schedule();
+      if (state.route !== previous.route || state.studySets !== previous.studySets ||
+          state.showOmniSearch !== previous.showOmniSearch || state.showShortcuts !== previous.showShortcuts ||
+          state.theme !== previous.theme || state.settings.language !== previous.settings.language ||
+          state.settings["reader.preserve-image-colors"] !== previous.settings["reader.preserve-image-colors"] ||
+          state.settings["review.algorithm"] !== previous.settings["review.algorithm"]) schedule();
     });
     // Rendering a PDF tile, moving a canvas label or typing text does not change the menu.
     const observer = new MutationObserver(records => {
@@ -141,6 +160,7 @@ export function useNativeMenuContext(ready: boolean) {
     schedule();
     return () => {
       disposed = true;
+      window.clearTimeout(retry);
       unsubscribe();
       observer.disconnect();
       document.removeEventListener("focusin", schedule);

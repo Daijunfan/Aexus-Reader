@@ -1,11 +1,11 @@
-use super::{render_cache::{SourceStamp, Style}, target_width, worker, PdfRenderedTile};
+use super::{render_cache::{SourceStamp, Style}, target_width, worker, PdfPngTile};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock};
 
 type Dimensions = (f64, f64);
-type SharedResult = std::result::Result<Arc<PdfRenderedTile>, String>;
+type SharedResult = std::result::Result<Arc<PdfPngTile>, String>;
 
 #[derive(PartialEq, Eq, Hash)]
 struct Request { source: SourceStamp, page_index: i32, scale: u32, style: Style }
@@ -29,7 +29,7 @@ struct Flight {
 }
 
 impl Flight {
-    fn result(&self) -> Result<Arc<PdfRenderedTile>> {
+    fn result(&self) -> Result<Arc<PdfPngTile>> {
         let progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
         let done = self.ready.wait_while(progress, |p| p.result.is_none()).unwrap_or_else(|e| e.into_inner());
         done.result.as_ref().expect("completed PDF request").clone().map_err(anyhow::Error::msg)
@@ -51,6 +51,10 @@ pub(super) struct Geometry(Option<Arc<Flight>>);
 
 impl Geometry {
     pub(super) fn unshared() -> Self { Self(None) }
+
+    pub(super) fn is_foreground(&self) -> bool {
+        self.0.as_ref().is_some_and(|flight| flight.foreground.load(std::sync::atomic::Ordering::Acquire))
+    }
 
     pub(super) fn check_source(&self, stamp: Option<&SourceStamp>) -> Result<()> {
         anyhow::ensure!(self.0.as_ref().is_none_or(|f| Some(&f.request.source) == stamp), "PDF source changed before render");
@@ -78,7 +82,9 @@ impl Registry {
         };
         loop {
             if let Some(flight) = requests.get(key) { return Ok(Admission::Join(share(flight))); }
-            let mut same_page = requests.values().filter(|f| key.same_page(&f.request));
+            // Different styles cannot share pixels. Do not promote an obsolete
+            // theme just to discover the size of a newly visible page.
+            let mut same_page = requests.values().filter(|f| key.same_page(&f.request) && key.style == f.request.style);
             let size = known.or_else(|| same_page.clone().find_map(|f| f.progress.lock().unwrap_or_else(|e| e.into_inner()).size));
             if let Some(size) = size {
                 key.width(size).context("PDF page cannot fit the raster bounds")?;
@@ -121,11 +127,16 @@ impl Drop for Completion<'_> {
 }
 
 pub(super) fn share(path: &Path, page_index: i32, scale: f32, style: Style, background: bool,
-    work: impl FnOnce(worker::Foreground, Geometry) -> Result<Arc<PdfRenderedTile>>) -> Result<PdfRenderedTile> {
+    work: impl FnOnce(worker::Foreground, Geometry) -> Result<Arc<PdfPngTile>>) -> Result<Arc<PdfPngTile>> {
     anyhow::ensure!(scale.is_finite(), "invalid PDF render geometry");
     let Some(source) = SourceStamp::read(path) else {
-        return work(Arc::new(AtomicBool::new(!background)), Geometry(None)).map(Arc::unwrap_or_clone);
+        return work(Arc::new(AtomicBool::new(!background)), Geometry(None));
     };
+    // A warm raster never waits behind the PDFium queue. The owner still checks
+    // again on a miss to cover another request completing before admission.
+    if let Some(tile) = super::render_cache::get(&source, page_index, scale, style, !background) {
+        return Ok(tile);
+    }
     let key = Arc::new(Request { source, page_index, scale: scale.clamp(0.35, 3.5).to_bits(), style });
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
     let registry = REGISTRY.get_or_init(Registry::default);
@@ -145,15 +156,28 @@ pub(super) fn share(path: &Path, page_index: i32, scale: f32, style: Style, back
             }
         }
     };
-    let tile = flight.result()?;
-    drop(flight);
-    Ok(Arc::unwrap_or_clone(tile))
+    flight.result()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn theme_switch_does_not_promote_obsolete_prefetch() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let source = SourceStamp::read(file.path()).context("missing file version")?;
+        let key = |dark| Arc::new(Request {
+            source: source.clone(), page_index: 0, scale: 1.0_f32.to_bits(),
+            style: Style::new(dark, None, true),
+        });
+        let registry = Registry::default();
+        let Admission::Lead(light) = registry.admit(&key(false), true, None)? else { panic!("no leader") };
+        assert!(matches!(registry.admit(&key(true), false, None)?, Admission::Lead(_)));
+        assert!(!light.foreground.load(Ordering::Acquire));
+        Ok(())
+    }
 
     #[test]
     fn unopened_page_shares_discovery_and_equal_integer_width_without_a_second_slot() -> Result<()> {

@@ -8,9 +8,17 @@ export function reflowEase(progress:number){
   const p=unit(progress);return (1-(1+8*p)*Math.exp(-8*p))/(1-9*Math.exp(-8));
 }
 type Cue={key:string;from:Point;to:Point;slot:Box|null;alpha:number;insertion:number};
-export function dropCue(n:LayoutNode,side:"before"|"after"|"child",root:LayoutNode|undefined,at:Point):Cue{
-  const left=n.x,right=n.x+n.width,top=n.y,bottom=n.y+n.height,cx=(left+right)/2,cy=(top+bottom)/2,key=n.id+"/"+side;
-  if(side!=="child"){const y=side==="before"?top-3:bottom+3;return {key,from:{x:left,y},to:{x:right,y},slot:null,alpha:1,insertion:1};}
+export type DropTarget = {target:string} & (
+  {side:"child"} | {side:"before"|"after";horizontal:boolean;leading:boolean}
+);
+export function dropCue(n:LayoutNode,drop:DropTarget,root:LayoutNode|undefined,at:Point,scale:number):Cue{
+  const left=n.x,right=n.x+n.width,top=n.y,bottom=n.y+n.height,cx=(left+right)/2,cy=(top+bottom)/2,key=n.id+"/"+drop.side;
+  if(drop.side!=="child"){
+    const gap=5/scale,x=drop.leading?left-gap:right+gap,y=drop.leading?top-gap:bottom+gap;
+    const from=drop.horizontal?{x,y:top-gap}:{x:left-gap,y};
+    const to=drop.horizontal?{x,y:bottom+gap}:{x:right+gap,y};
+    return {key,from,to,slot:null,alpha:1,insertion:1};
+  }
   const s=n.resolvedSkeleton;
   const vertical=["organization","matrix","timelineHorizontal","timelineHorizontalDown","treeTableVertical","organizationUp","timelineHorizontalUp"].includes(s);
   const negative=vertical?["organizationUp","timelineHorizontalUp"].includes(s):

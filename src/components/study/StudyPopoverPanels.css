@@ -114,10 +114,16 @@
   color: var(--muted-text);
 }
 
-/* Swift WorkspaceSplitLayoutPopoverView (width: 312px) */
+/* WorkspaceSplitLayoutPopoverView is attached to the whole study toolbar. */
+.study-popup.sp-split-popup {
+  border: 0;
+  box-shadow: var(--shadow-popover), inset 0 0 0 .5px var(--card-border);
+  overflow: auto;
+  max-height: calc(100vh - 12px);
+}
 .sp-split {
-  width: min(312px, calc(100vw - 24px));
-  padding: 14px;
+  width: min(320px, calc(100vw - 24px));
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -125,19 +131,23 @@
 }
 .sp-split-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 .sp-split-head strong {
-  font-size: 12.5px;
+  font-size: 12px;
+  line-height: 15px;
   font-weight: 600;
   color: var(--primary-text);
 }
 .sp-split-head small {
-  font-size: 10.5px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
   color: var(--muted-text);
-  white-space: nowrap;
+  text-align: end;
 }
 .sp-split-grid {
   display: grid;
@@ -148,10 +158,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 8px;
-  border-radius: 7px;
-  border: 0.5px solid var(--card-border);
-  background: var(--card-bg);
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: none;
+  box-shadow: inset 0 0 0 .5px var(--card-border);
+  background: var(--card-elevated);
   color: var(--primary-text);
   text-align: left;
   cursor: pointer;
@@ -160,7 +171,7 @@
 .study-popup .sp-split-card[aria-pressed="true"],
 .study-popup .sp-split-card[aria-pressed="true"]:hover {
   background: var(--selection-fill);
-  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 .study-popup .sp-ratio-pill[aria-pressed="true"],
 .study-popup .sp-ratio-pill[aria-pressed="true"]:hover,
@@ -188,11 +199,13 @@
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+  max-width: 9em;
+  padding-inline-end: 8px;
 }
 .sp-split-card-text b {
   font-size: 11.5px;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 14px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -202,9 +215,15 @@
   font-weight: 600;
 }
 .sp-split-card-text small {
-  font-size: 10px;
-  line-height: 1.25;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
   color: var(--muted-text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .sp-divider {
   height: 0.5px;
@@ -220,23 +239,23 @@
 }
 .sp-split-caption {
   font-size: 11px;
+  line-height: 14px;
   font-weight: 600;
   color: var(--secondary-text);
 }
-.sp-ratio-group,
-.sp-link-pills {
+.sp-ratio-group {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
-.sp-ratio-pill {
+.sp-split .sp-ratio-pill {
   height: 22px;
   padding: 0 8px;
   border-radius: 5px;
-  border: 0.5px solid transparent;
+  border: none;
   background: transparent;
   color: var(--secondary-text);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -247,15 +266,33 @@
   color: var(--accent);
   font-weight: 600;
 }
-.sp-link-select {
-  height: 24px;
-  padding: 0 8px;
+.sp-link-menu { position: relative; }
+.sp-link-menu .sp-link-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 28px;
+  min-height: 28px;
+  border: 0;
   border-radius: 6px;
-  border: 0.5px solid var(--card-border);
-  background: var(--subtle-surface);
-  color: var(--primary-text);
-  font-size: 11.5px;
-  cursor: pointer;
+  padding: 0 4px;
+  background: transparent;
+  color: var(--secondary-text);
+  font-size: 11px;
+}
+.sp-link-menu .sp-link-trigger[data-enabled="true"] {
+  background: var(--selection-fill);
+  color: var(--accent);
+}
+.sp-link-options {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  top: calc(100% + 4px);
+  border: .5px solid var(--card-border);
+  background: var(--card-elevated);
+  box-shadow: var(--shadow-popover);
+  border-radius: 10px;
 }
 .sp-focus-section {
   display: flex;
@@ -265,14 +302,14 @@
 .sp-focus-pills {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
+  gap: 6px;
 }
-.sp-focus-pill {
+.sp-split .sp-focus-pill {
   height: 24px;
   padding: 0 4px;
   border-radius: 6px;
   border: 0.5px solid transparent;
-  background: var(--subtle-surface);
+  background: transparent;
   color: var(--secondary-text);
   font-size: 11px;
   font-weight: 400;
@@ -297,25 +334,27 @@
   border-radius: 4px;
   background: var(--subtle-surface);
   border: 0.5px solid var(--divider);
-  color: var(--muted-text);
+  color: var(--secondary-text);
+  line-height: 13px;
 }
 .sp-compare-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   max-height: 124px;
   overflow-y: auto;
 }
-.sp-compare-row {
+.sp-split .sp-compare-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px;
+  padding: 6px 8px;
   border-radius: 6px;
   border: 0;
-  background: var(--card-bg);
+  background: var(--card-elevated);
   color: var(--primary-text);
   font-size: 11.5px;
+  line-height: 14px;
   text-align: left;
   cursor: pointer;
 }
@@ -324,7 +363,10 @@
   background: var(--selection-fill);
   font-weight: 600;
 }
-.sp-compare-row > span {
+.sp-compare-row > svg { flex: none; color: var(--secondary-text); }
+.sp-compare-row[aria-pressed="true"] > svg { color: var(--accent); }
+.sp-compare-row > span:not(.sp-compare-badge) {
+  color: var(--primary-text);
   flex: 1;
   min-width: 0;
   overflow: hidden;

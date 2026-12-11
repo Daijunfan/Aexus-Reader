@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import type { ClipboardEvent, DragEvent, KeyboardEvent } from "react";
 import { useText } from "../../store/i18n";
 import {
-  indexCodeDocument, readCodeSelection, readLiveCodeText, replaceCodeSelection, restoreCodeSelection,
+  indexCodeDocument, readCodeSelection, replaceCodeSelection, restoreRenderedSelection,
 } from "./LiveCodeDocument";
 import type { CodeSelection } from "./LiveCodeDocument";
 import { measureOpticalAdvances, renderCodeDocument } from "./LiveCodeTypography";
@@ -64,10 +64,10 @@ export function LiveCodeEditor(props: Props) {
   const composed = useRef(false);
   const finishing = useRef(false);
   const settleTimer = useRef<number|undefined>(undefined);
-  const latest = useRef(normalized(props.value));
-  const compositionBase = useRef<string | null>(null);
+  const latest = useRef(props.value);
   const internalDrag = useRef<{text:string;selection:CodeSelection}|null>(null);
   const painted = useRef<{text:string;language:CodeLanguage}|null>(null);
+  const firstReveal = useRef(true);
 
   function paint(text: string, selection: CodeSelection|null, reveal = false) {
     const el = editor.current, view = viewport.current;
@@ -76,8 +76,8 @@ export function LiveCodeEditor(props: Props) {
     if (metricProbe.current) measureOpticalAdvances(el,metricProbe.current);
     view.style.setProperty("--lc-gutter",count >= 1000 ? "48px" : count >= 100 ? "42px" : "36px");
     painted.current = {text,language:current.current.language};
-    if (selection) {
-      restoreCodeSelection(el,selection);
+    if (selection && el.ownerDocument.activeElement === el) {
+      restoreRenderedSelection(el,text,selection);
       if (reveal) revealCaret(el,view);
     }
     activeLine(el);
@@ -96,11 +96,9 @@ export function LiveCodeEditor(props: Props) {
     const el = editor.current;
     if (!el || current.current.disabled) return;
     if (finishing.current && !isMarked) { finishComposition(); return; }
-    if (composed.current) {
-      // The platform owns its marked text nodes, which may span multiple runs.
-      publish(readLiveCodeText(el));
-      return;
-    }
+    // Marked DOM belongs to the platform. A cancelled composition must not
+    // publish a dirty draft or invalidate the workbook redo stack.
+    if (composed.current || isMarked) return;
     const index = indexCodeDocument(el);
     const selection = readCodeSelection(el,index);
     publish(index.text);
@@ -112,21 +110,18 @@ export function LiveCodeEditor(props: Props) {
     finishing.current = false;
     window.clearTimeout(settleTimer.current);
     const index = indexCodeDocument(el), selection = readCodeSelection(el,index);
-    const base = compositionBase.current;
-    compositionBase.current = null;
-    // Release the parent's parse lock only once the final native text is in hand.
+    // Publish once under the parse lock, then allow a flush of the final text.
     composed.current = false;
+    publish(index.text);
     current.current.onComposition(false);
-    if (latest.current !== index.text) publish(index.text);
-    else if (base !== null && base !== index.text) current.current.onEdit(index.text);
     el.dataset.composing = "false";
     paint(index.text,selection);
+    if (el.ownerDocument.activeElement !== el) current.current.onCommit();
   }
   function compositionStart() {
     const el = editor.current;
     if (!el || current.current.disabled) return;
     if (finishing.current) finishComposition();
-    compositionBase.current = latest.current;
     composed.current = true;
     el.dataset.composing = "true";
     current.current.onComposition(true);
@@ -177,7 +172,9 @@ export function LiveCodeEditor(props: Props) {
     apply(text.slice(0,from)+insert+text.slice(end),{anchor:caret,focus:caret});
   }
   function keydown(event: KeyboardEvent<HTMLDivElement>) {
-    if (composed.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (finishing.current) finishComposition();
+    if (composed.current) return;
     if (event.key === "Escape") { event.stopPropagation();event.currentTarget.blur();return; }
     const key = event.key.toLowerCase();
     if ((event.metaKey || event.ctrlKey) && !event.altKey && (key === "z" || (event.ctrlKey && key === "y"))) {
@@ -189,6 +186,7 @@ export function LiveCodeEditor(props: Props) {
     indentOrBreak(event.key === "Tab",event.shiftKey);
   }
   function copy(event: ClipboardEvent<HTMLDivElement>, cut: boolean) {
+    if (finishing.current) finishComposition();
     const value = selected();
     if (!value || value.selection.anchor === value.selection.focus || composed.current) return;
     const {anchor,focus} = value.selection;
@@ -251,14 +249,24 @@ export function LiveCodeEditor(props: Props) {
       const track = (view.offsetWidth-view.clientWidth)+"px";
       if (view.style.getPropertyValue("--lc-track-width") !== track) view.style.setProperty("--lc-track-width",track);
       const last = el.lastElementChild;
-      if (!view.dataset.integralPitch || !last) return;
-      // Use the actual last line, independent of the editable root's flex
-      // minimum. Measuring the root's minimum here would feed the scroll
-      // spacer's height back into its own ResizeObserver.
+      if (!last || !view.clientHeight) return;
       const scale = Number(view.style.getPropertyValue("--lc-pitch-scale")) || 1;
-      const bottomInset = parseFloat(getComputedStyle(el).paddingBottom) || 0;
-      const used = Math.ceil((last.getBoundingClientRect().bottom-el.getBoundingClientRect().top+bottomInset*scale)*100)/100 + "px";
-      if (view.style.getPropertyValue("--lc-paper-height") !== used) view.style.setProperty("--lc-paper-height",used);
+      if (view.dataset.integralPitch) {
+        // The last line excludes the minimum height of the scroll spacer.
+        const bottomInset = parseFloat(getComputedStyle(el).paddingBottom) || 0;
+        const used = Math.ceil((last.getBoundingClientRect().bottom-el.getBoundingClientRect().top+bottomInset*scale)*100)/100 + "px";
+        if (view.style.getPropertyValue("--lc-paper-height") !== used) view.style.setProperty("--lc-paper-height",used);
+      }
+      // TextKit initially reveals the first line in a scrollable document.
+      // CSS centers the glyphs, so retain half the extra leading above them.
+      if (firstReveal.current && painted.current?.text) {
+        firstReveal.current = false;
+        if (!view.scrollTop && doc.activeElement !== el && !composed.current && view.scrollHeight > view.clientHeight) {
+          const style = getComputedStyle(el);
+          const leading = parseFloat(style.lineHeight) - parseFloat(style.fontSize);
+          view.scrollTop = Math.max(0,(parseFloat(style.paddingTop)-leading/2)*scale);
+        }
+      }
     };
     const fontReady = (event: FontFaceSetLoadEvent) => {
       if (!Array.from(event.fontfaces ?? []).some(font => font.family.includes("Live Code"))) return;
@@ -266,7 +274,9 @@ export function LiveCodeEditor(props: Props) {
     };
     const changeSelection = () => activeLine(el);
     const before = (event: InputEvent) => {
-      if (!event.cancelable || composed.current || event.isComposing || current.current.disabled) return;
+      if (!event.cancelable || event.isComposing || current.current.disabled) return;
+      if (finishing.current && /^(historyUndo|historyRedo|insertParagraph|insertLineBreak)$/.test(event.inputType)) finishComposition();
+      if (composed.current) return;
       if (event.inputType === "historyUndo" || event.inputType === "historyRedo") {
         event.preventDefault(); current.current.onHistory(event.inputType === "historyRedo");
       } else if (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak") {
@@ -294,7 +304,7 @@ export function LiveCodeEditor(props: Props) {
     const next = normalized(props.value);
     latest.current = next;
     if (painted.current?.text === next && painted.current.language === props.language) return;
-    const selection = readCodeSelection(el);
+    const selection = el.ownerDocument.activeElement === el ? readCodeSelection(el) : null;
     paint(next,selection);
   }, [props.value,props.language]);
 
@@ -310,6 +320,7 @@ export function LiveCodeEditor(props: Props) {
         onCopy={e=>copy(e,false)} onCut={e=>copy(e,true)}
         onPaste={e=>{
           e.preventDefault();
+          if (finishing.current) finishComposition();
           if (composed.current || props.disabled || !e.clipboardData.types.includes("text/plain")) return;
           const pasted = e.clipboardData.getData("text/plain");
           if (pasted.length) replaceSelection(pasted);

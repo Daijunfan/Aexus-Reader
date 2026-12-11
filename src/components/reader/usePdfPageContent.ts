@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { api } from "../../api/tauri";
+import { acquirePdfTileUrl, usePdfTileUrl } from "../../api/pdfRaster";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument, PdfRenderedTile, PdfTextSpan, ThemePreset } from "../../types/aexus";
 import { pdfPageSource } from "./pdfSelectionLines";
 
-function rasterScale(width:number) {
-  return Math.max(1, Math.min(3, Math.ceil(width * (window.devicePixelRatio || 1) / 612 * 2) / 2));
+function rasterScale(width:number,dpr:number,points:number) {
+  return Math.max(1, Math.min(3.5, Math.ceil(width*dpr/points*2)/2));
 }
 
 // Keep only pending IPCs. Foreground promotion reaches the PDFium owner once per physical request.
@@ -33,7 +34,7 @@ type TextResult={source:string;spans:PdfTextSpan[];error:string};
 const emptySpans:PdfTextSpan[]=[];
 
 export function usePdfPageContent(doc:AexusDocument,index:number,generation:number,retry:number,theme:ThemePreset,
-  active:boolean,width:number,paper:RefObject<HTMLDivElement|null>,image:RefObject<HTMLImageElement|null>,
+  active:boolean,width:number,dpr:number,paper:RefObject<HTMLDivElement|null>,image:RefObject<HTMLImageElement|null>,
   onTile:(tile:PdfRenderedTile)=>void,onError:(e:unknown)=>void) {
   const db=useAexusStore(s=>s.dbPath),preserve=useAexusStore(s=>s.settings["reader.preserve-image-colors"]!=="false");
   const {sourceId,sourcePage}=pdfPageSource(doc,index);
@@ -42,35 +43,56 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
   const [rendered,setRendered]=useState<RasterResult|null>(null);
   const [text,setText]=useState<TextResult|null>(null);
   const lastPaint=useRef("");
-  const handlers=useRef({onTile,onError});handlers.current={onTile,onError};
-  const scale=width>0?rasterScale(width):0;
+  const handlers=useRef({onTile,onError});
+  useLayoutEffect(()=>{handlers.current={onTile,onError};},[onTile,onError]);
+  // Only use a preview from this exact source. Upgrade small-format pages after PDFium
+  // reports their width, without issuing a second request just to downsample a larger page.
+  const displayed=rendered?.source===source?rendered:null;
+  const tile=displayed?.tile??null;
+  const tileUrl=usePdfTileUrl(tile);
+  const scale=width>0?rasterScale(width,dpr,Math.min(612,tile?.pageWidthPt||612)):0;
   useLayoutEffect(()=>{
     const el=paper.current;
     if(!pdf||!el)return;
     const port=el.closest<HTMLElement>(".ar-reader-scroll");
-    const measured=el.clientWidth;
-    if(!measured)return; // The page ResizeObserver will resubmit when the real column acquires width.
-    const actualScale=rasterScale(measured);
-    const paint=JSON.stringify([source,theme,actualScale,preserve]);
+    if(!scale)return; // Wait for the measured width, including a newly revealed pane.
+    const paint=JSON.stringify([source,theme,scale,preserve]);
     if(lastPaint.current===paint)return;
-    let current=true,started=false;
+    let current=true,started=false,foreground=false,complete=false;
     let timer:number|undefined;
+    let observer:IntersectionObserver|undefined;
     async function draw(background:boolean){
-      if(!current||started)return;
+      if(!current||complete||foreground||(started&&background))return;
       started=true;
+      if(!background)foreground=true;
+      const owns=()=>current&&(!background||!foreground);
       try {
-        const tile=await requestTile(paint,()=>api.renderPdfPage(sourceId,sourcePage,actualScale,theme,background),background);
-        if(!current)return; // A newer render may own this shared tile by the time IPC returns.
-        // Decode before replacing the displayed raster so appearance and zoom changes keep a painted page.
-        const nextImage = new Image();
-        nextImage.src = "data:image/png;base64," + tile.pngBase64;
-        await nextImage.decode();
-        if(current){lastPaint.current=paint;setRendered({source,paint,tile,error:""});handlers.current.onTile(tile);}
+        const tile=await requestTile(paint,()=>api.renderPdfPage(sourceId,sourcePage,scale,theme,background),background);
+        if(!owns())return;
+        // A fresh continuous sheet keeps the previous viewport until its own
+        // mounted image decodes. Avoid decoding a second, detached copy first.
+        // When replacing an existing raster, hold the old image until ready.
+        if(displayed?.tile || !el?.closest(".ar-mode-continuous")){
+          const nextImage=new Image(),lease=acquirePdfTileUrl(tile);
+          try { nextImage.src=lease.url;await nextImage.decode(); }
+          finally { lease.release(); }
+          if(!owns())return;
+        }
+        complete=true;
+        observer?.disconnect();
+        lastPaint.current=paint;
+        setRendered({source,paint,tile,error:""});
+        handlers.current.onTile(tile);
       }catch(error){
-        if(!current)return;
-        if(background){started=false;return;}
-        lastPaint.current="";setRendered({source,paint,tile:null,error:String(error)});
+        if(!owns())return;
+        // Background admission may fail under load. Only a visible page gets one promotion.
+        if(background){promote();return;}
+        lastPaint.current="";
+        setRendered(old=>({source,paint,tile:old?.source===source?old.tile:null,error:String(error)}));
       }
+    }
+    function promote(){
+      if(current&&!complete&&!foreground&&el&&port&&intersectsPort(el,port))void draw(false);
     }
     function prefetch(){
       if(started||timer!==undefined)return;
@@ -81,18 +103,27 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
         void draw(true);
       },0);
     }
-    if(active||!port)void draw(false);
+    if(active||!port||intersectsPort(el,port))void draw(false);
     else {
+      if(typeof IntersectionObserver==="function"){
+        observer=new IntersectionObserver(entries=>{
+          if(entries.some(entry=>entry.isIntersecting))void draw(false);
+        },{root:port});
+        observer.observe(el.closest(".ar-page-slice")??el);
+      }else{
+        port.addEventListener("scroll",promote,{passive:true});
+        window.addEventListener("resize",promote);
+      }
       prefetch();
       port.addEventListener("load",prefetch,true);
       port.addEventListener("error",prefetch,true);
-      port.addEventListener("scroll",prefetch,{passive:true});
       port.addEventListener("aexus-primary-raster",prefetch);
     }
     return ()=>{
-      current=false;window.clearTimeout(timer);
+      current=false;window.clearTimeout(timer);observer?.disconnect();
       port?.removeEventListener("load",prefetch,true);port?.removeEventListener("error",prefetch,true);
-      port?.removeEventListener("scroll",prefetch);port?.removeEventListener("aexus-primary-raster",prefetch);
+      port?.removeEventListener("scroll",promote);window.removeEventListener("resize",promote);
+      port?.removeEventListener("aexus-primary-raster",prefetch);
     };
   },[pdf,source,theme,scale,preserve,active,sourceId,sourcePage,paper]);
 
@@ -102,11 +133,11 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
     if(!active||!pdf||!raster)return;
     const port=paper.current?.closest(".ar-reader-scroll");
     if(raster.error||decoded(image.current))port?.dispatchEvent(new Event("aexus-primary-raster"));
-  },[pdf,active,raster,paper,image]);
+  },[pdf,active,raster,tileUrl,paper,image]);
   const finished=text?.source===source?text:null;
   useEffect(()=>{
     const el=paper.current,img=image.current;
-    if(!pdf||!raster?.tile||finished||!el||!img)return;
+    if(!pdf||!raster?.tile||raster.error||!tileUrl||finished||!el||!img)return;
     const port=el.closest<HTMLElement>(".ar-reader-scroll");
     let current=true,started=false,timer:number|undefined;
     function schedule(){
@@ -133,11 +164,10 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
       current=false;window.clearTimeout(timer);observer?.disconnect();
       img.removeEventListener("load",schedule);port?.removeEventListener("scroll",schedule);window.removeEventListener("resize",schedule);
     };
-  },[pdf,source,sourceId,sourcePage,raster,finished,active,paper,image]);
+  },[pdf,source,sourceId,sourcePage,raster,tileUrl,finished,active,paper,image]);
 
   // A previous scale/theme of this exact source is safe to display, but cannot acknowledge the requested paint.
-  const displayed = rendered?.source === source ? rendered : null;
-  return {paintKey:raster?paintKey:"",tile:raster?.tile??displayed?.tile??null,tileGeneration:raster?generation:-1,tileError:raster?.error??"",
+  return {paintKey:raster&&!raster.error&&tileUrl?paintKey:"",tile,tileUrl,tileGeneration:raster?generation:-1,tileError:raster?.error??"",
     spans:finished?.spans??emptySpans,textGeneration:finished?generation:-1,
     textStatus:finished?(finished.error?"error":"ready"):"loading",textError:finished?.error??""};
 }

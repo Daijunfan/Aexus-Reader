@@ -91,6 +91,8 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::study::delete_study_set,
             commands::study::append_study_topic_comment,
             commands::reader::render_pdf_page,
+            commands::reader::render_pdf_page_bytes,
+            commands::reader::get_pdf_page_text,
             commands::reader::get_pdf_text_spans,
             commands::reader::get_document_search_index,
             commands::reader::get_source_toc,
@@ -112,6 +114,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             pdf_selection::get_pdf_selection_lines,
             commands::reader::get_epub_content,
             commands::reader::get_markdown_content,
+            commands::reader::index_ocr_page,
             commands::reader::run_ocr_on_region,
             commands::excerpts::list_excerpts,
             commands::excerpts::study_excerpt_catalog,
@@ -127,6 +130,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::excerpts::save_extended_note,
             commands::excerpts::delete_extended_note,
             commands::reader::create_virtual_pdf,
+            commands::mindmap::resolve_card_owner,
             commands::mindmap::get_study_workbook,
             commands::mindmap::save_study_workbook,
             commands::mindmap::save_study_workbook_canonical,
@@ -208,6 +212,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::settings::get_setting,
             commands::settings::set_setting,
             commands::settings::list_settings,
+            commands::reader::read_media_bytes,
             commands::reader::read_media_base64,
         ]);
     builder.manage(mode).manage(menu_context::MenuContext::default())
@@ -354,7 +359,9 @@ fn routed_builder(
                 }
                 return;
             }
-            if id.starts_with("study.split.") || id.starts_with("review.algorithm.") {
+            if id.starts_with("study.split.") || id.starts_with("review.algorithm.")
+                || (id.starts_with("theme.") && id != "theme.cycle") || id == "reader.preserve_image_colors"
+            {
                 // Check items toggle themselves before the workspace commits the choice.
                 if let Some(menu) = app.menu() {
                     if let Err(error) = menu_context::apply_current(&menu) {

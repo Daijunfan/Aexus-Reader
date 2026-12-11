@@ -1,22 +1,20 @@
-fn scoped_stats(db: &AexusDatabase, out: &Output, args: StatsArgs) -> Result<()> {
-    let sid = study(db, args.scope)?;
-    let mut cards = db.list_flashcards(sid.as_deref(), None)?;
-    let mut logs = db.list_review_logs(sid.as_deref())?;
-    if sid.is_none() {
-        let trashed = db
-            .list_study_sets(true)?
-            .into_iter()
-            .filter(|s| s.is_trashed)
-            .map(|s| s.id)
-            .collect::<HashSet<_>>();
-        cards.retain(|c| !trashed.contains(&c.study_set_id));
-        logs.retain(|l| !trashed.contains(&l.study_set_id));
-    }
-    if let Some(deck) = args.deck.as_deref().filter(|d| !d.is_empty()) {
+fn analytics_snapshot(
+    db: &AexusDatabase,
+    scope: Option<&str>,
+    deck: Option<&str>,
+) -> Result<(Vec<Flashcard>, Vec<aexus_review::ReviewLog>)> {
+    let (mut cards, mut logs) = db.review_stats_snapshot(scope)?;
+    if let Some(deck) = deck.filter(|d| !d.is_empty()) {
         cards.retain(|c| c.deck_name == deck);
         let ids = cards.iter().map(|c| c.id.as_str()).collect::<HashSet<_>>();
         logs.retain(|l| ids.contains(l.card_id.as_str()));
     }
+    Ok((cards, logs))
+}
+
+fn scoped_stats(db: &AexusDatabase, out: &Output, args: StatsArgs) -> Result<()> {
+    let sid = study(db, args.scope)?;
+    let (cards, logs) = analytics_snapshot(db, sid.as_deref(), args.deck.as_deref())?;
     let now = now_millis();
     let stats = compute_review_stats(&cards, &logs, now);
     let scheduler = scheduler(db)?;
@@ -31,26 +29,10 @@ fn scoped_stats(db: &AexusDatabase, out: &Output, args: StatsArgs) -> Result<()>
             .single()
             .map(|t| t.date_naive())
     };
-    let mut active = BTreeSet::new();
-    let mut today_pass = 0usize;
-    for log in &logs {
-        if let Some(date) = day(log.reviewed_at) {
-            active.insert(date);
-            if date == today && log.rating != ReviewRating::Again {
-                today_pass += 1;
-            }
-        }
-    }
-    let mut longest = stats.streak_days;
-    let mut consecutive = 0usize;
-    for n in (0..=365).rev() {
-        if active.contains(&(today - Duration::days(n))) {
-            consecutive += 1;
-            longest = longest.max(consecutive);
-        } else {
-            consecutive = 0;
-        }
-    }
+    let today_pass = stats.heatmap.iter()
+        .rev()
+        .find(|day| !day.is_future)
+        .map_or(0, |day| day.count - day.ratings[0]);
     let mut forecast = [[0usize; 2]; 14];
     let mut buckets = [0usize; 5];
     let mut by_deck = BTreeMap::<&str, Vec<&Flashcard>>::new();
@@ -135,11 +117,8 @@ fn scoped_stats(db: &AexusDatabase, out: &Output, args: StatsArgs) -> Result<()>
             }),
         ),
         ("currentStreakDays", json!(stats.streak_days)),
-        ("longestStreakDays", json!(longest)),
-        (
-            "activeDaysLast365",
-            json!(stats.heatmap.iter().filter(|d| d.count > 0).count()),
-        ),
+        ("longestStreakDays", json!(stats.longest_streak_days)),
+        ("activeDaysLast365", json!(stats.active_days)),
         ("forecast14Days", json!(forecast)),
         ("stabilityDistribution", json!(distribution)),
         ("deckBreakdowns", json!(breakdown)),

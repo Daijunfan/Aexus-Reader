@@ -1,4 +1,8 @@
 /* The native reader keeps an 820 pt paper sheet and independent text insets. */
+/* A classic 7px scrollbar would shift the paper 3.5pt and reflow narrow columns.
+   Mirror it in the same overlay used by the PDF viewport. */
+.ar-reader[data-reader-format="epub"] .ar-reader-scroll.ar-pdf-overlay-host{scrollbar-width:none}
+.ar-reader[data-reader-format="epub"] .ar-reader-scroll.ar-pdf-overlay-host::-webkit-scrollbar{display:none;width:0;height:0}
 .ar-reader[data-reader-format="epub"] .ar-page-stack:not(.ar-epub-spread){background:var(--reader-paper-bg);box-shadow:var(--shadow-paper);border-inline:.5px solid var(--divider)}
 .ar-reader[data-reader-format="epub"] .ar-mode-continuous>.ar-reader-sheet + .ar-reader-sheet{margin-top:0}
 .ar-reader-article.ar-epub-article{max-width:none;width:100%;min-height:0;margin:0;padding:var(--ar-block-inset) var(--ar-inline-inset)}

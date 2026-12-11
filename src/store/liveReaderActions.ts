@@ -108,10 +108,13 @@ async function resolveNode(req: LiveRequest, studyID: string, route: AppRoute, o
   if (!matches.length) throw new Error("The selected node has no matching reading source.");
   if (matches.length !== 1) throw new Error("The selected node has multiple sources. Specify a document, page, or excerpt.");
   if (req.command === "reader.focus") {
-    const selection = await owner({...context,command:"mind.select",nodeID:id,args:{nodeID:id}});
+    // The explicit jump below owns the chosen source. Normal map linkage could
+    // first navigate to a different excerpt and persist its page.
+    const selection = await owner({...context,command:"study.select-source-node",nodeID:id,args:{nodeID:id}});
     active(req,route);
-    if (selection.studySetID !== studyID || !Array.isArray(selection.selectedNodeIDs) ||
-        !selection.selectedNodeIDs.includes(id) || selection.focusedNodeID !== id) throw new Error("The requested node is not selected.");
+    if (selection.studySetID !== studyID || selection.nodeID !== id || !Array.isArray(selection.selectedNodeIDs) ||
+        selection.selectedNodeIDs.length !== 1 || selection.selectedNodeIDs[0] !== id ||
+        selection.focusedNodeID !== id) throw new Error("The requested node is not selected.");
   }
   return {id,source:matches[0]};
 }
@@ -154,7 +157,10 @@ async function sourceJump(req: LiveRequest, navigate: Navigate, owner: Owner) {
     documentID ??= source.documentID;
     args.pageIndex = String(source.pageIndex);
     if (source.excerptID) args.excerptID = source.excerptID;
-    if (args.rect === undefined && args.highlightRect === undefined && source.rects?.length) {
+    const format = useAexusStore.getState().documents.find(doc => doc.id === documentID && !doc.isTrashed)?.format;
+    // Reflowable excerpts use the current quote layout. Media has a time range.
+    const fixedRegion = format === "pdf" || format === "image" || (!source.excerptID && format !== "media");
+    if (fixedRegion && args.rect === undefined && args.highlightRect === undefined && source.rects?.length) {
       const region = joinedSourceRects(source.rects);
       if (region) {
         args.rect = [region.x,region.y,region.width,region.height].join(",");
@@ -170,11 +176,14 @@ async function sourceJump(req: LiveRequest, navigate: Navigate, owner: Owner) {
       if (mounted?.getClientRects().length) documentID = mounted.dataset.readerDocumentId;
     }
   }
-  if (!documentID || !useAexusStore.getState().documents.some(doc => doc.id === documentID && !doc.isTrashed)) {
+  active(req, route);
+  const latest = useAexusStore.getState();
+  if (latest.dbPath !== state.dbPath || !documentID || !latest.documents.some(doc => doc.id === documentID && !doc.isTrashed)) {
     throw new Error("Specify a source document or open its reader first.");
   }
   if (study) {
-    if (!study.documentIDs.includes(documentID)) throw new Error("The source is not bound to its active study set.");
+    const current = latest.studySets.find(set => set.id === study.id && !set.isTrashed);
+    if (!current?.documentIDs.includes(documentID)) throw new Error("The source is not bound to its active study set.");
     const mounted = await owner({...req,command:"study.prepare-source",studySetID:study.id,documentID,args:{studySetID:study.id,documentID}});
     if (mounted.studySetID !== study.id || mounted.documentID !== documentID) throw new Error("The requested study reader did not mount.");
   } else if (route.kind !== "document" || route.documentId !== documentID) {

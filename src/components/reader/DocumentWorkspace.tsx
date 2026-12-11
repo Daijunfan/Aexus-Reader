@@ -1,5 +1,5 @@
 import { ReaderImmersiveChrome } from "./ReaderImmersiveChrome";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, FileDown, Globe, Maximize2, Network, Plus } from "lucide-react";
 import { open as openFiles } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api/tauri";
@@ -29,17 +29,21 @@ import "./DocumentWorkspace.css";
 interface Props { documentId: string; initialPage?: number }
 
 export function DocumentWorkspace({ documentId, initialPage }: Props) {
-  const { documents, folders, ready, platform, settings, setSetting, setRoute, refreshLibrary, showToast } = useAexusFields("documents", "folders", "ready", "platform", "settings", "setSetting", "setRoute", "refreshLibrary", "showToast");
+  const { documents, folders, ready, platform, setSetting, setRoute, refreshLibrary, showToast } = useAexusFields("documents", "folders", "ready", "platform", "setSetting", "setRoute", "refreshLibrary", "showToast");
   const t = useText();
-  const docs = documents.filter(d => !d.isTrashed);
-  const doc = docs.find(d => d.id === documentId);
+  const docs = useMemo(() => documents.filter(d => !d.isTrashed), [documents]);
+  const byId = useMemo(() => new Map(docs.map(item => [item.id, item] as const)), [docs]);
+  const doc = byId.get(documentId);
+  // A fast A → B → A switch can beat the asynchronous progress write and the next library refresh.
+  const tabPages = useRef(new Map<string,number>());
+  const rememberPage = useCallback((id:string, page:number) => { tabPages.current.set(id,page); }, []);
   const openIds = useStandaloneReaderTabs();
-  const sidebar = (settings["reader.library-visible"] ?? settings["reader.library_visible"]) === "true";
-  const immersive = settings["reader.immersive"] === "true";
+  const sidebar = useAexusStore(s => (s.settings["reader.library-visible"] ?? s.settings["reader.library_visible"]) === "true");
+  const immersive = useAexusStore(s => s.settings["reader.immersive"] === "true");
   const [immersiveDockVisible,setImmersiveDockVisible]=useState(true);
   useEffect(()=>{if(immersive)setImmersiveDockVisible(true);},[immersive]);
-  const tabsPreference = (settings["reader.shows-tabs"] ?? settings["reader.shows_tabs"]) !== "false";
-  const research = (settings["reader.inspector-visible"] ?? settings["reader.inspector_visible"]) === "true";
+  const tabsPreference = useAexusStore(s => (s.settings["reader.shows-tabs"] ?? s.settings["reader.shows_tabs"]) !== "false");
+  const research = useAexusStore(s => (s.settings["reader.inspector-visible"] ?? s.settings["reader.inspector_visible"]) === "true");
   const [researchRequest,setResearchRequest] = useState<{id:string;text:string} | null>(null);
   const [sourceExcerpts,setSourceExcerpts] = useState<{docId:string;rows:Excerpt[]} | null>(null);
   const [excerptRevision,setExcerptRevision] = useState(0);
@@ -73,6 +77,8 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     setSurface(null);
     setPageJumpOwner(null);
     setNavigatorRequest(null);
+    selectedTerm.current = "";
+    setResearchRequest(null);
     const location = researchLocation.current;
     researchLocation.current = null;
     setJump(location?.docId === documentId ? {documentId, pageIndex:location.pageIndex, excerptId:location.excerptId, nonce:++pageNonce.current} : null);
@@ -93,10 +99,10 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     return () => { current = false; };
   },[research,immersive,documentId,excerptRevision,showToast]);
 
-  const visibleIds = openIds.filter(id => docs.some(d => d.id === id));
+  const visibleIds = openIds.filter(id => byId.has(id));
   if (doc && !visibleIds.includes(doc.id)) visibleIds.push(doc.id);
   const tabCount=visibleIds.length;
-  const openDocs = visibleIds.map(id => docs.find(item => item.id === id)!);
+  const openDocs = visibleIds.map(id => byId.get(id)!);
   const organizer = useReaderOrganizer({host:root, source:doc, tabs:openDocs, study:"", available:!immersive});
   const showTabs = tabsPreference || organizer.expanded;
   useLayoutEffect(()=>{
@@ -122,6 +128,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   const goHome = () => setRoute({ kind: "library", section: "documents" });
   const openDoc = (id: string) => {
     setSurface(null);
+    if (id === documentId || !byId.has(id)) return;
     setOpenIds(ids => ids.includes(id) ? ids : [...ids, id]);
     setRoute({ kind: "document", documentId: id });
   };
@@ -466,9 +473,11 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
       { kind: "item", id: "move-left", label: t("向左移动", "Move left"), enabled: canMoveLeft },
       { kind: "item", id: "move-right", label: t("向右移动", "Move right"), enabled: canMoveRight },
       { kind: "separator" },
-      { kind: "item", id: "reveal", label: t("在访达中显示原文件", "Reveal in Finder"), enabled: true },
+      { kind: "item", id: "reveal", label: platform === "macos" ? t("在访达中显示原文件", "Reveal in Finder") : t("在文件资源管理器中显示原文件", "Show in File Explorer"), enabled: true },
     ]).then(result => {
       if (!result.handled || !result.selectedId) return;
+      if (mountedDocument.current !== documentId || !root.current?.isConnected ||
+          JSON.stringify(getStandaloneReaderTabIDs()) !== JSON.stringify(visibleIds)) return;
       if (result.selectedId === "close") closeTab(tabId);
       else if (result.selectedId === "close-others") {
         setOpenIds([tabId]);
@@ -492,7 +501,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   }
   const tabStrip = <div className="doc-ws-tabs" ref={tabs} role="tablist" aria-label={t("已打开的文档", "Open documents")}>
     {visibleIds.map(id => {
-      const tab = docs.find(d => d.id === id)!;
+      const tab = byId.get(id)!;
       return <div key={id} className={"doc-ws-tab" + (id === documentId ? " active" : "")} draggable
         onContextMenu={e => openDocTabContextMenu(e, id)}
         onDragStart={e => { setTabOrderDrag(id); e.dataTransfer.setData("text/plain", id); }}
@@ -530,7 +539,9 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
       {sidebar && !immersive && <DocumentBrowser {...browserProps} kind="sidebar" onClose={() => setSidebar(false)} />}
       <main className="doc-ws-stage">
         <DocumentReaderPane key={doc.id} organizer={organizer} document={doc} studySetId="" toolMode={activeTool}
-          onToolChange={setTool} onExcerptCreated={()=>setExcerptRevision(v=>v+1)} activeColorIndex={color} onSelectColor={setColor} initialPage={initialPage} jumpRequest={jump?.documentId === documentId ? jump : null} immersive={immersive}
+          onToolChange={setTool} onExcerptCreated={()=>setExcerptRevision(v=>v+1)} activeColorIndex={color} onSelectColor={setColor}
+          initialPage={initialPage ?? (researchLocation.current?.docId===documentId ? researchLocation.current.pageIndex : tabPages.current.get(documentId))}
+          onPageCommitted={rememberPage} jumpRequest={jump?.documentId === documentId ? jump : null} immersive={immersive}
           onDocumentUpdated={() => { void refreshLibrary().catch(err => showToast(String(err))); }}
           headerCenter={showTabs ? tabStrip : undefined}
           immersiveToolbar={actions=><ReaderImmersiveChrome documents={openDocs} document={doc} actions={actions} tool={activeTool} supportedTools={supported}
@@ -546,7 +557,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
           </>}
           headerRightExtra={<>{showTabs && <label className="doc-ws-open-tabs" title={t("打开的标签列表", "Select an open tab")}>
             <ReaderGlyph kind="documentList" size={15}/><select value={documentId} onChange={e => openDoc(e.target.value)} aria-label={t("打开的标签列表", "Select an open tab")}>
-              {visibleIds.map(id => <option key={id} value={id}>{docs.find(d => d.id === id)?.title}</option>)}
+              {visibleIds.map(id => <option key={id} value={id}>{byId.get(id)?.title}</option>)}
             </select></label>}
             <button className="doc-icon" {...organizer.createDrop} aria-label={t("打开文档", "Open document")} title={t("打开文档", "Open document")}
               onClick={() => setSurface("picker")}><Plus size={17} /></button></>} />

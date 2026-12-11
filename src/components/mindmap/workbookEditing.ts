@@ -72,23 +72,27 @@ export function removeBranches(sheet:Sheet, ids:string[], rows=entries(sheet), c
 export function moveTopic(sheet:Sheet, id:string, target:string) {
   const rows = entries(sheet), byId = new Map(rows.map(row=>[row.topic.id,row]));
   const moving = byId.get(id), next = byId.get(target);
-  if (!moving || !next || id===sheet.root.id || moving.parent?.id===target) return;
-  for(let check: Entry|undefined=next;check;check=check.parent?byId.get(check.parent.id):undefined) if(check.topic.id===id)return;
+  if (!moving || !next || id===sheet.root.id || moving.parent?.id===target) return false;
+  for(let check: Entry|undefined=next;check;check=check.parent?byId.get(check.parent.id):undefined) if(check.topic.id===id)return false;
   const from=moving.parent?.children??sheet.floating;
   from.splice(from.indexOf(moving.topic),1);
   next.topic.children.push(moving.topic);
   next.topic.collapsed=false;
   moving.topic.position=null;
+  return true;
 }
 
 export function reorderTopic(sheet:Sheet,id:string,anchor:string,placement:"before"|"after") {
   const all=entries(sheet),lookup=new Map(all.map(r=>[r.topic.id,r]));
   const moving=lookup.get(id), target=lookup.get(anchor);
-  if(!moving||!target||id===sheet.root.id||id===anchor||anchor===sheet.root.id)return;
-  for(let p=target.parent;p;p=lookup.get(p.id)?.parent??null)if(p.id===id)return;
+  if(!moving||!target||id===sheet.root.id||id===anchor||anchor===sheet.root.id)return false;
+  for(let p=target.parent;p;p=lookup.get(p.id)?.parent??null)if(p.id===id)return false;
   const from=moving.parent?.children??sheet.floating;
   const dest=target.parent?.children??sheet.floating;
-  from.splice(from.indexOf(moving.topic),1);
+  const at=from.indexOf(moving.topic), anchorAt=dest.indexOf(target.topic);
+  if(at<0||anchorAt<0||from===dest&&at===anchorAt+(placement==="before"?-1:1))return false;
+  from.splice(at,1);
   dest.splice(dest.indexOf(target.topic)+(placement==="after"?1:0),0,moving.topic);
   if(target.parent)moving.topic.position=null;
+  return true;
 }

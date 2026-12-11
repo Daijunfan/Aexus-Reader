@@ -84,6 +84,32 @@ pub struct PdfRenderedTile {
     pub png_base64: String,
 }
 
+/// Shared lossless raster. Only the compatibility API materializes a base64 string.
+#[derive(Debug)]
+pub struct PdfPngTile {
+    pub page_index: i32,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub page_width_pt: f64,
+    pub page_height_pt: f64,
+    pub display_to_page: Option<[f64; 6]>,
+    pub png: Vec<u8>,
+}
+
+impl PdfPngTile {
+    fn as_legacy_tile(&self) -> PdfRenderedTile {
+        PdfRenderedTile {
+            page_index: self.page_index,
+            width_px: self.width_px,
+            height_px: self.height_px,
+            page_width_pt: self.page_width_pt,
+            page_height_pt: self.page_height_pt,
+            display_to_page: self.display_to_page,
+            png_base64: base64::engine::general_purpose::STANDARD.encode(&self.png),
+        }
+    }
+}
+
 pub fn resolve_pdfium_library_path() -> Option<PathBuf> {
     let lib_name = if cfg!(target_os = "macos") {
         "libpdfium.dylib"
@@ -339,6 +365,22 @@ pub fn render_pdf_page_png_with_priority(
     preserve_image_colors: bool,
     background: bool,
 ) -> Result<PdfRenderedTile> {
+    let tile = render_pdf_page_bytes_with_priority(
+        path, page_index, scale, dark_mode, paper_rgb, preserve_image_colors, background,
+    )?;
+    Ok(tile.as_legacy_tile())
+}
+
+/// Return PNG bytes shared across all waiters, including promoted prefetches.
+pub fn render_pdf_page_bytes_with_priority(
+    path: &Path,
+    page_index: i32,
+    scale: f32,
+    dark_mode: bool,
+    paper_rgb: Option<[u8; 3]>,
+    preserve_image_colors: bool,
+    background: bool,
+) -> Result<Arc<PdfPngTile>> {
     let style = render_cache::Style::new(dark_mode, paper_rgb, preserve_image_colors);
     render_requests::share(path, page_index, scale, style, background, |foreground, geometry| {
         let path = path.to_owned();
@@ -349,13 +391,12 @@ pub fn render_pdf_page_png_with_priority(
 /// Export-owned requests do not share an in-flight cancellation outcome with a reader.
 pub(crate) fn render_pdf_page_png_for_export(
     path: &Path, page_index: i32, scale: f32, work: &PdfExportWork,
-) -> Result<PdfRenderedTile> {
+) -> Result<Arc<PdfPngTile>> {
     anyhow::ensure!(scale.is_finite(), "invalid PDF render geometry");
     let path = path.to_owned();
     let style = render_cache::Style::new(false, None, true);
     work.with_pdfium(move |pdfium, work| {
         render_page(pdfium, &path, page_index, scale, style, render_requests::Geometry::unshared(), work)
-            .map(Arc::unwrap_or_clone)
     })
 }
 
@@ -402,10 +443,10 @@ fn target_width(scale: f32, width: f64, height: f64) -> Option<i32> {
 fn render_page(
     pdfium: &Pdfium, path: &Path, page_index: i32, scale: f32, style: render_cache::Style, geometry: render_requests::Geometry,
     work: &PdfExportWork,
-) -> Result<Arc<PdfRenderedTile>> {
+) -> Result<Arc<PdfPngTile>> {
     let source = render_cache::SourceStamp::read(path);
     geometry.check_source(source.as_ref())?;
-    if let Some(tile) = source.as_ref().and_then(|source| render_cache::get(source, page_index, scale, style)) {
+    if let Some(tile) = source.as_ref().and_then(|source| render_cache::get(source, page_index, scale, style, geometry.is_foreground())) {
         work.charge_raster(tile.width_px, tile.height_px)?;
         geometry.publish(tile.page_width_pt, tile.page_height_pt);
         return Ok(tile);
@@ -450,18 +491,20 @@ fn render_page(
     let encoder = image::codecs::png::PngEncoder::new(Cursor::new(&mut png_bytes));
     encoder.write_image(&rgba, width_px, height_px, image::ExtendedColorType::Rgba8)?;
     drop(rgba);
-    let tile = Arc::new(PdfRenderedTile {
+    let tile = Arc::new(PdfPngTile {
         page_index,
         width_px,
         height_px,
         page_width_pt: w_pt,
         page_height_pt: h_pt,
         display_to_page: Some(display_to_page),
-        png_base64: base64::engine::general_purpose::STANDARD.encode(png_bytes),
+        png: png_bytes,
     });
-    // A file replaced while rendering must never publish an entry under its older version.
-    if let Some(source) = source.filter(|stamp| render_cache::SourceStamp::read(path).as_ref() == Some(stamp)) {
-        render_cache::insert(source, target_w, style, &tile);
+    // Do not deliver obsolete pixels to joiners if a source was replaced mid-render.
+    work.check()?;
+    if let Some(source) = source {
+        anyhow::ensure!(SourceStamp::read(path).as_ref() == Some(&source), "PDF source changed during render");
+        render_cache::insert(source, target_w, style, &tile, geometry.is_foreground());
     }
     Ok(tile)
 }
@@ -701,12 +744,11 @@ fn extract_page_text_boxes_with_work(
 
 /// Renders page 0 as a thumbnail PNG to disk for crisp library cover previews.
 pub fn generate_pdf_cover_thumbnail(pdf_path: &Path, out_png: &Path) -> Result<()> {
-    let tile = render_pdf_page_png(pdf_path, 0, 0.45, false, None)?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(&tile.png_base64)?;
+    let tile = render_pdf_page_bytes_with_priority(pdf_path, 0, 0.45, false, None, true, false)?;
     if let Some(p) = out_png.parent() {
         std::fs::create_dir_all(p)?;
     }
-    std::fs::write(out_png, bytes)?;
+    std::fs::write(out_png, &tile.png)?;
     Ok(())
 }
 

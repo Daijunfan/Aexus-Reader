@@ -111,12 +111,29 @@ export function buildIndex(nodes:LayoutNode[]) {
     byId.set(node.id,node);ranks.set(node.id,rank++);
     const x1=Math.floor((node.x-32)/cellSize),x2=Math.floor((node.x+node.width+32)/cellSize);
     const y1=Math.floor((node.y-32)/cellSize),y2=Math.floor((node.y+node.height+32)/cellSize);
-    if ((x2-x1+1)*(y2-y1+1)>100) {large.push(node);continue;}
+    if (![x1,x2,y1,y2].every(Number.isSafeInteger) || (x2-x1+1)*(y2-y1+1)>100) {large.push(node);continue;}
     for(let y=y1;y<=y2;y++) for(let x=x1;x<=x2;x++) {
       const key=x+","+y, group=buckets.get(key);
       if(group) group.push(node); else buckets.set(key,[node]);
     }
   }
-  return {byId,ranks,near(p:Point) { const group=buckets.get(Math.floor(p.x/cellSize)+","+Math.floor(p.y/cellSize))??[];
+  // A large zoom-out must never enumerate millions of empty cells. Fall
+  // back to a single pass for dense queries or unusual world coordinates.
+  function inRect(rect:Box, padding=0):LayoutNode[] {
+    const bounds={x:rect.x-padding,y:rect.y-padding,width:rect.width+2*padding,height:rect.height+2*padding};
+    const x1=Math.floor(bounds.x/cellSize),x2=Math.floor((bounds.x+bounds.width)/cellSize);
+    const y1=Math.floor(bounds.y/cellSize),y2=Math.floor((bounds.y+bounds.height)/cellSize);
+    if(![x1,x2,y1,y2].every(Number.isSafeInteger)||(x2-x1+1)*(y2-y1+1)>=nodes.length)
+      return nodes.filter(node=>intersects(node,bounds));
+    const hits=new Set<LayoutNode>();
+    for(const node of large)if(intersects(node,bounds))hits.add(node);
+    for(let y=y1;y<=y2;y++)for(let x=x1;x<=x2;x++){
+      const group=buckets.get(x+","+y);
+      if(group)for(const node of group)if(intersects(node,bounds))hits.add(node);
+    }
+    // Restore document order before stable layer sorting or marquee selection.
+    return Array.from(hits).sort((a,b)=>ranks.get(a.id)!-ranks.get(b.id)!);
+  }
+  return {byId,ranks,inRect,near(p:Point) { const group=buckets.get(Math.floor(p.x/cellSize)+","+Math.floor(p.y/cellSize))??[];
     return large.length ? [...large,...group] : group; }};
 }

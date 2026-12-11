@@ -242,7 +242,10 @@ export function renderCodeDocument(editor: HTMLElement, text: string, language: 
     if (!required) { required = new Map(); usedFaces.set(editor,required); }
     for (let i=first;i<newEnd;i++) added.append(makeLine(editor.ownerDocument,lines[i],required));
     editor.insertBefore(added,next);
-    for (let i=first;i<editor.children.length;i++) {
+    // A browser line split/merge may already have changed the DOM count.
+    // Skip the suffix only when its source and DOM ranks both stayed fixed.
+    const numberUntil = previous?.lines.length===lines.length && oldEnd===newEnd ? newEnd : lines.length;
+    for (let i=first;i<numberUntil;i++) {
       const line = editor.children[i] as HTMLElement;
       if (line.dataset.number !== String(i+1)) line.dataset.number = String(i+1);
     }

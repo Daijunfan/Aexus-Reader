@@ -144,10 +144,12 @@ export async function openReviewSource(card: Flashcard, ownsReview: () => boolea
     const fromExcerpt = excerpt && (direct ? excerpt.pageIndex === pageIndex :
       occurrence?.documentID === excerpt.documentID && occurrence.pageIndex === excerpt.pageIndex && occurrence.sourceExcerptIds?.includes(excerpt.id));
     const fromNode = sourceNode?.pageIndex != null && reviewSourcePage(sourceNode.pageIndex, target.pageCount) === pageIndex;
-    const rect = target.format === "media" ? undefined : sourceRect(card.highlightRect ??
+    const reflow = fromExcerpt && (target.format === "epub" || target.format === "markdown");
+    const rect = reflow || target.format === "media" ? undefined : sourceRect(card.highlightRect ??
       (fromExcerpt ? excerpt.rects[0] : undefined) ?? (fromNode ? sourceNode?.highlightRect : undefined));
     const args: Record<string, string> = { pageIndex: String(pageIndex) };
     if (fromExcerpt) args.excerptID = excerpt.id;
+    // Reflow changes the geometry. Let the mounted reader project the live quote instead.
     if (rect) {
       args.rect = [rect.x, rect.y, rect.width, rect.height].join(","); args.rectNormalized = String(rect.isNormalized);
     }

@@ -5,6 +5,7 @@ import { pdfPageSource } from "./pdfSelectionLines";
 import { studySession } from "../mindmap/WorkbookSession";
 import type { StudyTocImportRequest, StudyTocImportOptions, StudyTocImportReceipt } from "../mindmap/StudyTocImportPlan";
 import { useReaderInkHistory } from "./useReaderInkHistory";
+import { selectPaneSettings } from "./readerSettings";
 import { editHistoryOwner } from "../../store/menuContext";
 import { hasInputFocus } from "../../store/desktopCommands";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -14,6 +15,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import type { ReactNode } from "react";
 import { Bookmark, BookOpen, FileText, Layers, List, Minus, Plus, X } from "lucide-react";
 import { api } from "../../api/tauri";
+import { acquirePdfTileUrl } from "../../api/pdfRaster";
 import { finishPresentation } from "../../store/presentationAck";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -73,6 +75,7 @@ interface Props {
   onExcerptCreated?:(item:Excerpt,linkedTopicId?:string|null,ownsSelection?:()=>boolean)=>void | Promise<void>;
   onToolChange?:(tool:ReaderToolMode)=>void;
   onSelectColor?:(index:number)=>void; onDocumentUpdated?:(doc:AexusDocument)=>void;
+  onPageCommitted?:(documentId:string,page:number)=>void;
   targetParentTopicId?:string|null; sheetIndex?:number; headerCenter?:ReactNode;headerRightExtra?:ReactNode;
   directToolbar?:(actions:DirectReaderActions)=>ReactNode;
   immersiveToolbar?:(actions:DirectReaderActions)=>ReactNode;
@@ -119,6 +122,8 @@ function ReaderSession(props:Props){
   const pairedPage=comparison?.attached ? (pairedReference?comparison.referencePage:comparison.primaryID===doc.id?comparison.primaryPage:undefined) : undefined;
   useEffect(()=>{setDoc(prev=>prev.updatedAt>input.updatedAt?prev:input);},[input]);
   const [page,setPage]=useState(()=>bounded(props.initialPage??doc.currentPage,doc.virtualPDF?.pages.length??doc.pageCount));
+  const onPageCommitted=props.onPageCommitted;
+  useLayoutEffect(()=>{onPageCommitted?.(doc.id,page);},[doc.id,page,onPageCommitted]);
   const [paperWidth,setPaperWidth]=useState<number>(0),[viewportWidth,setViewportWidth]=useState(0);
   const pendingBox=useRef<{id:string;open:boolean}|null>(null);
   const [boxVersion,refreshBox]=useState(0);
@@ -149,7 +154,7 @@ function ReaderSession(props:Props){
   const excerptsByPage = useMemo(() => groupByPage(excerpts), [excerpts]);
   const notesByPage = useMemo(() => groupByPage(notes), [notes]);
   const currentStudy = useAexusStore(s => s.studySets.find(st => st.id === study));
-  const settings = useAexusStore(s => s.settings), setSetting = useAexusStore(s => s.setSetting);
+  const settings = useAexusStore(selectPaneSettings), setSetting = useAexusStore(s => s.setSetting);
   const recalling = settings["excerpt.recall-mask"] === "true";
   // Match Swift AexusReaderInkLayers.swift:179: study mode defaults to fresh layer state, never falling back to doc.inkLayers.
   const activeInkLayers = (study ? currentStudy?.inkLayersByDocument?.[doc.id] : doc.inkLayers)
@@ -174,7 +179,7 @@ function ReaderSession(props:Props){
   const pick=storedPick ? currentExcerpt(storedPick,props.committedExcerpts) : null;
   const hud=useRef<HTMLElement>(null),[fullPalette,setFullPalette]=useState(false),[moreExcerpt,setMoreExcerpt]=useState(false);
   const excerptActions=useRef<ReaderExcerptActionsHandle>(null);
-  const [storedFocus,setFocus]=useState<{page:number;rects:CodableRect[];nonce:number;pulseOwner:object;excerptID?:string;colorIndex?:number}|null>(null);
+  const [storedFocus,setFocus]=useState<{page:number;rects:CodableRect[];nonce:number;pulseOwner:object;excerptID?:string;quoteId?:string;colorIndex?:number}|null>(null);
   const liveJump=useRef(false);
   const [conflict,setConflict]=useState<{id:string;latest?:PdfExtendedNote}|null>(null);
   const [note,setNote]=useState<PaperNote|null>(null);
@@ -200,11 +205,13 @@ function ReaderSession(props:Props){
   const mode=displayForFormat(doc.format,settings["reader.display-mode"]??settings["reader.display_mode"]);
   const theme=useAexusStore(s=>s.theme),db=useAexusStore(s=>s.dbPath);
   const toc=useReaderToc(doc,reload,doc.format!=="media"&&(organizer?.tab==="toc"||nav&&navTab===0||menu==="jump"||!props.immersive&&(settings["reader.shows-progress"]??settings["reader.shows_progress"])!=="false"));
-  const tocScope=JSON.stringify([db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF?.pages??null,reload]);
+  const tocScope=useMemo(()=>JSON.stringify([db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF?.pages??null,reload]),
+    [db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF?.pages,reload]);
   const selectionOwner=useReaderSelection(tocScope);
   const {zoom,preference:zoomPreference,setZoom,cancelWheelZoom}=useReaderZoom({document:doc,studySetID:study,scopeKey:tocScope,primary:props.role!=="reference",port,page,paperWidth,
     allowWheel:():boolean=>loaded&&!liveJump.current&&!busyRef.current&&!reloading.current&&!readerControls.isNavigating()});
-  const foldScope=JSON.stringify([db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.pageCount,doc.virtualPDF?.pages??null]);
+  const foldScope=useMemo(()=>JSON.stringify([db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.pageCount,doc.virtualPDF?.pages??null]),
+    [db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.pageCount,doc.virtualPDF?.pages]);
   const foldExport=useReaderFoldExport({document:doc,studySetID:study||null,scopeKey:foldScope,host:root,canStart:()=>!busyRef.current});
   useLayoutEffect(()=>{
     foldRequest.current++;setFold(null);
@@ -222,7 +229,6 @@ function ReaderSession(props:Props){
       const target=e.target;
       if(!(target instanceof Element))return;
       if(hud.current?.contains(target)||target.closest(".ar-excerpt-hud,.ar-excerpt-menu,.ar-highlight,dialog,[role=dialog],[role=menu]"))return;
-      window.getSelection()?.removeAllRanges();
       clearExcerptSelection();
     };
     window.addEventListener("pointerdown",onOutsidePointerDown,true);
@@ -379,28 +385,39 @@ function ReaderSession(props:Props){
     if(epubSpread&&viewport)return ()=>cancelEpubSpreadTurn(viewport);
   },[epubSpread,doc.id,page]);
   useEffect(()=>{if(page!==bounded(page,count))setPage(bounded(page,count));},[page,count]);
-  function showSource(destination:number,rects:CodableRect[],nonce:number,excerptID?:string,range?:Excerpt["mediaRange"],swatch?:number){
+  function showSource(destination:number,rects:CodableRect[],nonce:number,excerptID?:string,range?:Excerpt["mediaRange"],swatch?:number,project=true){
     cancelWheelZoom();
     selectionOwner.cancel();
-    setActive(excerptID);setFocus(rects.length||excerptID?{page:destination,rects,nonce,excerptID,pulseOwner:{},colorIndex:swatch}:null);
+    const quoteId=project&&(doc.format==="epub"||doc.format==="markdown")?excerptID:undefined;
+    setActive(excerptID);setFocus(rects.length||excerptID?{page:destination,rects,nonce,excerptID,quoteId,pulseOwner:{},colorIndex:swatch}:null);
     if(range){
       clipPlayback.current=range;mediaSeek.current=range.startMs;
       if(media.current?.readyState)media.current.currentTime=range.startMs/1000;
     }
   }
+  const appliedJump=useRef<number|null>(null);
   useEffect(()=>{
     const req=props.jumpRequest;
-    if(!req)return;
-    const occurrences=doc.virtualPDF?.pages??[];
+    if(!req){appliedJump.current=null;return;}
+    if(req.nonce===appliedJump.current || !contentReady || !count)return;
+    // A late annotation load must not replay a page jump after the user has moved on.
     const explicitId=req.excerptId;
-    const candidates=explicitId?occurrences.flatMap((p,i)=>p.sourceExcerptIds?.includes(explicitId)?[i]:[]):[];
-    const hit=candidates.includes(req.pageIndex)?req.pageIndex:candidates.includes(page)?page:candidates[0]??-1;
-    const physical=req.sourceDocumentId?occurrences.findIndex(p=>p.documentID===req.sourceDocumentId && p.pageIndex===req.pageIndex):-1;
-    const local=excerpts.find(ex=>ex.id===explicitId);
-    const resolved=local?.pageIndex??(hit>=0?hit:physical>=0?physical:req.pageIndex);
-    if(resolved<0 || resolved>=count)return;
-    go(resolved);showSource(resolved,local?.rects.length?local.rects:req.rects??[],req.nonce,explicitId,local?.mediaRange??req.mediaRange,local?.colorIndex);
-  },[props.jumpRequest?.nonce,loaded,count]);
+    if(explicitId&&!loaded&&!reloadError.current)return;
+    const local=explicitId?excerpts.find(ex=>ex.id===explicitId&&ex.documentID===doc.id):undefined;
+    let resolved=local?.pageIndex??req.pageIndex;
+    if(req.sourceDocumentId && req.sourceDocumentId!==doc.id){
+      try { resolved=resolveSourcePage(doc,req.pageIndex,req.sourceDocumentId,local,page); }
+      catch(reason){appliedJump.current=req.nonce;report(reason);return;}
+    }else if(explicitId&&!local){
+      const occurrences=doc.virtualPDF?.pages??[];
+      const candidates=occurrences.flatMap((p,i)=>p.sourceExcerptIds?.includes(explicitId)?[i]:[]);
+      resolved=candidates.includes(req.pageIndex)?req.pageIndex:candidates.includes(page)?page:candidates[0]??req.pageIndex;
+    }
+    if(!Number.isInteger(resolved)||resolved<0||resolved>=count)return;
+    appliedJump.current=req.nonce;
+    go(resolved);
+    showSource(resolved,local?.rects.length?local.rects:req.rects??[],req.nonce,explicitId,local?.mediaRange??req.mediaRange,local?.colorIndex);
+  },[props.jumpRequest?.nonce,contentReady,loaded,count,error]);
   useLayoutEffect(()=>{
     if(anchor.current){port.current?.querySelector('[data-reader-sheet="'+page+'"] #'+CSS.escape("reader-anchor-"+anchor.current))?.scrollIntoView({block:"nearest"});anchor.current=undefined;}
   },[page,epub,source]);
@@ -601,10 +618,11 @@ function ReaderSession(props:Props){
             let rendered=false,complete=true;
             if(doc.format==="pdf"&&count){
               if(!surfaces.length && sheet?.querySelector(".ar-fold-band")){
-                const physical=doc.filePath?undefined:doc.virtualPDF?.pages[page];
-                const ownerID=physical?.documentID??doc.id,index=physical?.pageIndex??page;
-                const [tile]=await Promise.all([api.renderPdfPage(ownerID,index,.5,useAexusStore.getState().theme),api.getPdfTextSpans(ownerID,index)]);
-                const proof=new Image();proof.src="data:image/png;base64,"+tile.pngBase64;await proof.decode();
+                const {sourceId,sourcePage}=pdfPageSource(record,page);
+                const [tile]=await Promise.all([api.renderPdfPage(sourceId,sourcePage,.5,useAexusStore.getState().theme),api.getPdfPageText(sourceId,sourcePage)]);
+                const proof=new Image(),lease=acquirePdfTileUrl(tile);
+                try { proof.src=lease.url;await proof.decode(); }
+                finally { lease.release(); }
               }else{
                 complete=surfaces.length>0&&surfaces.every(surface=>{
                   if(surface.dataset.tileGeneration===String(generation)&&surface.dataset.tileError)throw new Error(surface.dataset.tileError);
@@ -662,7 +680,9 @@ function ReaderSession(props:Props){
         if(!result.viewport)throw new Error("Source page did not render");check();
         const sheet=port.current?.querySelector<HTMLElement>('[data-reader-sheet="'+destination+'"]');
         const surface=sheet?.querySelector<HTMLElement>(".ar-reader-page");
-        const sameSource=excerpt&&(excerpt.documentID===doc.id?destination===excerpt.pageIndex:doc.virtualPDF?.pages[destination]?.pageIndex===excerpt.pageIndex);
+        const mapped=doc.virtualPDF?.pages[destination];
+        const sameSource=excerpt&&(excerpt.documentID===doc.id?destination===excerpt.pageIndex:
+          mapped?.documentID===excerpt.documentID&&mapped.pageIndex===excerpt.pageIndex);
         const rects=sameSource&&excerpt?excerpt.rects:[];
         let rect=explicit??joinedSourceRects(rects);
         if(!explicit&&sameSource&&excerpt&&surface&&["epub","markdown"].includes(doc.format))rect=joinedSourceRects(projectQuotes(surface,[excerpt]).get(excerpt.id)??[])??rect;
@@ -674,7 +694,7 @@ function ReaderSession(props:Props){
           rect={x:.12,y:(1-h)/2,width:.76,height:h,isNormalized:true};
         }
         const range=sameSource?excerpt?.mediaRange:null,nonce=performance.now();
-        showSource(destination,rect?[rect]:[],nonce,excerptID,range,excerpt?.colorIndex);
+        showSource(destination,rect?[rect]:[],nonce,excerptID,range,excerpt?.colorIndex,false);
         if(range && media.current){
           while(media.current.seeking || Math.abs(media.current.currentTime-range.startMs/1000)>.15){check();await readerFrame(req.signal,deadline);}
         }
@@ -1044,7 +1064,7 @@ function ReaderSession(props:Props){
       onNote={openNote} onError={report} imageUrl={doc.format==="image"?source:undefined}
       focus={focus?.page===p?focus:undefined} activePage={p===page} continuous={mode==="continuous" && (doc.format==="pdf" || doc.format==="epub")} onView={v=>{if(!port.current?.offsetWidth)return;if(!continuousSpread)go(v,false);else if(Math.floor(v/2)!==Math.floor(page/2))go(v-v%2,false);}}
       onExpand={id=>folds.preview(id,false)}>
-      {(doc.format==="markdown"||doc.format==="epub") && <ReaderArticle source={doc.format==="markdown"?source:epub?.chapters[p]?.html||epub?.chapters[p]?.plainText||""}
+      {(doc.format==="markdown"||doc.format==="epub") && <ReaderArticle smartCrop={doc.format==="epub"&&doc.smartCropEnabled} source={doc.format==="markdown"?source:epub?.chapters[p]?.html||epub?.chapters[p]?.plainText||""}
         markdown={doc.format==="markdown"} fontSize={textSize*zoom} lineHeight={leading}
         family={settings["reader.epub-font"]??settings["reader.epub_font"]??"system"}
         margin={Number(settings["reader.epub-margin"]??settings["reader.epub_margin"]??52)}
@@ -1277,7 +1297,10 @@ function ReaderSession(props:Props){
         <button onClick={bookmark}><Bookmark size={14}/>{doc.bookmarks.includes(page)?t("移除书签","Remove bookmark"):t("添加书签","Add bookmark")}</button>
         <button onClick={()=>setMenu("pen")}><Layers size={14}/>{t("画笔及图层","Pen and layers")}</button>
     </div>}
-    {menu==="pen" && <ReaderPenBox canUndo={inkHistory.canUndo} undo={()=>void inkHistory.undo()} tool={toolMode} tools={supportedReaderTools(doc.format)} color={color} onTool={props.onToolChange} onColor={props.onSelectColor} close={()=>setMenu(null)} layers={layerControls} studyRules={currentStudy&&<>{(["autoAddToMindMap","autoInsertAsChild","autoOcr"] as const).map((key,i)=><label key={key}><input type="checkbox" checked={currentStudy[key]} onChange={()=>void updateStudy(study,latest=>({[key]:!latest[key]})).then(()=>useAexusStore.getState().refreshLibrary()).catch(report)}/>{t(["自动加入脑图","插入为子主题","自动识别选区文字"][i],["Add to mind map","Insert as child","Recognize selected text"][i])}</label>)}{props.getFocusedTopicId&&<label><input type="checkbox" checked={settings["excerpt.bind-ink-to-card"]==="true"} onChange={e=>void setSetting("excerpt.bind-ink-to-card",String(e.target.checked))}/>{t("手写笔迹绑定焦点卡片","Link ink to focused card")}</label>}</>}/>}
+    {menu==="pen" && <ReaderPenBox doc={doc} page={page} canUndo={inkHistory.canUndo} undo={()=>void inkHistory.undo()}
+      tool={toolMode} tools={supportedReaderTools(doc.format)} color={color} onTool={props.onToolChange} onColor={props.onSelectColor}
+      close={()=>setMenu(null)} layers={layerControls} studyRules={currentStudy} bindInk={!!props.getFocusedTopicId}
+      toggleRule={key=>void updateStudy(study,latest=>({[key]:!latest[key]})).then(()=>useAexusStore.getState().refreshLibrary()).catch(report)}/>}
     {error && <div role="alert" className="ar-reader-error"><span>{error}</span><button onClick={()=>{setError("");setReload(n=>n+1);}}>{t("重试","Retry")}</button><button onClick={()=>setError("")} title={t("关闭","Close")}><X size={12}/></button></div>}
     {organizer?.tab && <ReaderOrganizerContent host={organizer} doc={doc} study={study} scope={tocScope}
       tab={organizer.tab} toc={toc} ink={ink} excerpts={excerpts} recalling={settings["excerpt.recall-mask"]==="true"}
@@ -1323,7 +1346,7 @@ function ReaderSession(props:Props){
           {paperPages.map(renderPage)}
         </PdfPageTransition>}
       </div>
-      {doc.format==="pdf" && <PdfScrollbars port={port} documentId={doc.id}/>}
+      {(doc.format==="pdf" || doc.format==="epub"&&!epubSpread) && <PdfScrollbars port={port} documentId={doc.id}/>}
       {doc.format==="pdf" && previewedFolds.length>0 && <ReaderPDFFoldEdges scopeKey={foldScope} pageCount={count} previews={previewedFolds} port={port}
         busy={busy||excerptPending||inkHistory.pending||virtual!==null||fold?.scope===foldScope||textbox!==null} prepare={prepareFoldEdge} onError={report}/>}
       </div>

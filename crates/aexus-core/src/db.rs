@@ -6,6 +6,8 @@ mod library_study_edit;
 pub use library_study_edit::{CreateStudySetInput, StudyDocumentSelectionChange};
 mod reader_index;
 mod review_schedule;
+#[cfg(test)]
+mod review_consistency_tests;
 pub use reader_index::IndexedReaderPage;
 mod study;
 mod graph_history;
@@ -125,6 +127,26 @@ impl AexusDatabase {
         })
     }
 
+    /// Take a single WAL snapshot for analytics. Keep history for deleted cards,
+    /// but apply the same study visibility to both halves of the result.
+    pub fn review_stats_snapshot(
+        &self, study_set_id: Option<&str>,
+    ) -> Result<(Vec<Flashcard>, Vec<ReviewLog>)> {
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let cards = filtered_payloads(&tx,
+                "SELECT f.payload_json FROM flashcards f LEFT JOIN study_sets s ON s.id=f.study_set_id
+                 WHERE COALESCE(s.is_trashed,0)=0",
+                &[("f.study_set_id = ?", optional(&study_set_id))], "")?;
+            let logs = filtered_payloads(&tx,
+                "SELECT l.payload_json FROM review_logs l LEFT JOIN study_sets s ON s.id=l.study_set_id
+                 WHERE COALESCE(s.is_trashed,0)=0",
+                &[("l.study_set_id = ?", optional(&study_set_id))], " ORDER BY l.reviewed_at DESC")?;
+            tx.commit()?;
+            Ok((cards, logs))
+        })
+    }
+
     pub fn rate_flashcard(
         &self,
         card_id: &str,
@@ -146,7 +168,12 @@ impl AexusDatabase {
             write_card(conn, &preview.updated_card)?;
             write_log(conn, &preview.review_log)?;
             conn.execute(
-                "INSERT INTO review_undo (log_id, card_id, before_json, after_json) VALUES (?1, ?2, ?3, ?4)",
+                // Preserve the actual stored log without duplicating IDs that
+                // cloze regrouping and archive import intentionally remap.
+                "INSERT INTO review_undo (log_id, card_id, before_json, after_json)
+                 VALUES (?1, ?2, ?3, json_set(?4, '$._reviewLog', json_remove(
+                    (SELECT payload_json FROM review_logs WHERE id=?1), '$.id', '$.cardID', '$.studySetID'
+                 )))",
                 params![preview.review_log.id, card.id, serde_json::to_string(&card)?, serde_json::to_string(&preview.updated_card)?],
             )?;
             Ok(preview)
@@ -182,18 +209,37 @@ impl AexusDatabase {
 
     pub fn undo_flashcard_rating(&self, log_id: &str) -> Result<Flashcard> {
         self.with_transaction(|conn| {
-            let (card_id, before, after): (String, String, String) = conn.query_row(
-                "SELECT u.card_id, u.before_json, u.after_json FROM review_undo u
+            let (card_id, study, before, after, current, log) = conn.query_row(
+                "SELECT u.card_id, l.study_set_id, u.before_json, u.after_json, f.payload_json, l.payload_json
+                 FROM review_undo u
                  JOIN review_logs l ON l.id = u.log_id AND l.card_id = u.card_id
-                 WHERE u.log_id = ?1 AND NOT EXISTS (
-                   SELECT 1 FROM review_logs later WHERE later.card_id = l.card_id AND later.rowid > l.rowid
-                 )",
-                [log_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                 JOIN flashcards f ON f.id = u.card_id AND f.study_set_id = l.study_set_id
+                 WHERE u.log_id = ?1 AND l.reviewed_at = json_extract(l.payload_json,'$.reviewedAt')
+                   AND NOT EXISTS (
+                     SELECT 1 FROM review_logs later WHERE later.card_id = l.card_id AND later.rowid > l.rowid
+                   )",
+                [log_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)),
             ).optional()?.context("只能撤销这张卡片的最近一次评分")?;
-            let current: String = conn.query_row("SELECT payload_json FROM flashcards WHERE id = ?1", [&card_id], |r| r.get(0))?;
             let mut current: serde_json::Value = serde_json::from_str(&current)?;
             let before: serde_json::Value = serde_json::from_str(&before)?;
             let after: serde_json::Value = serde_json::from_str(&after)?;
+            let mut log: serde_json::Value = serde_json::from_str(&log)?;
+            for card in [&before, &after, &current] {
+                anyhow::ensure!(card["id"] == card_id && card["studySetID"] == study, "评分所属卡片或学习集已修改");
+            }
+            anyhow::ensure!(log["id"] == log_id && log["cardID"] == card_id && log["studySetID"] == study,
+                "评分记录归属已修改，无法撤销");
+            if let Some(expected) = after.get("_reviewLog") {
+                let fields = log.as_object_mut().context("评分记录格式错误")?;
+                for key in ["id", "cardID", "studySetID"] { fields.remove(key); }
+                anyhow::ensure!(*expected == log, "评分记录已修改，无法撤销");
+            } else {
+                // Earlier undo rows only stored the two card snapshots.
+                anyhow::ensure!(log["reviewedAt"] == after["lastReviewedAt"] && log["stateBefore"] == before["state"]
+                    && log["stabilityAfter"] == after["stability"] && log["difficultyAfter"] == after["difficulty"]
+                    && log["scheduledDays"] == after["scheduledDays"], "评分记录与排程不符，无法撤销");
+            }
             for key in ["state","stability","difficulty","elapsedDays","scheduledDays","reps","lapses",
                         "sm2EaseFactor","sm2Interval","dueAt","lastReviewedAt"] {
                 anyhow::ensure!(current[key] == after[key], "评分后排程已修改，无法撤销");

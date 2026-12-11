@@ -98,7 +98,7 @@ export const LiveCodeSplit = forwardRef<LiveCodeHandle, Props>(function LiveCode
       if (!(event.target instanceof Element) || !panel.current?.contains(event.target) || !event.target.closest(".lc-menu-anchor")) setMenu(null);
     };
     const escape = (event: globalThis.KeyboardEvent) => {
-      if (!ownsInput()) return;
+      if (!ownsInput() || event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") { event.stopPropagation(); setMenu(null); }
     };
     document.addEventListener("pointerdown", dismiss);

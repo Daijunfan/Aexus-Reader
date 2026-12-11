@@ -12,8 +12,8 @@ pub(super) fn unquote(s: &str) -> String {
 
 pub(super) fn mermaid_shape(topic: &Topic) -> String {
     let title = &topic.title;
-    let safe = if title.contains(['(', ')', '[', ']', '{', '}', '"', '\\', '\n'])
-        || title.starts_with("%%") { json_string(title) } else { title.to_owned() };
+    let safe = if title.is_empty() || title.trim() != title || title.contains(['(', ')', '[', ']', '{', '}', '"', '\\', '\n'])
+        || title.starts_with("%%") || title.contains('\r') { json_string(title) } else { title.to_owned() };
     match topic.style.shape.as_str() {
         "ellipse" | "circle" => format!("(({safe}))"),
         "cloud" => format!(")){safe}(("),

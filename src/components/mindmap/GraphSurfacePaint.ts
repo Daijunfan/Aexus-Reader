@@ -9,7 +9,7 @@ import type { GraphAnnotationHit } from "./GraphAnnotationHit";
 import { annotationSummaryFill, paintAnnotationArrow as arrow, paintAnnotationSelection, paintAnnotationSummaryLabel, traceAnnotationBoundary as boundaryPath, traceAnnotationSummary } from "./GraphAnnotationSelection";
 import { paintDropCue, type GraphSurfaceTransient } from "./GraphSurfaceTransient";
 import { imageCorners, placedImage, topicAttachment } from "./GraphSurfaceImages";
-import { collapseHandle, collapsePoint, compareTopicLayers, quickAddRect, intersects, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
+import { collapseHandle, collapsePoint, compareTopicLayers, quickAddRect, intersects, type buildIndex, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
 
 type Context = CanvasRenderingContext2D;
 import { boundaryLabelRect, labelFont, labelRect, relationshipAnchor, systemFont } from "./GraphSurfaceLabels";
@@ -17,6 +17,7 @@ export { relationshipAnchor } from "./GraphSurfaceLabels";
 
 export interface PaintOptions {
   transparentBackground?:boolean;
+  index?:ReturnType<typeof buildIndex>;
   searchOpacity?:ReadonlyMap<string,number>;dropCue?:GraphSurfaceTransient["cue"];ghostAlpha?:number;
   quickAdd?:boolean;hoverBadge?:BadgeKind|null;
   relationshipTarget?:string|null;
@@ -25,7 +26,7 @@ export interface PaintOptions {
   images?:ReadonlyMap<string,HTMLImageElement>;
   width:number; height:number; camera:Camera; viewport:Box; paper:string; ink:string; accent:string; dark:boolean; grid:boolean;
   selected:Set<string>; selectedAnnotation?:GraphAnnotationHit|null; editingAnnotation?:GraphAnnotationHit|null; hover:string|null; drop:string|null; editing:string|null; resize:boolean;
-  drag?:{id:string;at:Point}|null; marquee?:Box|null;
+  drag?:{id:string;at:Point;offset:Point}|null; marquee?:Box|null;
 }
 // Active CanvasTokens.Selection, expressed in CSS points before camera scaling.
 const selectionRing={outset:2.5,haloWidth:5.5,haloAlpha:.18,activeWidth:2,
@@ -503,15 +504,27 @@ export function paintScene(ctx:Context,sheet:Sheet,layout:SheetLayout|null,topic
   }
   if(o.selectedAnnotation)paintAnnotationSelection(ctx,o.selectedAnnotation,layout,sheet,topics,scale,o.accent,{paper:o.paper,ink:o.ink,dark:o.dark,editing:o.editingAnnotation});
   const callouts=calloutGeometry(layout),calloutPadding=6/scale;
-  const candidates=layout.nodes.filter(node=>{
+  // Never use the final spatial index for interpolated or retiring nodes.
+  // Callouts can be visible even when their owner is outside the viewport.
+  const area={x:o.viewport.x-calloutPadding,y:o.viewport.y-calloutPadding,
+    width:o.viewport.width+2*calloutPadding,height:o.viewport.height+2*calloutPadding};
+  const candidates=o.index ? o.index.inRect(o.viewport,24) : layout.nodes.filter(node=>{
     if(intersects({x:node.x-24,y:node.y-24,width:node.width+48,height:node.height+48},o.viewport))return true;
-    const callout=callouts.get(node.id);if(!callout)return false;
-    // Match paintCallout's screen-sized shadow/halo culling, even with an offscreen owner.
-    const b=callout.bounds;
-    return intersects({x:b.x-calloutPadding,y:b.y-calloutPadding,width:b.width+2*calloutPadding,height:b.height+2*calloutPadding},o.viewport);
+    const callout=callouts.get(node.id);
+    return !!callout&&intersects(callout.bounds,area);
   });
+  if(o.index&&callouts.size){
+    const visible=new Set(candidates);
+    for(const [id,callout] of callouts){
+      if(!intersects(callout.bounds,area))continue;
+      const owner=o.index.byId.get(id);
+      if(owner&&!visible.has(owner))candidates.push(owner);
+    }
+  }
   const phase=(node:LayoutNode)=>frameTransition(node)?.phase==="retiring"?0:frameTransition(node)?.phase==="entering"?1:2;
-  candidates.sort((a,b)=>phase(a)-phase(b)||(phase(a)===1?b.depth-a.depth:compareTopicLayers(a,b,o.selected,o.hover)));
+  const rank=o.index?.ranks;
+  candidates.sort((a,b)=>phase(a)-phase(b)||(phase(a)===1?b.depth-a.depth:compareTopicLayers(a,b,o.selected,o.hover))
+    ||(rank&&callouts.size?rank.get(a.id)!-rank.get(b.id)!:0));
   for(const node of candidates){
     const topic=topics.get(node.id);drawTopic(ctx,node,topic,sheet.globalFont??undefined,o);
     const callout=callouts.get(node.id);
@@ -524,8 +537,18 @@ export function paintScene(ctx:Context,sheet:Sheet,layout:SheetLayout|null,topic
   }
   if(o.dropCue)paintDropCue(ctx,o.dropCue,scale,o.accent);
   if(o.drag){
-    const n=layout.nodes.find(node=>node.id===o.drag?.id);
-    if(n){ctx.save();ctx.globalAlpha=o.ghostAlpha??.72;ctx.translate(o.drag.at.x-n.x+20/scale,o.drag.at.y-n.y+26/scale);drawTopic(ctx,n,topics.get(n.id),sheet.globalFont??undefined,o);drawTopicBadges(ctx,n,topics.get(n.id),o);ctx.restore();}
+    const n=o.index?.byId.get(o.drag.id)??layout.nodes.find(node=>node.id===o.drag?.id);
+    if(n){
+      // The painter uses world coordinates. Translate by the displacement
+      // from this frame's node origin, not by the absolute ghost origin.
+      const dx=o.drag.at.x-o.drag.offset.x-n.x,dy=o.drag.at.y-o.drag.offset.y-n.y;
+      ctx.save();
+      ctx.globalAlpha=o.ghostAlpha??.72;
+      ctx.translate(dx+20/scale,dy+26/scale);
+      drawTopic(ctx,n,topics.get(n.id),sheet.globalFont??undefined,o);
+      drawTopicBadges(ctx,n,topics.get(n.id),o);
+      ctx.restore();
+    }
   }
   if(o.marquee){const b=o.marquee;ctx.fillStyle=o.accent;ctx.globalAlpha=.12;ctx.fillRect(b.x,b.y,b.width,b.height);
     ctx.globalAlpha=.8;ctx.lineWidth=1/scale;ctx.strokeStyle=o.accent;ctx.strokeRect(b.x,b.y,b.width,b.height);}

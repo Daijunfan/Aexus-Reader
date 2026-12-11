@@ -20,9 +20,12 @@ export async function openWorkbook() {
   try {
     const path = await open({ multiple: false, directory: false,
       title: t("打开独立脑图", "Open mind map"), filters: [{ name: "XMind", extensions: ["xmind"] }] });
-    if (typeof path === "string") state.setRoute({kind: "workbook", path});
+    const current = useAexusStore.getState();
+    if (typeof path === "string" && current.route === state.route && current.dbPath === state.dbPath) {
+      current.setRoute({kind: "workbook", path});
+    }
   } catch (error) {
-    state.showToast(String(error));
+    if (useAexusStore.getState().route === state.route) state.showToast(String(error));
   } finally {
     choosingWorkbook = false;
   }
@@ -42,6 +45,11 @@ export function desktopCommand(id: string) {
   if (id === "search.omni" || id === "search.advanced") { state.setShowOmniSearch(true); return; }
   if (id === "help.shortcuts") { state.setShowShortcuts(!state.showShortcuts); return; }
   if (id === "review.start_all") { state.setRoute({kind: "review", studySetId: null}); return; }
+  if (id === "reader.preserve_image_colors") {
+    const key = "reader.preserve-image-colors";
+    void state.setSetting(key, String(state.settings[key] === "false"));
+    return;
+  }
   if (id.startsWith("theme.")) {
     const key = id.slice(6);
     try {
@@ -82,6 +90,10 @@ export function nativeMenuCommandAllowed(id: string) {
 
 export function nativeAccelerator(id: string) {
   const state = useAexusStore.getState();
+  if (state.route.kind === "study" && (id === "search.omni" || id === "search.advanced")) {
+    const focus = menuFocusContext();
+    if (focus.editing && !focus.modal) return false;
+  }
   if (state.platform === "windows") {
     const focus = menuFocusContext();
     if (id === "review.sync_current" && focus.editing) return false;
@@ -109,7 +121,12 @@ export function keyCommand(event: KeyboardEvent): string | undefined {
   const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   if (!mod || hasModalFocus()) return;
   const key = event.key.toLowerCase();
-  // Only these native-menu actions fall back through an unconsumed Windows text key.
+  // Study search also works inside an editor, where native accelerators are suspended.
+  if (route.kind === "study" && !event.altKey) {
+    if (!event.shiftKey && key === "k") return "search.omni";
+    if (event.shiftKey && key === "f") return "search.advanced";
+  }
+  // Additional native-menu actions fall back through an unconsumed Windows text key.
   if (platform === "windows" && !event.altKey) {
     if (!event.shiftKey && key === "/") return "help.shortcuts";
     if (event.shiftKey && key === "r" && targetStudyID()) return "review.sync_current";

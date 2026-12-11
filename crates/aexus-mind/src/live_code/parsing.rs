@@ -5,12 +5,12 @@ mod clipboard_inline;
 #[path = "parsing/clipboard_mermaid.rs"]
 mod clipboard_mermaid;
 
-use super::reconciliation::identity_validator;
+use super::reconciliation::identity_resolver;
 use super::syntax::{parse_mermaid_node_text, unquote};
 use super::{LiveCodeFormat, LiveCodeResult};
 use crate::model::{Sheet, Skeleton, TaskInfo, Topic, Workbook};
 use regex::Regex;
-use std::{collections::HashSet, sync::OnceLock};
+use std::sync::OnceLock;
 
 // Reserve rank space for indented list items beneath each Markdown heading.
 const HEADING_RANK_STRIDE: usize = 1024;
@@ -149,7 +149,7 @@ pub(crate) fn parse_markdown_roots(code: &str) -> Vec<Topic> {
 fn parse_markdown_tree(code: &str, base: Option<&Sheet>, forest: bool) -> LiveCodeResult {
     let mut warnings = Vec::new();
     let mut sheet = editing_sheet(base);
-    let mut valid_id = identity_validator(base);
+    let mut resolve_id = identity_resolver(base);
 
     let lines: Vec<&str> = code.lines().collect();
     let mut idx = 0usize;
@@ -185,10 +185,13 @@ fn parse_markdown_tree(code: &str, base: Option<&Sheet>, forest: bool) -> LiveCo
     // Stack of (depth_rank, path_indices_from_root)
     let mut stack: Vec<(usize, Vec<usize>)> = Vec::new();
     let mut last_path: Option<Vec<usize>> = None;
-    let mut written_notes = HashSet::new();
+    // Notes can only attach to the latest topic. Separate empty lines without
+    // cloning and hashing every topic ID or merging duplicate pasted hints.
+    let mut written_notes = false;
 
-    fn append_note(target:&mut Topic, written:&mut HashSet<String>, line:&str) {
-        if !written.insert(target.id.clone()) { target.notes.push('\n'); }
+    fn append_note(target:&mut Topic, written:&mut bool, line:&str) {
+        if *written { target.notes.push('\n'); }
+        *written = true;
         target.notes.push_str(line);
     }
     fn append_callout(target: &mut Topic, line: &str) {
@@ -220,16 +223,18 @@ fn parse_markdown_tree(code: &str, base: Option<&Sheet>, forest: bool) -> LiveCo
             }
         }
         if let Some(target) = last_path.as_deref().and_then(|p| topic_at_path_mut(&mut sheet.root,p)) {
-            if fence.is_some() || ((!forest || math_lines.is_none())
+            if fence.is_some() || (math_lines.is_none()
                 && (trimmed.starts_with("~~~") || trimmed.starts_with("```"))) {
-                let note = if forest {
-                    if fence.as_ref().is_none_or(|delimiter| trimmed.starts_with(delimiter)) { trimmed } else { raw }
-                } else { raw.trim_start() };
-                append_note(target,&mut written_notes,note);
+                let closes = fence.as_deref().is_some_and(|delimiter| {
+                    trimmed.starts_with(delimiter) && (forest ||
+                        trimmed.bytes().all(|b| b == delimiter.as_bytes()[0]))
+                });
+                let note = if fence.is_none() || closes { trimmed } else { raw };
+                append_note(target, &mut written_notes, note);
                 in_callout = false;
-                if let Some(delimiter) = &fence {
-                    if (forest && trimmed.starts_with(delimiter)) || trimmed == delimiter { fence = None; }
-                } else {
+                if closes {
+                    fence = None;
+                } else if fence.is_none() {
                     let mark = if trimmed.starts_with("```") { '`' } else { '~' };
                     fence = Some(if forest { mark.to_string().repeat(3) }
                         else { trimmed.chars().take_while(|c| *c == mark).collect() });
@@ -343,8 +348,11 @@ fn parse_markdown_tree(code: &str, base: Option<&Sheet>, forest: bool) -> LiveCo
             topic.task = task;
             topic
         };
-        if let Some((_,id)) = hint {
-            if valid_id(&id) { topic.id = id; }
+        written_notes = false;
+        if root_set {
+            if let Some(id) = hint.and_then(|(_, id)| resolve_id(&id)) {
+                topic.id = id;
+            }
         }
         if !root_set && !forest {
             sheet.root = topic;
@@ -399,11 +407,11 @@ fn parse_title_meta(raw: &str, label_re: Option<&Regex>) -> (String, Vec<String>
         s = rest.trim();
     }
 
-    if let Some((title, meta)) = s.rsplit_once(" @task") {
-        if let Ok(parsed) = serde_json::from_str::<TaskInfo>(meta) {
-            task = Some(parsed);
-            s = title.trim_end();
-        }
+    if let Some((title, parsed)) = s.rmatch_indices(" @task").find_map(|(at, key)| {
+        serde_json::from_str::<TaskInfo>(&s[at + key.len()..]).ok().map(|info| (&s[..at], info))
+    }) {
+        task = Some(parsed);
+        s = title.trim_end();
     } else if let Some((title, block)) = s.strip_suffix(']').and_then(|v| v.rsplit_once(" [")) {
         let mut fields = block.split(',').map(str::trim);
         if let Some(progress) = fields.next().and_then(|v| v.strip_suffix('%')?.parse::<i64>().ok()) {
@@ -417,10 +425,10 @@ fn parse_title_meta(raw: &str, label_re: Option<&Regex>) -> (String, Vec<String>
             s = title.trim_end();
         }
     }
-    if let Some((title, labels)) = s.rsplit_once(" @labels") {
-        if let Ok(labels) = serde_json::from_str::<Vec<String>>(labels) {
-            return (unquote(title.trim_end()), labels, task);
-        }
+    if let Some((title, labels)) = s.rmatch_indices(" @labels").find_map(|(at, key)| {
+        serde_json::from_str::<Vec<String>>(&s[at + key.len()..]).ok().map(|labels| (&s[..at], labels))
+    }) {
+        return (unquote(title.trim_end()), labels, task);
     }
     if let Some(caps) = label_re.and_then(|regex| regex.captures(s)) {
         let title = caps.get(1).map(|m| m.as_str().trim()).unwrap_or(s);
@@ -451,16 +459,19 @@ pub(crate) fn parse_mermaid_roots(code: &str) -> (Vec<Topic>, Option<String>) {
 fn parse_mermaid_tree(code: &str, base: Option<&Sheet>, forest: bool) -> LiveCodeResult {
     let mut warnings = Vec::new();
     let mut sheet = editing_sheet(base);
-    let mut valid_id = identity_validator(base);
+    let mut resolve_id = identity_resolver(base);
 
     let mut in_mindmap = false;
     let mut next_id: Option<String> = None;
     let mut root_indent: Option<usize> = None;
     let mut stack: Vec<(usize, Vec<usize>)> = Vec::new();
 
-    for raw in code.lines() {
+    for raw in code.trim_start_matches('\u{feff}').lines() {
         let trimmed = raw.trim();
-        if trimmed.is_empty() || (!forest && trimmed.starts_with("```")) {
+        if !forest && in_mindmap && trimmed.starts_with("```") {
+            break;
+        }
+        if trimmed.is_empty() {
             continue;
         }
         if let Some(comment) = trimmed.strip_prefix("%%") {
@@ -481,31 +492,35 @@ fn parse_mermaid_tree(code: &str, base: Option<&Sheet>, forest: bool) -> LiveCod
             continue;
         }
 
-        if forest && trimmed.starts_with(":::") { continue; }
-        if forest {
-            if let Some(specification) = trimmed.strip_prefix("::icon(").and_then(|value| value.strip_suffix(')')) {
-                if let Some(marker) = clipboard_mermaid::marker(specification) {
-                    if let Some((_, path)) = stack.last() {
-                        if let Some(target) = topic_at_path_mut(&mut sheet.root, path) {
-                            if !target.markers.iter().any(|value| value == marker) { target.markers.push(marker.into()); }
-                        }
+        if trimmed.starts_with(":::") { continue; }
+        if let Some(specification) = trimmed.strip_prefix("::icon(").and_then(|s| s.strip_suffix(')')) {
+            if let Some(marker) = clipboard_mermaid::marker(specification) {
+                if let Some((_, path)) = stack.last() {
+                    if let Some(target) = topic_at_path_mut(&mut sheet.root, path) {
+                        if !target.markers.iter().any(|value| value == marker) { target.markers.push(marker.into()); }
                     }
                 }
-                continue;
             }
+            continue;
         }
-        let indent = if forest {
-            raw.chars().take_while(|c| matches!(*c, ' ' | '\t'))
-                .map(|c| if c == '\t' { TAB_INDENT_WIDTH } else { 1 }).sum()
-        } else { raw.len() - raw.trim_start_matches([' ', '\t']).len() };
+        let indent: usize = raw.chars().take_while(|c| matches!(*c, ' ' | '\t'))
+            .map(|c| if c == '\t' { TAB_INDENT_WIDTH } else { 1 }).sum();
         let (title, shape, markers) = if forest { clipboard_mermaid::node(trimmed) } else {
-            let (title, shape) = parse_mermaid_node_text(trimmed);
-            (title, shape, Vec::new())
+            let inline = trimmed.rsplit_once("::icon(").and_then(|(node, tail)| {
+                let spec = tail.strip_suffix(')')?;
+                if spec.contains(['(', ')', '"']) { return None; }
+                Some((node.trim_end(), clipboard_mermaid::marker(spec)))
+            });
+            let (node, marker) = inline.unwrap_or((trimmed, None));
+            let (title, shape) = parse_mermaid_node_text(node);
+            (title, shape, marker.into_iter().map(str::to_owned).collect())
         };
         if forest && title.is_empty() { continue; }
         if root_indent.is_none() {
             root_indent = Some(indent);
             if !forest {
+                next_id = None;
+                sheet.root.markers = markers;
                 sheet.root.title = title;
                 sheet.root.style.shape = shape;
                 stack.push((indent, Vec::new()));
@@ -518,8 +533,8 @@ fn parse_mermaid_tree(code: &str, base: Option<&Sheet>, forest: bool) -> LiveCod
         }
         let parent_path = stack.last().map_or(&[][..], |(_, path)| path.as_slice());
         let mut t = Topic::new(title);
-        if let Some(id) = next_id.take() {
-            if valid_id(&id) { t.id = id; }
+        if let Some(id) = next_id.take().and_then(|id| resolve_id(&id)) {
+            t.id = id;
         }
         t.style.shape = shape;
         t.markers = markers;

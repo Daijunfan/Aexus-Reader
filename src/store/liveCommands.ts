@@ -111,8 +111,16 @@ function openedDestination(req: LiveRequest): AppRoute {
   return state.route;
 }
 
+function checkWorkspace(req: LiveRequest, expected: AppRoute, dbPath: string) {
+  const state = useAexusStore.getState();
+  if (req.signal?.aborted || !state.ready || state.dbPath !== dbPath || state.route !== expected) {
+    throw new Error("Workspace navigation changed");
+  }
+  return state;
+}
+
 async function changeRoute(destination: AppRoute, req: LiveRequest) {
-  const origin = useAexusStore.getState().route;
+  const { route: origin, dbPath } = useAexusStore.getState();
   if (destination !== origin) {
     if (req.command !== "app.snapshot-prepare") guardLiveDeparture(req,origin);
     await new Promise<void>((resolve, reject) => {
@@ -128,12 +136,14 @@ async function changeRoute(destination: AppRoute, req: LiveRequest) {
       });
     });
   }
-  if (req.signal?.aborted || useAexusStore.getState().route !== destination) throw new Error("Workspace navigation changed");
+  checkWorkspace(req, destination, dbPath);
 }
 
 async function openWorkspace(req: LiveRequest) {
+  const { dbPath } = useAexusStore.getState();
   const destination = openedDestination(req);
   await changeRoute(destination, req);
+  checkWorkspace(req, destination, dbPath);
   if (destination.kind === "library" && req.args.section) {
     useAexusStore.getState().setActiveFolderId(null);
     await waitForLiveValue(() => {
@@ -144,12 +154,15 @@ async function openWorkspace(req: LiveRequest) {
         !shelf.dataset.libraryFolder && !shelf.dataset.libraryTag ? true : null;
     }, req.signal);
   }
+  checkWorkspace(req, destination, dbPath);
   const status = activeStatus();
   if (destination.kind === "document" || (destination.kind === "study" && destination.initialPage !== undefined)) {
     const args = destination.initialPage !== undefined ? {value:String(destination.initialPage)} : {};
     const result = fromOwner({...req, args:args as Record<string,string>, command:destination.initialPage !== undefined ? "reader.page" : "reader.viewport"});
     if (result === undefined) throw new Error("The destination reader has not mounted");
-    return {...status, ...await result};
+    const receipt = await result;
+    checkWorkspace(req, destination, dbPath);
+    return {...status, ...receipt};
   }
   return status;
 }
@@ -167,9 +180,27 @@ async function applyTheme(req: LiveRequest): Promise<LiveResult> {
 async function searchWorkspace(req: LiveRequest) {
   if (!req.args.query?.trim()) throw new Error("Search requires a non-empty query");
   if (document.querySelector('dialog[open]:not(.ax-search),[aria-modal="true"]:not(.ax-search)')) throw new Error("Another dialog owns the workspace");
-  useAexusStore.getState().setShowOmniSearch(true);
-  await waitForLiveValue(() => document.querySelector<HTMLDialogElement>("dialog.ax-search[open]")?.getClientRects().length || null, req.signal);
-  return requireOwner({...req,command:"search.apply"});
+  const { route, dbPath, setShowOmniSearch } = useAexusStore.getState();
+  setShowOmniSearch(true);
+  // A close and reopen between polls can produce a different dialog on the same route.
+  let closed = false;
+  const unsubscribe = useAexusStore.subscribe(state => {
+    if (!state.showOmniSearch || state.route !== route || state.dbPath !== dbPath) closed = true;
+  });
+  function currentDialog() {
+    if (!checkWorkspace(req, route, dbPath).showOmniSearch || closed) throw new Error("Search was closed");
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.ax-search[open]");
+    return dialog?.getClientRects().length ? dialog : null;
+  }
+  try {
+    const dialog = await waitForLiveValue(currentDialog, req.signal);
+    if (currentDialog() !== dialog) throw new Error("Search was replaced");
+    const result = await requireOwner({...req,command:"search.apply"});
+    if (currentDialog() !== dialog) throw new Error("Search was replaced");
+    return result;
+  } finally {
+    unsubscribe();
+  }
 }
 
 async function selectLibraryEntry(req: LiveRequest) {
@@ -200,14 +231,21 @@ async function reloadWorkspace(req: LiveRequest) {
   if (req.signal?.aborted || useAexusStore.getState().route !== start) throw new Error("The workspace changed during reload");
   // The mounted review owner already consumed and acknowledged its exact queued command.
   if (start.kind !== "review") window.dispatchEvent(new CustomEvent("aexus-workspace-reload"));
+  checkWorkspace(req, start, state.dbPath);
   const missing = getUnavailableWorkspaceRoute(start);
+  let expected = start;
   if (missing) {
     const next = missing.kind === "document" ? getStandaloneReaderTabIDs()[0] : undefined;
     const fallback: AppRoute = next ? {kind:"document",documentId:next}
       : {kind:"library",section:missing.kind === "document" ? "documents" : missing.kind === "review" ? "review" : "studySets"};
+    expected = fallback;
     await changeRoute(fallback,req);
   }
-  await waitForLiveValue(() => document.querySelector(workspaceSelectors[useAexusStore.getState().route.kind])?.getClientRects().length || null, req.signal);
+  await waitForLiveValue(() => {
+    checkWorkspace(req, expected, state.dbPath);
+    return isWorkspaceMounted(expected) && document.querySelector(workspaceSelectors[expected.kind])?.getClientRects().length ? true : null;
+  }, req.signal);
+  checkWorkspace(req, expected, state.dbPath);
   return {...owner,...activeStatus(), reloaded:true};
 }
 
@@ -218,6 +256,7 @@ export async function dispatchLiveCommand(request: LiveRequest): Promise<LiveRes
   const cmd = request.command;
   if (request.signal?.aborted) throw new Error("Live request expired");
   if (!isWorkspaceMounted(route)) await waitForLiveValue(() => isWorkspaceMounted(route) || null, request.signal);
+  checkWorkspace(request, route, state.dbPath);
   const readerAction = runReaderRouteAction(request, changeRoute, requireOwner, activeStatus);
   if (readerAction !== undefined) return readerAction;
   if (cmd === "app.open" || cmd === "open") return openWorkspace(request);
@@ -240,7 +279,11 @@ export async function dispatchLiveCommand(request: LiveRequest): Promise<LiveRes
     const info = activeStatus();
     for (const subcommand of ["inspect-window", "reader.viewport", "undo-status", "verify-linkage"]) {
       const owned = fromOwner({ ...request, command:subcommand });
-      if (owned !== undefined) Object.assign(info, await owned);
+      if (owned !== undefined) {
+        const result = await owned;
+        checkWorkspace(request, route, state.dbPath);
+        Object.assign(info, result);
+      }
     }
     if (!info.window) throw new Error("No active window is available for inspection");
     const vp = info.viewport as {documentID?:string;pageIndex?:number} | undefined;

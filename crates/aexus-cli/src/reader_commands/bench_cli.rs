@@ -90,6 +90,10 @@ fn components(db: &AexusDatabase, nodes: usize, queries: usize) -> Result<Value>
     let started = Instant::now();
     let layout = compute_sheet_layout(&sheet, false);
     let layout_ms = millis(started);
+    ensure!(
+        layout.nodes.len() == nodes && layout.topic_count == nodes,
+        "stress layout did not include all requested nodes"
+    );
     let mut spatial = Connection::open_in_memory()?;
     spatial.execute_batch("CREATE VIRTUAL TABLE frames USING rtree(id,x0,x1,y0,y1)")?;
     let tx = spatial.transaction()?;
@@ -106,20 +110,39 @@ fn components(db: &AexusDatabase, nodes: usize, queries: usize) -> Result<Value>
         }
     }
     tx.commit()?;
+    // Keep the cold field comparable with existing CLI reports. Release its geometry
+    // before sampling so even the largest fixture needs only one output at a time.
+    drop(layout);
+    let samples = (2_000_000 / nodes).clamp(20, 60);
+    let mut layouts = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        let start = Instant::now();
+        let frame = std::hint::black_box(compute_sheet_layout(&sheet, false));
+        layouts.push(millis(start));
+        ensure!(frame.nodes.len() == nodes, "layout sample lost nodes");
+    }
+    layouts.sort_by(f64::total_cmp);
+    let layout_p95 = percentile(&layouts, 0.95);
+
     let mut q = spatial
         .prepare("SELECT count(*) FROM frames WHERE x1>=0 AND x0<=1440 AND y1>=0 AND y0<=900")?;
-    let start = Instant::now();
+    let mut culls = [0.0; 120];
     let mut visible = 0i64;
-    for _ in 0..120 {
+    for elapsed in &mut culls {
+        let start = Instant::now();
         visible = std::hint::black_box(q.query_row([], |r| r.get(0))?);
+        *elapsed = millis(start);
     }
-    let cull = millis(start) / 120.0;
+    culls.sort_by(f64::total_cmp);
+    let cull_p95 = percentile(&culls, 0.95);
     let terms = ["Theorem", "R-Tree", "FSRS", "Chapter", "精读"];
+    let mut hits = 0usize;
     let mut times = Vec::with_capacity(queries);
     for i in 0..queries {
         let start = Instant::now();
-        std::hint::black_box(db.search_full_text(terms[i % terms.len()], 50)?);
+        let rows = std::hint::black_box(db.search_full_text(terms[i % terms.len()], 50)?);
         times.push(millis(start));
+        hits += usize::from(!rows.is_empty());
     }
     times.sort_by(f64::total_cmp);
     let card = Flashcard::new("bench", "bench", "Q", "Q", "A");
@@ -136,10 +159,36 @@ fn components(db: &AexusDatabase, nodes: usize, queries: usize) -> Result<Value>
         std::hint::black_box(scheduler.schedule(&card, ratings[i % 4], None, 0, now));
     }
     let fsrs = millis(start);
-    let p50 = percentile(&times, 0.5);
-    Ok(
-        json!({"targetFrameBudgetMs":8.33,"nodeCount":nodes,"layoutTreeRightMs":layout_ms,"viewportCullPerFrameMs":cull,"visibleNodesIn1440x900":visible,"ftsQueryP50Ms":p50,"ftsQueryP95Ms":percentile(&times,0.95),"fsrs1000CardsMs":fsrs,"passes120HzBudget":false,"passesComponentThresholds":cull<8.33 && p50<10.0,"fullFrameRenderingMeasured":false,"ftsQuerySampleCount":queries,"percentileMethod":"nearest-rank: ceil(p * samples)","timingScopes":{"layout":"one production tree layout","cull":"120 spatial-index viewport intersections; index construction excluded","fts":"sequential searches over five terms in selected database","fsrs":"1000 scheduler computations from the same card","unmeasured":"display/compositor frame pacing"}}),
-    )
+    let fts_p95 = percentile(&times, 0.95);
+    Ok(json!({
+        "targetFrameBudgetMs": 8.33,
+        "nodeCount": nodes,
+        "layoutTreeRightMs": layout_ms,
+        "layoutSampleCount": samples,
+        "layoutP50Ms": percentile(&layouts, 0.50),
+        "layoutP95Ms": layout_p95,
+        "layoutMaxMs": layouts.last(),
+        "viewportCullPerFrameMs": culls.iter().sum::<f64>() / culls.len() as f64,
+        "viewportCullP95Ms": cull_p95,
+        "visibleNodesIn1440x900": visible,
+        "ftsQueryP50Ms": percentile(&times, 0.50),
+        "ftsQueryP95Ms": fts_p95,
+        "ftsQueriesWithHits": hits,
+        "ftsQuerySampleCount": queries,
+        "fsrs1000CardsMs": fsrs,
+        "passes120HzBudget": false,
+        "fullFrameRenderingMeasured": false,
+        "passesComponentThresholds": layout_p95 < 8.3 && cull_p95 < 8.33
+            && visible > 0 && hits > 0 && fts_p95 < 10.0,
+        "percentileMethod": "nearest-rank: ceil(p * samples)",
+        "timingScopes": {
+            "layout": "layoutTreeRightMs is the first production tree layout. Percentiles use subsequent full layouts of the same synthetic tree, excluding result destruction.",
+            "cull": "120 stationary SQLite R-tree viewport counts, excluding index construction",
+            "fts": "Sequential searches over five terms in selected database, including misses. A run with no hits cannot pass.",
+            "fsrs": "1000 scheduler computations from the same card",
+            "unmeasured": "IPC, canvas rendering, display/compositor frame pacing"
+        }
+    }))
 }
 
 fn add_sources(topic: &mut Topic, doc: &str, pages: usize, ids: &mut Vec<String>) {
@@ -507,4 +556,28 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, args: Args) -> Result<()> {
     out.emit(&report, || {
         serde_json::to_string_pretty(&report).unwrap_or_default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn component_benchmark_distinguishes_cold_layout_and_empty_search() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = AexusDatabase::open(dir.path().join("empty.sqlite"))?;
+        let report = components(&db, 100, 5)?;
+        assert_eq!(report["nodeCount"], 100);
+        assert_eq!(report["layoutSampleCount"], 60);
+        assert!(report["layoutTreeRightMs"].is_number());
+        let p50 = report["layoutP50Ms"].as_f64().context("layout median")?;
+        let p95 = report["layoutP95Ms"].as_f64().context("layout P95")?;
+        let max = report["layoutMaxMs"].as_f64().context("layout maximum")?;
+        assert!(p50 <= p95 && p95 <= max);
+        assert_eq!(report["ftsQueriesWithHits"], 0);
+        assert_eq!(report["passesComponentThresholds"], false);
+        assert_eq!(report["passes120HzBudget"], false);
+        assert_eq!(report["fullFrameRenderingMeasured"], false);
+        Ok(())
+    }
 }

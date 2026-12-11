@@ -61,11 +61,11 @@ function anchorID(fragment?:string){
   if(!fragment)return undefined;
   try{return decodeURIComponent(fragment);}catch{return fragment;}
 }
-export function ReaderArticle({source,markdown,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,chapters,index,onNavigate}:{source:string;markdown:boolean;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void}){
+export function ReaderArticle({source,markdown,smartCrop=false,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,chapters,index,onNavigate}:{source:string;markdown:boolean;smartCrop?:boolean;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void}){
   const article=useRef<HTMLElement>(null);
   const html=useMemo(()=>articleHTML(source,markdown),[source,markdown]);
   const faces:Record<string,string>={system:"-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif",serif:"ui-serif,Georgia,serif",sans:"Helvetica Neue,Arial,sans-serif",rounded:"ui-rounded,system-ui,sans-serif",monospaced:"ui-monospace,SFMono-Regular,Consolas,monospace"};
-  const inset=Math.max(16,Math.min(100,margin??52));
+  const inset=Math.max(16,Math.min(smartCrop?26:100,margin??52));
   // TextKit's default 16 pt system font has an 18 pt line fragment before its
   // user line-spacing multiplier. Keep that baseline separate from CSS font size.
   const style={fontSize,lineHeight:markdown?lineHeight:lineHeight*1.125,fontFamily:faces[family]??faces.system,padding:markdown?(margin===undefined?undefined:inset):undefined,textAlign:justified?"justify":"start",

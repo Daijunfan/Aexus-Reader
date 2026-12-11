@@ -23,6 +23,9 @@ pub enum Route {
 #[serde(rename_all = "camelCase")]
 struct Context {
     route: Route,
+    #[serde(default)]
+    theme: aexus_core::models::ThemePreset,
+    preserve_image_colors: Option<bool>,
     has_map: bool,
     has_document: bool,
     editing: bool,
@@ -147,6 +150,12 @@ impl Context {
     }
 
     fn checked(&self, id: &str) -> bool {
+        if let Some(key) = id.strip_prefix("theme.") {
+            return key == self.theme.as_str();
+        }
+        if id == "reader.preserve_image_colors" {
+            return self.preserve_image_colors.unwrap_or(true);
+        }
         let orientation = match id {
             "study.split.leftMapRightDoc" => SplitOrientation::LeftMapRightDoc,
             "study.split.leftDocRightMap" => SplitOrientation::LeftDocRightMap,
@@ -277,13 +286,31 @@ pub fn set_menu_context<R: Runtime>(
 ) -> Result<(), String> {
     let state = app.state::<MenuContext>();
     let next: Context = crate::commands::json_arguments(&request, "需要菜单上下文 JSON")?;
-    {
-        let mut current = state.inner().0.lock().unwrap_or_else(|e| e.into_inner());
-        if *current == next { return Ok(()); }
-        *current = next;
-    }
+    // The frontend already deduplicates successful updates. Reapply even an
+    // identical context after a partial platform failure or a menu rebuild.
+    *state.inner().0.lock().unwrap_or_else(|e| e.into_inner()) = next;
     if let Some(menu) = app.menu() {
         apply_current(&menu).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aexus_core::models::ThemePreset;
+
+    #[test]
+    fn exactly_one_theme_is_checked_and_preserve_defaults_on() {
+        for &theme in ThemePreset::ALL {
+            let context = Context { theme, ..Context::default() };
+            for &other in ThemePreset::ALL {
+                assert_eq!(context.checked(&format!("theme.{}", other.as_str())), theme == other);
+            }
+            assert!(!context.checked("theme.cycle"));
+            assert!(context.checked("reader.preserve_image_colors"));
+        }
+        let context = Context { preserve_image_colors: Some(false), ..Context::default() };
+        assert!(!context.checked("reader.preserve_image_colors"));
+    }
 }

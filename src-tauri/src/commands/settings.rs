@@ -2,7 +2,7 @@ use super::{db_work, map_err, CmdResult};
 use crate::AppState;
 use aexus_core::preferences::PreferenceCatalog;
 use std::collections::HashMap;
-use tauri::State;
+use tauri::{Manager, State};
 
 #[tauri::command]
 pub async fn get_setting(state: State<'_, AppState>, key: String) -> CmdResult<Option<String>> {
@@ -23,10 +23,24 @@ pub async fn set_setting<R: tauri::Runtime>(
     let changes_language = preference_key.eq_ignore_ascii_case("language")
         || PreferenceCatalog::storage_key("language")
             .is_some_and(|alias| preference_key.eq_ignore_ascii_case(alias));
-    if changes_language {
-        crate::install_native_menu(&app, &validated).map_err(map_err)?;
-    }
-    db_work(state, move |db| PreferenceCatalog::set(db, &key, &validated).map_err(map_err)).await
+    let rebuild = changes_language && !app.try_state::<crate::presentation::HostWindowMode>()
+        .is_some_and(|mode| mode.headless);
+    db_work(state, move |db| {
+        if !rebuild {
+            return PreferenceCatalog::set(db, &key, &validated).map_err(map_err);
+        }
+        // Never hold a DB transaction while waiting for a platform menu.
+        let previous = PreferenceCatalog::get(db, "language").map_err(map_err)?
+            .unwrap_or_else(|| "zh-CN".into());
+        let saved = crate::install_native_menu(&app, &validated).map_err(map_err)
+            .and_then(|()| PreferenceCatalog::set(db, &key, &validated).map_err(map_err));
+        if let Err(reason) = &saved {
+            if let Err(restore) = crate::install_native_menu(&app, &previous) {
+                return Err(format!("{reason} (menu restore failed: {restore})"));
+            }
+        }
+        saved
+    }).await
 }
 
 #[tauri::command]

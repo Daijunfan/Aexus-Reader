@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText } from "lucide-react";
 import type { AexusDocument, ThemePreset } from "../../types/aexus";
 import { api } from "../../api/tauri";
+import { usePdfTileUrl } from "../../api/pdfRaster";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useResource } from "../common/useResource";
 import { pdfPageSource } from "./pdfSelectionLines";
@@ -28,12 +29,12 @@ function VisibleThumbnail({doc,page,themeOverride}:ThumbnailProps){
   const appTheme=useAexusStore(s=>s.theme),db=useAexusStore(s=>s.dbPath);
   const theme=themeOverride??appTheme;
   const preserve=useAexusStore(s=>s.settings["reader.preserve-image-colors"]!=="false");
-  const load=useMemo(()=>{
-    const {sourceId,sourcePage}=pdfPageSource(doc,page);
-    return ()=>api.renderPdfPage(sourceId,sourcePage,.35,theme,true);
-  },[doc,page,theme,db,preserve]);
+  const {sourceId,sourcePage}=pdfPageSource(doc,page);
+  const load=useMemo(()=>()=>api.renderPdfPage(sourceId,sourcePage,.35,theme,true),
+    [doc.id,doc.filePath,doc.fileSize,doc.virtualPDF?.pages[page]?.id,sourceId,sourcePage,theme,db,preserve]);
   const result=useResource(load);
-  return result?.data?<img alt="" src={"data:image/png;base64,"+result.data.pngBase64} onLoad={e=>{
+  const url=usePdfTileUrl(result?.data);
+  return url?<img alt="" src={url} onLoad={e=>{
     const img=e.currentTarget,slot=img.parentElement;
     // Keep the scroll rail steady after releasing a portrait or landscape thumbnail.
     if(slot?.parentElement?.classList.contains("ar-nav-thumb"))slot.style.minHeight=62*img.naturalHeight/img.naturalWidth+"px";

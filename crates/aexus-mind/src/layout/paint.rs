@@ -37,7 +37,7 @@ fn luminance(rgb: [u8; 3]) -> f64 {
     relative_luminance(rgb.map(|channel| f64::from(channel) / 255.0))
 }
 
-fn readable_ink(fill: &str, preferred: &str, preserve_preferred: bool) -> String {
+pub(super) fn readable_ink(fill: &str, preferred: &str, preserve_preferred: bool) -> String {
     let Some(background) = rgb(fill).map(luminance) else {
         return preferred.to_owned();
     };
@@ -75,6 +75,7 @@ pub(super) enum PaintTarget {
 
 pub(super) fn render_node(
     n: &Node<'_>, sheet: &Sheet, canvas: &ResolvedCanvas, target: &PaintTarget, default_branch: &str,
+    paper_ink: &str,
 ) -> LayoutNode {
     let t = n.topic;
     let s = &t.style;
@@ -149,7 +150,11 @@ pub(super) fn render_node(
         } else {
             !plain && (s.fill.is_some() || solid_main)
         };
-        readable_ink(&backdrop, preferred, !contrast_fill)
+        if !contrast_fill && backdrop.as_ref() == paper && preferred == ink {
+            paper_ink.to_owned()
+        } else {
+            readable_ink(&backdrop, preferred, !contrast_fill)
+        }
     });
     let (image_rect, text_content_rect) = n
         .image

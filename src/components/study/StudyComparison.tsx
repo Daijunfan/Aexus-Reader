@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { Columns2, X } from "lucide-react";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -8,8 +8,8 @@ import { ReaderComparisonContext } from "../reader/readerComparison";
 import "./StudyComparison.css";
 
 function candidates(study:StudySet,documents:AexusDocument[],primaryID:string) {
-  return study.documentIDs.map(id=>documents.find(d=>d.id===id && !d.isTrashed && d.id!==primaryID))
-    .filter((d):d is AexusDocument=>!!d);
+  const indexed = new Map(documents.filter(d=>!d.isTrashed && d.id!==primaryID).map(d=>[d.id,d]));
+  return study.documentIDs.map(id=>indexed.get(id)).filter((d):d is AexusDocument=>!!d);
 }
 
 /** Native comparison gives an attached notebook pair priority over the next mounted document. */
@@ -28,7 +28,7 @@ interface Props {
   committedExcerpts?:ReadonlyMap<string,Excerpt>;
   mapBindings:Pick<ComponentProps<typeof DocumentReaderPane>,"autoAddToMindMap"|"beforeCreateExcerpt"|"getFocusedTopicId"|"getInsertionTarget"|"targetParentTopicId"|"sheetIndex"|"onImportTOC">;
   onNavigateTopic:(documentID:string,nodeID:string,edit?:boolean,ownsSelection?:()=>boolean)=>void|Promise<void>;
-  children:ReactNode;
+  children:(initialPage?:number)=>ReactNode;
 }
 
 export function StudyComparison({study,documents,primary,referenceID,onReferenceChange,tool,color,
@@ -36,34 +36,44 @@ export function StudyComparison({study,documents,primary,referenceID,onReference
   const t=useText(),immersive=useAexusStore(s=>s.settings["reader.immersive"]==="true");
   const [ratio,setRatio]=useState(.5);
   const host=useRef<HTMLDivElement>(null),drag=useRef<number|null>(null);
-  const available=candidates(study,documents,primary.id),reference=available.find(d=>d.id===referenceID);
+  const available=useMemo(()=>candidates(study,documents,primary.id),[study,documents,primary.id]);
+  const reference=available.find(d=>d.id===referenceID);
   const allowed=reference?supportedReaderTools(reference.format):[];
   const pair=study.attachedNotebooks?.find(item=>reference && (
     (item.sourceDocumentID===primary.id && item.notebookDocumentID===reference.id) ||
     (item.notebookDocumentID===primary.id && item.sourceDocumentID===reference.id)));
   const pairKey=pair ? [study.id,primary.id,reference!.id,pair.pageOffset].join("/") : "";
   // Keep the actual visible positions when either pane becomes the primary tab.
-  const [positions,setPositions]=useState<Record<string,number>>({});
+  // Independent readers already own their page state. Record page changes without
+  // rendering both panes, then use that position only when a reader is remounted.
+  const positions=useRef(new Map<string,number>());
+  const [,syncPair]=useState(0);
   const primaryCount=primary.virtualPDF?.pages.length??primary.pageCount;
   const referenceCount=reference?.virtualPDF?.pages.length??reference?.pageCount??0;
-  const primaryPage=Math.max(0,Math.min(primaryCount-1,positions[primary.id]??primary.currentPage));
+  const primaryPage=Math.max(0,Math.min(primaryCount-1,positions.current.get(primary.id)??primary.currentPage));
   const offset=pair ? (pair.sourceDocumentID===primary.id?-pair.pageOffset:pair.pageOffset) : 0;
   const referencePage=Math.max(0,Math.min(referenceCount-1,primaryPage+offset));
   useLayoutEffect(()=>{
-    if(pair && reference)setPositions(old=>({...old,[primary.id]:primaryPage,[reference.id]:referencePage}));
+    if(pair && reference) {
+      positions.current.set(primary.id,primaryPage);
+      positions.current.set(reference.id,referencePage);
+    }
   },[pairKey]);
   const comparison={
     attached:!!pair,primaryID:primary.id,referenceID:reference?.id??"",primaryPage,referencePage,
     navigate:(documentID:string,page:number)=>{
       if(!pair || !reference){
-        setPositions(old=>old[documentID]===page?old:{...old,[documentID]:page});
+        positions.current.set(documentID,page);
         return true;
       }
       const destination=documentID===primary.id?page:page-offset;
       if(!Number.isSafeInteger(destination)||destination<0||destination>=primaryCount)return false;
       const following=Math.max(0,Math.min(referenceCount-1,destination+offset));
-      setPositions(old=>old[primary.id]===destination && old[reference.id]===following?old:
-        {...old,[primary.id]:destination,[reference.id]:following});
+      if (positions.current.get(primary.id)!==destination || positions.current.get(reference.id)!==following) {
+        positions.current.set(primary.id,destination);
+        positions.current.set(reference.id,following);
+        syncPair(revision=>revision+1);
+      }
       return true;
     },
   };
@@ -72,7 +82,7 @@ export function StudyComparison({study,documents,primary,referenceID,onReference
     return width>=500?Math.max(260/width,Math.min(1-240/width,value)):Math.max(.25,Math.min(.75,value));
   };
   return <ReaderComparisonContext.Provider value={comparison}><div ref={host} className={"study-comparison"+(reference?" has-reference":"")} style={{"--comparison-width":ratio*100+"%"} as CSSProperties}>
-    <div className="study-primary">{children}</div>
+    <div className="study-primary">{children(pair ? undefined : positions.current.get(primary.id))}</div>
     {reference && <><div className="study-reference-divider" role="separator" aria-label={t("调整双文对照比例","Resize document comparison")}
       aria-orientation="vertical" aria-valuenow={Math.round(ratio*100)} tabIndex={0}
       onKeyDown={e=>{if(e.key==="ArrowLeft"||e.key==="ArrowRight") {e.preventDefault();e.stopPropagation();setRatio(v=>bound(v+(e.key==="ArrowLeft"?-.025:.025)));}}}
@@ -81,7 +91,7 @@ export function StudyComparison({study,documents,primary,referenceID,onReference
       onPointerMove={e=>{const box=host.current?.getBoundingClientRect();if(drag.current===e.pointerId&&box&&box.width>6)setRatio(bound((e.clientX-box.left-3)/(box.width-6)));}}
       onPointerUp={()=>{drag.current=null;}} onLostPointerCapture={()=>{drag.current=null;}}/>
       <section className="study-reference" data-reference-document-id={reference.id} aria-label={t("对照文档","Reference document")}>
-        <DocumentReaderPane key={reference.id} role="reference" document={reference} studySetId={study.id} committedExcerpts={committedExcerpts}
+        <DocumentReaderPane key={reference.id} role="reference" initialPage={pair ? undefined : positions.current.get(reference.id)} document={reference} studySetId={study.id} committedExcerpts={committedExcerpts}
           {...mapBindings} onNavigateTopic={(nodeID,edit,ownsSelection)=>onNavigateTopic(reference.id,nodeID,edit,ownsSelection)}
           toolMode={allowed.includes(tool)?tool:(allowed[0]??"hand")} activeColorIndex={color} immersive={immersive}
           onToolChange={onToolChange} onSelectColor={onSelectColor} onExcerptChanged={onExcerptChanged}

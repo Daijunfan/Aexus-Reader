@@ -70,13 +70,13 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
         .build()?;
 
     let theme_picker_submenu = SubmenuBuilder::new(app, label("界面模板", "Appearance"))
-        .text("theme.lightWhite", label("浅白", "Light"))
-        .text("theme.warmParchment", label("暖纸", "Parchment"))
-        .text("theme.eyeCareGreen", label("护眼绿", "Eye Care"))
-        .text("theme.softGray", label("柔灰", "Soft Gray"))
-        .text("theme.darkBlack", label("暗黑", "Dark"))
+        .check("theme.lightWhite", label("白色", "Light"))
+        .check("theme.warmParchment", label("棕褐色", "Sepia"))
+        .check("theme.softGray", label("灰色", "Gray"))
+        .check("theme.darkBlack", label("暗黑", "Dark"))
+        .check("theme.eyeCareGreen", label("绿色", "Green"))
         .separator()
-        .text("theme.cycle", label("切换界面模板", "Cycle Appearance"))
+        .check("reader.preserve_image_colors", label("暗黑模式下图片颜色校正", "Preserve Image Colors in Dark Mode"))
         .build()?;
 
     #[cfg(target_os = "windows")]
@@ -93,22 +93,23 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
     let fullscreen = PredefinedMenuItem::fullscreen(app, Some(label("进入全屏", "Enter Full Screen")))?;
 
     let split_menu = SubmenuBuilder::with_id(app, "context.split", label("对照与分屏方向", "Split Orientation"))
-        .check("study.split.leftMapRightDoc", label("左图右文", "Map Left, Document Right"))
-        .check("study.split.leftDocRightMap", label("左文右图", "Document Left, Map Right"))
-        .check("study.split.topDocBottomMap", label("上文下图", "Document Above, Map Below"))
-        .check("study.split.topMapBottomDoc", label("上图下文", "Map Above, Document Below"))
+        .check("study.split.leftMapRightDoc", label("左脑图 · 右文档（经典）", "Map Left, Document Right (Classic)"))
+        .check("study.split.leftDocRightMap", label("左文档 · 右脑图", "Document Left, Map Right"))
+        .check("study.split.topDocBottomMap", label("上文档 · 下脑图", "Document Above, Map Below"))
+        .check("study.split.topMapBottomDoc", label("上脑图 · 下文档", "Map Above, Document Below"))
         .build()?;
 
     let view_submenu = SubmenuBuilder::new(app, label("显示", "View"))
         .text("nav.documents", label("文档", "Documents"))
-        .text("nav.study_sets", label("学习集库", "Study Sets"))
+        .text("nav.study_sets", label("学习集", "Study Sets"))
         .text("nav.review", label("复习卡片组", "Review Decks"))
         .text("nav.versions", label("本地版本库", "Version History"))
         .text("nav.backup", label("备份与恢复", "Backup and Restore"))
         .separator()
         .item(&theme_picker_submenu)
+        .text("theme.cycle", label("切换界面模板", "Cycle Appearance"))
         .text("study.toggle_inspector", label("格式与骨架检查器", "Format and Structure Inspector"))
-        .text("study.toggle_card_inspector", label("浮动卡片检查器", "Card Inspector"))
+        .text("study.toggle_card_inspector", label("卡片编辑器", "Card Editor"))
         .item(&split_menu)
         .text("study.cycle_split", label("切换四向分屏方向", "Rotate Split View"))
         .text("view.toggle_sidebar", label("显示 / 隐藏左侧栏", "Toggle Sidebar"))
@@ -116,13 +117,13 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
         .build()?;
 
     let review_submenu = SubmenuBuilder::new(app, label("复习与搜索", "Review and Search"))
-        .text("review.sync_current", label("同步当前学习集卡片", "Sync Current Study Set Cards"))
+        .text("review.sync_current", label("添加到复习（同步当前学习集卡片）", "Add to Review (Sync Current Study Set Cards)"))
         .separator()
         .check("review.algorithm.fsrs", "FSRS v5")
         .check("review.algorithm.sm2", "SM-2")
         .separator()
+        .text("search.omni", label("搜索全文、OCR 与卡片批注…", "Search Full Text, OCR and Card Notes…"))
         .text("search.advanced", label("高级联合搜索…", "Advanced Search…"))
-        .text("search.omni", label("全库闪搜", "Search Library"))
         .separator()
         .text("review.start_all", label("开始 FSRS 科学复习", "Review Due Cards"))
         .build()?;

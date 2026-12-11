@@ -4,7 +4,7 @@ use aexus_review::{Flashcard, FlashcardState};
 use anyhow::{ensure, Context};
 use chrono::{Duration, Local, TimeZone};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 include!("review_actions.rs");
 include!("review_controls.rs");
@@ -509,59 +509,30 @@ fn heatmap(
     days: i64,
     now: f64,
 ) -> Result<()> {
-    let mut logs = db.list_review_logs(scope)?;
-    if let Some(d) = deck.filter(|s| !s.is_empty()) {
-        let ids: HashSet<_> = db
-            .list_flashcards(scope, None)?
-            .into_iter()
-            .filter(|c| c.deck_name == d)
-            .map(|c| c.id)
-            .collect();
-        logs.retain(|l| ids.contains(&l.card_id));
-    }
+    let (_, logs) = analytics_snapshot(db, scope, deck)?;
     let stats = compute_review_stats(&[], &logs, now);
-    let levels: HashMap<_, _> = stats
-        .heatmap
-        .into_iter()
-        .map(|d| (d.date, d.level))
+    let longest = stats.longest_streak_days;
+    let history: HashMap<_, _> = stats.heatmap.iter()
+        .filter(|d| !d.is_future)
+        .map(|d| (d.date.as_str(), d))
         .collect();
     let today = Local
         .timestamp_millis_opt(now as i64)
         .single()
         .context("Invalid system clock")?
         .date_naive();
-    let mut history = BTreeMap::new();
-    for l in &logs {
-        if let Some(t) = Local.timestamp_millis_opt(l.reviewed_at as i64).single() {
-            if t.date_naive() <= today {
-                history.entry(t.date_naive()).or_insert([0usize; 4])
-                    [(l.rating.raw_value() - 1) as usize] += 1;
-            }
-        }
-    }
-    let mut longest = 0;
-    let mut streak = 0;
-    let mut previous = None;
-    for &date in history.keys() {
-        streak = if previous == date.pred_opt() {
-            streak + 1
-        } else {
-            1
-        };
-        longest = longest.max(streak);
-        previous = Some(date);
-    }
     let mut daily = Vec::new();
     let mut active = 0;
     let mut total = 0;
     for offset in (0..days).rev() {
         let day = today - Duration::days(offset);
         let date = day.to_string();
-        let counts = history.get(&day).copied().unwrap_or_default();
+        let entry = history.get(date.as_str());
+        let counts = entry.map_or([0; 4], |d| d.ratings);
         let count: usize = counts.iter().sum();
         active += (count > 0) as usize;
         total += count;
-        daily.push(json!({"date":date,"count":count,"againCount":counts[0],"hardCount":counts[1],"goodCount":counts[2],"easyCount":counts[3],"intensityLevel":levels.get(&date).copied().unwrap_or(0)}));
+        daily.push(json!({"date":date,"count":count,"againCount":counts[0],"hardCount":counts[1],"goodCount":counts[2],"easyCount":counts[3],"intensityLevel":entry.map_or(0, |d| d.level)}));
     }
     let result = json!({"days":days,"activeDays":active,"totalReviews":total,"currentStreakDays":stats.streak_days,"longestStreakDays":longest,"daily":daily});
     write_output(out,result,vec![total.to_string()],format!("{total} reviews over {active} active days ({days} days). Current streak {}, longest {longest}.",stats.streak_days))

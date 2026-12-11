@@ -1,11 +1,10 @@
-use super::{target_width, PdfRenderedTile};
-use std::cell::RefCell;
+use super::{target_width, PdfPngTile};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
-// Only the PDFium owner thread retains raster results. Native handles never enter this cache.
+// Share immutable PNGs with blocking callers. Native handles stay on the PDFium thread.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 64;
 
@@ -85,68 +84,106 @@ struct Entry {
     source: SourceStamp,
     target_width: i32,
     style: Style,
-    tile: Arc<PdfRenderedTile>,
+    tile: Arc<PdfPngTile>,
+    speculative: bool,
 }
 
 impl Entry {
     fn bytes(&self) -> usize {
-        self.tile.png_base64.capacity()
+        self.tile.png.capacity()
             .saturating_add(self.source.path.capacity())
-            .saturating_add(std::mem::size_of::<Self>() + std::mem::size_of::<PdfRenderedTile>() + 2 * std::mem::size_of::<usize>())
+            .saturating_add(std::mem::size_of::<Self>() + std::mem::size_of::<PdfPngTile>() + 2 * std::mem::size_of::<usize>())
     }
 }
 
+#[derive(Default)]
 struct RenderCache {
     entries: VecDeque<Entry>,
     bytes: usize,
+    last_access: Option<Instant>,
 }
 
 impl RenderCache {
-    fn remove_old_versions(&mut self, source: &SourceStamp) {
-        self.entries.retain(|entry| entry.source.path != source.path || entry.source == *source);
-        self.bytes = self.entries.iter().map(Entry::bytes).sum();
-    }
-
-    fn get(&mut self, source: &SourceStamp, page_index: i32, scale: f32, style: Style) -> Option<Arc<PdfRenderedTile>> {
-        self.remove_old_versions(source);
+    fn get(&mut self, source: &SourceStamp, page_index: i32, scale: f32, style: Style, foreground: bool) -> Option<Arc<PdfPngTile>> {
         let index = self.entries.iter().position(|entry| {
-            entry.source == *source
-                && entry.tile.page_index == page_index
+            entry.tile.page_index == page_index
                 && entry.style == style
+                && entry.source == *source
                 && Some(entry.target_width) == target_width(scale, entry.tile.page_width_pt, entry.tile.page_height_pt)
         })?;
-        let entry = self.entries.remove(index)?;
+        self.last_access = Some(Instant::now());
+        let mut entry = self.entries.remove(index)?;
+        entry.speculative &= !foreground;
         let tile = Arc::clone(&entry.tile);
         self.entries.push_back(entry);
         Some(tile)
     }
 
-    fn insert(&mut self, source: SourceStamp, target_width: i32, style: Style, tile: &Arc<PdfRenderedTile>) {
-        let entry = Entry { source, target_width, style, tile: Arc::clone(tile) };
+    fn evict(&mut self) {
+        // Discard unused prefetches before evicting pages that made it to the viewport.
+        let index = self.entries.iter().position(|entry| entry.speculative).unwrap_or(0);
+        if let Some(oldest) = self.entries.remove(index) {
+            self.bytes -= oldest.bytes();
+        }
+    }
+
+    fn insert(&mut self, entry: Entry) {
         let bytes = entry.bytes();
         if bytes > MAX_BYTES {
             return;
         }
-        self.remove_old_versions(&entry.source);
+        // Only the PDFium owner inserts. A lagging reader with an old stamp cannot
+        // evict newer entries on a miss, even if the path was replaced meanwhile.
+        self.entries.retain(|old| old.source.path != entry.source.path || old.source == entry.source);
+        self.bytes = self.entries.iter().map(Entry::bytes).sum();
         while self.bytes.saturating_add(bytes) > MAX_BYTES || self.entries.len() >= MAX_ENTRIES {
-            let Some(oldest) = self.entries.pop_front() else { break };
-            self.bytes -= oldest.bytes();
+            if self.entries.is_empty() { break; }
+            self.evict();
         }
         self.bytes += bytes;
         self.entries.push_back(entry);
+        self.last_access = Some(Instant::now());
+    }
+
+    // Match the native 30s / 60s idle tiers. Sleep indefinitely on an empty cache.
+    fn idle_wait(&mut self, now: Instant) -> Option<Duration> {
+        const TRIM: Duration = Duration::from_secs(30);
+        const PURGE: Duration = Duration::from_secs(60);
+        const WARM_BYTES: usize = 16 * 1024 * 1024;
+        let idle = now.saturating_duration_since(self.last_access?);
+        if idle >= PURGE {
+            *self = Self::default();
+            return None;
+        }
+        if idle >= TRIM {
+            while self.bytes > WARM_BYTES { self.evict(); }
+            if self.entries.is_empty() {
+                self.last_access = None;
+                return None;
+            }
+        }
+        let next = if self.bytes > WARM_BYTES { TRIM } else { PURGE };
+        Some(next.saturating_sub(idle))
     }
 }
 
-thread_local! {
-    static CACHE: RefCell<RenderCache> = const {
-        RefCell::new(RenderCache { entries: VecDeque::new(), bytes: 0 })
-    };
+static CACHE: Mutex<RenderCache> = Mutex::new(RenderCache {
+    entries: VecDeque::new(), bytes: 0, last_access: None,
+});
+
+pub(super) fn get(source: &SourceStamp, page_index: i32, scale: f32, style: Style, foreground: bool) -> Option<Arc<PdfPngTile>> {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(source, page_index, scale, style, foreground)
 }
 
-pub(super) fn get(source: &SourceStamp, page_index: i32, scale: f32, style: Style) -> Option<Arc<PdfRenderedTile>> {
-    CACHE.with(|cache| cache.borrow_mut().get(source, page_index, scale, style))
+pub(super) fn insert(source: SourceStamp, target_width: i32, style: Style, tile: &Arc<PdfPngTile>, foreground: bool) {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(Entry {
+        source, target_width, style, tile: Arc::clone(tile), speculative: !foreground,
+    });
 }
 
-pub(super) fn insert(source: SourceStamp, target_width: i32, style: Style, tile: &Arc<PdfRenderedTile>) {
-    CACHE.with(|cache| cache.borrow_mut().insert(source, target_width, style, tile));
+pub(super) fn idle_wait() -> Option<Duration> {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).idle_wait(Instant::now())
 }
+
+#[cfg(test)]
+mod tests;

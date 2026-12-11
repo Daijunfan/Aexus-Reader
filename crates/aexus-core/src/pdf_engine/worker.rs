@@ -36,7 +36,12 @@ impl Queue {
     fn next(&self) -> Job {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         while state.jobs.is_empty() {
-            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+            // Cache hits bypass the queue. Recheck the last access time after
+            // each wake, and stop scheduling wakeups once all entries are gone.
+            state = match super::render_cache::idle_wait() {
+                Some(delay) => self.changed.wait_timeout(state, delay).unwrap_or_else(|e| e.into_inner()).0,
+                None => self.changed.wait(state).unwrap_or_else(|e| e.into_inner()),
+            };
         }
         let index = state.jobs.iter().position(|j| j.foreground.load(Ordering::Acquire)).unwrap_or(0);
         let job = state.jobs.remove(index).expect("nonempty PDF queue");

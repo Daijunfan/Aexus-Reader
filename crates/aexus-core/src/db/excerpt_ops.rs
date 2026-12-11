@@ -111,7 +111,7 @@ fn delete_one(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("DELETE FROM virtual_excerpt_members WHERE excerpt_id=?1", [id])?;
     conn.execute("DELETE FROM excerpts WHERE id=?1", [id])?;
     conn.execute("DELETE FROM native_geometry WHERE table_name='excerpts' AND row_id=?1", [id])?;
-    conn.execute("DELETE FROM aexus_fts WHERE entity_kind IN ('excerpt','ocrText') AND entity_id=?1", [id])?;
+    rows::clear_excerpt(conn, id)?;
     Ok(())
 }
 

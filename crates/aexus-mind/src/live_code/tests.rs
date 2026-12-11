@@ -123,6 +123,75 @@ fn markdown_keeps_formula_notes_separate_from_equations() {
 }
 
 #[test]
+fn moved_identity_hints_resolve_aliases_without_copying_floating_ids() {
+    let mut sheet = parse_markdown("# Root\n## Source\n- Old\n## Destination", None).sheet;
+    let source = &mut sheet.root.children[0].children[0];
+    source.foreign_id = Some("Alias".into());
+    source.set_source_metadata(Some("excerpt"), Some("document"), Some(2), None);
+    let local = source.id.clone();
+    sheet.relationships.push(crate::Relationship::new(&local, &sheet.root.id, "Link"));
+    for hint in [local.to_ascii_lowercase(), "ALIAS".into()] {
+        let md = format!("# Root\n## Source\n## Destination\n- New <!-- aexus-id:\"{hint}\" -->");
+        let mm = format!("mindmap\n  (Root)\n    (Source)\n    (Destination)\n      %% aexus-id: \"{hint}\"\n      (New)");
+        for (fmt, text) in [(LiveCodeFormat::Markdown, md), (LiveCodeFormat::Mermaid, mm)] {
+            let result = parse_live_code(&text, fmt, Some(&sheet)).sheet;
+            let moved = &result.root.children[1].children[0];
+            assert_eq!(moved.id, local);
+            assert_eq!(moved.excerpt_id(), Some("excerpt"));
+            assert_eq!(result.relationships, sheet.relationships);
+        }
+    }
+    let mut base = Sheet::new("Root", Topic::new("Root"));
+    base.floating.push(Topic::new("Loose"));
+    let code = format!("# Root\n- Attached <!-- aexus-id:\"{}\" -->", base.floating[0].id);
+    let edited = parse_live_code(&code, LiveCodeFormat::Markdown, Some(&base)).sheet;
+    assert_ne!(edited.root.children[0].id, edited.floating[0].id);
+}
+
+#[test]
+fn preserves_empty_titles_literal_task_text_and_note_indentation() {
+    let mut sheet = Sheet::new("Root", Topic::new("Root"));
+    let mut task = Topic::new("讨论 @task");
+    task.task = Some(crate::TaskInfo { progress: 50, ..Default::default() });
+    task.notes = "\tTabbed\n\nIndented\t".into();
+    sheet.root.children = vec![Topic::new(""), Topic::new("  中文 "), task];
+    for format in [LiveCodeFormat::Markdown, LiveCodeFormat::Mermaid] {
+        let output = serialize_live_code(&sheet, format);
+        let copy = parse_live_code(&output, format, None).sheet;
+        assert_eq!(copy.root.children.len(), 3);
+        for (parsed, original) in copy.root.children.iter().zip(&sheet.root.children) {
+            assert_eq!(parsed.title, original.title);
+            if format == LiveCodeFormat::Markdown {
+                assert_eq!(parsed.task, original.task);
+                assert_eq!(parsed.notes, original.notes);
+            }
+        }
+    }
+}
+
+#[test]
+fn mermaid_icons_classes_and_tabs_do_not_create_phantom_topics() {
+    let mut base = parse_markdown("# Root\n- A", None).sheet;
+    base.root.children[0].markers.push("flag-red".into());
+    let code = "\u{feff}mindmap\n  root((Root))\n    (A)\n    ::icon(fa fa-star)\n    :::hot\n\t  (B)::icon(fa fa-check)";
+    let sheet = parse_live_code(code, LiveCodeFormat::Mermaid, Some(&base)).sheet;
+    assert_eq!(sheet.topic_count(), 3);
+    let a = &sheet.root.children[0];
+    assert_eq!(a.markers, ["flag-red", "star-yellow"]);
+    assert_eq!(a.children[0].title, "B");
+    assert_eq!(a.children[0].markers, ["task-done"]);
+}
+
+#[test]
+fn longer_closing_fence_and_literal_math_preserve_following_children() {
+    let code = "# Root\n~~~py\n    x\n~~~~\n$$\n~~~\n$$\n## Child";
+    let result = parse_live_code(code, LiveCodeFormat::Markdown, None);
+    assert_eq!(result.sheet.root.notes, "~~~py\n    x\n~~~~");
+    assert_eq!(result.sheet.root.equation.as_deref(), Some("~~~"));
+    assert_eq!(result.sheet.root.children[0].title, "Child");
+}
+
+#[test]
 fn roundtrips_markdown_and_mermaid() {
     let md = LIVE_CODE_TEMPLATES[0].code;
     let parsed = parse_live_code(md, LiveCodeFormat::Markdown, None);

@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, Dock, Ellipsis, SlidersHorizontal, SquareDashed } from "lucide-react";
-import type { ReaderToolMode } from "../../types/aexus";
+import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Dock, Ellipsis, EyeOff, FilePlus, Hand, Link2, Network, ScanText, SlidersHorizontal, Square, SquareDashed, Workflow } from "lucide-react";
+import type { AexusDocument, ReaderToolMode, StudySet } from "../../types/aexus";
+import { useReaderOcr } from "./useReaderOcr";
+import { selectPenSettings } from "./readerSettings";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -21,12 +23,17 @@ const quickColors = [0, 1, 2, 3, 15];
 interface Props {
   tool: ReaderToolMode; tools: ReaderToolMode[]; color: number;
   onTool?: (tool: ReaderToolMode) => void; onColor?: (color: number) => void;
-  close: () => void; layers: ReactNode; studyRules?: ReactNode;
+  close: () => void; layers: ReactNode;
+  doc: AexusDocument; page: number;
+  studyRules?: StudySet; bindInk: boolean;
+  toggleRule: (key:"autoAddToMindMap"|"autoInsertAsChild"|"autoOcr")=>void;
   canUndo: boolean; undo: () => void;
 }
 
-export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layers, studyRules, canUndo, undo }: Props) {
-  const t = useText(), settings = useAexusStore(s => s.settings), save = useAexusStore(s => s.setSetting);
+export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layers, studyRules, canUndo, undo, doc, page, bindInk, toggleRule }: Props) {
+  const ocr=useReaderOcr(doc,page);
+  const mac=useAexusStore(s=>s.platform==="macos");
+  const t = useText(), settings = useAexusStore(selectPenSettings), save = useAexusStore(s => s.setSetting);
   const [panel, setPanel] = useState<Panel>(null), [mini, setMini] = useState(false);
   const [compact, setCompact] = useState(false), [offset, setOffset] = useState({ x: 0, y: 0 });
   const root = useRef<HTMLElement>(null), panelTrigger = useRef<HTMLElement | null>(null);
@@ -127,9 +134,13 @@ export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layer
     return <span className="ar-pen-swatch" style={{ width: size, height: size, background: value.base, borderColor: selected ? "#FF80FF" : value.cardHeader + "40", borderWidth: selected ? size * .1 : .5 }}/>;
   };
   const separator = <span className="ar-pen-separator" aria-hidden="true"/>;
-  function toggle(key: string, zh: string, en: string) {
+  function rule(icon: ReactNode, title: string, enabled: boolean, action: () => void) {
+    return <label className="ar-pen-rule">{icon}<span>{title}</span>
+      <input type="checkbox" role="switch" checked={enabled} onChange={action}/></label>;
+  }
+  function toggle(icon: ReactNode, key: keyof typeof settings, zh: string, en: string) {
     const enabled = settings[key] === "true";
-    return <label><input type="checkbox" checked={enabled} onChange={() => change(key, String(!enabled))}/>{t(zh, en)}</label>;
+    return rule(icon,t(zh,en),enabled,()=>change(key,String(!enabled)));
   }
   return <section ref={root} className="ar-reader-pop ar-pen-box" role="dialog" aria-label={t("画笔", "Pen box")} data-reader-pen-box="true"
     data-dock={dock} data-mini={mini} data-compact={compact} style={{ transform: (isSide ? "translateY(-50%)" : "translateX(-50%)") + " translate(" + offset.x + "px," + offset.y + "px)" }}>
@@ -176,7 +187,7 @@ export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layer
       </>}
     </div>
     {panel && !mini && <div className="ar-pen-panel" data-pen-panel={panel} data-side={isSide}>
-      <header><button type="button" title={t("返回","Back")} onClick={()=>setPanel(panel==="overview"?null:"overview")}><ChevronLeft size={13}/></button><strong>{text(panel)}</strong>
+      <header><button type="button" title={t("返回","Back")} onClick={()=>setPanel(panel==="overview"?null:"overview")}><ChevronLeft size={13}/></button><strong>{panel==="rules" ? (studyRules?t("摘录联动与阅读辅助","Excerpt and reading options"):t("高亮与阅读辅助","Highlight and reading options")) : text(panel)}</strong>
         <button type="button" title={t("收起","Dismiss")} onClick={()=>setPanel(null)}><ChevronDown size={13}/></button></header>
       {panel==="overview"&&<>{(["brush","tools","rules","dock"] as const).map(p=><button type="button" key={p} disabled={p==="brush"&&!onColor} data-pen-link={p} onClick={()=>setPanel(p)}>{text(p)}<ChevronRight size={12}/></button>)}{layers}<button type="button" onClick={miniBox}>{t("收起为迷你笔盒","Collapse to a mini pen box")}</button></>}
       {panel==="brush"&&<><strong>{t("标注颜色","Annotation color")}</strong><div className="ar-swatches">{HIGHLIGHT_PALETTE.map(sw=><button key={sw.index} type="button" title={t(sw.name,"Color "+(sw.index+1))}
@@ -189,9 +200,35 @@ export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layer
       {(panel==="penWidth"||panel==="highlighterWidth")&&<div className="ar-pen-presets">{presets.map((w,i)=>
         <button type="button" key={w} title={w+" pt"} aria-pressed={i===nearest&&Math.abs(w-widthValue)<=(panel==="highlighterWidth"?2.8:.9)} onClick={()=>{change(widthKey,String(w));setPanel(null);}}><span style={{height:dots[i],width:dots[i]}}/>{t((panel==="highlighterWidth"?["细荧光","中荧光","粗荧光"]:["细笔","中笔","粗笔"])[i],["Fine","Medium","Bold"][i])}</button>)}</div>}
       {panel==="tools"&&<>{onTool&&tools.filter(k=>!["pen","highlighter","eraser"].includes(k)).map(k=><button type="button" key={k} data-extra-tool={k} aria-pressed={tool===k} onClick={()=>{onTool(k);setPanel(null);}}>{labels[k]?t(...labels[k]!):k}</button>)}{layers}</>}
-      {panel==="rules"&&<>{studyRules}{toggle("excerpt.continuous","连续框选保存摘录","Save region excerpts continuously")}
-        {toggle("excerpt.auto-horizontal-expand","框选横向贴合正文","Expand selections to line width")}
-        {toggle("excerpt.recall-mask","遮挡摘录以回忆","Mask excerpts for recall")}{onTool&&(["hand","shapeRect","shapeArrow"] as const).filter(k=>tools.includes(k)).map(k=><button type="button" key={k} aria-pressed={tool===k} onClick={()=>onTool(k)}>{t(...labels[k]!)}</button>)}</>}
+      {panel==="rules"&&<>
+        <div className="ar-pen-rules">
+          {studyRules&&<>
+            {rule(<Network/>,t("新摘录自动加入脑图","Add new excerpts to map"),studyRules.autoAddToMindMap,()=>toggleRule("autoAddToMindMap"))}
+            {rule(<Workflow/>,t("挂为焦点卡片的子节点","Add under focused card"),studyRules.autoInsertAsChild,()=>toggleRule("autoInsertAsChild"))}
+            {rule(<ScanText/>,t("框选自动执行离线 OCR","Recognize regions offline"),studyRules.autoOcr,()=>toggleRule("autoOcr"))}
+          </>}
+          {toggle(<FilePlus/>,"excerpt.continuous",studyRules?"连续框选自动加入脑图":"连续框选保存摘录","Save regions continuously")}
+          {toggle(<SquareDashed/>,"excerpt.auto-horizontal-expand","自动横向贴合版心行宽","Fit selection to line width")}
+          {studyRules&&bindInk&&toggle(<Link2/>,"excerpt.bind-ink-to-card","手写笔迹绑定焦点卡片","Link ink to focused card")}
+          {toggle(<EyeOff/>,"excerpt.recall-mask","遮挡文档上的荧光笔","Mask highlights for recall")}
+        </div>
+        <div className="ar-pen-rule-tools">
+          {onTool&&(["hand","shapeRect","shapeArrow"] as const).filter(k=>tools.includes(k)).map(k=>
+            <button type="button" key={k} aria-pressed={tool===k} onClick={()=>{onTool(k);setPanel(null);}}>
+              {k==="hand"?<Hand/>:k==="shapeRect"?<Square/>:<ArrowUpRight/>}
+              {k==="hand"?t("拖动页面","Pan page"):t(...labels[k]!)}
+            </button>)}
+        </div>
+        {ocr.available&&<div className="ar-pen-ocr">
+          <strong><ScanText size={14}/>{mac?t("Apple Vision 离线全文 OCR","Apple Vision offline OCR"):t("Windows 离线全文 OCR","Windows offline OCR")}
+            <span role="status">{ocr.progress}</span></strong>
+          <div>
+            <button type="button" disabled={!!ocr.progress} onClick={()=>void ocr.start(false)}>{t("识别当前页","Scan page")+" (P."+(page+1)+")"}</button>
+            {ocr.progress?<button type="button" onClick={ocr.cancel}>{t("停止后续页","Stop after page")}</button>:
+              <button type="button" onClick={()=>void ocr.start(true)}>{t("识别整本书","Scan book")}</button>}
+          </div>
+        </div>}
+      </>}
       {panel==="dock"&&(["top","leading","trailing","bottom"] as const).map((v,i)=><button type="button" key={v} data-dock-edge={v} aria-pressed={dock===v}
         onClick={()=>{change("reader.pen-dock",v);setPanel(null);}}><Dock size={14}/>{t(["顶部","左侧","右侧","底部"][i],["Top","Left","Right","Bottom"][i])}</button>)}
       {panel==="dock"&&!isSide&&<button type="button" onClick={miniBox}>{t("收起为迷你笔盒","Collapse to a mini pen box")}</button>}

@@ -56,7 +56,13 @@ fn reconcile<'a>(
         new.sticker.clone_from(&previous.sticker);
         new.callout_offset = previous.callout_offset;
         new.callout_style.clone_from(&previous.callout_style);
+        let parsed_markers = std::mem::take(&mut new.markers);
         new.markers.clone_from(&previous.markers);
+        for marker in parsed_markers {
+            if !new.markers.contains(&marker) {
+                new.markers.push(marker);
+            }
+        }
         new.link.clone_from(&previous.link);
         if format == LiveCodeFormat::Mermaid {
             // Mermaid edits the shape and title. Everything outside its grammar is canvas state.
@@ -134,25 +140,25 @@ fn reconcile<'a>(
     }
 }
 
-/// Most outlines have no identity hints. Build the lookup only on the first hint,
-/// with the same ASCII-insensitive local and foreign IDs accepted by Sheet::find.
-pub(super) fn identity_validator(base: Option<&Sheet>) -> impl FnMut(&str) -> bool + '_ {
+/// Identity hints address attached descendants only. The root is always
+/// reconciled separately, and floating trees are copied unchanged. Resolve
+/// import aliases to local IDs before matching so edges keep their endpoints.
+pub(super) fn identity_resolver(base: Option<&Sheet>) -> impl FnMut(&str) -> Option<String> + '_ {
     let mut known = None;
     move |id| {
-        let Some(sheet) = base else { return false };
+        let sheet = base?;
         let ids = known.get_or_insert_with(|| {
-            let mut ids = HashSet::new();
-            let mut pending: Vec<_> = sheet.floating.iter().collect();
-            pending.push(&sheet.root);
+            let mut ids = HashMap::new();
+            let mut pending: Vec<_> = sheet.root.children.iter().rev().collect();
             while let Some(topic) = pending.pop() {
-                ids.insert(topic.id.to_ascii_lowercase());
-                if let Some(alias) = &topic.foreign_id {
-                    ids.insert(alias.to_ascii_lowercase());
+                ids.insert(topic.id.to_ascii_lowercase(), topic.id.as_str());
+                if let Some(alias) = topic.foreign_id.as_deref().filter(|s| !s.is_empty()) {
+                    ids.entry(alias.to_ascii_lowercase()).or_insert(topic.id.as_str());
                 }
-                pending.extend(&topic.children);
+                pending.extend(topic.children.iter().rev());
             }
             ids
         });
-        ids.contains(&id.to_ascii_lowercase())
+        ids.get(&id.to_ascii_lowercase()).map(|local| (*local).to_owned())
     }
 }

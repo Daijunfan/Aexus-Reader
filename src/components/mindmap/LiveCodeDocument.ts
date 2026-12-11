@@ -194,6 +194,37 @@ export function restoreCodeSelection(editor: HTMLElement, value: CodeSelection, 
   selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
 }
 
+// renderCodeDocument emits one direct .lc-line per LF, with nested text
+// runs and a filler BR on empty rows. Only visit the restored endpoints.
+// Keep the general index for browser-edited DOM (arbitrary blocks / BRs).
+export function restoreRenderedSelection(editor: HTMLElement, source: string, value: CodeSelection): void {
+  const doc = editor.ownerDocument, selection = doc.getSelection();
+  if (!selection || doc.activeElement !== editor) return;
+  function locate(raw: number): CodePoint | null {
+    const offset = limit(raw, source.length);
+    let row = 0, start = 0;
+    for (let end = source.indexOf("\n"); end >= 0 && end < offset; end = source.indexOf("\n", start)) {
+      start = end + 1;
+      row++;
+    }
+    const line = editor.children.item(row);
+    if (!line?.classList.contains("lc-line")) return null;
+    let remaining = offset - start;
+    const walker = doc.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    let last: Text | null = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      last = node as Text;
+      if (remaining < last.length) return {node, offset: remaining};
+      remaining -= last.length;
+    }
+    if (remaining) return null;
+    return last ? {node: last, offset: last.length} : {node: line, offset: 0};
+  }
+  const a = locate(value.anchor), b = value.focus === value.anchor ? a : locate(value.focus);
+  if (a && b) selection.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
+  else restoreCodeSelection(editor, value);
+}
+
 export function replaceCodeSelection(text: string, selection: CodeSelection, insert: string): {text:string;selection:CodeSelection} {
   const a = limit(selection.anchor, text.length), b = limit(selection.focus, text.length);
   const start = Math.min(a, b), end = Math.max(a, b), replacement = lf(insert);

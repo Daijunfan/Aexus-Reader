@@ -1,6 +1,6 @@
 use crate::db::{read_study, rows as data_rows, snapshot_study_workbook, topic_index};
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -31,11 +31,14 @@ pub(in crate::db) fn update(
             }
         }
         "excerpts" | "flashcards" => {
-            let kind = if table == "excerpts" { "excerpt" } else { "flashcard" };
-            conn.execute("DELETE FROM aexus_fts WHERE entity_kind=?1 AND entity_id=?2", params![kind, id])?;
             if let Some(raw) = payload {
+                // Each indexer already reconciles the prior row in this transaction.
                 if table == "excerpts" { data_rows::index_excerpt(conn, &serde_json::from_str(raw)?)?; }
                 else { data_rows::index_card(conn, &serde_json::from_str(raw)?)?; }
+            } else if table == "excerpts" {
+                data_rows::clear_excerpt(conn, id)?;
+            } else {
+                conn.execute("DELETE FROM aexus_fts WHERE entity_kind='flashcard' AND entity_id=?1", [id])?;
             }
         }
         "document_pages" => {

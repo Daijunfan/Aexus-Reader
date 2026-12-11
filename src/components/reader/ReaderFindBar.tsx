@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
-import type { AexusDocument, ParsedEpub, PdfTextSpan } from "../../types/aexus";
+import type { AexusDocument, ParsedEpub } from "../../types/aexus";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { pdfPageSource } from "./pdfSelectionLines";
 import { domText, literalMatches, matchRange } from "./readerFindText";
@@ -21,18 +21,20 @@ const sessionQueries = new Map<string, string>();
 export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}:Props) {
   const t=useText(),input=useRef<HTMLInputElement>(null);
   const [query,setQueryState]=useState(() => sessionQueries.get(doc.id) ?? ""),[result,setResult]=useState<Result>(empty),[selected,setSelected]=useState(0);
+  const [composing,setComposing] = useState(false);
   const autoJump = useRef(false);
   const setQuery = (next: string) => { autoJump.current = true; sessionQueries.set(doc.id, next); setQueryState(next); };
   useEffect(() => { autoJump.current = false; setQueryState(sessionQueries.get(doc.id) ?? ""); }, [doc.id]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[navigation,setNavigation]=useState(0);
   const locate=useRef(onLocate);locate.current=onLocate;
-  const cache=useRef(new Map<string,Promise<PdfTextSpan[]>>()),worker=useRef(Promise.resolve());
-  const identity=JSON.stringify([doc.id,doc.filePath,doc.fileSize,doc.virtualPDF,generation]);
+  const cache=useRef(new Map<string,Promise<string>>()),worker=useRef(Promise.resolve());
+  const identity=useMemo(()=>JSON.stringify([doc.id,doc.filePath,doc.fileSize,doc.virtualPDF,generation]),
+    [doc.id,doc.filePath,doc.fileSize,doc.virtualPDF,generation]);
   useLayoutEffect(()=>{input.current?.focus();},[]);
   useEffect(()=>{cache.current.clear();},[identity]);
   useEffect(()=>{
     const pending=new AbortController(),term=query.trim();
-    if(!term){setBusy(false);setError("");setResult(empty);return()=>pending.abort();}
+    if(composing || !term){setBusy(false);setError("");setResult(empty);return()=>pending.abort();}
     setBusy(true);setError("");setResult(empty);setSelected(0);
     const timer=window.setTimeout(()=>{
       // Only one page extraction is in flight. A replacement query waits for that
@@ -40,7 +42,8 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
       worker.current=worker.current.catch(()=>{}).then(async()=>{
         const hits:FindHit[]=[];let limited=false;
         let index:ReturnType<typeof api.getDocumentSearchIndex>|undefined;
-        const indexed=()=>index??=api.getDocumentSearchIndex(doc.id);
+        const indexed=()=>index??=api.getDocumentSearchIndex(doc.id,doc.format==="pdf");
+        let ocrByPage:Map<number,string>|undefined;
         const add=(hit:FindHit,limit:number)=>{if(hits.length===limit){limited=true;return false;}hits.push(hit);return true;};
         try {
           if(pending.signal.aborted)return;
@@ -49,16 +52,26 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
             for(let page=0;page<count;page++) {
               if(pending.signal.aborted)return;
               const {sourceId,sourcePage}=pdfPageSource(doc,page),key=sourceId+"|"+sourcePage;
-              let spans=cache.current.get(key);
-              if(!spans){spans=api.getPdfTextSpans(sourceId,sourcePage).catch(error=>{cache.current.delete(key);throw error;});cache.current.set(key,spans);if(cache.current.size>256)cache.current.delete(cache.current.keys().next().value!);}
-              const rows=await spans;if(pending.signal.aborted)return;
-              const matches=literalMatches(rows.map(row=>row.text).join("\n"),term,10_001-hits.length);
+              let pendingText=cache.current.get(key);
+              if(!pendingText){
+                const request=api.getPdfPageText(sourceId,sourcePage);
+                pendingText=request;
+                cache.current.set(key,request);
+                void request.catch(()=>{if(cache.current.get(key)===request)cache.current.delete(key);});
+                if(cache.current.size>256)cache.current.delete(cache.current.keys().next().value!);
+              }
+              const text=await pendingText;if(pending.signal.aborted)return;
+              const matches=literalMatches(text,term,10_001-hits.length);
               if(matches.length) {
                 for(let occurrence=0;occurrence<matches.length;occurrence++)if(!add({page,occurrence,ocr:false},10_000))break;
               } else {
-                const stored=(await indexed()).find(row=>row.pageIndex===page);
-                if(pending.signal.aborted)return;
-                if(stored?.ocrText&&literalMatches(stored.ocrText,term,1).length)add({page,occurrence:0,ocr:true},10_000);
+                if(!ocrByPage){
+                  const rows=await indexed();
+                  if(pending.signal.aborted)return;
+                  ocrByPage=new Map(rows.map(row=>[row.pageIndex,row.ocrText] as const));
+                }
+                const ocr=ocrByPage.get(page);
+                if(ocr&&literalMatches(ocr,term,1).length)add({page,occurrence:0,ocr:true},10_000);
               }
               if(limited)break;
             }
@@ -88,7 +101,7 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
       });
     },150);
     return()=>{pending.abort();window.clearTimeout(timer);};
-  },[query,identity,doc.format,doc.pageCount,epub,source]);
+  },[query,composing,identity,doc.format,doc.pageCount,epub,source]);
 
   const hit=result.hits[selected];
   function step(delta:number) {
@@ -149,9 +162,11 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
 
   const status=busy?t("搜索中…","Searching…"):error?t("搜索不可用","Search unavailable"):result.hits.length?
     (selected+1)+" / "+result.hits.length+(result.limited?"+":"")+(hit?.ocr?t(" · OCR 页级"," · OCR page"):""):t("无匹配","No matches");
-  return <div className="ar-find-bar" role="search" aria-label={t("文档内查找","Find in document")} data-find-busy={busy} data-find-count={result.hits.length} data-find-error={error||undefined} onKeyDown={event=>{if(event.key==="Escape"&&!event.nativeEvent.isComposing){event.preventDefault();event.stopPropagation();onClose();}}}>
+  return <div className="ar-find-bar" role="search" aria-label={t("文档内查找","Find in document")} data-find-busy={busy} data-find-count={result.hits.length} data-find-error={error||undefined} onKeyDown={event=>{if(event.key==="Escape"&&!event.nativeEvent.isComposing&&event.nativeEvent.keyCode!==229){event.preventDefault();event.stopPropagation();onClose();}}}>
     <ReaderGlyph kind="search" size={17.5}/>
     <input ref={input} type="search" aria-label={t("在当前文档中检索词句","Find text in the current document")} placeholder={t("在当前文档中检索词句…","Find text in the current document…")} value={query}
+      onCompositionStart={()=>setComposing(true)}
+      onCompositionEnd={event=>{setQuery(event.currentTarget.value);setComposing(false);}}
       onChange={event=>setQuery(event.target.value)} onKeyDown={event=>{
         if(event.nativeEvent.isComposing||event.nativeEvent.keyCode===229)return;
         if(event.key==="Enter"){event.preventDefault();event.stopPropagation();step(event.shiftKey?-1:1);}

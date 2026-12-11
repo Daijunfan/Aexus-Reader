@@ -59,7 +59,7 @@ function waitForReaderContent(port:HTMLElement,signal:AbortSignal|undefined,dead
     const events=["load","error","loadedmetadata","loadeddata","scroll","aexus-pdf-painted"];
     const timer=window.setTimeout(wake,Math.min(40,Math.max(0,deadline-performance.now())));
     const raf=window.requestAnimationFrame(wake);
-    changes.observe(port,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-paper-width","data-reader-source-width-pt","data-epub-leaves","data-tile-error","data-tile-generation","data-pdf-paint-ready","data-pdf-transition","data-crop-state"]});
+    changes.observe(port,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-paper-width","data-reader-source-width-pt","data-epub-leaves","data-tile-error","data-tile-generation","data-pdf-decoded","data-pdf-paint-ready","data-pdf-transition","data-crop-state"]});
     for(const event of events)port.addEventListener(event,wake,true);
     signal?.addEventListener("abort",abort,{once:true});
   });
@@ -90,7 +90,7 @@ function visiblePdfPage(view:LiveReader){
 }
 type PdfEvidence = { view: HTMLElement; layout: string; media: { element: Element; key: string; source?: string }[] };
 
-function presentedPdf(view: LiveReader): PdfEvidence | null {
+function presentedPdf(view: LiveReader, phase: "decoded"|"painted" = "painted"): PdfEvidence | null {
   const visible = visiblePdfPage(view);
   if (!visible) return null;
   const { port, bounds } = visible;
@@ -115,7 +115,8 @@ function presentedPdf(view: LiveReader): PdfEvidence | null {
       if (!intersects(clip)) continue;
       const img = page.querySelector<HTMLImageElement>(":scope > img"), key = page.dataset.pdfPaintKey;
       if (page.dataset.pageIndex!==String(index) || page.dataset.tileGeneration!==generation ||
-          !key || !img?.isConnected || img.dataset.pdfPaintKey!==key || img.dataset.pdfPaintReady!==key ||
+          !key || !img?.isConnected || img.dataset.pdfPaintKey!==key ||
+          (phase==="decoded" ? img.dataset.pdfDecoded : img.dataset.pdfPaintReady)!==key ||
           !img.currentSrc || !img.complete || !img.naturalWidth || !img.naturalHeight) return null;
       media.push({element:img,key,source:img.currentSrc});
     }
@@ -280,11 +281,12 @@ export function useReaderLiveControls(view:LiveReader) {
     }
     async function confirmedPdf(predicate: (view:LiveReader)=>boolean = ()=>true): Promise<LiveReader> {
       for (;;) {
-        const current = await ready(v=>predicate(v) && !!presentedPdf(v));
-        const before = presentedPdf(current);
+        // Overlap the viewport stability check with the mounted image's paint.
+        // Both must finish with the same visible geometry, key and source.
+        const phase=goal.current?.navigation ? "decoded" : "painted";
+        const current = await ready(v=>predicate(v) && !!presentedPdf(v,phase));
+        const before = presentedPdf(current,phase);
         if (!before) continue;
-        // The renderer marks the exact decoded img only after its own rendering update.
-        // Wait once more after the previous page's transition layer has gone.
         try { await afterPdfPaint(before.media[0].element, request.signal, deadline); }
         catch (error) {
           if (!samePdfEvidence(before,presentedPdf(check()))) continue;
@@ -399,7 +401,12 @@ export function useReaderLiveControls(view:LiveReader) {
         const targetZoom=clampReaderZoom(target.zoom);
         if(dest.doc.format!=="media")await dest.setZoom(targetZoom,()=>!request.signal?.aborted&&performance.now()<deadline&&trail.owner?.().doc.id===target.documentID);
         await frame();dest=await destination(v=>v.display===target.mode&&(v.doc.format==="media"||Math.abs(scale(v)-targetZoom)<.02));
-        flushSync(()=>dest.go(index));await frame();dest=await destination(v=>v.page===index);
+        flushSync(()=>dest.go(index));await frame();
+        // Page state may lead the actual scroll while a far-away PDF decodes.
+        // Finish that navigation before restoring the finer history offset.
+        dest=await destination(v=>v.page===index &&
+          (v.display!=="continuous" || v.doc.format!=="pdf" || !!presentedPdf(v)));
+        releaseContinuousAnchor(dest.port!,index);
         dest.port!.scrollTo({left:target.x,top:target.y,behavior:"instant"});await frame();await frame();
         const restored=await destination();
         list.pop();pushLocation(opposite,before);

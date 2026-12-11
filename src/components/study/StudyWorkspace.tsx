@@ -13,7 +13,7 @@ import { finishPresentation } from "../../store/presentationAck";
 import { dispatchLiveCommand, useLiveCommands } from "../../store/liveCommands";
 import { guardLiveDeparture } from "../../store/liveReaderActions";
 import { hasInputFocus } from "../../store/desktopCommands";
-import { useAexusStore, useAexusFields } from "../../store/useAexusStore";
+import { adoptCommittedStudy, useAexusStore, useAexusFields } from "../../store/useAexusStore";
 import type { AexusDocument, Excerpt, ReaderToolMode, SplitOrientation, StudySet, StudyViewMode, Topic } from "../../types/aexus";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { ThemePopover } from "../common/ThemePopover";
@@ -40,16 +40,53 @@ import { StudyCards } from "./StudyCards";
 import { useStudyColorRevision } from "./useStudyColorRevision";
 import { Control, modes, orientations, Popup, toolsForReader, updateStudy } from "./StudyControls";
 import { StudyReaderGlyph } from "./StudyReaderGlyph";
+import { StudySplitDivider, dividerThickness, type StudySplitDrag } from "./StudySplitDivider";
+import { indexStudySources, type SourceLocation } from "./studySourceLocations";
 import "./StudyWorkspace.css";
-
-const dividerThickness = 1;
 
 interface Props { studySetId: string; initialDocId?: string; initialPage?: number }
 type Menu = "link" | "layout" | "more" | "documents" | "attach" | "excerpts" | "study" | "auto" | "sources";
-interface SourceLocation { doc:string; page:number; ex?:string }
+
 type LinkMode = "both" | "docToMap" | "mapToDoc" | "none";
 type UIRequest = { id?:string; surface:string; isPresented:boolean; studySetID?:string; documentID?:string; nodeID?:string; folderID?:string };
-type Jump = { pageIndex: number; excerptId?: string; nonce: number; documentId: string };
+type Jump = Pick<SourceLocation, "rects" | "mediaRange"> & { pageIndex: number; excerptId?: string; nonce: number; documentId: string };
+
+function StudyAttachPanel({ documents, linked, onAttach }: {
+  documents: AexusDocument[];
+  linked: string[];
+  onAttach: (id: string) => void;
+}) {
+  const t = useText();
+  const [query, setQuery] = useState("");
+  const candidates = useMemo(() => {
+    const mounted = new Set(linked);
+    return documents.filter(d => !d.isTrashed && !mounted.has(d.id));
+  }, [documents, linked]);
+  const trimmed = query.trim().toLocaleLowerCase();
+  const rows = candidates.filter(d => !trimmed || d.title.toLocaleLowerCase().includes(trimmed));
+  return <div className="sp-attach">
+    <div className="sp-attach-header">
+      <strong>{t("管理学习集关联的文档", "Attach Documents to Study Set")}</strong>
+    </div>
+    <label className="sp-attach-search">
+      <ReaderGlyph kind="search" size={13}/>
+      <input autoFocus type="search" aria-label={t("筛选文档", "Filter documents")} placeholder={t("搜索未关联文档…", "Search available documents…")} value={query} onChange={e => setQuery(e.target.value)}/>
+    </label>
+    <div className="sp-attach-list">
+      {rows.length ? rows.map(d => <button key={d.id} type="button" className="sp-attach-row" title={d.title} onClick={() => onAttach(d.id)}>
+        <ReaderGlyph kind={d.format === "epub" ? "notebook" : "singleDocument"} size={15}/>
+        <span className="sp-attach-text">
+          <b>{d.title}</b>
+          <small>{d.format.toUpperCase()} · {Math.max(1, d.pageCount || 1)} {d.format === "epub" ? t("章", "ch.") : t("页", "pp.")}</small>
+        </span>
+        <span className="sp-attach-plus"><ReaderGlyph kind="plus" size={13}/></span>
+      </button>) : <div className="sp-attach-empty">
+        <ReaderGlyph kind="documentList" size={22}/>
+        <p>{t("没有可关联的文档", "No available documents to attach")}</p>
+      </div>}
+    </div>
+  </div>;
+}
 
 export function StudyWorkspace(props: Props) {
   const t = useText();
@@ -69,7 +106,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   const stage = useRef<HTMLDivElement>(null);
   const importReaderToc=useStudyReaderToc(study.id,stage,mind);
   const beginCardTitleEdit=useStudyCardTitleEditing(study.id,stage,mind);
-  const drag = useRef<{ id: number; ratio: number; initial: number } | null>(null);
+  const drag = useRef<StudySplitDrag | null>(null);
   const seq = useRef(0);
   const locatingFromDoc = useRef(false);
   const selectingSourceNode = useRef(false);
@@ -81,14 +118,23 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   const [hidden, setHidden] = useState<string[]>([]);
   const [referenceID, setReferenceID] = useState<string|null>(null);
   const doc = libraryDocs.get(docId);
-  const tabs = (doc && !linkedDocs.some(d => d.id === doc.id) ? [...linkedDocs, doc] : linkedDocs).filter(d => !hidden.includes(d.id));
+  const tabs = useMemo(() => {
+    const closed = new Set(hidden);
+    const visible = linkedDocs.filter(d => !closed.has(d.id));
+    if (doc && !closed.has(doc.id) && !linkedDocs.includes(doc)) visible.push(doc);
+    return visible;
+  }, [doc, linkedDocs, hidden]);
   const [manualPulse,setManualPulse]=useState<Jump|null>(null);
   const [pageJump,setPageJump]=useState<{anchor:DOMRect|null;trigger:HTMLElement|null}|null>(null);
   const [navigatorRequest,setNavigatorRequest]=useState<{documentID:string;isPresented:boolean}|null>(null);
-  const [jump, setJump] = useState<Jump | null>(initialPage === undefined ? null : { documentId: docId, pageIndex: initialPage, nonce: 0 });
+  const [jump, setJump] = useState<Jump | null>(initialPage === undefined || (initialDocId && initialDocId !== docId) ? null : { documentId: docId, pageIndex: initialPage, nonce: 0 });
   const [orientation, setOrientation] = useState<SplitOrientation>(study.splitOrientation || "leftMapRightDoc");
   const [ratio, setRatio] = useState(study.splitRatio > 0 && study.splitRatio < 1 ? study.splitRatio : .54);
   const [view, setView] = useState<StudyViewMode>(study.viewMode === "reviewMode" ? "splitDocAndMindMap" : study.viewMode);
+  const prefersOutline = useRef(false);
+  useLayoutEffect(() => {
+    if (view !== "docOnly") prefersOutline.current = view === "outlineOnly" || view === "splitDocAndOutline";
+  }, [view]);
   const tool = (settings["reader.tool-mode"] ?? settings["reader.tool_mode"] ?? "selectText") as ReaderToolMode;
   const setTool = (mode: ReaderToolMode) => setSetting("reader.tool-mode",mode).catch(reason => showToast(String(reason)));
   const allowedTools = doc ? supportedReaderTools(doc.format) : [];
@@ -136,6 +182,14 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   useReaderResearchCommand({studySetID:study.id,documentID:doc?.id??null,
     getHost:()=>organizer.expanded?null:stage.current?.closest<HTMLElement>(".study-shell")??null,onEnabled:()=>showResearch(true)});
   const showTabs = organizer.expanded || (settings["reader.shows-tabs"] ?? settings["reader.shows_tabs"]) !== "false";
+  useLayoutEffect(() => {
+    if (!showTabs || !hasDoc || immersive) return;
+    const tab = stage.current?.querySelector<HTMLElement>(".study-doc-tabs .study-tab.selected");
+    const strip = tab?.parentElement;
+    if (!tab || !strip || strip.scrollWidth <= strip.clientWidth) return;
+    const rect = tab.getBoundingClientRect(), bounds = strip.getBoundingClientRect();
+    strip.scrollLeft += rect.left + rect.width / 2 - bounds.left - bounds.width / 2;
+  }, [docId, showTabs, hasDoc, immersive, organizer.expanded]);
   const setShowTabs = (visible: boolean) => setSetting("reader.shows-tabs",String(visible)).catch(reason => showToast(String(reason)));
   const [cards, showCards] = useState(false);
   const [cardTarget, setCardTarget] = useState<string>();
@@ -146,8 +200,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   const [themeOpen, setThemeOpen] = useState(false);
   const [menu, setMenu] = useState<{kind:Menu; anchor:DOMRect|null;trigger?:HTMLElement|null} | null>(null);
   const [sourceChoices, setSourceChoices] = useState<SourceLocation[]>([]);
-  const [query, setQuery] = useState("");
-  const [title, setTitle] = useState(study.title);
+  const titleDraft = useRef(study.title);
   const excerptIntent = useRef(0);
   const picker = useStudyExcerptPicker(study.id, stage);
   const { excerpts, exError, exLoading, loadExcerpts, excerptFilter } = picker;
@@ -167,21 +220,26 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   const openMenu = (kind: Menu, element?: HTMLElement | null) => {
     const anchor = element?.getBoundingClientRect() ?? null;
     setMenu(prev => prev?.kind === kind && prev.trigger===element ? null : {kind, anchor,trigger:element});
-    setQuery("");
-    if (kind === "study") setTitle(study.title);
+    if (kind === "study") titleDraft.current = study.title;
   };
   const committedExcerpts=useMemo(()=>new Map(excerpts.map(row=>[row.id,row])),[excerpts]);
   const readColors=useCallback(()=>loadExcerpts(true),[loadExcerpts]);
   const colorCommit=useStudyColorRevision(study.id,readColors);
   useLayoutEffect(() => {
     if (route.kind !== "study" || route.studySetId !== study.id || !initialDocId || !validDocument(initialDocId)) return;
-    activate(initialDocId, false);
+    if (!activate(initialDocId, false)) return;
     if (initialPage !== undefined) setJump({ documentId: initialDocId, pageIndex: initialPage, nonce: ++seq.current });
   }, [route, initialDocId, initialPage]);
 
   const persist = async (patch: Partial<StudySet> | ((current: StudySet) => Partial<StudySet>)) => trackIntent(async () => {
-    await updateStudy(study.id, typeof patch === "function" ? patch : () => patch);
-    await refreshLibrary();
+    const db = useAexusStore.getState().dbPath;
+    const receipt = await updateStudy(study.id, current => {
+      if (useAexusStore.getState().dbPath !== db) throw new Error("The study database changed");
+      return typeof patch === "function" ? patch(current) : patch;
+    });
+    // update_study_set returns the committed row. Avoid refetching every document,
+    // folder and library statistic after each tab, split or toolbar change.
+    if (useAexusStore.getState().dbPath === db && !adoptCommittedStudy(receipt, db)) await refreshLibrary();
   });
   const flush = async () => {
     const ok = mind.current ? await mind.current.flush() : await studySession(study.id).flush();
@@ -191,13 +249,33 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   const routeAway = async (destination: Parameters<typeof setRoute>[0]) => {
     try { if (await flush()) setRoute(destination); } catch (err) { report(err); }
   };
+  const readerEditPending = (reference = false) => {
+    const pane = reference ? ".study-reference" : ".study-primary";
+    const pending = stage.current?.querySelector(pane + ' [data-reader-pending-edit="true"]');
+    if (pending) showToast(t("请先完成当前阅读编辑", "Finish the current reader edit first"));
+    return !!pending;
+  };
   const activate = (id: string, saveChoice = true) => {
+    if (!validDocument(id)) return false;
+    const switching = id !== docId;
+    if (switching && (readerEditPending() || (id === referenceID && readerEditPending(true)))) return false;
     excerptIntent.current++;
     noteIntent();
-    if (id===referenceID && id!==docId) setReferenceID(study.documentIDs.includes(docId)?docId:null);
-    setHidden(ids => ids.filter(item => item !== id));
+    if (switching) {
+      // Jumps belong to the current visit. Reopening a tab restores its last page.
+      setJump(null); setManualPulse(null); setPageJump(null);
+      if (id === referenceID) setReferenceID(study.documentIDs.includes(docId) ? docId : null);
+    }
+    setHidden(ids => ids.includes(id) ? ids.filter(item => item !== id) : ids);
     setDocId(id);
-    if (saveChoice && study.documentIDs.includes(id) && id !== study.activeDocumentID) void persist({ activeDocumentID: id }).catch(report);
+    // A → B → A can finish before B's first write is reflected in React.
+    if (saveChoice && study.documentIDs.includes(id) && (switching || id !== study.activeDocumentID)) {
+      void persist(current => {
+        if (!current.documentIDs.includes(id)) throw new Error(t("原文已移除", "The source document is unavailable"));
+        return { activeDocumentID: id };
+      }).catch(report);
+    }
+    return true;
   };
   const selectReference=(id:string|null)=>{
     if (id===referenceID) return;
@@ -229,38 +307,25 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
       return {documentIDs:current.documentIDs.map(id => visible.has(id) ? order[index++] : id)};
     });
   };
-  const goTo = (id: string, pageIndex: number, excerptId?: string) => {
-    if (!validDocument(id)) { showToast(t("原文已移除", "The source document is unavailable")); return; }
+  const goTo = (id: string, pageIndex: number, excerptId?: string, source?: SourceLocation) => {
+    if (!validDocument(id)) { showToast(t("原文已移除", "The source document is unavailable")); return false; }
+    if (!activate(id)) return false;
     if (organizer.expanded) organizer.close();
-    activate(id);
     if (!hasDoc) { const mode = view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap"; setView(mode); void persist({viewMode: mode}).catch(report); }
-    setJump({documentId: id, pageIndex: Math.max(0, pageIndex), excerptId, nonce: ++seq.current});
+    const ex = excerptId ? committedExcerpts.get(excerptId) : undefined;
+    const exact = ex && ex.documentID === id && ex.pageIndex === pageIndex ? ex : undefined;
+    const format = libraryDocs.get(id)?.format;
+    const reflow = excerptId && (format === "epub" || format === "markdown");
+    setJump({documentId: id, pageIndex: Math.max(0, pageIndex), excerptId, nonce: ++seq.current,
+      rects: reflow ? undefined : exact?.rects.length ? exact.rects : source?.rects,
+      mediaRange: exact?.mediaRange ?? source?.mediaRange});
+    return true;
   };
-  const sourcesFor = (id: string, topic: Topic): SourceLocation[] => {
-    const result: SourceLocation[] = [];
-    const add = (documentID: unknown, pageIndex: unknown, excerptID: unknown) => {
-      const ex = typeof excerptID === "string" ? excerpts.find(item => item.id === excerptID) : undefined;
-      const doc = ex?.documentID ?? documentID;
-      const storedPage = typeof pageIndex === "number" ? pageIndex : typeof pageIndex === "string" && /^\d+$/.test(pageIndex.trim()) ? Number(pageIndex) : NaN;
-      const page = ex?.pageIndex ?? storedPage;
-      if (typeof doc !== "string" || !doc || !Number.isInteger(page) || page < 0) return;
-      const exId = ex?.id ?? (typeof excerptID === "string" ? excerptID : undefined);
-      if (!result.some(item => item.doc === doc && item.page === page && item.ex === exId)) result.push({doc,page,ex:exId});
-    };
-    const extra = topic.extras ?? {};
-    if (Array.isArray(extra.aexusSources)) {
-      for (const raw of extra.aexusSources) {
-        if (raw && typeof raw === "object") add(raw.documentID,raw.pageIndex,raw.excerptID);
-      }
-    }
-    add(extra.aexusDocumentID,extra.aexusPageIndex,extra.aexusExcerptID);
-    for (const ex of excerpts.filter(item => item.linkedNodeID === id)) add(ex.documentID,ex.pageIndex,ex.id);
-    return result;
-  };
+  const sourcesFor = useMemo(() => indexStudySources(excerpts), [excerpts]);
   const onJump = (id: string, topic: Topic) => {
     const list = sourcesFor(id,topic);
     if (list.length > 1) { setSourceChoices(list); setMenu({kind:"sources",anchor:document.activeElement?.getBoundingClientRect() ?? null}); }
-    else if (list[0]) goTo(list[0].doc,list[0].page,list[0].ex);
+    else if (list[0]) goTo(list[0].doc,list[0].page,list[0].ex,list[0]);
     else showToast(t("该主题没有原文位置", "This topic has no source location"));
   };
   const onSelected = (id: string | null, topic: Topic | null, origin?: "recorded" | "projection") => {
@@ -270,8 +335,8 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
     setSheetIndex(mind.current?.selection().sheetIndex ?? 0);
     if (origin === "recorded" || origin === "projection") return;
     if (!locatingFromDoc.current && (link === "both" || link === "mapToDoc") && hasDoc && topic && id) {
-      const src = sourcesFor(id,topic)[0];
-      if (src) goTo(src.doc,src.page,src.ex);
+      const src = sourcesFor(id,topic).find(item => validDocument(item.doc));
+      if (src) goTo(src.doc,src.page,src.ex,src);
     }
   };
   const setMode = async (mode: StudyViewMode, ownsAction:()=>boolean=()=>true, split?:Pick<StudySet,"splitOrientation"|"splitRatio">) => trackIntent(async () => {
@@ -297,7 +362,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   const quickState:StudyQuickActionReceipt={studySetID:study.id,workspaceMode:view,splitOrientation:orientation,splitRatio:ratio,referenceDocumentID:referenceID};
   useStudyQuickActions({
     stage,state:quickState,primaryDocumentID:doc?.id??null,
-    hasPendingEdit:()=>organizer.expanded || !!drag.current || selectingSourceNode.current || locatingFromDoc.current || (menu?.kind==="study" && title!==study.title),
+    hasPendingEdit:()=>organizer.expanded || !!drag.current || selectingSourceNode.current || locatingFromDoc.current || (menu?.kind==="study" && titleDraft.current!==study.title),
     apply:async(action,ensureOwner)=>{
       const ownsAction=()=>{ensureOwner();return true;};
       if(action==="biDocCompare"){
@@ -351,20 +416,17 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   const setSplit = async (o: SplitOrientation) => {
     if (organizer.expanded) return;
     noteIntent();
-    const nextRatio = orientations.find(item => item[0] === o)![3];
+    const nextRatio = o === orientation ? ratio : orientations.find(item => item[0] === o)![3];
     const mode = view === "outlineOnly" || view === "splitDocAndOutline" ? "splitDocAndOutline" : "splitDocAndMindMap";
     setView(mode); setOrientation(o); setRatio(nextRatio); closeMenu();
     await persist({viewMode:mode, splitOrientation:o, splitRatio:nextRatio});
   };
   const swap = () => void setSplit(orientation === "leftMapRightDoc" ? "leftDocRightMap" : orientation === "leftDocRightMap" ? "leftMapRightDoc" : orientation === "topMapBottomDoc" ? "topDocBottomMap" : "topMapBottomDoc").catch(report);
-  const boundRatio = (value: number, snap: boolean) => {
-    const rect = stage.current?.getBoundingClientRect();
-    const span = rect ? (horizontal ? rect.width : rect.height) - dividerThickness : 0;
-    if (span <= 440) return .5;
-    const nearest = [.382, .46, .5, .54, .618].find(n => Math.abs(n-value) <= .011);
-    return Math.min(1-220/span, Math.max(220/span, snap && nearest !== undefined ? nearest : value));
+  const saveRatio = (value: number) => {
+    if (Math.abs(value - ratio) <= .000001) return;
+    setRatio(value);
+    void persist({splitRatio:value}).catch(report);
   };
-  const saveRatio = (value: number) => { setRatio(value); void persist({splitRatio:value}).catch(report); };
   const exportStudy = async (format: string) => {
     closeMenu();
     if (!(await flush())) return;
@@ -389,8 +451,13 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
     await saveStudyAs(study,format,theme);
   };
   const attachDocument = async (id: string) => {
-    await persist(current => ({ documentIDs: [...new Set([...current.documentIDs, id])], activeDocumentID:id }));
-    activate(id, false); closeMenu();
+    if (readerEditPending()) return;
+    const intent = ++excerptIntent.current;
+    await persist(current => ({
+      documentIDs: [...new Set([...current.documentIDs, id])],
+      ...(intent === excerptIntent.current ? {activeDocumentID:id} : {}),
+    }));
+    if (intent === excerptIntent.current && ownsStudy() && activate(id, false)) closeMenu();
   };
   const focusFromDoc = (id: string) => {
     const previous=locatingFromDoc.current;
@@ -473,8 +540,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   const selectExcerpt = (ex: Excerpt) => {
     if (ex.studySetID!==study.id || !picker.ownsPicker()) return;
     closeMenu();
-    goTo(ex.documentID,ex.pageIndex,ex.id);
-    if (!validDocument(ex.documentID) || link==="none" || link==="mapToDoc") return;
+    if (!goTo(ex.documentID,ex.pageIndex,ex.id) || link==="none" || link==="mapToDoc") return;
     const owns = captureExcerptIntent();
     void revealExcerptMap(owns).then(visible => visible && mind.current?.revealExcerpt(ex,owns))
       .catch(reason => { if (owns()) report(reason); });
@@ -485,24 +551,25 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
       if (organizer.expanded) throw new Error("Close the page organizer before reloading the workspace");
       return reloadPersistedLayout(study.id,req,()=>stage.current,()=>mind.current,()=>drag.current!==null,next=>{
       setOrientation(next.splitOrientation);setRatio(next.splitRatio);setView(next.viewMode);
-    },allowMissing,menu?.kind==="study" && title!==study.title);
+    },allowMissing,menu?.kind==="study" && titleDraft.current!==study.title);
     }),
     reloadExcerpts:loadExcerpts,
     prepareSource:(id,req)=>trackIntent(async()=>{
       if (organizer.expanded) throw new Error("Close the page organizer before navigating to a source");
-      const currentStage=stage.current;
-      const owner=()=>useAexusStore.getState().route;
+      const currentStage = stage.current, owner = useAexusStore.getState().route;
+      const intent = ++excerptIntent.current;
       const ensureOwner=()=>{
-        const active=owner();
+        const active=useAexusStore.getState().route;
         if (req.signal?.aborted || !currentStage?.isConnected || stage.current!==currentStage ||
-            active.kind!=="study" || active.studySetId!==study.id) throw new Error("Source request expired or the study closed");
+            intent!==excerptIntent.current || active!==owner || active.kind!=="study" || active.studySetId!==study.id)
+          throw new Error("Source request expired or the study closed");
         if (id!==doc?.id && currentStage.querySelector('[data-reader-pending-edit="true"]'))
           throw new Error("Finish the pending reader edit before opening another document");
       };
       ensureOwner();
       if (!linkedDocs.some(item=>item.id===id)) throw new Error("The document is not mounted in this study");
       const revealedMode: StudyViewMode = view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap";
-      if (id!==study.activeDocumentID || !hasDoc) {
+      if (id!==docId || id!==study.activeDocumentID || !hasDoc) {
         await persist(stored=>{
           ensureOwner();
           if (!stored.documentIDs.includes(id)) throw new Error("The study no longer contains this document");
@@ -510,7 +577,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
         });
       }
       ensureOwner();
-      activate(id,false);
+      if (!activate(id,false)) throw new Error("The source document could not be opened");
       if (!hasDoc) setView(revealedMode);
     }),
     mountedReader:id=>{
@@ -594,7 +661,9 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
           event.stopImmediatePropagation(); if (d.id) respond(d.id,false,"Source document unavailable"); return;
         }
         if (!d.isPresented || (hasDoc && doc?.id===target)) return;
-        if (target) activate(target);
+        if (target && !activate(target)) {
+          event.stopImmediatePropagation(); if (d.id) respond(d.id,false,"Finish the pending reader edit first"); return;
+        }
       } else if (!d.isPresented || hasMap || (d.surface !== "mindmap-style" && d.surface !== "mindmap-filter")) return;
       event.stopImmediatePropagation();
       if (immersive) void setImmersive(false).catch(error => { if(d.id)respond(d.id,false,String(error));setDeferred(null); });
@@ -657,7 +726,10 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
     const onNative = (event: Event) => {
       if (organizer.expanded) return;
       const id = (event as CustomEvent<string>).detail;
-      if (id === "view.toggle_sidebar") showNav(v => !v);
+      if (id === "view.toggle_sidebar") {
+        if (immersive) action(async () => { await setImmersive(false); if (ownsStudy()) showNav(true); });
+        else showNav(v => !v);
+      }
       else if (id === "study.cycle_split") swap();
       else if (id === "study.toggle_card_inspector" && hasMap) {
         const nodeID = mind.current?.selection().topicId;
@@ -695,33 +767,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   });
   const trigger = (kind: Menu, label: string, content: ReactNode, cls = "") =>
     <button {...(kind==="attach" ? organizer.createDrop : {})} ref={kind==="more"?moreTrigger:undefined} className={"study-control study-menu-trigger "+cls} title={label} aria-label={label} aria-expanded={menu?.kind === kind} onClick={e => openMenu(kind,e.currentTarget)}>{content}</button>;
-  const renderAttachPanel = () => {
-    const candidates = documents.filter(d => !d.isTrashed && !study.documentIDs.includes(d.id));
-    const trimmed = query.trim().toLocaleLowerCase();
-    const rows = candidates.filter(d => !trimmed || d.title.toLocaleLowerCase().includes(trimmed));
-    return <div className="sp-attach">
-      <div className="sp-attach-header">
-        <strong>{t("管理学习集关联的文档", "Attach Documents to Study Set")}</strong>
-      </div>
-      <label className="sp-attach-search">
-        <ReaderGlyph kind="search" size={13}/>
-        <input autoFocus type="search" aria-label={t("筛选文档", "Filter documents")} placeholder={t("搜索未关联文档…", "Search available documents…")} value={query} onChange={e => setQuery(e.target.value)}/>
-      </label>
-      <div className="sp-attach-list">
-        {rows.length ? rows.map(d => <button key={d.id} type="button" className="sp-attach-row" title={d.title} onClick={() => action(() => attachDocument(d.id))}>
-          <ReaderGlyph kind={d.format === "epub" ? "notebook" : "singleDocument"} size={15}/>
-          <span className="sp-attach-text">
-            <b>{d.title}</b>
-            <small>{d.format.toUpperCase()} · {Math.max(1, d.pageCount || 1)} {d.format === "epub" ? t("章", "ch.") : t("页", "pp.")}</small>
-          </span>
-          <span className="sp-attach-plus"><ReaderGlyph kind="plus" size={13}/></span>
-        </button>) : <div className="sp-attach-empty">
-          <ReaderGlyph kind="documentList" size={22}/>
-          <p>{t("没有可关联的文档", "No available documents to attach")}</p>
-        </div>}
-      </div>
-    </div>;
-  };
+
   async function insertExcerpt(excerpt: Excerpt) {
     const owns = captureExcerptIntent();
     if (excerpt.studySetID!==study.id || !await revealExcerptMap(owns)) return;
@@ -734,9 +780,23 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
     setMenu(previous => previous === menu ? null : previous);
   }
   const closeDoc = (id: string) => {
+    if (id === docId) {
+      const idx = tabs.findIndex(d => d.id === id);
+      if (idx < 0) return;
+      const next = tabs[idx+1] ?? tabs[idx-1];
+      if (!next) {
+        if (readerEditPending() || readerEditPending(true)) return;
+        setReferenceID(null);
+        // Swift hides the reader rather than discarding the last mounted document.
+        action(() => setMode(view === "splitDocAndOutline" ? "outlineOnly" : "mindMapOnly"));
+        return;
+      }
+      if (!activate(next.id)) return;
+    } else if (id === referenceID && readerEditPending(true)) return;
     noteIntent();
+    // Activating the old reference may have swapped the closing document into its pane.
+    setReferenceID(current => current === id ? null : current);
     setHidden(prev => [...new Set([...prev,id])]);
-    if (id === docId) { const idx = tabs.findIndex(d => d.id === id); const next = tabs[idx+1] ?? tabs[idx-1]; if (next) activate(next.id); else setDocId(""); }
   };
   const openTabContextMenu = (d: AexusDocument) => {
     if (!canUseNativeContextMenu()) return;
@@ -752,24 +812,36 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
         label: isRef ? t("关闭双文对照视图", "Close Comparison View") : t("设为双文对照文档", "Compare Side by Side"),
         enabled: true,
       }]),
-      { kind: "item", id: "reveal", label: t("在访达中显示原文件", "Reveal in Finder"), enabled: true },
+      { kind: "item", id: "reveal", label: platform === "macos" ? t("在访达中显示原文件", "Reveal in Finder") : t("在文件资源管理器中显示原文件", "Show in File Explorer"), enabled: true },
       ...(study.documentIDs.includes(d.id) ? [
         { kind: "separator" as const },
         { kind: "item" as const, id: "detach", label: t("移出当前学习集（保留主库文档）", "Remove from Study Set"), enabled: true },
       ] : []),
     ];
+    const intent = excerptIntent.current;
     void showNativeContextMenu(specs, null).then(result => {
-      if (!result.handled || !result.selectedId) return;
+      if (!result.handled || !result.selectedId || !ownsStudy() || intent !== excerptIntent.current) return;
       if (result.selectedId === "activate") activate(d.id);
       else if (result.selectedId === "close") closeDoc(d.id);
       else if (result.selectedId === "compare") selectReference(isRef ? null : d.id);
       else if (result.selectedId === "reveal") void api.revealDocumentSource(d.id).catch(report);
       else if (result.selectedId === "detach") {
         void action(async () => {
-          const nextIds = study.documentIDs.filter(id => id !== d.id);
-          await persist({ documentIDs: nextIds, activeDocumentID: doc?.id === d.id ? (nextIds[0] ?? null) : study.activeDocumentID });
-          if (referenceID === d.id) selectReference(null);
-          if (doc?.id === d.id) setDocId(nextIds[0] ?? "");
+          if ((d.id === docId && readerEditPending()) || (referenceID === d.id && readerEditPending(true))) return;
+          const replacement = tabs.find(tab => tab.id !== d.id && study.documentIDs.includes(tab.id))?.id;
+          let next: string | null = null;
+          await persist(current => {
+            const ids = current.documentIDs.filter(id => id !== d.id);
+            next = replacement && ids.includes(replacement) ? replacement : ids.find(id => libraryDocs.has(id)) ?? null;
+            return { documentIDs: ids, ...(d.id === docId || current.activeDocumentID === d.id ? {activeDocumentID:next} : {}) };
+          });
+          if (!ownsStudy()) return;
+          setHidden(ids => ids.filter(id => id !== d.id));
+          if (docId === d.id && intent === excerptIntent.current) {
+            if (next) activate(next, false);
+            else { setDocId(""); setJump(null); setManualPulse(null); setPageJump(null); }
+          }
+          setReferenceID(current => current === d.id ? null : current);
         });
       }
     });
@@ -788,7 +860,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   const docStyle: CSSProperties = {display:hasDoc ? undefined : "none", order:mapFirst?2:0};
   const minPane = "min(220px, calc((100% - "+dividerThickness+"px) / 2))";
   const mapMin = horizontal && minimumMapWidth ? "clamp("+minPane+", calc(100% - "+(220+dividerThickness)+"px), "+minimumMapWidth+"px)" : minPane;
-  const gridTrack = "minmax("+(mapFirst?mapMin:minPane)+", "+ratio+"fr) "+dividerThickness+"px minmax("+(mapFirst?minPane:mapMin)+", "+(1-ratio)+"fr)";
+  const gridTrack = "minmax("+(mapFirst?mapMin:minPane)+", var(--study-first, "+ratio+"fr)) "+dividerThickness+"px minmax("+(mapFirst?minPane:mapMin)+", var(--study-second, "+(1-ratio)+"fr))";
   const exportMenuItems = ([
     ["pdf","带批注 PDF (.pdf)","Annotated PDF (.pdf)","singleDocument"],
     ["md","Markdown 笔记 (.md)","Markdown notes (.md)","singleDocument"],
@@ -824,10 +896,10 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
       id: "study-docs",
       title: t("学习集与文档", "Study Set & Documents"),
       items: [
-        { id: "rename", title: t("重命名学习集…", "Rename study set…"), icon: "pen", keepOpen: true, onClick: () => { setTitle(study.title); setMenu(m => m ? { ...m, kind: "study" } : null); } },
+        { id: "rename", title: t("重命名学习集…", "Rename study set…"), icon: "pen", keepOpen: true, onClick: () => { titleDraft.current = study.title; setMenu(m => m ? { ...m, kind: "study" } : null); } },
         { id: "attach", title: t("关联文档到学习集…", "Attach documents…"), icon: "plus", keepOpen: true, onClick: () => setMenu(m => m ? { ...m, kind: "attach" } : null) },
         ...(doc ? [{ id: "compare", title: referenceID ? t("关闭双文对照", "Close comparison") : t("开启双文对照", "Compare documents"), icon: "compare" as const, shortcut: "⌥⌘S", selected: !!referenceID, onClick: () => action(toggleComparison) }] : []),
-        { id: "excerpts", title: t("摘录列表…", "Excerpts…"), icon: "highlighter", keepOpen: true, onClick: () => { setQuery(""); setMenu(m => m ? { ...m, kind: "excerpts" } : null); } },
+        { id: "excerpts", title: t("摘录列表…", "Excerpts…"), icon: "highlighter", keepOpen: true, onClick: () => { setMenu(m => m ? { ...m, kind: "excerpts" } : null); } },
       ],
     },
     {
@@ -889,7 +961,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
       <button type="button" title={isOutlineActive ? t("切换到脑图","Mind Map") : t("切换到大纲","Outline")} onClick={() => action(() => setMode(isOutlineActive ? "splitDocAndMindMap" : "splitDocAndOutline"))}><ReaderGlyph kind={isOutlineActive ? "mindMapTree" : "outline"} size={16}/></button>
       <button type="button" title={t("全局搜索","Search")} onClick={() => setShowOmniSearch(true)}><ReaderGlyph kind="search" size={16}/></button>
       <i aria-hidden="true"/>
-      <button type="button" className="study-exit-immersive-btn" onClick={()=>action(()=>setImmersive(false))}>{t("退出沉浸","Exit immersive")}</button>
+      <button type="button" className="study-exit-immersive study-exit-immersive-btn" onClick={()=>action(()=>setImmersive(false))}>{t("退出沉浸","Exit immersive")}</button>
     </div>}
     <div className="study-toolbar" style={immersive||organizer.expanded?{display:"none"}:undefined} role="toolbar" aria-label={t("学习集工具","Study tools")}>
       <span onContextMenu={e => {
@@ -908,8 +980,8 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
       <Control label={t("文库","Library")} onClick={() => action(() => routeAway({kind:"library",section:"studySets"}))}><ReaderGlyph kind="home"/></Control>
       <Control label={t("撤销","Undo")} disabled={!historyState.canUndo} onClick={() => action(() => mind.current?.undo())}><ReaderGlyph kind="undo" size={18}/></Control>
       <Control label={t("重做","Redo")} disabled={!historyState.canRedo} onClick={() => action(() => mind.current?.redo())}><ReaderGlyph kind="redo" size={18}/></Control><i/>
-      <Control controlId="study.view.document" label={t("显示文档","Show document")} active={hasDoc} onClick={() => action(() => setMode(hasDoc ? (view === "splitDocAndOutline" ? "outlineOnly":"mindMapOnly") : (view === "outlineOnly" ? "splitDocAndOutline":"splitDocAndMindMap")))}>{t("文档","Doc")}</Control>
-      <Control label={t("显示脑图","Show mind map")} active={hasMap} onClick={() => action(() => setMode(hasMap ? "docOnly":"splitDocAndMindMap"))}>{t("脑图","Map")}</Control>
+      <Control controlId="study.view.document" label={t("显示文档","Show document")} active={hasDoc} onClick={() => action(() => setMode(hasDoc ? ((view === "splitDocAndOutline" || (view === "docOnly" && prefersOutline.current)) ? "outlineOnly":"mindMapOnly") : (view === "outlineOnly" ? "splitDocAndOutline":"splitDocAndMindMap")))}>{t("文档","Doc")}</Control>
+      <Control controlId="study.view.map" label={t("显示脑图","Show mind map")} active={hasMap} onClick={() => action(() => setMode(hasMap ? "docOnly" : prefersOutline.current ? "splitDocAndOutline" : "splitDocAndMindMap"))}>{t("脑图","Map")}</Control>
       {trigger("link",t("双向联动","Source linking"),<StudyReaderGlyph kind="crossLink"/>,link !== "none" ? "is-active":"")}
       <i/>{trigger("auto",t("摘录选项","Excerpt options"),<StudyReaderGlyph kind="automaticExcerpt"/>)}
       {toolsForReader.filter(([id]) => allowedTools.includes(id)).map(([id,icon,zh,en]) =>
@@ -942,7 +1014,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
       {trigger("more",t("更多","More"),<ReaderGlyph kind="ellipsis" size={18}/>)}
     </div>
     <div className="study-body">
-      {nav && <StudyNavigatorSidebar
+      {nav && !immersive && <StudyNavigatorSidebar
         study={study}
         studySets={studySets}
         folders={folders}
@@ -950,34 +1022,27 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
         activeDocId={doc?.id ?? null}
         viewMode={view}
         onSelectMode={next => action(() => setMode(next))}
-        onSelectDocument={id => { activate(id); if (!hasDoc) void setMode(view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap").catch(report); }}
+        onSelectDocument={id => { if (activate(id) && !hasDoc) void setMode(view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap").catch(report); }}
         onOpenStudySet={id => action(() => routeAway({ kind: "study", studySetId: id }))}
         onOpenSearch={() => setShowOmniSearch(true)}
-        onAttachDocument={(anchor, triggerEl) => { setQuery(""); setMenu({ kind: "attach", anchor, trigger: triggerEl }); }}
+        onAttachDocument={(anchor, triggerEl) => { setMenu({ kind: "attach", anchor, trigger: triggerEl }); }}
         onClose={() => showNav(false)}
       />}
       <div className="study-stage" ref={stage} data-study-mode={organizer.expanded?"docOnly":view} data-split-ratio={ratio} style={horizontal?{gridTemplateColumns:hasDoc && hasMap ? gridTrack : "minmax(0,1fr)",gridTemplateRows:"minmax(0,1fr)"}:{gridTemplateRows:hasDoc && hasMap ? gridTrack : "minmax(0,1fr)",gridTemplateColumns:"minmax(0,1fr)"}}>
         <div className="study-map" style={mapStyle}>
           <MindMapWorkspace ref={mind} captureRecordedStudyHost={captureRecordedStudyHost} studyChangePending={studyChangePending} excerptFilter={excerptFilter} studySetId={study.id} onHistoryChanged={onHistoryChanged} onSidePanelRequiredWidthChanged={setMinimumMapWidth} onHasSelectedTopicChanged={setHasSelectedTopic} onPickExcerpt={() => openMenu("excerpts",document.activeElement instanceof HTMLElement ? document.activeElement : null)} onSwapPanes={hasDoc&&hasMap?swap:undefined} onJumpSource={onJump} onSelectionChange={onSelected}/>
         </div>
-        {hasDoc && hasMap && <div role="separator" tabIndex={0} aria-label={t("调整分栏比例","Resize split")} aria-orientation={horizontal?"vertical":"horizontal"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(ratio*100)} className={"study-splitter "+(horizontal?"vertical":"horizontal")} style={{order:1}}
-          onPointerDown={e => { if (e.button!==0) return; noteIntent(); e.currentTarget.setPointerCapture(e.pointerId); drag.current={id:e.pointerId,ratio,initial:ratio}; e.preventDefault(); }}
-          onPointerMove={e => { if (drag.current?.id!==e.pointerId || !stage.current) return; const rect=stage.current.getBoundingClientRect(); const length=(horizontal?rect.width:rect.height)-dividerThickness; if(length<=0)return; const position=(horizontal?e.clientX-rect.left:e.clientY-rect.top)-dividerThickness/2; const raw=boundRatio(position/length,true); const snapPoints=[0.382,0.46,0.5,0.54,0.618]; const snapped=snapPoints.find(pt=>Math.abs(raw-pt)<0.012)??raw; drag.current.ratio=snapped; setRatio(snapped); }}
-          onPointerUp={e => { if (drag.current?.id!==e.pointerId) return; const v=drag.current.ratio; drag.current=null; saveRatio(v); }}
-          onLostPointerCapture={() => { if (drag.current) { setRatio(drag.current.initial); drag.current=null; } }}
-          onKeyDown={e => { const keys = horizontal ? ["ArrowLeft","ArrowRight"] : ["ArrowUp","ArrowDown"]; if (!keys.includes(e.key)) return; e.preventDefault(); saveRatio(boundRatio(ratio+(e.key===keys[0]?-.02:.02),false)); }}
-          onDoubleClick={() => saveRatio(.5)}
-        />}
+        {hasDoc && hasMap && <StudySplitDivider key={orientation} horizontal={horizontal} drag={drag} ratio={ratio} begin={noteIntent} save={saveRatio}/>}
         <div className="study-doc" style={docStyle}>
           {doc ? <StudyComparison study={study} documents={linkedDocs} primary={doc} referenceID={referenceID} onReferenceChange={selectReference}
             tool={currentTool} color={color} committedExcerpts={committedExcerpts} onToolChange={setTool} onSelectColor={setColor}
             mapBindings={readerMapBindings} onNavigateTopic={navigateFromDoc} onExcerptChanged={refreshReaderExcerpts}
             onDocumentUpdated={()=>{void refreshLibrary().catch(report);}}>
-            <DocumentReaderPane key={doc.id} organizer={organizer} document={doc} studySetId={study.id} committedExcerpts={committedExcerpts} toolMode={currentTool} onToolChange={setTool} immersive={immersive} activeColorIndex={color}
+            {restoredPage => <DocumentReaderPane initialPage={restoredPage} key={doc.id} organizer={organizer} document={doc} studySetId={study.id} committedExcerpts={committedExcerpts} toolMode={currentTool} onToolChange={setTool} immersive={immersive} activeColorIndex={color}
             {...readerMapBindings}
             headerToolbar={actions => organizer.expanded ? <div className="study-docbar">{docTabs}{docExtras}</div> : <StudyDocumentStrip document={doc} study={study} tabs={docTabs} extra={docExtras} actions={actions}
               referenceID={referenceID} toggleComparison={()=>action(toggleComparison)} closeComparison={()=>selectReference(null)}
-              onShowNotebook={(source,notebook)=>{activate(source);selectReference(notebook);}}/>} onSelectColor={setColor}
+              onShowNotebook={(source,notebook)=>{if (activate(source)) selectReference(notebook);}}/>} onSelectColor={setColor}
             jumpRequest={jump?.documentId===doc.id ? jump : null}
             onNavigateTopic={(nodeID,edit,ownsSelection)=>navigateFromDoc(doc.id,nodeID,edit,ownsSelection)}
             onExcerptCreated={async (ex,node,ownsSelection) => {
@@ -989,7 +1054,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
               if (ownsSelection?.() && ownerStage.isConnected && stage.current===ownerStage && ownsStudy()) focusFromDoc(linked);
             }}
             onExcerptChanged={refreshReaderExcerpts}
-            onDocumentUpdated={() => { void refreshLibrary().catch(report); }}/>
+            onDocumentUpdated={() => { void refreshLibrary().catch(report); }}/>}
           </StudyComparison> : <><div className="study-docbar">{docTabs}{docExtras}</div><div className="study-empty"><ReaderGlyph kind="singleDocument" size={28}/><strong>{t("没有打开的文档","No open document")}</strong>{linkedDocs.length?trigger("documents",t("打开文档","Open document"),t("打开文档","Open document")):trigger("attach",t("关联文档","Attach document"),t("关联文档","Attach document"))}</div></>}
         </div>
       </div>
@@ -1043,13 +1108,13 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
     {pageJump && doc && <StudyPageJump key={doc.id} document={doc} studyID={study.id} anchor={pageJump.anchor} trigger={pageJump.trigger}
       onClose={()=>setPageJump(null)} onNavigate={(documentId,pageIndex)=>setManualPulse({documentId,pageIndex,nonce:++seq.current})}/>}
     {menu?.kind === "documents" && <StudyDocumentList anchor={menu.anchor} trigger={menu.trigger} study={study} documents={linkedDocs} activeID={docId} closedIDs={hidden}
-      onSelect={id=>{activate(id);if(!hasDoc)void setMode(view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap").catch(report);}}
+      onSelect={id=>{if(activate(id) && !hasDoc)void setMode(view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap").catch(report);}}
       onOpenAll={()=>setHidden([])} onReorder={moveTabs} onSettings={()=>setThemeOpen(true)} close={closeMenu}/>}
     {menu?.kind==="excerpts" && <StudyExcerptPicker studyID={study.id} model={picker} documents={linkedDocs}
       anchor={menu.anchor} trigger={menu.trigger} close={closeMenu} onSelect={selectExcerpt}
       onInsert={insertExcerpt}/>}
-    {menu && menu.kind !== "documents" && menu.kind !== "excerpts" && <Popup className="sp-popover" anchor={menu.anchor} trigger={menu.trigger} label={t("学习集选项","Study options")} close={closeMenu}>
-      {menu.kind==="sources" && <div className="sp-sources"><strong>{t("选择原文位置","Choose a source")}</strong>{sourceChoices.map((src,index) => <button className="study-option" key={index} onClick={()=>{goTo(src.doc,src.page,src.ex);closeMenu();}}><span>{documents.find(d=>d.id===src.doc)?.title ?? src.doc} · p.{src.page+1}<br/><small>{excerpts.find(e=>e.id===src.ex)?.text}</small></span></button>)}</div>}
+    {menu && menu.kind !== "documents" && menu.kind !== "excerpts" && <Popup className={menu.kind === "layout" ? "sp-popover sp-split-popup" : "sp-popover"} centerOnToolbar={menu.kind === "layout"} anchor={menu.anchor} trigger={menu.trigger} label={t("学习集选项","Study options")} close={closeMenu}>
+      {menu.kind==="sources" && <div className="sp-sources"><strong>{t("选择原文位置","Choose a source")}</strong>{sourceChoices.map((src,index) => <button className="study-option" key={index} onClick={()=>{goTo(src.doc,src.page,src.ex,src);closeMenu();}}><span>{libraryDocs.get(src.doc)?.title ?? src.doc} · p.{src.page+1}<br/><small>{src.ex ? committedExcerpts.get(src.ex)?.text : null}</small></span></button>)}</div>}
       {menu.kind==="link" && <ReaderPopoverMenu sections={linkSections} onClose={closeMenu} minWidth={184}/>}
       {menu.kind==="auto" && <ReaderPopoverMenu sections={autoSections} onClose={closeMenu} minWidth={228}/>}
       {menu.kind==="layout" && <StudySplitLayoutPopover
@@ -1075,17 +1140,23 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
         }}
         onClose={closeMenu}
       />}
-      {menu.kind==="attach" && renderAttachPanel()}
+      {menu.kind==="attach" && <StudyAttachPanel documents={documents} linked={study.documentIDs} onAttach={id => action(() => attachDocument(id))}/>}
       {menu.kind==="study" && <StudyQuickManagePopover
         study={study}
         otherStudies={otherStudies}
         mountedDocs={linkedDocs}
         activeDocId={doc?.id ?? null}
-        titleDraft={title}
-        onTitleChange={setTitle}
-        onSaveTitle={() => action(async () => { if (title.trim()) { await persist({ title: title.trim() }); closeMenu(); } })}
+        titleDraft={titleDraft.current}
+        onTitleChange={value => { titleDraft.current=value; }}
+        onSaveTitle={() => {
+          const title = titleDraft.current.trim();
+          if (title) action(async () => {
+            await persist({title});
+            if (titleDraft.current.trim() === title) setMenu(previous => previous === menu ? null : previous);
+          });
+        }}
         onOpenStudy={id => action(() => routeAway({ kind: "study", studySetId: id }))}
-        onOpenDoc={id => { activate(id); if (!hasDoc) void setMode(view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap").catch(report); closeMenu(); }}
+        onOpenDoc={id => { if (activate(id) && !hasDoc) void setMode(view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap").catch(report); closeMenu(); }}
         onAttachDocs={() => setMenu({ ...menu, kind: "attach" })}
         onToggleAutoAdd={() => action(() => persist(current => ({ autoAddToMindMap: !current.autoAddToMindMap })))}
         onToggleAutoOCR={() => action(() => persist(current => ({ autoOcr: !current.autoOcr })))}

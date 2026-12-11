@@ -1,6 +1,9 @@
 use super::*;
 use super::node_projection::{NodeProjection, WriteMode};
 
+mod fts;
+pub(super) use fts::{clear_excerpt, index_card};
+
 /// Metadata updates can originate from an older window. Only the reorganization
 /// transaction may publish a new physical PDF or change an existing occurrence order.
 pub(super) fn write_typed_document(conn:&Connection,doc:&AexusDocument)->Result<()> {
@@ -69,9 +72,7 @@ fn replace_page_index(
     raw_text: &str, ocr_text: &str,
 ) -> Result<()> {
     let entity_id = format!("{document_id}:p{page_index}");
-    conn.prepare_cached(
-        "DELETE FROM aexus_fts WHERE entity_kind = 'documentPage' AND entity_id = ?1",
-    )?.execute(params![entity_id])?;
+    fts::clear_page(conn, document_id, page_index, &entity_id)?;
     let combined = format!("{raw_text}\n{ocr_text}");
     if !combined.trim().is_empty() {
         super::page_titles::insert(conn, document_id, &entity_id, page_index, label, &combined)?;
@@ -219,10 +220,7 @@ pub(crate) fn write_excerpt_row(conn: &Connection, excerpt: &Excerpt) -> Result<
 }
 
 pub(super) fn index_excerpt(conn: &Connection, excerpt: &Excerpt) -> Result<()> {
-    conn.execute(
-        "DELETE FROM aexus_fts WHERE entity_kind = 'excerpt' AND entity_id = ?1",
-        params![excerpt.id],
-    )?;
+    clear_excerpt(conn, &excerpt.id)?;
     let body = format!(
         "{} {} {}",
         excerpt.text,
@@ -295,28 +293,6 @@ pub(crate) fn write_card(conn: &Connection, card: &Flashcard) -> Result<()> {
         ],
     )?;
     index_card(conn, card)
-}
-
-pub(super) fn index_card(conn: &Connection, card: &Flashcard) -> Result<()> {
-    conn.execute(
-        "DELETE FROM aexus_fts WHERE entity_kind = 'flashcard' AND entity_id = ?1",
-        params![card.id],
-    )?;
-    let body = format!("{} {} {}", card.front_prompt, card.back_content, card.cloze_markup);
-    conn.execute(
-        "INSERT INTO aexus_fts (entity_kind, entity_id, study_set_id, document_id, page_index, title, body, tags)
-         VALUES ('flashcard', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            card.id,
-            card.study_set_id,
-            card.document_id.as_deref().unwrap_or(""),
-            card.page_index.unwrap_or(0),
-            card.front_title,
-            body,
-            card.tags.join(" ")
-        ],
-    )?;
-    Ok(())
 }
 
 pub(crate) fn write_log(conn: &Connection, log: &ReviewLog) -> Result<()> {

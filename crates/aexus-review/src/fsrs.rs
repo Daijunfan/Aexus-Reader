@@ -58,7 +58,7 @@ impl FSRSv5Scheduler {
     }
 
     pub fn retrievability(&self, stability: f64, elapsed_days: f64) -> f64 {
-        if stability <= 0.0 {
+        if !stability.is_finite() || stability <= 0.0 {
             return 0.0;
         }
         let t = elapsed_days.max(0.0);
@@ -182,29 +182,31 @@ impl FSRSv5Scheduler {
     }
 
     pub fn next_interval_days(&self, stability: f64, card_seed: &str) -> f64 {
-        if stability <= 0.0 {
+        if !stability.is_finite() || stability <= 0.0 {
             return 1.0;
         }
-        let raw = (stability / Self::FSRS_FACTOR)
-            * (self
-                .fsrs_parameters
-                .desired_retention
-                .powf(1.0 / Self::FSRS_DECAY)
-                - 1.0);
-        let mut days = raw
-            .round()
-            .clamp(1.0, self.fsrs_parameters.maximum_interval_days);
+        let retention = parameters::normalized_retention(self.fsrs_parameters.desired_retention);
+        let maximum = parameters::interval_limit(self.fsrs_parameters.maximum_interval_days);
+        let raw = (stability / Self::FSRS_FACTOR) * (retention.powf(1.0 / Self::FSRS_DECAY) - 1.0);
+        let mut days = raw.round().clamp(1.0, maximum);
         if self.fsrs_parameters.enable_fuzz && days >= 4.0 {
             let hash_val = card_seed
                 .bytes()
                 .fold(5381u64, |acc, b| acc.wrapping_shl(5).wrapping_add(acc).wrapping_add(b as u64));
             let unit = (hash_val % 1000) as f64 / 1000.0;
             let fuzz = 0.95 + 0.10 * unit;
-            days = (days * fuzz)
-                .round()
-                .clamp(1.0, self.fsrs_parameters.maximum_interval_days);
+            days = (days * fuzz).round().clamp(1.0, maximum);
         }
         days
+    }
+
+    fn card_interval(&self, stability: f64, card: &Flashcard, grade: &str) -> f64 {
+        // The default preview path never hashes a seed. Keep native seed spelling for fuzz.
+        if self.fsrs_parameters.enable_fuzz {
+            self.next_interval_days(stability, &format!("{}{grade}-{}", card.id, card.reps))
+        } else {
+            self.next_interval_days(stability, "")
+        }
     }
 
     pub fn schedule(
@@ -269,10 +271,10 @@ impl FSRSv5Scheduler {
         ReviewSchedulePreview {
             rating,
             algorithm,
+            scheduled_days: updated.scheduled_days,
             updated_card: updated,
             review_log,
             interval_seconds,
-            scheduled_days: pred_due_days,
             formatted_interval: format_interval_chinese(interval_seconds),
             compact_english_interval: format_interval_compact(interval_seconds),
             retrievability_before: r_before,
@@ -301,6 +303,7 @@ impl FSRSv5Scheduler {
         r_before: f64,
     ) -> f64 {
         let state_before = updated.state;
+        let maximum = parameters::interval_limit(self.fsrs_parameters.maximum_interval_days);
         let interval_seconds: f64;
 
         match state_before {
@@ -326,8 +329,7 @@ impl FSRSv5Scheduler {
                         updated.scheduled_days = interval_seconds / 86_400.0;
                     }
                     ReviewRating::Easy => {
-                        let easy_days = self
-                            .next_interval_days(s0, &format!("{}-{}", updated.id, updated.reps));
+                        let easy_days = self.card_interval(s0, updated, "");
                         updated.state = FlashcardState::Review;
                         updated.scheduled_days = easy_days;
                         interval_seconds = easy_days * 86_400.0;
@@ -351,12 +353,9 @@ impl FSRSv5Scheduler {
                         updated.scheduled_days = interval_seconds / 86_400.0;
                     }
                     ReviewRating::Good | ReviewRating::Easy => {
-                        let good_days = self
-                            .next_interval_days(new_s, &format!("{}-{}", updated.id, updated.reps))
-                            .max(1.0);
+                        let good_days = self.card_interval(new_s, updated, "");
                         let days = if rating == ReviewRating::Easy {
-                            (good_days * 1.35).round().max(good_days + 1.0)
-                                .min(self.fsrs_parameters.maximum_interval_days)
+                            (good_days * 1.35).round().max(good_days + 1.0).min(maximum)
                         } else {
                             good_days
                         };
@@ -387,17 +386,15 @@ impl FSRSv5Scheduler {
                     };
                     let [hard_s, good_s, easy_s] = [ReviewRating::Hard, ReviewRating::Good, ReviewRating::Easy]
                         .map(next_stability);
-                    let hard_days = self
-                        .next_interval_days(hard_s, &format!("{}-h-{}", updated.id, updated.reps))
-                        .max(1.0);
+                    let hard_days = self.card_interval(hard_s, updated, "-h");
                     let good_days = self
-                        .next_interval_days(good_s, &format!("{}-g-{}", updated.id, updated.reps))
+                        .card_interval(good_s, updated, "-g")
                         .max(hard_days + 1.0)
-                        .min(self.fsrs_parameters.maximum_interval_days);
+                        .min(maximum);
                     let easy_days = self
-                        .next_interval_days(easy_s, &format!("{}-e-{}", updated.id, updated.reps))
+                        .card_interval(easy_s, updated, "-e")
                         .max(good_days + 1.0)
-                        .min(self.fsrs_parameters.maximum_interval_days);
+                        .min(maximum);
 
                     let (stability, days) = match rating {
                         ReviewRating::Hard => (hard_s, hard_days),
@@ -425,11 +422,14 @@ impl FSRSv5Scheduler {
         prev_interval: f64,
     ) -> f64 {
         let state_before = updated.state;
+        let maximum = parameters::interval_limit(self.sm2_parameters.maximum_interval_days);
+        let minimum_ease = self.sm2_parameters.minimum_ease_factor.max(1.3);
         let prev_ef = if updated.sm2_ease_factor > 0.0 {
-            updated.sm2_ease_factor.max(self.sm2_parameters.minimum_ease_factor)
+            updated.sm2_ease_factor
         } else {
             self.sm2_parameters.initial_ease_factor
-        };
+        }
+        .max(minimum_ease);
         let q = match rating {
             ReviewRating::Again => 1.0,
             ReviewRating::Hard => 3.0,
@@ -437,7 +437,7 @@ impl FSRSv5Scheduler {
             ReviewRating::Easy => 5.0,
         };
         let next_ef = (prev_ef + (0.1 - (5.0 - q) * (0.08 + (5.0 - q) * 0.02)))
-            .max(self.sm2_parameters.minimum_ease_factor);
+            .max(minimum_ease);
         updated.sm2_ease_factor = next_ef;
 
         let interval_seconds: f64;
@@ -469,7 +469,7 @@ impl FSRSv5Scheduler {
                 } else {
                     let hard_days = (prev_interval * 1.2)
                         .round()
-                        .clamp(1.0, self.sm2_parameters.maximum_interval_days);
+                        .clamp(1.0, maximum);
                     updated.state = FlashcardState::Review;
                     updated.sm2_interval = hard_days;
                     interval_seconds = hard_days * 86_400.0;
@@ -481,12 +481,12 @@ impl FSRSv5Scheduler {
                     FlashcardState::New | FlashcardState::Learning
                 ) || prev_interval < 1.0
                 {
-                    self.sm2_parameters.graduating_interval_days
+                    self.sm2_parameters.graduating_interval_days.max(1.0)
                 } else if prev_interval < 2.0 {
                     6.0
                 } else {
                     (prev_interval * next_ef).round().max(prev_interval + 1.0)
-                        .min(self.sm2_parameters.maximum_interval_days)
+                        .min(maximum)
                 };
                 updated.state = FlashcardState::Review;
                 updated.sm2_interval = good_days;
@@ -498,14 +498,14 @@ impl FSRSv5Scheduler {
                     FlashcardState::New | FlashcardState::Learning
                 ) || prev_interval < 1.0
                 {
-                    self.sm2_parameters.easy_interval_days
+                    self.sm2_parameters.easy_interval_days.max(1.0)
                 } else if prev_interval < 2.0 {
                     8.0
                 } else {
                     (prev_interval * next_ef * 1.3)
                         .round()
                         .max(prev_interval + 2.0)
-                        .min(self.sm2_parameters.maximum_interval_days)
+                        .min(maximum)
                 };
                 updated.state = FlashcardState::Review;
                 updated.sm2_interval = easy_days;
@@ -526,35 +526,129 @@ pub fn now_millis() -> f64 {
 }
 
 pub fn format_interval_chinese(seconds: f64) -> String {
-    format_interval(seconds, ["秒", "分钟", "小时", "天", "个月", "年"])
+    format_interval(seconds, ["分钟", "小时", "天", "个月", "年"], false)
 }
 
 pub fn format_interval_compact(seconds: f64) -> String {
-    format_interval(seconds, ["s", "m", "h", "d", "mo", "y"])
+    format_interval(seconds, ["m", "h", "d", "mo", "y"], true)
 }
 
-fn format_interval(seconds: f64, units: [&str; 6]) -> String {
-    let s = seconds.max(0.0);
+fn format_interval(seconds: f64, units: [&str; 5], compact: bool) -> String {
+    // Native labels have a one-minute floor. Only Chinese drops tenths at 10 months/years.
+    let s = seconds.max(60.0);
     let days = s / 86_400.0;
-    let (value, unit) = if s < 60.0 {
-        (s, units[0])
-    } else if s < 3600.0 {
-        (s / 60.0, units[1])
+    let (value, unit) = if s < 3600.0 {
+        (s / 60.0, units[0])
     } else if s < 86_400.0 {
-        (s / 3600.0, units[2])
+        (s / 3600.0, units[1])
     } else if days < 30.0 {
-        (days, units[3])
-    } else if days < 365.0 {
-        return format!("{:.1}{}", days / 30.0, units[4]);
+        (days, units[2])
     } else {
-        return format!("{:.1}{}", days / 365.0, units[5]);
+        let (value, unit) = if days < 365.0 {
+            (days / 30.0, units[3])
+        } else {
+            (days / 365.0, units[4])
+        };
+        if compact || value < 10.0 {
+            return format!("{value:.1}{unit}");
+        }
+        (value, unit)
     };
-    format!("{}{unit}", value.round().max(1.0) as i64)
+    format!("{}{unit}", value.round() as i64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interval_labels_match_native_boundaries() {
+        let day = 86_400.0;
+        for (seconds, chinese, compact) in [
+            (0.0, "1分钟", "1m"),
+            (89.9, "1分钟", "1m"),
+            (90.0, "2分钟", "2m"),
+            (30.0 * day, "1.0个月", "1.0mo"),
+            (300.0 * day, "10个月", "10.0mo"),
+            (315.0 * day, "11个月", "10.5mo"),
+            (365.0 * day, "1.0年", "1.0y"),
+            (3650.0 * day, "10年", "10.0y"),
+        ] {
+            assert_eq!(format_interval_chinese(seconds), chinese);
+            assert_eq!(format_interval_compact(seconds), compact);
+        }
+    }
+
+    #[test]
+    fn invalid_limits_and_legacy_weights_follow_native_defaults() {
+        let mut scheduler = FSRSv5Scheduler::default();
+        scheduler.fsrs_parameters.desired_retention = f64::NAN;
+        scheduler.fsrs_parameters.maximum_interval_days = f64::NAN;
+        assert_eq!(scheduler.next_interval_days(10.0, ""), 10.0);
+        scheduler.fsrs_parameters.weights.truncate(17);
+        assert_eq!(
+            scheduler.next_short_term_stability(3.0, ReviewRating::Good),
+            FSRSv5Scheduler::default().next_short_term_stability(3.0, ReviewRating::Good)
+        );
+
+        scheduler.fsrs_parameters.maximum_interval_days = 0.0;
+        scheduler.sm2_parameters.maximum_interval_days = -1.0;
+        let mut card = Flashcard::new("study", "deck", "", "", "");
+        card.state = FlashcardState::Review;
+        card.sm2_interval = 12.0;
+        for algorithm in [ReviewAlgorithm::Fsrs, ReviewAlgorithm::Sm2] {
+            let previews = scheduler.preview_all_ratings(&card, Some(algorithm), card.created_at);
+            for preview in &previews[1..] {
+                assert_eq!(preview.scheduled_days, 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn previews_keep_card_and_review_log_in_sync_across_transitions() {
+        let mut scheduler = FSRSv5Scheduler::default();
+        scheduler.fsrs_parameters.enable_fuzz = true;
+        let mut card = Flashcard::new("study", "deck", "", "", "");
+        card.id = "AEXUS".into();
+        card.reps = 7;
+        assert_eq!(
+            scheduler.card_interval(200.0, &card, "-g"),
+            scheduler.next_interval_days(200.0, "AEXUS-g-7")
+        );
+        for state in [
+            FlashcardState::New,
+            FlashcardState::Learning,
+            FlashcardState::Review,
+            FlashcardState::Relearning,
+        ] {
+            card.state = state;
+            card.stability = if state == FlashcardState::New { 0.0 } else { 20.0 };
+            card.last_reviewed_at = (state != FlashcardState::New).then_some(card.created_at);
+            for algorithm in [ReviewAlgorithm::Fsrs, ReviewAlgorithm::Sm2] {
+                for elapsed in [60_000.0, 86_400_000.0] {
+                    let now = card.created_at + elapsed;
+                    for rating in ReviewRating::ALL {
+                        let preview = scheduler.schedule(&card, rating, Some(algorithm), 0, now);
+                        let updated = &preview.updated_card;
+                        let log = &preview.review_log;
+                        assert_eq!(log.card_id, card.id);
+                        assert_eq!(log.study_set_id, card.study_set_id);
+                        assert_eq!(log.algorithm, algorithm);
+                        assert_eq!(log.rating, rating);
+                        assert_eq!(log.state_before, state);
+                        assert_eq!(log.duration_ms, 100);
+                        assert_eq!(log.reviewed_at, now);
+                        assert_eq!(Some(log.reviewed_at), updated.last_reviewed_at);
+                        assert_eq!(log.stability_after, updated.stability);
+                        assert_eq!(log.difficulty_after, updated.difficulty);
+                        assert_eq!(log.scheduled_days, updated.scheduled_days);
+                        assert_eq!(log.scheduled_days, preview.scheduled_days);
+                        assert_eq!(updated.due_at, now + preview.interval_seconds * 1000.0);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn fsrs_new_card_previews_match_spec() {

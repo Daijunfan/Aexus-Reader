@@ -2,7 +2,7 @@
 
 use super::geometry::{finite, Rect};
 use super::callout_text::reservation as callout_reservation;
-use super::topology::{split_point, Node};
+use super::topology::Node;
 use crate::model::{Point2D, Sheet, Skeleton};
 use std::collections::HashMap;
 
@@ -13,25 +13,25 @@ fn band(
     right: bool,
     level: f64,
     gap: f64,
-    aligned: bool,
+    mode: Skeleton,
 ) {
-    if ids.is_empty() {
+    let (Some(&first), Some(&last)) = (ids.first(), ids.last()) else {
         return;
-    }
-    let span =
-        ids.iter().map(|&j| nodes[j].envelope.height()).sum::<f64>() + gap * (ids.len() - 1) as f64;
-    let backward = ids
-        .iter()
-        .map(|&j| {
+    };
+    let bracket = matches!(mode, Skeleton::Bracket | Skeleton::BracketLeft);
+    let aligned = bracket || matches!(mode, Skeleton::Logic | Skeleton::LogicLeft);
+    let mut backward: f64 = 0.0;
+    if aligned {
+        for &j in ids {
             let n = &nodes[j];
-            if right {
+            backward = backward.max(if right {
                 n.frame.left - n.envelope.left
             } else {
                 n.envelope.right - n.frame.right
-            }
-        })
-        .fold(0.0, f64::max);
-    let mut y = -span / 2.0;
+            });
+        }
+    }
+    let mut y = 0.0;
     for &j in ids {
         let n = &mut nodes[j];
         let b = n.envelope;
@@ -43,6 +43,81 @@ fn band(
         };
         n.offset = Point2D::new(x, y - b.top);
         y += b.height() + gap;
+    }
+    // A bracket encloses the whole group. Other parents align to the two
+    // outer topic anchors, even when their subtrees have asymmetric bounds.
+    let center = if bracket {
+        (y - gap) * 0.5
+    } else {
+        (nodes[first].offset.y + nodes[last].offset.y) * 0.5
+    };
+    for &j in ids {
+        nodes[j].offset.y -= center;
+    }
+}
+
+const FRAME_PADDING: f64 = 14.0;
+const BORDER_RESERVE: f64 = 12.0;
+const HEADER_RESERVE: f64 = 18.0;
+
+fn top_reserve(title: &str) -> f64 {
+    BORDER_RESERVE + if title.trim().is_empty() { 0.0 } else { HEADER_RESERVE }
+}
+
+// The boundary spans both radial bands. Move each contiguous outside group
+// together to retain sibling spacing and the persisted order of the topics.
+fn clear_radial_boundaries(
+    nodes: &mut [Node<'_>],
+    ids: &[usize],
+    split: usize,
+    sheet: &Sheet,
+    reserves: &HashMap<&str, (f64, f64)>,
+) {
+    if ids.len() < 2 || reserves.is_empty() {
+        return;
+    }
+    let order: HashMap<_, _> = ids.iter().enumerate()
+        .map(|(i, &j)| (nodes[j].topic.id.as_str(), i))
+        .collect();
+    for boundary in &sheet.boundaries {
+        if boundary.fixed_rect().is_some() {
+            continue;
+        }
+        let mut ranges = [(usize::MAX, 0); 2];
+        let mut top = f64::INFINITY;
+        let mut bottom = f64::NEG_INFINITY;
+        for id in &boundary.topics {
+            let Some(&pos) = order.get(id.as_str()) else { continue };
+            let (first, last) = &mut ranges[usize::from(pos >= split)];
+            *first = (*first).min(pos);
+            *last = (*last).max(pos);
+            let n = &nodes[ids[pos]];
+            let (above, below) = reserves.get(id.as_str()).copied().unwrap_or_default();
+            top = top.min(n.offset.y + n.envelope.top + above);
+            bottom = bottom.max(n.offset.y + n.envelope.bottom - below);
+        }
+        if top > bottom {
+            continue;
+        }
+        let upper = top - FRAME_PADDING - top_reserve(&boundary.title);
+        let lower = bottom + FRAME_PADDING + BORDER_RESERVE;
+        for ((first, last), (start, end)) in ranges.into_iter().zip([(0, split), (split, ids.len())]) {
+            if first == usize::MAX {
+                continue;
+            }
+            let before = &ids[start..first];
+            let after = &ids[last + 1..end];
+            let up = before.iter().map(|&j| nodes[j].offset.y + nodes[j].envelope.bottom - upper)
+                .fold(0.0, f64::max);
+            let down = after.iter().map(|&j| lower - nodes[j].offset.y - nodes[j].envelope.top)
+                .fold(0.0, f64::max);
+            for &j in before {
+                nodes[j].offset.y -= up;
+            }
+            for &j in after {
+                nodes[j].offset.y += down;
+            }
+        }
     }
 }
 
@@ -206,17 +281,17 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
         if b.fixed_rect().is_some() {
             continue;
         }
+        let h = top_reserve(&b.title);
         if let Some(first) = b.topics.first() {
-            let h: f64 = if b.title.trim().is_empty() {
-                12.0
-            } else {
-                30.0
-            };
             let r = reserves.entry(first).or_default();
             r.0 = r.0.max(h);
         }
         if let Some(last) = b.topics.last() {
-            reserves.entry(last).or_default().1 = 12.0;
+            let r = reserves.entry(last).or_default();
+            r.1 = BORDER_RESERVE;
+            if b.topics.len() > 1 && sheet.root.children.iter().any(|child| child.id == *last) {
+                r.0 = r.0.max(h);
+            }
         }
     }
     let pad = (gap * 0.55).max(8.0);
@@ -240,15 +315,16 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
         }
     }
     for i in (0..nodes.len()).rev() {
-        let ids = nodes[i].children.clone();
+        let mut ids = std::mem::take(&mut nodes[i].children);
         let f = nodes[i].frame;
         let mode = nodes[i].mode;
         match mode {
             Mindmap | Clockwise | Counterclockwise => {
-                let split = split_point(nodes, i, mode == Mindmap && sheet.options.auto_balance);
-                let mut suffix = ids[split..].to_vec();
-                if i == 0 || mode != Mindmap {
-                    suffix.reverse();
+                // Topology has already assigned sides using the visible leaf weights.
+                let split = ids.partition_point(|&j| (nodes[j].side > 0) != (mode == Counterclockwise));
+                let reverse = i == 0 || mode != Mindmap;
+                if reverse {
+                    ids[split..].reverse();
                 }
                 let g = if i == 0 && !sheet.options.compact {
                     gap.max((f.height() * 1.25).min(level * 2.0))
@@ -262,9 +338,13 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
                     mode != Counterclockwise,
                     level,
                     g,
-                    false,
+                    mode,
                 );
-                band(nodes, &suffix, f, mode == Counterclockwise, level, g, false);
+                band(nodes, &ids[split..], f, mode == Counterclockwise, level, g, mode);
+                clear_radial_boundaries(nodes, &ids, split, sheet, &reserves);
+                if reverse {
+                    ids[split..].reverse();
+                }
             }
             Right | Left | Logic | LogicLeft | Bracket | BracketLeft => {
                 let bracket = matches!(mode, Bracket | BracketLeft);
@@ -290,14 +370,8 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
                     matches!(mode, Right | Logic | Bracket),
                     d,
                     g,
-                    logic || bracket,
+                    mode,
                 );
-                if let (true, Some(&first), Some(&last)) = (logic, ids.first(), ids.last()) {
-                    let center = (nodes[first].offset.y + nodes[last].offset.y) / 2.0;
-                    for &j in &ids {
-                        nodes[j].offset.y -= center;
-                    }
-                }
             }
             Tree | TreeLeft => {
                 let left = mode == TreeLeft;
@@ -433,7 +507,7 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
         if let Some(callout) = callout_reservation(nodes[i].topic, f) {
             env = env.union(callout);
         }
-        for j in ids {
+        for &j in &ids {
             let n = &nodes[j];
             env = env.union(n.envelope.offset(n.offset));
             if let Some(cell) = n.cell {
@@ -445,6 +519,7 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
             env.bottom += below;
         }
         nodes[i].envelope = env;
+        nodes[i].children = ids;
     }
     let root = finite(nodes[0].topic.position).unwrap_or(Point2D::new(0.0, 0.0));
     let mut occupied = nodes[0].envelope.offset(root);

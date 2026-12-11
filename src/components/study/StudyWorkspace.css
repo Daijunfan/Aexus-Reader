@@ -8,6 +8,7 @@
 .study-shell .study-control { display:inline-flex; align-items:center; justify-content:center; flex:none; height:27px; min-width:26px; gap:4px; padding:0 6px; background:transparent; border:0; border-radius:6px; font-size:12px; font-weight:550; line-height:1; white-space:nowrap; color:var(--secondary-text); }
 .study-control > svg { width:16px; height:16px; stroke-width:1.5; flex:none; }
 .study-toolbar > .study-control { height:28px; min-width:42px; font-size:12.5px; font-weight:500; }
+.study-toolbar > .study-control:is([data-control-id="study.view.document"],[data-control-id="study.view.map"]) { min-width:46px; padding-inline:4px; }
 .study-toolbar > .study-control:has(> svg:only-child) { width:30px; min-width:30px; padding:0; }
 .study-toolbar > .study-menu-trigger:has(> svg[data-study-glyph="crossLink"]) { width:28px; min-width:28px; }
 .study-toolbar > .study-control > svg:only-child { width:18px; height:18px; }
@@ -16,10 +17,11 @@
 .study-control[aria-pressed=true]:has(> svg:not(:last-child)) { background:var(--selection-fill); }
 .study-control:hover,.study-tab button:hover,.study-side button:hover,.study-popup button:hover { background:var(--hover-fill); }
 .study-shell button:disabled,.study-popup button:disabled { opacity:.42; cursor:default; }
-.study-control.study-name { color:var(--primary-text); max-width:200px; }
+.study-toolbar .study-control.study-name { color:var(--primary-text); height:28px; max-width:209.5px; font-size:12.5px; }
 .study-name b,.study-option span,.study-tab span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.study-toolbar > .study-name b { font-weight:500; }
-.study-toolbar > .study-name > svg { color:var(--muted-text); }
+.study-toolbar .study-name b { max-width:184px; font-weight:500; }
+.study-toolbar .study-name > svg { color:var(--muted-text); }
+.study-toolbar .study-name[aria-expanded=true] { background:var(--selection-fill); }
 .study-body,.study-stage,.study-doc,.study-map { min-height:0; min-width:0; }
 .study-body { flex:1; display:flex; overflow:hidden; }
 .study-stage { flex:1; display:grid; overflow:hidden; background:var(--divider); }
@@ -102,7 +104,6 @@
 .study-reader-tool[aria-pressed=true]::after { content:""; position:absolute; bottom:-1px; left:50%; transform:translateX(-50%); width:24px; height:2px; background:var(--accent); }
 .study-current-title { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:center; font-size:12px; }
 
-.study-shell .study-exit-immersive {position:absolute;z-index:12;inset-inline-end:12px;top:6px;padding:4px 10px;border:.5px solid var(--divider);border-radius:6px;background:var(--floating-bar-bg);font-size:11px;}
 .study-immersive-pill { position:absolute; z-index:20; top:8px; left:50%; transform:translateX(-50%); display:inline-flex; align-items:center; gap:3px; height:32px; padding:0 8px; border-radius:999px; border:.5px solid var(--card-border); background:color-mix(in srgb,var(--floating-bar-bg) 94%,transparent); -webkit-backdrop-filter:blur(14px); backdrop-filter:blur(14px); box-shadow:var(--shadow-hud); }
 .study-immersive-pill button { height:24px; min-width:26px; padding:0 6px; border:0; border-radius:999px; background:transparent; color:var(--secondary-text); display:inline-flex; align-items:center; justify-content:center; gap:4px; font-size:11.5px; }
 .study-immersive-pill button:hover { background:var(--hover-fill); color:var(--primary-text); }

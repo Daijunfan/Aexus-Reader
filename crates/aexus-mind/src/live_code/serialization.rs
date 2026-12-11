@@ -68,12 +68,12 @@ fn format_md_title(topic: &Topic, counts:&HashMap<String,usize>) -> String {
         }
     }
     let title = &topic.title;
-    if title.starts_with(['"', '[']) || title.ends_with(')') || title.contains(['\n', '\r']) || title.contains(" @labels") || title.contains(" @task") || title.ends_with(']') || title.contains(" <!-- aexus-id:") {
+    if title.is_empty() || title.trim() != title || title.starts_with(['"', '[']) || title.ends_with(')') || title.contains(['\n', '\r']) || title.contains(" @labels") || title.contains(" @task") || title.ends_with(']') || title.contains(" <!-- aexus-id:") {
         s.push_str(&json_string(title));
     } else {
         s.push_str(title);
     }
-    if topic.labels.iter().any(|label| label.contains([',', '，', '(', ')', '"', '\n']) || label.trim() != label) {
+    if topic.labels.iter().any(|label| label.is_empty() || label.contains([',', '，', '(', ')', '"', '\n', '\r']) || label.trim() != label) {
         s.push_str(&format!(" @labels{}", serde_json::json!(topic.labels)));
     } else if !topic.labels.is_empty() {
         s.push_str(&format!(" ({})", topic.labels.join(", ")));
@@ -104,7 +104,7 @@ fn write_md_meta_blocks(out: &mut String, topic: &Topic, indent: &str) {
     if !topic.notes.is_empty() {
         for line in topic.notes.split('\n') {
             if line.trim_start().starts_with("**Callout:**") || line.strip_prefix('\\').is_some_and(|s| serde_json::from_str::<String>(s).is_ok())
-                || line.starts_with(' ') || line.ends_with(' ') {
+                || line.trim() != line {
                 out.push_str(&format!("{indent}> \\{}\n", json_string(line)));
             } else {
                 out.push_str(&format!("{indent}> {line}\n"));

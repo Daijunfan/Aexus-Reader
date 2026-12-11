@@ -146,12 +146,16 @@ export function App() {
   return isTauri() ? <DesktopErrorReporter><ReaderApp /></DesktopErrorReporter> : <ReaderApp />;
 }
 
+function Toast() {
+  const message = useAexusStore(s => s.toastMessage);
+  return message ? <div className="aexus-toast" role="status">{message}</div> : null;
+}
+
 function ReaderApp() {
   const bootstrap = useAexusStore(s => s.bootstrap);
   const ready = useAexusStore(s => s.ready);
   const error = useAexusStore(s => s.bootstrapError);
   const route = useAexusStore(s => s.route);
-  const toast = useAexusStore(s => s.toastMessage);
   const t = useText();
   useEffect(() => { document.documentElement.lang = t("zh-CN", "en"); }, [t]);
   const workspace = useWorkspaceModule(route.kind, ready);
@@ -190,6 +194,6 @@ function ReaderApp() {
       <OmniSearchModal />
       <ShortcutsModal />
     </>}
-    {toast && <div className="aexus-toast" role="status">{toast}</div>}
+    <Toast />
   </div>;
 }

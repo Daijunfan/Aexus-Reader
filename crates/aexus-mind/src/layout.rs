@@ -241,14 +241,15 @@ fn layout_with_palette(
     let branch_count = if sheet.options.rainbow { canvas.theme.rainbow.len() } else { 1 };
     let branch_colors: Vec<_> = (0..branch_count).map(|i| canvas.resolved_branch(i)).collect();
     let mut nodes = Vec::with_capacity(work.len());
-    let mut edges = Vec::new();
+    let mut edges = Vec::with_capacity(work.len().saturating_sub(1));
+    let paper_ink = paint::readable_ink(&canvas.palette.paper, &canvas.palette.ink, true);
     let mut has_callouts = false;
     let mut bounds = work[0].frame.offset(work[0].center);
     for n in &work {
         has_callouts |= n.topic.callout.as_deref().is_some_and(|text| text.chars().any(|c| !c.is_whitespace()));
         let frame = n.frame.offset(n.center);
         bounds = bounds.union(frame);
-        let mut paint = render_node(n, sheet, canvas, &target, &branch_colors[n.branch % branch_count]);
+        let mut paint = render_node(n, sheet, canvas, &target, &branch_colors[n.branch % branch_count], &paper_ink);
         if let Some(parent) = n.parent {
             paint.parent_id = Some(work[parent].topic.id.clone());
             edges.push(edge(&work[parent], n, &paint, sheet));
@@ -394,6 +395,86 @@ mod tests {
         let child = sheet.root.children[0].id.clone();
         assert!(sheet.remove_topic(&child).is_some());
         assert_eq!(sheet.boundaries.len(), 1);
+    }
+
+    #[test]
+    fn asymmetric_single_branch_aligns_parent_and_child_anchors() {
+        let mut child = Topic::new("Child");
+        child.skeleton = Some(Skeleton::Tree);
+        child.children.push(Topic::new("Grandchild"));
+        let mut sheet = Sheet::new("Alignment", Topic::new("Root"));
+        sheet.root.children.push(child);
+        for mode in [Skeleton::Mindmap, Skeleton::Clockwise, Skeleton::Counterclockwise,
+                     Skeleton::Right, Skeleton::Left, Skeleton::Logic, Skeleton::LogicLeft] {
+            sheet.skeleton = mode;
+            let layout = compute_sheet_layout(&sheet, false);
+            let center = |node: &LayoutNode| node.y + node.height * 0.5;
+            assert!((center(&layout.nodes[0]) - center(&layout.nodes[1])).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn numbered_titles_apply_case_after_prefix_and_keep_nested_levels_lowercase() {
+        let mut sheet = Sheet::new("Numbers", Topic::new("Root"));
+        sheet.options.numbering = true;
+        sheet.numbering_style = Some(" A ".into());
+        let mut one = Topic::new("First");
+        one.style.text_case = Some("lowercase".into());
+        let mut two = Topic::new("Second");
+        two.children.push(Topic::new("Third"));
+        one.children.push(two);
+        sheet.root.children.push(one);
+        let layout = compute_sheet_layout(&sheet, false);
+        assert_eq!(layout.nodes[1].title, "a  first");
+        assert_eq!(layout.nodes[3].title, "A.a.a  Third");
+        sheet.numbering_style = Some("I.i".into());
+        assert_eq!(compute_sheet_layout(&sheet, false).nodes[3].title, "I.i.i  Third");
+    }
+
+    #[test]
+    fn radial_boundary_keeps_outside_siblings_clear_on_both_bands() {
+        let mut sheet = Sheet::new("Grouped", Topic::new("Root"));
+        sheet.options.auto_balance = false;
+        sheet.root.children = (0..6).map(|i| Topic::new(format!("Branch {i}"))).collect();
+        // Clockwise order is [0, 1, 2] on the right and [5, 4, 3] on the left.
+        sheet.root.children[1].skeleton = Some(Skeleton::Tree);
+        sheet.root.children[1].children = (0..5).map(|i| Topic::new(format!("Note {i}"))).collect();
+        let members = [1, 4].map(|i| sheet.root.children[i].id.clone());
+        sheet.boundaries.push(crate::Boundary::new(members.to_vec(), "Group"));
+        for mode in [Skeleton::Mindmap, Skeleton::Clockwise, Skeleton::Counterclockwise] {
+            sheet.skeleton = mode;
+            let layout = compute_sheet_layout(&sheet, false);
+            let frame = &layout.boundaries[0];
+            for i in [0, 5, 2, 3] {
+                let id = &sheet.root.children[i].id;
+                let node = layout.nodes.iter().find(|n| &n.id == id).unwrap();
+                if i == 0 || i == 5 {
+                    assert!(node.y + node.height <= frame.y - 30.0 + 1e-8);
+                } else {
+                    assert!(node.y >= frame.y + frame.height + 12.0 - 1e-8);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn folded_link_omits_geometry_without_losing_topic_count_or_host_ink() {
+        let mut sheet = Sheet::new("Large", Topic::new("Root"));
+        let mut branch = Topic::new("Parent");
+        branch.children = (0..997).map(|n| Topic::new(format!("Leaf {n}"))).collect();
+        branch.children[0].style.text_color = Some("#AABBCC".into());
+        let link = crate::Relationship::new(&branch.children[0].id, &sheet.root.id, "Source");
+        sheet.root.children.push(branch);
+        sheet.floating.push(Topic::new("Loose"));
+        let full = compute_sheet_layout_for_surface(&sheet, false, None, Some("#FFFFFF"), Some("#FFFFFF"));
+        assert_eq!(full.nodes.len(), 1000);
+        assert_eq!(full.nodes[2].effective_text, "#AABBCC");
+        assert_eq!(full.nodes[3].effective_text, "#172033");
+        sheet.root.children[0].collapsed = true;
+        let folded = compute_sheet_layout(&sheet, false);
+        assert_eq!((folded.topic_count, folded.nodes.len()), (1000, 3));
+        sheet.relationships.push(link);
+        assert_eq!(compute_sheet_layout(&sheet, false), folded);
     }
 
     #[test]

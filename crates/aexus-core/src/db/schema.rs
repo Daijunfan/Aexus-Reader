@@ -201,6 +201,8 @@ impl AexusDatabase {
                     payload_json TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_review_logs_date ON review_logs(reviewed_at);
+                CREATE INDEX IF NOT EXISTS idx_review_logs_card ON review_logs(card_id);
+                CREATE INDEX IF NOT EXISTS idx_review_logs_study_date ON review_logs(study_set_id, reviewed_at);
 
                 CREATE TABLE IF NOT EXISTS app_kv (
                     key TEXT PRIMARY KEY,

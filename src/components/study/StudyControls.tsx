@@ -28,8 +28,8 @@ export function Control({ label, active, disabled, readerTool, controlId, onClic
   return <button type="button" data-control-id={controlId} className={readerTool ? "study-control study-reader-tool" : "study-control"} title={label} aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick}>{children}</button>;
 }
 
-export function Popup({ anchor, close, children, label, trigger, className = "" }: {
-  anchor: DOMRect | null; close: () => void; children: ReactNode; label: string; trigger?:HTMLElement|null; className?:string;
+export function Popup({ anchor, close, children, label, trigger, centerOnToolbar, className = "" }: {
+  anchor: DOMRect | null; close: () => void; children: ReactNode; label: string; trigger?:HTMLElement|null; centerOnToolbar?: boolean; className?:string;
 }) {
   const el = useRef<HTMLDivElement>(null);
   const dismiss=useRef(close);
@@ -40,9 +40,12 @@ export function Popup({ anchor, close, children, label, trigger, className = "" 
   useLayoutEffect(() => {
     const place = () => {
       const box = el.current?.getBoundingClientRect();
+      const toolbar = centerOnToolbar ? trigger?.closest(".study-toolbar")?.getBoundingClientRect() : null;
+      const width = box?.width ?? 260;
+      const left = toolbar ? toolbar.left + (toolbar.width - width) / 2 : anchor?.left ?? 12;
       setPos({
-        left: Math.max(6, Math.min(anchor?.left ?? 12, window.innerWidth - (box?.width ?? 260) - 6)),
-        top: Math.max(6, Math.min((anchor?.bottom ?? 35) + 4, window.innerHeight - (box?.height ?? 320) - 6))
+        left: Math.max(6, Math.min(left, window.innerWidth - width - 6)),
+        top: Math.max(6, Math.min((toolbar?.bottom ?? anchor?.bottom ?? 35) + 4, window.innerHeight - (box?.height ?? 320) - 6))
       });
     };
     place();
@@ -69,7 +72,7 @@ export function Popup({ anchor, close, children, label, trigger, className = "" 
       if(restoreFocus.current && (active===document.body || !active || surface?.contains(active)) && target instanceof HTMLElement && target.isConnected)
         target.focus({preventScroll:true});
     };
-  }, [anchor,trigger]);
+  }, [anchor,trigger,centerOnToolbar]);
   useEffect(() => {
     const outside = (event: Event) => {
       const target=event.target;

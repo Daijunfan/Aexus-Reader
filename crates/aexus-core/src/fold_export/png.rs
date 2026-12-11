@@ -64,8 +64,7 @@ pub(super) fn write(
         // above only estimates; do not charge these decoded pixels a second time.
         let tile = render_pdf_page_png_for_export(pdf, i32::try_from(index)?, scale as f32, work)?;
         work.check()?;
-        let bytes = aexus_mind::decode_resource(&tile.png_base64)?;
-        let image = image::load_from_memory(&bytes)?.into_rgb8();
+        let image = image::load_from_memory(&tile.png)?.into_rgb8();
         work.check()?;
         Ok(image)
     })?;

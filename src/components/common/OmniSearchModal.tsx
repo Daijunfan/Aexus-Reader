@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { flushSync } from "react-dom";
-import { ArrowLeft, ChevronDown, FileText, FolderSearch, Search, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronUp } from "lucide-react";
 import { LibraryGlyph } from "../library/LibraryGlyph";
 import { ReaderGlyph, type ReaderGlyphKind } from "./ReaderGlyph";
 import { api } from "../../api/tauri";
@@ -35,9 +35,13 @@ type FilterOption = [value: string, label: string, count?: number];
 function SearchFilter({ title, value, onChange, options }: {
   title: string; value: string; onChange: (value: string) => void; options: FilterOption[];
 }) {
-  return <label className="ax-filter"><span>{options.find(([key]) => key === value)?.[1]}</span><ChevronDown size={10} aria-hidden="true"/>
+  const t = useText();
+  const entries = useMemo(() => options.map(([key, name, count]) =>
+    <option key={key} value={key}>{count === undefined ? name : name + t("（" + count + "）", " (" + count + ")")}</option>
+  ), [options, t]);
+  return <label className="ax-filter"><span>{options.find(([key]) => key === value)?.[1]}</span><ChevronDown size={9} aria-hidden="true"/>
     <select aria-label={title} value={value} onChange={event => onChange(event.target.value)}>
-      {options.map(([key, name, count]) => <option key={key} value={key}>{count === undefined ? name : name + " (" + count + ")"}</option>)}
+      {entries}
     </select></label>;
 }
 
@@ -45,9 +49,9 @@ const resultGlyphs: Record<Exclude<Kind, "flashcard">, ReaderGlyphKind> = {
   documentName: "singleDocument", documentPage: "singleDocument", ocrText: "ocr", excerpt: "highlighter",
   mindMapNode: "mindMapTree", comment: "comment", quickCommand: "command", outlineAndTag: "outline",
 };
-function SearchResultGlyph({ kind, label }: { kind: Kind; label: string }) {
+function SearchResultGlyph({ kind, label, size = 16 }: { kind: Kind; label: string; size?: number }) {
   return <span className="ax-hit-symbol" role="img" aria-label={label}>
-    {kind === "flashcard" ? <LibraryGlyph name="review" size={16}/> : <ReaderGlyph kind={resultGlyphs[kind]} size={16}/>}
+    {kind === "flashcard" ? <LibraryGlyph name="review" size={size}/> : <ReaderGlyph kind={resultGlyphs[kind]} size={size}/>}
   </span>;
 }
 const SearchResult = memo(function SearchResult({ hit, index, selected, label, page, query, selection, select, open }: {
@@ -143,6 +147,14 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
   const [selected, setSelected] = useState(0), [preview, setPreview] = useState(false), [retry, setRetry] = useState(0);
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const selection = useRef<HTMLButtonElement>(null), input = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
+  // The input owns uncommitted IME text. External commands and Clear update both values.
+  function replaceQuery(text: string) {
+    if (input.current) input.current.value = text;
+    composing.current = false;
+    setQuery(text);
+    resetSelection();
+  }
   const term = query.trim(), active = useOmniActiveOwner(route, dbPath);
   const study = studySets.find(item => !item.isTrashed && item.id === active.activeStudySetId);
   const activeDocId = active.activeDocumentId;
@@ -152,10 +164,12 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
   const scopeReady = ready && active.mounted && (scope !== "study" || Boolean(study)) && (scope !== "document" || Boolean(activeDocument));
   const context = useMemo<OmniContext>(() => ({ dbPath, route, documents, studySets, ...active, scopedStudySetId: sourceStudyId, platform }),
     [dbPath, route, documents, studySets, active, sourceStudyId, platform]);
-  const scopeDocs = useMemo(() => documents.filter(document => !document.isTrashed && (scope === "all"
-    || (scope === "document" ? document.id === activeDocId : study?.documentIDs.includes(document.id))))
-    .sort((a, b) => documentNameOrder.compare(a.title, b.title) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
-    [documents, scope, activeDocId, study]);
+  const scopeDocs = useMemo(() => {
+    const studyDocs = scope === "study" ? new Set(study?.documentIDs) : null;
+    return documents.filter(document => !document.isTrashed && (scope === "all"
+      || (scope === "document" ? document.id === activeDocId : studyDocs?.has(document.id))))
+      .sort((a, b) => documentNameOrder.compare(a.title, b.title) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }, [documents, scope, activeDocId, study]);
   useEffect(() => {
     if (scope === "study" && !study) setScope(activeDocument ? "document" : "all");
     else if (scope === "document" && !activeDocument) setScope(study ? "study" : "all");
@@ -192,8 +206,9 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
     return () => { current = false; window.clearTimeout(timer); };
   }, [evaluation]);
 
-  const nameResults = useMemo(() => documentNameItems(scopeDocs.filter(document => !docFilter || document.id === docFilter), term, platform, t),
-    [scopeDocs, docFilter, term, platform, t]);
+  const nameResults = useMemo(() => names
+    ? documentNameItems(docFilter ? scopeDocs.filter(document => document.id === docFilter) : scopeDocs, term, platform, t)
+    : { items: [], truncated: false }, [names, scopeDocs, docFilter, term, platform, t]);
   const candidates = names ? nameResults.items : present?.items ?? [];
   const grouped = useMemo(() => candidates.filter(hit => names || segment === "all" || kinds[hit.kind][2] === segment), [candidates, names, segment]);
   const found = useMemo(() => kind && !names ? grouped.filter(hit => hit.kind === kind) : grouped, [grouped, kind, names]);
@@ -206,7 +221,7 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
     if (!text) throw new Error("Search requires a non-empty query");
     const dialog = input.current?.closest("dialog");
     if (!dialog?.open || !dialog.getClientRects().length) throw new Error("Search is not visible");
-    setQuery(text); resetSelection();
+    replaceQuery(text);
     return waitForLiveValue(() => {
       if (!dialog.isConnected || !dialog.open) throw new Error("Search was closed");
       const list = dialog.querySelector<HTMLElement>("[data-search-query]");
@@ -215,7 +230,7 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
       return { searchQuery: text, resultCount: Number(list.dataset.searchCount), isPresented: true };
     }, request.signal);
   });
-  useEffect(() => { selection.current?.scrollIntoView({ block: "nearest" }); }, [index, current?.id, preview]);
+  useEffect(() => { selection.current?.scrollIntoView({ block: "center" }); }, [index, current?.id, preview]);
   function resetSelection() { setSelected(0); setPreview(false); }
   function changeSegment(next: Segment) { setSegment(next); setKind(""); resetSelection(); }
   function dismiss() { if (preview) { setPreview(false); input.current?.focus(); } else setShowOmniSearch(false); }
@@ -223,7 +238,7 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
     if (!loading && !failed) onActivate(hit, context);
   }, [loading, failed, onActivate, context]);
   function navigate(event: KeyboardEvent<HTMLDialogElement>) {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.defaultPrevented || composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     const mod = platform === "macos" ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     const key = event.key.toLowerCase();
     if (mod && !event.altKey && (!event.shiftKey && (key === "/" || key === "k") || event.shiftKey && key === "f")) {
@@ -282,16 +297,21 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
     return options;
   }, [grouped, segment, t]);
   const togglePreview = () => { if (current && !loading) setPreview(value => !value); };
-  const previewSnippet = current ? deduplicatedSearchSnippet(current.snippet, current.title, term) : "";
+  const previewSnippet = preview && current ? deduplicatedSearchSnippet(current.snippet, current.title, term) : "";
+  const emptyMessage = loading || failed ? summary
+    : names ? (term ? t("没有找到匹配的文档", "No matching documents") : t("此范围内暂无文档", "No documents in this scope"))
+    : term ? t("没有找到相关内容", "No matching results") : t("输入关键词搜索", "Enter a keyword to search");
   const swatch = current?.colorIndex != null ? HIGHLIGHT_PALETTE[current.colorIndex] : undefined, dark = isDarkTheme(theme);
   return <CommonDialog variant="search" title={t("全库闪搜", "Search library")} onDismiss={dismiss} onKeyDown={navigate}>
-    <header className="ax-head"><Search size={17}/>
-      <input ref={input} autoFocus type="search" value={query} aria-label={t("搜索资料库", "Search library")}
+    <header className="ax-head" data-control-id="omni.search.input"><ReaderGlyph kind="search" size={18}/>
+      <input ref={input} autoFocus type="search" aria-label={t("搜索资料库", "Search library")}
         placeholder={names ? t("按名称搜索文档", "Find documents by name") : t("搜索文档、卡片或标签", "Search documents, cards or tags")}
-        onChange={event => { setQuery(event.target.value); resetSelection(); }}/>
-      <div className="ax-switch">{([[false, t("全文", "Text")], [true, t("名称", "Name")]] as const).map(([value, label]) =>
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={event => { composing.current = false; setQuery(event.currentTarget.value); resetSelection(); }}
+        onChange={event => { if (!composing.current) { setQuery(event.currentTarget.value); resetSelection(); } }}/>
+      <div className="ax-switch" data-control-id="omni.search.matchMode">{([[false, t("全文", "Text")], [true, t("名称", "Name")]] as const).map(([value, label]) =>
         <button key={String(value)} aria-pressed={names === value} onClick={() => { setNames(value); setSegment("all"); setKind(""); resetSelection(); }}>{label}</button>)}</div>
-      {query && <button className="ax-clear" aria-label={t("清除搜索", "Clear search")} onClick={() => { setQuery(""); resetSelection(); input.current?.focus(); }}><X size={13}/></button>}
+      {query && <button className="ax-clear" aria-label={t("清除搜索", "Clear search")} onClick={() => { replaceQuery(""); input.current?.focus(); }}><ReaderGlyph kind="close" size={11}/></button>}
       <button className="ax-link" onClick={() => setShowOmniSearch(false)}>{t("取消", "Cancel")}</button>
     </header>
     <div className="ax-filters">
@@ -299,34 +319,49 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
       <div className="ax-scope">
         <SearchFilter title={t("搜索范围", "Search scope")} value={scope} options={scopeOptions} onChange={value => { setScope(value); setDocFilter(""); resetSelection(); }}/>
         {scope !== "document" && <SearchFilter title={t("文档筛选", "Filter documents")} value={docFilter} options={docOptions} onChange={value => { setDocFilter(value); resetSelection(); }}/>}
+        {!names && <span className="ax-type-divider" aria-hidden="true"/>}
         {!names && <SearchFilter title={t("结果类型", "Result type")} value={kind} options={typeOptions} onChange={value => { setKind(value); resetSelection(); }}/>}
-        <span className="ax-count" role="status">{summary}</span>
+        <span className="ax-count" role="status" data-control-id="omni.search.resultCount">{summary}</span>
       </div>
     </div>
     {failed && <div className="ax-error" role="alert">{t("全文搜索失败", "Full-text search failed")} · {failed}
       <button onClick={() => setRetry(value => value + 1)}>{t("重试", "Retry")}</button></div>}
     {preview && current ? <section className="ax-preview" data-search-color-index={current.colorIndex ?? undefined}>
       <div className="ax-preview-tools">
-        <button onClick={dismiss}><ArrowLeft size={14}/>{t("返回结果", "Back to results")}</button>
+        <button type="button" onClick={dismiss}><ChevronLeft size={11}/>{t("返回结果", "Back to results")}</button>
         <span className="ax-preview-counter">{index + 1} / {found.length}</span>
-        <button type="button" disabled={index <= 0} title={t("上一项", "Previous")} aria-label={t("上一项", "Previous")} onClick={() => setSelected(Math.max(0, index - 1))}>↑</button>
-        <button type="button" disabled={index >= found.length - 1} title={t("下一项", "Next")} aria-label={t("下一项", "Next")} onClick={() => setSelected(Math.min(found.length - 1, index + 1))}>↓</button>
-        <button onClick={() => open(current)}>{t("打开", "Open")}</button>
+        <button type="button" disabled={loading || index <= 0} data-control-id="omni.search.preview.previous"
+          title={t("预览上一项", "Previous")} aria-label={t("预览上一项", "Previous")}
+          onClick={() => setSelected(Math.max(0, index - 1))}><ChevronUp size={12}/></button>
+        <button type="button" disabled={loading || index >= found.length - 1} data-control-id="omni.search.preview.next"
+          title={t("预览下一项", "Next")} aria-label={t("预览下一项", "Next")}
+          onClick={() => setSelected(Math.min(found.length - 1, index + 1))}><ChevronDown size={12}/></button>
       </div>
-      <small>{swatch && <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }}>
-        <circle cx="6.5" cy="6.5" r="6.25" fill={dark ? swatch.base : swatch.headerBandLight} stroke={swatch.cardHeader} strokeOpacity={dark ? .25 : .18} strokeWidth=".5"/>
-      </svg>}{kindLabel(current.kind)}{current.breadcrumb && " · " + current.breadcrumb}</small><h3>{current.title}</h3>
-      {previewSnippet && <p style={swatch ? { borderLeft: "3px solid color-mix(in srgb," + (dark ? swatch.base : swatch.cardHeader) + (dark ? " 62%" : " 72%") + ",transparent)", paddingLeft: 8 } : undefined}><HighlightedText text={previewSnippet} query={term}/></p>}
-      <div className="ax-tags">{current.tags.map((tag, index) => <span key={index + ":" + tag}>#{tag}</span>)}</div>
+      <div className="ax-preview-body" key={current.id}>
+        <div className="ax-preview-kind">
+          {swatch ? <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true">
+            <circle cx="6.5" cy="6.5" r="6.25" fill={dark ? swatch.base : swatch.headerBandLight} stroke={swatch.cardHeader} strokeOpacity={dark ? .25 : .18} strokeWidth=".5"/>
+          </svg> : <SearchResultGlyph kind={current.kind} label={kindLabel(current.kind)} size={15.5}/>}
+          {kindLabel(current.kind)}<small>{pageLabel(current)}</small>
+        </div>
+        <h3>{current.title}</h3>
+        {current.breadcrumb && <div className="ax-preview-path"><ReaderGlyph kind="folder" size={14}/><span>{current.breadcrumb}</span></div>}
+        <hr/>
+        {previewSnippet && <p style={swatch ? { borderLeft: "3px solid color-mix(in srgb," + (dark ? swatch.base : swatch.cardHeader) + (dark ? " 62%" : " 72%") + ",transparent)", paddingLeft: 8 } : undefined}><HighlightedText text={previewSnippet} query={term}/></p>}
+        {current.tags.length > 0 && <div className="ax-tags">{current.tags.map((tag, i) => <span key={i + ":" + tag}>#{tag.replace(/^#/, "")}</span>)}</div>}
+        <button type="button" className="ax-preview-action" onClick={() => open(current)}><ReaderGlyph kind="jumpSource" size={15.5}/>
+          {current.kind === "quickCommand" ? t("执行操作", "Run command") : t("打开所在位置", "Open location")}
+        </button>
+      </div>
     </section> : <div className="ax-results" role="list" aria-label={t("搜索结果", "Search results")}>
       {found.map((hit, indexInList) => <SearchResult key={hit.id} hit={hit} index={indexInList} selected={index === indexInList} label={kindLabel(hit.kind)}
         page={pageLabel(hit)} query={term} selection={selection} select={setSelected} open={open}/>)}
-      {!found.length && <div className="ax-empty"><FolderSearch size={24}/><p>{loading ? t("正在搜索…", "Searching…") : failed ? t("搜索未完成", "Search incomplete") : term ? t("没有找到相关内容", "No matching results") : t("此范围内暂无内容", "Nothing in this scope")}</p></div>}
+      {!found.length && <div className="ax-empty"><ReaderGlyph kind="search" size={20}/><p>{emptyMessage}</p></div>}
     </div>}
     <footer className="ax-foot" data-search-query={term} data-search-query-mode={names ? "names" : present?.queryMode} data-search-busy={loading} data-search-error={failed} data-search-count={found.length}>
       <span>↑↓ {t("选择", "Select")}</span><span>↵ {t("打开", "Open")}</span>{!names && <span>{platform === "macos" ? "⌃⇥" : "Ctrl+Tab"} {t("分类", "Category")}</span>}
       <button className="ax-preview-toggle" disabled={!current || loading} aria-pressed={preview} onClick={togglePreview}
-        title={(platform === "macos" ? "⌘" : "Ctrl+") + "↵"}><FileText size={13}/>{preview ? t("搜索结果", "Results") : t("预览", "Preview")}</button>
+        title={(platform === "macos" ? "⌘" : "Ctrl+") + "↵"}><ReaderGlyph kind="singleDocument" size={13}/>{preview ? t("搜索结果", "Results") : t("预览", "Preview")}</button>
     </footer>
   </CommonDialog>;
 }

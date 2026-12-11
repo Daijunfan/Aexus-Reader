@@ -314,8 +314,9 @@ export function useLiveCodeEditor({
       return;
     }
     burst.current = null;pendingGroup.current = null;
+    if (composing.current) return;
     if (draft.current) {
-      if (!composing.current) void flush();
+      void flush();
       return;
     }
     void serialize(sheet, format.current);
@@ -339,12 +340,11 @@ export function useLiveCodeEditor({
     setText(next);
     format.current = lang;
     setLanguage(lang);
+    // The canvas can change while the system IME still owns its marked text.
+    // Compare against the sheet actually displayed when typing started.
     const current = active.current, source = synced.current;
-    const awaitingCanonical = typing && displayedSheet.current !== current &&
-      (pendingCanonical.current === current || (canonicalSheet?.canonical === current &&
-        canonicalSheet.source.id === current.id &&
-        (canonicalSheet.source === observedSheet.current || canonicalSheet.source === lastApplied.current)));
-    const base = draft.current?.base ?? (awaitingCanonical && source?.language === lang ? source.sheet : current);
+    const displayed = displayedSheet.current ?? (source?.language === lang ? source.sheet : null);
+    const base = draft.current?.base ?? (typing && displayed?.id === current.id ? displayed : current);
     remember({text: next, language: lang, base});
     setStatus("dirty");
     setIssues([]);
@@ -388,6 +388,9 @@ export function useLiveCodeEditor({
       debounce.current = window.setTimeout(() => { void flush(false, true); }, liveCodeSyncDelayMs);
     } else if (mounted.current && pendingCanonical.current) {
       syncCanonicalSheet(pendingCanonical.current);
+    } else if (mounted.current && displayedSheet.current !== active.current) {
+      // No text change (cancelled IME). Catch up with the deferred canvas.
+      void serialize(active.current, format.current);
     }
   }
 

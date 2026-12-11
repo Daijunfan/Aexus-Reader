@@ -1,4 +1,5 @@
 import { api } from "../../api/tauri";
+import { acquirePdfTileUrl } from "../../api/pdfRaster";
 import type { CodableRect } from "../../types/aexus";
 
 export const fullPage:CodableRect={x:0,y:0,width:1,height:1,isNormalized:true};
@@ -8,7 +9,9 @@ export function smartCrop(documentId:string,page:number,fileIdentity:string){
   const key=JSON.stringify([documentId,page,fileIdentity]), cached=regions.get(key);
   if(cached)return cached;
   const work=api.renderPdfPage(documentId,page,.5,"lightWhite",true).then(async tile=>{
-    const img=new Image();img.src="data:image/png;base64,"+tile.pngBase64;await img.decode();
+    const img=new Image(),lease=acquirePdfTileUrl(tile);
+    try { img.src=lease.url;await img.decode(); }
+    finally { lease.release(); }
     const w=180,h=Math.min(512,Math.max(120,Math.round(w*tile.pageHeightPt/tile.pageWidthPt)));
     const c=document.createElement("canvas");c.width=w;c.height=h;
     const ctx=c.getContext("2d");if(!ctx)throw new Error("Crop analysis canvas unavailable");

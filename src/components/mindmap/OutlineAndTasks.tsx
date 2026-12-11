@@ -136,11 +136,16 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
   const selectionVisible=filtered.some(item=>item.topic.id===selectedTopicId);
   const menuRow = rows.find(row=>row.topic.id===menu?.id);
   const showRow = (id:string) => {const key=JSON.stringify([sheet.id,id]);selectionAnchor.current=key;setMarked([key]);onSelect(id);requestAnimationFrame(()=>{if(selectionAnchor.current===key)focused.current.get(id)?.focus();});};
+  function finishTitle(input: HTMLInputElement, topic: Topic) {
+    const next = input.value.trim();
+    if (!cancelled.current && next && next !== topic.title) onRename(topic.id,next);
+    setEditing(id => id === topic.id ? "" : id);
+  }
   const begin = (topic:Topic,initialText?:string) => { cancelled.current=false;typedEntry.current=initialText!==undefined;setEditing(topic.id);setDraft(initialText??topic.title);setMenu(null); };
   const run = (id:string,action:OutlineAction) => {
     if (!onEdit) return;
     setMenu(null); let target:string|null=null;
-    onEdit(s=>{ target=treeAction(s,id,action,t("主题","Topic")); });
+    onEdit(s=>{ target=treeAction(s,id,action,t("主题","Topic")); return target!==null; });
     if (target) {
       setQuery("");
       if (["after","before","parent"].includes(action)) { onSelect(target); cancelled.current=false;typedEntry.current=false;setDraft(t("主题","Topic"));setEditing(target); }
@@ -279,9 +284,20 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
         onDragEnd={()=>setDrop(null)} onDrop={e=>{const id=e.dataTransfer.getData("application/x-aexus-topic");setDrop(null);if(id&&onEdit){e.preventDefault();const place=placement(e);model.setSort("manualOrder");onEdit(s=>place==="into"?moveTopic(s,id,topic.id):reorderTopic(s,id,topic.id,place));}}}>
         {topic.children.length?<button disabled={modelFiltered} aria-label={t("展开或折叠","Expand or collapse")} onClick={()=>onToggleCollapse(topic.id)}>{modelFiltered||!topic.collapsed?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>:<span className="mm-leaf">•</span>}
         {typeof topic.extras.aexusColorIndex==="number"&&HIGHLIGHT_PALETTE[topic.extras.aexusColorIndex]&&<i className="os-row-color" style={{background:HIGHLIGHT_PALETTE[topic.extras.aexusColorIndex].base}}/>}
-        <div className="mm-tree-text">{editing===topic.id?<input value={draft} autoFocus onFocus={e=>{if(typedEntry.current)e.target.setSelectionRange(e.target.value.length,e.target.value.length);else e.target.select();}} onChange={e=>setDraft(e.target.value)}
-          onBlur={()=>{if(!cancelled.current&&draft.trim()&&draft.trim()!==topic.title)onRename(topic.id,draft.trim());setEditing("");}}
-          onKeyDown={e=>{if(e.nativeEvent.isComposing||e.keyCode===229)return;if(e.key==="Escape"||e.key==="Enter"){cancelled.current=e.key==="Escape";e.preventDefault();e.stopPropagation();e.currentTarget.blur();showRow(topic.id);}}}/>:<strong>{showText(topic.title)}</strong>}
+        <div className="mm-tree-text">{editing===topic.id?<input value={draft} autoFocus data-workbook-editing="true" onFocus={e=>{delete e.currentTarget.dataset.pendingBlur;if(typedEntry.current)e.target.setSelectionRange(e.target.value.length,e.target.value.length);else e.target.select();}} onChange={e=>setDraft(e.target.value)}
+          onCompositionStart={e=>{e.currentTarget.dataset.composing="true";}}
+          onCompositionEnd={e=>{
+            const input=e.currentTarget;
+            delete input.dataset.composing;
+            if(input.dataset.pendingBlur){delete input.dataset.pendingBlur;finishTitle(input,topic);}
+            else setDraft(input.value);
+          }}
+          onBlur={e=>{
+            const input=e.currentTarget;
+            if(input.dataset.composing)input.dataset.pendingBlur="true";
+            else finishTitle(input,topic);
+          }}
+          onKeyDown={e=>{if(e.currentTarget.dataset.composing||e.nativeEvent.isComposing||e.keyCode===229){e.stopPropagation();return;}if(e.key==="Escape"||e.key==="Enter"){cancelled.current=e.key==="Escape";e.preventDefault();e.stopPropagation();e.currentTarget.blur();showRow(topic.id);}}}/>:<strong>{showText(topic.title)}</strong>}
           {topic.notes&&<small>{showText(topic.notes)}</small>}{topic.labels.length>0&&<span>{topic.labels.join(" · ")}</span>}</div>
         <button aria-label={t("添加子主题","Add subtopic")} onClick={()=>onAddChild(topic.id)}><Plus size={14}/></button>
         <button aria-label={t("主题操作","Topic actions")} onClick={e=>{const rect=e.currentTarget.getBoundingClientRect();openMenu(topic,rect.left,rect.bottom);}}><MoreHorizontal size={15}/></button>

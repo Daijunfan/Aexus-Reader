@@ -29,7 +29,7 @@ export function Toggle({ label, checked, onChange, disabled = false, mixed = fal
   const tr = useInspectorText(), input = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => { if (input.current) input.current.indeterminate = mixed; }, [mixed, checked]);
   return <label className="mi-toggle" data-checked={checked || undefined} data-mixed={mixed || undefined} data-disabled={disabled || undefined}>
-    <span className="mi-checkbox-box" aria-hidden="true">
+    <span className="mi-checkbox-box">
       <input ref={input} type="checkbox" checked={checked} disabled={disabled}
         aria-checked={mixed ? "mixed" : checked} onChange={event => onChange(event.currentTarget.checked)} />
       {mixed ? <span className="mi-checkbox-dash"/> : checked ? <Check size={10} strokeWidth={2.4}/> : null}
@@ -92,7 +92,7 @@ export function ColorRow({ title, value, fallback, fallbackStatus, onChange, mix
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.stopPropagation(); setOpen(false); }
+      if (!e.isComposing && e.keyCode !== 229 && e.key === "Escape") { e.stopPropagation(); setOpen(false); }
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown, true);
@@ -153,7 +153,7 @@ export function ColorRow({ title, value, fallback, fallbackStatus, onChange, mix
       </div>
       <div className="mi-color-hex">
         <input type="text" aria-label="Hex" value={hexDraft} onChange={e => setHexDraft(e.currentTarget.value)}
-          onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); applyHex(); } }}/>
+          onKeyDown={e => { if (!e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && e.key === "Enter") { e.preventDefault(); applyHex(); } }}/>
         <button type="button" onClick={applyHex}>{t("应用","Apply")}</button>
         <label className="mi-color-custom" title={t("自定义颜色","Custom color")}>
           <span style={{ background: rgb }}/>
@@ -172,27 +172,31 @@ export function TextField({ label, value, onCommit, multiline = false, required 
   const [editing, setEditing] = useState(false);
   const [isComposing, setComposing] = useState(false);
   const composing = useRef(false);
+  const blurPending = useRef(false);
   const cancelled = useRef(false);
   useEffect(() => { if (!editing) setDraft(value); }, [value, editing]);
+  function finish(input: HTMLInputElement | HTMLTextAreaElement) {
+    blurPending.current = false;
+    const next = input.value;
+    setEditing(false);
+    if (!cancelled.current && (!required || next.trim()) && next !== value) onCommit(next);
+    else setDraft(value);
+  }
   const shared = {
     "aria-label": tr(label), "data-composing": isComposing ? "true" : undefined,
     placeholder: placeholder ? tr(placeholder) : undefined,
-    value: draft, onFocus: () => { cancelled.current = false; setEditing(true); },
+    value: draft, onFocus: () => { blurPending.current = false; cancelled.current = false; setEditing(true); },
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(event.currentTarget.value),
     onCompositionStart: () => { composing.current = true; setComposing(true); },
     onCompositionEnd: (event: React.CompositionEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       composing.current = false; setComposing(false); setDraft(event.currentTarget.value);
+      if (blurPending.current) finish(event.currentTarget);
     },
     onBlur: (event: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      const input = event.currentTarget;
-      if (composing.current) {
-        queueMicrotask(() => { if (composing.current && input.isConnected) input.focus({ preventScroll: true }); });
-        return;
-      }
-      const next = input.value;
-      setEditing(false);
-      if (!cancelled.current && (!required || next.trim()) && next !== value) onCommit(next);
-      else setDraft(value);
+      blurPending.current = composing.current;
+      // WebView2 can send compositionend after blur. Keep the native input alive
+      // without taking focus back from the next control.
+      if (!composing.current) finish(event.currentTarget);
     },
     onKeyDown: (event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) { event.stopPropagation(); return; }

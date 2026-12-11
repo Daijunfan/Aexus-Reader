@@ -1,5 +1,22 @@
 type SheetOwner = { near: (value:boolean)=>void; focus: ()=>void };
-type Jump = { index:number; edge:"start"|"end"|"sheet"; interrupted:boolean };
+type Jump = { index:number; edge:"start"|"end"|"sheet"; interrupted:boolean; local?:boolean };
+
+// Keep the current sheet under the viewport while React mounts the destination.
+// The active sheet loads in the foreground even before scrolling. An error or a
+// completely folded page is real content too and must remain reachable.
+export function destinationReady(sheet:Element) {
+  if(sheet.querySelector("[data-tile-error]"))return true;
+  if(sheet.getAttribute("data-crop-state")==="loading")return false;
+  const surfaces=sheet.querySelectorAll(".ar-reader-page");
+  if(!surfaces.length)return !!sheet.querySelector(".ar-fold-band");
+  for(const surface of surfaces){
+    const img=surface.querySelector<HTMLImageElement>(":scope > img");
+    if(!img?.complete||!img.naturalWidth||!img.naturalHeight)return false;
+    const key=img.dataset.pdfPaintKey;
+    if(!key || img.dataset.pdfDecoded!==key)return false;
+  }
+  return true;
+}
 
 function createViewport(port:HTMLElement, stack:HTMLElement) {
   const owners=new Map<HTMLElement,SheetOwner>();
@@ -19,15 +36,17 @@ function createViewport(port:HTMLElement, stack:HTMLElement) {
   }
   function align(jump:Jump) {
     const sheet=stack.children.item(jump.index);
-    if(!sheet||!port.clientHeight)return;
+    if(!sheet||!port.clientHeight||!destinationReady(sheet))return false;
     const max=maxScroll(), top=port.getBoundingClientRect().top+port.clientTop;
     const y=jump.edge==="end"?max:jump.edge==="start"?0:Math.max(0,Math.min(max,port.scrollTop+sheet.getBoundingClientRect().top-top));
     if(Math.abs(y-port.scrollTop)>.5)port.scrollTo({top:y,behavior:"instant"});
+    return true;
   }
   function refresh() {
     scheduled=false;
     if(!owners.size||!port.isConnected||!port.clientHeight||!stack.children.length)return;
-    if(target)align(target);
+    if(target&&!align(target))return;
+    if(target?.local){target=null;tileChanges.disconnect();}
     const top=port.getBoundingClientRect().top+port.clientTop, h=port.clientHeight, cols=columnCount();
     const first=rowAt(top-h,cols)*cols, end=Math.min(stack.children.length,(rowAt(top+2*h,cols)+1)*cols);
     const next=new Set<HTMLElement>();
@@ -93,7 +112,19 @@ function createViewport(port:HTMLElement, stack:HTMLElement) {
         schedule();
       };
     },
-    releaseSettling(){if(settling)interrupt();},
+    releaseSettling(page?:number){
+      if((page===undefined || target?.index===page) && (settling||target?.local))interrupt();
+    },
+    deferPdfScroll(index:number){
+      if(target?.index===index){align(target);return true;}
+      const sheet=stack.children.item(index);
+      if(!sheet||destinationReady(sheet)||!port.closest('[data-reader-format="pdf"]'))return false;
+      if(target)interrupt();
+      target={index,edge:"sheet",interrupted:false,local:true};
+      tileChanges.observe(stack,{subtree:true,childList:true,attributes:true,
+        attributeFilter:["data-pdf-decoded","data-pdf-paint-ready","data-tile-error","data-crop-state"]});
+      return true;
+    },
     begin(index:number,edge:Jump["edge"]){
       settling=false;tileChanges.disconnect();
       if(target)target.interrupted=true;
@@ -127,9 +158,10 @@ export function beginZoomHold(port:HTMLElement):()=>void {
   return viewports.get(port)?.holdZoom() ?? (()=>{});
 }
 export function interruptContinuousJump(port:HTMLElement){viewports.get(port)?.interrupt();}
-export function releaseContinuousAnchor(port:HTMLElement){viewports.get(port)?.releaseSettling();}
+export function releaseContinuousAnchor(port:HTMLElement,page?:number){viewports.get(port)?.releaseSettling(page);}
 export function scrollToReaderSheet(port:HTMLElement,index:number){
   releaseContinuousAnchor(port);
+  if(viewports.get(port)?.deferPdfScroll(index))return;
   const sheet=port.querySelector<HTMLElement>('[data-reader-sheet="'+index+'"]');
   if(sheet)port.scrollTo({top:port.scrollTop+sheet.getBoundingClientRect().top-port.getBoundingClientRect().top-port.clientTop,behavior:"instant"});
 }

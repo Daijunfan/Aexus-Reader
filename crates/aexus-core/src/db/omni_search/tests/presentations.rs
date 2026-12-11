@@ -31,6 +31,63 @@ fn primary_only(query: &str) -> OmniSearchRequest {
 }
 
 #[test]
+fn sparse_and_saturated_queries_preserve_filtered_fallback_hits_and_presentations() -> Result<()> {
+    use crate::db::search_index;
+
+    let db = AexusDatabase::open_in_memory()?;
+    let doc = document(&db, "doc", &[])?;
+    let owner = study(&db, "owner", &[&doc.id])?;
+    let other = study(&db, "other", &[&doc.id])?;
+    add_excerpt(&db, &owner, &doc, "note", 4)?;
+    db.with_conn(|conn| {
+        // The excerpt matches only the substring pass. Duplicate ranked rows
+        // must not exhaust the unique budget, and the other owner is excluded.
+        conn.execute("UPDATE aexus_fts SET body='持续精读' WHERE entity_id='note'", [])?;
+        for _ in 0..3 {
+            add_hit(conn, "documentPage", "page", "", &doc.id, "精读")?;
+        }
+        add_hit(conn, "flashcard", "foreign", &other.id, &doc.id, "精读")
+    })?;
+
+    let mut input = primary_only("file:guide 精读");
+    input.scope.study_set_id = Some(owner.id.clone());
+    input.scope.document_id = Some(doc.id.clone());
+    input.active_study_set_id = Some(owner.id.clone());
+    let plan = search::plan(&input.query)?;
+    for limit in [3, 1] {
+        input.budgets.primary_per_kind = limit;
+        let result = db.search_omni(&input)?;
+        assert_display(&result);
+        let ids: Vec<_> = result.primary_hits.iter().map(|hit| hit.entity_id.as_str()).collect();
+        assert_eq!(ids, ["page", "note"]);
+        let presentation = result.primary_presentations.get(&result.primary_hits[1].id)
+            .context("missing fallback presentation")?;
+        assert_eq!(presentation.color_index, Some(4));
+        assert_eq!(presentation.breadcrumb, "Study › Guide");
+
+        db.with_conn(|conn| {
+            let scope = Scope::load(conn, &input.scope)?.context("scope unavailable")?;
+            let mut collected = Results::new(result.query_mode, input.budgets);
+            let mut calls = Vec::new();
+            primary::collect_indexed(&mut collected, |kinds, budget| {
+                calls.push(kinds.first().copied());
+                search_index::indexed_hits(conn, &plan, scope.indexed(), kinds, budget)
+            })?;
+            assert_eq!(collected.value.primary_hits, result.primary_hits);
+            if limit == 3 {
+                assert_eq!(calls, [None]);
+            } else {
+                assert_eq!(calls[0], None);
+                assert!(calls.contains(&Some(SearchHitKind::Excerpt)));
+                assert!(!calls.contains(&Some(SearchHitKind::DocumentPage)));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn active_primary_colors_preserve_literal_and_structured_results_and_order() -> Result<()> {
     let db = AexusDatabase::open_in_memory()?;
     for (suffix, node_color, excerpt_color) in [("a", 3, 4), ("b", 7, 8)] {

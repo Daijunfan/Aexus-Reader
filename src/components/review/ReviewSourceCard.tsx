@@ -18,7 +18,7 @@ interface Props {
   opening: boolean;
   openMap: (topic: Topic) => void;
   openBook: (excerpt?: Excerpt) => void;
-  preview: () => void;
+  preview: (excerpt: Excerpt) => void;
   t: Translate;
 }
 
@@ -154,7 +154,7 @@ export function ReviewSourceCard({ card, context, back, logs, documents, opening
       {comment && !onStage(normalized(comment)) && <><hr /><SourceText text={comment} /></>}
       <Tags tags={excerpt.tags} />
       {doc && <div className="rv-sc-actions">
-        <button type="button" disabled={opening} onClick={preview}>
+        <button type="button" disabled={opening} onClick={()=>preview(excerpt)}>
           <LibraryGlyph name="document" size={11} lineWidth={1.38} />{t("原文对照", "Preview source")}
         </button>
         <button type="button" disabled={opening} onClick={() => openBook(excerpt)}

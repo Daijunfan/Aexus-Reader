@@ -204,28 +204,51 @@ export class WorkbookSession {
       if (!lease?.active() || lease !== this.lease || this.state.blocked || this.state.conflict || !this.state.book) {
         return "failed";
       }
-      const revision = this.state.revision;
-      const scope = await lease.open(this.id);
-      if (!lease.active() || lease !== this.lease || this.state.revision !== revision) return "failed";
+      const {book,revision} = this.state;
+      if (!book) return "failed";
+      const epoch = this.epoch, ledger = this.ledger;
+      const ready = () => this.ledger === ledger && this.ownsHead(lease,book,revision,epoch);
+      if (!ready()) return "failed";
+      const scope = await lease.open(this.id).catch(reason => {
+        if (ready()) this.update({error:String(reason)});
+        return null;
+      });
+      if (!scope || !ready()) return "failed";
       const intent = historyIntent(label);
-      const plan = this.ledger.planSave(intent);
-      this.update({ saving: true, error: "" });
+      this.update({saving:true,error:""});
       try {
-        const res = await api.appendStudyTopicCommentRecorded(scope, revision, topicId, text, plan.historyGroupId, sourceCardId);
-        if (res.status === "duplicate" || !res.commit) {
-          this.ledger.adoptSave(intent, null);
-          return res.status === "duplicate" ? "duplicate" : "failed";
+        if (!ready()) return "failed";
+        const plan = ledger.planSave(intent);
+        let saved:RecordedWorkbookCommit;
+        try {
+          const res = await api.appendStudyTopicCommentRecorded(scope, revision, topicId, text, plan.historyGroupId, sourceCardId);
+          if (res.status === "duplicate" || !res.commit) {
+            ledger.adoptSave(intent,null);
+            return res.status === "duplicate" && ready() ? "duplicate" : "failed";
+          }
+          verifyCommit(res.commit,revision,"workbook");
+          saved = res.commit;
+        } catch (reason) {
+          if (!rejectedByCore(reason)) this.stop(reason);
+          else {
+            ledger.adoptSave(intent,null);
+            if (ready()) this.update({error:reason.message});
+          }
+          return "failed";
         }
-        verifyCommit(res.commit, revision, "workbook");
-        this.publish(res.commit);
-        this.ledger.adoptSave(intent, res.commit.history);
-        this.update({});
-        return "added";
-      } catch (reason) {
-        this.ledger.adoptSave(intent, null);
-        if (!rejectedByCore(reason)) this.stop(reason);
-        else this.update({ error: reason.message });
-        return "failed";
+        try {
+          // A concurrent preview or remount must not be replaced by this receipt.
+          if (!ready()) throw new Error("The study changed while appending the definition.");
+          this.publish(saved);
+          if (ledger !== this.ledger || !this.ownsHead(lease,saved.workbook,saved.revision,epoch+1))
+            throw new Error("The definition was superseded during publication.");
+          ledger.adoptSave(intent,saved.history);
+          this.update({});
+          return "added";
+        } catch (reason) {
+          this.stop(reason,saved);
+          return "failed";
+        }
       } finally {
         this.update({ saving: false });
       }

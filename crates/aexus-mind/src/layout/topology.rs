@@ -29,7 +29,7 @@ pub(super) struct Node<'a> {
     pub(super) table_depth: usize,
 }
 
-pub(super) fn split_point(nodes: &[Node<'_>], owner: usize, balance: bool) -> usize {
+fn split_point(nodes: &[Node<'_>], owner: usize, balance: bool) -> usize {
     let children = &nodes[owner].children;
     let mid = children.len().div_ceil(2);
     if !balance || children.len() < 2 {
@@ -49,18 +49,18 @@ fn numbering(index: usize, depth: usize, style: Option<&str>) -> String {
     let n = index + 1;
     match style.unwrap_or("decimal") {
         "none" => String::new(),
-        "alpha" | "A.a" => {
+        "alpha" | "a.a" | "a" => {
             let mut k = n;
             let mut digits = Vec::new();
             while k > 0 {
                 k -= 1;
-                digits.push((if depth % 2 == 1 { b'A' } else { b'a' } + (k % 26) as u8) as char);
+                digits.push((if depth <= 1 { b'A' } else { b'a' } + (k % 26) as u8) as char);
                 k /= 26;
             }
             digits.into_iter().rev().collect()
         }
-        "roman" | "I.i" if n <= 3999 => {
-            let mut remaining = n;
+        "roman" | "i.i" | "i" => {
+            let mut remaining = n.min(3999);
             let mut out = String::new();
             for (v, s) in [
                 (1000, "M"),
@@ -82,7 +82,7 @@ fn numbering(index: usize, depth: usize, style: Option<&str>) -> String {
                     out.push_str(s);
                 }
             }
-            if depth % 2 == 1 {
+            if depth <= 1 {
                 out
             } else {
                 out.to_lowercase()
@@ -93,6 +93,7 @@ fn numbering(index: usize, depth: usize, style: Option<&str>) -> String {
 }
 
 pub(super) fn collect<'a>(sheet: &'a Sheet, resources: Option<&HashMap<String, String>>) -> Vec<Node<'a>> {
+    let style = sheet.numbering_style.as_deref().map(|s| s.trim().to_ascii_lowercase());
     let mut nodes: Vec<Node<'_>> = Vec::new();
     let mut pending = Vec::new();
     for t in sheet.floating.iter().rev() {
@@ -101,14 +102,16 @@ pub(super) fn collect<'a>(sheet: &'a Sheet, resources: Option<&HashMap<String, S
     pending.push((&sheet.root, None, 0, 0, String::new()));
     while let Some((t, parent, depth, branch, prefix)) = pending.pop() {
         let i = nodes.len();
-        let mut title = match t.style.text_case.as_deref() {
-            Some("uppercase") | Some("upper") => Cow::Owned(t.title.to_uppercase()),
-            Some("lowercase") | Some("lower") => Cow::Owned(t.title.to_lowercase()),
-            _ => Cow::Borrowed(t.title.as_str()),
+        let raw = if prefix.is_empty() {
+            Cow::Borrowed(t.title.as_str())
+        } else {
+            Cow::Owned(format!("{prefix}  {}", t.title))
         };
-        if !prefix.is_empty() {
-            title = Cow::Owned(format!("{prefix}  {title}"));
-        }
+        let title = match t.style.text_case.as_deref().map(str::trim) {
+            Some("uppercase") | Some("upper") => Cow::Owned(raw.to_uppercase()),
+            Some("lowercase") | Some("lower") => Cow::Owned(raw.to_lowercase()),
+            _ => raw,
+        };
         let fixed = t
             .style
             .fixed_width
@@ -127,7 +130,7 @@ pub(super) fn collect<'a>(sheet: &'a Sheet, resources: Option<&HashMap<String, S
             topic: t,
             title,
             parent,
-            children: Vec::new(),
+            children: Vec::with_capacity(if t.collapsed { 0 } else { t.children.len() }),
             depth,
             branch,
             leaves: 1,
@@ -155,7 +158,7 @@ pub(super) fn collect<'a>(sheet: &'a Sheet, resources: Option<&HashMap<String, S
             for (j, child) in t.children.iter().enumerate().rev() {
                 let mut label = String::new();
                 if sheet.options.numbering {
-                    let part = numbering(j, depth + 1, sheet.numbering_style.as_deref());
+                    let part = numbering(j, depth + 1, style.as_deref());
                     if !part.is_empty() {
                         label = if prefix.is_empty() {
                             part

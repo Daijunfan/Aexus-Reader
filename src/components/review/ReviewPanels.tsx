@@ -127,9 +127,9 @@ function Heatmap({ days, compact, t }: { days: ReviewStats["heatmap"]; compact?:
   </div>;
 }
 
-function scopeReviewStats(base: ReviewStats, cards: Flashcard[], logs: ReviewLog[]): ReviewStats {
+function scopeReviewStats(cards: Flashcard[], logs: ReviewLog[]): ReviewStats {
   const now = Date.now();
-  const startOfToday = new Date();
+  const startOfToday = new Date(now);
   startOfToday.setHours(0, 0, 0, 0);
   const todayMs = startOfToday.getTime();
   const todayY = startOfToday.getFullYear(), todayM = startOfToday.getMonth(), todayD = startOfToday.getDate();
@@ -162,7 +162,7 @@ function scopeReviewStats(base: ReviewStats, cards: Flashcard[], logs: ReviewLog
     const stability = c.stability > 0 ? c.stability : Math.max(c.sm2Interval, 0.2);
     if (c.state !== 0) {
       stabilities.push(stability);
-      difficulties.push(Math.max(1, Math.min(10, c.difficulty || 5)));
+      difficulties.push(Number.isFinite(c.difficulty) ? Math.max(1, Math.min(10, c.difficulty)) : 5);
       // Match Swift FSRSv5Scheduler.swift:220: refDate = card.lastReviewedAt ?? card.createdAt
       const refMs = c.lastReviewedAt ?? c.createdAt;
       const elapsedDays = Math.max(0, (now - refMs) / 86400000);
@@ -182,11 +182,12 @@ function scopeReviewStats(base: ReviewStats, cards: Flashcard[], logs: ReviewLog
     }
   }
   const averageStability = stabilities.length ? stabilities.reduce((a, b) => a + b, 0) / stabilities.length : 0;
-  const averageDifficulty = difficulties.length ? difficulties.reduce((a, b) => a + b, 0) / difficulties.length : 0;
-  const averageRetrievability = retrievabilities.length ? retrievabilities.reduce((a, b) => a + b, 0) / retrievabilities.length : 0;
-  const reviewedToday = scopedLogs.filter(l => l.reviewedAt >= todayMs).length;
+  const averageDifficulty = difficulties.length ? difficulties.reduce((a, b) => a + b, 0) / difficulties.length : 5;
+  const averageRetrievability = retrievabilities.length ? retrievabilities.reduce((a, b) => a + b, 0) / retrievabilities.length : 1;
+  const tomorrowMs = new Date(todayY, todayM, todayD + 1).getTime();
+  const reviewedToday = scopedLogs.filter(l => l.reviewedAt >= todayMs && l.reviewedAt < tomorrowMs).length;
   const totalReviews = scopedLogs.length;
-  const retentionRate = totalReviews ? scopedLogs.filter(l => l.rating >= 2).length / totalReviews : 0;
+  const retentionRate = totalReviews ? scopedLogs.filter(l => l.rating >= 2).length / totalReviews : 1;
   const byDate = new Map<string, { count: number; ratings: number[] }>();
   for (const log of scopedLogs) {
     const key = localDayKey(log.reviewedAt);
@@ -207,32 +208,24 @@ function scopeReviewStats(base: ReviewStats, cards: Flashcard[], logs: ReviewLog
   const q1 = recentCounts.length ? Math.max(1, recentCounts[Math.floor(recentCounts.length / 4)]) : 2;
   const q2 = recentCounts.length ? Math.max(q1 + 1, recentCounts[Math.floor(recentCounts.length / 2)]) : 6;
   const q3 = recentCounts.length ? Math.max(q2 + 1, recentCounts[Math.floor((recentCounts.length * 3) / 4)]) : 15;
-  const heatmap = base.heatmap.map(day => {
-    const entry = byDate.get(day.date);
-    if (!entry || entry.count <= 0) return { ...day, count: 0, level: 0, ratings: [0, 0, 0, 0] };
-    const level = entry.count <= q1 ? 1 : entry.count <= q2 ? 2 : entry.count <= q3 ? 3 : 4;
-    return { ...day, count: entry.count, level, ratings: entry.ratings };
+  // The visible calendar is 53 complete weeks. Only the trailing 365 local days count as active.
+  const gridStart = -364 - startOfToday.getDay();
+  const heatmap = Array.from({length: 371}, (_, index) => {
+    const offset = gridStart + index, date = localCalendarKey(offset);
+    const entry = byDate.get(date), count = entry?.count ?? 0;
+    const level = !count ? 0 : count <= q1 ? 1 : count <= q2 ? 2 : count <= q3 ? 3 : 4;
+    return {date, isFuture: offset > 0, count, level, ratings: entry?.ratings ?? [0, 0, 0, 0]};
   });
-  let streakDays = 0, longestStreakDays = 0, run = 0, activeDays = 0;
-  let lastPastIndex = -1;
-  for (let i = 0; i < heatmap.length; i++) {
-    const day = heatmap[i];
-    if (day.isFuture) continue;
-    lastPastIndex = i;
-    if (day.count > 0) { activeDays++; run++; if (run > longestStreakDays) longestStreakDays = run; }
-    else run = 0;
+  const activeDays = recentCounts.length;
+  // A streak through yesterday survives an empty today and may predate the grid.
+  const startOffset = reviewedToday ? 0 : 1;
+  let streakDays = 0;
+  while (byDate.has(localCalendarKey(-startOffset - streakDays))) streakDays++;
+  let longestStreakDays = streakDays, run = 0;
+  for (let offset = -365; offset <= 0; offset++) {
+    run = byDate.has(localCalendarKey(offset)) ? run + 1 : 0;
+    longestStreakDays = Math.max(longestStreakDays, run);
   }
-  // Match Swift ReviewAnalyticsAndHeatmapView.swift:333:
-  // if today has 0 reviews so far, preserve an active streak extending through yesterday.
-  let cursor = lastPastIndex;
-  if (cursor >= 0 && heatmap[cursor].count === 0 && cursor - 1 >= 0 && heatmap[cursor - 1].count > 0) {
-    cursor -= 1;
-  }
-  while (cursor >= 0 && heatmap[cursor].count > 0) {
-    streakDays++;
-    cursor--;
-  }
-  longestStreakDays = Math.max(longestStreakDays, streakDays);
   const deckMap = new Map<string, { name: string; totalCards: number; newDue: number; learningDue: number; reviewDue: number }>();
   for (const c of cards) {
     const row = deckMap.get(c.deckName) ?? { name: c.deckName, totalCards: 0, newDue: 0, learningDue: 0, reviewDue: 0 };
@@ -245,7 +238,6 @@ function scopeReviewStats(base: ReviewStats, cards: Flashcard[], logs: ReviewLog
     deckMap.set(c.deckName, row);
   }
   return {
-    ...base,
     totalCards: cards.length,
     dueCards,
     newCards,
@@ -272,11 +264,12 @@ export function Stats({ studyId, scopedCards, scopedLogs, scopeLabel, t, onExpan
   studyId: string | null; scopedCards?: Flashcard[]; scopedLogs?: ReviewLog[]; scopeLabel?: string;
   t: Translate; onExpand?: () => void; onSelectDeck?: (name: string) => void;
 }) {
-  const data = useResource(useMemo(() => () => api.getReviewStats(studyId), [studyId]));
-  const scoped = useMemo(() => {
-    if (!data?.data) return null;
-    return scopedCards ? scopeReviewStats(data.data, scopedCards, scopedLogs ?? []) : data.data;
-  }, [data?.data, scopedCards, scopedLogs]);
+  // Filtered views use the same card and log scope, including an explicitly empty selection.
+  // The unfiltered report is computed by the native database snapshot.
+  const filtered = scopedCards !== undefined;
+  const data = useResource(useMemo(() => filtered ? null : () => api.getReviewStats(studyId), [studyId, filtered]));
+  const scoped = useMemo(() => scopedCards ? scopeReviewStats(scopedCards, scopedLogs ?? []) : data?.data,
+    [data?.data, scopedCards, scopedLogs]);
   if (!scoped) return <p role={data?.error ? "alert" : "status"}>{data?.error ?? t("正在读取复习日志…","Loading review history…")}</p>;
   const s = scoped;
   if (onExpand) return <div className="rv-quick-stats">
@@ -296,70 +289,4 @@ export function Stats({ studyId, scopedCards, scopedLogs, scopeLabel, t, onExpan
   return <ReviewAnalytics stats={s} t={t} onSelectDeck={onSelectDeck}/>;
 }
 
-const scratchMemory = new Map<string, { text: string; snapshots: string[]; cursor: number }>();
-
-export function Scratch({ cardId = "default", t }: { cardId?: string; t: Translate }) {
-  const saved = scratchMemory.get(cardId);
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const active = useRef<number | null>(null);
-  const [text, setTextState] = useState(saved?.text ?? "");
-  const [snapshots, setSnapshots] = useState<string[]>(saved?.snapshots ?? []);
-  const [cursor, setCursor] = useState(saved?.cursor ?? -1);
-  const [erase, setErase] = useState(false);
-
-  const persistScratch = (nextText: string, nextSnaps: string[], nextCursor: number) => {
-    scratchMemory.set(cardId, { text: nextText, snapshots: nextSnaps, cursor: nextCursor });
-  };
-  const setText = (next: string) => {
-    setTextState(next);
-    persistScratch(next, snapshots, cursor);
-  };
-  const drawSnapshot = (url?: string) => {
-    const c = canvas.current, ctx = c?.getContext("2d");
-    if (!c || !ctx) return;
-    ctx.clearRect(0, 0, c.width, c.height);
-    if (!url) return;
-    const img = new Image();
-    img.onload = () => ctx.drawImage(img, 0, 0);
-    img.src = url;
-  };
-  useMemo(() => {
-    if (saved && saved.cursor >= 0 && saved.snapshots[saved.cursor]) {
-      requestAnimationFrame(() => drawSnapshot(saved.snapshots[saved.cursor]));
-    }
-  }, [cardId]);
-  const captureStroke = () => {
-    const c = canvas.current;
-    if (!c) return;
-    const url = c.toDataURL();
-    const nextSnaps = [...snapshots.slice(0, cursor + 1), url].slice(-24);
-    const nextCursor = nextSnaps.length - 1;
-    setSnapshots(nextSnaps);
-    setCursor(nextCursor);
-    persistScratch(text, nextSnaps, nextCursor);
-  };
-  const stepUndo = (delta: number) => {
-    const nextCursor = Math.max(-1, Math.min(snapshots.length - 1, cursor + delta));
-    setCursor(nextCursor);
-    persistScratch(text, snapshots, nextCursor);
-    drawSnapshot(nextCursor >= 0 ? snapshots[nextCursor] : undefined);
-  };
-  const clearCanvas = () => {
-    const c = canvas.current, ctx = c?.getContext("2d");
-    if (c && ctx) ctx.clearRect(0, 0, c.width, c.height);
-    setSnapshots([]); setCursor(-1);
-    persistScratch(text, [], -1);
-  };
-  return <><textarea rows={2} aria-label={t("草稿文字","Scratch notes")} placeholder={t("随手记录演算或要点…","Jot down notes or working…")} value={text} onChange={e => setText(e.target.value)}/>
-    <canvas ref={canvas} width={800} height={420} className="rv-scratch" aria-label={t("草稿画布","Scratch canvas")}
-      onPointerDown={e => { const c = e.currentTarget, ctx = c.getContext("2d"); if (!ctx) return; e.preventDefault(); active.current=e.pointerId; c.setPointerCapture(e.pointerId); const b=c.getBoundingClientRect(); ctx.globalCompositeOperation=erase?"destination-out":"source-over"; ctx.strokeStyle="#458ff4"; ctx.lineWidth=erase?22:3; ctx.lineCap="round"; ctx.beginPath(); ctx.moveTo((e.clientX-b.left)*c.width/b.width,(e.clientY-b.top)*c.height/b.height); }}
-      onPointerMove={e => { if(active.current !== e.pointerId) return; const c=e.currentTarget,ctx=c.getContext("2d"),b=c.getBoundingClientRect(); if(ctx){ctx.lineTo((e.clientX-b.left)*c.width/b.width,(e.clientY-b.top)*c.height/b.height);ctx.stroke();} }}
-      onPointerUp={() => { if (active.current !== null) { active.current = null; captureStroke(); } }} onLostPointerCapture={() => { active.current = null; }} />
-    <div className="rv-scratch-bar">
-      <button type="button" onClick={() => setErase(!erase)}>{erase?t("切换到画笔","Use pen"):t("切换到橡皮","Use eraser")}</button>
-      <button type="button" disabled={cursor < 0} onClick={() => stepUndo(-1)}>{t("撤销","Undo")}</button>
-      <button type="button" disabled={cursor >= snapshots.length - 1} onClick={() => stepUndo(1)}>{t("重做","Redo")}</button>
-      <button type="button" onClick={clearCanvas}>{t("清空画布","Clear")}</button>
-    </div>
-    <p>{t("草稿按当前卡片自动保留。","Scratch notes are kept per card during this session.")}</p></>;
-}
+export { Scratch } from "./ReviewScratch";

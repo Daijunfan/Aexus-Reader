@@ -11,6 +11,7 @@ export interface ReviewSourceContext {
   children: Topic[];
   links: {id:string; topic?:Topic}[];
   excerpts: Excerpt[];
+  primary?: Excerpt;
   imagePath?: string;
 }
 
@@ -72,7 +73,31 @@ function neighborhood(book: Workbook, id: string, t: Translate): Neighborhood {
   return result ?? {ancestors: [], siblings: [], children: [], links: []};
 }
 
-function relatedExcerpts(card: Flashcard, topic: Topic | undefined, rows: Excerpt[]) {
+// One lazy snapshot per mounted study and read revision. Both the image and drawer can
+// request the same excerpt. A failed read is discarded so reopening the drawer retries.
+export function createReviewResources(studyID: string) {
+  let index: Promise<Map<string,Excerpt>> | undefined;
+  let workbook: Promise<Workbook> | undefined;
+  const excerpts = () => index ??= api.listExcerpts(studyID).then(rows => {
+    const byID = new Map<string,Excerpt>();
+    for (const row of rows) {
+      if (row.studySetID !== studyID) continue;
+      const id = key(row.id);
+      if (byID.has(id)) throw new Error("Ambiguous review excerpt ID");
+      byID.set(id, row);
+    }
+    return byID;
+  }).catch(error => { index = undefined; throw error; });
+  return {
+    excerpts,
+    image: async (id: string) => (await excerpts()).get(key(id))?.imagePath ?? null,
+    workbook: () => workbook ??= api.getStudyWorkbook(studyID).then(snapshot => snapshot.workbook)
+      .catch(error => { workbook = undefined; throw error; }),
+  };
+}
+export type ReviewResources = ReturnType<typeof createReviewResources>;
+
+function relatedExcerpts(card: Flashcard, topic: Topic | undefined, byID: ReadonlyMap<string,Excerpt>) {
   const ids = new Set<string>();
   ids.add(key(card.sourceExcerptID));
   if (topic) {
@@ -82,7 +107,6 @@ function relatedExcerpts(card: Flashcard, topic: Topic | undefined, rows: Excerp
     for (const source of sourcesFor(topic)) ids.add(key(source.extras.aexusExcerptID));
   }
   ids.delete("");
-  const byID = new Map(rows.filter(row => row.studySetID === card.studySetID).map(row => [key(row.id),row]));
   return Array.from(ids).flatMap(id => byID.get(id) ?? []);
 }
 
@@ -109,15 +133,15 @@ export function reviewBranch(studyID:string, root:Topic):ReviewBranch {
 }
 
 /** Resolve the entire study once. An excerpt merged from another book must retain its own address. */
-export async function reviewSourceContext(card: Flashcard, includeMap: boolean, t: Translate): Promise<ReviewSourceContext> {
+export async function reviewSourceContext(card: Flashcard, includeMap: boolean, t: Translate, resources: ReviewResources): Promise<ReviewSourceContext> {
   const id = includeMap ? key(card.sourceNodeID) : "";
-  const [snapshot, rows] = await Promise.all([
-    id ? api.getStudyWorkbook(card.studySetID) : undefined,
-    id || card.sourceExcerptID ? api.listExcerpts(card.studySetID) : [],
+  const [book, rows] = await Promise.all([
+    id ? resources.workbook() : undefined,
+    id || card.sourceExcerptID ? resources.excerpts() : new Map<string,Excerpt>(),
   ]);
-  const graph: Neighborhood = snapshot ? neighborhood(snapshot.workbook, id, t) :
+  const graph: Neighborhood = book ? neighborhood(book, id, t) :
     {ancestors: [], siblings: [], children: [], links: []};
   const excerpts = relatedExcerpts(card, graph.topic, rows);
-  const primary = excerpts.find(row => key(row.id) === key(card.sourceExcerptID));
-  return {...graph, excerpts, imagePath: card.imagePath ?? primary?.imagePath ?? undefined};
+  const primary = rows.get(key(card.sourceExcerptID));
+  return {...graph, excerpts, primary, imagePath: card.imagePath ?? primary?.imagePath ?? undefined};
 }

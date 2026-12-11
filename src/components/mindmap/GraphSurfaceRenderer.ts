@@ -1,8 +1,8 @@
 import type { LayoutNode, Sheet, SheetLayout, Topic } from "../../types/aexus";
-import { screen, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
+import { screen, type buildIndex, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
 import type { GraphSurfaceMotion } from "./GraphSurfaceMotion";
 import { paintScene, type PaintOptions } from "./GraphSurfacePaint";
-import { dropCue } from "./GraphSurfaceTransient";
+import { dropCue, type DropTarget } from "./GraphSurfaceTransient";
 import type { CanvasPaintRecord } from "./MapCanvasLive";
 import { previewCalloutLayout, previewRelationshipLayout, type GraphRelationshipDragPreview } from "./GraphAnnotationNavigation";
 import type { GraphCalloutDragPreview } from "./useGraphCalloutDrag";
@@ -25,14 +25,14 @@ export interface GraphSurfaceScene {
   relationshipPreview?:GraphRelationshipDragPreview|null;
   calloutPreview?:GraphCalloutDragPreview|null;
   topics: Map<string, Topic>;
-  nodeById: ReadonlyMap<string, LayoutNode>;
+  index: ReturnType<typeof buildIndex>;
   view: Camera;
   viewport: { width: number; height: number; dpr: number; usable: number };
   paint: ScenePaint;
   mediaReady: boolean;
   feedback: {
     dimmed: ReadonlySet<string> | null;
-    drop: { target: string; side: "before" | "after" | "child" } | null;
+    drop: DropTarget | null;
   };
   resizing: { nodeId: string; start: Point; at: Point; leftEdge: boolean } | null;
 }
@@ -41,6 +41,7 @@ interface CurrentValue<T> { current: T }
 
 export interface GraphSurfaceRenderState {
   canvas: HTMLCanvasElement;
+  frames: ReturnType<typeof createGraphFrame>;
   motion: GraphSurfaceMotion;
   animateTo: Readonly<CurrentValue<{ camera: Camera; duration: number } | null>>;
   lastPaint: CurrentValue<GraphSurfacePaintRecord | null>;
@@ -55,6 +56,31 @@ export interface GraphSurfaceRenderState {
 }
 
 const FRAME_FALLBACK_MS = 64;
+
+// Scene changes replace the callback, never the pending frame's deadline.
+// The timer also covers hidden windows where rAF can be suspended.
+export function createGraphFrame() {
+  let frame = 0, timer = 0, pending: (() => void) | null = null;
+  function cancel() {
+    if (!pending) return;
+    cancelAnimationFrame(frame);
+    window.clearTimeout(timer);
+    pending = null;
+  }
+  function flush() {
+    const next = pending;
+    cancel();
+    next?.();
+  }
+  function schedule(next: () => void) {
+    if (!pending) {
+      frame = requestAnimationFrame(flush);
+      timer = window.setTimeout(flush, FRAME_FALLBACK_MS);
+    }
+    pending = next;
+  }
+  return {schedule, cancel};
+}
 const VIEWPORT_OVERSCAN = 48;
 const MIN_TOPIC_WIDTH = 64;
 const RESIZE_OUTLINE_WIDTH = 1.5;
@@ -73,7 +99,7 @@ function worldViewport(camera: Camera, width: number, height: number, left = 0, 
 function paintWidthPreview(ctx: CanvasRenderingContext2D, scene: GraphSurfaceScene, view: Camera): void {
   const resizing = scene.resizing;
   if (!resizing) return;
-  const node = scene.nodeById.get(resizing.nodeId);
+  const node = scene.index.byId.get(resizing.nodeId);
   if (!node) return;
   const width = Math.max(MIN_TOPIC_WIDTH,
     node.width + (resizing.at.x - resizing.start.x) / view.scale * (resizing.leftEdge ? -1 : 1));
@@ -104,32 +130,20 @@ export function startGraphSurfaceRenderer(scene: GraphSurfaceScene, state: Graph
   const { canvas, motion } = state;
   const { sheet, layout, topics, view, paint, sceneKey } = scene;
   const { width, height, dpr, usable } = scene.viewport;
-  let frame = 0, timer = 0, stopped = false;
-
-  function cancelScheduled(): void {
-    cancelAnimationFrame(frame);
-    clearTimeout(timer);
-    frame = 0;
-    timer = 0;
-  }
-
-  function schedule(): void {
-    frame = requestAnimationFrame(render);
-    // Hidden/offscreen hosts can suspend rAF; retain the existing fallback.
-    timer = window.setTimeout(render, FRAME_FALLBACK_MS);
-  }
+  let stopped = false;
+  const { frames } = state;
 
   function render(): void {
     if (stopped) return;
-    cancelScheduled();
+    frames.cancel();
     const transition = state.animateTo.current;
     motion.targets(layout, view, transition?.camera === view ? transition.duration : 0);
     const presentation = previewCalloutLayout(previewRelationshipLayout(motion.layout,scene.relationshipPreview??null),scene.calloutPreview??null);
     const presentedCamera = motion.camera;
     const { drop, dimmed } = scene.feedback;
-    const target = drop ? scene.nodeById.get(drop.target) : undefined;
+    const target = drop ? scene.index.byId.get(drop.target) : undefined;
     const dragged = paint.drag;
-    const cue = target && drop && dragged ? dropCue(target, drop.side, layout?.nodes[0], dragged.at) : null;
+    const cue = target && drop && dragged ? dropCue(target, drop, layout?.nodes[0], dragged.at, presentedCamera.scale) : null;
     motion.feedback.targets(motion.now(), matchMedia("(prefers-reduced-motion: reduce)").matches, dimmed, dragged?.id ?? null, cue);
     const { opacity: searchOpacity, ghost: ghostAlpha, cue: presentedCue } = motion.feedback;
 
@@ -145,6 +159,7 @@ export function startGraphSurfaceRenderer(scene: GraphSurfaceScene, state: Graph
       const viewport = worldViewport(camera, logicalWidth, logicalHeight);
       paintScene(ctx, sheet, presentation, topics, {
         ...paint, width: logicalWidth, height: logicalHeight, camera, viewport,
+        index: presentation?.nodes === layout?.nodes ? scene.index : undefined,
         searchOpacity, ghostAlpha, dropCue: presentedCue,
         drop: drop?.side === "child" ? drop.target : null,
       }, branchViewport);
@@ -185,15 +200,15 @@ export function startGraphSurfaceRenderer(scene: GraphSurfaceScene, state: Graph
       totalTopicCount: topics.size, draw,
       drawAtScale: (ctx, scale) => draw(ctx, presentedCamera, width, height, scale),
     } : null;
-    if (motion.realtime) schedule();
+    if (motion.realtime) frames.schedule(render);
   }
 
   state.renderNow.current = render;
-  if (state.lastPaint.current) schedule();
+  if (state.lastPaint.current) frames.schedule(render);
   else render();
   return () => {
+    // A replacement scene inherits the pending deadline. Unmount cancels it.
     stopped = true;
-    cancelScheduled();
     if (state.renderNow.current === render) state.renderNow.current = null;
   };
 }

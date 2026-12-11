@@ -179,7 +179,14 @@ impl AexusDatabase {
     }
 
     pub fn search_full_text(&self, raw_query: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        self.with_conn(|conn| search_index::search(conn, raw_query, limit))
+        // Ranked pages, literal fallback and document metadata must all reflect
+        // the same WAL snapshot even if another process commits between passes.
+        self.with_conn(|conn| {
+            let snapshot = conn.transaction()?;
+            let hits = search_index::search(&snapshot, raw_query, limit)?;
+            snapshot.commit()?;
+            Ok(hits)
+        })
     }
 
     pub fn library_stats(&self) -> Result<LibraryStats> {

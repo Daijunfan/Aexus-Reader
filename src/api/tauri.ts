@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { loadBootstrapState } from "./bootstrap";
 import { loadPdfSelectionLines } from "./pdfSelection";
+import { renderPdfPage } from "./pdfRaster";
+import { computeMindmapLayout } from "./mapLayout";
+import { readMediaBase64 } from "./mediaPreview";
 import type { AnkiStudyExportOptions } from "../types/studyExport";
 import { tocApi } from "./toc";
 import { readerTranslationApi } from "./readerTranslation";
@@ -36,13 +39,11 @@ import type {
   PdfExportRequest,
   PdfExportSummary,
   PdfExtendedNote,
-  PdfRenderedTile,
   PdfTextSpan,
   ReviewSchedulePreview,
   ReviewStats,
   SearchHit,
   Sheet,
-  SheetLayout,
   SplitOrientation,
   StudySet,
   ThemePreset,
@@ -134,6 +135,8 @@ export interface ReviewQuestionRefresh {
 }
 
 export interface MenuContext {
+  theme?: ThemePreset;
+  preserveImageColors?: boolean;
   route: "library" | "document" | "study" | "review" | "workbook";
   hasMap: boolean;
   hasDocument: boolean;
@@ -242,13 +245,14 @@ export const api = {
       { studySetId, topicId, content, sourceCardId: sourceCardId ?? null },
     ),
 
-  renderPdfPage: (documentId: string, pageIndex: number, scale: number, theme: ThemePreset, background = false) =>
-    invoke<PdfRenderedTile>("render_pdf_page", { documentId, pageIndex, scale, theme, background }),
+  renderPdfPage,
+  getPdfPageText: (documentId: string, pageIndex: number) =>
+    invoke<string>("get_pdf_page_text", { documentId, pageIndex }),
   getPdfTextSpans: (documentId: string, pageIndex: number) =>
     invoke<PdfTextSpan[]>("get_pdf_text_spans", { documentId, pageIndex }),
   getPdfSelectionLines: loadPdfSelectionLines,
-  getDocumentSearchIndex: (documentId:string) =>
-    invoke<{pageIndex:number;rawText:string;ocrText:string}[]>("get_document_search_index",{documentId}),
+  getDocumentSearchIndex: (documentId: string, ocrOnly = false) =>
+    invoke<{pageIndex:number;rawText:string;ocrText:string}[]>("get_document_search_index", { documentId, ocrOnly }),
   getSourceToc: (documentId: string) => invoke<TocItem[]>("get_source_toc", { documentId }),
   getEffectiveToc: (documentId: string) => invoke<TocItem[]>("get_effective_toc", { documentId }),
   ...tocApi,
@@ -257,6 +261,8 @@ export const api = {
   getMarkdownContent: (documentId: string) =>
     invoke<string>("get_markdown_content", { documentId }),
   presentReaderDefinition: (term: string) => invoke<void>("present_reader_definition", { term }),
+  indexOcrPage: (documentId: string, pageIndex: number) =>
+    invoke<void>("index_ocr_page", { documentId, pageIndex }),
   runOcrOnRegion: (documentId: string, pageIndex: number, rect: CodableRect) =>
     invoke<{ text: string; engine: string; confidence: number }>("run_ocr_on_region", {
       documentId,
@@ -321,6 +327,8 @@ export const api = {
     invoke<{ workbook: Workbook; revision: string }>("open_workbook_file", { path }),
   saveWorkbookFile: (path: string, workbook: Workbook, expectedRevision: string) =>
     invoke<string>("save_workbook_file", { path, workbook, expectedRevision }),
+  resolveCardOwner: (candidates: string[], documentId: string | null, nodeId: string) =>
+    invoke<string | null>("resolve_card_owner", { candidates, documentId, nodeId }),
   getStudyWorkbook: (studySetId: string) =>
     invoke<StudyWorkbookEnvelope>("get_study_workbook", { studySetId }),
   saveStudyWorkbook: (studySetId: string, workbook: Workbook, expectedRevision?: number | null) =>
@@ -335,8 +343,7 @@ export const api = {
       workbook,
       expectedRevision: expectedRevision ?? null,
     }),
-  computeMindmapLayout: (sheet: Sheet, isDarkHost: boolean, resources?: Record<string, string>, hostPaper?: string, hostInk?: string) =>
-    invoke<SheetLayout>("compute_mindmap_layout", { sheet, isDarkHost, resources, hostPaper, hostInk }),
+  computeMindmapLayout,
   serializeMindmapCode: (sheet: Sheet, format: "markdown" | "mermaid") =>
     invoke<string>("serialize_mindmap_code", { sheet, format }),
   parseMindmapCode: (code: string, format: "markdown" | "mermaid", baseSheet?: Sheet | null) =>
@@ -432,5 +439,5 @@ export const api = {
   getSkeletonPreviews: () => invoke<SkeletonPreview[]>("get_skeleton_previews"),
   getSetting: (key: string) => invoke<string | null>("get_setting", { key }),
   setSetting: (key: string, value: string) => invoke<string>("set_setting", { key, value }),
-  readMediaBase64: (path: string) => invoke<string>("read_media_base64", { path }),
+  readMediaBase64,
 };

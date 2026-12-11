@@ -33,6 +33,10 @@ export default defineConfig({
     minify: !process.env.TAURI_ENV_DEBUG ? "esbuild" : false,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     rollupOptions: {
+      // Bergamot dynamically imports its Node fallback only when window.Worker
+      // is absent. Both supported WebViews use the bundled browser worker.
+      external: (id, importer) => id === "node:worker_threads" &&
+        !!importer?.replace(/\\/g, "/").endsWith("/@mkljczk/bergamot-translator/translator.js"),
       output: {
         manualChunks(id) {
           if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id.replace(/\\/g, "/"))) {

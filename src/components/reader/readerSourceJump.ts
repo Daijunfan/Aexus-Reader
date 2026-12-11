@@ -20,7 +20,9 @@ export function resolveSourcePage(doc:AexusDocument,requested:number|undefined,s
   const virtual=doc.virtualPDF?.pages??[];
   if(sourceID && sourceID!==doc.id){
     const candidates=virtual.flatMap((p,i)=>p.documentID===sourceID && (requested===undefined||p.pageIndex===requested)
-      && (!excerpt || p.pageIndex===excerpt.pageIndex)?[i]:[]);
+      && (!excerpt || (excerpt.documentID===doc.id
+        ? i===excerpt.pageIndex
+        : p.documentID===excerpt.documentID && p.pageIndex===excerpt.pageIndex))?[i]:[]);
     if(!candidates.length)throw new Error("Source page is not included in the mounted virtual PDF");
     return candidates.includes(current)?current:candidates[0];
   }

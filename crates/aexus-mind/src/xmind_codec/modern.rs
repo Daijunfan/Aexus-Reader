@@ -6,6 +6,11 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+#[path = "extensions.rs"]
+mod extensions;
+#[path = "native_fields.rs"]
+mod native_fields;
+
 type Object = Map<String, Value>;
 
 fn string(v: &Value) -> String { v.as_str().unwrap_or_default().to_owned() }
@@ -72,7 +77,7 @@ fn decode_topic(v: &Value, root: bool) -> Result<Topic> {
     t.children = items(&v["children"]["attached"]).iter().map(|c| decode_topic(c, false)).collect::<Result<_>>()?;
     t.skeleton = read_as(&app["skeleton"]).or_else(|| v["structureClass"].as_str().map(structure_class_to_skeleton));
     t.collapsed = v["branch"] == "folded";
-    t.position = read_as(&v["position"]);
+    t.position = native_fields::point(&v["position"]);
     t.link = read_as(&v["href"]);
     t.markers = items(&v["markers"]).iter().filter_map(marker).map(str::to_owned).collect();
     t.labels = v["labels"].as_str().map(|s| vec![s.to_owned()]).unwrap_or_else(||
@@ -84,29 +89,21 @@ fn decode_topic(v: &Value, root: bool) -> Result<Topic> {
     if let Some(val) = props["border-line-color"].as_str() { t.style.border = Some(val.into()); }
     if let Some(val) = props["fo:color"].as_str() { t.style.text_color = Some(val.into()); }
     if let Some(val) = props["fo:font-family"].as_str() { t.style.font_name = Some(val.into()); }
-    if let Some(size) = props["fo:font-size"].as_str().and_then(|s| s.trim_end_matches("pt").parse().ok()).or(props["fo:font-size"].as_f64()) { t.style.font_size = Some(size); }
-    if let Some(v) = props["fo:font-weight"].as_str() {
-        match v { "bold" | "700" => t.style.bold = Some(true), "normal" | "400" => t.style.bold = Some(false), _ => {} }
-    }
-    if let Some(v) = props["fo:font-style"].as_str() {
-        match v { "italic" => t.style.italic = Some(true), "normal" => t.style.italic = Some(false), _ => {} }
-    }
-    if let Some(v) = props["fo:text-decoration"].as_str() {
-        if v.split_whitespace().any(|s| s == "underline") { t.style.underline = Some(true); }
-        if v.split_whitespace().any(|s| matches!(s,"line-through"|"strikethrough")) { t.style.strikethrough = Some(true); }
-    }
+    native_fields::read_style(props, &mut t.style);
     for (k,target) in [("fo:text-align",&mut t.style.text_alignment),("line-color",&mut t.style.branch_color),("fo:text-transform",&mut t.style.text_case)] {
         if let Some(v) = props[k].as_str() { *target = Some(v.into()); }
-    }
-    for (k,target) in [("svg:width",&mut t.style.fixed_width),("border-line-width",&mut t.style.border_width),("svg:fill-opacity",&mut t.style.fill_opacity)] {
-        if let Some(v) = props[k].as_f64().or_else(|| props[k].as_str()?.trim_end_matches("pt").parse().ok()) { *target = Some(v); }
     }
     if let Some(s) = props["shape-class"].as_str().and_then(|s| s.strip_prefix("org.xmind.topicShape.")) {
         t.style.shape = match s { "roundedRect" => "rounded", "rect" => "rectangle", other => other }.into();
     }
-    t.equation = read_as(&app["equation"]);
-    t.task = read_as(&app["task"]);
-    t.callout = if app.get("callout").is_some() { read_as(&app["callout"]) } else { read_as(&v["children"]["callout"][0]["title"]) };
+    t.equation = read_as(&app["equation"]).or_else(|| extensions::equation(v));
+    t.task = read_as(&app["task"]).or_else(|| extensions::task(v));
+    t.callout = if let Some(value) = app.get("callout") {
+        read_as(value)
+    } else {
+        let list = items(&v["children"]["callout"]);
+        native_fields::primary(list).and_then(|i| read_as(&list[i]["title"]))
+    };
     t.sticker = read_as(&app["sticker"]);
     t.callout_offset = read_as(&app["calloutOffset"]);
     let legacy_callout_style = t.native_fields.remove("calloutStyle");
@@ -115,15 +112,32 @@ fn decode_topic(v: &Value, root: bool) -> Result<Topic> {
         .or(legacy_callout_style.as_ref()).and_then(read_as);
     // Keep native payloads at their original level, including unsupported child groups,
     // extensions, vendor notes, and embedded image locators. Children have their own copies.
-    let mut raw = object(v);
+    // Copy only this node's payload. Cloning the full subtree at every ancestor
+    // makes a deeply nested XMind import quadratic in the number of topics.
+    let mut raw: Object = v.as_object().into_iter().flatten()
+        .filter(|(key, _)| key.as_str() != "children")
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     if let Some(app) = raw.get_mut("aexus").and_then(Value::as_object_mut) {
         remove_legacy_callout_style(app);
     }
-    if let Some(children) = raw.get_mut("children").and_then(Value::as_object_mut) {
-        if let Some(saved) = children.get_mut("attached").and_then(Value::as_array_mut) {
-            for child in saved { *child = json!({"id":child["id"]}); }
-        }
-        if root { children.remove("detached"); }
+    if let Some(original) = v.get("children") {
+        let children = if let Some(groups) = original.as_object() {
+            let mut result = Object::new();
+            for (key, group) in groups {
+                if root && key == "detached" { continue; }
+                let value = if key == "attached" && group.is_array() {
+                    Value::Array(items(group).iter().map(|child| json!({"id":child["id"]})).collect())
+                } else {
+                    group.clone()
+                };
+                result.insert(key.clone(), value);
+            }
+            Value::Object(result)
+        } else {
+            original.clone()
+        };
+        raw.insert("children".into(), children);
     }
     for key in ["boundaries", "summaries"] {
         if let Some(records) = raw.get_mut(key).and_then(Value::as_array_mut) {
@@ -221,17 +235,18 @@ pub(super) fn decode_sheet(v: &Value) -> Result<Sheet> {
     sheet.show_legend = app["showLegend"].as_bool().unwrap_or(false);
     sheet.tapered_default = app["taperedDefault"].as_bool().unwrap_or(true);
     sheet.floating = items(&root["children"]["detached"]).iter().map(|f| decode_topic(f, false)).collect::<Result<_>>()?;
-    let mut raw = object(v);
-    raw.remove("rootTopic");
-    sheet.extras = raw.into_iter().collect();
+    sheet.extras = v.as_object().into_iter().flatten()
+        .filter(|(key, _)| key.as_str() != "rootTopic")
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     for rec in items(&v["relationships"]) {
         if let (Some(source), Some(target)) = (rec["end1Id"].as_str(), rec["end2Id"].as_str()) {
             let mut r = Relationship::new(source, target, string(&rec["title"]));
             if let Some(node) = sheet.find(source) { r.source = node.id.clone(); }
             if let Some(node) = sheet.find(target) { r.target = node.id.clone(); }
             r.id = id_of(rec);
-            r.control1 = read_as(&rec["controlPoints"]["0"]).or_else(|| read_as(&rec["control1"]));
-            r.control2 = read_as(&rec["controlPoints"]["1"]).or_else(|| read_as(&rec["control2"]));
+            r.control1 = native_fields::point(&rec["controlPoints"]["0"]).or_else(|| native_fields::point(&rec["control1"]));
+            r.control2 = native_fields::point(&rec["controlPoints"]["1"]).or_else(|| native_fields::point(&rec["control2"]));
             let ext = &rec["aexus"];
             let p = &rec["style"]["properties"];
             r.line_style = read_as(&ext["lineStyle"]).or_else(|| relationship_property("line-pattern",&p["line-pattern"]));
@@ -359,7 +374,8 @@ fn encode_groups(raw: &mut Object, children: &mut Object, t: &Topic, sheet: &She
         let mut records: Vec<_> = old.iter().filter(|v| !modeled(v)).cloned().collect();
         let mut child_records = children.get("summary").and_then(Value::as_array).cloned().unwrap_or_default();
         let mut kept_children = HashSet::new();
-        let groups: Vec<_> = if summary { sheet.summaries.iter().map(|s| (&s.id, &s.title, &s.topics)).collect() }
+        let groups: Vec<_> = if t.children.is_empty() { Vec::new() }
+            else if summary { sheet.summaries.iter().map(|s| (&s.id, &s.title, &s.topics)).collect() }
             else { sheet.boundaries.iter().map(|b| (&b.id, &b.title, &b.topics)).collect() };
         for (id, title, targets) in groups {
             let Some(range) = range_for(t, targets) else { continue; };
@@ -404,12 +420,7 @@ fn encode_topic(t: &Topic, sheet: &Sheet, root: bool, origins:&GroupOrigins<'_>)
     if t.collapsed { raw.insert("branch".into(), json!("folded")); }
     else if raw.get("branch") == Some(&json!("folded")) { raw.remove("branch"); }
     optional(&mut raw, "href", json!(t.link));
-    if let Some(p) = &t.position {
-        let mut position = raw.get("position").map(object).unwrap_or_default();
-        position.insert("x".into(), json!(p.x));
-        position.insert("y".into(), json!(p.y));
-        raw.insert("position".into(), Value::Object(position));
-    } else if raw.get("position").is_some_and(|v| v["x"].is_number() && v["y"].is_number()) { raw.remove("position"); }
+    native_fields::set_point(&mut raw, "position", t.position);
     if !t.labels.is_empty() || raw.contains_key("labels") {
         let same_single = t.labels.len() == 1 && raw.get("labels").and_then(Value::as_str) == Some(t.labels[0].as_str());
         if !same_single { raw.insert("labels".into(), json!(t.labels)); }
@@ -440,30 +451,9 @@ fn encode_topic(t: &Topic, sheet: &Sheet, root: bool, origins:&GroupOrigins<'_>)
     for (key, val) in [("svg:fill", &t.style.fill), ("border-line-color", &t.style.border), ("fo:color", &t.style.text_color), ("fo:font-family", &t.style.font_name)] {
         if val.is_some() || props.get(key).is_some_and(Value::is_string) { optional(&mut props,key,json!(val)); }
     }
-    if let Some(value) = t.style.font_size {
-        if props.get("fo:font-size").and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim_end_matches("pt").parse().ok())) != Some(value) {
-            props.insert("fo:font-size".into(), json!(format!("{value}pt")));
-        }
-    } else if props.get("fo:font-size").and_then(|v| v.as_str()?.trim_end_matches("pt").parse::<f64>().ok()).is_some(){
-        props.remove("fo:font-size");
-    }
+    native_fields::write_style(&mut props, &t.style);
     for (key, value) in [("fo:text-align",&t.style.text_alignment),("line-color",&t.style.branch_color),("fo:text-transform",&t.style.text_case)] {
         if value.is_some() || props.get(key).is_some_and(Value::is_string) { optional(&mut props,key,json!(value)); }
-    }
-    for (key, value, unit) in [("svg:width",t.style.fixed_width,""),("border-line-width",t.style.border_width,"pt"),("svg:fill-opacity",t.style.fill_opacity,"")] {
-        let prev = props.get(key).and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim_end_matches("pt").parse().ok()));
-        if prev != value {
-            optional(&mut props,key, value.map_or(Value::Null,|v| if unit.is_empty() { json!(v) } else { json!(format!("{v}{unit}")) }));
-        }
-    }
-    if let Some(bold) = t.style.bold { props.insert("fo:font-weight".into(),json!(if bold { "bold" } else { "normal" })); }
-    if let Some(italic) = t.style.italic { props.insert("fo:font-style".into(),json!(if italic { "italic" } else { "normal" })); }
-    if t.style.underline.is_some() || t.style.strikethrough.is_some() {
-        let mut tokens: Vec<_> = props.get("fo:text-decoration").and_then(Value::as_str).unwrap_or("")
-            .split_whitespace().filter(|s| !matches!(*s,"underline"|"line-through"|"strikethrough"|"none")).map(str::to_owned).collect();
-        if t.style.underline == Some(true) { tokens.push("underline".into()); }
-        if t.style.strikethrough == Some(true) { tokens.push("line-through".into()); }
-        props.insert("fo:text-decoration".into(),json!(if tokens.is_empty() { "none".into() } else { tokens.join(" ") }));
     }
     if t.style.shape != "rounded" || props.get("shape-class").and_then(Value::as_str).is_some_and(|s| s.starts_with("org.xmind.topicShape.")) {
         let shape = match t.style.shape.as_str() { "rectangle" => "rect", "rounded" => "roundedRect", s => s };
@@ -475,14 +465,8 @@ fn encode_topic(t: &Topic, sheet: &Sheet, root: bool, origins:&GroupOrigins<'_>)
     let mut children = raw.get("children").map(object).unwrap_or_default();
     with_list(&mut children, "attached", t.children.iter().map(|t| encode_topic(t,sheet,false,origins)).collect());
     if root { with_list(&mut children,"detached",sheet.floating.iter().map(|t| encode_topic(t,sheet,false,origins)).collect()); }
-    let mut callouts = children.get("callout").and_then(Value::as_array).cloned().unwrap_or_default();
-    if let Some(value) = &t.callout {
-        if let Some(first) = callouts.iter_mut().find(|c| c.get("title").is_some_and(Value::is_string)) { first["title"] = json!(value); }
-        else { callouts.insert(0, json!({"id":format!("{}-callout",t.id),"class":"topic","title":value})); }
-    } else if raw.get("aexus").and_then(|v| v.get("callout")).is_none_or(|v| !v.is_null()) {
-        if let Some(i) = callouts.iter().position(|c| c.get("title").is_some_and(Value::is_string)) { callouts.remove(i); }
-    }
-    with_list(&mut children,"callout",callouts);
+    native_fields::put_callout(&mut children, t);
+    extensions::write(&mut raw, t);
     encode_groups(&mut raw,&mut children,t,sheet,origins);
     store_object(&mut raw,"children",children);
     let mut app = raw.get("aexus").map(object).unwrap_or_default();
@@ -587,14 +571,17 @@ pub(super) fn encode_sheet(source: &Sheet) -> Result<Value> {
         rec["end2Id"] = json!(external_id(&r.target));
         rec["title"] = json!(r.title);
         let mut ctrl = object(&rec["controlPoints"]);
-        for (k,p) in [("0",r.control1),("1",r.control2)] {
-            if let Some(point) = p {
-                let mut v = ctrl.get(k).map(object).unwrap_or_default();
-                v.insert("x".into(), json!(point.x)); v.insert("y".into(), json!(point.y));
-                ctrl.insert(k.into(),Value::Object(v));
-            } else if ctrl.get(k).is_some_and(|v| v["x"].is_number() && v["y"].is_number()) { ctrl.remove(k); }
+        for (key, legacy, point) in [("0", "control1", r.control1), ("1", "control2", r.control2)] {
+            native_fields::set_point(&mut ctrl, key, point);
+            if native_fields::point(&rec[legacy]).is_some() {
+                if let Some(fields) = rec.as_object_mut() {
+                    native_fields::set_point(fields, legacy, point);
+                }
+            }
         }
-        if !ctrl.is_empty() || rec.get("controlPoints").is_some() { rec["controlPoints"] = Value::Object(ctrl); }
+        if !ctrl.is_empty() || rec["controlPoints"].is_object() {
+            rec["controlPoints"] = Value::Object(ctrl);
+        }
         write_relationship_style(&mut rec, r);
         let mut ext = object(&rec["aexus"]);
         for (k,v) in [("lineStyle",json!(r.line_style)),("lineWidth",json!(r.line_width)),

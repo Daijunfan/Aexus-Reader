@@ -56,9 +56,13 @@ export function ActionMenu({ anchor, items, surface, close }: {
 }) {
   const menu = useRef<HTMLDivElement>(null);
   const dismissMenu = useRef(close);
-  dismissMenu.current = close;
   const itemsRef = useRef(items);
-  itemsRef.current = items;
+  const restoreFocus = useRef<Element | null>(null);
+  const previousPath = useRef<number[]>([]);
+  useLayoutEffect(() => {
+    dismissMenu.current = close;
+    itemsRef.current = items;
+  }, [close, items]);
   const isPointerAnchor = anchor.width === 0 && anchor.height === 0;
   // Genuine OS native menu (NSMenu / TrackPopupMenu) is used for right-click context menus (0x0 pointer anchor);
   // toolbar dropdowns (non-zero button rect) render as themed in-app popovers matching Swift ReaderCustomPopoverButton.
@@ -69,23 +73,25 @@ export function ActionMenu({ anchor, items, surface, close }: {
   useEffect(() => {
     if (useDomFallback) return;
     let cancelled = false;
-    const handlers = new Map<string, () => void>();
-    const specs = toNativeSpecs(itemsRef.current, handlers);
-    void showNativeContextMenu(specs, null).then(result => {
+    // One OS popup per opening. A StrictMode cleanup can cancel before the native call.
+    queueMicrotask(() => {
       if (cancelled) return;
-      if (!result.handled) {
-        setUseDomFallback(true);
-        return;
-      }
-      dismissMenu.current();
-      if (result.selectedId) {
-        handlers.get(result.selectedId)?.();
-      }
+      const handlers = new Map<string, () => void>();
+      const specs = toNativeSpecs(itemsRef.current, handlers);
+      void showNativeContextMenu(specs, null).then(result => {
+        if (cancelled) return;
+        if (!result.handled) {
+          setUseDomFallback(true);
+          return;
+        }
+        dismissMenu.current();
+        if (result.selectedId) handlers.get(result.selectedId)?.();
+      });
     });
     return () => {
       cancelled = true;
     };
-  }, [anchor, items, useDomFallback]);
+  }, [anchor.left, anchor.top, surface, useDomFallback]);
 
   useLayoutEffect(() => {
     if (!useDomFallback) return;
@@ -104,13 +110,16 @@ export function ActionMenu({ anchor, items, surface, close }: {
     const observer = new ResizeObserver(place);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [anchor, items, useDomFallback]);
+  }, [anchor.left, anchor.top, anchor.bottom, submenuPath, useDomFallback]);
+
+  useLayoutEffect(() => {
+    if (useDomFallback && !menu.current?.contains(document.activeElement)) restoreFocus.current = document.activeElement;
+  }, [useDomFallback]);
 
   useEffect(() => {
     if (!useDomFallback) return;
-    const previous = document.activeElement;
+    const previous = restoreFocus.current;
     const element = menu.current;
-    (element?.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? element)?.focus({ preventScroll: true });
     function dismiss(event: PointerEvent) {
       if (!element?.contains(event.target as Node)) dismissMenu.current();
     }
@@ -124,16 +133,24 @@ export function ActionMenu({ anchor, items, surface, close }: {
         previous.focus({ preventScroll: true });
       }
     };
-  }, [anchor, useDomFallback]);
+  }, [useDomFallback]);
 
-  useEffect(() => {
-    if (!useDomFallback) return;
+  useLayoutEffect(() => {
     const element = menu.current;
+    if (!useDomFallback || !element) return;
+    const oldPath = previousPath.current;
+    previousPath.current = submenuPath;
     const active = document.activeElement;
-    if (element && (active === element || !element.contains(active))) {
-      (element.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? element).focus();
-    }
-  }, [items, useDomFallback]);
+    if (oldPath === submenuPath && active !== element && element.contains(active) &&
+        !(active instanceof HTMLButtonElement && active.disabled)) return;
+    const parentIndex = oldPath.length > submenuPath.length ? oldPath[submenuPath.length] : undefined;
+    const parent = parentIndex === undefined ? null :
+      element.querySelector<HTMLButtonElement>(`button[data-menu-index="${parentIndex}"]:not(:disabled)`);
+    const target = parent ?? element.querySelector<HTMLButtonElement>("button[data-menu-index]:not(:disabled)")
+      ?? element.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? element;
+    target.focus({ preventScroll: true });
+    if (target !== element) target.scrollIntoView({ block: "nearest" });
+  }, [items, submenuPath, useDomFallback]);
 
   if (!useDomFallback) {
     return null;
@@ -156,6 +173,12 @@ export function ActionMenu({ anchor, items, surface, close }: {
     data-control-id={surface === "library-filter" ? "reader.library.filterPopover" : surface === "library-creation" ? "reader.library.creationPopover" : undefined}
     ref={menu} style={position} onKeyDown={event => {
       if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (submenuPath.length && (event.key === "ArrowLeft" || event.key === "Escape")) {
+        event.preventDefault();
+        event.stopPropagation();
+        setSubmenuPath(path => path.slice(0, -1));
+        return;
+      }
       if (event.key === "Escape" || event.key === "Tab") {
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); }
         close();
@@ -165,6 +188,13 @@ export function ActionMenu({ anchor, items, surface, close }: {
       const entries = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
       if (!entries.length) return;
       const index = entries.indexOf(document.activeElement as HTMLButtonElement);
+      const branch = entries[index];
+      if (event.key === "ArrowRight" && branch?.getAttribute("aria-haspopup") === "menu") {
+        event.preventDefault();
+        event.stopPropagation();
+        branch.click();
+        return;
+      }
       const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1
         : event.key === "ArrowDown" ? (index + 1) % entries.length
         : event.key === "ArrowUp" ? (index < 0 ? entries.length - 1 : (index + entries.length - 1) % entries.length)
@@ -181,7 +211,8 @@ export function ActionMenu({ anchor, items, surface, close }: {
     </>}
     {currentItems.map((item, index) => <Fragment key={item.controlId ?? item.actionKey ?? `${item.title}:${index}`}>
       {item.separatorBefore && <hr role="separator"/>}
-      <button data-control-id={item.controlId} data-library-action={item.actionKey}
+      <button type="button" data-menu-index={index} aria-haspopup={item.children?.length ? "menu" : undefined}
+        data-control-id={item.controlId} data-library-action={item.actionKey}
         role={item.toggle ? "menuitemcheckbox" : item.checked === undefined ? "menuitem" : "menuitemradio"} aria-checked={item.checked}
         disabled={item.disabled} className={item.destructive ? "al-danger" : undefined}
         onClick={() => {

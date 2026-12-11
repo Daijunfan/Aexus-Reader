@@ -8,6 +8,22 @@ type ColorResult =
   | { colors: InspectorAutomaticColors; error: null }
   | { colors: null; error: InspectorColorError };
 
+// Each workbook edit replaces the sheet. Bound retained colors per immutable
+// sheet and share pending calls across inspector remounts and selection changes.
+const colorCache = new WeakMap<Sheet,Map<string,Promise<InspectorAutomaticColors>>>();
+function automaticColors(sheet:Sheet, topicId:string, dark:boolean) {
+  const requests = colorCache.get(sheet) ?? new Map<string,Promise<InspectorAutomaticColors>>();
+  colorCache.set(sheet,requests);
+  const key = (dark ? "dark:" : "light:") + topicId;
+  const previous = requests.get(key);
+  if (previous) return previous;
+  const pending = api.inspectorAutomaticColors(sheet,topicId,dark);
+  requests.set(key,pending);
+  if (requests.size > 32) requests.delete(requests.keys().next().value!);
+  void pending.catch(() => { if (requests.get(key) === pending) requests.delete(key); });
+  return pending;
+}
+
 /** Mounted only for the topic inspector. The sheet must include filtered and collapsed siblings. */
 export function useInspectorAutomaticColors(sheet: Sheet, topicId: string, darkAdaptationRequested: boolean) {
   const [attempt, setAttempt] = useState(0);
@@ -17,7 +33,7 @@ export function useInspectorAutomaticColors(sheet: Sheet, topicId: string, darkA
 
   useEffect(() => {
     let current = true;
-    api.inspectorAutomaticColors(owner.sheet, owner.topicId, owner.darkAdaptationRequested).then(
+    automaticColors(owner.sheet, owner.topicId, owner.darkAdaptationRequested).then(
       colors => { if (current) setReply({owner, colors, error:null}); },
       (cause: unknown) => {
         if (!current) return;

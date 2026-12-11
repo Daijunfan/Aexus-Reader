@@ -723,6 +723,9 @@ export interface PdfRenderedTile {
   pageHeightPt: number;
   /** Affine from normalized, top-left bitmap coordinates to native PDF points. */
   displayToPage?: readonly [number, number, number, number, number, number];
+  /** Present on desktop raster responses. Prefer the URL helpers in api/pdfRaster. */
+  pngBlob?: Blob;
+  /** Legacy consumers only. Binary responses encode this property on demand. */
   pngBase64: string;
 }
 

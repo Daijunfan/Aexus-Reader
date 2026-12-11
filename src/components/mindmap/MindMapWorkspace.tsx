@@ -1,4 +1,4 @@
-import { forwardRef, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { forwardRef, lazy, Suspense, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeftRight, ChevronDown, CircleEllipsis, ListFilter, PanelRight, Search, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
@@ -38,7 +38,7 @@ import { MindMapCanvas } from "./MindMapCanvas";
 import { pngMap, saveOutput } from "./LiveCodeExport";
 import { colorStudyMapSelection } from "./StudyMapAppearance";
 import { useInspectorPlacement } from "./InspectorPlacement";
-import { FormatInspector, type GraphAnnotationPatch } from "./FormatInspector";
+import type { GraphAnnotationPatch } from "./FormatInspector";
 import { LiveCodeSplit, hasLiveCodeDraft, type LiveCodeHandle } from "./LiveCodeSplit";
 import { OutlineView, TaskBoardView } from "./OutlineAndTasks";
 import { PresentationView } from "./PresentationView";
@@ -74,6 +74,8 @@ import { TopicDetailPanel, type TopicDetailHandle } from "./TopicDetailPanel";
 import { MapInsertPanel } from "./MapInsertPanel";
 import { MapAnnotations } from "./MapAnnotations";
 import "./editor.css";
+
+const FormatInspector = lazy(() => import("./FormatInspector").then(module => ({default:module.FormatInspector})));
 
 export interface MindMapWorkspaceHandle {
   reloadLayoutWorkbook(signal?:AbortSignal,mode?:"map"|"outline"):Promise<number>;
@@ -299,12 +301,13 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     const before=book.current,next=structuredClone(before);fn(next);
     recordEdit(before,next,null,label);
   }
-  function edit(fn:(s:Sheet)=>void,label:HistoryLabel=workbookEdit){
+  function edit(fn:(s:Sheet)=>unknown,label:HistoryLabel=workbookEdit){
     if(!sheet)return;
     const before=book.current, index=before.sheets.findIndex(s=>s.id===activeSelection.current.sheetId);
     if(index<0)return;
     const nextSheet=structuredClone(before.sheets[index]);
-    fn(nextSheet);
+    // A rejected move must leave redo and the recorded history intact.
+    if(fn(nextSheet)===false)return;
     const sheets=before.sheets.slice(); sheets[index]=nextSheet;
     return recordEdit(before,{...before,sheets},null,label);
   }
@@ -362,7 +365,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     return scopedOwner?scopedOwner.active():route.kind==="workbook"&&!!element.closest(".workbook-window");
   }
   function setStructure(value:SkeletonKey|null,branch:boolean){
-    if(!sheet)return;
+    if(!sheet||activeSelection.current.sheetId!==sheet.id)return;
     if(branch){
       const changed=new Set(selectedTopics.filter(n=>n.id!==sheet.root.id && (n.skeleton??null)!==value).map(n=>n.id));
       if(changed.size)edit(s=>{for(const {topic} of entries(s))if(changed.has(topic.id))topic.skeleton=value;});
@@ -511,10 +514,12 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     codeHistory.current=null;
     const from=redo?history.current.future:history.current.past,to=redo?history.current.past:history.current.future;
     const entry=from.pop();if(entry){
-      const next=entry.book;
+      const target=entry.book.sheets.find(s=>s.id===activeSelection.current.sheetId)??initialSheet(entry.book);
+      const next=target&&initialSheet(entry.book)?.id!==target.id
+        ? {...entry.book,metadata:{...entry.book.metadata,activeSheetId:target.foreignID??target.id}}
+        : entry.book;
       camera.current?.revokeEditor();
       to.push({book:book.current,label:entry.label});replace(next);
-      const target=next.sheets.find(s=>s.id===activeSelection.current.sheetId)??initialSheet(next);
       if(target){
         const valid=new Set(entries(target).map(r=>r.topic.id));
         const stillSelected=activeSelection.current.ids.filter(id=>valid.has(id));
@@ -525,11 +530,19 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
   function patch(ids:string|readonly string[],fn:(node:Topic)=>void,label:HistoryLabel=["编辑主题","Edit Topic"],targetSheetId?:string){
     const selected=new Set(typeof ids==="string"?[ids]:ids);
     if(!selected.size)return;
-    if(targetSheetId && targetSheetId !== activeSelection.current.sheetId){
-      mutate(w=>{const s=w.sheets.find(v=>v.id===targetSheetId);if(s)for(const {topic} of entries(s))if(selected.has(topic.id))fn(topic);},label);
+    const target=targetSheetId??activeSelection.current.sheetId;
+    const current=book.current.sheets.find(s=>s.id===target);
+    if(!current)return;
+    if(target!==activeSelection.current.sheetId){
+      if(!entries(current).some(({topic})=>selected.has(topic.id)))return;
+      mutate(w=>{const s=w.sheets.find(v=>v.id===target);if(s)for(const {topic} of entries(s))if(selected.has(topic.id))fn(topic);},label);
       return;
     }
-    edit(s=>{for(const {topic} of entries(s))if(selected.has(topic.id))fn(topic);},label);
+    edit(s=>{
+      let found=false;
+      for(const {topic} of entries(s))if(selected.has(topic.id)){fn(topic);found=true;}
+      return found;
+    },label);
   }
   function beginInitialTopicEdit(before:Workbook,selection:string[],topicID:string,creation?:Creation){
     if(mode!=="map"&&mode!=="code")return;
@@ -744,8 +757,8 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
   function moveFloating(id:string,position:{x:number;y:number}){
     edit(s=>{
       const row=entries(s).find(item=>item.topic.id===id);
-      if(!row||row.topic===s.root)return;
-      if(row.parent){if(!s.options.freePosition)return;row.parent.children=row.parent.children.filter(child=>child.id!==id);s.floating.push(row.topic);}
+      if(!row||row.topic===s.root)return false;
+      if(row.parent){if(!s.options.freePosition)return false;row.parent.children=row.parent.children.filter(child=>child.id!==id);s.floating.push(row.topic);}
       row.topic.position=position;
     });
   }
@@ -1349,6 +1362,8 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
       if(!topicId||!text.trim())return "failed";
       if(props.studySetId){
         if(storage){
+          const owns=storage.captureOwner();
+          if(!owns()||!await flush()||!owns())return "failed";
           // Use the recorded Core history transaction so card + excerpt + flashcard backContent commit atomically
           // and push an undoable "添加词典释义" entry without clearing prior undo history.
           const status = await storage.appendTopicComment(topicId, text, ["添加词典释义", "Add Dictionary Definition"], sourceCardId);
@@ -1373,16 +1388,11 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
           return "failed";
         }
       }
-      let duplicate = false;
-      let added = false;
-      patch(topicId,n=>{
-        const blocks = n.notes.split("\n\n");
-        if(blocks.includes(text)) { duplicate = true; return; }
-        n.notes = n.notes ? n.notes + "\n\n" + text : text;
-        added = true;
-      },["添加词典释义","Add Dictionary Definition"]);
-      if(duplicate) return "duplicate";
-      if(!added) return "failed";
+      const current=book.current.sheets.find(s=>s.id===activeSelection.current.sheetId);
+      const topic=current&&entries(current).find(row=>row.topic.id===topicId)?.topic;
+      if(!topic)return "failed";
+      if(topic.notes.split("\n\n").includes(text))return "duplicate";
+      patch(topicId,n=>{n.notes=n.notes?n.notes+"\n\n"+text:text;},["添加词典释义","Add Dictionary Definition"]);
       return (await flush()) ? "added" : "failed";
     }}));
   useEffect(()=>{
@@ -1610,7 +1620,13 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
       {mode==="outline"&&<OutlineView key={sheet.id} sheet={sheet} displaySheet={display.raw?layoutSheet:undefined} onHiddenEdit={excerptFilter?.disable} studySetId={props.studySetId} allSheets={book.current.sheets} focusId={focusBranch} onNavigateSheet={navigateStudySheet} onEditAll={fn=>mutate(w=>fn(w.sheets))} onSelectMany={list=>select(list,sheet)} selectedTopicId={selected?.id??null} onSelect={id=>select([id])} onRename={(id,title)=>patch(id,n=>{n.title=title;})} onAddChild={id=>add(true,id)} onToggleCollapse={id=>patch(id,n=>{n.collapsed=!n.collapsed;})} onEdit={edit} onShowMap={showMap} onJumpSource={props.onJumpSource?jump:undefined}/>}
       {mode==="tasks"&&<TaskBoardView key={sheet.id} sheet={sheet} selectedTopicId={selected?.id} onEdit={edit} onToggleTask={(id,p)=>patch(id,n=>{n.task={...n.task,assignee:n.task?.assignee??"",progress:p};})} onShowMap={showMap}/>}
       </div>
-      {showInspector&&<FormatInspector key={panelEpoch} initialTab={inspectorTab} sheet={sheet} darkAdaptationRequested={adaptLayout} layout={liveLayout} selectedTopics={selectedTopics} selectedAnnotation={canvasAnnotation} onUpdateAnnotation={updateAnnotation} onDeleteAnnotation={deleteAnnotation} floating={floatingInspector} onSetStructure={setStructure} onUpdateTopics={(ids,partial)=>patch(ids,n=>Object.assign(n,structuredClone(partial)))} onUpdateTopicStyles={(ids,partial)=>patch(ids,n=>Object.assign(n.style,partial))} onUpdateSheet={partial=>edit(s=>Object.assign(s,partial))} onFitMap={()=>camera.current?.fit()}/>}
+      {showInspector&&<Suspense fallback={floatingInspector?null:
+        <div aria-hidden="true" style={{flex:"0 0 280px",background:"var(--card-elevated)"}}/>}>
+        <FormatInspector key={panelEpoch} initialTab={inspectorTab} sheet={sheet} darkAdaptationRequested={adaptLayout} layout={liveLayout} selectedTopics={selectedTopics} selectedAnnotation={canvasAnnotation} onUpdateAnnotation={updateAnnotation} onDeleteAnnotation={deleteAnnotation} floating={floatingInspector} onSetStructure={setStructure}
+          onUpdateTopics={(ids,partial)=>patch(ids,n=>Object.assign(n,structuredClone(partial)),undefined,sheet.id)}
+          onUpdateTopicStyles={(ids,partial)=>patch(ids,n=>Object.assign(n.style,partial),undefined,sheet.id)}
+          onUpdateSheet={partial=>{if(activeSelection.current.sheetId===sheet.id)edit(s=>Object.assign(s,partial));}} onFitMap={()=>camera.current?.fit()}/>
+      </Suspense>}
       {props.studySetId&&studyPanel&&<StudyGraphOptionsHost panel={studyPanel} study={props.studySetId} book={book.current} sheet={sheet} selectedIds={ids} mode={mode} grid={grid} focus={focusBranch}
         onGrid={()=>setGrid(v=>!v)} onPanel={setStudyPanel} onClose={()=>setStudyPanel(null)}
         onNavigate={navigateStudySheet} onExitFocus={()=>setFocusBranch(null)}

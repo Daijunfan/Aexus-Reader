@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
+import { StudyReaderGlyph } from "./StudyReaderGlyph";
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
 import { useText } from "../../store/i18n";
@@ -134,6 +135,46 @@ export function ReaderPopoverMenu({
   );
 }
 
+type LinkChoice = "both" | "docToMap" | "mapToDoc" | "none";
+
+function StudyLinkModeMenu({ value, onSelect }: { value: LinkChoice; onSelect: (mode: LinkChoice) => void }) {
+  const t = useText();
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const choices: [LinkChoice,string][] = [
+    ["both", t("双向联动","Bidirectional")],
+    ["docToMap", t("从文档定位到脑图","Document to map")],
+    ["mapToDoc", t("从脑图定位到文档","Map to document")],
+    ["none", t("联动关闭","Off")],
+  ];
+  const title = choices.find(([mode]) => mode === value)?.[1];
+  function dismiss() {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+  return <div className="sp-link-menu"
+    onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
+    onKeyDown={e => {
+      if (open && e.key === "Escape" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        dismiss();
+      }
+    }}>
+    <button type="button" className="sp-link-trigger" ref={trigger} aria-expanded={open}
+      aria-label={t("文档与脑图联动","Source linking") + " · " + title}
+      data-enabled={value !== "none"} onClick={e => { e.currentTarget.focus(); setOpen(!open); }}>
+      <StudyReaderGlyph kind="crossLink"/>{title}
+    </button>
+    {open && <div className="sp-link-options" onMouseDown={e => e.preventDefault()}>
+      <ReaderPopoverMenu minWidth={176} onClose={dismiss} sections={[{id:"link", items: choices.map(([mode,label]) => ({
+        id:mode, title:label, selected:mode===value, icon:<StudyReaderGlyph kind="crossLink" size={15}/>,
+        onClick:()=>onSelect(mode),
+      }))}]}/>
+    </div>}
+  </div>;
+}
+
 /** 1:1 port of Swift WorkspaceSplitLayoutPopoverView (StudyTopToolbarView.swift:1492-1727). */
 export function StudySplitLayoutPopover({
   orientation,
@@ -236,7 +277,7 @@ export function StudySplitLayoutPopover({
                 onClose();
               }}
             >
-              <ReaderGlyph kind={card.glyph} size={17} />
+              <ReaderGlyph kind={card.glyph} size={16} />
               <span className="sp-split-card-text">
                 <b>{card.title}</b>
                 <small>{card.subtitle}</small>
@@ -265,24 +306,7 @@ export function StudySplitLayoutPopover({
       <div className="sp-divider" />
       <div className="sp-split-row">
         <span className="sp-split-caption">{t("视图联动", "Source Linking")}</span>
-        <div className="sp-link-pills" role="group" aria-label={t("视图联动", "Source linking")}>
-          {([
-            ["both", t("双向", "Both")],
-            ["docToMap", t("文→图", "D→M")],
-            ["mapToDoc", t("图→文", "M→D")],
-            ["none", t("关闭", "Off")],
-          ] as const).map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              className="sp-ratio-pill"
-              aria-pressed={linkMode === val}
-              onClick={() => onSelectLinkMode(val)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <StudyLinkModeMenu value={linkMode} onSelect={onSelectLinkMode}/>
       </div>
       <div className="sp-divider" />
       <div className="sp-focus-section">
@@ -323,7 +347,11 @@ export function StudySplitLayoutPopover({
                     aria-pressed={isRef}
                     onClick={() => onSelectReference(isRef ? null : doc.id)}
                   >
-                    <ReaderGlyph kind="compare" size={14} />
+                    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.48" strokeLinecap="round">
+                      <rect x="1.12" y="2.1" width="5.18" height="9.8" rx="2"/>
+                      <rect x="7.7" y="2.1" width="5.18" height="9.8" rx="2"/>
+                      <path d="M3.52 5.04h.38 M3.52 7.56h.38 M3.52 9.8h.38 M10.1 5.04h.38 M10.1 7.56h.38 M10.1 9.8h.38" strokeWidth="1.0952"/>
+                    </svg>
                     <span>{doc.title}</span>
                     {isRef && <span className="sp-compare-badge">{t("对照中", "Comparing")}</span>}
                   </button>
@@ -343,7 +371,7 @@ export function StudyQuickManagePopover({
   otherStudies,
   mountedDocs,
   activeDocId,
-  titleDraft,
+  titleDraft: initialTitle,
   onTitleChange,
   onSaveTitle,
   onOpenStudy,
@@ -366,6 +394,8 @@ export function StudyQuickManagePopover({
   onToggleAutoOCR: () => void;
 }) {
   const t = useText();
+  const [titleDraft, setTitleDraft] = useState(initialTitle);
+  const composing = useRef(false);
   const dirty = Boolean(titleDraft.trim()) && titleDraft.trim() !== study.title;
 
   return (
@@ -374,7 +404,7 @@ export function StudyQuickManagePopover({
         className="sp-quick-rename"
         onSubmit={e => {
           e.preventDefault();
-          if (dirty) onSaveTitle();
+          if (!composing.current && dirty) onSaveTitle();
         }}
       >
         <input
@@ -382,7 +412,12 @@ export function StudyQuickManagePopover({
           aria-label={t("学习集名称", "Study set name")}
           placeholder={t("学习集名称", "Study set name")}
           value={titleDraft}
-          onChange={e => onTitleChange(e.target.value)}
+          onCompositionStart={()=>{ composing.current=true; }}
+          onCompositionEnd={()=>{ composing.current=false; }}
+          onKeyDown={e=>{
+            if(e.key==="Enter" && (composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode===229)) e.preventDefault();
+          }}
+          onChange={e => { setTitleDraft(e.target.value); onTitleChange(e.target.value); }}
         />
         <button type="submit" className="sp-quick-save" disabled={!dirty}>
           {t("保存", "Save")}

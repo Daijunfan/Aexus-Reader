@@ -128,12 +128,7 @@ pub async fn get_review_stats(
     study_set_id: Option<String>,
 ) -> CmdResult<ReviewStats> {
     db_work(state, move |db| {
-        let cards = db
-            .list_flashcards(study_set_id.as_deref(), None)
-            .map_err(map_err)?;
-        let logs = db
-            .list_review_logs(study_set_id.as_deref())
-            .map_err(map_err)?;
+        let (cards, logs) = db.review_stats_snapshot(study_set_id.as_deref()).map_err(map_err)?;
         Ok(compute_review_stats(&cards, &logs, now_millis()))
     }).await
 }

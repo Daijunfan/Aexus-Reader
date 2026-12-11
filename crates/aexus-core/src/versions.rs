@@ -1,5 +1,7 @@
 mod media;
 mod native;
+#[cfg(test)]
+mod review_tests;
 
 use media::{capture_media, restore_media, MediaObject};
 use crate::db::AexusDatabase;
@@ -589,9 +591,12 @@ fn restore_legacy(conn: &Connection, snap: &StudyVersionSnapshot) -> Result<()> 
         conn.execute("DELETE FROM study_mind_maps WHERE study_set_id=?", [owner])?;
     }
     let fts = table_name(conn, "search_index")?;
+    // Swift indexes OCR excerpts under their study, while page OCR has no
+    // study owner. Omitted excerpts will never reach write_excerpt below.
     conn.execute(
         &format!(
-            "DELETE FROM {fts} WHERE study_set_id=? AND entity_kind IN ('excerpt','flashcard')"
+            "DELETE FROM {fts} WHERE study_set_id=? AND (entity_kind IN ('excerpt','flashcard')
+             OR (entity_kind='ocrText' AND study_set_id<>''))"
         ),
         [owner],
     )?;
@@ -678,6 +683,16 @@ pub fn restore_version_if_current(
         }
         store_image(conn, &current, "beforeRestore", "恢复前自动保护快照")?;
         clear_flags(conn, &current)?;
+        if info.owner_kind == "study" {
+            // Undo snapshots belong to the live grading history. A version restores
+            // cards and logs without their undo rows, even when IDs are reused.
+            conn.execute(
+                "DELETE FROM review_undo
+                 WHERE card_id IN (SELECT id FROM flashcards WHERE study_set_id=?1)
+                    OR log_id IN (SELECT id FROM review_logs WHERE study_set_id=?1)",
+                [&info.owner_id],
+            )?;
+        }
         match target {
             Target::Native(graph) => graph.restore(conn, &info, &db.storage_root())?,
             Target::Full(mut s) => {

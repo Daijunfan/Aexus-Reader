@@ -1,10 +1,12 @@
 import { useText } from "../../store/i18n";
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type MouseEvent } from "react";
-import { Check, FileText, MoreHorizontal, Play, Star } from "lucide-react";
+import { memo, useCallback, useEffect, useId, useRef, useState, type ReactNode, type MouseEvent } from "react";
+import { Check, FileText, Play, Star } from "lucide-react";
 import { api } from "../../api/tauri";
+import { usePdfTileUrl } from "../../api/pdfRaster";
+import { LibraryGlyph } from "./LibraryGlyph";
 import { readerIconLineWidth } from "../common/readerIconMetrics";
 import type { LibraryKind } from "./librarySnapshots";
-import type { AexusDocument } from "../../types/aexus";
+import type { AexusDocument, PdfRenderedTile } from "../../types/aexus";
 
 export const formatName: Record<AexusDocument["format"], string> = {
   pdf: "PDF", epub: "EPUB", markdown: "MD", image: "图像", media: "媒体"
@@ -28,11 +30,23 @@ export function FolderCover() {
   </svg>;
 }
 
-interface CoverPreview { failed?: boolean; url?: string; text?: string; heading?: string }
+interface CoverPreview { failed?: boolean; url?: string; tile?: PdfRenderedTile; text?: string; heading?: string }
+type CoverConsumer = (value:CoverPreview) => void;
+interface CoverRequest {
+  read: () => Promise<CoverPreview>;
+  consumers: Set<CoverConsumer>;
+  started: boolean;
+}
 const cached = new Map<string, CoverPreview>();
-const loading = new Map<string, Promise<CoverPreview>>();
+const loading = new Map<string, CoverRequest>();
+let activeReads = 0;
 let cachedBytes = 0;
-const previewBytes = (preview: CoverPreview) => 2*((preview.url?.length ?? 0)+(preview.text?.length ?? 0)+(preview.heading?.length ?? 0));
+function previewBytes({url, tile, text, heading}: CoverPreview) {
+  // The raster keeps the IPC buffer and a lazily allocated Blob. Do not
+  // invoke its base64 getter to estimate the size of a binary response.
+  const tileBytes = tile ? 2 * (tile.pngBlob?.size ?? tile.pngBase64.length) : 0;
+  return tileBytes + 2 * ((url?.length ?? 0) + (text?.length ?? 0) + (heading?.length ?? 0));
+}
 
 function evict(key: string) {
   const item = cached.get(key);
@@ -46,17 +60,45 @@ function remember(key: string, preview: CoverPreview) {
   cachedBytes += bytes;
 }
 
-function getCover(key:string, read:()=>Promise<CoverPreview>): Promise<CoverPreview> {
+// Share in-flight reads and discard requests that scroll away before a slot opens.
+// Cache tile data, never an object URL owned by a particular mounted image.
+function drainCovers() {
+  for (const [key, request] of loading) {
+    if (activeReads >= 4) break;
+    if (request.started) continue;
+    request.started = true;
+    activeReads++;
+    void Promise.resolve().then(request.read).then(
+      value => finishCover(key, request, value),
+      () => finishCover(key, request, {failed:true}),
+    );
+  }
+}
+function finishCover(key: string, request: CoverRequest, value: CoverPreview) {
+  activeReads--;
+  if (loading.get(key) === request) {
+    loading.delete(key);
+    if (!value.failed) remember(key, value);
+    for (const publish of request.consumers) publish(value);
+  }
+  drainCovers();
+}
+function watchCover(key: string, read: CoverRequest["read"], publish: CoverConsumer) {
   const hit = cached.get(key);
-  if (hit) return Promise.resolve(hit);
-  const pending = loading.get(key);
-  if (pending) return pending;
-  const request: Promise<CoverPreview> = read().then(result => {
-    if (loading.get(key)===request) remember(key,result);
-    return result;
-  }).finally(() => { if (loading.get(key)===request) loading.delete(key); });
-  loading.set(key,request);
-  return request;
+  if (hit) {
+    cached.delete(key);
+    cached.set(key, hit);
+    publish(hit);
+    return;
+  }
+  const request: CoverRequest = loading.get(key) ?? {read, consumers:new Set(), started:false};
+  request.consumers.add(publish);
+  loading.set(key, request);
+  drainCovers();
+  return () => {
+    request.consumers.delete(publish);
+    if (!request.started && !request.consumers.size && loading.get(key) === request) loading.delete(key);
+  };
 }
 
 const coverListeners=new Map<Element,(visible:boolean)=>void>();
@@ -73,7 +115,7 @@ export function useShelfPreview(key:string|null,read:()=>Promise<CoverPreview>) 
   useEffect(()=>{
     const target=element.current;
     if(!target || !key) return;
-    let generation=0;
+    let unsubscribe: (() => void) | undefined;
     let visible:boolean | undefined;
     coverObserver ??= new IntersectionObserver(entries=>{
       for(const entry of entries) coverListeners.get(entry.target)?.(entry.isIntersecting);
@@ -81,14 +123,14 @@ export function useShelfPreview(key:string|null,read:()=>Promise<CoverPreview>) 
     coverListeners.set(target,nextVisible=>{
       if(visible===nextVisible) return;
       visible=nextVisible;
-      const turn=++generation;
-      if(!visible) {setLoaded(undefined);return;}
-      void getCover(key,read).then(value=>{if(generation===turn)setLoaded({key,value});})
-        .catch(()=>{if(generation===turn)setLoaded({key,value:{failed:true}});});
+      unsubscribe?.();
+      unsubscribe = undefined;
+      if (!visible) { setLoaded(undefined); return; }
+      unsubscribe = watchCover(key, read, value => setLoaded({key, value}));
     });
     coverObserver.observe(target);
     return ()=>{
-      generation++;coverListeners.delete(target);coverObserver?.unobserve(target);
+      unsubscribe?.();coverListeners.delete(target);coverObserver?.unobserve(target);
       if(!coverListeners.size) {coverObserver?.disconnect();coverObserver=undefined;}
     };
   },[key,read]);
@@ -117,12 +159,21 @@ const previewMathSymbols: Record<string,string> = {
 };
 
 function markdownCoverExcerpt(content:string, title:string): string {
-  const cleaned = content.split(/\r\n?|\n/).map(line => line.trim()
-    .replace(/^(?:[#>*-]\s*)+/, "")
-    .replace(/\*\*|[\x60$\u007b\u007d]/g, "")
-    .replace(/\\([a-zA-Z]+|.)/g, (_match, token:string) => Object.hasOwn(previewMathSymbols, token) ? previewMathSymbols[token] : token)
-  ).filter(line => line && line !== title).join("\n");
-  return Array.from(cleaned || title).slice(0, 280).join("");
+  const excerpt: string[] = [];
+  for (const [raw] of content.matchAll(/[^\r\n]+/g)) {
+    const line = raw.trim()
+      .replace(/^(?:[#>*-]\s*)+/, "")
+      .replace(/\*\*|[\x60$\u007b\u007d]/g, "")
+      .replace(/\\([a-zA-Z]+|.)/g, (_match, token:string) => Object.hasOwn(previewMathSymbols, token) ? previewMathSymbols[token] : token);
+    if (!line || line === title) continue;
+    if (excerpt.length) excerpt.push("\n");
+    for (const character of line) {
+      if (excerpt.length === 280) return excerpt.join("");
+      excerpt.push(character);
+    }
+    if (excerpt.length === 280) break;
+  }
+  return excerpt.length ? excerpt.join("") : Array.from(title).slice(0,280).join("");
 }
 
 function MarkdownCover({ title, excerpt }: { title:string; excerpt:string }) {
@@ -153,14 +204,20 @@ function BoundPaperCover() {
   </svg>;
 }
 
+function PdfCoverImage({tile}: {tile:PdfRenderedTile}) {
+  const url = usePdfTileUrl(tile);
+  return url ? <img alt="" src={url}/> : null;
+}
+
 function CoverArt({ doc, preview }: { doc:AexusDocument; preview?:CoverPreview }) {
+  if (preview?.tile) return <PdfCoverImage tile={preview.tile}/>;
   if (preview?.url) return <img alt="" src={preview.url}/>;
   if (doc.format === "epub") return <BoundPaperCover/>;
   if (preview?.text) return <MarkdownCover title={sourceTitle(doc,preview.heading)} excerpt={preview.text}/>;
   return <span className="al-binding"><FileText size={16}/>{doc.title}</span>;
 }
 
-export function DocumentCover({ doc, onTitle }: { doc: AexusDocument; onTitle?: (name:string) => void }) {
+export const DocumentCover = memo(function DocumentCover({ doc, onTitle }: { doc: AexusDocument; onTitle?: (name:string) => void }) {
   const cacheKey=JSON.stringify([doc.id,doc.coverImagePath,doc.filePath,doc.updatedAt]);
   const read=useCallback(async ():Promise<CoverPreview>=>{
     let url: string | undefined;
@@ -169,8 +226,8 @@ export function DocumentCover({ doc, onTitle }: { doc: AexusDocument; onTitle?: 
     }
     if (doc.format === "epub" || url) return { url };
     if (doc.format === "pdf") {
-      const page = await api.renderPdfPage(doc.id, 0, 0.45, "lightWhite", true);
-      return { url: "data:image/png;base64," + page.pngBase64 };
+      const tile = await api.renderPdfPage(doc.id, 0, 0.45, "lightWhite", true);
+      return { tile };
     }
     if (doc.format === "markdown") {
       const content = await api.getMarkdownContent(doc.id);
@@ -184,7 +241,7 @@ export function DocumentCover({ doc, onTitle }: { doc: AexusDocument; onTitle?: 
   const {element,preview}=useShelfPreview(cacheKey,read);
   useEffect(()=>{if(preview?.heading)onTitle?.(preview.heading);},[preview,onTitle]);
   return <span ref={element} data-cover-ready={preview === undefined ? "pending" : preview.failed ? "failed" : "ready"} className={"al-cover al-cover-" + doc.format} aria-hidden="true"><CoverArt doc={doc} preview={preview}/></span>;
-}
+});
 
 interface ShelfProps {
   title: string; subtitle?: string; badge?: string; pageCount?: number; pinned?: boolean;
@@ -217,7 +274,7 @@ export function ShelfItem({ title, subtitle, badge, pageCount, pinned, selected,
       aria-label={t(folderRow ? "打开文件夹" : "更多操作",folderRow ? "Open folder" : "More actions") + " · " + title}
       aria-haspopup={folderRow ? undefined : "menu"} onClick={folderRow ? onOpen : onMenu}>{folderRow ?
         <svg width={12.5} height={12.5} viewBox="0 0 100 100" fill="none" stroke="currentColor" strokeWidth={readerIconLineWidth(12.5) * 100 / 12.5}
-          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="M36 20L68 50L36 80"/></svg> : <MoreHorizontal size={15}/>}</button>
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="M36 20L68 50L36 80"/></svg> : <LibraryGlyph name="more" size={14.5}/>}</button>
   </article>;
 }
 

@@ -205,7 +205,13 @@ pub(super) fn add_annotations(
                 .unwrap_or_else(|| summary_color.clone()),
         });
     }
-    let scene = (!sheet.relationships.is_empty() || (has_callouts && work.len() <= MAX_PATH_OBSTACLE_NODES))
+    // A folded endpoint hides its relationship. Do not construct a complete
+    // branch scene for links that cannot be drawn in this layout.
+    let mut visible_links = sheet.relationships.iter().filter_map(|r| {
+        Some((r, *by_id.get(r.source.as_str())?, *by_id.get(r.target.as_str())?))
+    }).peekable();
+    let has_links = visible_links.peek().is_some();
+    let scene = (has_links || (has_callouts && work.len() <= MAX_PATH_OBSTACLE_NODES))
         .then(|| crate::structure_geometry::compute_parts(&layout.nodes, &layout.edges, sheet.options.compact));
     if has_callouts {
         let sizes: Vec<_> = work.iter().enumerate()
@@ -217,15 +223,11 @@ pub(super) fn add_annotations(
             bounds = bounds.union(callout.bounds.into());
         }
     }
-    let obstacles = scene.filter(|_| !sheet.relationships.is_empty()).map(|scene| {
+    let obstacles = scene.filter(|_| has_links).map(|scene| {
         relationship_obstacles(scene, &frames, &by_id, &boundaries, &summaries, &pills, &layout.callouts)
     });
     let mut relationships = Vec::new();
-    for r in &sheet.relationships {
-        let (Some(&a), Some(&b)) = (by_id.get(r.source.as_str()), by_id.get(r.target.as_str()))
-        else {
-            continue;
-        };
+    for (r, a, b) in visible_links {
         let Some(obstacles) = &obstacles else {
             continue;
         };

@@ -39,19 +39,34 @@ pub(super) fn collect(
     active: Option<&str>, results: &mut Results,
 ) -> Result<GraphCache> {
     let mut cache = GraphCache::default();
+    if results.budgets.primary_per_kind == 0 { return Ok(cache); }
+    collect_indexed(results, |kinds, limit| {
+        search_index::indexed_hits(conn, plan, scope.indexed(), kinds, limit)
+    })?;
+    presentation::append(conn, scope, active, &mut cache, results)?;
+    Ok(cache)
+}
+
+pub(super) fn collect_indexed(
+    results: &mut Results,
+    mut fetch: impl FnMut(&[SearchHitKind], usize) -> Result<Vec<SearchHit>>,
+) -> Result<()> {
     let limit = results.budgets.primary_per_kind;
-    if limit == 0 { return Ok(cache); }
-    for hit in search_index::indexed_hits(conn, plan, scope.indexed(), &[], limit)? {
+    let first = fetch(&[], limit)?;
+    // indexed_hits exhausts ranked and permitted substring matches before
+    // returning a short batch. Each kind query would only repeat those hits.
+    let exhausted = first.len() < limit;
+    for hit in first {
         results.primary(hit);
     }
+    if exhausted { return Ok(()); }
     for kind in PRIMARY_KINDS {
         if !results.primary_room(kind) { continue; }
-        for hit in search_index::indexed_hits(conn, plan, scope.indexed(), &[kind], limit)? {
+        for hit in fetch(&[kind], limit)? {
             results.primary(hit);
         }
     }
-    presentation::append(conn, scope, active, &mut cache, results)?;
-    Ok(cache)
+    Ok(())
 }
 
 fn outline(

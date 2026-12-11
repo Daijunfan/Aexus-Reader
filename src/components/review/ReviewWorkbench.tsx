@@ -18,9 +18,9 @@ export function tabLabel(tab:ReviewTab,t:Translate) {
   }
 }
 
-export function ReviewWorkbench({opt,patch,cards,all,card,studyId,select,flip,back,t,revision,logs,deckControls,onEdit,onReviewNow,onBatchStar,onBatchDelete,onSetDueToday,onOpenSource,onLocateMap}:{
+export function ReviewWorkbench({opt,patch,cards,all,card,studyId,scopedStats,select,flip,back,t,revision,logs,deckControls,onEdit,onReviewNow,onBatchStar,onBatchDelete,onSetDueToday,onOpenSource,onLocateMap}:{
   opt:ReviewOptions;patch:(values:Partial<ReviewOptions>)=>void; cards:Flashcard[];all:Flashcard[];card?:Flashcard;
-  studyId:string|null;select:(id:string)=>void;flip:()=>void;back:boolean;t:Translate;revision:number;logs:ReviewLog[];deckControls:DeckHomeControls;
+  studyId:string|null;scopedStats:boolean;select:(id:string)=>void;flip:()=>void;back:boolean;t:Translate;revision:number;logs:ReviewLog[];deckControls:DeckHomeControls;
   onEdit:(card:Flashcard)=>void;
   onReviewNow?:(card:Flashcard)=>void;
   onBatchStar?:(ids:string[], starred:boolean)=>Promise<void>;
@@ -29,16 +29,17 @@ export function ReviewWorkbench({opt,patch,cards,all,card,studyId,select,flip,ba
   onOpenSource?:(card:Flashcard)=>void;
   onLocateMap?:(card:Flashcard)=>void;
 }){
-  if(opt.tab==="statsHeatmap")return <section className="rv-analytics" data-review-page="statsHeatmap"><Stats key={revision} studyId={studyId} scopedCards={cards.length < all.length || !!opt.deckName ? cards : undefined} scopedLogs={logs} scopeLabel={opt.deckName || undefined} t={t} onSelectDeck={name=>patch({deckName:name,tab:"dueStage"})}/></section>;
+  if(opt.tab==="statsHeatmap")return <section className="rv-analytics" data-review-page="statsHeatmap"><Stats key={revision} studyId={studyId} scopedCards={scopedStats ? cards : undefined} scopedLogs={logs} scopeLabel={opt.deckName || undefined} t={t} onSelectDeck={name=>patch({deckName:name,tab:"dueStage"})}/></section>;
   if(opt.tab==="deckHome")return <ReviewDeckHome cards={all} logs={logs} studyId={studyId} t={t} {...deckControls}/>;
-  const visibleSelected = opt.selectedCardIDs.filter(id => cards.some(c => c.id === id));
+  const selected = new Set(opt.selectedCardIDs);
+  const visibleSelected = selected.size ? cards.filter(c => selected.has(c.id)).map(c => c.id) : [];
   const openRowMenu = (c: Flashcard) => {
     if (!canUseNativeContextMenu()) return;
     void showNativeContextMenu([
       { kind: "item", id: "review", label: t("立即复习", "Review Now") },
       { kind: "item", id: "edit", label: t("编辑卡片…", "Edit Card…") },
       { kind: "item", id: "star", label: c.isStarred ? t("取消星标", "Remove Star") : t("标记星标", "Star Card") },
-      ...(c.documentID ? [{ kind: "item" as const, id: "source", label: t("查看原文", "Open Source") }] : []),
+      ...(c.documentID || c.sourceExcerptID || c.sourceNodeID ? [{ kind: "item" as const, id: "source", label: t("查看原文", "Open Source") }] : []),
       ...(c.sourceNodeID && onLocateMap ? [{ kind: "item" as const, id: "locate-map", label: t("在脑图中定位", "Locate in Mind Map") }] : []),
       { kind: "item", id: "due", label: t("设为今日到期", "Schedule Due Today") },
       { kind: "separator" },
@@ -75,7 +76,7 @@ export function ReviewWorkbench({opt,patch,cards,all,card,studyId,select,flip,ba
       <button type="button" className="rv-danger-btn" disabled={!visibleSelected.length||deckControls.busy} onClick={()=>void onBatchDelete?.(visibleSelected)}><Trash2 size={12}/>{t("移除","Remove")}</button>
     </div>}
     <div className="rv-browser-list">{cards.map(c=><div key={c.id} data-review-browser-card={c.id} className="rv-browser-line" onContextMenu={e=>{e.preventDefault();openRowMenu(c);}}>
-      {opt.multiSelect&&<input type="checkbox" aria-label={t("选中卡片 ","Select card ")+c.frontTitle} checked={opt.selectedCardIDs.includes(c.id)}
+      {opt.multiSelect&&<input type="checkbox" aria-label={t("选中卡片 ","Select card ")+c.frontTitle} checked={selected.has(c.id)}
         onChange={e=>patch({selectedCardIDs:e.target.checked?[...opt.selectedCardIDs,c.id]:opt.selectedCardIDs.filter(id=>id!==c.id)})}/>}
       <button aria-pressed={c.id===card?.id} onClick={()=>select(c.id)}><strong>{c.isStarred && "★ "}{c.frontTitle||c.frontPrompt}</strong>
         {!opt.compact&&<small>{c.deckName} · {c.frontPrompt||c.backContent}</small>}</button></div>)}
