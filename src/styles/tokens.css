@@ -38,7 +38,7 @@
   --folder-front-bottom: #E8EBF0;
   --library-folder-mid-paper: #FFFFFF;
   --shelf-bg: #F2F2F2;
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-card: 0 1px 4px rgba(0, 0, 0, 0.08);
   --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.14);
   --shadow-hud: 0 3.5px 12px rgba(0, 0, 0, 0.16);
   --shadow-paper: 0 2px 10px rgba(0, 0, 0, 0.10);
@@ -119,7 +119,7 @@
   --folder-front-bottom: #E7DEC9;
   --library-folder-mid-paper: #FFF9EE;
   --shelf-bg: #EFE8DA;
-  --shadow-card: 0 1px 3px rgba(63, 53, 40, 0.07);
+  --shadow-card: 0 1px 4px rgba(63, 53, 40, 0.09);
   --shadow-popover: 0 6px 20px rgba(63, 53, 40, 0.16);
   --shadow-hud: 0 3.5px 12px rgba(63, 53, 40, 0.16);
   --shadow-paper: 0 2px 10px rgba(63, 53, 40, 0.11);
@@ -146,7 +146,7 @@
   --folder-front-bottom: #D6EBB4;
   --library-folder-mid-paper: #F4FDE2;
   --shelf-bg: #DCEBC7;
-  --shadow-card: 0 1px 3px rgba(43, 64, 51, 0.07);
+  --shadow-card: 0 1px 4px rgba(43, 64, 51, 0.09);
   --shadow-popover: 0 6px 20px rgba(43, 64, 51, 0.15);
   --shadow-hud: 0 3.5px 12px rgba(43, 64, 51, 0.16);
   --shadow-paper: 0 2px 10px rgba(43, 64, 51, 0.11);

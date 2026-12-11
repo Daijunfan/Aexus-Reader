@@ -10,8 +10,8 @@ pub use reader_index::IndexedReaderPage;
 mod study;
 mod graph_history;
 pub use graph_history::{
-    HistoryDirection, RecordedWorkbookCommit, StudyHistoryCommit, StudyHistoryEdit,
-    StudyHistoryError, StudyHistoryResult, StudyHistoryScope, StudyHistoryToken,
+    HistoryDirection, RecordedTopicCommentCommit, RecordedWorkbookCommit, StudyHistoryCommit,
+    StudyHistoryEdit, StudyHistoryError, StudyHistoryResult, StudyHistoryScope, StudyHistoryToken,
     StudyNativeTitleExpectation,
 };
 mod bookmarks;
@@ -22,6 +22,7 @@ mod excerpt_capture;
 mod excerpt_catalog;
 pub use excerpt_catalog::StudyExcerptCatalog;
 mod excerpt_comments;
+pub use excerpt_comments::AppendStudyTopicCommentResult;
 mod node_projection;
 mod excerpt_merge;
 mod review_queue;
@@ -60,6 +61,7 @@ pub use native::{frames::frame_member_rect, snapshot_study_workbook};
 pub use rows::{write_graph_workbook, write_workbook, GraphAnnotationEdit};
 mod geometry;
 mod trash;
+pub use trash::EmptyTrashResult;
 mod rows;
 pub(crate) use rows::*;
 

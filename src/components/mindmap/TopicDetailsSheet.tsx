@@ -25,6 +25,7 @@ export interface TopicDetailsSheetProps {
   onApply(draft: TopicDetailsDraft): boolean | Promise<boolean>;
   onClose(): void;
   onTabChange?(tab: TopicDetailsTab): void;
+  registerFlush?(fn: (() => Promise<boolean>) | null): void;
 }
 const tabs = [
   ["notes", "备注", "Notes", StickyNote], ["markers", "图标", "Markers", Palette],
@@ -154,6 +155,7 @@ function DetailsSession(props: TopicDetailsSheetProps) {
   function close() {
     if (applyingRef.current) return;
     alive.current = false; imageRequest.current++; linkRequest.current++;
+    if (dialog.current?.open) dialog.current.close();
     latest.current.onClose();
   }
   function selectTab(next: TopicDetailsTab): boolean {
@@ -166,22 +168,36 @@ function DetailsSession(props: TopicDetailsSheetProps) {
     updateTopic({ markers: toggleMarker(draftRef.current?.topic.markers ?? [], canonical(value)) });
     customRef.current = ""; setCustom("");
   }
-  async function apply(revealTopicID: string | null = null) {
-    if (applyingRef.current || imageBusy || linkPending.current || !inputCommitted()) return;
+  async function apply(revealTopicID: string | null = null): Promise<boolean> {
+    if (applyingRef.current || imageBusy || linkPending.current || !inputCommitted()) return false;
     const current = draftRef.current, book = latest.current.workbook;
-    if (!current || !findSource(book, current.source) || topicDetailsInvalidTaskDates(book, current)) return;
+    if (!current || !findSource(book, current.source) || topicDetailsInvalidTaskDates(book, current)) return false;
     let next = current;
     const marker = customRef.current.trim();
     if (marker) next = { ...next, topic: { ...next.topic, markers: toggleMarker(next.topic.markers, canonical(marker)) } };
-    if (revealTopicID && !book.sheets.some(sheet => entries(sheet).some(row => row.topic.id === revealTopicID))) return;
+    if (revealTopicID && !book.sheets.some(sheet => entries(sheet).some(row => row.topic.id === revealTopicID))) return false;
     next = { ...next, revealTopicID };
     applyingRef.current = true; setApplying(true); setIssue("");
     try {
       const accepted = await latest.current.onApply(next);
-      if (accepted && alive.current) { alive.current = false; latest.current.onClose(); }
-    } catch (error) { if (alive.current) setIssue(message(error)); }
+      if (accepted && alive.current) { alive.current = false; if (dialog.current?.open) dialog.current.close(); latest.current.onClose(); return true; }
+      return !!accepted;
+    } catch (error) { if (alive.current) setIssue(message(error)); return false; }
     finally { if (alive.current) { applyingRef.current = false; setApplying(false); } }
   }
+  const flushRef = useRef<() => Promise<boolean>>(async () => false);
+  flushRef.current = async () => {
+    if (!alive.current) return true;
+    const current = draftRef.current;
+    if (!current) { close(); return true; }
+    const hasEdit = changed(current) || !!customRef.current.trim();
+    if (!hasEdit) { close(); return true; }
+    return apply();
+  };
+  useLayoutEffect(() => {
+    latest.current.registerFlush?.(() => flushRef.current());
+    return () => { latest.current.registerFlush?.(null); };
+  }, []);
   function keys(event: KeyboardEvent<HTMLDialogElement>) {
     imeCancel.current = marked.current || event.nativeEvent.isComposing || event.keyCode === 229;
     if (imeCancel.current) { event.stopPropagation(); return; }

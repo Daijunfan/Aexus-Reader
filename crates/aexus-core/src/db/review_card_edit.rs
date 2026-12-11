@@ -108,4 +108,13 @@ impl AexusDatabase {
     pub fn delete_flashcard(&self, id: &str) -> Result<()> {
         self.with_transaction(|conn| remove_card(conn, id))
     }
+
+    pub fn set_flashcard_due_date(&self, id: &str, due_date: i64) -> Result<Flashcard> {
+        self.with_transaction(|conn| {
+            let mut card = read_card(conn, id)?.context("复习卡已不存在")?;
+            card.due_at = due_date as f64;
+            write_card(conn, &card)?;
+            Ok(card)
+        })
+    }
 }

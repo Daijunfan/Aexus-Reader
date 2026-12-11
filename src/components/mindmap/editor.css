@@ -42,7 +42,7 @@
   .mm-bar>.mm-mode{display:none}
   .mm-mode-segments{display:flex;align-items:center;gap:2px;padding:2px;background:var(--subtle-surface);border:var(--mm-rule-height,.5px) solid var(--divider);border-radius:6px;flex:none}
   .mm-mode-segments button{font-size:11.5px;font-weight:500;min-height:20px;height:20px;padding:0 7.5px;color:var(--secondary-text)}
-  .mm-mode-segments button[aria-pressed=true]{color:var(--primary-text);font-weight:600;background:var(--card-bg);box-shadow:0 .5px 1px #0001}
+  .mm-mode-segments button[aria-pressed=true]{color:var(--primary-text);font-weight:600;background:var(--card-bg);box-shadow:0 1px 4px rgb(0 0 0 / 10%)}
   .mm-toolbar-history,.mm-toolbar-annotations,.mm-toolbar-markers{display:flex;align-items:center;gap:4px;flex:none}
 }
 @container mindmap-workspace (max-width:459px){.mm-bar>button>span{display:none}}
@@ -54,7 +54,7 @@
 .mm-dismiss{position:absolute;inset:0;z-index:11}
 .mm-menu,.mm-searchbox,.mm-pop{position:absolute;z-index:12;padding:6px;background:var(--card-bg);color:var(--primary-text);border:1px solid var(--divider);border-radius:10px;box-shadow:0 8px 28px #0003}
 .mm-menu,.mm-searchbox{right:10px;top:34px;min-width:175px}
-.study-shell .mm-more-menu{box-sizing:border-box;min-width:min(175px,calc(100% - 20px));max-width:calc(100% - 20px);max-height:calc(100% - 42px);overflow:auto;overflow-wrap:anywhere}
+.study-shell .mm-more-menu{box-sizing:border-box;padding:0;min-width:min(220px,calc(100% - 20px));max-width:calc(100% - 20px);max-height:calc(100% - 42px);overflow:auto;overflow-wrap:anywhere}
 .mm-menu button,.mm-searchbox section button{display:block;width:100%;padding:7px 9px;border:0;background:transparent;text-align:start;font-size:12px}
 .mm-workspace button:disabled,.mm-detail button:disabled{cursor:default;opacity:.45}
 .mm-searchbox>div{display:flex;align-items:center;gap:6px}.mm-searchbox input{flex:1;min-width:0;border:0;background:transparent;color:inherit}

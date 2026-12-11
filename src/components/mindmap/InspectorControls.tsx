@@ -1,12 +1,21 @@
 import { useInspectorText } from "./InspectorStrings";
 import { useText } from "../../store/i18n";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, RotateCcw } from "lucide-react";
+import { Check, ChevronDown, RotateCcw, X } from "lucide-react";
 import { InspectorColorSwatch, inspectorPickerRgb, resolveInspectorColor, type InspectorColorSource } from "./InspectorColorSwatch";
 
-export function Section({ title, children }: { title: string; children: ReactNode }) {
+const STANDARD_SWATCHES = [
+  "#17171C", "#4B5563", "#94A3B8", "#E5E7EB", "#FFFFFF",
+  "#E64733", "#F59E0A", "#FACC15", "#22C55E", "#14B8A6",
+  "#3B82F6", "#6366F1", "#A855F7", "#EC4899",
+];
+
+export function Section({ title, trailing, children }: { title: string; trailing?: ReactNode; children: ReactNode }) {
   const tr = useInspectorText();
-  return <section className="mi-group"><h3>{tr(title)}</h3>{children}</section>;
+  return <section className="mi-group">
+    <div className="mi-group-head"><h3>{tr(title)}</h3>{trailing}</div>
+    {children}
+  </section>;
 }
 
 export function Row({ title, children }: { title: string; children: ReactNode }) {
@@ -19,26 +28,44 @@ export function Toggle({ label, checked, onChange, disabled = false, mixed = fal
 }) {
   const tr = useInspectorText(), input = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => { if (input.current) input.current.indeterminate = mixed; }, [mixed, checked]);
-  return <label className="mi-toggle"><input ref={input} type="checkbox" checked={checked} disabled={disabled}
-    aria-checked={mixed ? "mixed" : checked} onChange={event => onChange(event.currentTarget.checked)} />{tr(label)}</label>;
+  return <label className="mi-toggle" data-checked={checked || undefined} data-mixed={mixed || undefined} data-disabled={disabled || undefined}>
+    <span className="mi-checkbox-box" aria-hidden="true">
+      <input ref={input} type="checkbox" checked={checked} disabled={disabled}
+        aria-checked={mixed ? "mixed" : checked} onChange={event => onChange(event.currentTarget.checked)} />
+      {mixed ? <span className="mi-checkbox-dash"/> : checked ? <Check size={10} strokeWidth={2.4}/> : null}
+    </span>
+    <span>{tr(label)}</span>
+  </label>;
 }
 
 export type Options = ReadonlyArray<readonly [string, string]>;
 
-export function Menu({ label, value, options, onChange, mixed = false }: {
-  label: string; value: string | number | null | undefined; options: Options; mixed?: boolean; onChange: (value: string) => void;
+export function Menu({ label, value, options, onChange, mixed = false, className }: {
+  label: string; value: string | number | null | undefined; options: Options; mixed?: boolean; onChange: (value: string) => void; className?: string;
 }) {
   const tr = useInspectorText();
   const key = mixed ? "__aexus_mixed__" : value == null ? "" : String(value);
-  return <span className="mi-menu-select"><select aria-label={tr(label)} value={key} onChange={event => onChange(event.currentTarget.value)}>
+  return <span className={"mi-menu-select" + (className ? " " + className : "")}><select aria-label={tr(label)} value={key} onChange={event => onChange(event.currentTarget.value)}>
     {mixed ? <option value={key} disabled>{tr("混合")}</option> : !options.some(([id]) => id === key) && <option value={key}>{key || tr("自动")}</option>}
     {options.map(([id, name]) => <option key={id} value={id}>{tr(name)}</option>)}
   </select><ChevronDown size={12} strokeWidth={1.45} aria-hidden="true"/></span>;
 }
 
-export function ColorRow({ title, value, fallback, fallbackStatus, onChange, mixed = false, canReset = value != null }: {
+function normalizeHexInput(raw: string): string | null {
+  const clean = raw.trim().replace(/^#/, "");
+  if (/^[0-9a-f]{3}$/i.test(clean)) {
+    return "#" + [...clean].map(c => c + c).join("").toUpperCase();
+  }
+  if (/^[0-9a-f]{6}$/i.test(clean) || /^[0-9a-f]{8}$/i.test(clean)) {
+    return "#" + clean.toUpperCase();
+  }
+  return null;
+}
+
+export function ColorRow({ title, value, fallback, fallbackStatus, onChange, mixed = false, canReset = value != null, paletteSwatches }: {
   title: string; value: string | null | undefined; fallback: InspectorColorSource | null;
   fallbackStatus?: "pending" | "error"; mixed?: boolean; canReset?: boolean; onChange: (color: string | null) => void;
+  paletteSwatches?: readonly string[];
 }) {
   const tr = useInspectorText(), t = useText();
   const color = resolveInspectorColor(value, fallback);
@@ -47,18 +74,98 @@ export function ColorRow({ title, value, fallback, fallbackStatus, onChange, mix
     ? t("正在加载自动颜色", "Loading automatic color")
     : t("自动颜色暂不可用", "Automatic color unavailable");
   const label = detail ? tr(title) + " · " + detail : tr(title);
-  // The browser requires a valid RGB seed even when the automatic swatch has no result.
   const rgb = color ? inspectorPickerRgb(color) : "#000000";
-  return <Row title={title}><span className="mi-swatch">
-    <span className="mi-color-input"><InspectorColorSwatch color={color} mixed={mixed} pending={pending}/><ChevronDown size={12} strokeWidth={1.45} aria-hidden="true"/>
-      <input type="color" aria-label={label} aria-busy={pending || undefined} title={label} value={rgb} onChange={event => onChange(event.currentTarget.value)} />
-    </span>
-    <button aria-label={tr("重置") + " " + tr(title)} title={tr("重置") + " " + tr(title)} disabled={!canReset} onClick={() => onChange(null)}><RotateCcw size={16} strokeWidth={1.45}/></button>
-  </span></Row>;
+
+  const [open, setOpen] = useState(false);
+  const [hexDraft, setHexDraft] = useState(rgb);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) setHexDraft(rgb);
+  }, [rgb, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.stopPropagation(); setOpen(false); }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  const swatches = (() => {
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of [...(paletteSwatches ?? []), ...STANDARD_SWATCHES]) {
+      const norm = normalizeHexInput(raw);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        merged.push(norm);
+      }
+      if (merged.length >= 21) break;
+    }
+    return merged;
+  })();
+
+  const applyHex = () => {
+    const parsed = normalizeHexInput(hexDraft);
+    if (parsed) {
+      onChange(parsed);
+      setOpen(false);
+    }
+  };
+
+  return <div className="mi-color-row-wrap" ref={containerRef}>
+    <Row title={title}><span className="mi-swatch">
+      <button type="button" className="mi-color-input" aria-label={label} aria-expanded={open} aria-busy={pending || undefined} title={label}
+        onClick={() => setOpen(v => !v)}>
+        <InspectorColorSwatch color={color} mixed={mixed} pending={pending}/>
+        <ChevronDown size={12} strokeWidth={1.45} aria-hidden="true"/>
+      </button>
+      <button type="button" className="mi-color-reset" aria-label={tr("重置") + " " + tr(title)} title={tr("重置") + " " + tr(title)} disabled={!canReset} onClick={() => { onChange(null); setOpen(false); }}>
+        <RotateCcw size={14} strokeWidth={1.5}/>
+      </button>
+    </span></Row>
+    {open && <div className="mi-color-pop" role="dialog" aria-label={tr(title)}>
+      <div className="mi-color-pop-head">
+        <strong>{tr(title)}</strong>
+        <button type="button" className="mi-color-pop-close" aria-label={t("关闭","Close")} onClick={() => setOpen(false)}><X size={12}/></button>
+      </div>
+      <button type="button" className="mi-color-auto" aria-pressed={value == null && !mixed} onClick={() => { onChange(null); setOpen(false); }}>
+        <span>{tr("自动")}</span>
+        {value == null && !mixed && <Check size={12} strokeWidth={2.2}/>}
+      </button>
+      <div className="mi-color-grid">
+        {swatches.map(hex => {
+          const active = value != null && value.toUpperCase() === hex;
+          return <button key={hex} type="button" className="mi-color-dot" title={hex} aria-label={hex} aria-pressed={active}
+            style={{ background: hex }} onClick={() => { onChange(hex); setOpen(false); }}/>;
+        })}
+      </div>
+      <div className="mi-color-hex">
+        <input type="text" aria-label="Hex" value={hexDraft} onChange={e => setHexDraft(e.currentTarget.value)}
+          onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); applyHex(); } }}/>
+        <button type="button" onClick={applyHex}>{t("应用","Apply")}</button>
+        <label className="mi-color-custom" title={t("自定义颜色","Custom color")}>
+          <span style={{ background: rgb }}/>
+          <input type="color" aria-label={t("自定义颜色","Custom color")} value={rgb} onChange={e => { setHexDraft(e.currentTarget.value.toUpperCase()); onChange(e.currentTarget.value); }}/>
+        </label>
+      </div>
+    </div>}
+  </div>;
 }
 
-export function TextField({ label, value, onCommit, multiline = false, required = false }: {
-  label: string; value: string; onCommit: (next: string) => void; multiline?: boolean; required?: boolean;
+export function TextField({ label, value, onCommit, multiline = false, required = false, placeholder }: {
+  label: string; value: string; onCommit: (next: string) => void; multiline?: boolean; required?: boolean; placeholder?: string;
 }) {
   const tr = useInspectorText();
   const [draft, setDraft] = useState(value);
@@ -69,6 +176,7 @@ export function TextField({ label, value, onCommit, multiline = false, required 
   useEffect(() => { if (!editing) setDraft(value); }, [value, editing]);
   const shared = {
     "aria-label": tr(label), "data-composing": isComposing ? "true" : undefined,
+    placeholder: placeholder ? tr(placeholder) : undefined,
     value: draft, onFocus: () => { cancelled.current = false; setEditing(true); },
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(event.currentTarget.value),
     onCompositionStart: () => { composing.current = true; setComposing(true); },
@@ -106,8 +214,8 @@ const shapePaths = {
   parallelogram: ["平行四边形","M8.48 3H31L26.52 19H4Z"],
   hexagon: ["六边形","M8.48 3H26.52L31 11 26.52 19H8.48L4 11Z"],
   cloud: ["云朵","M8.05 18Q1 18 7.51 10Q9.94 -1 17.5 5Q23.44 -1 26.68 10Q34 17 27.22 18Z"],
-  bracket: ["括号","M9 3H4V19H9M26 3H31V19H26"],
-  callout: ["对话框","M4 3H31V15H17.5L12.5 19V15H4Z"],
+  bracket: ["大括号","M9 3H4V19H9M26 3H31V19H26"],
+  callout: ["标注","M4 3H31V15H17.5L12.5 19V15H4Z"],
   underline: ["下划线","M4 19H31M11.5 9H23.5M14.5 13H20.5"],
   none: ["无边框","M11.5 9H23.5M14.5 13H20.5"],
 } as const;

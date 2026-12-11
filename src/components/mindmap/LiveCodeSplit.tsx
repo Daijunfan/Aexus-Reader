@@ -6,7 +6,7 @@ import { StandaloneOwnerContext } from "../../store/standaloneOwner";
 export { hasLiveCodeDraft } from "./LiveCodeDrafts";
 import type { WorkbookSession } from "./WorkbookSession";
 import type { Sheet, Workbook } from "../../types/aexus";
-import { pdfMap, pngMap, saveOutput } from "./LiveCodeExport";
+import { pdfMap, pdfWorkbook, pngMap, pngWorkbook, saveOutput, stripSvgBackground, svgWorkbook } from "./LiveCodeExport";
 import { LiveCodeEditor, type CodeLanguage } from "./LiveCodeEditor";
 import { liveCodeError } from "./LiveCodeEditorState";
 import { useLiveCodeEditor, type CanonicalSheetPublication, type LiveCodeHandle } from "./useLiveCodeEditor";
@@ -14,9 +14,11 @@ export type { CanonicalSheetPublication, LiveCodeHandle } from "./useLiveCodeEdi
 import "./LiveCode.css";
 
 type MapFormat = "xmind" | "svg" | "png" | "pdf";
+type ExportScope = "sheet" | "branch" | "workbook";
 interface Props {
   sheet: Sheet;
   workbook: Workbook;
+  selectedTopicId?: string | null;
   studyStorage?: WorkbookSession;
   canonicalSheet?: CanonicalSheetPublication;
   onHistory(redo: boolean): void | Promise<void>;
@@ -49,6 +51,9 @@ export const LiveCodeSplit = forwardRef<LiveCodeHandle, Props>(function LiveCode
   const [templateError, setTemplateError] = useState("");
   const [menu, setMenu] = useState<Menu | null>(null);
   const [copied, setCopied] = useState(false);
+  const [exportScope, setExportScope] = useState<ExportScope>("sheet");
+  const [pngScale, setPngScale] = useState<1 | 2 | 3>(2);
+  const [pngTransparent, setPngTransparent] = useState(false);
   const [fraction, setFraction] = useState(42);
   const panel = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(326);
@@ -111,8 +116,28 @@ export const LiveCodeSplit = forwardRef<LiveCodeHandle, Props>(function LiveCode
       if (isMounted() && ownsInput()) { reportIssue(error); setMenu("diagnostics"); }
     });
   }
-  async function encode(format: "svg" | "xmind", state: Awaited<ReturnType<typeof snapshot>>) {
-    return api.encodeMindmapFile(state.workbook, state.sheet.id, format, false);
+  function branchSheet(base: Sheet): Sheet | null {
+    const targetId = props.selectedTopicId;
+    if (!targetId || targetId === base.root.id) return null;
+    const found = entries(base).find(row => row.topic.id === targetId)?.topic;
+    if (!found) return null;
+    const cloned = structuredClone(found);
+    cloned.position = null;
+    const branchIds = new Set<string>();
+    const visit = (node: typeof cloned) => { branchIds.add(node.id); for (const c of node.children) visit(c); };
+    visit(cloned);
+    return {
+      ...base,
+      title: cloned.title || base.title,
+      root: cloned,
+      floating: [],
+      relationships: base.relationships.filter(r => branchIds.has(r.source) && branchIds.has(r.target)),
+      boundaries: base.boundaries.filter(b => b.topics.some(id => branchIds.has(id))),
+      summaries: base.summaries.filter(s => s.topics.some(id => branchIds.has(id))),
+    };
+  }
+  async function encode(format: "svg" | "xmind", workbook: Workbook, sheetId: string) {
+    return api.encodeMindmapFile(workbook, sheetId, format, false);
   }
   function requireImageClipboard() {
     if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
@@ -122,12 +147,12 @@ export const LiveCodeSplit = forwardRef<LiveCodeHandle, Props>(function LiveCode
   function copyImage(transparent: boolean) {
     // WebKit requires that write() itself begins in the click gesture. The image may resolve later.
     requireImageClipboard();
-    const blob = snapshot().then(s => pngMap(s.sheet, s.host, transparent, s.workbook.resources));
+    const blob = snapshot().then(s => pngMap(s.sheet, s.host, transparent, s.workbook.resources, pngScale));
     return navigator.clipboard.write([new ClipboardItem({"image/png":blob})]);
   }
   function copySvg() {
     requireImageClipboard();
-    const svg = snapshot().then(s => encode("svg",s));
+    const svg = snapshot().then(s => encode("svg", s.workbook, s.sheet.id));
     const content: Record<string,Promise<Blob>> = {"text/plain":svg.then(text => new Blob([text],{type:"text/plain"}))};
     if (typeof ClipboardItem.supports === "function" && ClipboardItem.supports("image/svg+xml")) {
       content["image/svg+xml"] = svg.then(text => new Blob([text],{type:"image/svg+xml"}));
@@ -136,15 +161,43 @@ export const LiveCodeSplit = forwardRef<LiveCodeHandle, Props>(function LiveCode
   }
   async function exportMap(kind: MapFormat) {
     const state = await snapshot();
-    await saveOutput(state.sheet.title,kind,async () => {
-      switch(kind) {
-        case "pdf": return pdfMap(state.sheet,state.host,state.workbook.resources);
-        case "png": return pngMap(state.sheet,state.host,false,state.workbook.resources);
-        case "svg": return encode("svg",state);
-        case "xmind": {
-          const binary = atob(await encode("xmind",state));
-          const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
-          return new Blob([bytes],{type:"application/vnd.xmind.workbook"});
+    const effectiveScope: ExportScope = exportScope === "branch" && !branchSheet(state.sheet) ? "sheet" : exportScope;
+    if (kind === "xmind") {
+      const targetSheet = effectiveScope === "branch" ? branchSheet(state.sheet)! : state.sheet;
+      const targetBook: Workbook = effectiveScope === "workbook"
+        ? state.workbook
+        : { ...state.workbook, sheets: [targetSheet] };
+      const workbookTitle = typeof state.workbook.metadata.title === "string" && state.workbook.metadata.title.trim() ? state.workbook.metadata.title : state.sheet.title;
+      await saveOutput(effectiveScope === "workbook" ? workbookTitle : targetSheet.title, "xmind", async () => {
+        const binary = atob(await encode("xmind", targetBook, targetSheet.id));
+        const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+        return new Blob([bytes], { type: "application/vnd.xmind.workbook" });
+      });
+      return;
+    }
+    const targets = effectiveScope === "workbook"
+      ? state.workbook.sheets
+      : [effectiveScope === "branch" ? branchSheet(state.sheet)! : state.sheet];
+    const workbookTitle = typeof state.workbook.metadata.title === "string" && state.workbook.metadata.title.trim() ? state.workbook.metadata.title : state.sheet.title;
+    const filename = effectiveScope === "workbook" ? workbookTitle : targets[0].title;
+    await saveOutput(filename, kind, async () => {
+      switch (kind) {
+        case "pdf":
+          return targets.length > 1
+            ? pdfWorkbook(targets, state.host, state.workbook.resources)
+            : pdfMap(targets[0], state.host, state.workbook.resources);
+        case "png":
+          return targets.length > 1
+            ? pngWorkbook(targets, state.host, pngTransparent, state.workbook.resources, pngScale)
+            : pngMap(targets[0], state.host, pngTransparent, state.workbook.resources, pngScale);
+        case "svg": {
+          if (targets.length <= 1) {
+            const targetBook: Workbook = effectiveScope === "branch" ? { ...state.workbook, sheets: [targets[0]] } : state.workbook;
+            const raw = await encode("svg", targetBook, targets[0].id);
+            return pngTransparent ? stripSvgBackground(raw) : raw;
+          }
+          const svgs = await Promise.all(targets.map(s => encode("svg", state.workbook, s.id)));
+          return svgWorkbook(svgs, pngTransparent);
         }
       }
     });
@@ -192,9 +245,24 @@ export const LiveCodeSplit = forwardRef<LiveCodeHandle, Props>(function LiveCode
     if (parent > 0) setFraction(Math.max(Math.min(48, 28000 / parent), Math.min(65, width * 100 / parent)));
   };
   const extension = readSource().language === "markdown" ? "md" : "mmd";
-  function saveCode() {
+  async function saveCode() {
     const source = readSource();
-    return saveOutput(sheet.title, source.language === "markdown" ? "md" : "mmd", async () => source.text);
+    const ext = source.language === "markdown" ? "md" : "mmd";
+    if (exportScope === "workbook" && props.workbook.sheets.length > 1) {
+      const state = await snapshot();
+      const parts = await Promise.all(state.workbook.sheets.map(s => api.serializeMindmapCode(s, source.language)));
+      const workbookTitle = typeof state.workbook.metadata.title === "string" && state.workbook.metadata.title.trim() ? state.workbook.metadata.title : sheet.title;
+      return saveOutput(workbookTitle, ext, async () => parts.join("\n\n---\n\n"));
+    }
+    if (exportScope === "branch") {
+      const state = await snapshot();
+      const branch = branchSheet(state.sheet);
+      if (branch) {
+        const text = await api.serializeMindmapCode(branch, source.language);
+        return saveOutput(branch.title, ext, async () => text);
+      }
+    }
+    return saveOutput(sheet.title, ext, async () => source.text);
   }
   return <section className="lc-pane" ref={panel} data-map-language={language} data-map-code-state={status === "ok" ? "ready" : status} style={{"--lc-pane-width": fraction + "%"} as CSSProperties} aria-label={t("脑图实时代码", "Live mind map code")}>
     <header className="lc-toolbar">
@@ -224,7 +292,10 @@ export const LiveCodeSplit = forwardRef<LiveCodeHandle, Props>(function LiveCode
           onClick={() => { if (issues.length) toggle("diagnostics"); }}>
           <i/>{displayedStatus && <span>{displayedStatus}</span>}</button>
         {menu === "diagnostics" && <div className="lc-menu lc-right lc-diagnostics" role="status">
-          <strong>{t("实时代码诊断", "Live code diagnostics")}</strong>{issues.map((message, i) => <p key={i}>{message}</p>)}
+          <strong>{t("实时代码诊断", "Live code diagnostics")}</strong>{issues.map((message, i) => {
+            const match = message.match(/^(?:line\s*|L|第\s*)(\d+)(?:\s*行)?[:：\s]+(.*)$/i);
+            return <p key={i} className="lc-diag-row">{match ? <><kbd className="lc-diag-line">L{match[1]}</kbd><span>{match[2]}</span></> : message}</p>;
+          })}
           {conflict && <><button onClick={() => action(() => flush(true))}>{t("使用代码草稿", "Keep code draft")}</button><button onClick={() => action(() => discardTextDraft(true))}>{t("使用当前画布", "Use current canvas")}</button></>}
           {!conflict && status === "error" && hasDraft && <>
             <button onClick={() => action(saveCode)}>{t("另存完整草稿…","Save entire draft…")}</button>
@@ -238,24 +309,41 @@ export const LiveCodeSplit = forwardRef<LiveCodeHandle, Props>(function LiveCode
       onHistory={redo => action(() => props.onHistory(redo))}
       onComposition={onComposition} onCommit={() => { void flush(); }}/>
     <footer className="lc-toolbar lc-footer">
-      <button type="button" title={t("复制当前代码", "Copy code")} onClick={() => action(() => copy())}><CodeIcon name={copied ? "check" : "copy"}/>{!ultraNarrowFooter && <span>{copied ? t("已复制", "Copied") : compactFooter ? t("复制", "Copy") : t("复制代码","Copy Code")}</span>}</button>
+      <button type="button" className={copied ? "lc-copied" : undefined} title={t("复制当前代码", "Copy code")} onClick={() => action(() => copy())}><CodeIcon name={copied ? "check" : "copy"}/>{!ultraNarrowFooter && <span>{copied ? t("已复制", "Copied") : compactFooter ? t("复制", "Copy") : t("复制代码","Copy Code")}</span>}</button>
       <button type="button" className="lc-png" title={t("复制 PNG 图片", "Copy PNG image")} onClick={() => action(() => copyImage(false))}><CodeIcon name="image"/>{narrowFooter ? "PNG" : compactFooter ? t("图片","Image") : t("复制图片","Copy Image")}</button>
       <div className="lc-menu-anchor"><button type="button" aria-expanded={menu === "copy"} onClick={() => toggle("copy")}>{narrowFooter ? t("格式","As") : compactFooter ? t("更多","More") : t("复制为","Copy As")}<CodeIcon name="down"/></button>
         {menu === "copy" && <div className="lc-menu lc-up">
           <button onClick={() => action(() => copy("markdown"))}>{t("复制 Markdown", "Copy Markdown")}</button>
           <button onClick={() => action(() => copy("mermaid"))}>{t("复制 Mermaid", "Copy Mermaid")}</button>
+          <hr/>
           <button onClick={() => action(() => copyImage(false))}>{t("复制 PNG 图片", "Copy PNG image")}</button>
           <button onClick={() => action(() => copyImage(true))}>{t("复制透明 PNG", "Copy transparent PNG")}</button>
           <button onClick={() => action(copySvg)}>{t("复制 SVG", "Copy SVG")}</button>
-          <button onClick={() => action(props.onToggleInspector)}>{t("打开格式检查器", "Open inspector")}</button>
         </div>}
       </div>
       <div className="lc-spacer"/>
       <div className="lc-menu-anchor"><button title={t("保存代码或导出脑图", "Save code or export map")} type="button" aria-expanded={menu === "export"} onClick={() => toggle("export")}><CodeIcon name="export"/>{!ultraNarrowFooter && <span>{t("导出", "Export")}</span>}<CodeIcon name="down"/></button>
-        {menu === "export" && <div className="lc-menu lc-right lc-up">
+        {menu === "export" && <div className="lc-menu lc-right lc-up lc-export-menu">
+          <span className="lc-menu-heading">{t("导出范围", "Export scope")}</span>
+          <div className="lc-menu-row" role="group" aria-label={t("导出范围", "Export scope")}>
+            <button type="button" aria-pressed={exportScope === "sheet"} onClick={() => setExportScope("sheet")}>{t("当前画布", "Sheet")}</button>
+            <button type="button" disabled={!props.selectedTopicId || props.selectedTopicId === sheet.root.id} aria-pressed={exportScope === "branch"} onClick={() => setExportScope("branch")}>{t("选中分支", "Branch")}</button>
+            <button type="button" aria-pressed={exportScope === "workbook"} onClick={() => setExportScope("workbook")}>{t("全部工作表", "All sheets")}</button>
+          </div>
+          <span className="lc-menu-heading">{t("PNG 清晰度与背景", "PNG clarity & background")}</span>
+          <div className="lc-menu-row" role="group" aria-label={t("PNG 清晰度", "PNG scale")}>
+            {([1, 2, 3] as const).map(s => (
+              <button key={s} type="button" aria-pressed={pngScale === s} onClick={() => setPngScale(s)}>{s}×</button>
+            ))}
+            <button type="button" aria-pressed={pngTransparent} onClick={() => setPngTransparent(v => !v)}>{t("透明背景", "Transparent")}</button>
+          </div>
+          <hr/>
           <button onClick={() => action(saveCode)}>{t("保存当前代码", "Save code")} (.{extension})…</button>
+          <hr/>
           {(["xmind","svg","png","pdf"] as const).map(fmt =>
-            <button key={fmt} onClick={() => action(() => exportMap(fmt))}>{t("导出", "Export")} {fmt.toUpperCase()}…</button>)}
+            <button key={fmt} onClick={() => action(() => exportMap(fmt))}>
+              {t("导出", "Export")} {fmt.toUpperCase()}{fmt === "png" ? ` (${pngScale}×${pngTransparent ? t(" · 透明", " · transparent") : ""})` : ""}…
+            </button>)}
         </div>}
       </div>
     </footer>

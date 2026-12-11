@@ -37,9 +37,10 @@ interface Props {
   categories:ReturnType<typeof libraryCategories>;
   section: LibSection; showTags:boolean; menuOpen:boolean; toggle: () => void; showMenu: (anchor: DOMRect) => void;
   nav: (section: LibSection, folder?: string | null, tag?: string) => void;
-  newCategory:(parentName:string|null)=>void; categoryMenu:(parentName:string,anchor:DOMRect)=>void; newFolder: () => void; folderMenu: (id: string, rect: DOMRect) => void; onMove: (docId:string, folderId:string) => void;
+  onSelectRecent?: () => void;
+  newCategory:(parentName:string|null)=>void; categoryMenu:(parentName:string,anchor:DOMRect)=>void; newFolder: () => void; folderMenu: (id: string, rect: DOMRect) => void; onMove: (docId:string, folderId:string | null) => void; onTrash?: (entryId: string) => void;
 }
-export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle, showMenu, nav, newFolder, newCategory, categoryMenu, folderMenu, onMove }: Props) {
+export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle, showMenu, nav, onSelectRecent, newFolder, newCategory, categoryMenu, folderMenu, onMove, onTrash }: Props) {
   const t = useText();
   const { platform, folders, activeFolderId, activeTag, studySets, documents, setRoute } = useAexusFields("platform", "folders", "activeFolderId", "activeTag", "studySets", "documents", "setRoute");
   const [fold, setFold] = useState({ recent:false, folders:false, tags:false });
@@ -108,19 +109,31 @@ export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle
     {platform === "macos" && <div className="al-safe" data-tauri-drag-region/>}
     <div className="al-nav-head" data-tauri-drag-region><button className="al-icon" data-control-id="reader.sidebar.toggle" aria-controls="library-sidebar" aria-expanded={true} aria-label={t("收起侧栏","Hide sidebar")} onClick={toggle}><LibraryGlyph name="sidebar" size={19}/></button><button className="al-icon" data-control-id="reader.sidebar.libraryMenu" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={t("文库菜单","Library menu")} onClick={e => showMenu(e.currentTarget.getBoundingClientRect())}><LibraryGlyph name="menu" size={18}/></button></div>
     <nav aria-label={t("资料库","Library")}><h2>{t("学习集","Study sets")}</h2>
-      {row(t("学习集库","Study set library"),<LibraryGlyph name="study"/>,() => nav("studySets"),section === "studySets",0,undefined,"reader.sidebar.row.studysets")}
-      {recent.length > 0 && <>{disclosure("recent",t("最近","Recent"))}{!fold.recent && recent.map(s => row(s.title,<LibraryGlyph name="study" size={15}/>,() => setRoute({kind:"study",studySetId:s.id}),false,1))}</>}
-      <h2>{t("文档","Documents")}</h2>{row(t("分类","Categories"),<LibraryGlyph name="document"/>,() => nav("documents"),section === "documents" && !activeFolderId && !activeTag,0,undefined,"reader.sidebar.row.documents")}
+      <div onDragOver={e=>{if(e.dataTransfer.types.includes("application/x-aexus-document"))e.preventDefault();}} onDrop={e=>{const id=e.dataTransfer.getData("application/x-aexus-document");if(id){e.preventDefault();onMove(id,null);}}}>
+        {row(t("学习集库","Study set library"),<LibraryGlyph name="study"/>,() => nav("studySets"),section === "studySets",0,undefined,"reader.sidebar.row.studysets")}
+      </div>
+      {recent.length > 0 && <><div className="al-nav-section al-recent-head">
+        <button className="al-icon" aria-label={t("展开或收起最近","Toggle recent")} aria-expanded={!fold.recent} onClick={() => setFold({...fold, recent: !fold.recent})}>{fold.recent ? <ChevronRight size={13}/> : <ChevronDown size={13}/>}</button>
+        <button className="al-disclosure al-recent-link" data-control-id="reader.sidebar.row.recent" onClick={() => onSelectRecent ? onSelectRecent() : setFold({...fold, recent: !fold.recent})}>{t("最近","Recent")}</button>
+      </div>{!fold.recent && recent.map(s => row(s.title,<LibraryGlyph name="study" size={15}/>,() => setRoute({kind:"study",studySetId:s.id}),false,1))}</>}
+      <h2>{t("文档","Documents")}</h2>
+      <div onDragOver={e=>{if(e.dataTransfer.types.includes("application/x-aexus-document"))e.preventDefault();}} onDrop={e=>{const id=e.dataTransfer.getData("application/x-aexus-document");if(id){e.preventDefault();onMove(id,null);}}}>
+        {row(t("分类","Categories"),<LibraryGlyph name="document"/>,() => nav("documents"),section === "documents" && !activeFolderId && !activeTag,0,undefined,"reader.sidebar.row.documents")}
+      </div>
       <div className="al-nav-section">{disclosure("folders",t("文件夹","Folders"))}<button className="al-icon" data-control-id="reader.sidebar.folder.createButton" aria-label={t("新建文件夹","New folder")} onClick={newFolder}><Plus size={14}/></button><button className="al-icon" aria-label={t("文件夹操作","Folder actions")} onClick={e => { if(activeFolderId) folderMenu(activeFolderId,e.currentTarget.getBoundingClientRect()); else showMenu(e.currentTarget.getBoundingClientRect()); }}><MoreHorizontal size={14}/></button></div>
       {!fold.folders && folderRows(null,new Set())}
       <h2 className="al-review-label">{t("复习","Review")}</h2>{row(t("复习卡片组","Review decks"),<LibraryGlyph name="review"/>,() => nav("review"),section === "review",0,undefined,"reader.sidebar.row.review")}
       <hr/>{row(t("版本库","Version history"),<History/>,() => nav("versions"),section === "versions",0,undefined,"library.sidebar.versions")}{row(t("备份与恢复","Backup and restore"),<HardDrive/>,() => nav("backup"),section === "backup",0,undefined,"library.sidebar.backups")}
-      {(trash > 0 || section === "trash") && row(t("回收站","Trash"),<Trash2/>,() => nav("trash"),section === "trash",0,trash,"reader.sidebar.row.trash")}
       {showTags && <><div className="al-nav-section al-tag-head">{disclosure("tags",t("标签","Tags"))}<button className="al-icon" data-control-id="library.category.createButton" aria-label={t("新建分类","New category")} onClick={()=>{setFold({...fold,tags:false});newCategory(null);}}><Plus size={12}/></button>{activeTag && <button className="al-clear-category" onClick={()=>selectCategory(activeTag)}>{t("清除","Clear")}</button>}</div>
       {!fold.tags && !tags.length && <div className="al-no-categories"><Hash size={15}/>{t("暂无标签","No tags")}</div>}
       {!fold.tags && tags.map(({name,depth}) => row(name,<Hash size={14.5}/>,() => selectCategory(name),activeTag === name,depth,counts[name] ?? 0,undefined,event=>{
         event.preventDefault();categoryMenu(name,new DOMRect(event.clientX,event.clientY,0,0));
       },20+Math.min(depth,12)*12))}</>}
     </nav>
+    {(trash > 0 || section === "trash") && <div className="al-sidebar-footer"
+      onDragOver={e=>{if(e.dataTransfer.types.includes("application/x-aexus-document"))e.preventDefault();}}
+      onDrop={e=>{const id=e.dataTransfer.getData("application/x-aexus-document");if(id && onTrash){e.preventDefault();onTrash(id);}}}>
+      {row(t("回收站","Trash"),<Trash2/>,() => nav("trash"),section === "trash",0,trash,"reader.sidebar.row.trash")}
+    </div>}
   </aside>;
 }

@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { readerZoomPreference } from "../reader/readerZoom";
 import { Check, ChevronDown, Minus, Plus } from "lucide-react";
+import { ReaderGlyph } from "./ReaderGlyph";
+import { splitGlyphFor } from "../study/StudyPopoverPanels";
 import { dispatchLiveCommand, type LiveResult } from "../../store/liveCommands";
 import { useAexusFields } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
@@ -154,16 +156,16 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
           {toggleSetting("reader.immersive","沉浸阅读","Immersive reading",false,!actual,t("收起工具栏与侧栏，专注文档","Hide toolbars and sidebars while reading"))}
         </div>
         <div className="ax-read-section ax-reading-divider">
-          {toggleSetting("reader.preserve-image-colors","暗色模式保留图片原色","Keep original image colors in dark mode",true)}
+          {toggleSetting("reader.preserve-image-colors","暗黑模式下图片颜色校正","Keep original image colors in dark mode",true)}
           {toggleSetting("excerpt.recall-mask","回忆模式","Recall mode",false,false,t("遮挡荧光标记与重点挖空","Mask highlights and cloze prompts"))}
-          {pdf&&<SettingSwitch label={t("智能裁剪页边距","Smart crop margins")} on={cropped} disabled={!activeReader}
+          {pdf&&<SettingSwitch label={t("智能裁边切除页边多余留白","Smart crop margins")} on={cropped} disabled={!activeReader}
             change={value=>run(async()=>{const result=await owner("reader.crop",String(value));setCropped(result.smartCropEnabled===true);})}/>}
           {study&&reading?.onStudyOption&&studyFlags.map(([key,zh,en])=><SettingSwitch key={key} label={t(zh,en)} on={study[key]} disabled={busy} change={value=>run(()=>reading.onStudyOption?.(key,value))}/>)}
         </div>
         {study&&reading?.onSplit&&<div className="ax-read-section ax-reading-divider"><div className="ax-read-inline"><h3>{t("分屏与脑图","Split view and mind map")}</h3>
           <button className="ax-read-plain" disabled={busy||!document.querySelector(".study-shell .gs-canvas")?.getClientRects().length} onClick={()=>run(()=>owner("mind.fit"))}>{t("适应屏幕","Fit to screen")}</button></div>
-          <div className="ax-read-splits">{splitModes.map(([key,zh,en])=><button key={key} type="button" aria-pressed={study.splitOrientation===key&&study.viewMode.startsWith("split")} disabled={busy} onClick={()=>run(()=>reading.onSplit?.(key))}>{t(zh,en)}</button>)}</div>
-          {reading.onMapLayout&&<div className="ax-read-splits">{mapStyles.map(([key,zh,en])=><button key={key} disabled={busy} aria-pressed={study.layoutStyle===key} onClick={()=>run(()=>reading.onMapLayout?.(key))}>{t(zh,en)}</button>)}</div>}
+          <div className="ax-read-splits">{splitModes.map(([key,zh,en])=><button key={key} type="button" aria-pressed={study.splitOrientation===key&&study.viewMode.startsWith("split")} disabled={busy} onClick={()=>run(()=>reading.onSplit?.(key))}><ReaderGlyph kind={splitGlyphFor(key)} size={14}/><span>{t(zh,en)}</span></button>)}</div>
+          {reading.onMapLayout&&<div className="ax-read-maps">{mapStyles.map(([key,zh,en])=><button key={key} type="button" disabled={busy} aria-pressed={study.layoutStyle===key} onClick={()=>run(()=>reading.onMapLayout?.(key))}><ReaderGlyph kind="mindMapTree" size={13}/><span>{t(zh,en)}</span></button>)}</div>}
         </div>}
         {reading?.onColor&&<div className="ax-read-section ax-reading-divider"><div className="ax-read-inline"><h3>{study?t("摘录与分支颜色","Excerpt and branch color"):t("摘录颜色","Excerpt color")}</h3>
           {reading.colorIndex!==undefined&&HIGHLIGHT_PALETTE[reading.colorIndex]&&<small>{t(HIGHLIGHT_PALETTE[reading.colorIndex].name,swatches[reading.colorIndex])}</small>}</div>

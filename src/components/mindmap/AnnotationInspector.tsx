@@ -17,12 +17,13 @@ interface Props {
   sheet:Sheet;
   topics:ReadonlyMap<string,Topic>;
   layout?:SheetLayout|null;
+  paletteSwatches?:string[];
   onChange(annotation:GraphAnnotationHit,patch:GraphAnnotationPatch):void;
   onDelete?(annotation:GraphAnnotationHit):void;
 }
 
 /** The annotation branch of the active native MindMapUI format inspector. */
-export function AnnotationInspector({annotation,sheet,topics,layout,onChange,onDelete}:Props){
+export function AnnotationInspector({annotation,sheet,topics,layout,paletteSwatches,onChange,onDelete}:Props){
   const t=useText();
   const widths:Options=[1,1.5,2,3,4].map(width=>[String(width),width+" pt"] as const);
   const patterns:Options=[["solid",t("实线","Solid")],["dashed",t("虚线","Dashed")],["dotted",t("点线","Dotted")]];
@@ -42,8 +43,8 @@ export function AnnotationInspector({annotation,sheet,topics,layout,onChange,onD
     return panel(t("外框样式","Boundary Style"),t("外框","Boundary"),<>
       <TextField label={t("标题","Title")} value={boundary.title} onCommit={title=>update({title})}/>
       <div className="mi-annotation-shape"><Row title={t("形状","Shape")}><Menu label={t("外框形状","Boundary shape")} value={shape} options={shapes} onChange={shape=>update({shape})}/></Row></div>
-      <ColorRow title={t("填充","Fill")} value={boundary.fillColor} fallback={drawn?.fillColor??drawn?.borderColor??"#808080"} onChange={fillColor=>update({fillColor})}/>
-      <ColorRow title={t("边框","Border")} value={boundary.borderColor} fallback={drawn?.borderColor??"#808080"} onChange={borderColor=>update({borderColor})}/>
+      <ColorRow title={t("填充","Fill")} value={boundary.fillColor} fallback={drawn?.fillColor??drawn?.borderColor??"#808080"} paletteSwatches={paletteSwatches} onChange={fillColor=>update({fillColor})}/>
+      <ColorRow title={t("边框","Border")} value={boundary.borderColor} fallback={drawn?.borderColor??"#808080"} paletteSwatches={paletteSwatches} onChange={borderColor=>update({borderColor})}/>
       <Row title={t("线宽","Width")}><Menu label={t("外框线宽","Boundary width")} value={boundary.borderWidth??1.5} options={widths} onChange={value=>update({borderWidth:Number(value)})}/></Row>
       <Row title={t("线型","Pattern")}><Menu label={t("外框线型","Boundary pattern")} value={boundary.lineStyle??"dashed"} options={patterns} onChange={lineStyle=>update({lineStyle})}/></Row>
     </>,t("删除外框","Delete Boundary"));
@@ -60,7 +61,7 @@ export function AnnotationInspector({annotation,sheet,topics,layout,onChange,onD
       <Row title={t("形状","Shape")}><Menu label={t("联系形状","Relationship shape")} value={relationship.lineShape??"curve"} options={shapes} onChange={lineShape=>update({lineShape})}/></Row>
       <Row title={t("线型","Pattern")}><Menu label={t("联系线型","Relationship pattern")} value={relationship.lineStyle??"dashed"} options={patterns} onChange={lineStyle=>update({lineStyle})}/></Row>
       <Row title={t("线宽","Width")}><Menu label={t("联系线宽","Relationship width")} value={relationship.lineWidth??2} options={widths} onChange={value=>update({lineWidth:Number(value)})}/></Row>
-      <ColorRow title={t("颜色","Color")} value={relationship.lineColor} fallback={drawn?.lineColor??"#808080"} onChange={lineColor=>update({lineColor})}/>
+      <ColorRow title={t("颜色","Color")} value={relationship.lineColor} fallback={drawn?.lineColor??"#808080"} paletteSwatches={paletteSwatches} onChange={lineColor=>update({lineColor})}/>
       <Row title={t("起点箭头","Start Arrow")}><Menu label={t("起点箭头","Start Arrow")} value={relationship.startArrow??"none"} options={startArrows} onChange={startArrow=>update({startArrow})}/></Row>
       <Row title={t("终点箭头","End Arrow")}><Menu label={t("终点箭头","End Arrow")} value={relationship.endArrow??"arrow"} options={endArrows} onChange={endArrow=>update({endArrow})}/></Row>
       <button type="button" className="mi-annotation-reset" onClick={()=>update({control1:null,control2:null})}>{t("重置控制点","Reset Control Points")}</button>
@@ -75,7 +76,7 @@ export function AnnotationInspector({annotation,sheet,topics,layout,onChange,onD
     return panel(t("概要样式","Summary Style"),t("概要","Summary"),<>
       <TextField label={t("文本","Text")} value={summary.title} onCommit={title=>update({title})}/>
       <Row title={t("括号","Brace")}><Menu label={t("概要括号","Summary brace")} value={shape} options={braces} onChange={braceShape=>update({braceShape})}/></Row>
-      <ColorRow title={t("颜色","Color")} value={summary.lineColor} fallback={drawn?.lineColor??"#808080"} onChange={lineColor=>update({lineColor})}/>
+      <ColorRow title={t("颜色","Color")} value={summary.lineColor} fallback={drawn?.lineColor??"#808080"} paletteSwatches={paletteSwatches} onChange={lineColor=>update({lineColor})}/>
     </>,t("删除概要","Delete Summary"));
   }
   const topic=topics.get(annotation.id);if(!topic?.callout)return null;
@@ -88,9 +89,9 @@ export function AnnotationInspector({annotation,sheet,topics,layout,onChange,onD
   return panel(t("标注样式","Callout Style"),t("标注","Callout"),<>
     <TextField label={t("文本","Text")} value={topic.callout} onCommit={callout=>update({callout})}/>
     <ColorRow title={t("填充","Fill")} value={canvasHex(style?.fill??"")} fallback={colors.calloutFill}
-      canReset={style?.fill!=null} onChange={value=>updateColor("fill",value)}/>
+      canReset={style?.fill!=null} paletteSwatches={paletteSwatches} onChange={value=>updateColor("fill",value)}/>
     <ColorRow title={t("边框","Border")} value={canvasHex(style?.border??"")} fallback={colors.calloutText}
-      canReset={style?.border!=null} onChange={value=>updateColor("border",value)}/>
+      canReset={style?.border!=null} paletteSwatches={paletteSwatches} onChange={value=>updateColor("border",value)}/>
     <button type="button" className="mi-annotation-reset" onClick={()=>update({calloutOffset:null})}>{t("重置位置","Reset Position")}</button>
   </>,t("删除标注","Delete Callout"));
 }

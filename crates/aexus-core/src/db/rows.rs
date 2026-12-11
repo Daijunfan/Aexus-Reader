@@ -401,14 +401,7 @@ fn source_links(workbook: &Workbook) -> HashMap<String, Vec<String>> {
         let mut topics = vec![&sheet.root];
         topics.extend(&sheet.floating);
         while let Some(topic) = topics.pop() {
-            let ids = topic.excerpt_id().into_iter()
-                .chain(topic.extras.get("aexus.margin.excerptIDs").and_then(|v| v.as_array())
-                       .into_iter().flatten().filter_map(|v| v.as_str()))
-                .chain(topic.extras.get("aexusMergedExcerptIDs").and_then(|v| v.as_array())
-                       .into_iter().flatten().filter_map(|v| v.as_str()))
-                .chain(topic.extras.get("aexusSources").and_then(|v| v.as_array())
-                       .into_iter().flatten().filter_map(|v| v.get("excerptID")?.as_str()));
-            for id in ids {
+            for id in super::review_sync::node_source_ids(topic) {
                 let targets = by_excerpt.entry(id.to_owned()).or_default();
                 if !targets.contains(&topic.id) { targets.push(topic.id.clone()); }
             }

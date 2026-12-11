@@ -1,9 +1,10 @@
 use super::db_work;
 use crate::AppState;
 use aexus_core::db::{
-    HistoryDirection, RecordedWorkbookCommit, StudyHistoryEdit, StudyHistoryError,
-    StudyHistoryResult, StudyHistoryScope, StudyHistoryToken,
+    HistoryDirection, RecordedTopicCommentCommit, RecordedWorkbookCommit, StudyHistoryEdit,
+    StudyHistoryError, StudyHistoryResult, StudyHistoryScope, StudyHistoryToken,
 };
+use aexus_core::models::CommentBlockKind;
 use aexus_core::AexusDatabase;
 use serde::Serialize;
 use tauri::State;
@@ -83,6 +84,30 @@ pub async fn restore_study_history(
 ) -> HistoryCommandResult<RecordedWorkbookCommit> {
     history_work(state, move |db| {
         db.restore_study_history(&scope, &token, direction, expected_revision)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn append_study_topic_comment_recorded(
+    state: State<'_, AppState>,
+    scope: StudyHistoryScope,
+    expected_revision: i64,
+    topic_id: String,
+    content: String,
+    history_group_id: String,
+    source_card_id: Option<String>,
+) -> HistoryCommandResult<RecordedTopicCommentCommit> {
+    history_work(state, move |db| {
+        db.append_study_topic_comment_recorded(
+            &scope,
+            expected_revision,
+            &topic_id,
+            CommentBlockKind::PlainText,
+            &content,
+            &history_group_id,
+            source_card_id.as_deref(),
+        )
     })
     .await
 }

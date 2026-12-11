@@ -175,7 +175,7 @@
   background: var(--card-elevated);
   color: var(--primary-text);
   font-weight: 600;
-  box-shadow: 0 0.5px 1px #00000010;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 10%);
 }
 .lc-toolbar .lc-status { height: 22px; padding-inline: 8px; gap: 5px; border: 0; box-shadow: none; border-radius: 20px; color: var(--secondary-text); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .lc-status[aria-disabled="true"] { cursor: default; }
@@ -207,13 +207,17 @@
 }
 .lc-menu.lc-right { left: auto; right: 0; }
 .lc-menu.lc-up { top: auto; bottom: calc(100% + 4px); }
+.lc-footer .lc-copied { color: #16A34A; }
+.lc-menu hr { border: 0; border-top: .5px solid var(--divider); margin: 4px 6px; }
 .lc-menu button { width: 100%; display: flex; justify-content: flex-start; padding: 5px 8px; min-height: 26px; height: auto; border: 0; box-shadow: none; text-align: start; font-weight: 450; background: transparent; }
 .lc-menu span, .lc-diagnostics { font-size: 11.5px; overflow-wrap: anywhere; }
-.lc-diagnostics { width: min(240px, 85cqw); padding: 10px; }
+.lc-diagnostics { width: min(290px, 88cqw); padding: 10px; }
 .lc-diagnostics p { line-height: 1.5; margin: 6px 0; }
+.lc-diag-row { display: flex; align-items: flex-start; gap: 6px; }
+.lc-diag-line { flex: none; padding: 1px 5px; border-radius: 4px; background: rgb(245 158 11 / 16%); color: #d97805; font: 600 10.5px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .lc-divider { position: absolute; z-index: 3; top: 0; right: -3px; width: 6px; bottom: 0; cursor: col-resize; touch-action: none; }
-.lc-divider::before { content: ""; position: absolute; inset-block: 0; left: 50%; width: var(--mm-rule-height, var(--hairline, 1px)); background: var(--divider); pointer-events: none; }
-.lc-divider:hover { background: color-mix(in srgb, var(--accent) 38%, transparent); }
+.lc-divider::before { content: ""; position: absolute; inset-block: 0; left: 50%; width: var(--mm-rule-height, var(--hairline, 1px)); background: var(--divider); pointer-events: none; transition: width 110ms ease, background-color 110ms ease, transform 110ms ease; }
+.lc-divider:hover::before, .lc-divider:active::before { width: 2px; transform: translateX(-0.5px); background: var(--accent); }
 .lc-scroll {
   position: relative;
   flex: 1 1 0;
@@ -343,3 +347,8 @@
 }
 
 .mm-workspace .lc-toolbar .lc-status:disabled { opacity: 1; cursor: default; }
+.lc-export-menu { min-width: 228px; }
+.lc-menu-heading { display: block; padding: 4px 10px 2px; font-size: 10.5px; font-weight: 600; color: var(--secondary-text); }
+.lc-menu-row { display: flex; gap: 4px; padding: 3px 8px 6px; flex-wrap: wrap; }
+.lc-menu-row button { flex: 1 0 auto; justify-content: center; height: 24px; padding: 0 7px; border-radius: 5px; font-size: 11px; background: var(--subtle-surface); color: var(--secondary-text); }
+.lc-menu-row button[aria-pressed="true"] { background: var(--selection-fill); color: var(--accent); font-weight: 600; }

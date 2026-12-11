@@ -50,6 +50,7 @@ function renderedStudy(study: StudySet, shell: HTMLElement, stage: HTMLElement, 
 export function useRecordedStudyHost(
   studyID: string, stage: RefObject<HTMLElement | null>, drag: RefObject<unknown>,
   applyRecordedStudy: (study: StudySet) => void,
+  onHistoryAdopted?: () => void,
 ) {
   const mount = useRef<symbol | null>(null);
   const intent = useRef(0);
@@ -121,10 +122,12 @@ export function useRecordedStudyHost(
         });
         if (!published) return false;
         check();
-        return canAdopt() && (study === null || renderedStudy(study, shell, host, graph));
+        const ok = canAdopt() && (study === null || renderedStudy(study, shell, host, graph));
+        if (ok) onHistoryAdopted?.();
+        return ok;
       },
     };
-  }, [studyID, stage, drag, applyRecordedStudy]);
+  }, [studyID, stage, drag, applyRecordedStudy, onHistoryAdopted]);
 
   return { captureRecordedStudyHost, noteIntent, beginPending, studyChangePending };
 }

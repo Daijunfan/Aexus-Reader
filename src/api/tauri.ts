@@ -50,6 +50,30 @@ import type {
   Workbook,
 } from "../types/aexus";
 
+export interface SkeletonPreviewNode {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  depth: number;
+}
+
+export interface SkeletonPreviewEdge {
+  kind: string;
+  depth: number;
+  points: [number, number][];
+}
+
+export interface SkeletonPreview {
+  key: string;
+  minX: number;
+  minY: number;
+  width: number;
+  height: number;
+  nodes: SkeletonPreviewNode[];
+  edges: SkeletonPreviewEdge[];
+}
+
 export interface LibraryPreviewNode {
   id: string;
   parentID: string | null;
@@ -187,6 +211,8 @@ export const api = {
   }),
   deleteDocument: (id: string, permanent = false) =>
     invoke<void>("delete_document", { id, permanent }),
+  emptyTrash: () =>
+    invoke<{ deletedDocumentIds: string[]; deletedStudySetIds: string[]; failedCount: number; firstFailure?: string | null }>("empty_trash"),
 
   listFolders: () => invoke<CategoryFolder[]>("list_folders"),
   createFolder: (name: string, parentId?: string | null) =>
@@ -210,6 +236,11 @@ export const api = {
   updateStudySet: (study: StudySet) => invoke<StudySet>("update_study_set", { study }),
   deleteStudySet: (id: string, permanent = false) =>
     invoke<void>("delete_study_set", { id, permanent }),
+  appendStudyTopicComment: (studySetId: string, topicId: string, content: string, sourceCardId?: string | null) =>
+    invoke<{ status: "added" | "duplicate"; nodeId: string; excerptId?: string | null }>(
+      "append_study_topic_comment",
+      { studySetId, topicId, content, sourceCardId: sourceCardId ?? null },
+    ),
 
   renderPdfPage: (documentId: string, pageIndex: number, scale: number, theme: ThemePreset, background = false) =>
     invoke<PdfRenderedTile>("render_pdf_page", { documentId, pageIndex, scale, theme, background }),
@@ -329,6 +360,8 @@ export const api = {
   rateFlashcard: (cardId: string, rating: number, durationMs?: number) =>
     invoke<ReviewSchedulePreview>("rate_flashcard", { cardId, rating, durationMs: durationMs ?? null }),
   deleteReviewCard: (cardId:string,expected:FlashcardEditSnapshot) => invoke<void>("delete_review_card",{cardId,expected}),
+  setFlashcardDueDate: (cardId: string, dueDate: number) =>
+    invoke<Flashcard>("set_flashcard_due_date", { cardId, dueDate }),
   patchFlashcardText: (cardId: string, expected: FlashcardTextPatch, changes: FlashcardTextPatch) =>
     invoke<Flashcard>("patch_flashcard_text", { cardId, expected, changes }),
   getReviewStats: (studySetId?: string | null) =>
@@ -396,6 +429,7 @@ export const api = {
     options: AnkiStudyExportOptions = {},
   ) => invoke<string>("export_open_package", { studySetId, filePath, includeDocuments, options }),
 
+  getSkeletonPreviews: () => invoke<SkeletonPreview[]>("get_skeleton_previews"),
   getSetting: (key: string) => invoke<string | null>("get_setting", { key }),
   setSetting: (key: string, value: string) => invoke<string>("set_setting", { key, value }),
   readMediaBase64: (path: string) => invoke<string>("read_media_base64", { path }),

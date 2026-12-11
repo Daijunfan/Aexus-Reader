@@ -206,6 +206,7 @@ export async function studyScene(c:SceneContext) {
   if(scene==="export-page-selection-thumbnails") {
     if(doc.format!=="pdf")throw new Error("Export page selection requires a PDF");
     const menu=await studyPopup(c,["更多","More"]);
+    await c.click(["导出学习集","Export study set"],menu);
     await c.click(["带批注 PDF (.pdf)","Annotated PDF (.pdf)"],menu);
     const exportDialog=await c.region("exportConfiguration","dialog.doc-pdf-export[open]");
     await c.click(["选择页面…","Select pages…"],exportDialog);
@@ -216,7 +217,7 @@ export async function studyScene(c:SceneContext) {
     },"decoded and selected export page thumbnails");
   }
   const panels:Record<string,[string[],string]>={
-    "workspace-split-layout-panel":[["分栏布局","Split layout"],".study-option"],
+    "workspace-split-layout-panel":[["分栏布局","Split layout"],".sp-split-card, .study-option"],
     "study-quick-manage-panel":[[study.title],"form input"],
     "study-attach-documents-panel":[["关联文档","Attach document"],"input[type=search]"],
     "document-list-panel":[["切换文档","Switch document"],".study-document-select"],

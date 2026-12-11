@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { BookOpen, Brain, ChevronDown, FileText, MessageSquare, Minimize2, MoreHorizontal, Network, RefreshCw } from "lucide-react";
+import { BookOpen, Brain, ChevronDown, FileText, MessageSquare, Minimize2, Network, RefreshCw } from "lucide-react";
 import { useText } from "../../store/i18n";
 import { useAexusFields } from "../../store/useAexusStore";
 import type { AexusDocument, ReaderToolMode } from "../../types/aexus";
@@ -53,7 +53,7 @@ export function ReaderImmersiveChrome({ documents, document, actions, tool, supp
       actions.setPenOpen(next === "writing");
     } catch (error) {store.showToast(String(error));}
   };
-  const showMenu = (event: React.MouseEvent<HTMLButtonElement>, items: ActionItem[]) => setMenu({anchor: event.currentTarget.getBoundingClientRect(), items});
+  const showMenu = (event: React.MouseEvent<HTMLButtonElement>, items: ActionItem[]) => setMenu({anchor: event.type === "contextmenu" ? new DOMRect(event.clientX, event.clientY, 0, 0) : event.currentTarget.getBoundingClientRect(), items});
   const button = (label: string, id: string, glyph: ReactNode, run: () => void, selected = false, disabled = false, cls = "") =>
     <button type="button" className={cls} aria-label={label} title={label} data-control-id={id} aria-pressed={selected} disabled={disabled} onClick={run}>{glyph}</button>;
   const divider = <span className="reader-immersive-divider" aria-hidden="true"/>;
@@ -93,7 +93,7 @@ export function ReaderImmersiveChrome({ documents, document, actions, tool, supp
         </>}
         {mode==="recall" && <>{button(t("重新遮挡已揭示的摘录", "Mask revealed excerpts again"), "document.immersive.recall.reset", <RefreshCw size={20}/>, actions.resetRecall)}{themeButton}</>}
       </>}
-      {button(collapsed?t("展开沉浸工具栏", "Expand immersive toolbar"):t("收起沉浸工具栏", "Collapse immersive toolbar"), "document.immersive.tools.collapse", <MoreHorizontal size={20}/>, ()=>setCollapsed(v=>!v))}
+      {button(collapsed?t("展开沉浸工具栏", "Expand immersive toolbar"):t("收起沉浸工具栏", "Collapse immersive toolbar"), "document.immersive.tools.collapse", <ReaderGlyph kind="ellipsis" size={20}/>, ()=>setCollapsed(v=>!v))}
     </div>
     {menu && <ActionMenu anchor={menu.anchor} items={menu.items} close={closeMenu}/>}
   </>;

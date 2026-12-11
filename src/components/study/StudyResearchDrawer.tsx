@@ -2,14 +2,15 @@ import { updateResearchStatus } from "../reader/readerControlStatus";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ResearchWebHost, type ResearchAddress, type ResearchWebController } from "./ResearchWebHost";
-import { ArrowLeft, ArrowRight, BookOpen, Check, ExternalLink, FileText, Globe, Lock, Search, Unlock, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, Check, ExternalLink, FileText, Globe, Lock, Unlock } from "lucide-react";
+import { ReaderGlyph } from "../common/ReaderGlyph";
 import { api } from "../../api/tauri";
 import { useLiveCommands } from "../../store/liveCommands";
 import { browserCommand } from "./ResearchBrowserCommands";
 export { runResearchBrowser } from "./ResearchBrowserCommands";
 import { useText } from "../../store/i18n";
 import { useAexusFields } from "../../store/useAexusStore";
-import type { AexusDocument, Excerpt, Flashcard, SearchHit, StudySet } from "../../types/aexus";
+import type { AexusDocument, Excerpt, Flashcard, SearchHit, StudySet, Topic } from "../../types/aexus";
 import "./StudyResearchDrawer.css";
 
 interface Props {
@@ -18,7 +19,12 @@ interface Props {
   excerpts: Excerpt[];
   activeDocumentId: string | null;
   focusedTitle?: string | null;
+  focusedTopicId?: string | null;
+  focusedTopic?: Topic | null;
   request?: {id:string;text:string} | null;
+  refreshKey?: number;
+  canAddToCard?: boolean;
+  onAddDefinitionToCard?: (term: string, definition: string, sourceCardId?: string | null) => void;
   onJump: (docId: string, page: number, excerptId?: string) => void;
   onClose: () => void;
 }
@@ -68,7 +74,60 @@ function readHistory(key:string):LookupHistory {
   return {terms:[],index:-1,text:""};
 }
 
-export function StudyResearchDrawer({study, documents, excerpts, activeDocumentId, focusedTitle, request, onJump, onClose}: Props) {
+function collectTopicIdentities(topic: Topic | null | undefined, focusedTopicId?: string | null) {
+  const nodeIds = new Set<string>();
+  const excerptIds = new Set<string>();
+  if (focusedTopicId) nodeIds.add(focusedTopicId);
+  if (!topic) return { nodeIds, excerptIds };
+  if (topic.id) nodeIds.add(topic.id);
+  if (typeof topic.foreignID === "string" && topic.foreignID) nodeIds.add(topic.foreignID);
+  const extras = topic.extras ?? {};
+  const legacy = extras["aexus.margin.legacyNodeID"];
+  if (typeof legacy === "string" && legacy) nodeIds.add(legacy);
+  const mergedTopics = extras["aexusMergedTopics"];
+  if (Array.isArray(mergedTopics)) {
+    for (const entry of mergedTopics) {
+      if (!entry || typeof entry !== "object") continue;
+      const obj = entry as Record<string, unknown>;
+      if (typeof obj.id === "string" && obj.id) nodeIds.add(obj.id);
+      if (typeof obj.foreignID === "string" && obj.foreignID) nodeIds.add(obj.foreignID);
+      const ex = obj.extras as Record<string, unknown> | undefined;
+      if (typeof ex?.["aexus.margin.legacyNodeID"] === "string" && ex["aexus.margin.legacyNodeID"]) {
+        nodeIds.add(ex["aexus.margin.legacyNodeID"]);
+      }
+    }
+  }
+  for (const key of ["aexus.margin.excerptID", "aexusExcerptID", "excerptID"]) {
+    const val = extras[key];
+    if (typeof val === "string" && val) excerptIds.add(val);
+  }
+  const details = extras["aexus.margin.nodeDetails"];
+  if (details && typeof details === "object") {
+    const d = details as Record<string, unknown>;
+    if (typeof d.excerptID === "string" && d.excerptID) excerptIds.add(d.excerptID);
+    if (Array.isArray(d.mergedExcerptIDs)) {
+      for (const id of d.mergedExcerptIDs) if (typeof id === "string" && id) excerptIds.add(id);
+    }
+  }
+  for (const key of ["mergedExcerptIDs", "aexus.margin.excerptIDs", "aexusMergedExcerptIDs"]) {
+    const arr = extras[key];
+    if (Array.isArray(arr)) {
+      for (const id of arr) if (typeof id === "string" && id) excerptIds.add(id);
+    }
+  }
+  const sources = extras["aexusSources"];
+  if (Array.isArray(sources)) {
+    for (const entry of sources) {
+      if (entry && typeof entry === "object") {
+        const id = (entry as Record<string, unknown>).excerptID;
+        if (typeof id === "string" && id) excerptIds.add(id);
+      }
+    }
+  }
+  return { nodeIds, excerptIds };
+}
+
+export function StudyResearchDrawer({study, documents, excerpts, activeDocumentId, focusedTitle, focusedTopicId, focusedTopic, request, refreshKey, canAddToCard, onAddDefinitionToCard, onJump, onClose}: Props) {
   const t = useText();
   const { settings, setSetting, dbPath } = useAexusFields("settings", "setSetting", "dbPath");
   const historyKey="aexus.research.history."+dbPath;
@@ -151,14 +210,14 @@ export function StudyResearchDrawer({study, documents, excerpts, activeDocumentI
       }).catch(err => { if (live) setResult({ query, rows: [], error: String(err) }); });
     }, 220);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [query, composition, tab, retry]);
+  }, [query, composition, tab, retry, refreshKey]);
   useEffect(() => {
     if (tab !== "dictionary" || !study) return;
     let live = true; setDefinitionError(""); setDefinitions(null);
     api.listFlashcards(study.id).then(rows => { if (live) setDefinitions(rows); })
       .catch(err => { if (live) setDefinitionError(String(err)); });
     return () => { live = false; };
-  }, [tab, study?.id, retry]);
+  }, [tab, study?.id, retry, refreshKey]);
 
   function remember(terms:string[],index:number,text:string) {
     setHistory(terms);setCursor(index);
@@ -242,12 +301,12 @@ export function StudyResearchDrawer({study, documents, excerpts, activeDocumentI
   const terms = (definitions ?? []).filter(c => query && c.backContent.trim() && [c.frontTitle, c.frontPrompt, ...c.tags].some(v => v.toLocaleLowerCase().includes(query.toLocaleLowerCase())));
   const hitKinds:Record<string,string> = {documentPage:t("文档","Document"),ocrText:"OCR", excerpt:t("摘录","Excerpt"), mindMapNode:t("主题","Topic"), flashcard:t("卡片","Card"), comment:t("批注","Comment")};
   return <aside ref={drawer} className="study-research" data-browser-owner={study?.id ?? activeDocumentId ?? ""} data-browser-document={activeDocumentId ?? ""} data-research-request={appliedRequestId} aria-label={t("研究","Research")}>
-    <header><BookOpen size={15}/><strong>{t("研究","Research")}</strong><button onClick={onClose} aria-label={t("关闭研究","Close research")} title={t("关闭研究","Close research")}><X size={15}/></button></header>
+    <header><strong>{t("研究","Research")}</strong><button onClick={onClose} aria-label={t("关闭研究","Close research")} title={t("关闭研究","Close research")}><ReaderGlyph kind="close" size={12}/></button></header>
     <form onSubmit={e => { e.preventDefault(); if (composition) return; if (tab === "browser") void launch(); else { storeTerm(); setRetry(v => v+1); } }}>
-      <label><Search size={14}/><textarea ref={input} className="study-research-query" rows={value.includes("\n") ? 3 : 1} value={value} placeholder={t("搜索词条…","Search a term…")} aria-label={t("搜索词条","Search term")}
+      <label><ReaderGlyph kind="search" size={13}/><textarea ref={input} className="study-research-query" rows={value.includes("\n") ? 3 : 1} value={value} placeholder={t("搜索词条…","Search a term…")} aria-label={t("搜索词条","Search term")}
         onKeyDown={e=>{if(e.key==="Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode!==229){e.preventDefault(); e.currentTarget.form?.requestSubmit();}}}
-        onChange={e => setValue(e.target.value)} onCompositionStart={() => setComposition(true)} onCompositionEnd={() => setComposition(false)} /></label>
-      <button type="submit" disabled={!query} title={t("搜索","Search")} aria-label={t("搜索","Search")}><Search size={15}/></button>
+        onChange={e => setValue(e.target.value)} onCompositionStart={() => setComposition(true)} onCompositionEnd={() => setComposition(false)} />{value && <button type="button" className="research-clear" aria-label={t("清除搜索词","Clear query")} onClick={()=>setValue("")}><ReaderGlyph kind="close" size={10}/></button>}</label>
+      <button type="submit" disabled={!query} title={t("搜索","Search")} aria-label={t("搜索","Search")}><ReaderGlyph kind="search" size={15}/></button>
     </form>
     <nav aria-label={t("研究工具","Research tools")}>{([["links","关联内容","References"],["dictionary","词典","Dictionary"],["browser","浏览器","Browser"]] as const).map(([id,zh,en]) =>
       <button key={id} aria-pressed={tab===id} onClick={() => {setTab(id);setEngineDraft(null);setError("");}}>{t(zh,en)}</button>)}</nav>
@@ -273,15 +332,32 @@ export function StudyResearchDrawer({study, documents, excerpts, activeDocumentI
         <h3>{t("本机词典","Local dictionary")}</h3>
         {!query ? <p>{t("输入要查询的词条。","Enter a term.")}</p> : dictionary?.term !== query ? <p role="status">{t("正在查询词典…","Looking up…")}</p>
           : dictionary.error ? <p role="alert">{dictionary.error} <button onClick={()=>setRetry(v=>v+1)}>{t("重试","Retry")}</button></p>
-          : dictionary.definition ? <article><strong>{query}</strong><p>{dictionary.definition}</p></article>
+          : dictionary.definition ? <article><strong>{query}</strong><p>{dictionary.definition}</p>
+            {onAddDefinitionToCard && <button type="button" disabled={!canAddToCard} onClick={() => onAddDefinitionToCard(query, dictionary.definition!)}>{t("添加到当前卡片批注", "Add to current card notes")}</button>}
+          </article>
           : <p title={dictionary.error}>{dictionary.available ? t("本机词典未收录此词","No definition found on this device") : t("此设备未提供本机词典","Local dictionary service unavailable")}</p>}
         {study && <><h3>{t("学习集中的释义","Definitions in study cards")}</h3>
         {definitionError ? <p role="alert">{definitionError} <button onClick={() => setRetry(v => v+1)}>{t("重试","Retry")}</button></p>
           : !definitions ? <p role="status">{t("正在读取卡片…","Loading cards…")}</p>
             : !query ? <p>{t("输入要查询的词条。","Enter a term.")}</p>
               : !terms.length && <p>{t("没有匹配的卡片释义。","No matching definitions in this study set.")}</p>}
-        {terms.map(card => <article key={card.id}><strong>{card.frontTitle || card.frontPrompt}</strong><p>{card.backContent}</p>
-          {card.documentID && docs.has(card.documentID) && <button onClick={() => jump(card.documentID!,card.pageIndex ?? 0,card.sourceExcerptID ?? undefined)}>{t("查看原文","Open source")}</button>}</article>)}</>}
+        {(() => {
+          const { nodeIds, excerptIds } = collectTopicIdentities(focusedTopic, focusedTopicId);
+          return terms.map(card => {
+            const isSelfCard = Boolean(
+              (card.sourceNodeID && nodeIds.has(card.sourceNodeID)) ||
+              (card.sourceExcerptID && (
+                excerptIds.has(card.sourceExcerptID) ||
+                excerpts.some(ex => ex.id === card.sourceExcerptID && ex.linkedNodeID != null && nodeIds.has(ex.linkedNodeID))
+              ))
+            );
+            return <article key={card.id}><strong>{card.frontTitle || card.frontPrompt}</strong><p>{card.backContent}</p>
+              <div className="research-card-actions">
+                {card.documentID && docs.has(card.documentID) && <button onClick={() => jump(card.documentID!,card.pageIndex ?? 0,card.sourceExcerptID ?? undefined)}>{t("查看原文","Open source")}</button>}
+                {onAddDefinitionToCard && <button type="button" disabled={!canAddToCard || isSelfCard} title={isSelfCard ? t("已是当前卡片自身内容", "Already part of the current card") : undefined} onClick={() => onAddDefinitionToCard(card.frontTitle || query, card.backContent, card.id)}>{isSelfCard ? t("当前卡片", "Current card") : t("添加到当前卡片批注", "Add to current card notes")}</button>}
+              </div></article>;
+          });
+        })()}</>}
         <button disabled={!query} onClick={() => launch(true)}><ExternalLink size={14}/>{t("在浏览器查词","Look up in browser")}</button>
       </>}
       {tab === "browser" && <>

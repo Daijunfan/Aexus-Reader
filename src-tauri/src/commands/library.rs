@@ -120,6 +120,13 @@ pub async fn delete_document(
 }
 
 #[tauri::command]
+pub async fn empty_trash(
+    state: State<'_, AppState>,
+) -> CmdResult<aexus_core::db::EmptyTrashResult> {
+    db_work(state, |db| db.empty_trash_partial().map_err(map_err)).await
+}
+
+#[tauri::command]
 pub async fn list_folders(state: State<'_, AppState>) -> CmdResult<Vec<CategoryFolder>> {
     db_work(state, move |db| {
         db.list_folders().map_err(map_err)

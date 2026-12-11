@@ -47,6 +47,7 @@ export interface TopicDetailsController {
   /** Present already committed input once the complete details provider is available. */
   present(tab: TopicDetailsTab, boundaryOnly?: boolean, canPresent?: () => boolean): Promise<boolean>;
   open(tab: TopicDetailsTab, boundaryOnly?: boolean): Promise<boolean>;
+  flush(): Promise<boolean>;
   close(): void;
   view: ReactNode;
   readonly tab: TopicDetailsTab | null;
@@ -87,6 +88,7 @@ function chooseSource(state: TopicDetailsOwnerSnapshot, boundaryOnly: boolean): 
 export function useTopicDetails(owner: TopicDetailsOwner): TopicDetailsController {
   const latest = useRef(owner), alive = useRef(true), sequence = useRef(0);
   const requestRef = useRef<DetailsRequest | null>(null);
+  const sheetFlushRef = useRef<(() => Promise<boolean>) | null>(null);
   const [request, setRequest] = useState<DetailsRequest | null>(null);
   useLayoutEffect(() => { latest.current = owner; });
 
@@ -218,15 +220,22 @@ export function useTopicDetails(owner: TopicDetailsOwner): TopicDetailsControlle
     return true;
   }
 
+  async function flush(): Promise<boolean> {
+    if (!requestRef.current) return true;
+    const runner = sheetFlushRef.current;
+    if (!runner) return false;
+    return runner();
+  }
   const visible = request && requestRef.current?.token === request.token ? request : null;
   const DetailsSheet = visible?.provider.TopicDetailsSheet;
   const view = visible && DetailsSheet ? <DetailsSheet key={visible.token} source={visible.source}
     initialTab={visible.initialTab} workbook={owner.read().book}
     onApply={draft => apply(visible, draft)} onClose={() => closeRequest(visible)}
-    onTabChange={tab => changeTab(visible, tab)}/> : null;
+    onTabChange={tab => changeTab(visible, tab)}
+    registerFlush={fn => { sheetFlushRef.current = fn; }}/> : null;
 
   return {
-    present, open, close, view,
+    present, open, flush, close, view,
     get tab() { return requestRef.current?.tab ?? null; },
     get source() { return requestRef.current?.source ?? null; },
   };

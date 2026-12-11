@@ -1,4 +1,5 @@
-import { Pencil } from "lucide-react";
+import { Pencil, Star, Trash2 } from "lucide-react";
+import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/nativeContextMenu";
 import { HIGHLIGHT_PALETTE, type AexusDocument, type Flashcard, type ReviewLog } from "../../types/aexus";
 import { RichText, type Translate } from "./ReviewContent";
 import { questionModes } from "./ReviewQueueState";
@@ -17,27 +18,74 @@ export function tabLabel(tab:ReviewTab,t:Translate) {
   }
 }
 
-export function ReviewWorkbench({opt,patch,cards,all,card,studyId,select,flip,back,t,revision,logs,deckControls,onEdit}:{
+export function ReviewWorkbench({opt,patch,cards,all,card,studyId,select,flip,back,t,revision,logs,deckControls,onEdit,onReviewNow,onBatchStar,onBatchDelete,onSetDueToday,onOpenSource,onLocateMap}:{
   opt:ReviewOptions;patch:(values:Partial<ReviewOptions>)=>void; cards:Flashcard[];all:Flashcard[];card?:Flashcard;
-  studyId:string|null;select:(id:string)=>void;flip:()=>void;back:boolean;t:Translate;revision:number;logs:ReviewLog[];deckControls:DeckHomeControls;onEdit:(card:Flashcard)=>void;
+  studyId:string|null;select:(id:string)=>void;flip:()=>void;back:boolean;t:Translate;revision:number;logs:ReviewLog[];deckControls:DeckHomeControls;
+  onEdit:(card:Flashcard)=>void;
+  onReviewNow?:(card:Flashcard)=>void;
+  onBatchStar?:(ids:string[], starred:boolean)=>Promise<void>;
+  onBatchDelete?:(ids:string[])=>Promise<void>;
+  onSetDueToday?:(card:Flashcard)=>Promise<void>;
+  onOpenSource?:(card:Flashcard)=>void;
+  onLocateMap?:(card:Flashcard)=>void;
 }){
-  if(opt.tab==="statsHeatmap")return <section className="rv-analytics" data-review-page="statsHeatmap"><Stats key={revision} studyId={studyId} t={t} onSelectDeck={name=>patch({deckName:name,tab:"dueStage"})}/></section>;
+  if(opt.tab==="statsHeatmap")return <section className="rv-analytics" data-review-page="statsHeatmap"><Stats key={revision} studyId={studyId} scopedCards={cards.length < all.length || !!opt.deckName ? cards : undefined} scopedLogs={logs} scopeLabel={opt.deckName || undefined} t={t} onSelectDeck={name=>patch({deckName:name,tab:"dueStage"})}/></section>;
   if(opt.tab==="deckHome")return <ReviewDeckHome cards={all} logs={logs} studyId={studyId} t={t} {...deckControls}/>;
+  const visibleSelected = opt.selectedCardIDs.filter(id => cards.some(c => c.id === id));
+  const openRowMenu = (c: Flashcard) => {
+    if (!canUseNativeContextMenu()) return;
+    void showNativeContextMenu([
+      { kind: "item", id: "review", label: t("立即复习", "Review Now") },
+      { kind: "item", id: "edit", label: t("编辑卡片…", "Edit Card…") },
+      { kind: "item", id: "star", label: c.isStarred ? t("取消星标", "Remove Star") : t("标记星标", "Star Card") },
+      ...(c.documentID ? [{ kind: "item" as const, id: "source", label: t("查看原文", "Open Source") }] : []),
+      ...(c.sourceNodeID && onLocateMap ? [{ kind: "item" as const, id: "locate-map", label: t("在脑图中定位", "Locate in Mind Map") }] : []),
+      { kind: "item", id: "due", label: t("设为今日到期", "Schedule Due Today") },
+      { kind: "separator" },
+      { kind: "item", id: "delete", label: t("从复习移除", "Remove from Review") },
+    ], null).then(res => {
+      if (!res.handled || !res.selectedId) return;
+      if (res.selectedId === "review") onReviewNow?.(c);
+      else if (res.selectedId === "edit") onEdit(c);
+      else if (res.selectedId === "star") void onBatchStar?.([c.id], !c.isStarred);
+      else if (res.selectedId === "source") onOpenSource?.(c);
+      else if (res.selectedId === "locate-map") onLocateMap?.(c);
+      else if (res.selectedId === "due") void onSetDueToday?.(c);
+      else if (res.selectedId === "delete") void onBatchDelete?.([c.id]);
+    });
+  };
   return <section className={"rv-workbench rv-browser"+(opt.compact?" compact":"")} data-review-page="cardBrowser">
     <header><h2>{tabLabel("cardBrowser",t)}</h2><span>{cards.length}</span></header>
     <div className="rv-browser-controls"><input value={opt.search} aria-label={t("搜索卡片","Search cards")} placeholder={t("搜索卡片","Search cards")} onChange={e=>patch({search:e.target.value})}/>
+      <select aria-label={t("排序方式","Sort order")} value={opt.sort} onChange={e=>patch({sort:e.target.value as ReviewOptions["sort"]})}>
+        <option value="due">{t("到期时间","Due date")}</option>
+        <option value="new">{t("最新创建","Newest")}</option>
+        <option value="title">{t("标题","Title")}</option>
+        <option value="difficulty">{t("难度","Difficulty")}</option>
+      </select>
+      <label><input type="checkbox" checked={opt.dueOnly} onChange={e=>patch({dueOnly:e.target.checked})}/>{t("仅待复习","Due only")}</label>
+      <label><input type="checkbox" checked={opt.starredOnly} onChange={e=>patch({starredOnly:e.target.checked})}/>{t("星标","Starred")}</label>
       <label><input type="checkbox" checked={opt.compact} onChange={e=>patch({compact:e.target.checked})}/>{t("单行","Compact")}</label>
       <label><input type="checkbox" checked={opt.multiSelect} onChange={e=>patch({multiSelect:e.target.checked,selectedCardIDs:[]})}/>{t("多选","Multi-select")}</label></div>
-    {opt.multiSelect&&<small>{t("已选","Selected")} {opt.selectedCardIDs.filter(id=>cards.some(c=>c.id===id)).length}</small>}
-    <div className="rv-browser-list">{cards.map(c=><div key={c.id} data-review-browser-card={c.id} className="rv-browser-line">
+    {opt.multiSelect&&<div className="rv-browser-batch">
+      <small>{t("已选","Selected")} {visibleSelected.length}</small>
+      <button type="button" onClick={()=>patch({selectedCardIDs:visibleSelected.length===cards.length?[]:cards.map(c=>c.id)})}>{visibleSelected.length===cards.length&&cards.length>0?t("取消全选","Deselect all"):t("全选当前结果","Select all")}</button>
+      <button type="button" disabled={!visibleSelected.length||deckControls.busy} onClick={()=>void onBatchStar?.(visibleSelected,true)}><Star size={12}/>{t("星标","Star")}</button>
+      <button type="button" disabled={!visibleSelected.length||deckControls.busy} onClick={()=>void onBatchStar?.(visibleSelected,false)}>{t("取消星标","Unstar")}</button>
+      <button type="button" className="rv-danger-btn" disabled={!visibleSelected.length||deckControls.busy} onClick={()=>void onBatchDelete?.(visibleSelected)}><Trash2 size={12}/>{t("移除","Remove")}</button>
+    </div>}
+    <div className="rv-browser-list">{cards.map(c=><div key={c.id} data-review-browser-card={c.id} className="rv-browser-line" onContextMenu={e=>{e.preventDefault();openRowMenu(c);}}>
       {opt.multiSelect&&<input type="checkbox" aria-label={t("选中卡片 ","Select card ")+c.frontTitle} checked={opt.selectedCardIDs.includes(c.id)}
         onChange={e=>patch({selectedCardIDs:e.target.checked?[...opt.selectedCardIDs,c.id]:opt.selectedCardIDs.filter(id=>id!==c.id)})}/>}
-      <button aria-pressed={c.id===card?.id} onClick={()=>select(c.id)}><strong>{c.frontTitle||c.frontPrompt}</strong>
+      <button aria-pressed={c.id===card?.id} onClick={()=>select(c.id)}><strong>{c.isStarred && "★ "}{c.frontTitle||c.frontPrompt}</strong>
         {!opt.compact&&<small>{c.deckName} · {c.frontPrompt||c.backContent}</small>}</button></div>)}
       {!cards.length&&<p>{t("没有符合筛选条件的卡片","No cards match these filters")}</p>}</div>
     {card&&<article className="rv-browser-preview" data-review-browser-preview={card.id} data-review-browser-back={back}><header><strong>{card.frontTitle}</strong>
-      <div className="rv-browser-detail-actions"><button type="button" data-review-edit-card={card.id} aria-haspopup="dialog" disabled={deckControls.busy} onClick={()=>onEdit(card)}><Pencil size={11.5}/>{t("编辑","Edit")}</button>
-        <button type="button" aria-pressed={back} onClick={flip}>{back?t("正面","Show front"):t("背面","Show back")}</button></div></header>
+      <div className="rv-browser-detail-actions">
+        {onReviewNow&&<button type="button" onClick={()=>onReviewNow(card)}>{t("进入复习","Review")}</button>}
+        <button type="button" data-review-edit-card={card.id} aria-haspopup="dialog" disabled={deckControls.busy} onClick={()=>onEdit(card)}><Pencil size={11.5}/>{t("编辑","Edit")}</button>
+        <button type="button" aria-pressed={back} onClick={flip}>{back?t("正面","Show front"):t("背面","Show back")}</button>
+      </div></header>
       <RichText text={back?card.backContent:card.frontPrompt}/></article>}
   </section>;
 }

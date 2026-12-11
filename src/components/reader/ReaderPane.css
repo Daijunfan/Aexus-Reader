@@ -388,12 +388,25 @@
 .ar-reader-scroll:has(.ar-epub-spread)::-webkit-scrollbar { display: none; width: 0; height: 0; }
 
 /* ReaderSideDrawerView: five native glyph segments and a 34 pt navigation rail. */
-.ar-reader-nav{position:relative;background:var(--sidebar-bg);width:min(230.5px,49%);box-sizing:border-box;min-width:0;flex:none;overflow:hidden;border-right:.5px solid var(--divider);display:flex;flex-direction:column}
-.ar-nav-header{height:34px;flex:none;display:flex;align-items:center;padding-inline:8px;background:var(--toolbar-bg)}
+.ar-reader-nav{position:relative;background:var(--card-bg);width:min(230.5px,49%);box-sizing:border-box;min-width:0;flex:none;overflow:hidden;border-right:.5px solid var(--divider);display:flex;flex-direction:column}
+.ar-nav-header{height:34px;flex:none;display:flex;align-items:center;padding-inline:8px;background:var(--toolbar-bg);border-bottom:.5px solid var(--divider)}
 .ar-nav-tabs{height:26px;padding:2px;box-sizing:border-box;display:flex;align-items:stretch;flex:1;gap:0;border-radius:6.5px;background:var(--segmented-track)}
 .ar-reader .ar-nav-tabs button{position:relative;flex:1;min-width:0;padding:0;border-radius:5px;color:var(--secondary-text)}
 .ar-reader .ar-nav-tabs button+button::before{content:"";position:absolute;left:-.25px;top:5px;width:.5px;height:12px;background:var(--divider)}
-.ar-reader .ar-nav-tabs button[aria-selected="true"]{color:var(--primary-text);background:var(--segmented-thumb);box-shadow:0 1px 2px #0000001a}
+.ar-reader .ar-nav-tabs button[aria-selected="true"]{color:var(--primary-text);background:var(--segmented-thumb);box-shadow:0 1px 4px rgb(0 0 0 / 10%)}
+.ar-nav-colors{display:flex;align-items:center;gap:5px;padding:6px 8px;border-bottom:.5px solid color-mix(in srgb,var(--divider) 75%,transparent);overflow-x:auto;scrollbar-width:none;flex:none}
+.ar-nav-colors::-webkit-scrollbar{display:none}
+.ar-reader .ar-nav-color-all{flex:none;height:20px;padding:0 7px;border-radius:999px;font-size:10.5px;color:var(--secondary-text);background:var(--subtle-surface)}
+.ar-reader .ar-nav-color-all[aria-pressed="true"]{background:var(--selection-fill);color:var(--accent);font-weight:600}
+.ar-reader .ar-nav-color-dot{flex:none;width:18px;height:18px;padding:0;border-radius:50%;display:inline-grid;place-items:center}
+.ar-nav-color-dot i{width:12px;height:12px;border-radius:50%;border:.5px solid rgb(0 0 0 / 16%)}
+.ar-reader .ar-nav-color-dot[aria-pressed="true"] i{box-shadow:0 0 0 1.5px var(--card-bg),0 0 0 3px var(--accent)}
+.ar-reader .ar-nav-excerpt-row{position:relative;display:flex;align-items:flex-start;gap:8px;width:100%;padding:7px 8px;border-radius:6px;text-align:left}
+.ar-nav-excerpt-bar{flex:none;width:3px;align-self:stretch;min-height:16px;border-radius:2px}
+.ar-nav-excerpt-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.ar-nav-excerpt-body b{font-size:12px;font-weight:450;line-height:1.38;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal}
+.ar-nav-excerpt-body em{font-size:10.5px;font-style:normal;color:var(--muted-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ar-nav-excerpt-meta{flex:none;display:inline-flex;align-items:center;gap:4px;color:var(--muted-text);font-size:10.5px;font-variant-numeric:tabular-nums}
 .ar-nav-search{padding:8px;border-bottom:.5px solid color-mix(in srgb,var(--divider) 75%,transparent);flex:none}
 .ar-nav-search label{height:25px;display:flex;align-items:center;gap:6px;padding-inline:8px;background:var(--subtle-surface);border-radius:5px;color:var(--muted-text)}
 .ar-reader .ar-nav-search input[type="search"]{width:100%;min-width:0;padding:0;border:0;background:transparent;border-radius:0;font-size:11.5px;font-weight:500;line-height:16px;outline-offset:2px}

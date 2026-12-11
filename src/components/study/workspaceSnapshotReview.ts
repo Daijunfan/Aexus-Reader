@@ -116,8 +116,11 @@ export async function reviewScene(c:SceneContext) {
         studySetID,nodeID:editCard.id,isPresented:true}}));
       await c.wait(()=>c.element("[data-review-surface=edit] form")?.dataset.cardId===editCard.id,"chosen flashcard editor");
     }else if(key==="deck") (await c.region("reviewDeckSelector",".rv-deck")).click();
+    else if(key==="settings") (await c.region("reviewSettingsTrigger",'[data-review-anchor="settings"]')).click();
     else {
-      if(["settings","generate","newCard","rename","export"].includes(key)) await c.click(["复习选项","Review options"]);
+      if(["generate","newCard","rename","export"].includes(key)) {
+        (await c.region("reviewSettingsTrigger",'[data-review-anchor="settings"]')).click();
+      }
       await c.click(labels);
     }
     if(key==="export") {

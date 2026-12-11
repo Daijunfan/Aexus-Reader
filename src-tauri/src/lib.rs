@@ -18,6 +18,7 @@ mod window_chrome_layout;
 mod presentation;
 mod menu_context;
 mod native_menu;
+mod native_context_menu;
 
 use aexus_core::showcase::seed_demo_workspace_if_empty;
 use aexus_core::AexusDatabase;
@@ -37,6 +38,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
     let hidden = mode.hidden;
     let handler: Box<dyn Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             menu_context::set_menu_context,
+            native_context_menu::popup_native_context_menu,
             system_accent::get_system_accent_color,
             research::research_web,
             research::research_dictionary,
@@ -61,6 +63,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::reader::get_bookmark_note,
             commands::reader::set_bookmark_note,
             commands::library::delete_document,
+            commands::library::empty_trash,
             commands::library::list_folders,
             commands::library::create_folder,
             commands::library::rename_folder,
@@ -71,6 +74,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             presentation::acknowledge_control,
             commands::review::patch_flashcard_text,
             commands::review::delete_review_card,
+            commands::review::set_flashcard_due_date,
             commands::review::reset_review_deck,
             commands::review::delete_review_deck,
             commands::mindmap::encode_mindmap_file,
@@ -85,6 +89,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::study::apply_study_document_selection,
             commands::study::update_study_set,
             commands::study::delete_study_set,
+            commands::study::append_study_topic_comment,
             commands::reader::render_pdf_page,
             commands::reader::get_pdf_text_spans,
             commands::reader::get_document_search_index,
@@ -129,7 +134,9 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::study_history::close_study_history,
             commands::study_history::save_study_workbook_recorded,
             commands::study_history::restore_study_history,
+            commands::study_history::append_study_topic_comment_recorded,
             commands::mindmap::compute_mindmap_layout,
+            commands::mindmap::get_skeleton_previews,
             commands::inspector_colors::inspector_automatic_colors,
             commands::mindmap::serialize_mindmap_code,
             commands::mindmap::parse_mindmap_code,
@@ -204,6 +211,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::reader::read_media_base64,
         ]);
     builder.manage(mode).manage(menu_context::MenuContext::default())
+        .manage(native_context_menu::NativeContextMenuState::default())
         .manage(commands::toc_edit::TocEditSessions::default())
         .manage(fold_export::FoldExportJobs::default())
         .manage(system_accent::SystemAccentObservers::default())
@@ -335,6 +343,11 @@ fn routed_builder(
         })
         .on_menu_event(|app, event| {
             let id: &str = event.id().as_ref();
+            if let Some(ctx_state) = app.try_state::<native_context_menu::NativeContextMenuState>() {
+                if ctx_state.try_handle_menu_event(id) {
+                    return;
+                }
+            }
             if id == "window.minimize" {
                 if let Some(window) = app.webview_windows().into_values().find(|w| w.is_focused().unwrap_or(false)) {
                     if let Err(error) = window.minimize() { eprintln!("Could not minimize window: {error}"); }

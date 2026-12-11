@@ -12,6 +12,7 @@ import { afterPdfPaint } from "./pdfPresentation";
 import { pdfPageSource, type PdfSelectionLines } from "./pdfSelectionLines";
 import { useText } from "../../store/i18n";
 import { api } from "../../api/tauri";
+import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/nativeContextMenu";
 import { useAexusStore } from "../../store/useAexusStore";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { isDarkTheme } from "../../types/themePresets";
@@ -34,9 +35,12 @@ interface PageProps {
   estimatedPdfAspect?:number;
   activePdfPage?:boolean;
   epubSpread?:boolean;textMargin?:boolean;pageMargin?:ExcerptPageMargin;contentGeneration?:number; doc: AexusDocument; index: number; study: string; tool: ReaderToolMode; color: number; penWidth: number;
-  annotations: PageAnnotation[]; excerpts: Excerpt[]; activeExcerpt?: string; layerId?: string;
+  annotations: PageAnnotation[]; excerpts: Excerpt[]; activeExcerpt?: string; layerId?: string; referenceLayerId?: string | null; bindsTextboxes?: boolean;
   notes: PdfExtendedNote[]; onEditNote:(note:PdfExtendedNote)=>void;
+  onDeleteNote?:(note:PdfExtendedNote)=>void;
   onPick: (item: Excerpt) => void; onDraft: (draft: ExcerptDraft, token: ReaderSelectionToken) => void;
+  onDeleteExcerpt?: (item: Excerpt) => void;
+  onOpenCard?: (item: Excerpt) => void;
   onTextbox: (value:PageAnnotation)=>void; onInk: (value: PageAnnotation) => void; onErase: (id: string) => void;
   onNote: (page: number, anchorY: number,anchorX:number) => void;
   onError: (error: unknown) => void;
@@ -205,6 +209,12 @@ export function ReaderPage(props: PageProps) {
       draftSink.current({...selected,rects,page:index,kind:"text"},beginSelection());
     }
   }
+  const activeLayer = props.layerId ?? "default";
+  const isEditableAnnotation = (a: PageAnnotation) => {
+    // Match Swift AexusReaderInkLayers.swift:28-31: unbound textboxes are always editable; other marks only on active layer.
+    const layer = a.inkLayerID ?? (a.kind === "textbox" ? null : "default");
+    return layer === null || layer === activeLayer;
+  };
   function start(e:Pointer<HTMLDivElement>) {
     if (e.button!==0 || !e.isPrimary) return;
     const selection=beginSelection();
@@ -212,10 +222,10 @@ export function ReaderPage(props: PageProps) {
     if (raster && !image.current?.naturalWidth) return;
     const box=e.currentTarget.getBoundingClientRect();
     const p=atPointer(e.clientX,e.clientY,box);
-    if(tool==="textbox"){const hit=[...projectedInk].reverse().find(a=>{if(a.kind!=="textbox")return false;const r=pageRect(a.rect,w,h,displayToPage);return p.x>=r.x&&p.y>=r.y&&p.x<=r.x+r.width&&p.y<=r.y+r.height;});if(hit){props.onTextbox(props.annotations.find(a=>a.id===hit.id)??hit);return;}}
+    if(tool==="textbox"){const hit=[...projectedInk].reverse().find(a=>{if(a.kind!=="textbox"||!isEditableAnnotation(a))return false;const r=pageRect(a.rect,w,h,displayToPage);return p.x>=r.x&&p.y>=r.y&&p.x<=r.x+r.width&&p.y<=r.y+r.height;});if(hit){props.onTextbox(props.annotations.find(a=>a.id===hit.id)??hit);return;}}
     if(tool==="extendNote"){props.onNote(index,p.y,p.x);return;}
     if(tool==="eraser"){
-      const hit=nearestInk(projectedInk,p,box,w,h,displayToPage);
+      const hit=nearestInk(projectedInk.filter(isEditableAnnotation),p,box,w,h,displayToPage);
       if(hit) props.onErase(hit.id);
       return;
     }
@@ -260,9 +270,10 @@ export function ReaderPage(props: PageProps) {
     if(g.tool==="hand")return;
     const p=atPointer(e.clientX,e.clientY,e.currentTarget.getBoundingClientRect());
     const last=g.points[g.points.length-1],points=last.x===p.x&&last.y===p.y?g.points:[...g.points,p];let rect=bounds(points);
-    const base={id:crypto.randomUUID(),documentID:doc.id,studySetID:props.study,pageIndex:index,createdAt:Date.now(),colorIndex:props.color,lineWidth:props.penWidth,opacity,inkLayerID:props.layerId??null};
+    const strokeLayerID = activeLayer === "default" ? null : activeLayer;
+    const base={id:crypto.randomUUID(),documentID:doc.id,studySetID:props.study,pageIndex:index,createdAt:Date.now(),colorIndex:props.color,lineWidth:props.penWidth,opacity,inkLayerID:strokeLayerID};
     if(g.tool==="shapeRect"||g.tool==="shapeArrow"){if(Math.hypot(rect.width*size.w,rect.height*size.h)>=8)writeMark({...base,kind:g.tool==="shapeRect"?"rect":"arrow",points:[g.points[0],p],rect});return;}
-    if(g.tool==="textbox"){if(rect.width*size.w<24||rect.height*size.h<18)rect={x:g.points[0].x,y:Math.max(0,g.points[0].y-16/size.h),width:Math.min(1,168/size.w),height:Math.min(1,34/size.h),isNormalized:true};rect.x=Math.min(1-rect.width,rect.x);rect.y=Math.min(1-rect.height,rect.y);writeMark({...base,kind:"textbox",points:[],rect,textContent:""},true);return;}
+    if(g.tool==="textbox"){if(rect.width*size.w<24||rect.height*size.h<18)rect={x:g.points[0].x,y:Math.max(0,g.points[0].y-16/size.h),width:Math.min(1,168/size.w),height:Math.min(1,34/size.h),isNormalized:true};rect.x=Math.min(1-rect.width,rect.x);rect.y=Math.min(1-rect.height,rect.y);writeMark({...base,kind:"textbox",inkLayerID:props.bindsTextboxes?activeLayer:null,points:[],rect,textContent:""},true);return;}
     if(expand&&g.tool==="rectExcerpt"){const lines=spans.filter(s=>s.x<=rect.x+rect.width && s.x+s.width>=rect.x && s.y<=rect.y+rect.height && s.y+s.height>=rect.y);if(lines.length){const left=Math.min(rect.x,...lines.map(s=>s.x)),right=Math.max(rect.x+rect.width,...lines.map(s=>s.x+s.width));rect={...rect,x:left,width:right-left};}}
     if(g.tool==="pen"||g.tool==="highlighter"){
       writeMark({...base,kind:g.tool==="pen"?"inkPen":"highlighterStroke",points,rect,opacity:g.tool==="pen"?opacity:0.36});
@@ -306,8 +317,120 @@ export function ReaderPage(props: PageProps) {
     }
     return spans.map((span,index)=><span key={index} style={textStyle(span)}>{span.text}</span>);
   }, [spans,displayToPage,size.w,size.h]);
+  function openExcerptContextMenu(ex: Excerpt) {
+    void showNativeContextMenu([
+      { kind: "item", id: "edit", label: t("打开摘录菜单", "Open Excerpt Menu") },
+      ...(ex.text || ex.ocrText ? [{ kind: "item" as const, id: "copy", label: t("复制摘录文本", "Copy Excerpt Text") }] : []),
+      ...(ex.linkedNodeID && props.onOpenCard ? [{ kind: "item" as const, id: "card", label: t("在脑图中定位卡片", "Locate Card in Mind Map") }] : []),
+      ...(props.onDeleteExcerpt ? [{ kind: "separator" as const }, { kind: "item" as const, id: "delete", label: t("删除摘录", "Delete Excerpt") }] : []),
+    ], null).then(res => {
+      if (!res.handled || !res.selectedId) return;
+      if (res.selectedId === "edit") props.onPick(ex);
+      else if (res.selectedId === "copy") void navigator.clipboard?.writeText(ex.text || ex.ocrText || "");
+      else if (res.selectedId === "card") props.onOpenCard?.(ex);
+      else if (res.selectedId === "delete") props.onDeleteExcerpt?.(ex);
+    });
+  }
+  function handlePageContextMenu(e: React.MouseEvent<HTMLDivElement>) {
+    if (!canUseNativeContextMenu()) return;
+    const el = paper.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const p = { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+    // Match Swift ReaderInkAndSelectionCanvas.swift:872 hit-test priority:
+    // 1. Textbox annotation first, 2. Existing excerpt highlight second, 3. Other ink/shape annotations third.
+    if (annotationsVisible) {
+      for (let i = projectedInk.length - 1; i >= 0; i--) {
+        const a = projectedInk[i];
+        if (a.kind !== "textbox" || !isEditableAnnotation(a)) continue;
+        const b = pageRect(a.rect, w, h, displayToPage);
+        if (p.x >= b.x - 0.01 && p.x <= b.x + b.width + 0.01 && p.y >= b.y - 0.01 && p.y <= b.y + b.height + 0.01) {
+          e.preventDefault();
+          e.stopPropagation();
+          void showNativeContextMenu([
+            { kind: "item", id: "edit", label: t("编辑文本框", "Edit Textbox") },
+            { kind: "item", id: "delete", label: t("删除文本框", "Delete Textbox") },
+          ], null).then(res => {
+            if (!res.handled || !res.selectedId) return;
+            if (res.selectedId === "edit") props.onTextbox(a);
+            else if (res.selectedId === "delete") props.onErase(a.id);
+          });
+          return;
+        }
+      }
+    }
+    for (let i = excerptRows.length - 1; i >= 0; i--) {
+      const { ex, box } = excerptRows[i];
+      const bx = parseFloat(String(box.left)) / 100;
+      const by = parseFloat(String(box.top)) / 100;
+      const bw = parseFloat(String(box.width)) / 100;
+      const bh = parseFloat(String(box.height)) / 100;
+      if (p.x >= bx && p.x <= bx + bw && p.y >= by && p.y <= by + bh) {
+        e.preventDefault();
+        e.stopPropagation();
+        openExcerptContextMenu(ex);
+        return;
+      }
+    }
+    if (!annotationsVisible) return;
+    // Priority 3 (matching Swift ReaderInkAndSelectionCanvas.swift:882 & 3080-3133):
+    // hit-test editable highlighter strokes on the active ink layer using actual stroke width.
+    const pointToSegmentDist = (pt: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) => {
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq <= 1e-12) return Math.hypot(pt.x - a.x, pt.y - a.y);
+      const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+      return Math.hypot(pt.x - (a.x + t * dx), pt.y - (a.y + t * dy));
+    };
+    let hit: PageAnnotation | undefined;
+    for (let i = projectedInk.length - 1; i >= 0; i--) {
+      const a = projectedInk[i];
+      if (a.kind !== "highlighterStroke") continue;
+      if (!isEditableAnnotation(a)) continue;
+      const pts = a.rect.isNormalized === false ? a.points.map(pt => rasterPoint(pt, w, h, displayToPage)) : a.points;
+      const poly = inkHitPolyline(pts, r.width, r.height);
+      const hitTol = Math.max(0.012, ((a.lineWidth || 12) * 0.65) / Math.max(1, Math.min(r.width, r.height)));
+      let matched = poly.length === 1 && Math.hypot(poly[0].x - p.x, poly[0].y - p.y) <= hitTol;
+      for (let j = 0; !matched && j + 1 < poly.length; j++) {
+        if (pointToSegmentDist(p, poly[j], poly[j + 1]) <= hitTol) matched = true;
+      }
+      if (matched) {
+        hit = a;
+        break;
+      }
+    }
+    if (!hit) return;
+    const targetStroke = hit;
+    e.preventDefault();
+    e.stopPropagation();
+    void showNativeContextMenu([
+      {
+        kind: "submenu",
+        label: t("更改荧光笔颜色", "Change Highlighter Color"),
+        items: HIGHLIGHT_PALETTE.map(sw => ({
+          kind: "item" as const,
+          id: "color-" + sw.index,
+          label: t(sw.name, "Color " + (sw.index + 1)),
+          checked: targetStroke.colorIndex === sw.index,
+        })),
+      },
+      { kind: "separator" },
+      { kind: "item", id: "delete", label: t("删除高亮笔迹", "Delete Highlighter Stroke") },
+    ], null).then(res => {
+      if (!res.handled || !res.selectedId) return;
+      if (res.selectedId === "delete") props.onErase(targetStroke.id);
+      else if (res.selectedId.startsWith("color-")) {
+        const idx = Number(res.selectedId.slice(6));
+        if (Number.isInteger(idx) && idx >= 0 && idx < HIGHLIGHT_PALETTE.length) {
+          props.onInk({ ...targetStroke, colorIndex: idx });
+        }
+      }
+    });
+  }
   return <div ref={paper} className={"ar-reader-page ar-tool-"+tool+(props.epubSpread?" ar-epub-flow":"")} data-epub-leaves={props.epubSpread?flow.leaves:undefined} data-epub-stride={props.epubSpread?flow.stride:undefined} data-page-index={index} data-pdf-paint-key={isPdf?paintKey:undefined} data-pdf-primary={isPdf?Boolean(props.activePdfPage):undefined} data-selection-lines-state={isPdf?props.selectionLines.status:undefined} data-selection-lines-error={isPdf?props.selectionLines.error:undefined} data-recall-enabled={recall} data-shows-annotations={annotationsVisible} data-text-status={isPdf?textStatus:"ready"} data-text-error={isPdf&&textStatus==="error"?textError:undefined} data-display-to-page={isPdf?displayToPage?.join(","):undefined} data-paper-width={isPdf?tile?.pageWidthPt:undefined} data-tile-generation={tileGeneration} data-text-generation={textGeneration} data-tile-error={loadError||undefined}
     style={{aspectRatio:isPdf?(tile?tile.pageWidthPt+"/"+tile.pageHeightPt:props.estimatedPdfAspect?"1/"+props.estimatedPdfAspect:undefined):undefined}}
+    onContextMenu={handlePageContextMenu}
     onPointerDown={start} onPointerMove={move} onPointerUp={end}
     onPointerCancel={cancelSelection} onLostPointerCapture={()=>{if(gesture.current)cancelSelection();}} onKeyUp={e=>{if(e.shiftKey)pickText();}}>
     {src && <img key={isPdf?doc.id+":"+index+":"+generation+":"+retry:retry} data-pdf-paint-key={isPdf?paintKey:undefined} ref={image} crossOrigin={doc.format==="image"?"anonymous":undefined} draggable={false} src={src} onLoad={measurePaper} alt={doc.title+" · "+(index+1)} onError={()=>setDecodeError({src,retry,message:t("无法解码此页图像","This image could not be decoded")})} />}
@@ -344,9 +467,22 @@ export function ReaderPage(props: PageProps) {
     {props.notes.map((note,i)=><button type="button" key={note.id} className="ar-note-pin"
       title={note.blocks.map(b=>b.content).filter(Boolean).join("\n") || t("页边笔记","Margin note")}
       aria-label={t("打开页边笔记","Open margin note")+" "+(i+1)} style={{top:Math.max(0,Math.min(97,note.anchorY*100))+"%",left:note.anchorX==null?undefined:Math.min(97,Math.max(0,note.anchorX*100))+"%",insetInlineEnd:note.anchorX==null?undefined:"auto"}}
+      onContextMenu={e=>{
+        if (!canUseNativeContextMenu()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void showNativeContextMenu([
+          { kind: "item", id: "open", label: t("编辑页边笔记", "Edit Margin Note") },
+          ...(props.onDeleteNote ? [{ kind: "separator" as const }, { kind: "item" as const, id: "delete", label: t("删除页边笔记", "Delete Margin Note") }] : []),
+        ], null).then(res => {
+          if (!res.handled || !res.selectedId) return;
+          if (res.selectedId === "open") props.onEditNote(note);
+          else if (res.selectedId === "delete") props.onDeleteNote?.(note);
+        });
+      }}
       onClick={()=>props.onEditNote(note)}>✎</button>)}
     <svg className="ar-ink" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
-      {annotationsVisible && projectedInk.map(a=><g key={a.id} data-ink-id={a.id}><Ink a={a} w={w} h={h} matrix={displayToPage} scale={isPdf&&size.w&&tile?size.w/w:1} theme={theme}/></g>)}
+      {annotationsVisible && projectedInk.map(a=><g key={a.id} data-ink-id={a.id} data-ink-reference={!isEditableAnnotation(a)||undefined} opacity={isEditableAnnotation(a)?undefined:0.35}><Ink a={a} w={w} h={h} matrix={displayToPage} scale={isPdf&&size.w&&tile?size.w/w:1} theme={theme}/></g>)}
       {preview.length>1 && (["rectExcerpt","ocrBox","shapeRect","textbox"].includes(interaction) ? <rect {...svgRect(bounds(preview))} className="ar-region"/>
         : <path d={smoothInkPath(preview,tool==="lassoExcerpt")} fill={tool==="lassoExcerpt"?"var(--selection-fill)":"none"} stroke={tool==="lassoExcerpt"?"var(--accent)":tool==="highlighter"?readerHighlight(props.color,theme):palette(props.color).cardHeader}
           strokeWidth={props.penWidth*(isPdf&&size.w&&tile?size.w/w:1)} opacity={tool==="highlighter"?1:opacity} className={tool==="highlighter"?"ar-live-highlighter":undefined} strokeLinecap={tool==="highlighter"?"butt":"round"} vectorEffect="non-scaling-stroke"/>)}

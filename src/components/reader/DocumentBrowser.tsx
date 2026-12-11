@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { BookOpen, Check, FileText, FolderOpen, Image, Play, Search, Upload, X } from "lucide-react";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import { api } from "../../api/tauri";
+import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/nativeContextMenu";
+import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument, CategoryFolder } from "../../types/aexus";
 
 export function DocumentIcon({ doc }: { doc: AexusDocument }) {
@@ -22,14 +27,16 @@ interface Props {
   openIds: string[];
   importing: boolean;
   onOpen: (id: string) => void;
+  onCloseTab?: (id: string) => void;
   onImport: () => void;
   onClose: () => void;
   translate: (zh: string, en: string) => string;
 }
 
-export function DocumentBrowser({ kind, docs, folders, current, openIds, importing, onOpen, onImport, onClose, translate: t }: Props) {
+export function DocumentBrowser({ kind, docs, folders, current, openIds, importing, onOpen, onCloseTab, onImport, onClose, translate: t }: Props) {
   const [query, setQuery] = useState("");
   const [folder, setFolder] = useState("");
+  const [scope, setScope] = useState<"all" | "open">("all");
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const el = dialog.current;
@@ -38,6 +45,7 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
   }, [kind]);
   const parents = new Map(folders.map(f => [f.id, f.parentID]));
   const visible = docs.filter(doc => {
+    if (kind === "sidebar" && scope === "open" && !openIds.includes(doc.id)) return false;
     if (!doc.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) return false;
     if (!folder) return true;
     let ancestor = doc.folderID;
@@ -50,20 +58,57 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
     return false;
   });
   const title = kind === "picker" ? t("打开文档", "Open document") : t("文档库", "Document library");
+  const openDocContextMenu = (doc: AexusDocument) => {
+    if (!canUseNativeContextMenu()) return;
+    const isOpen = openIds.includes(doc.id);
+    void showNativeContextMenu([
+      { kind: "item", id: "open", label: t("打开文档", "Open Document") },
+      ...(isOpen && onCloseTab ? [{ kind: "item" as const, id: "close-tab", label: t("关闭标签页", "Close Tab") }] : []),
+      { kind: "item", id: "reveal", label: t("在访达中显示原文件", "Reveal in Finder") },
+      { kind: "separator" },
+      { kind: "item", id: "trash", label: t("移入回收站", "Move to Trash") },
+      { kind: "item", id: "delete", label: t("直接删除…", "Delete Permanently…") },
+    ], null).then(res => {
+      if (!res.handled || !res.selectedId) return;
+      const st = useAexusStore.getState();
+      if (res.selectedId === "open") onOpen(doc.id);
+      else if (res.selectedId === "close-tab") onCloseTab?.(doc.id);
+      else if (res.selectedId === "reveal") void api.revealDocumentSource(doc.id).catch(err => st.showToast(String(err)));
+      else if (res.selectedId === "trash") {
+        void api.updateDocument({ ...doc, isTrashed: true })
+          .then(() => st.refreshLibrary())
+          .catch(err => st.showToast(String(err)));
+      } else if (res.selectedId === "delete") {
+        const msg = t(`确定永久删除「${doc.title}」吗？此操作无法撤销。`, `Permanently delete "${doc.title}"? This cannot be undone.`);
+        void (isTauri() ? confirmDialog(msg, { title: t("永久删除文档", "Delete Document"), kind: "warning", okLabel: t("删除", "Delete"), cancelLabel: t("取消", "Cancel") }) : Promise.resolve(window.confirm(msg)))
+          .then(ok => {
+            if (!ok) return;
+            if (isOpen) onCloseTab?.(doc.id);
+            return api.deleteDocument(doc.id, true).then(() => st.refreshLibrary());
+          })
+          .catch(err => st.showToast(String(err)));
+      }
+    });
+  };
   const content = <>
     <header><strong>{title}</strong><button type="button" className="doc-icon" aria-label={t("关闭", "Close")} onClick={onClose}><X size={15} /></button></header>
+    {kind === "sidebar" && <div className="study-segments" style={{ margin: "0 10px 6px" }} role="tablist">
+      <button type="button" role="tab" aria-pressed={scope === "all"} onClick={() => setScope("all")}>{t("全部", "All")} {docs.length}</button>
+      <button type="button" role="tab" aria-pressed={scope === "open"} onClick={() => setScope("open")}>{t("已打开", "Open")} {openIds.length}</button>
+    </div>}
     <div className="doc-browser-controls">
       <label><Search size={14} /><input autoFocus={kind === "picker"} type="search" value={query}
         aria-label={t("搜索文档名称", "Search document titles")} placeholder={t("搜索文档名称", "Search document titles")}
         onChange={e => setQuery(e.target.value)} onKeyDown={e => {
           if (e.key === "Enter" && !e.nativeEvent.isComposing && visible[0]) onOpen(visible[0].id);
         }} /></label>
-      <label><FolderOpen size={14} /><select aria-label={t("文档文件夹", "Document folder")} value={folder} onChange={e => setFolder(e.target.value)}>
+      {folders.length > 0 && <label><FolderOpen size={14} /><select aria-label={t("文档文件夹", "Document folder")} value={folder} onChange={e => setFolder(e.target.value)}>
         <option value="">{t("全部文件夹", "All folders")}</option>
         {folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
-      </select></label>
+      </select></label>}
     </div>
     <div className="doc-browser-list">{visible.map(doc => <button key={doc.id} type="button" onClick={() => onOpen(doc.id)}
+      onContextMenu={e => { e.preventDefault(); openDocContextMenu(doc); }}
       className={doc.id === current ? "selected" : ""} aria-current={doc.id === current ? "page" : undefined}>
       <DocumentIcon doc={doc} />
       <span><strong>{doc.title}</strong><small>{doc.format.toUpperCase()}{doc.format !== "media" && doc.pageCount > 0 && (" · " + doc.pageCount + " " + (doc.format === "epub" ? t("章", "chapters") : t("页", "pages")))}{openIds.includes(doc.id) && " · " + t("已打开", "Open")}</small></span>

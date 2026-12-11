@@ -263,7 +263,7 @@ async function prepareScene(
       req.reportPhase?.("navigation · return from revealed card to review library");
       recordLibraryReviewReturn(req);
       const back = document.querySelector<HTMLButtonElement>(".rv-tools > div:first-child > button:first-child");
-      if (!back?.getClientRects().length || back.disabled || !back.querySelector("svg.lucide-chevron-left")) {
+      if (!back?.getClientRects().length || back.disabled || !back.querySelector("svg")) {
         throw new Error("The review library return control is unavailable");
       }
       back.click();

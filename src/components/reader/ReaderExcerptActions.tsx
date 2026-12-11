@@ -186,10 +186,10 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
 
   return <div className="ar-excerpt-content" data-existing={Boolean(excerpt)}>
     <div className="ar-hud-primary" role="toolbar" aria-label={t("摘录操作", "Excerpt actions")}>
-      {action("copy", t("复制", "Copy"), <Copy size={18}/>, onCopy)}
+      {action("copy", t("复制", "Copy"), <Copy size={18} strokeWidth={1.5}/>, onCopy)}
       {action("excerpt", t("摘录", "Save excerpt"), <ReaderGlyph kind={direct ? "highlighter" : "childMap"} size={18}/>, onExcerpt)}
-      {action("extend", pdf ? t("留白", "Extend note") : t("边距", "Margin"), <PanelRight size={18}/>, onExtend)}
-      {action("comment", t("评论", "Comment"), <MessageSquare size={18}/>, () => setComposer(value => !value))}
+      {action("extend", pdf ? t("留白", "Extend note") : t("边距", "Margin"), <PanelRight size={18} strokeWidth={1.5}/>, onExtend)}
+      {action("comment", t("评论", "Comment"), <MessageSquare size={18} strokeWidth={1.5}/>, () => setComposer(value => !value))}
       <button type="button" data-excerpt-action="palette" aria-expanded={fullPalette} aria-label={t("色板", "Colors")} title={fullPalette ? t("收起 16 色摘录色板", "Collapse the 16-color excerpt palette") : t("展开 16 色摘录色板", "Expand the 16-color excerpt palette")} disabled={busy} onClick={onPalette}>
         <ExcerptUtilityGlyph kind={fullPalette ? "chevron" : "palette"}/>
       </button>

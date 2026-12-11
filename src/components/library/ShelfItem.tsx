@@ -203,7 +203,7 @@ export function ShelfItem({ title, subtitle, badge, pageCount, pinned, selected,
     <button type="button" data-control-id={openControlId} data-library-kind={kind} data-library-id={itemID} className="al-card-open" onClick={onOpen} title={description ? title+" · "+description : title} aria-label={title} aria-description={description} aria-pressed={selected}>
       <span className="al-card-name"><span className="al-cover-stage">{children}</span>
         <span className="al-card-title">{ending ? <>{displayTitle.slice(0,-ending.length)}<span className="al-title-ending">{ending}</span></> : displayTitle}</span><span className="al-card-meta">{subtitle} {pinned && <Star size={10} color="var(--status-warning)"/>}</span></span>
-      {badge && <span className="al-format" data-format={badge}>{badge}</span>}
+      {badge && !(batchMode || selected) && <span className="al-format" data-format={badge}>{badge}</span>}
       {pageCount !== undefined && <span className="al-pages">{pageCount}</span>}
       {rowColumns}
     </button>

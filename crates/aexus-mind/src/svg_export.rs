@@ -1,4 +1,5 @@
 mod callouts;
+mod legend;
 
 use crate::image_asset::{image_data, ImageData, Resources};
 use crate::layout::layout_with_assets_for_export;
@@ -51,11 +52,18 @@ fn render_sheet(
     white_artboard: bool,
 ) -> String {
     let layout = layout_with_assets_for_export(sheet, options.dark_mode, resources);
+    let legend_markers = legend::collect_legend_markers(sheet);
+    let legend_extra = legend::extra_height(&legend_markers);
     let padding = options.padding.max(0.0);
     let min_x = layout.bounds_min_x - padding;
     let min_y = layout.bounds_min_y - padding;
-    let width = (layout.bounds_max_x - min_x + padding).max(1.0);
-    let height = (layout.bounds_max_y - min_y + padding).max(1.0);
+    let min_legend_w = if legend_markers.is_empty() {
+        1.0
+    } else {
+        legend::LEGEND_CARD_WIDTH + padding * 2.0
+    };
+    let width = (layout.bounds_max_x - min_x + padding).max(min_legend_w);
+    let height = (layout.bounds_max_y - min_y + padding + legend_extra).max(1.0);
     let bg = paint(&layout.canvas_palette.paper, "white");
     let ink = paint(&layout.canvas_palette.ink, "currentColor");
     let mut svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{width:.2}\" height=\"{height:.2}\" viewBox=\"{min_x:.2} {min_y:.2} {width:.2} {height:.2}\" font-family=\"-apple-system,Segoe UI,PingFang SC,Microsoft YaHei,sans-serif\"><title>{}</title>\n", escape_xml(&sheet.title));
@@ -171,6 +179,19 @@ fn render_sheet(
         node(&mut svg, n, family, symbol, ink);
     }
     callouts::render(&mut svg, &layout, &topics, &by_id);
+    legend::render(
+        &mut svg,
+        &legend_markers,
+        &legend::LegendFrame {
+            min_x,
+            min_y,
+            height,
+            padding,
+            bg,
+            ink,
+            transparent: options.transparent_background,
+        },
+    );
     svg.push_str("</svg>\n");
     svg
 }

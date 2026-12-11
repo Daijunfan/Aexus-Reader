@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookOpenText, CalendarDays, Image as ImageIcon, Link as LinkIcon, Palette, Sigma, StickyNote, X } from "lucide-react";
 import katex from "katex";
 import { useText } from "../../store/i18n";
@@ -16,11 +16,15 @@ const tabs = {
   task:["任务","Task",CalendarDays], media:["媒体","Media",ImageIcon], equation:["公式","Equation",Sigma],
 } as const;
 export type TopicDetailKind = keyof typeof tabs;
+export interface TopicDetailHandle {
+  flushDraft(): boolean;
+}
 interface Props {
   detail: TopicDetailKind;
+  sheetId?: string;
   topic: Topic | null | undefined;
   resources?: Record<string, string>;
-  update: (patch: Partial<Topic>) => void;
+  update: (patch: Partial<Topic>, topicId?: string, sheetId?: string) => void;
   onClose: () => void;
   linkTargets?: readonly {id:string; title:string}[];
   onFollowTopic?: (id:string) => void;
@@ -172,15 +176,17 @@ export function NotesPreview({notes}:{notes:string}) {
   return <div className="td-notes-preview">{blocks}</div>;
 }
 
-export function TopicDetailPanel(props: Props) {
+export const TopicDetailPanel = forwardRef<TopicDetailHandle, Props>(function TopicDetailPanel(props, ref) {
   const t=useText();
+  const innerRef = useRef<TopicDetailHandle | null>(null);
+  useImperativeHandle(ref, () => ({ flushDraft: () => innerRef.current ? innerRef.current.flushDraft() : true }), []);
   if (!props.topic) return <aside className="td-panel" data-map-detail={props.detail} role="dialog" aria-label={t("主题详情","Topic details")}>
     <header><strong>{t("主题详情","Topic details")}</strong><button aria-label={t("关闭","Close")} onClick={props.onClose}><X size={16}/></button></header>
     <p>{t("请先选择一个主题。","Select a topic first.")}</p></aside>;
-  return <DetailEditor key={props.topic.id + "/" + props.detail} {...props} topic={props.topic}/>;
-}
+  return <DetailEditor ref={innerRef} key={props.topic.id + "/" + props.detail} {...props} topic={props.topic}/>;
+});
 
-function DetailEditor({detail,topic,resources,update,onClose,linkTargets,onFollowTopic}:Props & {topic:Topic}) {
+const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(function DetailEditor({detail,sheetId,topic,resources,update,onClose,linkTargets,onFollowTopic}, ref) {
   const t=useText();
   const [tab,setTab]=useState<TopicDetailKind>(detail);
   const [patch,setPatch]=useState<Partial<Topic>>({});
@@ -191,24 +197,60 @@ function DetailEditor({detail,topic,resources,update,onClose,linkTargets,onFollo
   const baseline=useRef(new Map<keyof Topic,unknown>());
   const alive=useRef(true), generation=useRef(0);
   const file=useRef<HTMLInputElement>(null);
-  useLayoutEffect(()=>{alive.current=true;return ()=>{alive.current=false;generation.current++;};},[]);
   const view={...topic,...patch};
   const current=useRef(view); current.current=view;
   const selectedTopic=useRef(topic); selectedTopic.current=topic;
+  const sheetIdRef=useRef(sheetId); sheetIdRef.current=sheetId;
+  const patchRef=useRef(patch); patchRef.current=patch;
+  const updateRef=useRef(update); updateRef.current=update;
+  const busyRef=useRef(busy); busyRef.current=busy;
+  const committedRef=useRef(false);
   const stage=(next:Partial<Topic>)=>{
+    committedRef.current=false;
     for (const key of Object.keys(next) as (keyof Topic)[]) if (!baseline.current.has(key)) baseline.current.set(key,topic[key]);
     setPatch(prior=>({...prior,...next}));setIssue("");
   };
   const dirty=Object.keys(patch).length>0;
   const dateOrder=!!(view.task?.start && view.task.due && view.task.start.slice(0,10)>view.task.due.slice(0,10));
-  function commit() {
-    if (busy || dateOrder) return false;
-    for (const [key,old] of baseline.current) {
-      if (topic[key]!==old && JSON.stringify(topic[key])!==JSON.stringify(old)) {
-        setIssue(t("此主题在另一处已有新编辑。请取消并重新打开详情。","This topic changed elsewhere. Cancel and reopen its details."));return false;
+  const dateOrderRef=useRef(dateOrder); dateOrderRef.current=dateOrder;
+  useLayoutEffect(()=>{
+    alive.current=true;
+    return ()=>{
+      alive.current=false;
+      generation.current++;
+      if (!committedRef.current && !busyRef.current && !dateOrderRef.current && Object.keys(patchRef.current).length > 0) {
+        committedRef.current = true;
+        updateRef.current(patchRef.current, selectedTopic.current.id, sheetIdRef.current);
+      }
+    };
+  },[]);
+  function flushDraftOnly(closing: boolean) {
+    if (busyRef.current || dateOrderRef.current) return false;
+    if (!Object.keys(patchRef.current).length) {
+      if (closing) committedRef.current = true;
+      return true;
+    }
+    if (committedRef.current) return true;
+    for (const [key, old] of baseline.current) {
+      if (selectedTopic.current[key] !== old && JSON.stringify(selectedTopic.current[key]) !== JSON.stringify(old)) {
+        setIssue(t("此主题在另一处已有新编辑。请取消并重新打开详情。","This topic changed elsewhere. Cancel and reopen its details."));
+        return false;
       }
     }
-    if (dirty) update(patch);
+    committedRef.current = closing;
+    updateRef.current(patchRef.current, selectedTopic.current.id, sheetIdRef.current);
+    baseline.current.clear();
+    patchRef.current = {};
+    setPatch({});
+    return true;
+  }
+  useImperativeHandle(ref, () => ({ flushDraft: () => flushDraftOnly(false) }), []);
+  function cancel() {
+    committedRef.current = true;
+    onClose();
+  }
+  function commit() {
+    if (!flushDraftOnly(true)) return false;
     onClose();return true;
   }
   const selectFile=async (value:File)=>{
@@ -237,10 +279,10 @@ function DetailEditor({detail,topic,resources,update,onClose,linkTargets,onFollo
   return <aside className="td-panel" data-map-detail={tab} data-topic-id={topic.id} data-workbook-editing={dirty||busy?"true":undefined}
     role="dialog" aria-label={visibleTitle} onKeyDown={e=>{
       if (e.nativeEvent.isComposing || e.keyCode===229) return;
-      if(e.key==="Escape"){e.stopPropagation();onClose();}
+      if(e.key==="Escape"){e.stopPropagation();commit();}
     }}>
     <header><div><strong>{t("主题详情","Topic details")}</strong><small>{view.title||t("未命名主题","Untitled topic")}</small></div>
-      <button aria-label={t("关闭","Close")} onClick={onClose}><X size={16}/></button></header>
+      <button aria-label={t("关闭","Close")} onClick={()=>{commit();}}><X size={16}/></button></header>
     <nav aria-label={t("详情分类","Detail sections")}>{(Object.keys(tabs) as TopicDetailKind[]).map(key=>{
       const [zh,en,Icon]=tabs[key];return <button key={key} title={t(zh,en)} aria-label={t(zh,en)} aria-pressed={tab===key} onClick={()=>setTab(key)}><Icon size={15}/><span>{t(zh,en)}</span></button>;
     })}</nav>
@@ -295,6 +337,6 @@ function DetailEditor({detail,topic,resources,update,onClose,linkTargets,onFollo
       </>}
     </div>
     {(issue||dateOrder)&&<p role="alert">{issue||t("截止日期不能早于开始日期。","The due date cannot precede the start date.")}</p>}
-    <footer><button onClick={onClose}>{t("取消","Cancel")}</button><button className="td-apply" disabled={busy||dateOrder} onClick={commit}>{t("应用","Apply")}</button></footer>
+    <footer><button onClick={cancel}>{t("取消","Cancel")}</button><button className="td-apply" disabled={busy||dateOrder} onClick={commit}>{t("应用","Apply")}</button></footer>
   </aside>;
-}
+});

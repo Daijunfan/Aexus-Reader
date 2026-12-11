@@ -1,5 +1,6 @@
 import { Fragment, useId, useLayoutEffect, useState, type KeyboardEvent } from "react";
 import type { LayoutNode, SkeletonDescriptor, SkeletonKey, Topic } from "../../types/aexus";
+import type { NativeMenuSpec } from "../../api/nativeContextMenu";
 import { GraphContextSubmenu } from "./GraphContextMenu";
 import "./GraphNodeContextMenu.css";
 
@@ -111,8 +112,7 @@ function Chevron() {
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="M2 2L6 6L2 10"/></svg>;
 }
 
-/** The mounted MindMapCanvas uses the same NSMenu hierarchy in study and standalone workspaces. */
-export function GraphNodeContextMenu(props: GraphNodeContextMenuProps) {
+function buildGraphNodeMenuGroups(props: GraphNodeContextMenuProps): Item[][] {
   const { menuNode, topic, actions, readOnly, text } = props;
   const cmd = props.command ?? "⌘", shift = cmd === "⌘" ? "⇧" : "Shift+";
   const enter = cmd === "⌘" ? "↩" : "Enter", tab = cmd === "⌘" ? "⇥" : "Tab";
@@ -122,9 +122,6 @@ export function GraphNodeContextMenu(props: GraphNodeContextMenuProps) {
   const multiple = props.selectionCount > 1;
   const hasChildren = topic ? topic.children.length > 0 : menuNode.childCount > 0;
   const edit = (action?: MenuAction) => readOnly ? undefined : action;
-  const idPrefix = useId();
-  const [open, setOpen] = useState<{ id: string; anchor: HTMLButtonElement } | null>(null);
-  useLayoutEffect(() => { setOpen(null); }, [menuNode.id, props.selectionCount, readOnly]);
 
   const cut = command("cut", text("剪切", "Cut"), edit(actions.cut), cmd + "X");
   if (cut && isRoot && !multiple) cut.disabled = true;
@@ -135,9 +132,8 @@ export function GraphNodeContextMenu(props: GraphNodeContextMenuProps) {
   const summary = command("summary", text("概要", "Summary"), edit(actions.summary), cmd + "]");
   const relationship = command("relationship", text("联系", "Relationship"), edit(actions.relationship), modified("R", "shift"));
 
-  let groups: Item[][];
   if (multiple) {
-    groups = [
+    return [
       menuGroup(
         boundary ? { ...boundary, label: text("插入外框", "Insert Boundary") } : null,
         summary ? { ...summary, label: text("插入概要", "Insert Summary") } : null,
@@ -146,67 +142,111 @@ export function GraphNodeContextMenu(props: GraphNodeContextMenuProps) {
       menuGroup(cut, copy, command("delete", text(`删除 ${props.selectionCount} 个主题`, `Delete ${props.selectionCount} Topics`), edit(actions.delete))),
       menuGroup(pasteStyle, resetStyle),
     ];
-  } else {
-    const insert = submenu("insert", text("插入", "Insert"), [
-      group(
-        command("child", text("子主题", "Subtopic"), edit(actions.child), tab),
-        command("sibling", text("下方主题", "Topic After"), edit(!isRoot ? actions.sibling : undefined), enter),
-        command("sibling-before", text("上方主题", "Topic Before"), edit(!isRoot ? actions.siblingBefore : undefined), shift + enter),
-        command("parent", text("父主题", "Parent Topic"), edit(!isRoot ? actions.parent : undefined), cmd + enter),
-      ),
-      group(command("callout", text("标注", "Callout"), edit(actions.callout)), boundary, summary, relationship),
-      group(
-        command("notes", text("笔记", "Note"), edit(actions.notes)),
-        command("labels", text("标签", "Label"), edit(actions.labels)),
-        command("link", text("超链接", "Hyperlink"), edit(actions.link)),
-        command("task", text("任务", "Task"), edit(actions.task)),
-      ),
-    ]);
-    const copyAs = submenu("copy-as", text("复制为", "Copy As"), [
-      group(
-        command("copy-markdown", text("复制分支为 Markdown", "Copy Branch as Markdown"), actions.copyAs?.markdown),
-        command("copy-mermaid", text("复制分支为 Mermaid", "Copy Branch as Mermaid"), actions.copyAs?.mermaid),
-      ),
-      group(
-        command("copy-png", text("复制分支为 PNG 图片 (2×)", "Copy Branch as PNG Image (2×)"), actions.copyAs?.png),
-        command("copy-svg", text("复制分支为 SVG", "Copy Branch as SVG"), actions.copyAs?.svg),
-      ),
-    ]);
-    const sort = submenu("sort", text("排序子主题", "Sort Subtopics"), [group(...sortLabels.map(([order, zh, en]) =>
-      command("sort-" + order, text(zh, en), !readOnly && hasChildren && actions.sortSubtopics ? () => actions.sortSubtopics?.(order) : undefined)))]);
-    const inherit = command("inherit", text("继承父级结构", "Inherit Parent Structure"),
-      !readOnly && !isRoot && actions.structure ? () => actions.structure?.(null) : undefined);
-    if (inherit) inherit.checked = Boolean(topic && topic.skeleton == null);
-    const structures = group(...(props.skeletons ?? []).map(({ key }) => {
-      const labels = structureLabels[key];
-      const entry = command("structure-" + key, text(labels[0], labels[1]),
-        !readOnly && actions.structure ? () => actions.structure?.(key) : undefined);
-      if (entry) entry.checked = isRoot ? props.sheetSkeleton === key : topic?.skeleton === key;
-      return entry;
-    }));
-    const structure = submenu("structure", isRoot ? text("导图结构", "Map Structure") : text("分支结构", "Branch Structure"),
-      [group(inherit), structures]);
-    groups = [
-      menuGroup(insert),
-      menuGroup(cut, copy, copyAs,
-        { kind: "command", id: "paste", label: text("粘贴", "Paste"), action: edit(actions.paste), shortcut: cmd + "V" },
-        command("duplicate", text("创建副本", "Duplicate"), edit(!isRoot ? actions.duplicate : undefined), cmd + "D"),
-        command("delete", text("删除", "Delete"), edit(!isRoot ? actions.delete : undefined))),
-      menuGroup(command("copy-style", text("复制样式", "Copy Style"), actions.copyStyle, modified("C", "option")), pasteStyle, resetStyle),
-      menuGroup(
-        command("focus", props.focusID === menuNode.id ? text("显示完整导图", "Show Full Map") : text("仅显示此分支", "Show Branch Only"), actions.focus, cmd + ";"),
-        command("collapse", (topic?.collapsed ?? menuNode.collapsed) ? text("展开分支", "Unfold Branch") : text("折叠分支", "Fold Branch"),
-          edit(hasChildren ? actions.collapse : undefined), cmd + "/"),
-        command("expand-subtree", text("展开全部子主题", "Expand All Subtopics"), edit(hasChildren ? actions.expandSubtree : undefined)),
-        command("collapse-subtree", text("折叠全部子主题", "Collapse All Subtopics"), edit(hasChildren ? actions.collapseSubtree : undefined)),
-        hasChildren ? sort : null,
-      ),
-      menuGroup(
-        command("detach", text("转为自由主题", "Detach to Floating Topic"), edit(!isRoot ? actions.detachFloating : undefined)),
-        command("new-sheet", text("从分支新建工作表", "New Sheet from Branch"), edit(!isRoot ? actions.newSheetFromBranch : undefined))),
-      menuGroup(structure),
-    ];
   }
+  const insert = submenu("insert", text("插入", "Insert"), [
+    group(
+      command("child", text("子主题", "Subtopic"), edit(actions.child), tab),
+      command("sibling", text("下方主题", "Topic After"), edit(!isRoot ? actions.sibling : undefined), enter),
+      command("sibling-before", text("上方主题", "Topic Before"), edit(!isRoot ? actions.siblingBefore : undefined), shift + enter),
+      command("parent", text("父主题", "Parent Topic"), edit(!isRoot ? actions.parent : undefined), cmd + enter),
+    ),
+    group(command("callout", text("标注", "Callout"), edit(actions.callout)), boundary, summary, relationship),
+    group(
+      command("notes", text("笔记", "Note"), edit(actions.notes)),
+      command("labels", text("标签", "Label"), edit(actions.labels)),
+      command("link", text("超链接", "Hyperlink"), edit(actions.link)),
+      command("task", text("任务", "Task"), edit(actions.task)),
+    ),
+  ]);
+  const copyAs = submenu("copy-as", text("复制为", "Copy As"), [
+    group(
+      command("copy-markdown", text("复制分支为 Markdown", "Copy Branch as Markdown"), actions.copyAs?.markdown),
+      command("copy-mermaid", text("复制分支为 Mermaid", "Copy Branch as Mermaid"), actions.copyAs?.mermaid),
+    ),
+    group(
+      command("copy-png", text("复制分支为 PNG 图片 (2×)", "Copy Branch as PNG Image (2×)"), actions.copyAs?.png),
+      command("copy-svg", text("复制分支为 SVG", "Copy Branch as SVG"), actions.copyAs?.svg),
+    ),
+  ]);
+  const sort = submenu("sort", text("排序子主题", "Sort Subtopics"), [group(...sortLabels.map(([order, zh, en]) =>
+    command("sort-" + order, text(zh, en), !readOnly && hasChildren && actions.sortSubtopics ? () => actions.sortSubtopics?.(order) : undefined)))]);
+  const inherit = command("inherit", text("继承父级结构", "Inherit Parent Structure"),
+    !readOnly && !isRoot && actions.structure ? () => actions.structure?.(null) : undefined);
+  if (inherit) inherit.checked = Boolean(topic && topic.skeleton == null);
+  const structures = group(...(props.skeletons ?? []).map(({ key }) => {
+    const labels = structureLabels[key];
+    const entry = command("structure-" + key, text(labels[0], labels[1]),
+      !readOnly && actions.structure ? () => actions.structure?.(key) : undefined);
+    if (entry) entry.checked = isRoot ? props.sheetSkeleton === key : topic?.skeleton === key;
+    return entry;
+  }));
+  const structure = submenu("structure", isRoot ? text("导图结构", "Map Structure") : text("分支结构", "Branch Structure"),
+    [group(inherit), structures]);
+  return [
+    menuGroup(insert),
+    menuGroup(cut, copy, copyAs,
+      { kind: "command", id: "paste", label: text("粘贴", "Paste"), action: edit(actions.paste), shortcut: cmd + "V" },
+      command("duplicate", text("创建副本", "Duplicate"), edit(!isRoot ? actions.duplicate : undefined), cmd + "D"),
+      command("delete", text("删除", "Delete"), edit(!isRoot ? actions.delete : undefined))),
+    menuGroup(command("copy-style", text("复制样式", "Copy Style"), actions.copyStyle, modified("C", "option")), pasteStyle, resetStyle),
+    menuGroup(
+      command("focus", props.focusID === menuNode.id ? text("显示完整导图", "Show Full Map") : text("仅显示此分支", "Show Branch Only"), actions.focus, cmd + ";"),
+      command("collapse", (topic?.collapsed ?? menuNode.collapsed) ? text("展开分支", "Unfold Branch") : text("折叠分支", "Fold Branch"),
+        edit(hasChildren ? actions.collapse : undefined), cmd + "/"),
+      command("expand-subtree", text("展开全部子主题", "Expand All Subtopics"), edit(hasChildren ? actions.expandSubtree : undefined)),
+      command("collapse-subtree", text("折叠全部子主题", "Collapse All Subtopics"), edit(hasChildren ? actions.collapseSubtree : undefined)),
+      hasChildren ? sort : null,
+    ),
+    menuGroup(
+      command("detach", text("转为自由主题", "Detach to Floating Topic"), edit(!isRoot ? actions.detachFloating : undefined)),
+      command("new-sheet", text("从分支新建工作表", "New Sheet from Branch"), edit(!isRoot ? actions.newSheetFromBranch : undefined))),
+    menuGroup(structure),
+  ];
+}
+
+function groupsToNativeSpecs(sections: Item[][], handlers: Map<string, MenuAction>): NativeMenuSpec[] {
+  const out: NativeMenuSpec[] = [];
+  sections.filter(section => section.length > 0).forEach((section, sectionIndex) => {
+    if (sectionIndex > 0) out.push({ kind: "separator" });
+    for (const item of section) {
+      if (item.kind === "submenu") {
+        const subItems = groupsToNativeSpecs(item.groups, handlers);
+        if (subItems.length > 0) {
+          out.push({ kind: "submenu", label: item.label, enabled: true, items: subItems });
+        }
+      } else {
+        const disabled = Boolean(item.disabled || !item.action);
+        if (!disabled && item.action) handlers.set(item.id, item.action);
+        out.push({
+          kind: "item",
+          id: item.id,
+          label: item.label,
+          enabled: !disabled,
+          checked: item.checked,
+          accelerator: item.shortcut,
+        });
+      }
+    }
+  });
+  return out;
+}
+
+export function buildGraphNodeNativeMenu(props: GraphNodeContextMenuProps): {
+  specs: NativeMenuSpec[];
+  handlers: Map<string, MenuAction>;
+} {
+  const handlers = new Map<string, MenuAction>();
+  const specs = groupsToNativeSpecs(buildGraphNodeMenuGroups(props), handlers);
+  return { specs, handlers };
+}
+
+/** The mounted MindMapCanvas uses the same NSMenu hierarchy in study and standalone workspaces. */
+export function GraphNodeContextMenu(props: GraphNodeContextMenuProps) {
+  const { menuNode, readOnly } = props;
+  const idPrefix = useId();
+  const [open, setOpen] = useState<{ id: string; anchor: HTMLButtonElement } | null>(null);
+  useLayoutEffect(() => { setOpen(null); }, [menuNode.id, props.selectionCount, readOnly]);
+  const groups = buildGraphNodeMenuGroups(props);
 
   const entries = groups.flat(), current = open ? entries.find(item => item.id === open.id && item.kind === "submenu") : undefined;
   const opened = current?.kind === "submenu" ? current : null;

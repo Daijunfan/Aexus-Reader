@@ -57,7 +57,7 @@ export function StudyPageJump({document:doc,studyID,anchor,trigger,onClose,onNav
     finally{if(owner.current===controller){busy.current=false;setPending(false);}}
   }
   if(doc.format==="media")return null;
-  return <Popup anchor={anchor} label={label} close={close} trigger={trigger}><section className="study-workspace-jump" data-document-id={doc.id}>
+  return <Popup className="sp-popover" anchor={anchor} label={label} close={close} trigger={trigger}><section className="study-workspace-jump" data-document-id={doc.id}>
       <header><strong>{label}</strong>{position&&<small>{position.index+1} / {position.count}</small>}</header>
       {position ? <><form onSubmit={e=>{e.preventDefault();const clean=text.normalize("NFKC").trim();if(!/^[-+]?\d+$/.test(clean)||!Number.isSafeInteger(Number(clean))){setError(t("请输入整数页码","Enter an integer page number"));return;}void jump(Number(clean)-1);}}>
         <label><span>{epub?t("章","Ch."):"P."}</span><input ref={input} inputMode="numeric" aria-label={t(epub?"目标章节":"目标页码",epub?"Target chapter":"Target page")}
@@ -68,7 +68,7 @@ export function StudyPageJump({document:doc,studyID,anchor,trigger,onClose,onNav
             [position.index+1,t(epub?"下一章":"下一页","Next")],[position.count-1,t(epub?"末章":"末页","Last")]].map(([n,name])=>
             <button type="button" key={name} onClick={()=>void jump(Number(n))} disabled={pending||Number(n)===position.index||Number(n)<0||Number(n)>=position.count}>{name}</button>)}</div>}
         {doc.bookmarks.some(n=>n>=0&&n<position.count)&&<div className="study-jump-marks"><small>{t("文档书签","Document bookmarks")}</small>
-          <div>{doc.bookmarks.filter(n=>n>=0&&n<position.count).map(n=><button type="button" key={n} onClick={()=>void jump(n)} disabled={pending}>{epub?t("章 ","Ch. "):"P."}{n+1}</button>)}</div></div>}
+          <div>{doc.bookmarks.filter(n=>n>=0&&n<position.count).map(n=><button type="button" key={n} className={n===position.index?"is-current":undefined} onClick={()=>void jump(n)} disabled={pending}>{epub?t("章 ","Ch. "):"P."}{n+1}</button>)}</div></div>}
       </>:!error&&<p role="status">{t("正在读取页码…","Reading document position…")}</p>}
       {error&&<p role="alert">{error}</p>}
     </section></Popup>;

@@ -1,7 +1,9 @@
 use super::{db_work, map_err, CmdResult};
 use crate::AppState;
-use aexus_core::db::{CreateStudySetInput, StudyDocumentSelectionChange};
-use aexus_core::models::StudySet;
+use aexus_core::db::{
+    AppendStudyTopicCommentResult, CreateStudySetInput, StudyDocumentSelectionChange,
+};
+use aexus_core::models::{CommentBlockKind, StudySet};
 use tauri::State;
 
 #[tauri::command]
@@ -62,4 +64,25 @@ pub async fn delete_study_set(
     permanent: bool,
 ) -> CmdResult<()> {
     db_work(state, move |db| db.delete_study_set(&id, permanent).map_err(map_err)).await
+}
+
+#[tauri::command]
+pub async fn append_study_topic_comment(
+    state: State<'_, AppState>,
+    study_set_id: String,
+    topic_id: String,
+    content: String,
+    source_card_id: Option<String>,
+) -> CmdResult<AppendStudyTopicCommentResult> {
+    db_work(state, move |db| {
+        db.append_study_topic_comment(
+            &study_set_id,
+            &topic_id,
+            CommentBlockKind::PlainText,
+            &content,
+            source_card_id.as_deref(),
+        )
+        .map_err(map_err)
+    })
+    .await
 }

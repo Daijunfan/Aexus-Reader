@@ -24,6 +24,13 @@ pub async fn delete_review_card(
 }
 
 #[tauri::command]
+pub async fn set_flashcard_due_date(
+    state: State<'_, AppState>, card_id: String, due_date: i64,
+) -> CmdResult<Flashcard> {
+    db_work(state, move |db| db.set_flashcard_due_date(&card_id, due_date).map_err(map_err)).await
+}
+
+#[tauri::command]
 pub async fn reset_review_deck(state: State<'_, AppState>, study_set_id: String, deck_name: String) -> CmdResult<usize> {
     db_work(state, move |db| db.reset_review_progress(Some(&study_set_id), Some(&deck_name), None).map_err(map_err)).await
 }

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { ArrowDownLeft, ArrowUpRight, ArrowLeftRight, BookOpen, CircleEllipsis, CopyPlus, Image as ImageIcon, Link2, MessageSquareText, PenTool, Plus, Sigma, Tag, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { api } from "../../api/tauri";
+import { canUseNativeContextMenu, showNativeContextMenu, type NativeMenuSpec } from "../../api/nativeContextMenu";
 import { HIGHLIGHT_PALETTE, type CommentBlock, type Flashcard, type Topic } from "../../types/aexus";
 import { lightBands, darkBands } from "../../types/cardBands";
 import { isDarkTheme } from "../../types/themePresets";
@@ -201,7 +202,25 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
           onCommit={()=>void run(async()=>{await persist();})}/>
         {!title.trim()&&body.trim()&&<button type="button" className="study-card-promote-title" disabled={busy} onClick={()=>titleEdit.change(Array.from(body.trim().split(/[。！？.!?\n]/,1)[0]).slice(0,80).join(""))}><StudyCardGlyph kind="setTitle" size={11.5} lineWidth={1.45}/>{t("设为标题","Use as title")}</button>}
       </section>
-      <section className="study-card-body">
+      <section className="study-card-body" onContextMenu={e => {
+        if (!canUseNativeContextMenu() || bodyEditing || cloze) return;
+        e.preventDefault();
+        void showNativeContextMenu([
+          { kind: "item", id: "edit", label: t("编辑摘录正文", "Edit Excerpt Body") },
+          { kind: "item", id: "cloze", label: t("划词填空", "Select Cloze Text"), enabled: !!body.trim() },
+          { kind: "item", id: "copy", label: t("复制摘录正文", "Copy Excerpt Text"), enabled: !!body.trim() },
+          ...(doc && source ? [{ kind: "separator" as const }, { kind: "item" as const, id: "source", label: t("返回原文 · 第 " + (source.page + 1) + " 页", "Open Source · p. " + (source.page + 1)) }] : []),
+          { kind: "separator" },
+          { kind: "item", id: "delete", label: t("删除此卡片", "Delete Card"), enabled: !isRoot && mapVisible() },
+        ], null).then(res => {
+          if (!res.handled || !res.selectedId) return;
+          if (res.selectedId === "edit") setBodyEditing(true);
+          else if (res.selectedId === "cloze") { setCloze(true); setBodyEditing(true); }
+          else if (res.selectedId === "copy") void navigator.clipboard.writeText(body);
+          else if (res.selectedId === "source" && doc && source) goTo(doc.id, source.page, source.excerptID);
+          else if (res.selectedId === "delete") void run(async () => { await persist(undefined, true); await mapAction("select"); await mapAction("delete", node, { topics: JSON.stringify([node]) }); close(); });
+        });
+      }}>
         {evidence.error&&<p role="alert">{evidence.error}</p>}
         {(bodyEditing||cloze)&&<header className="study-card-body-head"><small>{cloze?t("划词填空","Cloze selection"):t("摘录正文","Excerpt body")}</small><span className="study-card-spacer"/>
           <button type="button" disabled={busy} onClick={()=>void run(async()=>{await persist();setBodyEditing(false);setCloze(false);})}>{t("完成","Done")}</button></header>}
@@ -218,7 +237,34 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
         {blocks.map(b=><StudyCardComment key={b.id} block={b} text={d.blocks[b.id]?.text??b.content} editing={editingComments.has(b.id)}
           busy={busy} recall={recall} menuOpen={anchor?.panel==="comment-actions"&&anchor.block===b.id&&!anchor.point}
           edit={()=>editComment(b.id)} done={()=>void run(()=>finishComment(b.id))} remove={()=>void run(()=>comment("remove",b))}
-          change={text=>blockText(b.id,b.content,text)} menu={(button,point)=>show("comment-actions",button,b.id,point)}
+          change={text=>blockText(b.id,b.content,text)} menu={(button,point)=>{
+            if (point && canUseNativeContextMenu()) {
+              const idx = blocks.findIndex(item => item.id === b.id);
+              const hasText = !!(d.blocks[b.id]?.text ?? b.content);
+              const specs: NativeMenuSpec[] = [
+                ...(b.kind !== "drawing" ? [{ kind: "item" as const, id: "edit", label: editingComments.has(b.id) ? t("完成编辑", "Done editing") : t("编辑批注", "Edit comment") }] : []),
+                ...(idx > 0 ? [{ kind: "item" as const, id: "up", label: t("上移批注", "Move comment up") }] : []),
+                ...(idx >= 0 && idx < blocks.length - 1 ? [{ kind: "item" as const, id: "down", label: t("下移批注", "Move comment down") }] : []),
+                ...(hasText ? [
+                  { kind: "item" as const, id: "split", label: t("拆分为独立子卡片", "Split into a child card") },
+                  { kind: "item" as const, id: "merge", label: t("合并入摘录正文", "Merge into body"), enabled: b.kind !== "image" && b.kind !== "drawing" },
+                ] : []),
+                { kind: "separator" },
+                { kind: "item", id: "remove", label: t("删除此条批注", "Delete comment") },
+              ];
+              void showNativeContextMenu(specs, null).then(res => {
+                if (!res.handled || !res.selectedId) return;
+                if (res.selectedId === "edit") void run(async () => { await (editingComments.has(b.id) ? finishComment(b.id) : editComment(b.id)); });
+                else if (res.selectedId === "up") void run(() => comment("up", b));
+                else if (res.selectedId === "down") void run(() => comment("down", b));
+                else if (res.selectedId === "split") void run(() => comment("split", b));
+                else if (res.selectedId === "merge") void run(() => comment("merge", b));
+                else if (res.selectedId === "remove") void run(() => comment("remove", b));
+              });
+              return;
+            }
+            show("comment-actions",button,b.id,point);
+          }}
           drawing={b.kind==="drawing"?<StudyCardDrawing strokes={b.drawingStrokes??[]} disabled={busy} save={edit=>run(async()=>{
             await persist(async(_book,r,revision)=>{
               const comments=commentsOf(r.topic),current=comments.find(item=>item.id===b.id);
@@ -229,7 +275,22 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
           })}/>:undefined}/>)}
       </section>
       {(labels.length>0 || tags) && <div className="study-card-tags">
-        {labels.map(v=><button key={v} title={t("右键移除标签","Right-click to remove tag")} onContextMenu={e=>{e.preventDefault();setDeleteTag(v);}} onClick={()=>setTags(true)}>{v.startsWith("#")?v:"#"+v}</button>)}
+        {labels.map(v=><button key={v} title={t("右键移除标签","Right-click to remove tag")} onContextMenu={e=>{
+          e.preventDefault();
+          if (canUseNativeContextMenu()) {
+            void showNativeContextMenu([
+              { kind: "item", id: "edit", label: t("编辑标签…", "Edit tags…") },
+              { kind: "separator" },
+              { kind: "item", id: "remove", label: t("移除标签 ", "Remove tag ") + (v.startsWith("#") ? v : "#" + v) },
+            ], null).then(res => {
+              if (!res.handled || !res.selectedId) return;
+              if (res.selectedId === "edit") setTags(true);
+              else if (res.selectedId === "remove") void run(async () => { await persist((_book, r) => writeDetails(r, study, { tags: r.topic.labels.filter(x => x !== v) })); });
+            });
+            return;
+          }
+          setDeleteTag(v);
+        }} onClick={()=>setTags(true)}>{v.startsWith("#")?v:"#"+v}</button>)}
         {deleteTag&&<button autoFocus onBlur={()=>setDeleteTag(null)} onClick={()=>void run(async()=>{
           const tag=deleteTag;
           await persist((_book,r)=>writeDetails(r,study,{tags:r.topic.labels.filter(v=>v!==tag)}));

@@ -6,17 +6,18 @@ import { ReaderThumbnailImage } from "./ReaderThumbnailImage";
 import { useText } from "../../store/i18n";
 import { useAexusFields } from "../../store/useAexusStore";
 import { api } from "../../api/tauri";
-import { HIGHLIGHT_PALETTE, type AexusDocument, type Excerpt, type PageAnnotation, type PdfExtendedNote } from "../../types/aexus";
+import { HIGHLIGHT_PALETTE, type AexusDocument, type Excerpt, type PageAnnotation, type PdfExtendedNote, type ReaderInkLayerState } from "../../types/aexus";
 import "./ReaderPageFinderPanels.css";
 
-type Props={doc:AexusDocument;page:number;tab:number;excerpts:Excerpt[];ink:PageAnnotation[];notes:PdfExtendedNote[];panelID?:string;labelledBy?:string;
+type Props={doc:AexusDocument;page:number;tab:number;excerpts:Excerpt[];ink:PageAnnotation[];inkLayers?:ReaderInkLayerState|null;notes:PdfExtendedNote[];panelID?:string;labelledBy?:string;
   go:(page:number)=>void;toggleBookmark:(page?:number)=>void;locateInk:(annotation:PageAnnotation)=>void;
   editNote:(note:PdfExtendedNote)=>void;reorganize:(page:number)=>void;layers:ReactNode};
 const titles:Record<PageAnnotation["kind"],[string,string]>={inkPen:["手写笔","Pen"],highlighterStroke:["荧光笔","Highlighter"],textbox:["文本框","Text box"],rect:["矩形","Rectangle"],ellipse:["椭圆","Ellipse"],arrow:["箭头","Arrow"],line:["直线","Line"]};
 function timestamp(value:number){const date=new Date(value),pad=(n:number)=>String(n).padStart(2,"0");return pad(date.getMonth()+1)+"-"+pad(date.getDate())+" "+pad(date.getHours())+":"+pad(date.getMinutes());}
 
-export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,notes,go,toggleBookmark,locateInk,editNote,reorganize,layers,panelID,labelledBy}:Props){
-  const t=useText(),store=useAexusFields("showToast");
+export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,notes,go,toggleBookmark,locateInk,editNote,reorganize,layers,panelID,labelledBy}:Props){
+  const t=useText(),store=useAexusFields("showToast","settings");
+  const recalling = store.settings["excerpt.recall-mask"] === "true";
   const [savedNote,setSavedNote]=useState("");
   const [onlyAnnotated,setOnlyAnnotated]=useState(false),[editing,setEditing]=useState<number|null>(null),[draft,setDraft]=useState(""),[saving,setSaving]=useState(false),[showLayers,setShowLayers]=useState(false);
   const [menu,setMenu]=useState<{anchor:DOMRect;items:ActionItem[]}|null>(null),scroll=useRef<HTMLDivElement>(null);
@@ -24,9 +25,17 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,notes,go,toggl
   const closeMenu=useCallback(()=>setMenu(null),[]),count=doc.virtualPDF?.pages.length??doc.pageCount,unit=doc.format==="epub"?t("章","chapter"):t("页","page");
   const bookmarks=useMemo(()=>[...new Set(doc.bookmarks)].filter(p=>p>=0&&p<count).sort((a,b)=>a-b),[doc.bookmarks,count]);
   const marks=useMemo(()=>{
-    const hidden=new Set(doc.inkLayers?.customLayers.filter(layer=>!layer.visible).map(layer=>layer.id));
-    return ink.filter(a=>a.pageIndex>=0&&a.pageIndex<count&&!hidden.has(a.inkLayerID??"default")).sort((a,b)=>a.pageIndex-b.pageIndex||a.createdAt-b.createdAt||a.id.localeCompare(b.id));
-  },[ink,doc.inkLayers,count]);
+    // Match Swift ReaderSideDrawerView.swift:2080-2084: strictly use scoped inkLayers (never fall back to doc.inkLayers in study mode).
+    const state = inkLayers ?? { activeID: "default", referenceID: null, customLayers: [], bindsTextboxes: false };
+    const activeID = state.activeID ?? "default";
+    const referenceID = state.referenceID ?? null;
+    return ink.filter(a=>{
+      if(a.pageIndex<0||a.pageIndex>=count)return false;
+      const layer = a.inkLayerID ?? (a.kind === "textbox" ? null : "default");
+      if(layer === null || layer === activeID) return true;
+      return !recalling && referenceID !== null && layer === referenceID;
+    }).sort((a,b)=>a.pageIndex-b.pageIndex||a.createdAt-b.createdAt||a.id.localeCompare(b.id));
+  },[ink,inkLayers,recalling,count]);
   const excerptCounts=useMemo(()=>{const map=new Map<number,number>();for(const ex of excerpts)map.set(ex.pageIndex,(map.get(ex.pageIndex)??0)+1);return map;},[excerpts]);
   const groups=useMemo(()=>{const map=new Map<number,PageAnnotation[]>();for(const annotation of marks){const group=map.get(annotation.pageIndex)??[];group.push(annotation);map.set(annotation.pageIndex,group);}return [...map];},[marks]);
   const inkCounts=new Map(groups.map(([p,rows])=>[p,rows.length]));

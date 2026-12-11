@@ -25,7 +25,7 @@ export type SheetRequest =
   | { type: "tags"; entry: Entry }
   | { type: "attach"; entry: Entry }
   | { type: "move"; entries: Entry[] }
-  | { type: "trash" | "purge"; entries: Entry[] };
+  | { type: "trash" | "purge"; entries: Entry[]; emptyTrash?: boolean };
 
 function saveStudyDocumentChoices(studyID: string, choices: Record<string, boolean>) {
   const remaining = new Map(Object.entries(choices));
@@ -98,10 +98,27 @@ function LibraryForm({ request, close, completed }: {
     try {
       if (request.type === "newTag") await api.createLibraryCategory(name.trim(),request.parentName);
       if ("entries" in request) {
-        for (const e of request.entries) {
-          if (e.kind === "folder") await api.deleteFolder(e.id);
-          else if (e.kind === "document") await api.deleteDocument(e.id, request.type === "purge");
-          else await api.deleteStudySet(e.id, request.type === "purge");
+        if (request.type === "purge" && request.emptyTrash) {
+          // Match Swift AexusDatabase.swift:1642 & LibraryStoreExtensions.swift:653:
+          // verify is_trashed inside the write transaction and continue past individual virtual-PDF reference failures.
+          const res = await api.emptyTrash();
+          await refreshLibrary();
+          if (res.failedCount > 0) {
+            const deletedCount = res.deletedDocumentIds.length + res.deletedStudySetIds.length;
+            setError(t(
+              `已删除 ${deletedCount} 个项目，${res.failedCount} 个未能删除：${res.firstFailure ?? "请稍后重试"}`,
+              `Deleted ${deletedCount} items; ${res.failedCount} could not be deleted: ${res.firstFailure ?? "please try again"}`,
+            ));
+            return;
+          }
+          completed();
+          return;
+        } else {
+          for (const e of request.entries) {
+            if (e.kind === "folder") await api.deleteFolder(e.id);
+            else if (e.kind === "document") await api.deleteDocument(e.id, request.type === "purge");
+            else await api.deleteStudySet(e.id, request.type === "purge");
+          }
         }
       }
       await refreshLibrary(); completed();

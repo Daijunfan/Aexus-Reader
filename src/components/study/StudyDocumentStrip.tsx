@@ -3,14 +3,17 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api/tauri";
 import { exportFilename } from "../../api/studyExport";
 import { useText } from "../../store/i18n";
+import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/nativeContextMenu";
+import { displayForFormat, persistReaderDisplay } from "../reader/readerDisplay";
 import { useAexusStore } from "../../store/useAexusStore";
 import { dispatchLiveCommand } from "../../store/liveCommands";
 import type { AexusDocument, StudySet } from "../../types/aexus";
 import { isDarkTheme } from "../../types/themePresets";
 import type { DirectReaderActions } from "../reader/DocumentReaderPane";
 import { DocumentCover } from "../library/ShelfItem";
-import { ReaderGlyph } from "../common/ReaderGlyph";
+import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
 import { Popup } from "./StudyControls";
+import { ReaderPopoverMenu } from "./StudyPopoverPanels";
 
 type Pair = NonNullable<StudySet["attachedNotebooks"]>[number];
 
@@ -71,35 +74,47 @@ function AttachedNotebookControl({ document, study, referenceID, onShow, onClose
     }
   }
   const reference = useAexusStore(state => state.documents.find(doc => doc.id === referenceID));
-  const item = (text: string, action: () => void, danger = false) =>
-    <button type="button" className="study-option" disabled={busy} style={danger ? {color:"var(--status-danger)"} : undefined} onClick={action}>{text}</button>;
   return <>
     <button type="button" ref={trigger} title={label} aria-label={label} data-control-id="study.docStrip.attachedNotebook"
       className="study-control study-menu-trigger" aria-haspopup="dialog" aria-expanded={!!anchor} disabled={busy}
       onClick={() => {setError(""); setUnlink(false); setAnchor(anchor ? null : trigger.current!.getBoundingClientRect());}}>
       <ReaderGlyph kind="notebook" size={17}/>
     </button>
-    {anchor && <Popup anchor={anchor} trigger={trigger.current} close={() => {if (!busy) setAnchor(null);}} label={unlink ? t("解除附属关系", "Unlink notebook") : label}>
-      {unlink && pair ? <>
-        <strong className="study-notebook-heading">{t("解除附属关系", "Unlink notebook")}</strong>
-        {item(t("解除并保留笔记本", "Unlink and keep notebook"), () => void perform(async () => {
-          await refresh(await api.unbindAttachedNotebook(study.id, pair, false), false); if (referenceID === otherID) onClose();
-        }))}
-        {item(t("解除并移入回收站", "Unlink and move to Trash"), () => void perform(async () => {
-          await refresh(await api.unbindAttachedNotebook(study.id, pair, true), false); if (referenceID === otherID) onClose();
-        }), true)}
-        {item(t("取消", "Cancel"), () => setUnlink(false))}
-      </> : pair ? <>
-        {item(referenceID === otherID ? t("关闭附属笔记本", "Close attached notebook") : t("打开附属笔记本", "Open attached notebook"),
-          () => {if (referenceID === otherID) onClose(); else onShow(pair.sourceDocumentID, pair.notebookDocumentID); setAnchor(null);})}
-        {item(t("导出笔记本 PDF…", "Export notebook PDF…"), () => void perform(() => exportPdf(pair)))}
-        <hr/>{item(t("解除附属关系…", "Unlink notebook…"), () => setUnlink(true))}
-      </> : <>
-        {item(t("新建附属笔记本", "New attached notebook"), () => void perform(async () => refresh(await api.createAttachedNotebook(study.id, document.id), true)))}
-        {reference?.format === "pdf" && item(t("保存当前对照为附属笔记本", "Save comparison as attached notebook"), () => void perform(bind))}
-      </>}
-      {busy && <p role="status">{t("正在处理…", "Working…")}</p>}
-      {error && <p role="alert">{error}</p>}
+    {anchor && <Popup className="sp-popover" anchor={anchor} trigger={trigger.current} close={() => {if (!busy) setAnchor(null);}} label={unlink ? t("解除附属关系", "Unlink notebook") : label}>
+      <ReaderPopoverMenu
+        minWidth={210}
+        onClose={() => { if (!busy) setAnchor(null); }}
+        sections={unlink && pair ? [{
+          id: "unlink",
+          title: t("解除附属关系", "Unlink notebook"),
+          items: [
+            { id: "keep", title: t("解除并保留笔记本", "Unlink and keep notebook"), icon: "notebook", disabled: busy, onClick: () => void perform(async () => { await refresh(await api.unbindAttachedNotebook(study.id, pair, false), false); if (referenceID === otherID) onClose(); }) },
+            { id: "trash", title: t("解除并移入回收站", "Unlink and move to Trash"), icon: "trash", destructive: true, disabled: busy, onClick: () => void perform(async () => { await refresh(await api.unbindAttachedNotebook(study.id, pair, true), false); if (referenceID === otherID) onClose(); }) },
+            { id: "cancel", title: t("取消", "Cancel"), disabled: busy, onClick: () => setUnlink(false) },
+          ],
+        }] : pair ? [{
+          id: "attached",
+          title: t("附属笔记本", "Attached notebook"),
+          items: [
+            { id: "toggle", title: referenceID === otherID ? t("关闭附属笔记本", "Close attached notebook") : t("打开附属笔记本", "Open attached notebook"), icon: "notebook", disabled: busy, onClick: () => { if (referenceID === otherID) onClose(); else onShow(pair.sourceDocumentID, pair.notebookDocumentID); } },
+            { id: "export", title: t("导出笔记本 PDF…", "Export notebook PDF…"), icon: "singleDocument", disabled: busy, onClick: () => void perform(() => exportPdf(pair)) },
+          ],
+        }, {
+          id: "danger",
+          items: [
+            { id: "unlink-open", title: t("解除附属关系…", "Unlink notebook…"), icon: "trash", destructive: true, disabled: busy, keepOpen: true, onClick: () => setUnlink(true) },
+          ],
+        }] : [{
+          id: "create",
+          title: t("附属笔记本", "Attached notebook"),
+          items: [
+            { id: "new", title: t("新建附属笔记本", "New attached notebook"), icon: "plus", disabled: busy, onClick: () => void perform(async () => refresh(await api.createAttachedNotebook(study.id, document.id), true)) },
+            ...(reference?.format === "pdf" ? [{ id: "bind", title: t("保存当前对照为附属笔记本", "Save comparison as attached notebook"), icon: "notebook" as const, disabled: busy, onClick: () => void perform(bind) }] : []),
+          ],
+        }]}
+      />
+      {busy && <p role="status" style={{ padding: "4px 10px" }}>{t("正在处理…", "Working…")}</p>}
+      {error && <p role="alert" style={{ padding: "4px 10px" }}>{error}</p>}
     </Popup>}
   </>;
 }
@@ -111,11 +126,39 @@ export function StudyDocumentStrip({ document, study, tabs, extra, actions, refe
 }) {
   const t = useText(), finder = useRef<HTMLButtonElement>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  const tabNames = [["大纲","Contents"],["书签","Bookmarks"],["摘录","Excerpts"],["批注","Annotations"],["折叠","Folds"],["缩略图","Thumbnails"]] as const;
+  const tabEntries: Array<[string, string, number, ReaderGlyphKind]> = [
+    ["目录", "Contents", 0, "contents"],
+    ["缩略图", "Thumbnails", 5, "grid"],
+    ["书签", "Bookmarks", 1, "bookmark"],
+    ["标注", "Annotations", 3, "pen"],
+    ["摘录卡片", "Excerpt cards", 2, "outline"],
+    ["折叠", "Folds", 4, "sidebar"],
+  ];
   const compareLabel = referenceID ? t("关闭双文对照","Close comparison") : t("开启双文对照","Compare documents");
   return <>
     <button type="button" className="study-control" title={compareLabel} aria-label={compareLabel} data-control-id="study.docStrip.readingMode"
-      aria-pressed={!!referenceID} onClick={toggleComparison} onContextMenu={event => {event.preventDefault(); actions.toggleDisplay();}}>
+      aria-pressed={!!referenceID} onClick={toggleComparison} onContextMenu={event => {
+        event.preventDefault();
+        if (!canUseNativeContextMenu()) { actions.toggleDisplay(); return; }
+        const st = useAexusStore.getState();
+        const stored = st.settings["reader.display-mode"] ?? st.settings["reader.display_mode"];
+        const cur = displayForFormat(document.format, stored);
+        const supportsPaged = document.format === "pdf" || document.format === "epub" || document.format === "markdown";
+        const supportsSpread = document.format === "pdf" || document.format === "epub";
+        void showNativeContextMenu([
+          { kind: "item", id: "continuous", label: t("竖向阅读", "Vertical Scroll"), checked: supportsPaged && cur === "continuous", enabled: supportsPaged },
+          { kind: "item", id: "single", label: t("翻页阅读", "Single Page"), checked: supportsPaged && cur === "single", enabled: supportsPaged },
+          { kind: "item", id: "spread", label: t("双页模式", "Two-Page Spread"), checked: supportsSpread && cur === "spread", enabled: supportsSpread },
+          { kind: "separator" },
+          { kind: "item", id: "compare", label: compareLabel },
+        ], null).then(res => {
+          if (!res.handled || !res.selectedId) return;
+          if (res.selectedId === "compare") toggleComparison();
+          else if (res.selectedId === "continuous" || res.selectedId === "single" || res.selectedId === "spread") {
+            void persistReaderDisplay(res.selectedId).catch(err => st.showToast(String(err)));
+          }
+        });
+      }}>
       <ReaderGlyph kind="compare" size={18}/>
     </button>
     {document.format === "pdf" && <AttachedNotebookControl key={document.id} document={document} study={study} referenceID={referenceID}
@@ -133,18 +176,50 @@ export function StudyDocumentStrip({ document, study, tabs, extra, actions, refe
         onClick={() => setAnchor(anchor ? null : finder.current!.getBoundingClientRect())}>
         <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round"><path d="M1.6 2.736L4 5.168L6.4 2.736"/></svg>
       </button>
-      {anchor && <Popup anchor={anchor} trigger={finder.current} close={() => setAnchor(null)} label={t("页面查找器","Page finder")}>
-        {tabNames.map(([zh,en], index) => <button type="button" className="study-option" key={zh}
-          aria-pressed={actions.navigatorOpen && actions.navigatorTab === index}
-          onClick={() => {actions.selectNavigatorTab(index);setAnchor(null);}}>{t(zh,en)}
-          {actions.navigatorOpen && actions.navigatorTab === index && <span aria-hidden="true">✓</span>}
-        </button>)}
-        <hr/>
-        <button type="button" className="study-option" onClick={() => {actions.toggleNavigator();setAnchor(null);}}>
-          {actions.navigatorOpen ? t("隐藏页面查找器","Hide page finder") : t("显示页面查找器","Show page finder")}</button>
-        <hr/>
-        <button type="button" className="study-option" onClick={() => {actions.toggleDisplay();setAnchor(null);}}>{t("阅读显示","Reader display")}</button>
-        <button type="button" className="study-option" onClick={() => {actions.openPageJump();setAnchor(null);}}>{t("跳转到页码","Go to page number")}</button>
+      {anchor && <Popup className="sp-popover" anchor={anchor} trigger={finder.current} close={() => setAnchor(null)} label={t("页面查找器","Page finder")}>
+        <ReaderPopoverMenu
+          minWidth={208}
+          onClose={() => setAnchor(null)}
+          sections={[
+            {
+              id: "finder-tabs",
+              title: t("书页查找器", "Page Finder"),
+              items: tabEntries.map(([zh, en, idx, icon]) => ({
+                id: "tab-" + idx,
+                title: t(zh, en),
+                icon,
+                selected: actions.navigatorOpen && actions.navigatorTab === idx,
+                onClick: () => actions.selectNavigatorTab(idx),
+              })),
+            },
+            {
+              id: "finder-actions",
+              title: t("阅读控制", "Reader Controls"),
+              items: [
+                {
+                  id: "toggle-nav",
+                  title: actions.navigatorOpen ? t("隐藏页面查找器", "Hide page finder") : t("显示页面查找器", "Show page finder"),
+                  icon: "sidebar",
+                  shortcut: "⌘0",
+                  onClick: actions.toggleNavigator,
+                },
+                {
+                  id: "display",
+                  title: t("阅读显示与外观", "Reader display"),
+                  icon: "appearance",
+                  onClick: actions.toggleDisplay,
+                },
+                {
+                  id: "jump",
+                  title: t("跳转到页码…", "Go to page…"),
+                  icon: "jumpSource",
+                  shortcut: "⌘G",
+                  onClick: actions.openPageJump,
+                },
+              ],
+            },
+          ]}
+        />
       </Popup>}
     </>}
   </>;

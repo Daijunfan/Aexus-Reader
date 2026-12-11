@@ -160,4 +160,70 @@ impl AexusDatabase {
             replay::restore(conn, scope, token, direction, expected_revision)
         }).map_err(Into::into)
     }
+
+    /// Atomically append a dictionary/comment block to a study card, sync its primary linked excerpt
+    /// and linked flashcards' backContent, AND publish a real undo/redo entry in `graph_history`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_study_topic_comment_recorded(
+        &self,
+        scope: &StudyHistoryScope,
+        expected_revision: i64,
+        topic_id: &str,
+        kind: crate::models::CommentBlockKind,
+        content: &str,
+        history_group_id: &str,
+        source_card_id: Option<&str>,
+    ) -> StudyHistoryResult<RecordedTopicCommentCommit> {
+        self.with_transaction(|conn| {
+            conn.execute_batch("SAVEPOINT topic_comment_guard")?;
+            let study_id = store::study(conn, scope)?;
+            let (revision, mut current) = current_workbook(conn, &study_id, Some(expected_revision))?;
+            let study_row = super::read_study(conn, &study_id)?
+                .filter(|s| !s.is_trashed)
+                .ok_or_else(|| StudyHistoryError::InvalidEdit {
+                    message: "学习集不存在或已在废纸篓中".into(),
+                })?;
+            let group_key = json!(["workbook", history_group_id]).to_string();
+            let cli_context = history::capture::pause_cli(conn)?;
+            capture::begin(conn, &study_id, EntryKind::Graph)?;
+            let outcome = super::excerpt_comments::apply_study_topic_comment_in_tx(
+                conn,
+                &study_row,
+                &mut current,
+                topic_id,
+                kind,
+                content,
+                source_card_id,
+            )?;
+            if outcome.status == "duplicate" {
+                let changes = capture::finish(conn, &study_id)?;
+                anyhow::ensure!(changes.is_empty(), "duplicate comment check must not mutate database");
+                conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT topic_comment_guard; RELEASE SAVEPOINT topic_comment_guard",
+                )?;
+                return Ok(RecordedTopicCommentCommit {
+                    status: outcome.status,
+                    commit: None,
+                });
+            }
+            let next_rev = write_recorded_workbook(conn, &study_id, &current, revision)?;
+            let changes = capture::finish(conn, &study_id)?;
+            let mut receipt = canonical_receipt(conn, &study_id, next_rev, None)?;
+            receipt.history = store::publish(conn, scope, &group_key, &changes, None)?;
+            history::capture::resume_cli(conn, cli_context)?;
+            conn.execute_batch("RELEASE SAVEPOINT topic_comment_guard")?;
+            Ok(RecordedTopicCommentCommit {
+                status: outcome.status,
+                commit: Some(receipt),
+            })
+        })
+        .map_err(Into::into)
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedTopicCommentCommit {
+    pub status: String,
+    pub commit: Option<RecordedWorkbookCommit>,
 }

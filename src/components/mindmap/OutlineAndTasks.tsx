@@ -6,6 +6,7 @@ import { rawDetail, detailKey } from "../study/StudyCardModel";
 import { OutlinePanelButton, OutlineStudyPanels, useOutlineStudy, type OutlineEntry } from "./OutlineStudyPanels";
 import { StandaloneOwnerContext } from "../../store/standaloneOwner";
 import { useText } from "../../store/i18n";
+import { canUseNativeContextMenu, showNativeContextMenu, type NativeMenuSpec } from "../../api/nativeContextMenu";
 import { entries, moveTopic, newTopic, removeBranches, reorderTopic, type Entry } from "./workbookEditing";
 import { sourcesFor } from "./SourceMerge";
 import { taskProgressPercent } from "./TaskProgressValue";
@@ -150,6 +151,43 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
     const box=panel.current?.getBoundingClientRect();
     if (!box) return;
     onSelect(topic.id);
+    const row = rows.find(item => item.topic.id === topic.id);
+    if (canUseNativeContextMenu() && row) {
+      const specs: NativeMenuSpec[] = [];
+      const handlers = new Map<string, () => void>();
+      const push = (id: string, label: string, fn: () => void, enabled = true, accelerator?: string) => {
+        if (enabled) handlers.set(id, fn);
+        specs.push({ kind: "item", id, label, enabled, accelerator });
+      };
+      push("rename", t("重命名", "Rename"), () => begin(topic));
+      if (onShowMap) push("show-map", t("在导图中显示", "Focus in Mind Map"), () => onShowMap(topic.id));
+      if (onJumpSource) push("show-source", t("查看原文", "Show Source"), () => onJumpSource(topic.id), sourcesFor(topic).length > 0);
+      if (onEdit) {
+        specs.push({ kind: "separator" });
+        push("child", t("添加子主题", "Add Subtopic"), () => onAddChild(topic.id), true, "⇥");
+        const { siblings, i } = family(sheet, row);
+        const root = topic.id === sheet.root.id;
+        push("after", t("添加同级", "Add Sibling"), () => run(topic.id, "after"), true, "↩");
+        push("parent", t("插入父主题", "Insert Parent"), () => run(topic.id, "parent"), !root, "⌘↩");
+        specs.push({ kind: "separator" });
+        push("details", t("编辑备注和标签…", "Edit Notes & Labels…"), () => openDetails(topic));
+        specs.push({ kind: "separator" });
+        push("up", t("上移", "Move Up"), () => run(topic.id, "up"), !root && i >= 1);
+        push("down", t("下移", "Move Down"), () => run(topic.id, "down"), !root && i < siblings.length - 1);
+        push("indent", t("缩进", "Indent"), () => run(topic.id, "indent"), !root && i >= 1);
+        push("outdent", t("取消缩进", "Outdent"), () => run(topic.id, "outdent"), !root && Boolean(row.parent && row.parent.id !== sheet.root.id));
+        specs.push({ kind: "separator" });
+        push("delete", t("删除主题", "Delete Topic"), () => run(topic.id, "delete"), !root);
+      }
+      void showNativeContextMenu(specs, null).then(result => {
+        if (!result.handled) {
+          setMenu({id:topic.id,x:Math.max(4,Math.min(x-box.left,box.width-180)),y:Math.max(4,Math.min(y-box.top,box.height-310))});
+          return;
+        }
+        if (result.selectedId) handlers.get(result.selectedId)?.();
+      });
+      return;
+    }
     setMenu({id:topic.id,x:Math.max(4,Math.min(x-box.left,box.width-180)),y:Math.max(4,Math.min(y-box.top,box.height-310))});
   };
   const openDetails=(topic:Topic)=>{setMenu(null);setDetails(topic.id);setNotes(topic.notes);setLabels(topic.labels.join(", "));};

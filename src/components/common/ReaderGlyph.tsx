@@ -5,7 +5,9 @@ export type ReaderGlyphKind = "hand" | "pen" | "highlighter" | "eraser" | "lasso
   | "undo" | "redo" | "documentList" | "compare" | "notebook" | "plus" | "close" | "search" | "contents" | "grid" | "bookmark" | "outline"
   | "documentSearch" | "pageFinder" | "appearance" | "immersive" | "research" | "gear" | "home"
   | "jumpSource" | "cloze" | "copy" | "recallMask" | "addChild" | "addSibling" | "childMap" | "focus" | "crossLink" | "trash"
-  | "singleDocument" | "mindMapTree" | "comment" | "ocr" | "command";
+  | "singleDocument" | "mindMapTree" | "comment" | "ocr" | "command"
+  | "ellipsis" | "folder" | "importDoc" | "play" | "check"
+  | "splitLeftMapRightDoc" | "splitLeftDocRightMap" | "splitTopDocBottomMap" | "splitTopMapBottomDoc";
 
 /**
  * ReaderIcons.swift and WorkspaceDesignPrimitives.swift use normalized Canvas
@@ -96,5 +98,37 @@ export function ReaderGlyph({ kind, size = 18.5 }: { kind: ReaderGlyphKind; size
       <circle cx="30" cy="77" r={Math.max(130/size,7.8)} fill="currentColor" stroke="none"/>
       <path d="M30 23H89 M46 50H89 M46 77H89"/>
     </>}
+    {kind === "ellipsis" && <>
+      <circle cx="22" cy="50" r={Math.max(130/size, 7.6)} fill="currentColor" stroke="none"/>
+      <circle cx="50" cy="50" r={Math.max(130/size, 7.6)} fill="currentColor" stroke="none"/>
+      <circle cx="78" cy="50" r={Math.max(130/size, 7.6)} fill="currentColor" stroke="none"/>
+    </>}
+    {kind === "folder" && <path d="M12 28C12 22 16 18 22 18H39L48 28H78C84 28 88 32 88 38V74C88 80 84 84 78 84H22C16 84 12 80 12 74Z"/>}
+    {kind === "importDoc" && <path d="M50 18V66 M32 48L50 66L68 48 M18 72V78C18 82 21 85 25 85H75C79 85 82 82 82 78V72"/>}
+    {kind === "play" && <path d="M29 21L79 50L29 79Z" fill="currentColor" stroke="currentColor" strokeLinejoin="round"/>}
+    {kind === "check" && <path d="M22 52L42 72L78 30"/>}
+    {(kind === "splitLeftMapRightDoc" || kind === "splitLeftDocRightMap" || kind === "splitTopDocBottomMap" || kind === "splitTopMapBottomDoc") && (() => {
+      const vertical = kind === "splitLeftMapRightDoc" || kind === "splitLeftDocRightMap";
+      const mapFirst = kind === "splitLeftMapRightDoc" || kind === "splitTopMapBottomDoc";
+      const first = vertical ? { x: 10, y: 15, w: 40, h: 70 } : { x: 10, y: 15, w: 80, h: 35 };
+      const second = vertical ? { x: 50, y: 15, w: 40, h: 70 } : { x: 10, y: 50, w: 80, h: 35 };
+      const mapR = mapFirst ? first : second;
+      const docR = mapFirst ? second : first;
+      const mapCx = mapR.x + mapR.w / 2, mapCy = mapR.y + mapR.h / 2;
+      const rootX = mapCx - mapR.w * 0.15, rootY = mapCy;
+      const docCx = docR.x + docR.w / 2, docCy = docR.y + docR.h / 2;
+      const dx = docR.w * 0.24, dy = docR.h * 0.15;
+      const dotR = Math.max(125 / size, 7.2);
+      const innerSw = line(Math.max(1.12, width * 0.8));
+      return <>
+        <rect x="10" y="15" width="80" height="70" rx={Math.max(220 / size, 14)}/>
+        {vertical
+          ? <path d={`M50 ${15 + 40 / size}V${85 - 40 / size}`} strokeWidth={line(Math.max(1.18, width * 0.88))}/>
+          : <path d={`M${10 + 40 / size} 50H${90 - 40 / size}`} strokeWidth={line(Math.max(1.18, width * 0.88))}/>}
+        <circle cx={rootX} cy={rootY} r={dotR} fill="currentColor" stroke="none"/>
+        <path d={`M${rootX} ${rootY}L${mapCx + mapR.w * 0.22} ${mapCy - mapR.h * 0.18} M${rootX} ${rootY}L${mapCx + mapR.w * 0.22} ${mapCy + mapR.h * 0.18}`} strokeWidth={innerSw}/>
+        <path d={`M${docCx - dx} ${docCy - dy}H${docCx + dx} M${docCx - dx} ${docCy + dy}H${docCx + dx * 0.65}`} strokeWidth={innerSw} opacity=".84"/>
+      </>;
+    })()}
   </svg>;
 }

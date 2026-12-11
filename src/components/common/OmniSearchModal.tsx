@@ -306,7 +306,13 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
     {failed && <div className="ax-error" role="alert">{t("全文搜索失败", "Full-text search failed")} · {failed}
       <button onClick={() => setRetry(value => value + 1)}>{t("重试", "Retry")}</button></div>}
     {preview && current ? <section className="ax-preview" data-search-color-index={current.colorIndex ?? undefined}>
-      <div className="ax-preview-tools"><button onClick={dismiss}><ArrowLeft size={14}/>{t("返回结果", "Back to results")}</button><button onClick={() => open(current)}>{t("打开", "Open")}</button></div>
+      <div className="ax-preview-tools">
+        <button onClick={dismiss}><ArrowLeft size={14}/>{t("返回结果", "Back to results")}</button>
+        <span className="ax-preview-counter">{index + 1} / {found.length}</span>
+        <button type="button" disabled={index <= 0} title={t("上一项", "Previous")} aria-label={t("上一项", "Previous")} onClick={() => setSelected(Math.max(0, index - 1))}>↑</button>
+        <button type="button" disabled={index >= found.length - 1} title={t("下一项", "Next")} aria-label={t("下一项", "Next")} onClick={() => setSelected(Math.min(found.length - 1, index + 1))}>↓</button>
+        <button onClick={() => open(current)}>{t("打开", "Open")}</button>
+      </div>
       <small>{swatch && <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }}>
         <circle cx="6.5" cy="6.5" r="6.25" fill={dark ? swatch.base : swatch.headerBandLight} stroke={swatch.cardHeader} strokeOpacity={dark ? .25 : .18} strokeWidth=".5"/>
       </svg>}{kindLabel(current.kind)}{current.breadcrumb && " · " + current.breadcrumb}</small><h3>{current.title}</h3>

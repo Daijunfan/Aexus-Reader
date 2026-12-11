@@ -97,8 +97,14 @@ export function sceneContext(request:LiveRequest,host:HTMLElement) {
     return Array.from(host.querySelectorAll<HTMLElement>(selector)).find(onScreen);
   }
   function button(labels:readonly string[],within:ParentNode=host) {
-    return Array.from(within.querySelectorAll<HTMLButtonElement>("button")).find(b=>!b.disabled &&
-      [b.title,b.getAttribute("aria-label"),b.textContent?.trim()].some(label=>label && labels.includes(label)) && onScreen(b));
+    return Array.from(within.querySelectorAll<HTMLButtonElement>("button")).find(b=>{
+      if(b.disabled || ![b.title,b.getAttribute("aria-label"),b.textContent?.trim()].some(label=>label && labels.includes(label))) return false;
+      const el: HTMLButtonElement = b;
+      if(!onScreen(b)) {
+        if(el.closest(".study-popup, .rv-panel")) el.scrollIntoView({block:"nearest"});
+      }
+      return onScreen(el);
+    });
   }
   async function click(labels:readonly string[],within:ParentNode=host) {
     (await wait(()=>button(labels,within),labels.join(" / "))).click();

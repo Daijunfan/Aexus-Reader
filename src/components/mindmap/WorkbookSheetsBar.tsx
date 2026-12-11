@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DragEvent, KeyboardEvent } from "react";
 import { Check, ChevronDown, PanelsTopLeft, Plus } from "lucide-react";
 import { useText } from "../../store/i18n";
+import { canUseNativeContextMenu, showNativeContextMenu, type NativeMenuSpec } from "../../api/nativeContextMenu";
 import type { Sheet, Workbook } from "../../types/aexus";
 import "./WorkbookSheetsBar.css";
 
@@ -149,10 +150,37 @@ export function WorkbookSheetsBar(props: WorkbookSheetsBarProps) {
     setDropId("");
     if (event.dataTransfer.getData(sheetDrag) === source.id) act(() => move(source.id, id, source.book));
   }
-  function showActions(s: Sheet, anchor: HTMLElement) {
+  function showActions(s: Sheet, anchor: HTMLElement, fromContextMenu = false) {
     const host = footer.current?.parentElement;
     if (!host) return;
     opener.current = anchor;
+    if (canUseNativeContextMenu()) {
+      const sheetList = latest.current.book.sheets;
+      const idx = sheetList.findIndex(item => item.id === s.id);
+      const specs: NativeMenuSpec[] = [
+        { kind: "item", id: "rename", label: t("重命名", "Rename"), enabled: true },
+        { kind: "separator" },
+        { kind: "item", id: "left", label: t("向左移动", "Move Left"), enabled: idx > 0 },
+        { kind: "item", id: "right", label: t("向右移动", "Move Right"), enabled: idx >= 0 && idx < sheetList.length - 1 },
+        { kind: "separator" },
+        { kind: "item", id: "delete", label: t("删除工作表", "Delete Sheet"), enabled: sheetList.length >= 2 },
+      ];
+      const rect = anchor.getBoundingClientRect();
+      const at = fromContextMenu ? null : { x: rect.left, y: rect.top };
+      void showNativeContextMenu(specs, at).then(result => {
+        if (!result.handled) {
+          const left = Math.max(4, Math.min(host.clientWidth - 200, rect.left - host.getBoundingClientRect().left));
+          setTarget({ id: s.id, left });
+          props.onListOpen(true);
+          return;
+        }
+        if (result.selectedId === "rename") act(() => startRename(s.id));
+        else if (result.selectedId === "left" && idx > 0) act(() => move(s.id, sheetList[idx - 1].id));
+        else if (result.selectedId === "right" && idx >= 0 && idx < sheetList.length - 1) act(() => move(s.id, sheetList[idx + 1].id));
+        else if (result.selectedId === "delete") act(() => remove(s.id));
+      });
+      return;
+    }
     const left = Math.max(4, Math.min(host.clientWidth - 200, anchor.getBoundingClientRect().left - host.getBoundingClientRect().left));
     setTarget({id:s.id,left});
     props.onListOpen(true);
@@ -208,7 +236,7 @@ export function WorkbookSheetsBar(props: WorkbookSheetsBarProps) {
               draggable onDragStart={e => {drag.current={book:props.book,id:s.id};e.dataTransfer.effectAllowed="move";e.dataTransfer.setData(sheetDrag,s.id);}}
               onDragEnd={() => {drag.current=null;setDropId("");}} onClick={() => {if (s.id !== props.activeSheetId) act(() => selectSheet(s.id));}}
               onDoubleClick={() => act(() => startRename(s.id))}
-              onContextMenu={e => {e.preventDefault();showActions(s,e.currentTarget);}}>{name(s)}</button>
+              onContextMenu={e => {e.preventDefault();showActions(s,e.currentTarget,true);}}>{name(s)}</button>
             <button type="button" className="wsb-chevron" aria-label={t(name(s)+" 的操作","Actions for "+name(s))}
               aria-haspopup="menu" aria-expanded={props.listOpen && target?.id === s.id} title={t("工作表操作","Sheet actions")}
               onClick={e => showActions(s,e.currentTarget)}><ChevronDown size={10}/></button>

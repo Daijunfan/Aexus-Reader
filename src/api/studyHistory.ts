@@ -71,4 +71,16 @@ export const studyHistoryApi = {
     historyInvoke<RecordedWorkbookCommit>("restore_study_history", {
       scope, token, direction, expectedRevision,
     }),
+  appendStudyTopicCommentRecorded: (
+    scope: StudyHistoryScope,
+    expectedRevision: number,
+    topicId: string,
+    content: string,
+    historyGroupId: string,
+    sourceCardId?: string | null,
+  ) =>
+    historyInvoke<{ status: "added" | "duplicate"; commit: RecordedWorkbookCommit | null }>(
+      "append_study_topic_comment_recorded",
+      { scope, expectedRevision, topicId, content, historyGroupId, sourceCardId: sourceCardId ?? null },
+    ),
 };

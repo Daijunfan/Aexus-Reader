@@ -187,7 +187,119 @@ pub(super) fn cleanup(db: &AexusDatabase, files: Vec<ManagedFile>) -> Result<()>
     })
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptyTrashResult {
+    pub deleted_document_ids: Vec<String>,
+    pub deleted_study_set_ids: Vec<String>,
+    pub failed_count: usize,
+    pub first_failure: Option<String>,
+}
+
 impl AexusDatabase {
+    /// Permanently delete a document only if it is still in the trash inside the write transaction.
+    pub fn delete_trashed_document_permanently(&self, id: &str) -> Result<bool> {
+        let (deleted, files) = self.with_transaction(|conn| {
+            let trashed: Option<i64> = conn
+                .query_row("SELECT is_trashed FROM documents WHERE id=?1", [id], |r| r.get(0))
+                .optional()?;
+            if trashed != Some(1) {
+                return Ok((false, Vec::new()));
+            }
+            let files = delete_document(conn, id, &BTreeSet::new())?;
+            Ok((true, files))
+        })?;
+        cleanup(self, files)?;
+        Ok(deleted)
+    }
+
+    /// Permanently delete a study set only if it is still in the trash inside the write transaction.
+    pub fn delete_trashed_study_set_permanently(&self, id: &str) -> Result<bool> {
+        self.with_transaction(|conn| {
+            let trashed: Option<i64> = conn
+                .query_row("SELECT is_trashed FROM study_sets WHERE id=?1", [id], |r| r.get(0))
+                .optional()?;
+            if trashed != Some(1) {
+                return Ok(false);
+            }
+            delete_study(conn, id)?;
+            Ok(true)
+        })
+    }
+
+    /// Empty all currently-trashed items inside a single SQLite write transaction, continuing past
+    /// individual failures (e.g., documents still referenced by an active virtual PDF) just like Swift
+    /// `AexusDatabase.deleteTrashedDocumentPermanently` + `LibraryStoreExtensions.libraryEmptyTrash`.
+    pub fn empty_trash_partial(&self) -> Result<EmptyTrashResult> {
+        let (result, files) = self.with_transaction(|conn| {
+            let studies: Vec<String> = {
+                let mut q = conn.prepare(
+                    "SELECT id FROM study_sets WHERE is_trashed=1 ORDER BY updated_at DESC,id",
+                )?;
+                let rows = q
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                rows
+            };
+            // Delete trashed virtual PDFs before source PDFs so a trashed pair purges cleanly.
+            let docs: Vec<String> = {
+                let mut q = conn.prepare(
+                    "SELECT id FROM documents WHERE is_trashed=1 \
+                     ORDER BY CASE WHEN json_extract(payload_json,'$.virtualPDF') IS NOT NULL THEN 0 ELSE 1 END, \
+                     updated_at DESC, id",
+                )?;
+                let rows = q
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                rows
+            };
+            let mut result = EmptyTrashResult::default();
+            let mut files = Vec::new();
+            let empty_set = BTreeSet::new();
+
+            for id in docs {
+                conn.execute_batch("SAVEPOINT empty_trash_item")?;
+                match delete_document(conn, &id, &empty_set) {
+                    Ok(item_files) => {
+                        conn.execute_batch("RELEASE SAVEPOINT empty_trash_item")?;
+                        result.deleted_document_ids.push(id);
+                        files.extend(item_files);
+                    }
+                    Err(err) => {
+                        conn.execute_batch(
+                            "ROLLBACK TO SAVEPOINT empty_trash_item; RELEASE SAVEPOINT empty_trash_item",
+                        )?;
+                        result.failed_count += 1;
+                        if result.first_failure.is_none() {
+                            result.first_failure = Some(err.to_string());
+                        }
+                    }
+                }
+            }
+            for id in studies {
+                conn.execute_batch("SAVEPOINT empty_trash_item")?;
+                match delete_study(conn, &id) {
+                    Ok(()) => {
+                        conn.execute_batch("RELEASE SAVEPOINT empty_trash_item")?;
+                        result.deleted_study_set_ids.push(id);
+                    }
+                    Err(err) => {
+                        conn.execute_batch(
+                            "ROLLBACK TO SAVEPOINT empty_trash_item; RELEASE SAVEPOINT empty_trash_item",
+                        )?;
+                        result.failed_count += 1;
+                        if result.first_failure.is_none() {
+                            result.first_failure = Some(err.to_string());
+                        }
+                    }
+                }
+            }
+            Ok((result, files))
+        })?;
+        cleanup(self, files)?;
+        Ok(result)
+    }
+
     /// Return the documents and study sets actually purged from this database.
     pub fn empty_trash(&self) -> Result<(Vec<String>, Vec<String>)> {
         let (docs, studies, files) = self.with_transaction(|conn| {
@@ -214,5 +326,66 @@ impl AexusDatabase {
         })?;
         cleanup(self, files)?;
         Ok((docs, studies))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{AexusDocument, DocumentFormat, VirtualPdfLayout, VirtualPdfPage};
+
+    #[test]
+    fn empty_trash_partial_skips_restored_items_and_continues_past_virtual_pdf_refs() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let mut source = AexusDocument::new("Source", "/tmp/source.pdf", DocumentFormat::Pdf, 2, 0);
+        source.is_trashed = true;
+        db.upsert_document(&source)?;
+
+        let mut other = AexusDocument::new("Other", "/tmp/other.pdf", DocumentFormat::Pdf, 1, 0);
+        other.is_trashed = true;
+        db.upsert_document(&other)?;
+
+        let mut live_virtual =
+            AexusDocument::new("Active Virtual", "/tmp/virtual.pdf", DocumentFormat::Pdf, 1, 0);
+        live_virtual.virtual_pdf = Some(VirtualPdfLayout {
+            pages: vec![VirtualPdfPage {
+                id: "vp-1".into(),
+                document_id: source.id.clone(),
+                page_index: 0,
+                source_excerpt_ids: Vec::new(),
+            }],
+        });
+        db.upsert_document(&live_virtual)?;
+
+        let mut restored = AexusDocument::new("Restored", "/tmp/restored.pdf", DocumentFormat::Pdf, 1, 0);
+        restored.is_trashed = false;
+        db.upsert_document(&restored)?;
+
+        let study = db.create_study_set("Trashed Study".into(), Vec::new(), None)?;
+        db.delete_study_set(&study.id, false)?;
+
+        // Restored item must not be purged by delete_trashed_document_permanently.
+        assert!(!db.delete_trashed_document_permanently(&restored.id)?);
+        assert!(db.get_document(&restored.id)?.is_some());
+
+        // Partial empty trash must delete `other` and `study` even though `source` is blocked by `live_virtual`.
+        let res = db.empty_trash_partial()?;
+        assert_eq!(res.deleted_document_ids, vec![other.id.clone()]);
+        assert_eq!(res.deleted_study_set_ids, vec![study.id.clone()]);
+        assert_eq!(res.failed_count, 1);
+        assert!(res.first_failure.as_deref().unwrap_or("").contains("仍在引用"));
+        assert!(db.get_document(&source.id)?.is_some());
+        assert!(db.get_document(&other.id)?.is_none());
+        assert!(db.get_document(&restored.id)?.is_some());
+        assert!(db.get_study_set(&study.id)?.is_none());
+
+        // When both virtual PDF and its source PDF are trashed, both purge cleanly.
+        db.delete_document(&live_virtual.id, false)?;
+        let res2 = db.empty_trash_partial()?;
+        assert_eq!(res2.failed_count, 0);
+        assert_eq!(res2.deleted_document_ids.len(), 2);
+        assert!(db.get_document(&source.id)?.is_none());
+        assert!(db.get_document(&live_virtual.id)?.is_none());
+        Ok(())
     }
 }

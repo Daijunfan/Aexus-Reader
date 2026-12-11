@@ -2,12 +2,13 @@ use super::{blocking, db_work, map_err, AppState, CmdResult};
 use tauri::State;
 use aexus_mind::{
     compute_sheet_layout_for_surface, parse_live_code, serialize_live_code, LiveCodeFormat,
-    LiveCodeResult, Sheet, SheetLayout, Workbook, LIVE_CODE_TEMPLATES,
-    MIND_MAP_THEMES,
+    LiveCodeResult, Sheet, SheetLayout, Skeleton, Topic, Workbook,
+    LIVE_CODE_TEMPLATES, MIND_MAP_THEMES,
 };
 use base64::Engine as _;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 #[tauri::command]
 pub async fn encode_mindmap_file(workbook: Workbook, sheet_id: String, format: String, dark_mode: bool) -> CmdResult<String> {
@@ -96,6 +97,123 @@ pub async fn parse_mindmap_code(
     base_sheet: Option<Sheet>,
 ) -> CmdResult<LiveCodeResult> {
     blocking(move || Ok(parse_live_code(&code, format, base_sheet.as_ref()))).await
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkeletonPreviewNode {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub depth: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkeletonPreviewEdge {
+    pub kind: String,
+    pub depth: usize,
+    pub points: Vec<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkeletonPreview {
+    pub key: Skeleton,
+    pub min_x: f64,
+    pub min_y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub nodes: Vec<SkeletonPreviewNode>,
+    pub edges: Vec<SkeletonPreviewEdge>,
+}
+
+fn build_all_skeleton_previews() -> Vec<SkeletonPreview> {
+    let branch_titles = ["Plan", "Explore", "Build", "Review"];
+    let mut children = Vec::with_capacity(4);
+    for (idx, title) in branch_titles.iter().enumerate() {
+        let mut branch = Topic::new(*title);
+        let leaf_count = if idx == 1 { 1 } else { 2 };
+        for _ in 0..leaf_count {
+            branch.children.push(Topic::new("Idea"));
+        }
+        children.push(branch);
+    }
+    let mut root = Topic::new("Map");
+    root.children = children;
+
+    Skeleton::ALL
+        .iter()
+        .copied()
+        .map(|skeleton| {
+            let mut sheet = Sheet::new("Preview", root.clone());
+            sheet.skeleton = skeleton;
+            sheet.options.compact = true;
+            let layout = compute_sheet_layout_for_surface(&sheet, false, None, None, None);
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            let mut include_pt = |px: f64, py: f64| {
+                if px.is_finite() && py.is_finite() {
+                    min_x = min_x.min(px);
+                    min_y = min_y.min(py);
+                    max_x = max_x.max(px);
+                    max_y = max_y.max(py);
+                }
+            };
+            let mut depth_by_id = HashMap::with_capacity(layout.nodes.len());
+            let mut nodes = Vec::with_capacity(layout.nodes.len());
+            for n in &layout.nodes {
+                depth_by_id.insert(n.id.as_str(), n.depth);
+                include_pt(n.x, n.y);
+                include_pt(n.x + n.width, n.y + n.height);
+                nodes.push(SkeletonPreviewNode {
+                    x: n.x,
+                    y: n.y,
+                    width: n.width,
+                    height: n.height,
+                    depth: n.depth,
+                });
+            }
+            let mut edges = Vec::with_capacity(layout.edges.len());
+            for e in &layout.edges {
+                let mut pts = Vec::with_capacity(e.points.len());
+                for p in &e.points {
+                    include_pt(p.x, p.y);
+                    pts.push([p.x, p.y]);
+                }
+                let depth = depth_by_id.get(e.to_id.as_str()).copied().unwrap_or(1);
+                edges.push(SkeletonPreviewEdge {
+                    kind: e.kind.clone(),
+                    depth,
+                    points: pts,
+                });
+            }
+            if !min_x.is_finite() {
+                min_x = 0.0;
+                min_y = 0.0;
+                max_x = 1.0;
+                max_y = 1.0;
+            }
+            SkeletonPreview {
+                key: skeleton,
+                min_x,
+                min_y,
+                width: (max_x - min_x).max(1.0),
+                height: (max_y - min_y).max(1.0),
+                nodes,
+                edges,
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn get_skeleton_previews() -> CmdResult<Vec<SkeletonPreview>> {
+    static CACHE: OnceLock<Vec<SkeletonPreview>> = OnceLock::new();
+    Ok(CACHE.get_or_init(build_all_skeleton_previews).clone())
 }
 
 #[tauri::command]

@@ -16,10 +16,14 @@ interface Props {
   port:RefObject<HTMLDivElement|null>; onLocate:(page:number)=>void; onClose:()=>void;
 }
 const empty:Result={query:"",hits:[],limited:false};
+const sessionQueries = new Map<string, string>();
 
 export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}:Props) {
   const t=useText(),input=useRef<HTMLInputElement>(null);
-  const [query,setQuery]=useState(""),[result,setResult]=useState<Result>(empty),[selected,setSelected]=useState(0);
+  const [query,setQueryState]=useState(() => sessionQueries.get(doc.id) ?? ""),[result,setResult]=useState<Result>(empty),[selected,setSelected]=useState(0);
+  const autoJump = useRef(false);
+  const setQuery = (next: string) => { autoJump.current = true; sessionQueries.set(doc.id, next); setQueryState(next); };
+  useEffect(() => { autoJump.current = false; setQueryState(sessionQueries.get(doc.id) ?? ""); }, [doc.id]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[navigation,setNavigation]=useState(0);
   const locate=useRef(onLocate);locate.current=onLocate;
   const cache=useRef(new Map<string,Promise<PdfTextSpan[]>>()),worker=useRef(Promise.resolve());
@@ -74,8 +78,12 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
             }
           }
           if(pending.signal.aborted)return;
-          setResult({query:term,hits,limited});setSelected(0);setBusy(false);setNavigation(value=>value+1);
-          if(hits.length)locate.current(hits[0].page);
+          setResult({query:term,hits,limited});setSelected(0);setBusy(false);
+          if(hits.length && autoJump.current) {
+            autoJump.current = false;
+            setNavigation(value=>value+1);
+            locate.current(hits[0].page);
+          }
         }catch(reason){if(!pending.signal.aborted){setError(String(reason));setBusy(false);}}
       });
     },150);
@@ -116,7 +124,7 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
           }
         }
         if(overlay.childElementCount){paper.append(overlay);overlays.push(overlay);}
-        if(active&&!consumed) {
+        if(active&&!consumed&&navigation>0) {
           const rect=viewport!.getBoundingClientRect();
           if(doc.format==="epub"&&paper.classList.contains("ar-epub-flow")) {
             const stride=Number(paper.dataset.epubStride)||rect.width;

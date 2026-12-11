@@ -119,7 +119,7 @@ export function ReviewSource({card,perspective,close,t,revision,back,logs,previe
     </header>
     {perspective === "card" && (context ? <ReviewSourceCard {...{card,context,back,logs,documents,opening,openMap,openBook,preview,t}}/> : status)}
     {book && <div className="rv-source-book">
-    {doc && <nav><BookOpen size={13}/><span title={doc.title}>{doc.title}</span><button disabled={page <= 0} onClick={() => setOffset(page - 1 - anchor)}><ChevronLeft size={13}/></button><b>p.{page + 1}/{Math.max(1,doc.pageCount)}</b><button disabled={page + 1 >= doc.pageCount} onClick={() => setOffset(page + 1 - anchor)}><ChevronRight size={13}/></button>
+    {doc && <nav><BookOpen size={13}/><span title={doc.title}>{doc.title}</span><button disabled={page <= 0} onClick={() => setOffset(page - 1 - anchor)}><ChevronLeft size={13}/></button><button type="button" className={"rv-page-anchor" + (page === anchor ? " is-anchor" : "")} title={t("返回卡片锚点页","Jump back to card anchor page")} onClick={() => setOffset(0)}>p.{page + 1}/{Math.max(1,doc.pageCount)}</button><button disabled={page + 1 >= doc.pageCount} onClick={() => setOffset(page + 1 - anchor)}><ChevronRight size={13}/></button>
       {doc.format !== "media" && <><button title={t("缩小","Zoom out")} disabled={zoom <= .5} onClick={() => setZoom(Math.max(.5,zoom - .25))}><Minus size={12}/></button><button onClick={() => setZoom(1)}>{zoom === 1 ? t("适宽","Fit") : Math.round(zoom * 100) + "%"}</button><button title={t("放大","Zoom in")} disabled={zoom >= 3} onClick={() => setZoom(Math.min(3,zoom + .25))}><Plus size={12}/></button></>}</nav>}
     <div className="rv-source-scroll"><div className="rv-source-page">{doc ? <BookSource revision={revision} card={card} doc={doc} page={page} zoom={zoom} excerpt={excerpt} navigate={p=>setOffset(p-anchor)} t={t} /> : <p>{t("此卡片没有可打开的原文文档","No source document is linked to this card")}</p>}</div></div>
     </div>}
@@ -130,6 +130,7 @@ export function ReviewSource({card,perspective,close,t,revision,back,logs,previe
       </button>
     </footer>}
     {(perspective === "map" || perspective === "dual") && <div className="rv-source-neighbors">
+      {perspective === "dual" && <div className="rv-dual-divider"><Network size={12} strokeWidth={1.5}/><span>{t("脑图上下文","Mind map context")}</span></div>}
       {context ? <ReviewMapNeighborhood {...{card,context,opening,openMap,t}} compact={perspective==="dual"} flipped={back}
         onBranch={branchRoot ? () => onBranch(reviewBranch(card.studySetID,branchRoot)) : undefined}/> : status}
     </div>}

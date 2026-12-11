@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { BookOpen, FileDown, Globe, Maximize2, Network, Plus } from "lucide-react";
 import { open as openFiles } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api/tauri";
+import { showNativeContextMenu } from "../../api/nativeContextMenu";
 import { useLiveCommands } from "../../store/liveCommands";
 import { hasInputFocus } from "../../store/desktopCommands";
 import { assertLiveDocument, readerBoolean, renderedTabs, reorderedTabs, confirmReaderChrome, confirmStandaloneTabs,
@@ -448,10 +449,52 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     })().catch(error=>showToast(String(error)));
   }
   function enterImmersive() { setSurface(null);setImmersive(true); }
+  function openDocTabContextMenu(event: React.MouseEvent, tabId: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    const index = visibleIds.indexOf(tabId);
+    if (index < 0) return;
+    const hasOthers = visibleIds.length > 1;
+    const hasRight = index < visibleIds.length - 1;
+    const canMoveLeft = index > 0;
+    const canMoveRight = index < visibleIds.length - 1;
+    void showNativeContextMenu([
+      { kind: "item", id: "close", label: t("关闭文档", "Close document"), enabled: true },
+      { kind: "item", id: "close-others", label: t("关闭其他文档", "Close other documents"), enabled: hasOthers },
+      { kind: "item", id: "close-right", label: t("关闭右侧标签页", "Close tabs to the right"), enabled: hasRight },
+      { kind: "separator" },
+      { kind: "item", id: "move-left", label: t("向左移动", "Move left"), enabled: canMoveLeft },
+      { kind: "item", id: "move-right", label: t("向右移动", "Move right"), enabled: canMoveRight },
+      { kind: "separator" },
+      { kind: "item", id: "reveal", label: t("在访达中显示原文件", "Reveal in Finder"), enabled: true },
+    ]).then(result => {
+      if (!result.handled || !result.selectedId) return;
+      if (result.selectedId === "close") closeTab(tabId);
+      else if (result.selectedId === "close-others") {
+        setOpenIds([tabId]);
+        if (tabId !== documentId) openDoc(tabId);
+      } else if (result.selectedId === "close-right") {
+        const next = visibleIds.slice(0, index + 1);
+        setOpenIds(next);
+        if (!next.includes(documentId)) openDoc(tabId);
+      } else if (result.selectedId === "move-left" && index > 0) {
+        const next = [...visibleIds];
+        [next[index - 1], next[index]] = [next[index], next[index - 1]];
+        setOpenIds(next);
+      } else if (result.selectedId === "move-right" && index < visibleIds.length - 1) {
+        const next = [...visibleIds];
+        [next[index + 1], next[index]] = [next[index], next[index + 1]];
+        setOpenIds(next);
+      } else if (result.selectedId === "reveal") {
+        void api.revealDocumentSource(tabId).catch(err => showToast(String(err)));
+      }
+    });
+  }
   const tabStrip = <div className="doc-ws-tabs" ref={tabs} role="tablist" aria-label={t("已打开的文档", "Open documents")}>
     {visibleIds.map(id => {
       const tab = docs.find(d => d.id === id)!;
       return <div key={id} className={"doc-ws-tab" + (id === documentId ? " active" : "")} draggable
+        onContextMenu={e => openDocTabContextMenu(e, id)}
         onDragStart={e => { setTabOrderDrag(id); e.dataTransfer.setData("text/plain", id); }}
         onDragEnd={() => setTabOrderDrag(null)} onDragOver={e => { if (!organizer.over(e,id) && tabOrderDrag) e.preventDefault(); }}
         onDrop={e => {
@@ -474,7 +517,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
       </div>;
     })}
   </div>;
-  const browserProps = { docs, folders, current: documentId, openIds: visibleIds, importing, onOpen: openDoc, onImport: importFiles, translate: t };
+  const browserProps = { docs, folders, current: documentId, openIds: visibleIds, importing, onOpen: openDoc, onCloseTab: closeTab, onImport: importFiles, translate: t };
   return <section ref={root} data-organizer-expanded={organizer.expanded} data-immersive={immersive} data-immersive-dock={immersiveDockVisible} data-research-enabled={research} data-active-document={documentId} data-open-reader-tabs={JSON.stringify(visibleIds)} className="doc-ws" aria-label={t("文档阅读器", "Document reader")}>
     {!immersive && <header className={"doc-ws-title" + (platform === "macos" ? " mac" : "")} data-tauri-drag-region>
       <div><button className="doc-icon" aria-pressed={sidebar} title={t("文档侧栏", "Document sidebar")} aria-label={t("文档侧栏", "Document sidebar")} onClick={() => setSidebar(!sidebar)}><ReaderGlyph kind="sidebar" size={18}/></button>

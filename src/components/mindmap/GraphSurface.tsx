@@ -2,7 +2,8 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, use
 import type { ClipboardEvent, KeyboardEvent, MutableRefObject, PointerEvent } from "react";
 import { GraphCanvasControls } from "./GraphCanvasControls";
 import { GraphContextMenu } from "./GraphContextMenu";
-import { GraphNodeContextMenu, type GraphNodeMenuActions } from "./GraphNodeContextMenu";
+import { buildGraphNodeNativeMenu, GraphNodeContextMenu, type GraphNodeMenuActions } from "./GraphNodeContextMenu";
+import { canUseNativeContextMenu, showNativeContextMenu, type NativeMenuSpec } from "../../api/nativeContextMenu";
 import { annotationHit, annotationEditorRect, annotationVisible, type GraphAnnotationHit } from "./GraphAnnotationHit";
 import { calloutAt as hitCallout } from "./GraphCalloutGeometry";
 import { invalidateCalloutTextCache } from "./GraphCalloutPaint";
@@ -27,8 +28,26 @@ import { imageCorners, placedImage, resizedImage } from "./GraphSurfaceImages";
 import { applyCanvasWheel, benchmarkCanvasFrames, inspectCanvasGeometry, performCanvasLive, type CanvasBenchmark, type CanvasBenchmarkOptions, type CanvasKeys, type CanvasLiveAction, type CanvasLiveState, type CanvasSceneGeometry } from "./MapCanvasLive";
 import { StandaloneOwnerContext } from "../../store/standaloneOwner";
 import { frameOpacity, frameTransition, GraphSurfaceMotion } from "./GraphSurfaceMotion";
+import { drawMapMarker } from "./GraphSurfaceMarkers";
 import type { BranchClipboard, BranchOperation } from "./GraphSurfaceClipboard";
 import "./GraphSurface.css";
+
+function LegendGlyph({ id }: { id: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    c.width = 16 * dpr;
+    c.height = 16 * dpr;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, 16, 16);
+    drawMapMarker(ctx, id, 0, 0, 16);
+  }, [id]);
+  return <canvas ref={ref} width={16} height={16} style={{ width: 16, height: 16 }} aria-hidden="true" />;
+}
 
 export interface GraphCameraHandle {
   telemetry():CanvasLiveState & {zoom:number;pan:Point;width:number;height:number;visibleNodeIDs:string[];
@@ -641,7 +660,123 @@ export function GraphSurface(props:GraphSurfaceProps) {
     if(node)choose(selected.has(node.id)?[...selected]:[node.id],node.id);
     else if(annotation)annotations.select(annotation);
     const selection=node?[node.id,...(selected.has(node.id)?[...selected].filter(id=>id!==node.id):[])]:annotation?[]:[...selected];
-    setZoomMenu(false);setMenu({point:at,worldPoint:point,target,sheetID:sheet.id,selection});
+    setZoomMenu(false);
+
+    if (canUseNativeContextMenu()) {
+      const cmdKey = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" as const : "Ctrl+" as const;
+      const selectionCount = selection.length;
+      const sheetID = sheet.id;
+      const guard = () =>
+        canInteract() &&
+        rendered.current.sheet.id === sheetID &&
+        selection.length === rendered.current.selection.length &&
+        selection.every((id, idx) => rendered.current.selection[idx] === id);
+
+      const specs: NativeMenuSpec[] = [];
+      const handlers = new Map<string, () => void>();
+      const pushItem = (id: string, label: string, fn?: () => void, accelerator?: string, enabled?: boolean) => {
+        const isEnabled = enabled ?? Boolean(fn);
+        if (isEnabled && fn) handlers.set(id, fn);
+        specs.push({ kind: "item", id, label, enabled: isEnabled, accelerator });
+      };
+
+      if (annotation) {
+        if (!readOnly) {
+          pushItem(
+            "ann-edit",
+            annotation.kind === "relationship" ? tr("编辑联系文字", "Edit Label")
+              : annotation.kind === "summary" ? tr("编辑概要", "Edit Summary")
+              : annotation.kind === "callout" ? tr("编辑标注", "Edit Callout")
+              : tr("编辑标题", "Edit Title"),
+            () => beginAnnotation(annotation),
+          );
+          if (annotation.kind === "relationship" && props.onRelationshipAction) {
+            pushItem("ann-rev", tr("反转方向", "Reverse Direction"), () => props.onRelationshipAction?.(annotation.id, "reverse"));
+            pushItem("ann-reset", tr("重置控制点", "Reset Control Points"), () => props.onRelationshipAction?.(annotation.id, "reset"));
+          }
+          if (annotation.kind === "callout" && props.onResetCalloutPosition) {
+            pushItem("ann-reset-pos", tr("重置位置", "Reset Position"), () => props.onResetCalloutPosition?.(annotation.id));
+          }
+          specs.push({ kind: "separator" });
+          pushItem(
+            "ann-del",
+            annotation.kind === "boundary" ? tr("删除外框", "Delete Boundary")
+              : annotation.kind === "summary" ? tr("删除概要", "Delete Summary")
+              : annotation.kind === "callout" ? tr("删除标注", "Delete Callout")
+              : tr("删除联系", "Delete Relationship"),
+            () => { annotations.remove(annotation); },
+          );
+        }
+      } else if (node) {
+        const built = buildGraphNodeNativeMenu({
+          menuNode: node,
+          topic: topics.get(node.id),
+          selectionCount,
+          rootID: sheet.root.id,
+          sheetSkeleton: sheet.skeleton,
+          skeletons: props.skeletons,
+          readOnly,
+          focusID: props.focusTopicId,
+          text: tr,
+          command: cmdKey,
+          selectionGuard: guard,
+          onDismiss: dismissMenu,
+          actions: {
+            copy: props.onBranchClipboard ? () => props.onBranchClipboard?.("copy", clipboard.current) : undefined,
+            cut: props.onBranchClipboard ? () => { if (node.id !== sheet.root.id || selectionCount > 1) props.onBranchClipboard?.("cut", clipboard.current); } : undefined,
+            paste: props.onBranchClipboard && clipboard.current.value?.topics.length ? () => props.onBranchClipboard?.("paste", clipboard.current) : undefined,
+            child: props.onAddChild ? () => props.onAddChild?.(node.id) : undefined,
+            sibling: props.onAddSibling,
+            siblingBefore: props.onAddSiblingBefore,
+            parent: props.onAddParent,
+            focus: props.onFocusSelection ?? props.onToggleFocus,
+            collapse: () => props.onToggleCollapse(node.id),
+            boundary: props.onAddBoundary,
+            summary: props.onAddSummary,
+            relationship: props.onAddRelationship,
+            delete: props.onDeleteTopic,
+            ...props.nodeMenuActions,
+          },
+        });
+        specs.push(...built.specs);
+        built.handlers.forEach((fn, k) => handlers.set(k, () => { if (guard()) fn(); }));
+      } else {
+        // Empty canvas native NSMenu matching Swift MapCanvasInteraction.swift
+        if (!readOnly && props.onAddFloatingAt) {
+          pushItem("canvas-float", tr("插入自由主题", "Insert Floating Topic"), () => props.onAddFloatingAt?.(point));
+        }
+        if (!readOnly && props.onBranchClipboard && clipboard.current.value?.topics.length) {
+          pushItem("canvas-paste", tr("粘贴", "Paste"), () => props.onBranchClipboard?.("paste", clipboard.current), cmdKey + "V");
+        }
+        if (specs.length > 0) specs.push({ kind: "separator" });
+        pushItem("canvas-fit", tr("适应窗口", "Fit Map"), fit, cmdKey + "0");
+        pushItem("canvas-100", tr("实际大小 (100%)", "Actual Size (100%)"), () => zoomTo(1, commandAnchor(), true), (cmdKey === "⌘" ? "⇧⌘0" : "Ctrl+Shift+0"));
+        if (props.nodeMenuActions?.expandSubtree || props.nodeMenuActions?.collapseSubtree) {
+          specs.push({ kind: "separator" });
+          if (props.nodeMenuActions?.expandSubtree) pushItem("canvas-expand", tr("展开全部", "Expand All"), props.nodeMenuActions.expandSubtree);
+          if (props.nodeMenuActions?.collapseSubtree) pushItem("canvas-collapse", tr("折叠全部", "Collapse All"), props.nodeMenuActions.collapseSubtree);
+        }
+        if (props.focusTopicId && props.onToggleFocus) {
+          specs.push({ kind: "separator" });
+          pushItem("canvas-unfocus", tr("显示完整导图", "Show Full Map"), props.onToggleFocus);
+        }
+      }
+
+      if (specs.length > 0) {
+        void showNativeContextMenu(specs, null).then(result => {
+          if (!result.handled) {
+            setMenu({ point: at, worldPoint: point, target, sheetID, selection });
+            return;
+          }
+          if (result.selectedId) {
+            handlers.get(result.selectedId)?.();
+          }
+        });
+        return;
+      }
+    }
+
+    setMenu({point:at,worldPoint:point,target,sheetID:sheet.id,selection});
   }
   function updateDrag(next:Gesture|null){drag.current=next;setGesture(next);}
   function down(e:PointerEvent<HTMLCanvasElement>){
@@ -1023,6 +1158,14 @@ export function GraphSurface(props:GraphSurfaceProps) {
   const annotationAtScreen=annotationBounds?{...screen(annotationBounds,annotationCamera),width:annotationBounds.width*annotationCamera.scale,height:annotationBounds.height*annotationCamera.scale}:null;
   const annotationColors=annotationEditorColors(annotationDraft?.annotation??null,sheet,annotationLayout,{paper:palette.current?.paper??"var(--card-bg)",ink:palette.current?.ink??"var(--primary-text)",dark:isDark},topics);
   useLayoutEffect(()=>{if(annotationDraft&&!annotationBounds)annotations.cancel();},[annotationDraft?.annotation,!!annotationBounds]);
+  const legendMarkers = useMemo(() => {
+    if (!sheet.showLegend) return [];
+    const seen = new Set<string>();
+    for (const topic of topics.values()) {
+      for (const m of topic.markers) seen.add(m);
+    }
+    return [...seen];
+  }, [sheet.showLegend, topics]);
   const modifyingWorkbook=!!edit || !!annotationDraft || (!!gesture?.moved && (gesture.mode==="topic"||gesture.mode==="resize"||gesture.mode==="image"||gesture.mode==="relationship"||gesture.mode==="callout"));
   return <div ref={host} className="gs-surface" data-graph-surface="" data-selected-annotation-kind={annotations.selected?.kind} data-selected-annotation-id={annotations.selected?.id} data-workbook-editing={modifyingWorkbook?"true":undefined}>
     <canvas ref={canvas} tabIndex={0} className="gs-canvas" style={{cursor:gesture?.mode==="image"?(gesture.image?.corner===0||gesture.image?.corner===2?"nwse-resize":"nesw-resize"):gesture?.mode==="resize"?"ew-resize":gesture?.mode==="pan"&&gesture.moved?"grabbing":dragged?"grabbing":hover?"pointer":"grab"}}
@@ -1104,6 +1247,10 @@ export function GraphSurface(props:GraphSurfaceProps) {
       <MinimapNodes nodes={nodes}/>
       <rect x={-view.x/view.scale} y={-view.y/view.scale} width={usable/view.scale} height={size.height/view.scale} fill="var(--selection-fill)" stroke="var(--accent)" strokeWidth={1.4} vectorEffect="non-scaling-stroke"/>
     </svg>}
+    {sheet.showLegend && legendMarkers.length > 0 && <aside className="gs-marker-legend" aria-label={tr("图标图例","Marker legend")}>
+      <strong>{tr("图例","Legend")}</strong>
+      <ul>{legendMarkers.map(id => <li key={id}><LegendGlyph id={id}/><span>{id.replace(/^priority-/, tr("优先级 ","Priority ")).replace(/^task-/, tr("进度 · ","Task · ")).replace(/^flag-/, tr("旗帜 · ","Flag · ")).replace(/^star-?/, tr("星标 ","Star ")).replace(/^smiley-/, tr("表情 · ","Face · ")).replace(/^symbol-/, tr("符号 · ","Symbol · ")).replace(/^arrow-/, tr("箭头 · ","Arrow · "))}</span></li>)}</ul>
+    </aside>}
     {layout&&<GraphCanvasControls scale={view.scale} usableWidth={usable} height={size.height}
       right={size.width-usable+(inspectorInset>0?10:12)} edgeInset={inspectorInset>0?10:12}
       minimap={mini} focused={!!props.focused} hasSelection={!!selectedNode} zoomOpen={zoomMenu} text={tr}

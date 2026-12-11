@@ -191,6 +191,47 @@ export class WorkbookSession {
     return this.enqueue(() => this.savePending(lease));
   };
 
+  appendTopicComment = (
+    topicId: string,
+    text: string,
+    label: readonly [string, string],
+    sourceCardId?: string | null,
+  ): Promise<"added" | "duplicate" | "failed"> => {
+    this.cancelAutosave();
+    const lease = this.lease;
+    return this.enqueue<"added" | "duplicate" | "failed">(async () => {
+      if (!await this.savePending(lease)) return "failed";
+      if (!lease?.active() || lease !== this.lease || this.state.blocked || this.state.conflict || !this.state.book) {
+        return "failed";
+      }
+      const revision = this.state.revision;
+      const scope = await lease.open(this.id);
+      if (!lease.active() || lease !== this.lease || this.state.revision !== revision) return "failed";
+      const intent = historyIntent(label);
+      const plan = this.ledger.planSave(intent);
+      this.update({ saving: true, error: "" });
+      try {
+        const res = await api.appendStudyTopicCommentRecorded(scope, revision, topicId, text, plan.historyGroupId, sourceCardId);
+        if (res.status === "duplicate" || !res.commit) {
+          this.ledger.adoptSave(intent, null);
+          return res.status === "duplicate" ? "duplicate" : "failed";
+        }
+        verifyCommit(res.commit, revision, "workbook");
+        this.publish(res.commit);
+        this.ledger.adoptSave(intent, res.commit.history);
+        this.update({});
+        return "added";
+      } catch (reason) {
+        this.ledger.adoptSave(intent, null);
+        if (!rejectedByCore(reason)) this.stop(reason);
+        else this.update({ error: reason.message });
+        return "failed";
+      } finally {
+        this.update({ saving: false });
+      }
+    });
+  };
+
   private async savePending(lease:WorkbookHistoryLease|null):Promise<boolean> {
     if (this.state.blocked || this.state.conflict || this.dbPath !== useAexusStore.getState().dbPath) return false;
     if (!this.edits.pending) return !!this.state.book && !this.state.dirty;

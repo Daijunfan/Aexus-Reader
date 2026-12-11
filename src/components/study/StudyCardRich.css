@@ -137,7 +137,8 @@ footer.study-card-bar button[aria-pressed=true] {background:var(--selection-fill
 .study-rich-card .study-card-move:not(:disabled):hover {background:transparent}
 .study-rich-card .study-card-move:not(:disabled):active {opacity:1}
 .study-card-move i {display:block;flex:none;height:4px;border-radius:9px;background:var(--secondary-text);opacity:.5}
-.study-rich-card .study-card-resize {position:absolute;inset:auto 2px 2px auto;width:16px;height:16px;background:repeating-linear-gradient(135deg,transparent 0 2px,var(--secondary-text) 2px 3px,transparent 3px 4px);clip-path:polygon(100% 0,100% 100%,0 100%);opacity:.72;cursor:nwse-resize;touch-action:none}
+.study-rich-card .study-card-resize {position:absolute;inset:auto 3px 3px auto;width:14px;height:14px;background:linear-gradient(135deg,transparent 0 44%,var(--secondary-text) 44% 51%,transparent 51% 66%,var(--secondary-text) 66% 73%,transparent 73% 88%,var(--secondary-text) 88% 95%,transparent 95%);opacity:.52;cursor:nwse-resize;touch-action:none;transition:opacity 110ms ease}
+.study-rich-card .study-card-resize:hover {opacity:.88}
 
 .study-card-image {max-width:100%;max-height:19rem;object-fit:contain;display:block}
 .study-card-source-image {display:block;width:100%;padding:0}

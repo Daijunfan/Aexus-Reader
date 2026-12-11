@@ -1,13 +1,13 @@
 import { useInspectorText } from "./InspectorStrings";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AlignCenter, AlignLeft, AlignRight, Bold, Italic, RotateCcw, Strikethrough, Underline } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Bold, ClipboardPaste, Copy, Italic, RotateCcw, Strikethrough, Underline } from "lucide-react";
 import type { Sheet, SheetLayout, SkeletonKey, Topic, TopicStyle } from "../../types/aexus";
 import type { InspectorColorError } from "../../api/inspectorColors";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
 import { ColorRow, Menu, Row, Section, ShapeGrid, TextField, Toggle, type Options } from "./InspectorControls";
 import { inspectorColorIdentity } from "./InspectorColorSwatch";
-import { fontChoices, MapSettings, StructureSettings, useNativeThemeCatalog } from "./InspectorMap";
+import { fontChoices, MapSettings, StructureSettings, themeFor, useNativeThemeCatalog } from "./InspectorMap";
 import { useInspectorAutomaticColors } from "./useInspectorAutomaticColors";
 import { entries } from "./workbookEditing";
 import { taskProgressPercent } from "./TaskProgressValue";
@@ -31,14 +31,18 @@ interface Props {
   onUpdateTopics: (topicIds: readonly string[], patch: Partial<Topic>) => void;
   onUpdateTopicStyles: (topicIds: readonly string[], patch: Partial<TopicStyle>) => void;
   onUpdateSheet: (patch: Partial<Sheet>) => void;
+  onFitMap?: () => void;
 }
 
 type Tab = "style" | "map" | "structure";
 const quickStyles = [
-  {id:"veryImportant", label:"紧急", patch:{fill:"#E64733",border:"#C93524",textColor:"#FFFFFF",bold:true,strikethrough:false}},
-  {id:"important", label:"重要", patch:{fill:"#F59E0A",border:"#D98600",textColor:"#17171C",bold:true,strikethrough:false}},
-  {id:"crossOut", label:"删除线", patch:{fill:"#E5E7EB",border:"#9CA3AF",textColor:"#6B7280",strikethrough:true}},
+  {id:"veryImportant", label:"紧急", patch:{fill:"#E64733",border:"#C93825",textColor:"#FFFFFF",bold:true,strikethrough:false,fillOpacity:null}},
+  {id:"important", label:"重要", patch:{fill:"#F59E0A",border:"#D97706",textColor:"#17171C",bold:true,strikethrough:false,fillOpacity:null}},
+  {id:"crossOut", label:"删除线", patch:{textColor:"#8C939E",fillOpacity:0.6,strikethrough:true}},
 ] as const;
+const clearQuickStylePatch: Partial<TopicStyle> = {
+  fill: null, border: null, textColor: null, bold: undefined, fontWeight: null, strikethrough: false, fillOpacity: null, quickStyle: null,
+};
 const defaultStyle: TopicStyle = {shape:"rounded", lineWidth:2,lineStyle:"curve",tapered:false,handDrawn:false};
 const traits = [
   ["bold","加粗",Bold], ["italic","斜体",Italic], ["underline","下划线",Underline], ["strikethrough","删除线",Strikethrough],
@@ -47,15 +51,16 @@ const alignments = [["left","左对齐",AlignLeft],["center","居中对齐",Alig
 const cases = [["","Aa","常规大小写"],["uppercase","AA","全部大写"],["lowercase","aa","全部小写"]] as const;
 const weights: Options = [["","自动"],["light","细体"],["regular","常规"],["medium","中等"],["semibold","半粗"],["bold","粗体"],["heavy","特粗"]];
 const patterns: Options = [["","自动"],["solid","实线"],["dashed","虚线"],["dotted","点线"]];
-const lengths = [0.5,1,1.5,2,3,4,6,8];
+const branchPatterns: Options = [["","实线"],["dashed","虚线"],["dotted","点线"]];
+const lengths = [0.5,1,1.5,2,3,4,5,6,8,10,12];
 const numeric = (values: number[], unit = "", auto = true): Options => [
   ...(auto ? [["","自动"] as const] : []),
   ...values.map(v => [String(v),v+unit] as const),
 ];
 const fonts: Options = [["","系统默认"], ...fontChoices.map(font => [font,font] as const)];
-const opacity: Options = [["","自动"], ...[0,0.1,0.25,0.5,0.75,0.9,1].map(v=>[String(v),Math.round(v*100)+"%"] as const)];
+const opacity: Options = [["","自动"], ...[0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1].map(v=>[String(v),Math.round(v*100)+"%"] as const)];
 const optionalNumber = (value: string) => value === "" ? null : Number(value);
-const list = (value: string) => [...new Set(value.split(/[,，、\n]/).map(text=>text.trim()).filter(Boolean))];
+const list = (value: string) => [...new Set(value.split(/[,，;；、\n]/).map(text=>text.trim()).filter(Boolean))];
 
 function AutomaticColorError({error,retry}: {error:InspectorColorError; retry:()=>void}) {
   const t = useText();
@@ -69,11 +74,12 @@ function AutomaticColorError({error,retry}: {error:InspectorColorError; retry:()
   </div>;
 }
 
-function TopicSettings({ sheet, topic, selectedTopics, styleChange, replaceStyle, change, copiedStyle, setCopiedStyle, updateSheet, darkAdaptationRequested }: {
+function TopicSettings({ sheet, topic, selectedTopics, styleChange, replaceStyle, change, copiedStyle, setCopiedStyle, updateSheet, darkAdaptationRequested, paletteSwatches }: {
   sheet: Sheet; topic: Topic; selectedTopics: Topic[]; styleChange: (patch: Partial<TopicStyle>)=>void; change: (patch: Partial<Topic>)=>void;
   replaceStyle: (style: TopicStyle) => void; updateSheet: (patch: Partial<Sheet>) => void;
   darkAdaptationRequested: boolean;
   copiedStyle: TopicStyle | null; setCopiedStyle: (value: TopicStyle)=>void;
+  paletteSwatches?: readonly string[];
 }) {
   const tr = useInspectorText();
   const s = topic.style;
@@ -145,13 +151,13 @@ function TopicSettings({ sheet, topic, selectedTopics, styleChange, replaceStyle
     </section>
     <Section title="快捷样式"><div className="mi-quick">
       {quickStyles.map(p=><button key={p.id} data-preset={p.id} aria-pressed={styles.every(style=>style.quickStyle === p.id)} onClick={()=>styleChange({...p.patch,quickStyle:p.id})}>{tr(p.label)}</button>)}
-      <button aria-pressed={styles.every(style=>!style.quickStyle)} onClick={()=>replaceStyle({...defaultStyle})}>{tr("默认")}</button>
+      <button aria-pressed={styles.every(style=>!style.quickStyle)} onClick={()=>styleChange(clearQuickStylePatch)}>{tr("默认")}</button>
     </div></Section>
     <Section title="形状"><ShapeGrid shape={mixed("shape") ? "" : s.shape} onChange={shape=>styleChange({shape})}/>
       {mixed("shape") && <small>{tr("多种形状")}</small>}
-      <ColorRow title="填充" value={s.fill} {...colorState("fill")} onChange={fill=>styleChange({fill})}/>
+      <ColorRow title="填充" value={s.fill} {...colorState("fill")} paletteSwatches={paletteSwatches} onChange={fill=>styleChange({fill})}/>
       <Row title="不透明度"><Menu label="填充不透明度" value={s.fillOpacity} mixed={mixed("fillOpacity")} options={opacity} onChange={v=>styleChange({fillOpacity:optionalNumber(v)})}/></Row>
-      <ColorRow title="边框" value={s.border} {...colorState("border")} onChange={border=>styleChange({border})}/>
+      <ColorRow title="边框" value={s.border} {...colorState("border")} paletteSwatches={paletteSwatches} onChange={border=>styleChange({border})}/>
       <Row title="线宽"><Menu label="边框线宽" value={s.borderWidth} mixed={mixed("borderWidth")} options={numeric([0,...lengths]," pt")} onChange={v=>styleChange({borderWidth:optionalNumber(v)})}/></Row>
       <Row title="线型"><Menu label="边框线型" value={s.borderDash} mixed={mixed("borderDash")} options={patterns} onChange={v=>styleChange({borderDash:v || null})}/></Row>
       {!multiple && <><Toggle label="固定宽度" checked={s.fixedWidth != null} onChange={checked=>styleChange({fixedWidth:checked ? 220 : null})}/>
@@ -159,21 +165,28 @@ function TopicSettings({ sheet, topic, selectedTopics, styleChange, replaceStyle
     </Section>
     <Section title="文字"><div className="mi-font">
       <Menu label="字体" value={s.fontName} mixed={mixed("fontName")} options={fonts} onChange={v=>styleChange({fontName:v || null})}/>
-      <Menu label="字号" value={s.fontSize} mixed={mixed("fontSize")} options={numeric([9,10,11,12,13,14,16,18,20,24,28,32,36,48,64])} onChange={v=>styleChange({fontSize:optionalNumber(v)})}/>
+      <Menu label="字号" value={s.fontSize} mixed={mixed("fontSize")} options={numeric([8,9,10,11,12,13,14,15,16,18,20,22,24,28,32,36,48,64,72])} onChange={v=>styleChange({fontSize:optionalNumber(v)})}/>
     </div>
       <Row title="字重"><Menu label="字重" value={s.fontWeight} mixed={mixed("fontWeight")} options={weights} onChange={v=>styleChange({fontWeight:v || null})}/></Row>
       <div className="mi-traits">{traits.map(([key,label,Icon])=>{
         const active=styles.every(style=>Boolean(style[key])), partial=styles.some(style=>Boolean(style[key]))&&!active;
-        return <button key={key} aria-label={tr(label)} title={tr(label)} aria-pressed={partial ? "mixed" : active} onClick={()=>styleChange({[key]:!active})}><Icon size={16}/></button>;
+        return <button key={key} aria-label={tr(label)} title={tr(label)} aria-pressed={partial ? "mixed" : active} onClick={()=>styleChange({[key]:!active})}><Icon size={16} strokeWidth={1.65}/></button>;
       })}</div>
-      <Row title="对齐"><div className="mi-inline">{alignments.map(([key,label,Icon])=><button key={key} aria-label={tr(label)} title={tr(label)} aria-pressed={styles.every(style=>(style.textAlignment || "center") === key)} onClick={()=>styleChange({textAlignment:key})}><Icon size={15}/></button>)}</div></Row>
+      <Row title="对齐"><div className="mi-inline">{alignments.map(([key,label,Icon])=><button key={key} aria-label={tr(label)} title={tr(label)} aria-pressed={styles.every(style=>(style.textAlignment || "center") === key)} onClick={()=>styleChange({textAlignment:key})}><Icon size={15} strokeWidth={1.6}/></button>)}</div></Row>
       <Row title="大小写"><div className="mi-inline">{cases.map(([key,text,label])=><button key={key} aria-label={tr(label)} title={tr(label)} aria-pressed={styles.every(style=>(style.textCase || "") === key)} onClick={()=>styleChange({textCase:key || null})}>{text}</button>)}</div></Row>
-      <ColorRow title="文字颜色" value={s.textColor} {...colorState("textColor")} onChange={textColor=>styleChange({textColor})}/>
+      <ColorRow title="文字颜色" value={s.textColor} {...colorState("textColor")} paletteSwatches={paletteSwatches} onChange={textColor=>styleChange({textColor})}/>
     </Section>
-    <Section title="分支"><div className="mi-lines">{[["curve","曲线","M2 18C22 18 18 4 38 4"],["elbow","折线","M2 18h18V4h18"],["straight","直线","M2 18 38 4"]].map(([key,label,d])=>
-      <button key={key} aria-pressed={styles.every(style=>style.lineStyle === key)} onClick={()=>styleChange({lineStyle:key})}><svg width="36" height="18" viewBox="0 0 40 22" aria-hidden="true"><path d={d} stroke="currentColor" strokeWidth="2" fill="none"/></svg>{tr(label)}</button>)}</div>
-      <ColorRow title="分支颜色" value={s.branchColor} {...colorState("branchColor")} onChange={branchColor=>styleChange({branchColor})}/>
-      <Row title="线型"><Menu label="分支线型" value={s.branchDash} mixed={mixed("branchDash")} options={patterns} onChange={v=>styleChange({branchDash:v || null})}/></Row>
+    <Section title="分支"><div className="mi-lines">{[["curve","曲线","M4 17C20 17 20 5 36 5",4,17,36,5],["straight","直线","M4 17 36 5",4,17,36,5],["elbow","折线","M4 17h16V5h16",4,17,36,5]].map(([key,label,d,x1,y1,x2,y2])=>
+      <button key={key as string} aria-pressed={styles.every(style=>style.lineStyle === key)} onClick={()=>styleChange({lineStyle:key as string})}>
+        <svg width="36" height="20" viewBox="0 0 40 22" aria-hidden="true">
+          <path d={d as string} stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" fill="none"/>
+          <circle cx={x1 as number} cy={y1 as number} r="1.7" fill="currentColor"/>
+          <circle cx={x2 as number} cy={y2 as number} r="1.7" fill="currentColor"/>
+        </svg>
+        <span>{tr(label as string)}</span>
+      </button>)}</div>
+      <ColorRow title="分支颜色" value={s.branchColor} {...colorState("branchColor")} paletteSwatches={paletteSwatches} onChange={branchColor=>styleChange({branchColor})}/>
+      <Row title="线型"><Menu label="分支线型" value={s.branchDash === "solid" ? "" : s.branchDash} mixed={mixed("branchDash")} options={branchPatterns} onChange={v=>styleChange({branchDash:v || null})}/></Row>
       <Row title="线宽"><Menu label="分支线宽" value={s.lineWidth} mixed={mixed("lineWidth")} options={numeric(lengths," pt",false)} onChange={v=>styleChange({lineWidth:Number(v)})}/></Row>
       <Toggle label="渐细分支" checked={styles.every(style=>style.tapered)} mixed={mixed("tapered")} disabled={!supportsTapered} onChange={tapered=>styleChange({tapered})}/>
       <Toggle label="手绘风格" checked={styles.every(style=>style.handDrawn)} mixed={mixed("handDrawn")} onChange={handDrawn=>styleChange({handDrawn})}/>
@@ -194,18 +207,22 @@ function TopicSettings({ sheet, topic, selectedTopics, styleChange, replaceStyle
         <Row title="截止日期"><input type="date" aria-label={tr("截止日期")} min={task.start || undefined} value={task.due ?? ""} onChange={e=>updateDate("due",e.currentTarget.value)}/></Row>
         {dateError && <p role="alert">{tr(dateError)}</p>}</>}
     </Section>}
-    <div className="mi-group mi-pair">
-      <button onClick={()=>setCopiedStyle({...s})}>{tr("复制样式")}</button>
-      <button disabled={!copiedStyle} onClick={()=>{if(copiedStyle)replaceStyle({...copiedStyle});}}>{tr("粘贴样式")}</button>
+    <div className="mi-actions mi-pair">
+      <button onClick={()=>setCopiedStyle({...s})}><Copy size={13} strokeWidth={1.6} aria-hidden="true"/>{tr("复制样式")}</button>
+      <button disabled={!copiedStyle} onClick={()=>{if(copiedStyle)replaceStyle({...copiedStyle});}}><ClipboardPaste size={13} strokeWidth={1.6} aria-hidden="true"/>{tr("粘贴样式")}</button>
       <button className="mi-wide" onClick={setLevelStyle}>{tr("更新同级样式")}</button>
-      <button className="mi-wide mi-reset-style" onClick={()=>replaceStyle({...defaultStyle})}><RotateCcw size={14} aria-hidden="true"/>{tr("重置样式")}</button>
+      <button className="mi-wide mi-reset-style" onClick={()=>replaceStyle({...defaultStyle})}><RotateCcw size={13} strokeWidth={1.6} aria-hidden="true"/>{tr("重置样式")}</button>
     </div>
   </>;
 }
 
-export function FormatInspector({initialTab="style",sheet,darkAdaptationRequested,layout,selectedTopics,selectedAnnotation,onUpdateAnnotation,onDeleteAnnotation,floating,onSetStructure,onUpdateSheet,onUpdateTopics,onUpdateTopicStyles}: Props) {
+export function FormatInspector({initialTab="style",sheet,darkAdaptationRequested,layout,selectedTopics,selectedAnnotation,onUpdateAnnotation,onDeleteAnnotation,floating,onSetStructure,onUpdateSheet,onUpdateTopics,onUpdateTopicStyles,onFitMap}: Props) {
   const tr = useInspectorText();
   const catalog = useNativeThemeCatalog();
+  const activePalette = themeFor(catalog.themes, sheet.theme);
+  const paletteSwatches = activePalette
+    ? [activePalette.rootFill, activePalette.lightCanvasBg ?? "#FFFFFF", ...(activePalette.rainbow ?? [])]
+    : undefined;
   const selectedTopic = selectedTopics.find(topic => topic.id === sheet.root.id) ?? selectedTopics[0];
   const topics=useMemo(()=>new Map(entries(sheet).map(({topic})=>[topic.id,topic])),[sheet]);
   const annotation=selectedAnnotation&&annotationExists(sheet,topics,selectedAnnotation)?selectedAnnotation:null;
@@ -232,14 +249,15 @@ export function FormatInspector({initialTab="style",sheet,darkAdaptationRequeste
   };
   return <aside className="mi-panel" data-placement={floating?"floating":"inline"} data-map-inspector={themesOnly?"theme":tab} aria-label={tr("格式检查器")} onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}>
     <div className="mi-header"><div className="mi-tabs" aria-label={tr("检查器页面")}>
-      {([["style","样式"],["map","导图"],["structure","结构"]] as const).map(([id,label])=><button key={id} disabled={id==="style" && !selectedTopic && !annotation} data-control-id={"inspector.tab."+(id==="structure"?"skeleton":id)} aria-pressed={tab === id} onClick={()=>choose(id)}>{tr(label)}</button>)}
+      {([["style","样式"],["map","导图"],["structure","结构"]] as const).map(([id,label])=><button key={id} data-control-id={"inspector.tab."+(id==="structure"?"skeleton":id)} aria-pressed={tab === id} onClick={()=>choose(id)}>{tr(label)}</button>)}
     </div></div>
     <div className="mi-scroll" key={sheet.id+"/"+tab}>
-      {tab === "style" && annotation && onUpdateAnnotation && <AnnotationInspector key={annotation.kind+"/"+annotation.id} annotation={annotation} sheet={sheet} topics={topics} layout={layout} onChange={onUpdateAnnotation} onDelete={onDeleteAnnotation}/>}
-      {tab === "style" && !annotation && selectedTopic && <TopicSettings key={selectedTopic.id} sheet={sheet} topic={selectedTopic} selectedTopics={selectedTopics} darkAdaptationRequested={darkAdaptationRequested} copiedStyle={copied} setCopiedStyle={setCopied} updateSheet={onUpdateSheet}
+      {tab === "style" && annotation && onUpdateAnnotation && <AnnotationInspector key={annotation.kind+"/"+annotation.id} annotation={annotation} sheet={sheet} topics={topics} layout={layout} paletteSwatches={paletteSwatches} onChange={onUpdateAnnotation} onDelete={onDeleteAnnotation}/>}
+      {tab === "style" && !annotation && selectedTopic && <TopicSettings key={selectedTopic.id} sheet={sheet} topic={selectedTopic} selectedTopics={selectedTopics} darkAdaptationRequested={darkAdaptationRequested} copiedStyle={copied} setCopiedStyle={setCopied} updateSheet={onUpdateSheet} paletteSwatches={paletteSwatches}
         change={patch=>onUpdateTopics([selectedTopic.id],patch)} styleChange={patch=>onUpdateTopicStyles(selectedIds,patch)}
         replaceStyle={style=>onUpdateTopics(selectedIds,{style})}/>}
-      {tab === "map" && <MapSettings sheet={sheet} update={onUpdateSheet} catalog={catalog} themesOnly={themesOnly}/>}
+      {tab === "style" && !annotation && !selectedTopic && <div className="mi-empty-hint"><p>{tr("在画布中选择主题或批注以编辑样式。")}</p></div>}
+      {tab === "map" && <MapSettings sheet={sheet} update={onUpdateSheet} catalog={catalog} themesOnly={themesOnly} onFitMap={onFitMap}/>}
       {tab === "structure" && <StructureSettings sheet={sheet} branches={branches} skeletons={skeletons} branch={branchScope}
         setBranch={setBranchScope} setStructure={onSetStructure}/>}
     </div>

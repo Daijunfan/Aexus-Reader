@@ -148,11 +148,29 @@ function ReaderSession(props:Props){
   const excerpts=useMemo(()=>props.committedExcerpts ? storedExcerpts.map(row=>currentExcerpt(row,props.committedExcerpts)) : storedExcerpts,[storedExcerpts,props.committedExcerpts]);
   const excerptsByPage = useMemo(() => groupByPage(excerpts), [excerpts]);
   const notesByPage = useMemo(() => groupByPage(notes), [notes]);
-  const layers = doc.inkLayers?.customLayers;
-  const inkByPage = useMemo(() => {
-    const hidden = new Set(layers?.filter(layer => !layer.visible).map(layer => layer.id));
-    return groupByPage(hidden.size ? ink.filter(mark => !hidden.has(mark.inkLayerID ?? "")) : ink);
-  }, [ink, layers]);
+  const currentStudy = useAexusStore(s => s.studySets.find(st => st.id === study));
+  const settings = useAexusStore(s => s.settings), setSetting = useAexusStore(s => s.setSetting);
+  const recalling = settings["excerpt.recall-mask"] === "true";
+  // Match Swift AexusReaderInkLayers.swift:179: study mode defaults to fresh layer state, never falling back to doc.inkLayers.
+  const activeInkLayers = (study ? currentStudy?.inkLayersByDocument?.[doc.id] : doc.inkLayers)
+    ?? { activeID: "default", referenceID: null, customLayers: [], bindsTextboxes: false };
+  const activeLayerID = activeInkLayers?.activeID ?? "default";
+  const referenceLayerID = activeInkLayers?.referenceID ?? null;
+  const visibleInk = useMemo(() => {
+    // Match Swift AexusReaderInkLayers.swift:28-37: active layer + unbound textboxes at 100%,
+    // optional reference layer at 35% (hidden in recall mode); all other layers hidden.
+    const visible = ink.filter(mark => {
+      const layer = mark.inkLayerID ?? (mark.kind === "textbox" ? null : "default");
+      if (layer === null || layer === activeLayerID) return true;
+      return !recalling && referenceLayerID !== null && layer === referenceLayerID;
+    });
+    // Render reference layer behind active layer, matching Swift annotationsForExport ordering.
+    return referenceLayerID
+      ? [...visible.filter(m => (m.inkLayerID ?? (m.kind === "textbox" ? null : "default")) === referenceLayerID),
+         ...visible.filter(m => (m.inkLayerID ?? (m.kind === "textbox" ? null : "default")) !== referenceLayerID)]
+      : visible;
+  }, [ink, activeLayerID, referenceLayerID, recalling]);
+  const inkByPage = useMemo(() => groupByPage(visibleInk), [visibleInk]);
   const pick=storedPick ? currentExcerpt(storedPick,props.committedExcerpts) : null;
   const hud=useRef<HTMLElement>(null),[fullPalette,setFullPalette]=useState(false),[moreExcerpt,setMoreExcerpt]=useState(false);
   const excerptActions=useRef<ReaderExcerptActionsHandle>(null);
@@ -179,7 +197,6 @@ function ReaderSession(props:Props){
   const clipPlayback=useRef<{startMs:number;endMs:number}|null>(null), lastMediaCheckpoint=useRef(0);
   const mediaSeek=useRef<number|null>(doc.mediaPositionMilliseconds??null);
   const anchor=useRef<string|undefined>(undefined);
-  const settings=useAexusStore(s=>s.settings),setSetting=useAexusStore(s=>s.setSetting);
   const mode=displayForFormat(doc.format,settings["reader.display-mode"]??settings["reader.display_mode"]);
   const theme=useAexusStore(s=>s.theme),db=useAexusStore(s=>s.dbPath);
   const toc=useReaderToc(doc,reload,doc.format!=="media"&&(organizer?.tab==="toc"||nav&&navTab===0||menu==="jump"||!props.immersive&&(settings["reader.shows-progress"]??settings["reader.shows_progress"])!=="false"));
@@ -195,9 +212,22 @@ function ReaderSession(props:Props){
   },[foldScope]);
   const continuousSpread=doc.format==="pdf" && mode==="continuous" && (settings["reader.two-page-continuous"]??settings["reader.two_page_continuous"])==="true";
   const penWidth=toolMode==="highlighter"?Number(settings["reader.highlighter-width"])||14:Number(settings["reader.pen-width"])||2.6;
-  const currentStudy=useAexusStore(s=>s.studySets.find(st=>st.id===study));
   useEffect(()=>{setFullPalette(false);setMoreExcerpt(false);},[pick?.id,draft]);
   useExcerptToolbar(root,hud,pick?.id,pick?.pageIndex??draft?.page,(pick??draft)?.rects[0],fullPalette||moreExcerpt);
+  const hudOpen = Boolean(pick || draft);
+  useEffect(()=>{
+    if(!hudOpen)return;
+    const onOutsidePointerDown=(e:PointerEvent)=>{
+      if(busyRef.current||excerptPending)return;
+      const target=e.target;
+      if(!(target instanceof Element))return;
+      if(hud.current?.contains(target)||target.closest(".ar-excerpt-hud,.ar-excerpt-menu,.ar-highlight,dialog,[role=dialog],[role=menu]"))return;
+      window.getSelection()?.removeAllRanges();
+      clearExcerptSelection();
+    };
+    window.addEventListener("pointerdown",onOutsidePointerDown,true);
+    return()=>window.removeEventListener("pointerdown",onOutsidePointerDown,true);
+  },[hudOpen,excerptPending]);
   const toast=useAexusStore(s=>s.showToast);
   const count=doc.format==="epub"&&epub?epub.chapters.length:doc.format==="markdown"||doc.format==="image"||doc.format==="media"?1:doc.virtualPDF?.pages.length??doc.pageCount;
   const textSize=Math.max(10,Math.min(40,Number(settings["reader.epub-font-size"]??settings["reader.epub_font_size"])||16));
@@ -1005,8 +1035,11 @@ function ReaderSession(props:Props){
   const popup=(m:Menu)=>setMenu(old=>old===m?null:m);
   const renderPage=(p:number)=>{
     return <ReaderSheet key={p} doc={doc} index={p} previewedFolds={folds.previewed} selectionOwner={selectionOwner} epubSpread={doc.format==="epub"&&mode==="spread"} textMargin={textMargin} pageMargin={pageMargin} contentGeneration={reload} rowsGeneration={rowsGeneration} study={study} tool={toolMode} color={color} penWidth={penWidth}
-      layerId={doc.inkLayers?.activeID} annotations={inkByPage.get(p) ?? emptyPage} excerpts={excerptsByPage.get(p) ?? emptyPage}
+      layerId={activeLayerID} referenceLayerId={referenceLayerID} bindsTextboxes={activeInkLayers?.bindsTextboxes ?? false} annotations={inkByPage.get(p) ?? emptyPage} excerpts={excerptsByPage.get(p) ?? emptyPage}
       notes={notesByPage.get(p) ?? emptyPage} onEditNote={n=>{openSavedNote(n);go(n.pageIndex);}}
+      onDeleteNote={n=>void exclusive(async()=>{await api.deleteExtendedNote(n.id,n.revision);if(alive.current){setNotes(ns=>ns.filter(x=>x.id!==n.id));if(note?.id===n.id)setNote(null);}})}
+      onDeleteExcerpt={ex=>void exclusive(async()=>{if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())return;await api.deleteExcerpt(ex.id);if(!alive.current)return;setExcerpts(rows=>rows.filter(r=>r.id!==ex.id));if(pick?.id===ex.id)clearExcerptSelection();await props.onExcerptChanged?.();})}
+      onOpenCard={ex=>{if(ex.linkedNodeID)void props.onNavigateTopic?.(ex.linkedNodeID,false);}}
       onRatio={(_,w)=>{if(p===page)setPaperWidth(w);}} activeExcerpt={active} onPick={pickExisting} onDraft={(d,token)=>{if(loaded&&selectionOwner.isCurrent(token)){setPick(null);setDraft(d);if(settings["excerpt.continuous"]==="true"&&["rectImage","lassoImage","ocrText"].includes(d.kind))void commitDraft(d,color,token);}}} onTextbox={setTextbox} onInk={saveInk} onErase={erase}
       onNote={openNote} onError={report} imageUrl={doc.format==="image"?source:undefined}
       focus={focus?.page===p?focus:undefined} activePage={p===page} continuous={mode==="continuous" && (doc.format==="pdf" || doc.format==="epub")} onView={v=>{if(!port.current?.offsetWidth)return;if(!continuousSpread)go(v,false);else if(Math.floor(v/2)!==Math.floor(page/2))go(v-v%2,false);}}
@@ -1151,14 +1184,33 @@ function ReaderSession(props:Props){
     if(e.key==="ArrowRight" || e.key==="PageDown"){e.preventDefault();go(page+step);}
     if(e.key==="ArrowLeft" || e.key==="PageUp"){e.preventDefault();go(page-step);}
   };
+  const updateInkLayers = (mutateLayers: (prev: typeof activeInkLayers | null | undefined) => typeof activeInkLayers) => {
+    if (study && currentStudy) {
+      void updateStudy(study, latest => ({
+        inkLayersByDocument: {
+          ...(latest.inkLayersByDocument ?? {}),
+          [doc.id]: mutateLayers(latest.inkLayersByDocument?.[doc.id]),
+        },
+      })).then(() => useAexusStore.getState().refreshLibrary()).catch(report);
+      return;
+    }
+    void change(d => ({ ...d, inkLayers: mutateLayers(d.inkLayers) }));
+  };
   const layerControls=<>
-    <label>{t("笔迹图层","Ink layer")}<select value={doc.inkLayers?.activeID??"default"} onChange={e=>{
-      const activeID=e.target.value;
-      void change(d=>({...d,inkLayers:{customLayers:[],bindsTextboxes:false,...d.inkLayers,activeID}}));
-    }}><option value="default">{t("默认","Default")}</option>{(doc.inkLayers?.customLayers??[]).map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label>
-    {(doc.inkLayers?.customLayers??[]).map(l=><label key={l.id}><input type="checkbox" checked={l.visible} onChange={()=>void change(d=>({...d,inkLayers:d.inkLayers&&{...d.inkLayers,customLayers:d.inkLayers.customLayers.map(v=>v.id===l.id?{...v,visible:!v.visible}:v)}}))}/>{l.name}</label>)}
+    <label>{t("活动图层","Active layer")}<select value={activeLayerID} onChange={e=>{
+      const nextActive=e.target.value;
+      updateInkLayers(prev=>({customLayers:[],bindsTextboxes:false,...prev,activeID:nextActive,referenceID:prev?.referenceID===nextActive?null:prev?.referenceID??null}));
+    }}><option value="default">{t("默认手写层","Default layer")}</option>{(activeInkLayers?.customLayers??[]).map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label>
+    <label>{t("参考图层（35%）","Reference layer (35%)")}<select value={referenceLayerID??""} onChange={e=>{
+      const nextRef=e.target.value||null;
+      updateInkLayers(prev=>({customLayers:[],bindsTextboxes:false,activeID:"default",...prev,referenceID:nextRef===activeLayerID?null:nextRef}));
+    }}><option value="">{t("无","None")}</option>{[{id:"default",name:t("默认手写层","Default layer")},...(activeInkLayers?.customLayers??[])].filter(l=>l.id!==activeLayerID).map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label>
+    <label><input type="checkbox" checked={Boolean(activeInkLayers?.bindsTextboxes)} onChange={e=>{
+      const bindsTextboxes=e.target.checked;
+      updateInkLayers(prev=>({customLayers:[],activeID:"default",...prev,bindsTextboxes}));
+    }}/>{t("文本框绑定当前图层","Bind textboxes to active layer")}</label>
     <form onSubmit={e=>{e.preventDefault();const f=e.currentTarget,name=String(new FormData(f).get("layer")??"").trim();if(!name)return;
-      const id=crypto.randomUUID();void change(d=>({...d,inkLayers:{bindsTextboxes:false,...d.inkLayers,activeID:id,customLayers:[...(d.inkLayers?.customLayers??[]),{id,name,visible:true}]}}));f.reset();
+      const id=crypto.randomUUID();updateInkLayers(prev=>({bindsTextboxes:false,...prev,activeID:id,referenceID:prev?.referenceID===id?null:prev?.referenceID??null,customLayers:[...(prev?.customLayers??[]),{id,name,visible:true}]}));f.reset();
     }}><input aria-label={t("新图层名称","New layer name")} name="layer" placeholder={t("新图层","New layer")} maxLength={120} required/><button title={t("添加图层","Add layer")}><Plus size={13}/></button></form>
   </>;
   const editedNote=note && ((note.revision===0 && Boolean(note.strokes?.length||note.blocks.some(b=>b.content.trim()||b.imagePath||b.drawingStrokes?.length))) ||
@@ -1229,17 +1281,17 @@ function ReaderSession(props:Props){
     {error && <div role="alert" className="ar-reader-error"><span>{error}</span><button onClick={()=>{setError("");setReload(n=>n+1);}}>{t("重试","Retry")}</button><button onClick={()=>setError("")} title={t("关闭","Close")}><X size={12}/></button></div>}
     {organizer?.tab && <ReaderOrganizerContent host={organizer} doc={doc} study={study} scope={tocScope}
       tab={organizer.tab} toc={toc} ink={ink} excerpts={excerpts} recalling={settings["excerpt.recall-mask"]==="true"}
-      layers={study?currentStudy?.inkLayersByDocument?.[doc.id]:doc.inkLayers}
+      layers={activeInkLayers}
       busy={pendingOutsideVirtual||!!virtual} rowsReady={loaded&&rowsGeneration===reload}
       rowsError={rowsGeneration!==reload&&reloadError.current?.generation===reload?String(reloadError.current.reason):undefined}
       retryRows={()=>{setError("");setReload(n=>n+1);}} onReturn={surface.collapse}
       onOpen={(selections,target)=>setVirtual({mode:target?"append":"create",selections,target})}/>}
     <div className="ar-reader-body">
       {nav && (props.immersive ? <div className="ar-immersive-finder" role="dialog" aria-label={t("书页查找", "Page finder")} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setNav(false);}}}><button type="button" aria-label={t("关闭书页查找", "Close page finder")} onClick={()=>setNav(false)}><X size={12}/></button><ReaderNavigator doc={doc} standalone={directDocument} tab={navTab} setTab={setNavTab} toc={toc} tocBusy={busy} tocScope={tocScope} tocEditing={tocEditing} tocChapters={tocChapters} tocImport={props.onImportTOC&&study?tocImport:undefined} foldControls={foldControls} page={page}
-        excerpts={excerpts} ink={ink} notes={notes} go={go} pick={select} toggleBookmark={bookmarkAt} locateInk={locateInk} reorganize={organizePage} layers={layerControls}
+        excerpts={excerpts} ink={visibleInk} inkLayers={activeInkLayers} notes={notes} go={go} pick={select} toggleBookmark={bookmarkAt} locateInk={locateInk} reorganize={organizePage} layers={layerControls}
         editNote={n=>{go(n.pageIndex);openSavedNote(n);}} addFold={()=>openFoldEditor()}
         removeFold={removeFold}/></div> : <ReaderNavigator onExpandOrganizer={surface.expand} doc={doc} standalone={directDocument} tab={navTab} setTab={setNavTab} toc={toc} tocBusy={busy} tocScope={tocScope} tocEditing={tocEditing} tocChapters={tocChapters} tocImport={props.onImportTOC&&study?tocImport:undefined} foldControls={foldControls} page={page}
-        excerpts={excerpts} ink={ink} notes={notes} go={go} pick={select} toggleBookmark={bookmarkAt} locateInk={locateInk} reorganize={organizePage} layers={layerControls}
+        excerpts={excerpts} ink={visibleInk} inkLayers={activeInkLayers} notes={notes} go={go} pick={select} toggleBookmark={bookmarkAt} locateInk={locateInk} reorganize={organizePage} layers={layerControls}
         editNote={n=>{go(n.pageIndex);openSavedNote(n);}} addFold={()=>openFoldEditor()}
         removeFold={removeFold}/>)}
       <div className="ar-reader-viewport-column" data-pdf-viewport={doc.format==="pdf"}>
