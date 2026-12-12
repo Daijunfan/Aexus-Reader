@@ -138,3 +138,33 @@ fn native_single_comment_keeps_its_identity_and_composite_sources_stay_intact() 
     assert_eq!(read()?,node);
     Ok(())
 }
+
+#[test]
+fn batch_changes_are_atomic_on_conflict_and_preserve_other_fields() -> Result<()> {
+    let db = AexusDatabase::open_in_memory()?;
+    let study = StudySet::new("Batch", vec![]);
+    db.upsert_study_set(&study)?;
+    let mut cards = Vec::new();
+    for title in ["Alpha", "Beta", "Gamma"] {
+        let card = Flashcard::new(&study.id, "Batch", title, title, "answer");
+        db.upsert_flashcard(&card)?;
+        cards.push((card.id.clone(), snapshot(&card)?));
+    }
+    let ids: Vec<_> = cards.iter().map(|c| c.0.clone()).collect();
+    db.rate_flashcard(&ids[0], ReviewRating::Good, 90)?;
+    let scheduled = db.get_flashcard(&ids[0])?.unwrap();
+    let star = |ids: Vec<String>| db.apply_review_batch(&ReviewBatch::Star {ids, starred:true});
+    star(vec![ids[2].clone()])?;
+    assert!(star(ids.clone()).is_err());
+    assert_eq!(db.get_flashcard(&ids[0])?.as_ref(), Some(&scheduled));
+    assert!(db.apply_review_batch(&ReviewBatch::Remove {cards:cards.clone()}).is_err());
+    for id in &ids { assert!(db.get_flashcard(id)?.is_some()); }
+    star(ids[..2].to_vec())?;
+    assert_eq!(db.get_flashcard(&ids[0])?.unwrap().reps, scheduled.reps);
+    for (_, expected) in &mut cards { expected.insert("isStarred".into(),json!(true)); }
+    db.apply_review_batch(&ReviewBatch::Remove {cards})?;
+    for id in &ids { assert!(db.get_flashcard(id)?.is_none()); }
+    assert!(db.search_full_text("Alpha", 10)?.is_empty());
+    assert_eq!(db.list_review_logs(Some(&study.id))?.len(),1);
+    Ok(())
+}

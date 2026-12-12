@@ -269,17 +269,22 @@ fn input(path: &std::path::Path) -> Result<String> {
     }
     Ok(s)
 }
+fn selected_sheet(book: &Workbook) -> Option<usize> {
+    // The history writer stores a native worksheet's foreign ID when present.
+    ["activeSheetId", "activeSheetID", "aexusActiveSheetID"]
+        .iter()
+        .find_map(|key| book.metadata.get(*key).and_then(Value::as_str))
+        .and_then(|id| book.sheets.iter().position(|sheet| {
+            sheet.id.eq_ignore_ascii_case(id) || sheet.foreign_id.as_deref() == Some(id)
+        }))
+}
 fn active(book: &Workbook) -> usize {
-    book.metadata
-        .get("activeSheetId")
-        .or_else(|| book.metadata.get("activeSheetID"))
-        .and_then(Value::as_str)
-        .and_then(|id| {
-            book.sheets
-                .iter()
-                .position(|s| s.id.eq_ignore_ascii_case(id))
-        })
-        .unwrap_or(0)
+    selected_sheet(book).unwrap_or(0)
+}
+fn select_sheet(book: &mut Workbook, index: usize) {
+    let sheet = &book.sheets[index];
+    let id = sheet.foreign_id.as_deref().unwrap_or(&sheet.id);
+    book.metadata.insert("activeSheetId".into(), json!(id));
 }
 fn set_pref(c: &Connection, key: String, value: &str) -> Result<()> {
     c.execute("INSERT INTO app_kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",params![key,value])?;
@@ -566,5 +571,38 @@ impl GraphExtras {
             result["studySetID"] = json!(g.study.id);
             Ok(result)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_create_without_parent_uses_active_foreign_sheet_id() -> Result<()> {
+        let mut second = Sheet::new("Second", Topic::new("B"));
+        second.foreign_id = Some("native-sheet-B".into());
+        let mut book = Workbook::new(vec![Sheet::new("First", Topic::new("A")), second]);
+        book.metadata.insert("activeSheetId".into(), json!("native-sheet-B"));
+        let mut graph = Graph {
+            study: StudySet::new("Outline", vec![]), book, revision: 0, original: HashMap::new(),
+        };
+        let create = GraphExtras::NodeCreate {
+            study: Study::default(), parent: None,
+            fields: Properties { title: Some("Child".into()), ..Default::default() },
+        };
+        scope::apply(&Connection::open_in_memory()?, &mut graph, &create)?;
+        assert!(graph.book.sheets[0].root.children.is_empty());
+        assert_eq!(graph.book.sheets[1].root.children[0].title, "Child");
+        let child = graph.book.sheets[1].root.children[0].id.clone();
+        AexusDatabase::open_in_memory()?.with_transaction(|conn| {
+            merge_nodes::delete(conn, &mut graph, &child, false)?;
+            assert_eq!(graph.book.metadata["activeSheetId"], "native-sheet-B");
+            scope::apply(conn, &mut graph, &create)?;
+            assert!(graph.book.sheets[0].root.children.is_empty());
+            assert_eq!(graph.book.sheets[1].root.children.len(), 1);
+            Ok(())
+        })?;
+        Ok(())
     }
 }

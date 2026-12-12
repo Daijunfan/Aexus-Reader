@@ -1,13 +1,12 @@
 import { useLayoutEffect,useRef,useState,type RefObject } from "react";
 import type { CodablePoint,CodableRect,PageAnnotation } from "../../types/aexus";
 import { bounds } from "./pageGeometry";
+import { sources, type Span, type TextIndex } from "./epubTextAnchor";
 
 type P=CodablePoint;
 interface AnchorPoint {utf16Offset:number;dxInLineHeights:number;dyInLineHeights:number}
 interface TextGeometry {schemaVersion:number;sectionIndex:number;utf16Length:number;sourceTextDigest:string;points:AnchorPoint[];rectCorners:AnchorPoint[][]}
 type Mark=PageAnnotation&{textGeometryAnchor?:TextGeometry|null};
-interface Span {node:Text;start:number;end:number;from:number}
-interface TextIndex {text:string;spans:Span[];digest:string}
 const blockTags=new Set(["P","LI","H1","H2","H3","H4","H5","H6","TR","DIV","BLOCKQUOTE","PRE","FIGCAPTION","BR"]);
 function indexText(article:HTMLElement,blocks:boolean){
   const parts:string[]=[],spans:Span[]=[];let length=0,endsLine=true;
@@ -69,7 +68,8 @@ function nativeIndex(article:HTMLElement):TextIndex {
 
 async function fingerprint(index:TextIndex){
   const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(index.text));
-  return {...index,digest:Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,"0")).join("")};
+  index.digest=Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,"0")).join("");
+  return index;
 }
 function glyph(span:Span,offset:number){
   if(!span.node.isConnected||!span.node.length)return null;
@@ -79,7 +79,7 @@ function glyph(span:Span,offset:number){
   range.setStart(span.node,i);range.setEnd(span.node,Math.min(span.node.length,i+(cp&&cp>0xffff?2:1)));
   const r=Array.from(range.getClientRects()).find(r=>r.width>0&&r.height>0);if(!r)return null;
   const style=getComputedStyle(span.node.parentElement!),unit=parseFloat(style.lineHeight)||r.height;
-  return {offset:span.start+i-span.from,x:r.left,y:r.top-(unit-r.height)/2,unit:Math.max(1,unit)};
+  return {range,offset:span.start+i-span.from,x:r.left,y:r.top-(unit-r.height)/2,unit:Math.max(1,unit)};
 }
 function nearest(index:TextIndex,client:P){
   const doc=document as Document&{caretPositionFromPoint?:(x:number,y:number)=>{offsetNode:Node;offset:number}|null;caretRangeFromPoint?:(x:number,y:number)=>Range|null};
@@ -106,6 +106,18 @@ function nearest(index:TextIndex,client:P){
 function corners(r:CodableRect){return [{x:r.x,y:r.y},{x:r.x+r.width,y:r.y},{x:r.x+r.width,y:r.y+r.height},{x:r.x,y:r.y+r.height}];}
 function surfaceRect(paper:HTMLElement|null){if(!paper)return null;const b=paper.getBoundingClientRect();return b.width&&b.height?b:null;}
 
+export function epubOffset(article:HTMLElement,marker:Range|undefined,point:P) {
+  const source=sources.get(article);
+  if(!source)return;
+  if(!marker)return nearest(source,point)?.offset;
+  const span=source.spans.find(s=>s.node===marker.startContainer&&s.from<=marker.startOffset&&marker.startOffset<s.from+s.end-s.start);
+  return span?span.start+marker.startOffset-span.from:undefined;
+}
+export function epubGlyph(article:HTMLElement,offset:number){
+  const span=sources.get(article)?.spans.find(s=>s.end>offset);
+  return span&&glyph(span,Math.max(span.start,offset));
+}
+
 export function useEpubInkGeometry(ref:RefObject<HTMLDivElement|null>,enabled:boolean,section:number,generation:number){
   const indexes=useRef<TextIndex[]>([]),[revision,setRevision]=useState(0);
   useLayoutEffect(()=>{
@@ -116,6 +128,7 @@ export function useEpubInkGeometry(ref:RefObject<HTMLDivElement|null>,enabled:bo
     async function index(){
       if(!article)return;const job=++epoch;indexes.current=[];
       const native=nativeIndex(article),plain=indexText(article,true),inline=indexText(article,false),unique=new Map<string,TextIndex>();
+      sources.set(article,native);
       if(native.spans.length)unique.set(native.text,native);
       // Rich text serializers may terminate paragraphs with a newline. Only an exact source
       // digest and UTF-16 length may be used to display a persisted mark.

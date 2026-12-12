@@ -1,5 +1,6 @@
 import { finishPresentation, nativePresentationPending } from "./presentationAck";
 import { api } from "../api/tauri";
+import { prepareNotebookDeparture } from "./useNotebookSession";
 import { navigateThen } from "./workspaceNavigation";
 import { useAexusStore, type AppRoute } from "./useAexusStore";
 import { textFor } from "./i18n";
@@ -107,6 +108,11 @@ export async function requestPresentation(payload: unknown) {
           && (!owner || owner.documentIDs.includes(documentID))));
     };
     const unavailable = () => reject(t("找不到指定的文库项目", "The requested library item is unavailable"));
+    if (route !== current && (current.kind === "study" || current.kind === "document")) {
+      const ready = await prepareNotebookDeparture();
+      if (!ownsRequest(current)) return superseded();
+      if (!ready) return reject(t("请先完成或保存当前编辑", "Finish or save the current edit first"));
+    }
     if (!available()) return unavailable();
     const present = () => {
       if (!ownsRequest(route)) return superseded();

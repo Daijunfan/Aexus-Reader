@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { readerZoomPreference } from "../reader/readerZoom";
 import { Check, ChevronDown, Minus, Plus } from "lucide-react";
 import { ReaderGlyph } from "./ReaderGlyph";
 import { splitGlyphFor } from "../study/StudyPopoverPanels";
@@ -28,12 +27,12 @@ const mapStyles = [["treeRight","经典树图","Classic tree"],["framework","框
 const studyFlags = [["autoAddToMindMap","自动添加新摘录到脑图","Add new excerpts to the map"],["autoOcr","自动识别截图中的文字","Recognize text in captures"],["autoInsertAsChild","新摘录作为选中卡片的子节点","Insert excerpts under the selected card"]] as const;
 const swatches = ["Pale lemon","Pale mint","Sky blue","Cherry blossom","Lemon yellow","Bright green","Glacier cyan","Crimson","Amber","Teal","Royal blue","Carmine","White","Silver","Slate","Lilac"];
 const defaults: Record<string,string> = {"reader.epub-font":"system","reader.epub-font-size":"16","reader.epub-line-spacing":"1.5","reader.epub-paragraph-spacing":"0.6","reader.epub-margin":"52","reader.epub-justified":"true"};
-type View = {doc: string; mode: string};
+type View = {doc: string; mode: string; zoom: number};
 
 function readView(report: LiveResult, id: string): View | null {
   const viewport = report.viewport as Partial<{documentID:string;displayMode:string;zoomScale:number}> | undefined;
   if (!viewport || viewport.documentID !== id || !viewport.displayMode || typeof viewport.zoomScale !== "number" || !Number.isFinite(viewport.zoomScale)) return null;
-  return {doc:id,mode:viewport.displayMode};
+  return {doc:id,mode:viewport.displayMode,zoom:viewport.zoomScale};
 }
 function currentReader(id: string | undefined) {
   return Array.from(document.querySelectorAll<HTMLElement>(".ar-reader[data-reader-role='primary']")).find(el => el.dataset.readerDocumentId === id && el.offsetWidth && el.offsetHeight);
@@ -93,7 +92,7 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
   const setting=(key:string,fallback:string)=>settings[key]??fallback;
   const numeric=(key:string,fallback:number)=>{const n=Number(settings[key]);return Number.isFinite(n)?n:fallback;};
   const pdf=doc?.format==="pdf",epub=doc?.format==="epub",paged=pdf||epub||doc?.format==="markdown"&&reading?.markdownPaging===true;
-  const mode=view&&view.doc===id?view.mode:null,zoom=view&&view.doc===id?readerZoomPreference(settings):undefined;
+  const mode=view&&view.doc===id?view.mode:null,zoom=view?.doc===id?view?.zoom:undefined;
   const immersive=settings["reader.immersive"]==="true",studyID=study?.id;
   useLayoutEffect(()=>{
     const signal=new AbortController(); life.current=signal;locked.current=false;setBusy(false);setView(null);setError("");setCropped(doc?.smartCropEnabled??false);

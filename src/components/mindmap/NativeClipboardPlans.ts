@@ -52,8 +52,6 @@ export function planNativeClipboardCut(
   const existing = new Set(rows.map(row => row.topic.id));
   if (roots.some(id => !existing.has(id))) throw new Error("A captured clipboard branch is no longer in its source worksheet");
   removeBranches(sheet, roots, rows);
-  // Native removeTopics prunes empty annotations after an actual branch removal.
-  sheet.boundaries = sheet.boundaries.filter(boundary => boundary.topics.length > 0);
   const survivingRows = entries(sheet);
   updateTaskProgress(sheet, survivingRows);
   const survivors = new Set(survivingRows.map(row => row.topic.id));

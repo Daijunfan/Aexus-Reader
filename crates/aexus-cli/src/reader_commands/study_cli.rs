@@ -216,24 +216,11 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: StudyAction, offl
                 )?;
                 removed.insert(study.document_ids[index].clone());
             }
-            let ids: Vec<_> = study
-                .document_ids
-                .iter()
-                .filter(|id| !removed.contains(*id))
-                .collect();
-            let active = study
-                .active_document_id
-                .as_ref()
-                .filter(|id| !removed.contains(*id))
-                .or_else(|| ids.first().copied());
-            patch_study(
-                db,
-                &study,
-                json!({"documentIDs":ids, "activeDocumentID":active}),
-            )?;
-            output.emit(&db.get_study_set(&study.id)?, || {
-                format!("{} documents", ids.len())
-            })?;
+            let changes: Vec<_> = removed.into_iter().map(|document_id|
+                aexus_core::db::StudyDocumentSelectionChange { document_id, selected: false }
+            ).collect();
+            let updated = db.apply_study_document_selection(&study.id, &changes)?;
+            output.emit(&updated, || format!("{} documents", updated.document_ids.len()))?;
         }
         StudyAction::Move { id, to } => {
             let row = move_item(db, &id, &to, Some("studyset"))?;

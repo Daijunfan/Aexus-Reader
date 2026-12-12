@@ -7,6 +7,7 @@ import { HIGHLIGHT_PALETTE, type CommentBlock, type Flashcard, type Topic } from
 import { lightBands, darkBands } from "../../types/cardBands";
 import { isDarkTheme } from "../../types/themePresets";
 import { useText } from "../../store/i18n";
+import { leaveNotebookFor } from "../../store/useNotebookSession";
 import { useAexusStore } from "../../store/useAexusStore";
 import { finishPresentation } from "../../store/presentationAck";
 import { dispatchLiveCommand } from "../../store/liveCommands";
@@ -366,7 +367,11 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
     {anchor&&<StudyCardPopover anchor={anchor} close={()=>setAnchor(null)} label={panelLabels[anchor.panel]}>
       {anchor.panel==="review-actions"&&<><small data-card-membership={linked===null?"loading":linked.length?"linked":"unlinked"}>{linked===null?t("正在读取复习状态…","Loading review status…"):linked.length?t("已添加到复习卡片组","In the review deck"):t("笔记卡片","Note card")}</small><hr/>
         {item(linked?.length?t("同步最新内容至复习卡片","Sync latest content to review"):t("添加到复习","Add to review"),()=>membership("sync"),linked===null,false,linked?.length?"refresh":"addReview")}
-        {item(t("开始复习","Start review"),async()=>{await persist(undefined,true);useAexusStore.getState().setRoute({kind:"review",studySetId:study});},!linked?.length,false,"play")}
+        {item(t("开始复习","Start review"),async()=>{
+          const origin=useAexusStore.getState().route;
+          await persist(undefined,true);
+          await leaveNotebookFor({kind:"review",studySetId:study},origin);
+        },!linked?.length,false,"play")}
         {!!linked?.length&&<><hr/>{item(t("从复习卡片组移除","Remove from review deck"),()=>membership("remove"),false,true,"trash")}</>}
       </>}
       {anchor.panel==="color"&&<><div className="study-card-color-caption"><small>{panelLabels.color}</small><small>{t(sw.name,"Color "+(sw.index+1))}</small></div><div className="study-card-swatches">

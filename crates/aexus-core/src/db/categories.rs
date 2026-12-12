@@ -320,6 +320,24 @@ pub(super) fn register(conn:&Connection,tags:&[String])->Result<()>{
     catalog.save(conn)
 }
 
+/// Keep the local parent for duplicate names, including names discovered on local items.
+pub(crate) fn merge(source: &Connection, destination: &Connection) -> Result<()> {
+    let incoming = Catalog::read(source)?;
+    let mut local = Catalog::read(destination)?;
+    let rows = local.raw["categories"].as_array_mut().context("invalid category list")?;
+    let before = rows.len();
+    for row in incoming.raw["categories"].as_array().context("invalid category list")? {
+        let name = row["name"].as_str().context("invalid category name")?;
+        if local.names.insert(name.to_owned()) {
+            rows.push(row.clone());
+        }
+    }
+    if rows.len() != before {
+        local.save(destination)?;
+    }
+    Ok(())
+}
+
 impl AexusDatabase{
     pub fn list_library_categories(&self)->Result<Vec<LibraryCategory>>{
         self.with_conn(|conn|{

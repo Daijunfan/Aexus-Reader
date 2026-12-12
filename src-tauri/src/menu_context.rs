@@ -56,6 +56,7 @@ impl MenuContext {
 // The macOS main WKWebView lets the focused editor consume Cmd+/ before menu fallback.
 fn shortcut(id: &str) -> Option<&'static str> {
     Some(match id {
+        "app.quit" if cfg!(target_os = "macos") => "CmdOrCtrl+Q",
         "help.shortcuts" if cfg!(target_os = "macos") => "CmdOrCtrl+/",
         "file.new_study" => "CmdOrCtrl+N",
         "file.new_folder" => "CmdOrCtrl+Shift+N",
@@ -109,7 +110,7 @@ fn apply_shortcut<R: Runtime>(item: &MenuItem<R>, binding: &str, active: bool) -
 
 impl Context {
     fn shortcut_enabled(&self, id: &str, enabled: bool) -> bool {
-        if cfg!(target_os = "macos") && matches!(id, "review.sync_current" | "help.shortcuts") {
+        if cfg!(target_os = "macos") && matches!(id, "app.quit" | "review.sync_current" | "help.shortcuts") {
             true // Disabled AppKit items retain their key-equivalent hint.
         } else if self.global_hud && global_hud_command(id) {
             enabled && !(cfg!(target_os = "windows") && self.route == Route::Study && id == "search.omni")
@@ -299,6 +300,17 @@ pub fn set_menu_context<R: Runtime>(
 mod tests {
     use super::*;
     use aexus_core::models::ThemePreset;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quit_keeps_its_shortcut_during_editing_but_respects_modal_state() {
+        let mut context = Context { editing: true, ..Context::default() };
+        assert_eq!(shortcut("app.quit"), Some("CmdOrCtrl+Q"));
+        assert!(context.enabled("app.quit"));
+        assert!(context.shortcut_enabled("app.quit", true));
+        context.modal = true;
+        assert!(!context.enabled("app.quit"));
+    }
 
     #[test]
     fn exactly_one_theme_is_checked_and_preserve_defaults_on() {

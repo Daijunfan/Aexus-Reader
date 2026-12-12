@@ -18,7 +18,7 @@ export interface MapActionResult {
   sheetId: string;
   ids: string[];
 }
-type Active = {sheetId:string; ids:readonly string[]};
+type Active = {sheetId:string; ids:readonly string[]; checkRemoval?(ids:string[]):void};
 type Args = Readonly<Record<string, string>>;
 type Theme = {id:string; nameZh:string; nameEn:string};
 
@@ -161,6 +161,7 @@ export function planMapAction(book: Workbook, active: Active, command: MapAction
     }
     case "delete": {
       if (!ids.some(id => id !== sheet.root.id)) throw new Error("Select a noncentral topic to delete");
+      active.checkRemoval?.(ids);
       removeBranches(sheet, ids, all, topic => {
         if (ownedSheets(book,topic).length) throw new Error("This branch owns a child-map sheet; deleting it would orphan that sheet");
       });

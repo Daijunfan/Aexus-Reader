@@ -727,6 +727,8 @@ export function GraphSurface(props:GraphSurfaceProps) {
   },[menu,zoomMenu,detail,scope]);
   const pointers=useRef(new Map<number,Point>()),pinch=useRef<{distance:number;center:Point;camera:Camera}|null>(null);
   const secondaryContext=useRef(false);
+  const menuPaste = props.nodeMenuActions?.paste ?? (props.onBranchClipboard && clipboard.current.value?.topics.length
+    ? () => props.onBranchClipboard?.("paste", clipboard.current) : undefined);
   function openContextMenu(at:Point){
     if(!canInteract()||composing.current)return;
     if(!annotations.commit())return;
@@ -801,7 +803,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
           actions: {
             copy: props.onBranchClipboard ? () => props.onBranchClipboard?.("copy", clipboard.current) : undefined,
             cut: props.onBranchClipboard ? () => { if (node.id !== sheet.root.id || selectionCount > 1) props.onBranchClipboard?.("cut", clipboard.current); } : undefined,
-            paste: props.onBranchClipboard && clipboard.current.value?.topics.length ? () => props.onBranchClipboard?.("paste", clipboard.current) : undefined,
+            paste: menuPaste,
             child: props.onAddChild ? () => props.onAddChild?.(node.id) : undefined,
             sibling: props.onAddSibling,
             siblingBefore: props.onAddSiblingBefore,
@@ -822,9 +824,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
         if (!readOnly && props.onAddFloatingAt) {
           pushItem("canvas-float", tr("插入自由主题", "Insert Floating Topic"), () => props.onAddFloatingAt?.(point));
         }
-        if (!readOnly && props.onBranchClipboard && clipboard.current.value?.topics.length) {
-          pushItem("canvas-paste", tr("粘贴", "Paste"), () => props.onBranchClipboard?.("paste", clipboard.current), cmdKey + "V");
-        }
+        if (!readOnly && menuPaste) pushItem("canvas-paste", tr("粘贴", "Paste"), () => { if (guard()) menuPaste(); }, cmdKey + "V");
         if (specs.length > 0) specs.push({ kind: "separator" });
         pushItem("canvas-fit", tr("适应窗口", "Fit Map"), fit, cmdKey + "0");
         pushItem("canvas-100", tr("实际大小 (100%)", "Actual Size (100%)"), () => zoomTo(1, commandAnchor(), true), (cmdKey === "⌘" ? "⇧⌘0" : "Ctrl+Shift+0"));
@@ -1105,10 +1105,8 @@ export function GraphSurface(props:GraphSurfaceProps) {
       if(e.key.toLowerCase()==="a"&&!readOnly)action=()=>choose(nodes.map(n=>n.id),node?.id);
     }else if(e.key.startsWith("Arrow")){
       const next=navigation.destination(e.key,e.shiftKey);
-      if(next){const dest=index.byId.get(next.id);action=()=>{
-        choose(next.ids,next.id);
-        if(dest){const c=camera.current,p=screen(dest,c);if(p.x<20||p.y<20||p.x+dest.width*c.scale>usable-20||p.y+dest.height*c.scale>size.height-20)centerOn(dest);}
-      };}
+      // Selection reveal already pans by the minimum needed to clear the inspector.
+      if(next)action=()=>choose(next.ids,next.id);
     }else if(node){
       if(!readOnly){
         if(e.key==="F2")action=()=>beginEdit(node);
@@ -1354,7 +1352,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
         onDismiss={dismissMenu} actions={{
           copy:props.onBranchClipboard?()=>props.onBranchClipboard?.("copy",clipboard.current):undefined,
           cut:props.onBranchClipboard?()=>{if(menuNode.id!==sheet.root.id||selected.size>1)props.onBranchClipboard?.("cut",clipboard.current);}:undefined,
-          paste:props.onBranchClipboard&&clipboard.current.value?.topics.length?()=>props.onBranchClipboard?.("paste",clipboard.current):undefined,
+          paste:menuPaste,
           child:props.onAddChild?()=>props.onAddChild?.(menuNode.id):undefined,
           sibling:props.onAddSibling,siblingBefore:props.onAddSiblingBefore,parent:props.onAddParent,
           focus:props.onFocusSelection??props.onToggleFocus,collapse:()=>props.onToggleCollapse(menuNode.id),
@@ -1362,6 +1360,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
           ...props.nodeMenuActions,
         }}/>}
       {!menu.target&&!readOnly&&command(tr("新建浮动卡片","New floating card"),props.onAddFloatingAt?()=>props.onAddFloatingAt?.(menu.worldPoint):undefined)}
+      {!menu.target&&!readOnly&&command(tr("粘贴","Paste"),menuPaste)}
       {!menu.target&&command(tr("适应窗口","Fit map"),fit)}
     </GraphContextMenu>}
     {detailTopic&&<GraphTopicDetails topic={detailTopic} resources={props.resources} right={insetStyle.right} text={tr}

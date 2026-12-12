@@ -1,6 +1,6 @@
 use super::*;
-use rusqlite::OptionalExtension;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value as Json};
 pub(super) struct Copies {
     namespace: Uuid,
@@ -37,7 +37,7 @@ fn record_kind(k: &str) -> Option<&'static str> {
 }
 fn entity_field(k: &str) -> Option<&'static str> {
     Some(match k {
-        "documentID" | "documentId" | "aexusDocumentID" | "documentIDs" | "activeDocumentID"
+        "documentID" | "documentId" | "aexusDocumentID" | "aexus.margin.documentID" | "documentIDs" | "activeDocumentID"
         | "sourceDocumentID" | "notebookDocumentID" | "sourceDocumentId" => "doc",
         "studySetID" | "studySetId" => "study",
         "folderID" | "folderId" => "folder",
@@ -180,10 +180,13 @@ impl Copies {
                     }
                 }
                 "__aexusCloneProvenance" => self.json(x, "clone")?,
-                "sourceVersions" | "inkLayersByDocument" => {
+                "sourceVersions" | "inkLayersByDocument" | "documentRefs" => {
                     if let Some(values) = x.as_object_mut() {
                         let prior = std::mem::take(values);
-                        for (key, val) in prior {
+                        for (key, mut val) in prior {
+                            if k == "documentRefs" {
+                                self.json(&mut val, "doc")?;
+                            }
                             values.insert(self.id("doc", &key), val);
                         }
                     }
@@ -324,7 +327,7 @@ impl Copies {
         }
         Ok(())
     }
-    fn image(&self, v: &mut Json, kind: &str) -> Result<()> {
+    fn image(&self, src: &Connection, dst: &Connection, v: &mut Json, kind: &str) -> Result<()> {
         if v.get("format").is_none() {
             for (k, t) in [
                 ("studySet", "study"),
@@ -341,6 +344,10 @@ impl Copies {
             return Ok(());
         }
         self.map_value(&mut v["owner"], kind);
+        if let Some(sources) = v.get_mut("study_sources").and_then(Json::as_array_mut) {
+            for source in sources.iter_mut() { self.json(source, "doc")?; }
+            sources.sort_by(|a,b| a["id"].as_str().cmp(&b["id"].as_str()));
+        }
         if let Some(rows) = v.get_mut("native_pending").and_then(Json::as_array_mut) {
             for row in rows {
                 let t = table_kind(row[0].as_str().context("版本几何行无类型")?).to_owned();
@@ -367,6 +374,21 @@ impl Copies {
                     })
                     .collect::<Vec<_>>();
                 self.row(t, &fields, &mut vals)?;
+                if t == "documents" {
+                    if let Some(Value::Text(raw)) = fields
+                        .iter()
+                        .position(|k| k == "payload_json")
+                        .and_then(|i| vals.get_mut(i))
+                    {
+                        let mut doc: Json = serde_json::from_str(raw)?;
+                        if let Some(refs) = doc["documentRefs"].as_object_mut() {
+                            for reference in refs.values_mut() {
+                                Self::retain_source(src, dst, reference)?;
+                            }
+                            *raw = serde_json::to_string(&doc)?;
+                        }
+                    }
+                }
                 for (cell, new) in cells.iter_mut().zip(vals) {
                     if let Value::Text(s) = new {
                         cell["Text"] = s.into();
@@ -402,40 +424,42 @@ impl Copies {
             _ => record_kind(group).with_context(|| format!("未知的历史记录 {name}"))?,
         };
         let mut val: Json = serde_json::from_slice(&data)?;
-        if group == "document-ref" {
-            for key in ["file", "original", "base"] {
-                let Some(token) = val[key].as_str().filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                let alias: Option<String> = src
-                    .query_row(
-                        "SELECT value FROM app_kv WHERE key=?",
-                        [portable::alias_key(token)],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                let rel = alias
-                    .or_else(|| {
-                        token
-                            .strip_prefix("managed:")
-                            .map(|s| format!("ManagedDocuments/{s}"))
-                    })
-                    .or_else(|| token.strip_prefix("media:").map(|s| format!("Media/{s}")));
-                if let Some(rel) = rel {
-                    let retained = retained_relative(src, dst, &rel)?;
-                    val[key] = format!(
-                        "managed:{}",
-                        retained
-                            .strip_prefix("ManagedDocuments/")
-                            .context("invalid retained locator")?
-                    )
-                    .into();
-                }
-            }
-        }
         self.json(&mut val, kind)?;
+        if group == "document-ref" {
+            Self::retain_source(src, dst, &mut val)?;
+        }
         val.sort_all_objects();
         Ok(serde_json::to_vec(&val)?)
+    }
+    fn retain_source(src: &Connection, dst: &Connection, val: &mut Json) -> Result<()> {
+        for key in ["file", "original", "base"] {
+            let Some(token) = val[key].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let alias: Option<String> = src
+                .query_row(
+                    "SELECT value FROM app_kv WHERE key=?",
+                    [portable::alias_key(token)],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let rel = alias.or_else(|| portable::managed_reference(token));
+            if let Some(rel) = rel {
+                let retained = retained_relative(src, dst, &rel)?;
+                val[key] = format!(
+                    "managed:{}",
+                    retained
+                        .strip_prefix("ManagedDocuments/")
+                        .context("invalid retained locator")?
+                )
+                .into();
+            } else if token.starts_with("file:") {
+                // A sender's path is not a source. Reuse the remapped
+                // reading copy for older snapshots with an external original.
+                val[key] = if key == "original" { val["file"].clone() } else { Json::Null };
+            }
+        }
+        Ok(())
     }
     pub(super) fn history(&self, src: &Connection, dst: &Connection) -> Result<()> {
         let mut versions=src.prepare("SELECT id,owner_kind,owner_id,created_at_us,info_json FROM notebook_versions ORDER BY created_at_us,id")?;
@@ -482,7 +506,7 @@ impl Copies {
                     "asset" if native => (self.role(&name)?, bytes),
                     "snapshot" if !native => {
                         let mut value: Json = serde_json::from_slice(&bytes)?;
-                        self.image(&mut value, owner_kind)?;
+                        self.image(src, dst, &mut value, owner_kind)?;
                         (name, serde_json::to_vec(&value)?)
                     }
                     "media" if !native => (name, bytes),

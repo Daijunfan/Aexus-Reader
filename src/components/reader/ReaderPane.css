@@ -11,7 +11,7 @@
 .ar-reader-tabs>span {display:flex;align-items:center;gap:6px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:12px;font-weight:600}
 .ar-reader-body{display:flex;position:relative;flex:1;min-height:0;min-width:0;overflow:hidden}
 .ar-reader-scroll{flex:1 1 0;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;position:relative}
-.ar-page-stack {min-height:100%;margin-inline:auto}
+.ar-page-stack {min-height:100%;margin-inline:auto;overflow-anchor:none}
 .ar-mode-spread {display:flex;align-items:flex-start;gap:1px}
 .ar-mode-spread>.ar-reader-sheet{width:calc(50% - .5px)}
 .ar-reader-sheet {position:relative;margin-inline:auto;min-width:0;overflow:hidden}

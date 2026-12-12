@@ -51,6 +51,45 @@ fn capture_keeps_source_order_closed_annotations_and_collapsed_descendants() -> 
 }
 
 #[test]
+fn pasted_reader_cards_keep_content_without_claiming_native_rows() -> Result<()> {
+    let mut child = Topic::new("Rich card");
+    let detail = "aexus.margin.nodeDetails";
+    child.extras.insert("aexus.margin.legacyNodeID".into(), json!("old-card"));
+    child.extras.insert("aexus.margin.richCardReadBase".into(), json!({"title":"old"}));
+    child.extras.insert(detail.into(), json!({
+        "id":"old-card", "studySetID":"old-study", "linkedNodeIDs":["outside"],
+        "bodyText":"notes", "excerptID":"source", "comments":[{"content":"kept"}],
+    }));
+    let branch = Topic::with_children("Parent", vec![child.clone()]);
+    let mut sheet = Sheet::new("Study", Topic::with_children("Root", vec![branch.clone()]));
+    let mut link = Relationship::new(&branch.id, &child.id, "inside");
+    link.native_fields.insert("aexus.margin.legacyLinkID".into(), json!("old-link"));
+    link.native_fields.insert("aexus.margin.linkRecord".into(), json!({"id":"old-link"}));
+    sheet.relationships.push(link);
+    let mut frame = Boundary::new(vec![branch.id.clone(), child.id.clone()], "inside");
+    frame.native_fields.insert("aexus.margin.legacyFrameID".into(), json!("old-frame"));
+    sheet.boundaries.push(frame);
+    let book = Workbook::single_sheet(sheet);
+    let sheet = &book.sheets[0];
+    let captured = capture_clipboard_selection(&book, &sheet.id, &[branch.id], ClipboardIntent::Copy)?
+        .context("expected branch")?;
+    let result = plan_clipboard_paste(&book, &sheet.id, None, &captured.selection)?.sheet;
+    let copy = &result.root.children[1].children[0];
+    assert_eq!(result.root.children[0].children[0], child);
+    assert_ne!(copy.id, child.id);
+    assert!(!copy.extras.contains_key("aexus.margin.legacyNodeID"));
+    assert!(!copy.extras.contains_key("aexus.margin.richCardReadBase"));
+    assert_eq!(copy.extras[detail], json!({"id":copy.id, "bodyText":"notes",
+        "excerptID":"source", "comments":[{"content":"kept"}]}));
+    let link = &result.relationships[1];
+    assert_eq!(link.native_fields["aexus.margin.legacyLinkID"], link.id);
+    assert!(!link.native_fields.contains_key("aexus.margin.linkRecord"));
+    let frame = &result.boundaries[1];
+    assert_eq!(frame.native_fields["aexus.margin.legacyFrameID"], frame.id);
+    Ok(())
+}
+
+#[test]
 fn cut_excludes_central_before_pruning_and_preserves_original_ownership() -> Result<()> {
     let child = Topic::new("Child");
     let mut central = Topic::with_children("Central", vec![child.clone()]);

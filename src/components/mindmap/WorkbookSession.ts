@@ -42,6 +42,15 @@ export function studySession(id: string) {
   return session;
 }
 
+// A restored study can reuse a deleted ID with a lower revision. Drop only
+// detached clean sessions, never a draft, a conflict or an editor still saving.
+export function invalidateRestoredWorkbooks(studyId?:string) {
+  const db = useAexusStore.getState().dbPath;
+  for (const [key,session] of sessions) {
+    if ((!studyId || session.id===studyId) && session.canDiscard(db)) sessions.delete(key);
+  }
+}
+
 const autosaveDelay = 100;
 const editLabel = ["编辑导图", "Edit Mind Map"] as const;
 
@@ -61,6 +70,11 @@ export class WorkbookSession {
   private base: Workbook | null = null;
   private epoch = 0;
   private lease: WorkbookHistoryLease | null = null;
+
+  canDiscard(db:string) {
+    return this.dbPath===db && !this.lease && !this.state.dirty && !this.state.saving &&
+      !this.state.conflict && !this.state.blocked && !this.edits.pending;
+  }
 
   captureOwner = (): (() => boolean) => {
     const lease = this.lease;

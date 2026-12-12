@@ -8,7 +8,7 @@ import type { MapTelemetry } from "./MapLiveCommands";
 interface Owner {
   host():HTMLElement|null;
   book():Workbook;
-  active():{sheetId:string;ids:string[]};
+  active():{sheetId:string;ids:string[];checkRemoval(ids:string[]):void};
   revision():number|null;
   available():boolean;
   commitInput():Promise<boolean>;

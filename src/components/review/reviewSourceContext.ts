@@ -57,9 +57,13 @@ function indexTopics(book: Workbook) {
       for (const child of topic.children) todo.push({topic:child,parent:topic});
     }
   }
-  return (id: string, t: Translate): Neighborhood => {
+  const find = (id:string,t:Translate) => {
     const topic = lookup.get(key(id));
     if (topic === null) throw new Error(t("来源卡片对应多个脑图节点", "Several topics match the source card"));
+    return topic;
+  };
+  const neighborhood = (id:string,t:Translate):Neighborhood => {
+    const topic=find(id,t);
     if (!topic) return {ancestors:[],siblings:[],children:[],links:[]};
     const sheet = sheets.get(topic)!, byID = bySheet.get(sheet)!;
     const ancestors: Topic[] = [];
@@ -71,6 +75,7 @@ function indexTopics(book: Workbook) {
     });
     return {topic, ancestors: ancestors.reverse(), children: ordered(topic.children), siblings: ordered(siblings), links};
   };
+  return {find,neighborhood};
 }
 
 // One lazy snapshot per mounted study and read revision. Both the image and drawer can
@@ -78,11 +83,8 @@ function indexTopics(book: Workbook) {
 export function createReviewResources(studyID: string) {
   let index: Promise<Map<string,Excerpt>> | undefined;
   let indexByTopic: Promise<ReturnType<typeof indexTopics>> | undefined;
-  const neighborhood = async (id:string,t:Translate) => {
-    const find = await (indexByTopic ??= api.getStudyWorkbook(studyID).then(snapshot => indexTopics(snapshot.workbook))
-      .catch(error => { indexByTopic = undefined; throw error; }));
-    return find(id,t);
-  };
+  const topics = () => indexByTopic ??= api.getStudyWorkbook(studyID).then(snapshot => indexTopics(snapshot.workbook))
+    .catch(error => { indexByTopic = undefined; throw error; });
   const excerpts = () => index ??= api.listExcerpts(studyID).then(rows => {
     const byID = new Map<string,Excerpt>();
     for (const row of rows) {
@@ -96,9 +98,9 @@ export function createReviewResources(studyID: string) {
   return {
     excerpts,
     image: async (id: string) => (await excerpts()).get(key(id))?.imagePath ?? null,
-    neighborhood,
+    neighborhood: async (id:string,t:Translate) => (await topics()).neighborhood(id,t),
     comments: async (id:string,t:Translate) => {
-      const {topic}=await neighborhood(id,t);
+      const topic=(await topics()).find(id,t);
       return topic ? commentsOf(topic).filter(c=>c.content?.trim()) : [];
     },
   };

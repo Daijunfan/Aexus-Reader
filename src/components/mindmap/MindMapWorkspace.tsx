@@ -33,7 +33,7 @@ import { WorkbookSheetsBar } from "./WorkbookSheetsBar";
 import { studySession, type WorkbookSession, type WorkbookCanonicalPublication, type WorkbookReplacementReceipt } from "./WorkbookSession";
 import { performRecordedCommand, type RecordedCommand } from "./RecordedStudyCommand";
 import type { ReplacementOptions } from "./WorkbookRecordedEdits";
-import { entries, moveTopic, reorderTopic, newSheet, newTopic, removeBranches, topicReferences } from "./workbookEditing";
+import { canRemoveBranches, entries, moveTopic, reorderTopic, newSheet, newTopic, removeBranches, topicReferences } from "./workbookEditing";
 import { MindMapCanvas } from "./MindMapCanvas";
 import { pngMap, saveOutput } from "./LiveCodeExport";
 import { colorStudyMapSelection } from "./StudyMapAppearance";
@@ -231,7 +231,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     select:(next,target)=>select(next,target,"projection"),
   });
   const layoutSheet=display.sheet;
-  const focusBranch=display.raw&&requestedFocus&&!display.retained?.has(requestedFocus)?null:requestedFocus;
+  const focusBranch=display.retained&&requestedFocus&&!display.retained.has(requestedFocus)?null:requestedFocus;
   useLayoutEffect(()=>{observedView.current={focusID:focusBranch,mode:pitch?"pitch":zen?"zen":mode};});
   const {rows,byId,indexedTopics,layoutResources,selected,selectedTopics,matches,wordCount,visibleIds}=useMapWorkspaceProjection({
     sheet,layoutSheet,resources:props.workbook.resources,selectedIds:ids,search,query,focusBranch,filterIds:display.retained,
@@ -515,11 +515,8 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     const from=redo?history.current.future:history.current.past,to=redo?history.current.past:history.current.future;
     const entry=from.pop();if(entry){
       const target=entry.book.sheets.find(s=>s.id===activeSelection.current.sheetId)??initialSheet(entry.book);
-      const next=target&&initialSheet(entry.book)?.id!==target.id
-        ? {...entry.book,metadata:{...entry.book.metadata,activeSheetId:target.foreignID??target.id}}
-        : entry.book;
       camera.current?.revokeEditor();
-      to.push({book:book.current,label:entry.label});replace(next);
+      to.push({book:book.current,label:entry.label});replace(entry.book);
       if(target){
         const valid=new Set(entries(target).map(r=>r.topic.id));
         const stillSelected=activeSelection.current.ids.filter(id=>valid.has(id));
@@ -721,6 +718,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     const {sheetId,ids}=activeSelection.current;
     const target=book.current.sheets.find(row=>row.id===sheetId);
     if(!target||detailHasDraft()||composing.current)throw new Error("The active sheet or clipboard selection is unavailable");
+    if(operation==="cut"&&!canRemoveSelection(true))return;
     if(operation==="copy"){applyBranchClipboard(clipboard,operation,target,ids);return;}
     let nextIDs:string[]=[];
     edit(next=>{nextIDs=applyBranchClipboard(clipboard,operation,next,ids);},operation==="cut"?["剪切分支","Cut Branch"]:["粘贴分支","Paste Branch"]);
@@ -762,7 +760,23 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
       row.topic.position=position;
     });
   }
-  function deleteSelected(){if(!sheet||!ids.some(id=>id!==sheet.root.id))return;edit(s=>removeBranches(s,ids),["删除主题","Delete Topic"]);select([sheet.root.id]);}
+  const outlineDelete=useRef<(()=>void)|null>(null);
+  const hiddenBranchMessage=t("选中分支包含隐藏主题，请先清除筛选或退出聚焦。","Clear filters or exit focus before removing a branch with hidden topics.");
+  function canRemoveSelection(report=false,selection=activeSelection.current.ids){
+    const active=activeSelection.current;
+    if(!sheet||active.sheetId!==sheet.id)return false;
+    const allowed=canRemoveBranches(rows,sheet.root.id,selection,visibleIds);
+    if(!allowed&&report&&visibleIds&&selection.some(id=>id!==sheet.root.id))setError(hiddenBranchMessage);
+    return allowed;
+  }
+  function deleteSelected(){
+    if(mode==="outline"){outlineDelete.current?.();return;}
+    // Native menus return after the right-click selection has been committed.
+    const active=activeSelection.current;
+    if(!sheet||!canRemoveSelection(true))return;
+    edit(s=>removeBranches(s,active.ids),["删除主题","Delete Topic"]);
+    select([sheet.root.id]);
+  }
   function jump(id:string){
     const n=byId.get(id)?.topic;
     if(!n||!props.onJumpSource)return;
@@ -784,14 +798,12 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
   function showMap(id:string){void setMode("map");locate(id);}
   async function changeSheet(s:Sheet){
     if(!await flushCode())return;
-    if(s.id!==activeSelection.current.sheetId){
+    if(storage&&s.id!==activeSelection.current.sheetId){
       const before=book.current,target=before.sheets.find(item=>item.id===s.id);
       if(!target)return;
       const next={...before,metadata:{...before.metadata,activeSheetId:target.foreignID??target.id}};
-      if(storage){
-        storage.record(before,next,{label:workbookEdit,activeSheetId:target.id});
-        preview(next);
-      }else replace(next);
+      storage.record(before,next,{label:workbookEdit,activeSheetId:target.id});
+      preview(next);
     }
     select([s.root.id],s);setMenu(false);setAnnotations(null);
   }
@@ -1245,6 +1257,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
   const execBusy=useWorkbookExec({...liveOwner,accepting:()=>!refreshing.current&&!actionBusy(),inspect:()=>inspectMap(liveOwner),generation:()=>generation.current,replace:applyConfirmedWorkbook,
     ready:next=>props.workbook===next && ((mode!=="map"&&mode!=="code")||(!liveOwner.pendingLayout&&!!camera.current))});
   const actionBusy:()=>boolean=useMapActionCommands({...liveOwner,available:()=>!refreshing.current&&!applying.current&&!execBusy(),apply:applyConfirmedWorkbook,
+    active:()=>({...activeSelection.current,checkRemoval(ids){if(!canRemoveSelection(false,ids))throw new Error(hiddenBranchMessage);}}),
     select:(sid,list)=>{const s=book.current.sheets.find(x=>x.id===sid);if(s)select(list,s);},ready:(next,sid)=>{const r=rendered.current;return !!r&&r.book===next&&r.sheet?.id===sid&&((r.mode!=="map"&&r.mode!=="code")||(r.measured&&!!camera.current));},inspect:()=>inspectMap(liveOwner)});
   async function applyScene(view:MapSceneView,signal?:AbortSignal){
     const element=host.current;
@@ -1434,18 +1447,19 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
       canvas.current?.focus({preventScroll:true});
     }catch(reason){setError(String(reason));}
   }
+  const mapActive=()=>ownsWorkbookRoute()&&!applying.current&&!refreshing.current&&!productionDetailsOpen()&&
+    !pitch&&!!host.current?.getClientRects().length;
   const graphActionOwner:GraphNodeActionOwner={
     read:()=>({workbook:book.current,sheetId:activeSelection.current.sheetId,ids:activeSelection.current.ids,
       generation:generation.current,revision:props.revision?.()??fileStatus()?.revision??generation.current,ownerKey:sessionID,dbPath:useAexusStore.getState().dbPath}),
-    host:()=>host.current,active:()=>ownsWorkbookRoute()&&!applying.current&&!refreshing.current&&!productionDetailsOpen()&&
-      canvasVisible&&!!host.current?.getClientRects().length,
+    host:()=>host.current,active:()=>canvasVisible&&mapActive(),
     commitInput:commitLiveInput,
     apply(before,next,label){if(book.current!==before||applying.current||refreshing.current)return false;recordEdit(before,next,null,label);return true;},
     select,layout:()=>sheet&&measuredSheet.current===sheet&&measuredProjection.current===layoutSheet&&measuredAppearance.current===layoutAppearanceKey&&layout?.sheetId===sheet.id?layout:null,
     reportError:reason=>setError(String(reason)),
   };
   const graphActions=useGraphNodeActions(graphActionOwner);
-  const nativeClipboard=useNativeClipboardActions({...graphActionOwner,
+  const nativeClipboard=useNativeClipboardActions({...graphActionOwner,canCut:()=>canRemoveSelection(true),
     active:()=>graphActionOwner.active()&&!useAexusStore.getState().headlessHost});
   const clipboardActions=useAexusStore.getState().headlessHost?{}:{
     copy:()=>void nativeClipboard.run("copy"),cut:()=>void nativeClipboard.run("cut"),paste:()=>void nativeClipboard.run("paste"),
@@ -1576,7 +1590,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
               { id: "child-map", title: t("打开或创建子脑图", "Open or create child map"), icon: "childMap", disabled: !selected, onClick: openChildMap },
               { id: "floating", title: t("添加浮动主题", "Add floating topic"), icon: "addChild", onClick: () => addFloatingAt({ x: (liveLayout?.boundsMaxX ?? 0) + 36, y: liveLayout?.boundsMinY ?? 0 }) },
               { id: "merge", title: t("合并来源卡片", "Merge source cards"), icon: "copy", disabled: !mergeable, onClick: () => void mergeSelection() },
-              { id: "delete", title: t("删除选中主题", "Delete selected topics"), icon: "trash", destructive: true, disabled: !ids.some(id => id !== sheet.root.id), onClick: () => deleteSelected() },
+              { id: "delete", title: t("删除选中主题", "Delete selected topics"), icon: "trash", destructive: true, disabled: mode==="outline"?!outlineDelete.current:!canRemoveSelection(), onClick: deleteSelected },
             ],
           },
           {
@@ -1617,7 +1631,9 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
           onAddChild={id=>add(true,id)} onAddSibling={()=>add(false)} onAddSiblingBefore={()=>add(false,undefined,true)} onAddParent={addParent} onToggleBold={toggleBold} onToggleDescendantCollapse={toggleDescendants} onDeleteTopic={deleteSelected}
           onAddBoundary={()=>createToolbarAnnotation("boundary")} onAddSummary={()=>createToolbarAnnotation("summary")} onAddRelationship={startToolbarRelationship}/>}
       </div>}
-      {mode==="outline"&&<OutlineView key={sheet.id} sheet={sheet} displaySheet={display.raw?layoutSheet:undefined} onHiddenEdit={excerptFilter?.disable} studySetId={props.studySetId} allSheets={book.current.sheets} focusId={focusBranch} onNavigateSheet={navigateStudySheet} onEditAll={fn=>mutate(w=>fn(w.sheets))} onSelectMany={list=>select(list,sheet)} selectedTopicId={selected?.id??null} onSelect={id=>select([id])} onRename={(id,title)=>patch(id,n=>{n.title=title;})} onAddChild={id=>add(true,id)} onToggleCollapse={id=>patch(id,n=>{n.collapsed=!n.collapsed;})} onEdit={edit} onShowMap={showMap} onJumpSource={props.onJumpSource?jump:undefined}/>}
+      {mode==="outline"&&<OutlineView key={sheet.id} sheet={sheet} selectedTopicIds={ids} deleteRef={outlineDelete}
+        clipboardOwner={{...graphActionOwner,active:()=>mapActive()&&!useAexusStore.getState().headlessHost}}
+        displaySheet={display.raw?layoutSheet:undefined} onHiddenEdit={excerptFilter?.disable} studySetId={props.studySetId} allSheets={book.current.sheets} focusId={focusBranch} onNavigateSheet={navigateStudySheet} onEditAll={fn=>mutate(w=>fn(w.sheets))} onSelectMany={list=>select(list,sheet)} selectedTopicId={selected?.id??null} onSelect={id=>select([id])} onRename={(id,title)=>patch(id,n=>{n.title=title;})} onAddChild={id=>add(true,id)} onToggleCollapse={id=>patch(id,n=>{n.collapsed=!n.collapsed;})} onEdit={edit} onShowMap={showMap} onJumpSource={props.onJumpSource?jump:undefined}/>}
       {mode==="tasks"&&<TaskBoardView key={sheet.id} sheet={sheet} selectedTopicId={selected?.id} onEdit={edit} onToggleTask={(id,p)=>patch(id,n=>{n.task={...n.task,assignee:n.task?.assignee??"",progress:p};})} onShowMap={showMap}/>}
       </div>
       {showInspector&&<Suspense fallback={floatingInspector?null:

@@ -11,6 +11,7 @@ mod media;
 mod text;
 
 pub use text::read_office_or_text;
+pub(crate) use text::local_image_path;
 
 fn copy_original(source: &Path, destination: &Path) -> Result<()> {
     let meta = fs::metadata(source)?;
@@ -143,6 +144,18 @@ pub fn import_local_document_with_options(
             doc.title.clear();
         }
         let pages = inspect_managed_document(db, &mut doc)?;
+        // Keep the original and search text intact. The reading copy travels
+        // with the library, without consulting external paths when reopened.
+        if matches!(ext.as_str(), "md" | "markdown") && pages.iter().any(|p| p.2.contains("![")) {
+            let source = pages.iter().map(|p| p.2.as_str()).collect::<Vec<_>>().join("\u{c}");
+            if let Some(body) = text::embed_local_images(&source, source_path.parent().unwrap()) {
+                let copy = dir.join(format!("{id}.md"));
+                fs::write(&copy, body.as_bytes())?;
+                doc.original_file_path = Some(doc.file_path);
+                doc.file_path = copy.to_string_lossy().into_owned();
+                doc.file_size = body.len() as i64;
+            }
+        }
         db.commit_import(&mut doc,&pages,tags,study_id)?;
         Ok(doc)
     })();
@@ -158,6 +171,15 @@ pub(crate) fn inspect_managed_document(
     db: &AexusDatabase,
     doc: &mut AexusDocument,
 ) -> Result<Vec<(i32, String, String)>> {
+    inspect_source(doc, Some(&db.media_dir()))
+}
+
+/// Reattaching a version uses the importer's text extraction without creating
+/// cover files during a preview or a transaction that may still roll back.
+pub(crate) fn inspect_source(
+    doc: &mut AexusDocument,
+    media_dir: Option<&Path>,
+) -> Result<Vec<(i32, String, String)>> {
     let file_path = std::path::PathBuf::from(&doc.file_path);
     let path = file_path.as_path();
     let ext = path
@@ -170,7 +192,7 @@ pub(crate) fn inspect_managed_document(
         .cover_image_path
         .as_ref()
         .is_some_and(|v| Path::new(v).is_file());
-    let cover_path = db.media_dir().join(format!("cover_{}.png", doc.id));
+    let cover = media_dir.filter(|_| !has_cover).map(|dir| dir.join(format!("cover_{}.png", doc.id)));
     let mut pages = Vec::new();
     match format {
         DocumentFormat::Pdf => {
@@ -185,12 +207,14 @@ pub(crate) fn inspect_managed_document(
                     pages.push((i32::try_from(index)?, doc.title.clone(), value));
                 }
             }
-            if !has_cover && generate_pdf_cover_thumbnail(path, &cover_path).is_ok() {
-                doc.cover_image_path = Some(cover_path.to_string_lossy().into_owned());
+            if let Some(cover_path) = cover {
+                if generate_pdf_cover_thumbnail(path, &cover_path).is_ok() {
+                    doc.cover_image_path = Some(cover_path.to_string_lossy().into_owned());
+                }
             }
         }
         DocumentFormat::Epub => {
-            let (publication, cover) = index_epub(path, !has_cover)?;
+            let (publication, image_bytes) = index_epub(path, cover.is_some())?;
             doc.page_count = i32::try_from(publication.chapters.len())?;
             if doc.title.is_empty() && !publication.title.trim().is_empty() {
                 doc.title = publication.title;
@@ -205,8 +229,8 @@ pub(crate) fn inspect_managed_document(
                     chapter.plain_text,
                 ));
             }
-            if let Some(image) = cover.and_then(|bytes| image::load_from_memory(&bytes).ok()) {
-                fs::create_dir_all(db.media_dir())?;
+            if let (Some(cover_path), Some(image)) = (cover, image_bytes.and_then(|bytes| image::load_from_memory(&bytes).ok())) {
+                fs::create_dir_all(cover_path.parent().context("missing cover directory")?)?;
                 image.thumbnail(320, 440).save(&cover_path)?;
                 doc.cover_image_path = Some(cover_path.to_string_lossy().into_owned());
             }
@@ -224,8 +248,8 @@ pub(crate) fn inspect_managed_document(
             if matches!(ext.as_str(), "heic" | "heif") {
                 let img = crate::document_ops::read_image(path)?;
                 ensure!(img.width() > 0 && img.height() > 0, "empty image");
-                if !has_cover {
-                    fs::create_dir_all(db.media_dir())?;
+                if let Some(cover_path) = cover {
+                    fs::create_dir_all(cover_path.parent().context("missing cover directory")?)?;
                     img.thumbnail(320, 440).save(&cover_path)?;
                     doc.cover_image_path = Some(cover_path.to_string_lossy().into_owned());
                 }
@@ -233,7 +257,7 @@ pub(crate) fn inspect_managed_document(
                 let (w, h) = image::image_dimensions(path)
                     .context("read image dimensions or unsupported image codec")?;
                 ensure!(w > 0 && h > 0, "empty image");
-                if !has_cover {
+                if cover.is_some() {
                     doc.cover_image_path = Some(path.to_string_lossy().into_owned());
                 }
             }

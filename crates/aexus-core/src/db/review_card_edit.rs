@@ -67,6 +67,12 @@ fn apply_patch(before: &Flashcard, mut payload: Value, changes: &Fields) -> Resu
     Ok(card)
 }
 
+fn check_removal(conn: &Connection, id: &str, expected: &Fields) -> Result<()> {
+    ensure!(expected.len() == EDITABLE.len(), "删除卡片需要完整的可编辑字段快照");
+    let card = read_card(conn, id)?.context("复习卡已不存在")?;
+    compare_fields(&serde_json::to_value(card)?, expected)
+}
+
 pub(super) fn remove_card(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("DELETE FROM review_undo WHERE card_id=?1", [id])?;
     conn.execute("DELETE FROM flashcards WHERE id=?1", [id])?;
@@ -74,7 +80,46 @@ pub(super) fn remove_card(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag="action",rename_all="camelCase")]
+pub enum ReviewBatch {
+    Star { ids: Vec<String>, starred: bool },
+    Remove { cards: Vec<(String,Fields)> },
+}
+
 impl AexusDatabase {
+    pub fn apply_review_batch(&self, batch: &ReviewBatch) -> Result<()> {
+        self.with_transaction(|conn| {
+            let ids = match batch {
+                ReviewBatch::Star { ids, starred } => {
+                    // The caller sends only cards whose flag should change. Do not
+                    // replace the rest of the payload or rebuild unchanged FTS rows.
+                    let selected = serde_json::to_string(ids)?;
+                    let updated = conn.execute(
+                        "UPDATE flashcards SET payload_json=json_set(payload_json,'$.isStarred',json(?1))
+                         WHERE id IN (SELECT value FROM json_each(?2))
+                         AND coalesce(json_extract(payload_json,'$.isStarred'),0)<>?3",
+                        params![starred.to_string(), selected, starred],
+                    )?;
+                    ensure!(updated == ids.len(), "所选卡片已变化，请刷新后重试");
+                    selected
+                }
+                ReviewBatch::Remove { cards } => {
+                    for (id, expected) in cards {
+                        check_removal(conn, id, expected)?;
+                    }
+                    let selected = serde_json::to_string(&cards.iter().map(|(id,_)| id).collect::<Vec<_>>())?;
+                    conn.execute("DELETE FROM flashcards WHERE id IN (SELECT value FROM json_each(?1))", [&selected])?;
+                    conn.execute("DELETE FROM aexus_fts WHERE entity_kind='flashcard'
+                                  AND entity_id IN (SELECT value FROM json_each(?1))", [&selected])?;
+                    selected
+                }
+            };
+            conn.execute("DELETE FROM review_undo WHERE card_id IN (SELECT value FROM json_each(?1))", [&ids])?;
+            Ok(())
+        })
+    }
+
     pub fn patch_flashcard_text(&self, id: &str, expected: &Fields, changes: &Fields) -> Result<Flashcard> {
         self.with_transaction(|conn| {
             let current = read_card(conn, id)?.context("复习卡已不存在")?;
@@ -97,10 +142,8 @@ impl AexusDatabase {
     }
 
     pub fn delete_review_card(&self, id: &str, expected: &Fields) -> Result<()> {
-        ensure!(expected.len() == EDITABLE.len(), "删除卡片需要完整的可编辑字段快照");
         self.with_transaction(|conn| {
-            let card = read_card(conn, id)?.context("复习卡已不存在")?;
-            compare_fields(&serde_json::to_value(card)?, expected)?;
+            check_removal(conn, id, expected)?;
             remove_card(conn, id)
         })
     }

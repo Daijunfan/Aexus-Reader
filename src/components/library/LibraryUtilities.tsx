@@ -1,3 +1,4 @@
+import { invalidateRestoredWorkbooks } from "../mindmap/WorkbookSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { homeDir, isAbsolute, join } from "@tauri-apps/api/path";
@@ -6,31 +7,18 @@ import { api } from "../../api/tauri";
 import { useAexusFields } from "../../store/useAexusStore";
 import type { BackupManifest, BackupScheduleConfig } from "../../types/aexus";
 import { Archive, Check, ChevronLeft, Files, Folder, HardDrive, History, Library, NotepadText, RotateCcw, RotateCw } from "lucide-react";
+import { useLibraryJob } from "./LibraryControls";
+import type { TextPair } from "../../store/i18n";
 import "./LibraryBackup.css";
-
-export type Translate = (zh: string, en: string) => string;
-type Job = () => Promise<void>;
-
-export function useJob() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const lock = useRef(false);
-  const run = useCallback(async (job: Job) => {
-    if (lock.current) return;
-    lock.current = true; setBusy(true); setError("");
-    try { await job(); } catch (err) { setError(String(err)); }
-    finally { lock.current = false; setBusy(false); }
-  }, []);
-  return { busy, error, run };
-}
 
 type Mode = BackupScheduleConfig["mode"];
 type Tab = "create" | "restore" | "schedule";
 type Package = { path: string; manifest: BackupManifest };
 type Receipt = Package & { tab: Tab; database?: string; active?: RestoreReport };
 
-export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void }) {
-  const { dbPath, showToast, reloadWorkspace } = useAexusFields("dbPath", "showToast", "reloadWorkspace");
+export function BackupLibrary({ t, goBack }: { t: TextPair; goBack: () => void }) {
+  const { dbPath, showToast, reloadWorkspace, setActiveFolderId } =
+    useAexusFields("dbPath", "showToast", "reloadWorkspace", "setActiveFolderId");
   const [tab, setTab] = useState<Tab>("create");
   const [mode, setMode] = useState<Mode>("full");
   const [output, setOutput] = useState("");
@@ -42,11 +30,13 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
   const [status, setStatus] = useState<BackupRun>();
   const saved = status?.status;
   const [plan, setPlan] = useState<BackupScheduleConfig>();
-  const [history, setHistory] = useState<Package[]>([]);
+  const [history, setHistory] = useState<Awaited<ReturnType<typeof api.listBackups>>>([]);
+  const latest = history.find(item=>item.manifest);
+  const [needsReload,setNeedsReload] = useState(false);
   const [reading, setReading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const panel = useRef<HTMLDivElement>(null);
-  const { busy, error, run } = useJob();
+  const { busy, error, run, clearError } = useLibraryJob();
   const edited = plan && saved && (plan.folder !== saved.folder || plan.frequency !== saved.frequency || plan.mode !== saved.mode);
   const name = dbPath.split(/[\\/]/).at(-2);
   const library = !name || /^aexus/i.test(name) || name === "Application Support" ? t("Reader 默认文库","Default Reader library") : name;
@@ -91,6 +81,9 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
     return ()=>{active=false;};
   },[tab,saved]);
   useEffect(()=>{panel.current?.scrollTo(0,0);},[tab,result,error]);
+  useEffect(()=>{
+    if (confirmation) panel.current?.querySelector('[data-control-id$=".confirm"]')?.scrollIntoView({block:"nearest"});
+  },[confirmation]);
 
   async function location(value:string) {
     let path=value.trim();
@@ -106,7 +99,7 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
     setOutput(bundle); setResult({path:bundle,manifest,tab:"create"});
   }
   function changeInput(value:string) {
-    setInput(value); setVerified(undefined); setConfirmation(null); setDestination("");
+    clearError(); setInput(value); setVerified(undefined); setConfirmation(null); setDestination("");
     if (result?.tab==="restore") setResult(undefined);
   }
   async function inspect(value:string) {
@@ -122,7 +115,9 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
     setDestination(path);
     if (confirmation!=="new") {setConfirmation("new");return;}
     setConfirmation(null);
+    setVerified(undefined);
     const database = await api.restoreBackupIfPackage(verified.path,path,verified.packageDigest);
+    setDestination("");
     setResult({...verified,tab:"restore",database});
   }
   async function savePlan() {
@@ -142,41 +137,64 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
       await refresh();
       return;
     }
-    const value = await backup.schedule(true);
-    setStatus(value); setPlan(value.status);
-    if (value.report && value.status.lastBackupPath) {
-      setResult({path:value.status.lastBackupPath,manifest:value.report,tab:"schedule"});
-    } else showToast(t("本次未创建备份","No backup was created"));
+    try {
+      const value = await backup.schedule(true);
+      setStatus(value); setPlan(value.status);
+      if (value.report && value.status.lastBackupPath) {
+        setResult({path:value.status.lastBackupPath,manifest:value.report,tab:"schedule"});
+      } else showToast(value.outcome==="busy" ? t("另一个备份正在运行","A backup is already running") : t("本次未创建备份","No backup was created"));
+    } catch(reason) {
+      await refresh().catch(()=>{});
+      throw reason;
+    }
   }
   async function preview(action:RestorePreview["mode"]) {
     if (!verified) return;
-    const checked = await backup.preview(verified.path,action);
-    if (checked.packageDigest!==verified.packageDigest) throw new Error(t("备份包已更改，请重新检查","The package changed. Check it again."));
-    setConfirmation(checked);
+    setConfirmation(null);
+    try {
+      const checked = await backup.preview(verified.path,action);
+      if (checked.mode!==action || checked.packageDigest!==verified.packageDigest || !/^[0-9a-f]{64}$/i.test(checked.currentDigest))
+        throw new Error(t("备份包已更改，请重新检查","The package changed. Check it again."));
+      setConfirmation(checked);
+    } catch(reason) {
+      setVerified(undefined);
+      throw reason;
+    }
+  }
+  async function refreshRestoredLibrary() {
+    await reloadWorkspace();
+    setActiveFolderId(null);
+    setNeedsReload(false);
   }
   async function apply() {
     if (!verified || !confirmation || confirmation==="new") return;
     setConfirmation(null);
+    // Invalidate the inspection on both success and conflict. Only a fresh preview
+    // may authorize another write, even if the library refresh fails after commit.
+    setVerified(undefined);
     const active = await backup.apply(verified.path,confirmation);
+    if (active.mode==="replace") invalidateRestoredWorkbooks();
     setResult({...verified,tab:"restore",active});
-    await reloadWorkspace();
+    setDestination(""); setStatus(undefined); setPlan(undefined); setHistory([]);
+    setNeedsReload(true);
+    await refreshRestoredLibrary();
   }
   useEffect(()=>{
     const key = (e:KeyboardEvent) => {
-      if (busy || e.defaultPrevented || e.isComposing || e.repeat || document.querySelector("dialog[open],[role=menu]")) return;
+      if (busy || needsReload || e.defaultPrevented || e.isComposing || e.repeat || document.querySelector("dialog[open],[role=menu]")) return;
       const mod = e.metaKey || e.ctrlKey;
       if (e.key==="Escape" && confirmation) { e.preventDefault();setConfirmation(null);return; }
       if (e.altKey || e.shiftKey) return;
       const id = tab==="schedule" && mod ? ({s:"schedule.save",i:"schedule.inspectLatest",enter:"schedule.run"} as Record<string,string>)[e.key.toLowerCase()]
         : e.key==="Enter" && tab==="create" && !mod ? "create"
-        : e.key==="Enter" && tab==="restore" ? mod ? "inspect" : confirmation==="new" ? "restore.confirm" : "restore" : null;
+        : e.key==="Enter" && tab==="restore" ? mod || e.target===document.getElementById("backup.path.input") ? "inspect" : confirmation==="new" ? "restore.confirm" : "restore" : null;
       if (!id || e.target instanceof Element && e.target.closest("button,select,summary")) return;
       const action = panel.current?.querySelector<HTMLButtonElement>('[data-control-id="backup.'+id+'"]');
       if (action && !action.disabled) { e.preventDefault();action.click(); }
     };
     window.addEventListener("keydown",key);
     return ()=>window.removeEventListener("keydown",key);
-  },[tab,busy,confirmation]);
+  },[tab,busy,confirmation,needsReload]);
   function pathRow(id:string,label:string,value:string,change:(path:string)=>void) {
     async function choose() {
       const name = t("文库-","Library-") + new Date().toLocaleDateString("sv-SE") + ".aexusbackup";
@@ -198,6 +216,7 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
   }
   const field=(label:string,value:string)=><div className="ab-pair"><span>{label}</span><span>{value}</span></div>;
   function receipt(title:string,{path,manifest}:Package,database?:string,active?:RestoreReport) {
+    const openDatabase = database ?? (active?.mode==="replace" ? active.previousDatabasePath : null);
     const file = manifest.entries.find(e=>e.path==="Library/library.sqlite");
     const files = manifest.entries.filter(e=>e.kind!=="directory").length;
     return <section data-control-id="backup.receipt">
@@ -212,6 +231,10 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
       {database && field(t("新文库数据库","Restored database"),database)}
       {active?.mode==="merge" && field(t("已加入","Imported"),Object.keys(active.documentIDs).length+t(" 份文档 · "," documents · ")+Object.keys(active.studyIDs).length+t(" 个学习集"," study sets"))}
       {active && field(t("原数据库安全副本","Safety copy"),active.previousDatabasePath)}
+      {openDatabase && <footer><button disabled={needsReload} className="al-primary" data-control-id={database?"backup.openRestored":"backup.openPrevious"}
+        onClick={()=>void run(()=>backup.openRestored(openDatabase))}>
+        {database?t("打开新资料库","Open restored library"):t("打开替换前的资料库","Open previous library")}
+      </button></footer>}
       <details><summary>{t("校验信息","Verification")}</summary>
         {file && field(t("数据库 SHA-256","Database SHA-256"),file.sha256)}
         {verified?.path===path && field(t("备份包 SHA-256","Package SHA-256"),verified.packageDigest)}
@@ -222,20 +245,24 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
 
   return <div className="al-utility al-backup" data-ready={!busy && !error}>
     <header data-tauri-drag-region>
-      <button className="ab-icon" title={t("返回资料库","Back to library")} onClick={goBack}><ChevronLeft size={16}/></button>
+      <button className="ab-icon" title={t("返回资料库","Back to library")} disabled={busy||needsReload} onClick={goBack}><ChevronLeft size={16}/></button>
       <strong>{t("备份与恢复","Backup and restore")}</strong>
       <span>·</span><span title={dbPath}>{t("当前文库 · ","Current library · ")+library}</span>
-      <button className="ab-icon" title={t("显示当前文库位置","Show library in file manager")} onClick={()=>void run(backup.reveal)}><Folder size={13}/></button>
+      <button className="ab-icon" title={t("显示当前文库位置","Show library in file manager")} disabled={busy||needsReload} onClick={()=>void run(backup.reveal)}><Folder size={13}/></button>
       {busy && <progress aria-label={t("处理中","Working")}/>}
     </header>
-    <nav data-control-id="backup.tabs">{tabs.map(([id,Icon,label])=><button key={id} disabled={busy} aria-pressed={tab===id}
-      onClick={()=>{setConfirmation(null);setTab(id);if(id==="schedule")void run(refresh);}}>
+    <nav data-control-id="backup.tabs">{tabs.map(([id,Icon,label])=><button key={id} disabled={busy||needsReload} aria-pressed={tab===id}
+      onClick={()=>{clearError();setConfirmation(null);setTab(id);if(id==="schedule")void run(refresh);}}>
       <Icon size={15}/>{label}
     </button>)}</nav>
     <div className="ab-scroll" ref={panel}>
       <fieldset disabled={busy}>
         {result?.tab===tab && receipt(result.active ? result.active.mode==="merge" ? t("已合并到当前资料库","Merged into this library") : t("当前资料库已替换","Library replaced") : tab==="create"?t("备份已创建","Backup created"):tab==="restore"?t("新文库已恢复","Library restored"):t("本机计划备份已完成","Local backup complete"),result,result.database,result.active)}
         {error && <p role="alert">{error}</p>}
+        {needsReload && <section>
+          <p>{t("恢复已写入数据库，请刷新资料库以载入新内容。","The restore was committed. Refresh the library to load the new data.")}</p>
+          <footer><button onClick={()=>void run(refreshRestoredLibrary)}>{t("重新载入资料库","Reload library")}</button></footer>
+        </section>}
         {tab==="create" && <section>
           <h3>{t("创建本地备份","Create a local backup")}</h3>
           <div className="ab-ranges">
@@ -251,7 +278,7 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
           {pathRow("output",t("备份包位置","Backup location"),output,setOutput)}
           <footer><button className="al-primary" data-control-id="backup.create" disabled={!output.trim()} onClick={()=>void run(create)}>{t("创建备份","Create backup")}</button></footer>
         </section>}
-        {tab==="restore" && <>
+        {tab==="restore" && !needsReload && <>
           <section>
             <h3>{t("检查备份包","Check a backup")}</h3>
             {pathRow("input",t("本地 .aexusbackup 备份包","Local .aexusbackup package"),input,changeInput)}
@@ -260,7 +287,7 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
           {verified && <>
             <section>
               <h3>{t("恢复为新文库","Restore as a new library")}</h3>
-              {pathRow("restore",t("新文库文件夹","New library folder"),destination,value=>{if(confirmation==="new")setConfirmation(null);setDestination(value);})}
+              {pathRow("restore",t("新文库文件夹","New library folder"),destination,value=>{clearError();setConfirmation(null);setDestination(value);})}
               {confirmation==="new" ? <>
                 <p>{t("已检查的备份将写入以下新建或空文件夹。","The checked backup will be written to this new or empty folder.")}</p>
                 <code>{destination}</code>
@@ -276,6 +303,10 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
                 <p>{confirmation.mode==="merge" ? t("确认将检查过的备份合并到当前资料库？文档与学习集将作为导入项加入书架。","Merge the checked backup? Its documents and study sets will be imported.")
                   : t("确认用已检查的备份替换正在使用的资料库？原数据库将保留为安全副本。","Replace this library with the checked backup? A safety copy of the current database will be retained.")}</p>
                 {field(t("已检查的备份","Checked package"),verified.path)}
+                {field(t("备份内容","Backup contents"),modes[verified.manifest.mode][1]+" · "+date(verified.manifest.createdAt))}
+                {confirmation.mode==="replace" && <p className="ab-warning">
+                  {t("当前文库中未包含在备份内的内容将被移除。","Items missing from this backup will be removed from the current library.")}
+                </p>}
                 <footer>
                   <button onClick={()=>setConfirmation(null)}>{t("取消","Cancel")}</button>
                   <button className={confirmation.mode==="merge"?"al-primary":"al-danger"} data-control-id={"backup."+confirmation.mode+".confirm"} onClick={()=>void run(apply)}>
@@ -323,12 +354,13 @@ export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void 
             <h3>{t("计划目录中的备份","Backups in the scheduled folder")}</h3>
             {reading ? <progress/> : historyError ? <p role="alert">{historyError}</p> : history.length ? <>
               <footer><span>{history.length} {t("个备份包","backups")}</span>
-                <button data-control-id="backup.schedule.inspectLatest" onClick={()=>void run(()=>inspect(history[0].path))}>{t("检查最新备份","Check latest backup")}</button>
+                {latest && <button data-control-id="backup.schedule.inspectLatest" onClick={()=>void run(()=>inspect(latest.path))}>{t("检查最新备份","Check latest backup")}</button>}
               </footer>
               {history.map(item=><div className="ab-row ab-history" key={item.path}>
                 <Archive size={15}/><div title={item.path}>{item.path.split(/[\\/]/).at(-1)}
-                  <small>{date(item.manifest.createdAt)} · {modes[item.manifest.mode][1]} · {size(item.manifest)}</small></div>
-                <button onClick={()=>void run(()=>inspect(item.path))}>{t("检查","Check")}</button>
+                  {item.manifest ? <small>{date(item.manifest.createdAt)} · {modes[item.manifest.mode][1]} · {size(item.manifest)}</small>
+                    : <small className="ab-warning">{item.error || t("备份包无法读取","Unreadable backup")}</small>}</div>
+                {item.manifest && <button onClick={()=>void run(()=>inspect(item.path))}>{t("检查","Check")}</button>}
               </div>)}
             </> : <p>{t("此文件夹中尚无备份包。","No backups in this folder yet.")}</p>}
           </section>}

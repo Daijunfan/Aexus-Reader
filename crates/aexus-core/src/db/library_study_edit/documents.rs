@@ -71,5 +71,8 @@ pub(super) fn apply(
         ],
     )?;
     ensure!(changed == 1, "{STUDY_UNAVAILABLE}");
+    if study.attached_notebooks.is_some() {
+        super::super::attached_notebooks::repair(conn, Some(study_id))?;
+    }
     active_study(conn, study_id)?.context(STUDY_UNAVAILABLE)
 }

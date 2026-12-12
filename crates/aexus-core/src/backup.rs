@@ -185,8 +185,8 @@ pub fn restore_backup_to_directory_if_package(bundle_path: &Path, target_dir: &P
     publication.publish(stage)?;
     Ok(dest.join("reader.sqlite"))
 }
-/// Lists `.aexusbackup` packages in a backup folder sorted newest-first.
-pub fn list_backup_history(folder: &Path) -> Result<Vec<(PathBuf, BackupManifest)>> {
+/// Keep unreadable packages visible to the desktop. The CLI lists verified backups only.
+pub fn inspect_backup_history(folder: &Path) -> Result<Vec<(PathBuf, Result<BackupManifest>)>> {
     if !folder.is_dir() {
         return Ok(Vec::new());
     }
@@ -200,16 +200,31 @@ pub fn list_backup_history(folder: &Path) -> Result<Vec<(PathBuf, BackupManifest
                 .and_then(|s| s.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("aexusbackup"))
         {
-            if let Ok(m) = inspect_library_backup(&p) {
-                items.push((p, m));
-            }
+            let manifest = inspect_library_backup(&p);
+            items.push((p, manifest));
         }
     }
-    items.sort_by(|a, b| {
-        b.1.created_at_microseconds
-            .cmp(&a.1.created_at_microseconds)
-    });
+    items.sort_by_key(|(_, item)| std::cmp::Reverse(item.as_ref().ok().map(|m| m.created_at_microseconds)));
     Ok(items)
+}
+
+pub fn list_backup_history(folder: &Path) -> Result<Vec<(PathBuf, BackupManifest)>> {
+    Ok(inspect_backup_history(folder)?.into_iter()
+        .filter_map(|(path, item)| item.ok().map(|manifest| (path, manifest))).collect())
+}
+
+#[test]
+fn unreadable_backup_is_visible_without_changing_the_verified_list() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let broken = dir.path().join("broken.aexusbackup");
+    std::fs::create_dir(&broken)?;
+    std::fs::create_dir(dir.path().join("unrelated"))?;
+    let entries = inspect_backup_history(dir.path())?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].0, broken);
+    assert!(entries[0].1.is_err());
+    assert!(list_backup_history(dir.path())?.is_empty());
+    Ok(())
 }
 
 mod schedule;

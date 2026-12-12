@@ -65,6 +65,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::reader::set_bookmark_note,
             commands::library::delete_document,
             commands::library::empty_trash,
+            commands::library::restore_trash,
             commands::library::list_folders,
             commands::library::create_folder,
             commands::library::rename_folder,
@@ -74,6 +75,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             presentation::acknowledge_presentation,
             presentation::acknowledge_control,
             commands::review::patch_flashcard_text,
+            commands::review::apply_review_batch,
             commands::review::delete_review_card,
             commands::review::set_flashcard_due_date,
             commands::review::reset_review_deck,
@@ -204,6 +206,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::backup::local_backup_schedule,
             commands::backup::preview_active_restore,
             commands::backup::apply_active_restore,
+            commands::backup::open_restored_library,
             commands::archive::inspect_backup,
             commands::archive::restore_backup,
             commands::archive::list_backups,
@@ -223,6 +226,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
     builder.manage(mode).manage(menu_context::MenuContext::default())
         .manage(native_context_menu::NativeContextMenuState::default())
         .manage(commands::toc_edit::TocEditSessions::default())
+        .manage(commands::backup::RestoredLibrary::default())
         .manage(fold_export::FoldExportJobs::default())
         .manage(system_accent::SystemAccentObservers::default())
         .manage(presentation::ControlListener::default())
@@ -288,13 +292,22 @@ fn run_desktop() -> anyhow::Result<i32> {
         let mut app = app;
         if hidden {
             app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
-            headless::prohibit_activation_before_windows()?;
+            headless::prohibit_activation()?;
         }
         app
     };
     if let Some(dir)=&replay_root {app.manage(workspace_actions::ReplayRoot(dir.path().to_owned()));}
     launch.watch_stop(app.handle())?;
     let code = app.run_return(move |handle, event| {
+        // AppKit can reset the policy of a long-lived background instance.
+        // Enforce it through the event loop, independently of the capture checks.
+        #[cfg(target_os = "macos")]
+        if hidden && matches!(event, tauri::RunEvent::MainEventsCleared | tauri::RunEvent::Resumed) {
+            if let Err(error) = headless::prohibit_activation() {
+                eprintln!("Aexus Reader: hidden session: {error:#}");
+                handle.exit(2);
+            }
+        }
         if hidden && matches!(event, tauri::RunEvent::Ready) {
             if let Err(error) = headless::verify_hidden(handle) {
                 eprintln!("Aexus Reader: phase=Ready: {error:#}");
@@ -357,6 +370,13 @@ fn routed_builder(
                 if ctx_state.try_handle_menu_event(id) {
                     return;
                 }
+            }
+            // The predefined macOS Quit action bypasses WebView close handlers.
+            if id == "app.quit" && !app.state::<menu_context::MenuContext>().is_workbook() {
+                if let Some(window) = app.get_webview_window("main") {
+                    if let Err(error) = window.close() { eprintln!("Could not request close: {error}"); }
+                }
+                return;
             }
             if id == "window.minimize" {
                 if let Some(window) = app.webview_windows().into_values().find(|w| w.is_focused().unwrap_or(false)) {

@@ -2,6 +2,47 @@ use super::*;
 use anyhow::ensure;
 use serde_json::{json, Value};
 
+// Like Swift's removeUnavailableAttachedNotebooks, unlink a pair as soon as
+// either tab is detached. Keep unknown fields on surviving pairs and historical anchors.
+pub(crate) fn prune_unmounted_pairs(study: &mut Value) -> bool {
+    let Some(pairs) = study.get_mut("attachedNotebooks").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut pairs = std::mem::take(pairs);
+    let before = pairs.len();
+    let mounted = study["documentIDs"].as_array();
+    pairs.retain(|pair| mounted.is_some_and(|ids| {
+        ids.contains(&pair["sourceDocumentID"]) && ids.contains(&pair["notebookDocumentID"])
+    }));
+    let changed = pairs.len() != before;
+    study["attachedNotebooks"] = if pairs.is_empty() { Value::Null } else { Value::Array(pairs) };
+    changed
+}
+
+pub(super) fn repair(conn: &Connection, id: Option<&str>) -> Result<()> {
+    const KEY: &str = "migration.attached-notebooks-v1";
+    if id.is_none() && read_setting(conn, KEY)?.is_some() { return Ok(()); }
+    let sql = if id.is_some() {
+        "SELECT id,payload_json FROM study_sets WHERE id=?1"
+    } else {
+        "SELECT id,payload_json FROM study_sets WHERE ?1 IS NULL AND instr(payload_json,'attachedNotebooks')>0"
+    };
+    let mut query = conn.prepare(sql)?;
+    let rows = query.query_map([id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?;
+    for row in rows {
+        let (owner, raw) = row?;
+        let Ok(mut study) = serde_json::from_str(&raw) else { continue; };
+        if prune_unmounted_pairs(&mut study) {
+            conn.execute("UPDATE study_sets SET payload_json=?1 WHERE id=?2",
+                params![study.to_string(), owner])?;
+        }
+    }
+    if id.is_none() {
+        conn.execute("INSERT INTO app_kv VALUES(?1,'1')", [KEY])?;
+    }
+    Ok(())
+}
+
 fn document(conn: &Connection, id: &str) -> Result<AexusDocument> {
     single_payload(conn, "SELECT payload_json FROM documents WHERE id=?1", id)?
         .context("原文或笔记本已不可用")

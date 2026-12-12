@@ -334,7 +334,12 @@ pub(super) fn jump(
             doc.as_ref()
                 .map_or(p, |d| p.min(d.page_count.saturating_sub(1).max(0) as u32))
         });
-    let mut region = ex.as_ref().and_then(|e| e.rects.first().cloned());
+    // Only fixed-layout sources can reuse capture-time coordinates. An explicit
+    // --rect below still refers to the current layout supplied by the caller.
+    let mut region = ex
+        .as_ref()
+        .filter(|_| doc.as_ref().is_some_and(|d| fixed_layout(d.format)))
+        .and_then(|e| e.rects.first().copied());
     if let Some(raw) = rect {
         if let Some((owner, node)) = &node_target {
             let locations = node_sources(db, owner, node)?;
@@ -421,6 +426,9 @@ pub(super) fn jump(
         standalone,
     )
 }
+pub(super) fn fixed_layout(format: DocumentFormat) -> bool {
+    matches!(format, DocumentFormat::Pdf | DocumentFormat::Image)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn jump_resolved(
@@ -464,12 +472,30 @@ fn send_jump(
         json!({"documentID":doc,"studySetID":study,"pageIndex":page,"excerptID":excerpt,"nodeID":node,"rect":rect,"rectNormalized":region.map(|r|r.is_normalized),"standalone":standalone.then_some(true)}),
     )?;
     if pulse {
-        ensure!(
-            result.pointer("/pulse/applied") == Some(&Value::Bool(true)),
-            "source marker did not appear"
-        );
+        ensure!(source_presented(&result), "source marker did not appear");
     }
     Ok(result)
+}
+fn source_presented(result: &Value) -> bool {
+    // The media reader confirms a seek instead of drawing a page rectangle.
+    if result.pointer("/viewport/format").and_then(Value::as_str) == Some("media") {
+        return result["mediaPositionMilliseconds"].as_u64().is_some();
+    }
+    result.pointer("/pulse/applied") == Some(&Value::Bool(true))
+}
+#[test]
+fn source_confirmation_distinguishes_media_time_from_page_highlights() {
+    assert!(!fixed_layout(DocumentFormat::Epub));
+    assert!(!fixed_layout(DocumentFormat::Markdown));
+    assert!(fixed_layout(DocumentFormat::Pdf));
+    let mut result = json!({"viewport":{"format":"media"},"pulse":{"applied":false}});
+    assert!(!source_presented(&result));
+    result["mediaPositionMilliseconds"] = json!(0);
+    assert!(source_presented(&result));
+    result["viewport"]["format"] = json!("epub");
+    assert!(!source_presented(&result));
+    result["pulse"]["applied"] = json!(true);
+    assert!(source_presented(&result));
 }
 fn node_sources(db: &AexusDatabase, study: &str, node: &str) -> Result<Vec<Value>> {
     control(db, "app.open", json!({"studySetID":study}))?;
@@ -699,7 +725,7 @@ pub(super) fn ui(db: &AexusDatabase, out: &Output, action: Action, offline: bool
                 )?;
                 if pulse {
                     ensure!(
-                        result.pointer("/pulse/applied") == Some(&Value::Bool(true)),
+                        source_presented(&result),
                         "node source has no visible highlight"
                     );
                 }

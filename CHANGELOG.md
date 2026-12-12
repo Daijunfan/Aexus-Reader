@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.2] - 2026-12-12
+
+- Keep PDF source jumps on the intended page and restore EPUB positions within a chapter after layout changes. Media clip selection can be cancelled.
+- Align outline selection with keyboard focus and deletion, support subtree clipboard actions, and preserve the active sheet when adding a topic from the CLI.
+- Keep large review selections virtualized and apply bulk star and removal operations in a single transaction.
+- Return folder contents to the parent when deleting a folder. Restore mixed trash selections and limit permanent deletion to confirmed items.
+- Preview changes to bookmarks and annotations, restore deleted study sets, and preserve document version links across backup merges. A replacement backup uses the new library's referenced assets.
+
 ## [1.0.1] - 2026-12-12
 
 - Keep reading position in sync on the shelf, including when pinning or moving a document after returning from the reader.

@@ -11,7 +11,7 @@ export interface ReviewRead {
   searchSelection?:{cardID:string;deckName:string};
 }
 interface Owner {
-  root:RefObject<HTMLElement|null>;study:string|null;blocked:()=>boolean;
+  root:RefObject<HTMLElement|null>;study:string|null;loading:boolean;writeRevision:RefObject<number>;blocked:()=>boolean;
   apply:(read:ReviewRead)=>void;error:(message:string)=>void;
 }
 
@@ -49,9 +49,16 @@ function committed(root:HTMLElement, stamp:number): LiveResult|null {
       root.querySelector<HTMLElement>(".rv-paper")?.dataset.cardId!==actual.cardID)return null;
   if(actual.tab==="cardBrowser"){
     if(page.classList.contains("compact")!==actual.compact)return null;
-    const selected=Array.from(page.querySelectorAll<HTMLElement>("[data-review-browser-card]"))
-      .filter(row=>row.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).map(row=>row.dataset.reviewBrowserCard).sort();
-    if(JSON.stringify(selected)!==JSON.stringify(actual.selectedCardIDs))return null;
+    // The list is virtual. Verify the complete batch target set and each mounted control.
+    const batch=page.querySelector<HTMLElement>("[data-review-batch-ids]");
+    if (!!batch!==actual.multiSelect) return null;
+    const ids:string[]=JSON.parse(batch?.dataset.reviewBatchIds ?? "[]");
+    if (JSON.stringify(ids.sort())!==JSON.stringify(actual.selectedCardIDs)) return null;
+    const selected=new Set(ids);
+    for (const row of page.querySelectorAll<HTMLElement>("[data-review-browser-card]")) {
+      const checkbox=row.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      if (!!checkbox!==actual.multiSelect || checkbox && checkbox.checked!==selected.has(row.dataset.reviewBrowserCard!)) return null;
+    }
   }
   const flip=root.querySelector("[data-review-flip]")?.getAttribute("aria-pressed");
   const cardStage=actual.tab==="cramAllStage"||actual.tab==="dueStage";
@@ -95,25 +102,39 @@ export function useReviewReload(owner:Owner, epoch:number){
     return()=>{if(scopeOwner.current===identity){scopeOwner.current=null;serial.current++;}};
   },[epoch,owner.study,dbPath]);
   const refresh=async(request?:LiveRequest,searchCardID?:string):Promise<LiveResult>=>{
-    const id=++serial.current,scope=current.current.study,root=current.current.root.current;
+    const scope=current.current.study,root=current.current.root.current;
     const identity=scopeOwner.current,route=useAexusStore.getState().route;
-    if(identity)identity.started=true;
+    let revision=owner.writeRevision.current,id=serial.current;
     function check(){
       const state=useAexusStore.getState();
-      if(!identity||scopeOwner.current!==identity||serial.current!==id||request?.signal?.aborted||state.dbPath!==dbPath||
+      if(!identity||scopeOwner.current!==identity||serial.current!==id||revision!==owner.writeRevision.current||request?.signal?.aborted||state.dbPath!==dbPath||
          state.route!==route||route.kind!=="review"||(route.studySetId??null)!==scope||current.current.study!==scope||
          !root?.isConnected||current.current.root.current!==root)throw new Error("Review request superseded or workspace closed");
-      if(current.current.blocked())throw new Error("Finish editing or close the current review dialog before reloading");
+      // A panel opened during the first read must not discard the only copy
+      // of the card list. An explicit reload still respects pending edits.
+      if((request || !current.current.loading) && current.current.blocked())throw new Error("Finish editing or close the current review dialog before reloading");
     }
+    // A rejected request must leave the initial card read in charge.
     check();
-    const [studies,cards,logs,delivery]=await Promise.all([api.listStudySets(true),api.listFlashcards(scope,false),
+    id=++serial.current;
+    identity!.started=true;
+    const load=()=>Promise.all([api.listStudySets(true),api.listFlashcards(scope,false),
       invoke<ReviewLog[]>("list_review_logs",{studySetId:scope}),
       readQueue().then(queue=>({queue,error:""}),reason=>({queue:{command:null,applied:null},error:String(reason)}))]);
+    // A rating or edit can finish while these independent reads are in flight.
+    // Refresh both cards and logs before publishing the sync result.
+    let snapshot=await load();
+    while(revision!==owner.writeRevision.current){
+      revision=owner.writeRevision.current;
+      check();
+      snapshot=await load();
+    }
+    const [studies,cards,logs,delivery]=snapshot;
     const {command:raw,applied:receipt}=delivery.queue;
     check();
     const available=new Set(studies.filter(s=>!s.isTrashed).map(s=>s.id));
     if(scope&&!available.has(scope)){
-      if(searchCardID)throw new Error("The flashcard study is no longer available");
+      if(searchCardID || !request)throw new Error("The flashcard study is no longer available");
       return {scopeUnavailable:true};
     }
     let cmd=raw?parseQueuedReview(raw):null;
@@ -181,7 +202,7 @@ export function useReviewReload(owner:Owner, epoch:number){
   useEffect(()=>{
     const identity=scopeOwner.current;
     const reload=()=>{const expected=serial.current+1;void refresh().catch(reason=>{
-      if(scopeOwner.current===identity&&serial.current===expected&&!current.current.blocked())current.current.error(String(reason));
+      if(scopeOwner.current===identity&&serial.current===expected&&(current.current.loading||!current.current.blocked()))current.current.error(String(reason));
     });};
     // A layout-time route delivery may have already started the exact requested read.
     if(identity&&!identity.started)reload();

@@ -1,7 +1,8 @@
-import { useAutomaticVersions } from "../../store/useAutomaticVersions";
+import { canLeaveReader, leaveNotebookFor, useNotebookSession } from "../../store/useNotebookSession";
+import { flushReaderPositions } from "./readerPersistence";
 import { ReaderImmersiveChrome } from "./ReaderImmersiveChrome";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, FileDown, Globe, Maximize2, Network, Plus } from "lucide-react";
+import { BookOpen, FileDown, Globe, History, Maximize2, Network, Plus } from "lucide-react";
 import { open as openFiles } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api/tauri";
 import { showNativeContextMenu } from "../../api/nativeContextMenu";
@@ -35,7 +36,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   const docs = useMemo(() => documents.filter(d => !d.isTrashed), [documents]);
   const byId = useMemo(() => new Map(docs.map(item => [item.id, item] as const)), [docs]);
   const doc = byId.get(documentId);
-  useAutomaticVersions("document",doc?.id);
+  useNotebookSession("document",doc?.id,flushReaderPositions);
   // A fast A → B → A switch can beat the asynchronous progress write and the next library refresh.
   const tabPages = useRef(new Map<string,number>());
   const rememberPage = useCallback((id:string, page:number) => { tabPages.current.set(id,page); }, []);
@@ -127,17 +128,18 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     resize.observe(strip);
     return ()=>resize.disconnect();
   },[documentId,tabCount,showTabs,immersive,ready]);
-  const goHome = () => setRoute({ kind: "library", section: "documents" });
+  const leave = (section: "documents" | "versions") => leaveNotebookFor({kind:"library",section});
+  const goHome = () => void leave("documents");
   const openDoc = (id: string) => {
     setSurface(null);
-    if (id === documentId || !byId.has(id)) return;
+    if (id === documentId || !byId.has(id) || !canLeaveReader()) return;
     setOpenIds(ids => ids.includes(id) ? ids : [...ids, id]);
     setRoute({ kind: "document", documentId: id });
   };
   function closeTab(id: string) {
     const ids = getStandaloneReaderTabIDs();
     const index = ids.indexOf(id);
-    if (index < 0) return;
+    if (index < 0 || (id === documentId && !canLeaveReader())) return;
     const next = ids.filter(v => v !== id);
     setOpenIds(next);
     if (id !== documentId) return;
@@ -164,7 +166,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
       }
       if (imported.length) {
         await refreshLibrary();
-        if (useAexusStore.getState().route === origin) {
+        if (useAexusStore.getState().route === origin && canLeaveReader()) {
           setOpenIds(ids => [...new Set([...ids, ...imported])]);
           setSurface(null);
           setRoute({ kind: "document", documentId: imported[0] });
@@ -482,10 +484,12 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
           JSON.stringify(getStandaloneReaderTabIDs()) !== JSON.stringify(visibleIds)) return;
       if (result.selectedId === "close") closeTab(tabId);
       else if (result.selectedId === "close-others") {
+        if (tabId !== documentId && !canLeaveReader()) return;
         setOpenIds([tabId]);
         if (tabId !== documentId) openDoc(tabId);
       } else if (result.selectedId === "close-right") {
         const next = visibleIds.slice(0, index + 1);
+        if (!next.includes(documentId) && !canLeaveReader()) return;
         setOpenIds(next);
         if (!next.includes(documentId)) openDoc(tabId);
       } else if (result.selectedId === "move-left" && index > 0) {
@@ -552,6 +556,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
             appearance={surface==="appearance"} onAppearance={()=>setSurface(current=>current==="appearance"?null:"appearance")}
             onImmersive={enterImmersive} research={research} captureSelection={captureSelection} onResearch={toggleResearch}/>}
           directMoreItems={dismiss=><>
+            <button data-control-id="document.history" onClick={()=>{dismiss();void leave("versions");}}><History size={14}/>{t("历史版本…","Version history…")}</button>
             {!showTabs&&<button onClick={()=>{dismiss();setSurface("picker");}}><Plus size={14}/>{t("打开文档","Open document")}</button>}
             <label><input type="checkbox" checked={tabsPreference} onChange={e=>changeVisibility("reader.shows-tabs",e.target.checked)}/>{t("显示文档标签栏","Show document tabs")}</label>
             <button onClick={()=>{dismiss();enterImmersive();}}><Maximize2 size={14}/>{t("沉浸阅读","Immersive reading")}</button>

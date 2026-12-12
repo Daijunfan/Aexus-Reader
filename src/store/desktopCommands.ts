@@ -1,4 +1,5 @@
 import { editHistoryTitles, menuFocusContext, targetStudyID } from "./menuContext";
+import { prepareNotebookDeparture } from "./useNotebookSession";
 import { navigateThen } from "./workspaceNavigation";
 import { open } from "@tauri-apps/plugin-dialog";
 import { nextThemePreset, requireThemePreset } from "../types/themePresets";
@@ -21,7 +22,8 @@ export async function openWorkbook() {
     const path = await open({ multiple: false, directory: false,
       title: t("打开独立脑图", "Open mind map"), filters: [{ name: "XMind", extensions: ["xmind"] }] });
     const current = useAexusStore.getState();
-    if (typeof path === "string" && current.route === state.route && current.dbPath === state.dbPath) {
+    if (typeof path === "string" && current.route === state.route && current.dbPath === state.dbPath &&
+        await prepareNotebookDeparture() && useAexusStore.getState().route === state.route) {
       current.setRoute({kind: "workbook", path});
     }
   } catch (error) {
@@ -31,12 +33,16 @@ export async function openWorkbook() {
   }
 }
 
-export function desktopCommand(id: string) {
+export async function desktopCommand(id: string) {
   const state = useAexusStore.getState();
   if (!state.ready || !nativeMenuCommandAllowed(id)) return;
   if (id === "review.sync_current" && !targetStudyID(state)) return;
   if ((id === "edit.undo" || id === "edit.redo") && (hasInputFocus() || !editHistoryTitles()[id === "edit.undo" ? "undoTitle" : "redoTitle"])) return;
   if (id === "file.open_mindmap") { void openWorkbook(); return; }
+  if ((state.route.kind === "study" || state.route.kind === "document") &&
+      (id in sections || id === "review.start_all" || id.startsWith("file."))) {
+    if (!await prepareNotebookDeparture() || useAexusStore.getState().route !== state.route) return;
+  }
   if (id in sections) {
     state.setActiveFolderId(null);
     state.setRoute({kind: "library", section: sections[id]});

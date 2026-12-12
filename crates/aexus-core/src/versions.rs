@@ -1,5 +1,6 @@
 mod media;
 mod native;
+mod study;
 #[cfg(test)]
 mod review_tests;
 
@@ -36,6 +37,10 @@ pub struct VersionPreviewDiff {
     pub version_id: String,
     pub current_digest: String,
     pub target_digest: String,
+    #[serde(default)]
+    pub missing_study: bool,
+    #[serde(default)]
+    pub missing_document: bool,
     pub excerpt_delta: i64,
     pub flashcard_delta: i64,
     pub workbook_changed: bool,
@@ -107,6 +112,8 @@ struct TableImage {
 struct DatabaseImage {
     format: u8,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    study_sources: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     native_pending: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cover: Option<String>,
@@ -154,9 +161,8 @@ fn capture(conn: &Connection, owner: &str) -> Result<DatabaseImage> {
     for name in names() {
         let table = table_name(conn, name)?;
         let key = scope(name);
-        let mut stmt = conn.prepare(&format!(
-            "SELECT * FROM {table} WHERE {key}=? ORDER BY rowid"
-        ))?;
+        let active = if name == "pdf_extended_notes" { " AND payload_json IS NOT NULL" } else { "" };
+        let mut stmt = conn.prepare(&format!("SELECT * FROM {table} WHERE {key}=?{active} ORDER BY rowid"))?;
         let columns: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
         let mut cursor = stmt.query([owner])?;
         let mut rows = Vec::new();
@@ -164,8 +170,12 @@ fn capture(conn: &Connection, owner: &str) -> Result<DatabaseImage> {
             let mut cells = Vec::with_capacity(columns.len());
             for (i, column) in columns.iter().enumerate() {
                 // Revision is a live compare-and-swap token, independent of notebook contents.
-                let cell = if name == "study_mind_maps" && column == "revision" {
+                let cell = if matches!(name, "study_mind_maps" | "pdf_extended_notes") && column == "revision" {
                     Cell::Integer(1)
+                } else if name == "pdf_extended_notes" && column == "payload_json" {
+                    let mut note: serde_json::Value = serde_json::from_str(row.get_ref(i)?.as_str()?)?;
+                    note["revision"] = 1.into();
+                    Cell::Text(serde_json::to_string(&note)?)
                 } else {
                     Cell::from_sql(row.get_ref(i)?)?
                 };
@@ -173,13 +183,13 @@ fn capture(conn: &Connection, owner: &str) -> Result<DatabaseImage> {
             }
             rows.push(cells);
         }
-        if name == "study_sets" {
-            anyhow::ensure!(rows.len() == 1, "找不到学习集 {owner}");
-        }
-        tables.insert(name.to_string(), TableImage { columns, rows });
+        let mut table = TableImage { columns, rows };
+        if name == "study_sets" { study::project(&mut table, None)?; }
+        tables.insert(name.to_string(), table);
     }
     let mut image = DatabaseImage {
         format: 2,
+        study_sources: study::capture_sources(conn, &tables)?,
         owner: owner.to_string(),
         tables,
         media: BTreeMap::new(),
@@ -188,6 +198,40 @@ fn capture(conn: &Connection, owner: &str) -> Result<DatabaseImage> {
     };
     gather_flags(conn, &mut image)?;
     Ok(image)
+}
+
+fn missing_study(image: &DatabaseImage) -> bool {
+    image.tables.get("study_sets").is_some_and(|table| table.rows.is_empty())
+}
+
+// Observe presence before any attempt to reattach archived sources. The
+// content digest deliberately ignores trash status, but a restore token must not.
+fn owner_status(conn: &Connection, kind: &str, id: &str) -> Result<Option<bool>> {
+    let sql = match kind {
+        "study" => "SELECT is_trashed FROM study_sets WHERE id=?",
+        "document" => "SELECT is_trashed FROM documents WHERE id=?",
+        _ => return Err(anyhow!("未知的笔记本类型 {kind}")),
+    };
+    Ok(conn.query_row(sql, [id], |r| r.get(0)).optional()?)
+}
+
+fn current_token(
+    status: Option<bool>,
+    kind: &str,
+    id: &str,
+    image: Option<&DatabaseImage>,
+) -> Result<String> {
+    let Some(trashed) = status else {
+        return Ok(hex::encode(Sha256::digest(format!("missing/{kind}/{id}"))));
+    };
+    let digest = hex::encode(Sha256::digest(serde_json::to_vec(
+        image.ok_or_else(|| anyhow!("当前笔记本不可用"))?,
+    )?));
+    Ok(if trashed {
+        hex::encode(Sha256::digest(format!("trash/{digest}")))
+    } else {
+        digest
+    })
 }
 
 fn gather_flags(conn: &Connection, image: &mut DatabaseImage) -> Result<()> {
@@ -360,9 +404,10 @@ fn current_image(
 pub fn current_version_digest(db: &AexusDatabase, kind: &str, id: &str) -> Result<String> {
     db.with_conn(|conn| {
         let read = conn.transaction()?;
-        let image = current_image(db, &read, kind, id, false)?;
+        let status = owner_status(&read, kind, id)?;
+        let image = status.map(|_| current_image(db, &read, kind, id, false)).transpose()?;
         read.commit()?;
-        Ok(hex::encode(Sha256::digest(serde_json::to_vec(&image)?)))
+        current_token(status, kind, id, image.as_ref())
     })
 }
 
@@ -371,6 +416,7 @@ pub fn save_study_version(
 ) -> Result<NotebookVersionInfo> {
     db.with_transaction(|conn| {
         let image = current_image(db, conn, "study", study_set_id, true)?;
+        anyhow::ensure!(!missing_study(&image), "找不到学习集 {study_set_id}");
         store_image(conn, &image, reason, note)
     })
 }
@@ -446,7 +492,23 @@ fn load(conn: &Connection, id: &str) -> Result<(NotebookVersionInfo, Target)> {
     Ok((info, target))
 }
 
-fn prepare_document_sources(conn:&Connection,info:&NotebookVersionInfo,target:&Target)->Result<()>{
+fn prepare_restore(conn:&Connection,info:&NotebookVersionInfo,target:&mut Target)->Result<()>{
+    if info.owner_kind=="study" {
+        match target {
+            Target::Full(image) => {
+                study::remap_sources(conn, image)?;
+                let table = image.tables.get_mut("study_sets").ok_or_else(|| anyhow!("快照缺少学习集"))?;
+                study::project(table, Some((conn, &info.owner_id)))?;
+            }
+            Target::Legacy(snap) => {
+                study::check_legacy_sources(conn, &snap.study_set.document_ids)?;
+                let mut saved = serde_json::to_value(&snap.study_set)?;
+                study::resolve(conn, &info.owner_id, &mut saved)?;
+                snap.study_set = serde_json::from_value(saved)?;
+            }
+            Target::Native(_) => {}
+        }
+    }
     if info.owner_kind=="document"{
         match target{
             Target::Native(graph)=>graph.prepare_document_sources(conn,&info.owner_id)?,
@@ -457,14 +519,69 @@ fn prepare_document_sources(conn:&Connection,info:&NotebookVersionInfo,target:&T
     Ok(())
 }
 
+fn changed_records(current: &DatabaseImage, target: &DatabaseImage) -> Result<Vec<&'static str>> {
+    let mut changes = Vec::new();
+    if current.tables.contains_key("documents") {
+        let now = native::document::preview_metadata(current)?;
+        let then = native::document::preview_metadata(target)?;
+        for (key, label) in [("bookmarks","书签"), ("inkLayers","手写图层"),
+            ("pdfReadingFolds","书页折叠"), ("documentRefs","原文与书页")] {
+            if now[key] != then[key] { changes.push(label); }
+        }
+    }
+    for (table, label) in [
+        ("app_kv","目录与书签备注"), ("page_annotations","批注"), ("pdf_extended_notes","页边笔记"),
+        ("excerpts","摘录"), ("flashcards","复习卡片"), ("review_logs","复习历史"),
+        ("study_sets","学习集信息"), ("study_mind_maps","脑图"), ("mindmap_nodes","节点"),
+        ("mindmap_frames","外框"), ("cross_links","关联线"), ("virtual_excerpt_pages","虚拟书页"),
+        ("virtual_excerpt_members","书页摘录"),
+    ] {
+        if current.tables.get(table) != target.tables.get(table) { changes.push(label); }
+    }
+    if current.media != target.media { changes.push("附件"); }
+    Ok(changes)
+}
+
 pub fn preview_version_restore(db: &AexusDatabase, version_id: &str) -> Result<VersionPreviewDiff> {
     db.with_transaction(|conn| {
-        let (info, target) = load(conn, version_id)?;
+        let (info, mut target) = load(conn, version_id)?;
+        let status = owner_status(conn, &info.owner_kind, &info.owner_id)?;
         // A preview may locate a detached document; roll those temporary rows back.
         conn.execute_batch("SAVEPOINT version_sources_preview")?;
-        prepare_document_sources(conn,&info,&target)?;
+        prepare_restore(conn,&info,&mut target)?;
         let current = current_image(db, conn, &info.owner_kind, &info.owner_id, false)?;
         conn.execute_batch("ROLLBACK TO version_sources_preview; RELEASE version_sources_preview")?;
+        let current_digest = current_token(status, &info.owner_kind, &info.owner_id, Some(&current))?;
+        if let Target::Full(image) = &mut target {
+            if let Some(table) = image.tables.get_mut("study_sets") { study::project(table, None)?; }
+        }
+        let summary = if status.is_none() && info.owner_kind == "document" {
+            "当前文档已移除，将从此版本重建。".to_owned()
+        } else if status.is_none() {
+            "当前学习集已移除，将从此版本重建。".to_owned()
+        } else if status == Some(true) {
+            "笔记本在回收站中，将恢复到资料库并还原此版本。".to_owned()
+        } else if current_digest == info.digest {
+            "与当前版本一致".to_owned()
+        } else if let Target::Full(image) = &target {
+            let changes = changed_records(&current, image)?;
+            if current.study_sources != image.study_sources && !image.study_sources.is_empty() {
+                let details = if changes.is_empty() { "笔记内容".to_owned() } else { changes.join("、") };
+                format!("将按当前书页顺序还原{details}")
+            } else if !changes.is_empty() {
+                format!("将还原{}", changes.join("、"))
+            } else if current.cover != image.cover {
+                "将还原学习集封面".to_owned()
+            } else if current.native_pending != image.native_pending
+                || current.tables.get("search_index") != image.tables.get("search_index")
+                || current.tables.get("aexus_fts") != image.tables.get("aexus_fts") {
+                "其他笔记本数据存在差异".to_owned()
+            } else {
+                "与当前版本一致".to_owned()
+            }
+        } else {
+            "将从早期版本还原笔记本，已有内容可能被替换。".to_owned()
+        };
         let (count_ex, count_fc, workbook_changed) = match target {
             Target::Native(graph) => graph.preview(&current)?,
             Target::Full(image) => {
@@ -503,19 +620,14 @@ pub fn preview_version_restore(db: &AexusDatabase, version_id: &str) -> Result<V
             count_fc as i64 - current.tables.get("flashcards").map_or(0, |v| v.rows.len()) as i64;
         Ok(VersionPreviewDiff {
             version_id: info.id,
-            current_digest: hex::encode(Sha256::digest(serde_json::to_vec(&current)?)),
+            current_digest,
             target_digest: info.digest,
+            missing_study: status.is_none() && info.owner_kind == "study",
+            missing_document: status.is_none() && info.owner_kind == "document",
             excerpt_delta,
             flashcard_delta,
             workbook_changed,
-            summary: format!(
-                "摘录变化 {excerpt_delta:+} 条 · 闪卡变化 {flashcard_delta:+} 张 · 脑图{}",
-                if workbook_changed {
-                    "有变更"
-                } else {
-                    "无变更"
-                }
-            ),
+            summary,
         })
     })
 }
@@ -678,17 +790,26 @@ pub fn restore_version_if_current(
     expected: Option<&str>,
 ) -> Result<NotebookVersionInfo> {
     let info = db.with_transaction(|conn| {
-        let (info, target) = load(conn, version_id)?;
-        prepare_document_sources(conn,&info,&target)?;
-        let current = current_image(db, conn, &info.owner_kind, &info.owner_id, true)?;
+        let (info, mut target) = load(conn, version_id)?;
+        let status = owner_status(conn, &info.owner_kind, &info.owner_id)?;
+        let current = status.map(|_| current_image(db, conn, &info.owner_kind, &info.owner_id, true)).transpose()?;
         if let Some(expected) = expected {
             anyhow::ensure!(
-                hex::encode(Sha256::digest(serde_json::to_vec(&current)?)) == expected,
+                current_token(status, &info.owner_kind, &info.owner_id, current.as_ref())? == expected,
                 "当前笔记本已更改，请重新预览"
             );
         }
-        store_image(conn, &current, "beforeRestore", "恢复前自动保护快照")?;
-        clear_flags(conn, &current)?;
+        prepare_restore(conn,&info,&mut target)?;
+        if let Some(current) = current {
+            store_image(conn, &current, "beforeRestore", "恢复前自动保护快照")?;
+            clear_flags(conn, &current)?;
+        }
+        let (study_id, doc_id) = if info.owner_kind == "study" {
+            (Some(info.owner_id.as_str()), None)
+        } else {
+            (Some(""), Some(info.owner_id.as_str()))
+        };
+        crate::db::remember_paper_revisions(conn, conn, study_id, doc_id)?;
         if info.owner_kind == "study" {
             // Undo snapshots belong to the live grading history. A version restores
             // cards and logs without their undo rows, even when IDs are reused.
@@ -712,6 +833,7 @@ pub fn restore_version_if_current(
             }
             Target::Legacy(s) => restore_legacy(conn, &s)?,
         }
+        crate::db::advance_paper_revisions(conn, study_id, doc_id)?;
         Ok(info)
     })?;
     db.normalize_pending_geometry()?;
@@ -787,5 +909,7 @@ pub(crate) fn apply_packaged_document_current(
         )?;
     }
     clear_flags(conn, &previous)?;
-    graph.restore(conn, &info, asset_root)
+    crate::db::remember_paper_revisions(conn, conn, Some(""), Some(owner))?;
+    graph.restore(conn, &info, asset_root)?;
+    crate::db::advance_paper_revisions(conn, Some(""), Some(owner))
 }

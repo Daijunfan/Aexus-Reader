@@ -24,6 +24,7 @@ export interface ExcerptDraft {
   text: string;
   rects: CodableRect[];
   kind: Excerpt["kind"];
+  textGeometryAnchor?: Excerpt["textGeometryAnchor"];
   imagePngBase64?: string;
   mediaRange?: { startMs: number; endMs: number };
 }
@@ -45,7 +46,7 @@ interface PageProps {
   onNote: (page: number, anchorY: number,anchorX:number,mode?:"embedded"|"margin") => void;
   onError: (error: unknown) => void;
   onRatio?: (heightOverWidth: number, widthPt:number,heightPt:number,matrix?:readonly number[]) => void;
-  jumpRect?: CodableRect; jumpKey?: number; jumpColor?: number; jumpQuoteId?: string;
+  jumpRect?: CodableRect; jumpKey?: number; jumpColor?: number; jumpQuoteId?: string; jumpInkId?: string;
   jumpMarkerRef?: RefCallback<HTMLSpanElement>;
   imageUrl?: string; children?: ReactNode;
 }
@@ -108,7 +109,7 @@ export function ReaderPage(props: PageProps) {
   useEffect(()=>{const reset=(event:Event)=>{if((event as CustomEvent<{documentID:string}>).detail?.documentID===doc.id)setRevealed(new Set());};window.addEventListener("aexus-reader-recall-reset",reset);return()=>window.removeEventListener("aexus-reader-recall-reset",reset);},[doc.id]);
   const annotationsVisible=useAexusStore(s=>(s.settings["reader.shows-annotations"]??s.settings["reader.shows_annotations"])!=="false");
   const paper = useRef<HTMLDivElement>(null), image = useRef<HTMLImageElement>(null);
-  const flow=useEpubColumns(paper,Boolean(props.epubSpread),props.children,props.pageMargin??(props.textMargin?"right":"none"));
+  const flow=useEpubColumns(paper,Boolean(props.epubSpread),props.pageMargin??(props.textMargin?"right":"none"));
   const press=useRef<PointerEvent|null>(null);
   const gesture = useRef<Gesture | null>(null), draftToken = useRef<ReaderSelectionToken | null>(null);
   const draftSink=useRef(props.onDraft);
@@ -157,9 +158,11 @@ export function ReaderPage(props: PageProps) {
   const [quotes,setQuotes]=useState<Map<string,CodableRect[]>>(new Map());
   useLayoutEffect(()=>{
     if(!raster && paper.current)setQuotes(projectQuotes(paper.current,props.excerpts.filter(e=>e.kind==="text" && e.rects.length>0)));
-  },[size.w,size.h,props.excerpts,raster,index]);
+  },[size.w,size.h,props.excerpts,raster,index,geometry.revision]);
   // Stored text coordinates drift when line wrapping, fonts or the split ratio change.
-  const jumpRect=(props.jumpQuoteId?quotes.get(props.jumpQuoteId)?.[0]:undefined)??props.jumpRect;
+  const jumpRect=props.jumpInkId&&doc.format==="epub"
+    ? projectedInk.find(mark=>mark.id===props.jumpInkId)?.rect
+    : (props.jumpQuoteId?quotes.get(props.jumpQuoteId)?.[0]:undefined)??props.jumpRect;
   const excerptRows = useMemo(() => annotationsVisible ? props.excerpts.flatMap(ex => {
     const rects = isPdf && ex.kind==="text"
       ? props.selectionLines.byExcerpt?.get(ex.id) ?? pdfHighlightRuns(ex.rects,spans,w,h,displayToPage)
@@ -243,20 +246,21 @@ export function ReaderPage(props: PageProps) {
     const action=isPdf&&tool==="selectText"&&e.altKey?(e.shiftKey?"ocrBox":"rectExcerpt"):interaction;
     if ((e.target as HTMLElement).closest("button,a,input,textarea") && action===interaction) return;
     if (isPdf&&(action==="hand"||action==="selectText")&&!e.currentTarget.closest("[data-space-pan]"))press.current=e.nativeEvent;
+    const scroll=e.currentTarget.closest<HTMLElement>(".ar-reader-scroll");
+    if(isPdf)scroll?.focus({preventScroll:true});
     if (action==="selectText") return;
     if (raster && !image.current?.naturalWidth) return;
     const box=e.currentTarget.getBoundingClientRect();
     const p=atPointer(e.clientX,e.clientY,box);
-    if(tool==="textbox"){const hit=[...projectedInk].reverse().find(a=>{if(a.kind!=="textbox"||!isEditableAnnotation(a))return false;const r=pageRect(a.rect,w,h,displayToPage);return p.x>=r.x&&p.y>=r.y&&p.x<=r.x+r.width&&p.y<=r.y+r.height;});if(hit){props.onTextbox(props.annotations.find(a=>a.id===hit.id)??hit);return;}}
+    if(tool==="textbox"&&annotationsVisible){const hit=[...projectedInk].reverse().find(a=>{if(a.kind!=="textbox"||!isEditableAnnotation(a))return false;const r=pageRect(a.rect,w,h,displayToPage);return p.x>=r.x&&p.y>=r.y&&p.x<=r.x+r.width&&p.y<=r.y+r.height;});if(hit){props.onTextbox(props.annotations.find(a=>a.id===hit.id)??hit);return;}}
     if(tool==="extendNote"){props.onNote(index,p.y,p.x);return;}
     if(tool==="eraser"){
+      if(!annotationsVisible)return;
       const hit=nearestInk(projectedInk.filter(isEditableAnnotation),p,box,w,h,displayToPage);
       if(hit) props.onErase(hit.id);
       return;
     }
     if(!raster && ["rectExcerpt","lassoExcerpt","ocrBox"].includes(tool)) return;
-    const scroll=e.currentTarget.closest<HTMLElement>(".ar-reader-scroll");
-    if(isPdf)scroll?.focus({preventScroll:true});
     gesture.current={id:e.pointerId,tool:action,points:[p],client:{x:e.clientX,y:e.clientY},scroll:{x:scroll?.scrollLeft||0,y:scroll?.scrollTop||0},selection};
     e.currentTarget.setPointerCapture(e.pointerId); e.preventDefault();
     setPreview([p]);
@@ -489,6 +493,8 @@ export function ReaderPage(props: PageProps) {
     })}
     {jumpRect && <span key={props.jumpKey} ref={props.jumpMarkerRef} className="ar-jump-marker"
       data-reader-pulse={props.jumpKey} aria-hidden="true" style={{...position(pageRect(jumpRect,w,h,displayToPage)),
+        // Perfectly straight strokes and dots still need a visible navigation target.
+        minWidth:props.jumpInkId?4:undefined,minHeight:props.jumpInkId?4:undefined,
         color:props.jumpColor===undefined?undefined:palette(props.jumpColor).cardHeader}}/>}
     {props.notes.map((note,i)=><button type="button" key={note.id} className="ar-note-pin"
       title={note.blocks.map(b=>b.content).filter(Boolean).join("\n") || t("页边笔记","Margin note")}

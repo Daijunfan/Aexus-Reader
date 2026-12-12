@@ -112,6 +112,7 @@ export interface AexusDocument {
   conversionWarnings?: string[] | null;
   mediaInfo?: { durationMs: number; hasVideo: boolean; mimeType?: string | null } | null;
   mediaPositionMilliseconds?: number | null;
+  epubCharacterOffset?: number | null;
   originalFilePath?: string | null;
   coverImagePath?: string | null;
   format: DocumentFormat;

@@ -1,5 +1,5 @@
 import type { Sheet, Topic } from "../../types/aexus";
-import { entries, removeBranches } from "./workbookEditing";
+import { assignCopiedTopicID, entries, removeBranches } from "./workbookEditing";
 
 export type BranchOperation="copy"|"cut"|"paste";
 export interface BranchPayload {
@@ -32,7 +32,7 @@ function paste(sheet:Sheet,parent:Topic,payload:BranchPayload):string[] {
   const ids=new Map<string,string>();
   for(const t of topics){const id=crypto.randomUUID();ids.set(t.id,id);ids.set(t.id.toLowerCase(),id);if(t.foreignID)ids.set(t.foreignID,id);}
   for(const t of topics){
-    t.id=ids.get(t.id)!;delete t.foreignID;t.position=null;
+    assignCopiedTopicID(t,ids.get(t.id)!);t.position=null;
     if(t.link?.trim().toLowerCase().startsWith("xmind:#")){
       let key=t.link.trim().slice(7);
       try{key=decodeURIComponent(key);}catch{/* Keep unrecognized archive links literal. */}
@@ -40,7 +40,12 @@ function paste(sheet:Sheet,parent:Topic,payload:BranchPayload):string[] {
     }
   }
   for(const g of [...data.boundaries,...data.summaries]){g.id=crypto.randomUUID();g.topics=g.topics.map(id=>ids.get(id)!);}
-  for(const r of data.relationships){r.id=crypto.randomUUID();r.source=ids.get(r.source)!;r.target=ids.get(r.target)!;}
+  for(const b of data.boundaries)if("aexus.margin.legacyFrameID" in b)b["aexus.margin.legacyFrameID"]=b.id;
+  for(const r of data.relationships){
+    r.id=crypto.randomUUID();r.source=ids.get(r.source)!;r.target=ids.get(r.target)!;
+    if("aexus.margin.legacyLinkID" in r)r["aexus.margin.legacyLinkID"]=r.id;
+    Reflect.deleteProperty(r,"aexus.margin.linkRecord");
+  }
   sheet.boundaries.push(...data.boundaries);sheet.summaries.push(...data.summaries);sheet.relationships.push(...data.relationships);
   parent.children.push(...data.topics);parent.collapsed=false;
   return data.topics.map(t=>t.id);

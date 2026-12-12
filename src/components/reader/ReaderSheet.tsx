@@ -5,6 +5,7 @@ import { useText } from "../../store/i18n";
 import { NotePaper,NoteMargin } from "./NotePaper";
 import { useAexusStore } from "../../store/useAexusStore";
 import { readerFrame } from "./readerFrame";
+import { epubViewport,scrollEpubView } from "./epubPagination";
 import { destinationReady, observeContinuousStack, releaseContinuousAnchor } from "./readerContinuousViewport";
 import { ReaderPage, tileAffine } from "./ReaderPage";
 import { api } from "../../api/tauri";
@@ -53,7 +54,7 @@ export function useContinuousSheets(port:RefObject<HTMLElement|null>,count:numbe
 export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration,previewedFolds,...props}:Omit<ComponentProps<typeof ReaderPage>,"selectionLines">&{
   rowsGeneration:number;
   previewedFolds?:ReadonlySet<string>;
-  focus?:{rects:CodableRect[];nonce:number;colorIndex?:number;pulseOwner?:object;quoteId?:string};
+  focus?:{rects:CodableRect[];nonce:number;colorIndex?:number;pulseOwner?:object;quoteId?:string;inkId?:string};
   continuous:boolean;activePage:boolean;onExpand:(id:string)=>void
 }){
   const body=useRef<HTMLDivElement>(null);
@@ -137,33 +138,43 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
         const deadline=performance.now()+8000;
         while(!destinationReady(sheet))await readerFrame(pending.signal,deadline);
       }
+      if(focus?.inkId&&props.doc.format==="epub"){
+        // A newly mounted chapter resolves anchored ink after its text digest is ready.
+        const deadline=performance.now()+1500;
+        while(!sheet.querySelector('[data-reader-pulse="'+nonce+'"]'))await readerFrame(pending.signal,deadline);
+      }
       if(pending.signal.aborted || pulse.expired() || sheet!==root.current || !sheet.isConnected)return;
       const candidates=Array.from(sheet.querySelectorAll<HTMLElement>(target?'[data-reader-pulse="'+nonce+'"]':".ar-highlight-current"));
       const hit=candidates.find(el=>{
         const r=el.getBoundingClientRect(),clip=el.closest(".ar-page-slice")?.getBoundingClientRect();
         return r.width>0 && r.height>0 && (!clip || (r.top<clip.bottom && r.bottom>clip.top));
       });
-      const port=continuousPdf && sheet.closest<HTMLElement>(".ar-reader-scroll");
-      if(port && (hit || !focus?.rects.length))releaseContinuousAnchor(port,props.index);
+      const port=sheet.closest<HTMLElement>(".ar-reader-scroll");
       if(hit){
-        hit.scrollIntoView({block:"center",inline:"nearest"});
+        if(port&&props.epubSpread){
+          const view=epubViewport(port);
+          const x=hit.getBoundingClientRect().left-port.getBoundingClientRect().left+port.scrollLeft;
+          void scrollEpubView(port,Math.floor(x/view.stride));
+        }else hit.scrollIntoView({block:"center",inline:"nearest"});
+        if(port&&continuous)releaseContinuousAnchor(port,props.index,true);
         consumed.current={pulse,id:focusId};
         if(target)pulse.begin();
         sheet.dataset.readerFocus=String(nonce);
       }else if(!focus?.rects.length){
+        if(port&&continuousPdf)releaseContinuousAnchor(port,props.index);
         sheet.scrollIntoView({block:"start",inline:"nearest"});
         consumed.current={pulse,id:focusId};
       }
     }).catch(()=>{});
     return()=>pending.abort();
-  },[focusId,pulse,metrics,target?.y,props.activeExcerpt,props.excerpts.length,continuous,props.doc.format,props.index]);
+  },[focusId,pulse,metrics,target?.y,props.activeExcerpt,props.excerpts.length,continuous,props.epubSpread,props.doc.format,props.index]);
   const pdf=props.doc.format==="pdf",paperWidth=Math.max(1,(metrics?.w??612)*region.width);
   const visibleNotes=(pdf?props.notes:[]).filter(n=>n.anchorY>=region.y && n.anchorY<=region.y+region.height && !folds.some(f=>n.anchorY>f.from && n.anchorY<f.to))
     .map(n=>opensMargin&&n.displayMode==="collapsed"?{...n,displayMode:"margin" as const}:n).sort((a,b)=>a.anchorY-b.anchorY);
   const openPaper=(n:typeof props.notes[number])=>props.onEditNote(props.notes.find(original=>original.id===n.id)??n);
   const margins=visibleNotes.filter(n=>n.displayMode==="margin"),gutter=pdf && (opensMargin||margins.length>0);
   const gutterWidth=preferredMargin>0?preferredMargin:Math.min(320,Math.max(180,paperWidth*.45));
-  const pageProps={...props,estimatedPdfAspect:ratio,activePdfPage:activePage,selectionLines,notes:pdf?[]:props.notes,onRatio:measured,jumpRect:target,jumpQuoteId:focus?.quoteId,jumpKey:nonce,jumpColor:focus?.colorIndex,jumpMarkerRef:pulse?.attach};
+  const pageProps={...props,estimatedPdfAspect:ratio,activePdfPage:activePage,selectionLines,notes:pdf?[]:props.notes,onRatio:measured,jumpRect:target,jumpQuoteId:focus?.quoteId,jumpInkId:focus?.inkId,jumpKey:nonce,jumpColor:focus?.colorIndex,jumpMarkerRef:pulse?.attach};
   const displaySlice=(from:number,to:number,key:string)=><div key={key} className="ar-page-slice" style={{paddingTop:(to-from)*ratio*100/region.width+"%"}}>
     <div style={{position:"absolute",top:0,width:(100/region.width)+"%",left:(-region.x*100/region.width)+"%",marginTop:(-from*ratio*100/region.width)+"%"}}><ReaderPage {...pageProps}/></div>
   </div>;

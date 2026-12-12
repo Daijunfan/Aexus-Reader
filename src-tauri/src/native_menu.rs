@@ -29,7 +29,7 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
         .hide_others()
         .show_all()
         .separator()
-        .quit()
+        .text("app.quit", label("退出 Aexus Reader", "Quit Aexus Reader"))
         .build()?;
 
     let export_submenu = SubmenuBuilder::with_id(app, "context.exports", label("导出学习集", "Export Study Set"))

@@ -265,3 +265,79 @@ fn decode_rtf(bytes: &[u8]) -> Result<String> {
     }
     Ok(out)
 }
+
+/// Resolve local attachments only inside the document's source directory.
+pub(crate) fn local_image_path(dir: &Path, src: &str) -> Option<std::path::PathBuf> {
+    if src.contains(':') || src.starts_with(['/', '\\']) {
+        return None;
+    }
+    let mut input = src.split(['?', '#']).next()?.bytes();
+    let mut bytes = Vec::new();
+    while let Some(byte) = input.next() {
+        bytes.push(if byte == b'%' {
+            let hi = char::from(input.next()?).to_digit(16)?;
+            (16 * hi + char::from(input.next()?).to_digit(16)?) as u8
+        } else {
+            byte
+        });
+    }
+    let relative = String::from_utf8(bytes).ok()?;
+    if relative.contains(':') || relative.starts_with(['/', '\\']) {
+        return None;
+    }
+    let root = dir.join(".").canonicalize().ok()?;
+    let path = root.join(relative).canonicalize().ok()?;
+    (path.starts_with(root) && path.is_file()).then_some(path)
+}
+
+// The Swift reader resolves whole-line image references outside code and math blocks.
+pub(super) fn embed_local_images(source: &str, dir: &Path) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    let mut out = String::new();
+    let mut cursor = 0;
+    let mut fence: Option<&str> = None;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        offset += line.len();
+        let text = line.trim();
+        if let Some(end) = fence {
+            if text.starts_with(end) {
+                fence = None;
+            }
+            continue;
+        }
+        fence = ["```", "~~~", "$$"]
+            .into_iter()
+            .find(|s| text.starts_with(s) && (*s != "$$" || text == "$$"));
+        let Some((alt, src)) = text
+            .strip_prefix("![")
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.split_once("]("))
+        else {
+            continue;
+        };
+        let Some(path) = local_image_path(dir, src) else {
+            continue;
+        };
+        if image::image_dimensions(&path).is_err() {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        let Ok(format @ (Png | Jpeg | Gif | WebP)) = image::guess_format(&bytes) else {
+            continue;
+        };
+        let prefix = offset - line.trim_start().len() + "![](".len() + alt.len();
+        out.push_str(&source[cursor..prefix]);
+        out.push_str(&format!("data:{};base64,", format.to_mime_type()));
+        STANDARD.encode_string(bytes, &mut out);
+        cursor = prefix + src.len();
+    }
+    if out.is_empty() {
+        return None;
+    }
+    out.push_str(&source[cursor..]);
+    Some(out)
+}

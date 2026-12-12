@@ -1,31 +1,36 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { invalidateRestoredWorkbooks } from "../mindmap/WorkbookSession";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, ChevronLeft, CirclePlus, FileText, HardDrive, History, RefreshCw, Search, Trash2 } from "lucide-react";
 import { api } from "../../api/tauri";
 import { useAexusFields } from "../../store/useAexusStore";
+import { pendingVersions } from "../../store/useNotebookSession";
 import type { NotebookVersionInfo } from "../../types/aexus";
-import { LibraryDialog, LibraryDialogActions } from "./LibraryControls";
-import { useJob, type Translate } from "./LibraryUtilities";
+import { LibraryDialog, LibraryDialogActions, useLibraryJob } from "./LibraryControls";
+import type { TextPair } from "../../store/i18n";
 import "./VersionLibrary.css";
 
 type Notebook = { kind: "document" | "study"; id:string; title:string; available:boolean };
 const key = (item: Notebook) => item.kind + ":" + item.id;
 const order = new Intl.Collator(undefined,{numeric:true});
 
-export function VersionLibrary({ t, goBack }: { t:Translate; goBack:()=>void }) {
-  const { documents, studySets, refreshLibrary, showToast, settings, setSetting } =
-    useAexusFields("documents", "studySets", "refreshLibrary", "showToast", "settings", "setSetting");
+export function VersionLibrary({ t, goBack }: { t:TextPair; goBack:()=>void }) {
+  const { documents, studySets, refreshLibrary, showToast, settings, setSetting, historyOrigin, setRoute, platform } =
+    useAexusFields("documents", "studySets", "refreshLibrary", "showToast", "settings", "setSetting", "historyOrigin", "setRoute", "platform");
   const auto = settings["history.auto-versions"] === "true";
   const [query,setQuery] = useState("");
-  const [owner,setOwner] = useState("");
+  const search = useRef<HTMLInputElement>(null);
+  const [owner,setOwner] = useState(()=>historyOrigin?.kind==="document" ? "document:"+historyOrigin.documentId :
+    historyOrigin?.kind==="study" ? "study:"+historyOrigin.studySetId : "");
   const [note,setNote] = useState("");
   const [versions,setVersions] = useState<NotebookVersionInfo[]>([]);
   const [storage,setStorage] = useState<Awaited<ReturnType<typeof api.getVersionStorage>>>();
   const [selectedId,setSelectedId] = useState("");
   const [preview,setPreview] = useState<Awaited<ReturnType<typeof api.previewVersion>>>();
   const [previewError,setPreviewError] = useState("");
-  const [dialog,setDialog] = useState<"restore"|"delete"|"storage"|null>(null);
-  const {busy,error,run} = useJob();
+  const [dialog,setDialog] = useState<{action:"restore"|"delete"|"storage"; version?:NotebookVersionInfo; digest?:string}|null>(null);
+  const {busy,error,run,clearError} = useLibraryJob();
   const load = useCallback(async () => {
+    await pendingVersions();
     const [list,stats] = await Promise.all([api.listVersions(),api.getVersionStorage()]);
     setVersions(list);
     setStorage(stats);
@@ -51,8 +56,20 @@ export function VersionLibrary({ t, goBack }: { t:Translate; goBack:()=>void }) 
     const notebooks = [...items.values()].sort((a,b)=>Number(b.available)-Number(a.available) || order.compare(a.title,b.title));
     return {notebooks,history};
   },[documents,studySets,versions]);
-  const matches = notebooks.filter(n=>n.title.toLowerCase().includes(query.trim().toLowerCase()));
-  const notebook = matches.find(n=>key(n)===owner) ?? matches[0];
+  const term = query.trim().toLocaleLowerCase();
+  const matches = notebooks.filter(n=>n.title.toLocaleLowerCase().includes(term));
+  const notebook = notebooks.find(n=>key(n)===owner) ?? notebooks[0];
+  function choose(n:Notebook) {
+    if (n===notebook || busy) return;
+    clearError(); setOwner(key(n)); setSelectedId(""); setNote("");
+  }
+  function back() {
+    if (historyOrigin?.kind==="study" && studySets.some(s=>s.id===historyOrigin.studySetId && !s.isTrashed))
+      setRoute({kind:"study",studySetId:historyOrigin.studySetId});
+    else if (historyOrigin?.kind==="document" && documents.some(d=>d.id===historyOrigin.documentId && !d.isTrashed))
+      setRoute({kind:"document",documentId:historyOrigin.documentId});
+    else goBack();
+  }
   const rows = notebook && history.get(key(notebook));
   const selected = rows?.find(v=>v.id===selectedId) ?? rows?.[0];
   useEffect(()=>{
@@ -73,14 +90,19 @@ export function VersionLibrary({ t, goBack }: { t:Translate; goBack:()=>void }) 
     showToast(t("已保存版本","Version saved"));
   });
   const confirm = ()=>void run(async()=>{
-    if (dialog==="storage") await api.compactVersions();
-    if (dialog==="delete" && selected) await api.deleteVersion(selected.id);
-    if (dialog==="restore" && current) {
-      await api.restoreVersion(current.versionId,current.currentDigest);
-      await refreshLibrary();
+    if (!dialog) return;
+    if (dialog.action==="storage") await api.compactVersions();
+    if (dialog.action==="delete" && dialog.version) await api.deleteVersion(dialog.version.id);
+    if (dialog.action==="restore" && dialog.version && dialog.digest) {
+      await api.restoreVersion(dialog.version.id,dialog.digest);
+      if (dialog.version.ownerKind==="study") invalidateRestoredWorkbooks(dialog.version.ownerId);
       showToast(t("已恢复版本","Version restored"));
     }
     setDialog(null);
+    if (dialog.action==="restore") {
+      setPreview(undefined);
+      await refreshLibrary();
+    }
     await load();
   });
   const reason:Record<string,string> = {
@@ -89,28 +111,49 @@ export function VersionLibrary({ t, goBack }: { t:Translate; goBack:()=>void }) 
   };
   const storageText = storage ? t(`${storage.versionCount} 个版本 · 版本对象 ${storage.dedupedBytes.toLocaleString()} 字节`,
     `${storage.versionCount} versions · ${storage.dedupedBytes.toLocaleString()} bytes`) : "";
-  const label = dialog==="storage"?t("整理磁盘空间","Compact storage"):dialog==="restore"?t("恢复此版本","Restore version"):t("删除版本","Delete version");
+  const label = dialog?.action==="storage"?t("整理磁盘空间","Compact storage"):dialog?.action==="restore"?t("恢复此版本","Restore version"):t("删除版本","Delete version");
+  const restore = () => { if (current && selected) setDialog({action:"restore",version:selected,digest:current.currentDigest}); };
+  const remove = () => { if (selected) setDialog({action:"delete",version:selected}); };
+  useEffect(()=>{
+    function shortcut(event: KeyboardEvent) {
+      if (busy || dialog || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
+          document.querySelector("dialog[open],[role=menu]")) return;
+      const mod = platform==="macos" ? event.metaKey : event.ctrlKey;
+      const key = event.key.toLowerCase();
+      let action;
+      if (mod && key==="f") action = ()=>search.current?.select();
+      else if (mod && key==="s") action = save;
+      else if (mod && key==="enter") action = restore;
+      else if (mod && ["backspace","delete"].includes(key) && !(event.target instanceof HTMLInputElement)) action = remove;
+      else if (!mod && key==="escape") action = query ? ()=>setQuery("") : back;
+      if (action) { event.preventDefault(); if (!event.repeat) action(); }
+    }
+    window.addEventListener("keydown",shortcut);
+    return ()=>window.removeEventListener("keydown",shortcut);
+  });
   return <div className="al-utility av-history" data-control-id="history.browser" data-ready={!!storage && !busy && !error && (!selected || !!current || !!previewError)}>
     <header data-tauri-drag-region>
-      <button className="al-icon" onClick={goBack} aria-label={t("返回书库","Back to library")}><ChevronLeft size={16}/></button>
+      <button className="al-icon" onClick={back} disabled={busy} aria-label={historyOrigin?t("返回工作区","Back to workspace"):t("返回书库","Back to library")}><ChevronLeft size={16}/></button>
       <strong>{t("版本库","Version history")}</strong><small>·　{storageText}</small>
       <label>{t("自动记录版本","Automatic versions")}<input type="checkbox" role="switch" data-control-id="history.autoVersions"
         disabled={busy} checked={auto} onChange={()=>void run(()=>setSetting("history.auto-versions",String(!auto)))}/></label>
-      <button className="al-icon" data-control-id="history.storage" aria-label={t("存储空间","Storage")} onClick={()=>setDialog("storage")}><HardDrive size={16}/></button>
+      <button className="al-icon" disabled={busy} data-control-id="history.storage" aria-label={t("存储空间","Storage")} onClick={()=>setDialog({action:"storage"})}><HardDrive size={16}/></button>
       <button className="al-icon" disabled={busy} aria-label={t("刷新","Refresh")} onClick={()=>void run(load)}><RefreshCw size={14}/></button>
     </header>
     {error && !dialog && <p role="alert" className="al-error">{error}</p>}
     <div className="av-columns">
       <aside data-control-id="history.notebooks">
-        <label><Search size={14}/><input aria-label={t("查找笔记","Find notebook")} placeholder={t("查找笔记","Find notebook")} value={query} onChange={e=>setQuery(e.target.value)}/></label>
-        {matches.map(n=><button key={key(n)} aria-pressed={n===notebook} title={n.title} onClick={()=>{setOwner(key(n));setSelectedId("");setNote("");}}>
+        <label><Search size={14}/><input ref={search} aria-label={t("查找笔记","Find notebook")} placeholder={t("查找笔记","Find notebook")} value={query} onChange={e=>setQuery(e.target.value)}
+          onKeyDown={e=>{if (e.key==="Enter" && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing && matches[0]) choose(matches[0]);}}/></label>
+        {term && !matches.length && <p role="status">{t("没有匹配的笔记","No matching notebooks")}</p>}
+        {matches.map(n=><button key={key(n)} aria-pressed={n===notebook} title={n.title} disabled={busy} onClick={()=>choose(n)}>
           {n.kind==="document"?<FileText size={16}/>:<BookOpen size={16}/>}<span>{n.title}</span>
           {!n.available && <small>{t("不可用","Unavailable")}</small>}<small>{history.get(key(n))?.length}</small>
         </button>)}
       </aside>
       {selected ? <>
         <aside data-control-id="history.versions">
-          {rows?.map(v=><button key={v.id} aria-pressed={v===selected} onClick={()=>setSelectedId(v.id)}>
+          {rows?.map(v=><button key={v.id} aria-pressed={v===selected} disabled={busy} onClick={()=>{clearError();setSelectedId(v.id);}}>
             <span>{v.note || reason[v.reason] || v.reason}<small>{new Date(v.createdAt).toLocaleString()}</small></span>
           </button>)}
         </aside>
@@ -127,17 +170,18 @@ export function VersionLibrary({ t, goBack }: { t:Translate; goBack:()=>void }) 
       </article>}
     </div>
     <form onSubmit={e=>{e.preventDefault();save();}}>
-      <input value={note} onChange={e=>setNote(e.target.value)} placeholder={t("版本说明（可选）","Version note (optional)")}/>
+      <input value={note} disabled={busy || !notebook?.available} onChange={e=>setNote(e.target.value)} aria-label={t("版本说明","Version note")} placeholder={t("版本说明（可选）","Version note (optional)")}/>
       <button data-control-id="history.save" disabled={!notebook?.available || busy}>{t("保存当前版本","Save version")}</button>
-      <button type="button" className="al-icon" data-control-id="history.remove" aria-label={t("删除版本","Delete version")} disabled={!selected || busy} onClick={()=>setDialog("delete")}><Trash2 size={15}/></button>
-      <button type="button" data-control-id="history.restore" disabled={!current || busy} onClick={()=>setDialog("restore")}>{t("恢复此版本…","Restore version…")}</button>
+      <button type="button" className="al-icon" data-control-id="history.remove" aria-label={t("删除版本","Delete version")} disabled={!selected || busy} onClick={remove}><Trash2 size={15}/></button>
+      <button type="button" data-control-id="history.restore" disabled={!current || busy} onClick={restore}>{t("恢复此版本…","Restore version…")}</button>
     </form>
-    {dialog && <LibraryDialog title={dialog==="storage"?t("版本存储空间","Version storage"):label} locked={busy} close={()=>setDialog(null)}>
+    {dialog && <LibraryDialog title={dialog.action==="storage"?t("版本存储空间","Version storage"):label} locked={busy} close={()=>{clearError();setDialog(null);}}>
       <form onSubmit={e=>{e.preventDefault();confirm();}}>
-        <p>{dialog==="storage"?storageText:selected?.ownerTitle+" · "+new Date(selected!.createdAt).toLocaleString()}</p>
-        {dialog==="restore" && <p>{current?.summary}</p>}
+        <p>{dialog.version?dialog.version.ownerTitle+" · "+new Date(dialog.version.createdAt).toLocaleString():storageText}</p>
+        {dialog.action==="restore" && <><p>{current?.summary}</p>{!current?.missingStudy && !current?.missingDocument && <p>{t("恢复前将自动保存当前版本。","Your current version will be saved before restoration.")}</p>}</>}
+        {dialog.action==="delete" && <p>{t("删除此快照不会删除当前笔记，但此操作无法撤销。","Deleting this snapshot leaves the current notebook intact. This cannot be undone.")}</p>}
         {error && <p role="alert" className="al-error">{error}</p>}
-        <LibraryDialogActions confirmTitle={label} close={()=>setDialog(null)} locked={busy}/>
+        <LibraryDialogActions confirmTitle={label} close={()=>{clearError();setDialog(null);}} locked={busy}/>
       </form>
     </LibraryDialog>}
   </div>;

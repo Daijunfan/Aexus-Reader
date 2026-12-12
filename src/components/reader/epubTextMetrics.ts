@@ -1,3 +1,6 @@
+export const epubLineHeight=1.125;
+export const epubFaces:Record<string,string>={system:"-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif",serif:"ui-serif,Georgia,serif",sans:"Helvetica Neue,Arial,sans-serif",rounded:"ui-rounded,system-ui,sans-serif",monospaced:"ui-monospace,SFMono-Regular,Consolas,monospace"};
+
 /** AppKit places the extra line leading above the baseline. CSS divides it on
  * both sides. Measure the browser's actual font baseline so changing the font,
  * size or WebView engine keeps the reader aligned with the native line model. */

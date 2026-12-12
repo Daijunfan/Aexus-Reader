@@ -11,10 +11,10 @@ function queue(id:string, action:()=>Promise<AexusDocument>) {
   void task.then(done,done);
   return task;
 }
-export function savePosition(docId:string, page:number, progress:number, ms?:number) {
+export function savePosition(docId:string, page:number, progress:number, ms?:number, epubCharacterOffset?:number) {
   const { dbPath } = useAexusStore.getState();
   return queue(docId,async()=>{
-    const saved = await api.patchDocumentProgress(docId,page,progress,ms);
+    const saved = await api.patchDocumentProgress(docId,page,progress,ms,epubCharacterOffset);
     // The last debounced write can finish after the reader has unmounted.
     useAexusStore.setState(state=>{
       if (state.dbPath !== dbPath) return state;
@@ -37,4 +37,10 @@ export function editDocument(docId:string, edit:(document:AexusDocument)=>AexusD
 
 export async function waitForReaderWrites(id:string){
   const write=pending.get(id);if(write)await write;
+}
+
+export async function flushReaderPositions() {
+  window.dispatchEvent(new Event("aexus-flush-position"));
+  await Promise.all(pending.values());
+  return true;
 }

@@ -27,6 +27,7 @@ export interface RestoreReport {
 
 export const backup = {
   reveal: () => invoke<void>("reveal_library_database"),
+  openRestored: (database:string) => invoke<void>("open_restored_library",{database}),
   schedule: (run=false) => invoke<BackupRun>("local_backup_schedule",{run}),
   preview: (bundlePath:string,action:RestorePreview["mode"]) =>
     invoke<RestorePreview>("preview_active_restore",{bundlePath,action}),

@@ -221,6 +221,9 @@ pub struct AexusDocument {
     pub media_info: Option<MediaDocumentInfo>,
     #[serde(default)]
     pub media_position_milliseconds: Option<i64>,
+    /// UTF-16 offset in the current EPUB chapter, independent of pagination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epub_character_offset: Option<u32>,
     #[serde(default)]
     pub custom_toc: Option<Vec<TocItem>>,
 }
@@ -260,6 +263,7 @@ impl AexusDocument {
             pdf_reading_folds: None,
             media_info: None,
             media_position_milliseconds: None,
+            epub_character_offset: None,
             custom_toc: None,
         }
     }

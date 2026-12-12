@@ -26,7 +26,15 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
 
   useLayoutEffect(() => {
     const panel = pane.current, layer = shade.current;
-    if (!anchor || !panel || !layer) return;
+    if (!panel || !layer) return;
+    if (!anchor) {
+      // A filtered-out card keeps its editor but no longer has a popover target.
+      panel.style.left = panel.style.top = panel.style.maxWidth = panel.style.maxHeight = "";
+      delete panel.dataset.reviewPlacementError;
+      delete panel.dataset.reviewArrowEdge;
+      setPlacementError("");
+      return;
+    }
     const workspace = layer.closest(".rv-workspace");
     let observed: HTMLElement | null = null, frame = 0;
     const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; place(); }); };

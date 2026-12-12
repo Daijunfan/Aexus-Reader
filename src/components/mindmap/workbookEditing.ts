@@ -4,6 +4,23 @@ export function newTopic(title: string): Topic {
   return { id: crypto.randomUUID(), title, children: [], style: {shape:"rounded", lineWidth:2, lineStyle:"curve", tapered:false, handDrawn:false}, notes:"", labels:[], markers:[], collapsed:false, extras:{} };
 }
 
+/** A copied card keeps its text, comments and citations. The study writer derives
+ * its new parent, sheet owner and neighbors from the submitted workbook. */
+export function assignCopiedTopicID(topic:Topic,id:string) {
+  const extras=topic.extras;
+  if(extras.id===topic.id || topic.foreignID&&extras.id===topic.foreignID)extras.id=id;
+  topic.id=id;
+  delete topic.foreignID;
+  delete extras["aexus.margin.legacyNodeID"];
+  delete extras.aexusLegacyNodeID;
+  delete extras["aexus.margin.richCardReadBase"];
+  delete extras["aexus.margin.syntheticChildRoot"];
+  const detail=extras["aexus.margin.nodeDetails"];
+  if(detail&&typeof detail==="object"&&!Array.isArray(detail)){
+    Object.assign(detail,{id,parentID:null,childMindMapOwnerID:null,hasChildMindMap:false,linkedNodeIDs:[]});
+  }
+}
+
 export function newSheet(title: string): Sheet {
   return {id:crypto.randomUUID(), title, root:newTopic(title), floating:[], skeleton:"tree", theme:"classic",
     options:{rainbow:true,autoBalance:true,freePosition:false,compact:false,numbering:false},
@@ -43,6 +60,18 @@ export function topicReferences(rows: Entry[]) {
   }
   for (const {topic} of rows) refs.set(topic.id, topic.id);
   return refs;
+}
+
+/** Delete and cut operate on the complete tree. A filter must expose the entire branch. */
+export function canRemoveBranches(rows:Entry[],root:string,ids:readonly string[],visible:ReadonlySet<string>|null) {
+  if(!visible)return ids.some(id=>id!==root);
+  const removing=new Set(ids.filter(id=>id!==root));
+  if(!removing.size)return false;
+  for(const {topic,parent} of rows){
+    if(parent&&removing.has(parent.id))removing.add(topic.id);
+    if(removing.has(topic.id)&&!visible.has(topic.id))return false;
+  }
+  return true;
 }
 
 export function removeBranches(sheet:Sheet, ids:string[], rows=entries(sheet), check?:(node:Topic)=>void) {

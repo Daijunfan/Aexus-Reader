@@ -1,10 +1,25 @@
 import { useText } from "../../store/i18n";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import "./LibraryDialogChrome.css";
 
 export { ActionMenu } from "../common/ActionMenu";
 export type { ActionItem as LibraryAction } from "../common/ActionMenu";
+
+type Job = () => Promise<void>;
+
+export function useLibraryJob() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const lock = useRef(false);
+  const run = useCallback(async (job: Job) => {
+    if (lock.current) return;
+    lock.current = true; setBusy(true); setError("");
+    try { await job(); } catch (err) { setError(String(err)); }
+    finally { lock.current = false; setBusy(false); }
+  }, []);
+  return { busy, error, run, clearError:()=>setError("") };
+}
 
 export function LibraryDialog({ title, children, close, locked = false, className = "", showHeader = true }: {
   title: string; children: ReactNode; close: () => void; locked?: boolean; className?: string; showHeader?: boolean;

@@ -11,6 +11,13 @@ impl AexusDatabase {
     pub fn patch_document_progress(
         &self, id: &str, current_page: i32, progress: f64, media_position: Option<i64>,
     ) -> Result<AexusDocument> {
+        self.patch_reader_position(id, current_page, progress, media_position, None)
+    }
+
+    pub fn patch_reader_position(
+        &self, id: &str, current_page: i32, progress: f64,
+        media_position: Option<i64>, epub_offset: Option<u32>,
+    ) -> Result<AexusDocument> {
         anyhow::ensure!(progress.is_finite() && (0.0..=1.0).contains(&progress), "阅读进度超出范围");
         anyhow::ensure!(media_position.is_none_or(|p| p >= 0), "媒体位置不能为负");
         self.with_transaction(|conn| {
@@ -19,6 +26,12 @@ impl AexusDatabase {
             let count = payload["pageCount"].as_i64().unwrap_or(1).max(1);
             anyhow::ensure!(current_page >= 0 && i64::from(current_page) < count, "页码超出范围");
             let now = now_millis();
+            if let Some(offset) = epub_offset {
+                anyhow::ensure!(payload["format"] == "epub", "章内位置仅适用于 EPUB");
+                payload["epubCharacterOffset"] = offset.into();
+            } else if payload["currentPage"] != current_page {
+                payload.as_object_mut().unwrap().remove("epubCharacterOffset");
+            }
             payload["currentPage"] = current_page.into();
             payload["readingProgress"] = progress.into();
             payload["lastOpenedAt"] = now.into();
@@ -116,9 +129,14 @@ impl AexusDatabase {
 
     pub fn delete_folder(&self, folder_id: &str) -> Result<()> {
         self.with_transaction(|conn| {
-            conn.execute("UPDATE folders SET parent_id = NULL, payload_json = json_set(payload_json, '$.parentID', NULL) WHERE parent_id = ?1", [folder_id])?;
-            conn.execute("UPDATE documents SET folder_id = NULL, payload_json = json_set(payload_json, '$.folderID', NULL) WHERE folder_id = ?1", [folder_id])?;
-            conn.execute("UPDATE study_sets SET folder_id = NULL, payload_json = json_set(payload_json, '$.folderID', NULL) WHERE folder_id = ?1", [folder_id])?;
+            let parent: Option<String> = conn.query_row(
+                "SELECT parent_id FROM folders WHERE id=?1", [folder_id], |r| r.get(0)
+            )?;
+            conn.execute("UPDATE folders SET parent_id=?1, payload_json=json_set(payload_json,'$.parentID',?1) WHERE parent_id=?2", params![parent,folder_id])?;
+            for table in ["documents","study_sets"] {
+                conn.execute(&format!("UPDATE {table} SET folder_id=?1, payload_json=json_set(payload_json,'$.folderID',?1) WHERE folder_id=?2"),
+                    params![parent,folder_id])?;
+            }
             conn.execute("DELETE FROM folders WHERE id = ?1", [folder_id])?;
             Ok(())
         })
@@ -311,4 +329,26 @@ pub(super) fn sidebar_category_parents(raw:&str)->Option<HashMap<String,Option<S
     }
     drop(checked);
     Some(parents)
+}
+
+#[test]
+fn deleting_a_subfolder_retains_the_parent_and_epub_position() -> Result<()> {
+    let db = AexusDatabase::open_in_memory()?;
+    let parent = db.create_folder("Parent".into(), None)?;
+    let child = db.create_folder("Child".into(), Some(parent.id.clone()))?;
+    let nested = db.create_folder("Nested".into(), Some(child.id.clone()))?;
+    let study = db.create_study_set("Trashed".into(), vec![], Some(child.id.clone()))?;
+    db.delete_study_set(&study.id, false)?;
+    let mut doc = AexusDocument::new("Book", "/book.epub", crate::models::DocumentFormat::Epub, 3, 0);
+    doc.folder_id = Some(child.id.clone());
+    db.upsert_document(&doc)?;
+    db.patch_reader_position(&doc.id, 1, 0.5, None, Some(312))?;
+    db.delete_folder(&child.id)?;
+    let book = db.get_document(&doc.id)?.unwrap();
+    assert_eq!(book.epub_character_offset, Some(312));
+    assert_eq!(book.folder_id.as_ref(), Some(&parent.id));
+    assert_eq!(db.get_study_set(&study.id)?.unwrap().folder_id.as_ref(), Some(&parent.id));
+    assert_eq!(db.list_folders()?.iter().find(|f| f.id==nested.id).unwrap().parent_id.as_ref(), Some(&parent.id));
+    assert_eq!(db.patch_document_progress(&doc.id, 2, 0.8, None)?.epub_character_offset, None);
+    Ok(())
 }

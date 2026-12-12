@@ -21,7 +21,9 @@ export function destinationReady(sheet:Element) {
 function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner) {
   let start=0, limit=0, focused:number|null=null, scheduled=false, disposed=false;
   let target:Jump|null=null, settling=false;
+  let centered:{page:number;top:number}|undefined;
   let zoomHold:symbol|undefined;
+  let anchor:{index:number;fraction:number;scrollTop:number}|undefined;
   const columnCount=()=>stack.classList.contains("ar-pdf-continuous-spread")?2:1;
   const maxScroll=()=>Math.max(0,port.scrollHeight-port.clientHeight);
   function rowAt(y:number,cols:number) {
@@ -47,6 +49,17 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
     if(target&&!align(target))return;
     if(target?.local)settling=true;
     const top=port.getBoundingClientRect().top+port.clientTop, h=port.clientHeight, cols=columnCount();
+    // A page above the viewport can grow when an EPUB chapter mounts or a
+    // PDF decodes. Keep the same point on the current sheet through reflow.
+    // A real scroll, interactive zoom or explicit jump owns its own position.
+    if(centered&&Math.abs(port.scrollTop-Math.min(maxScroll(),centered.top))>1)centered=undefined;
+    if(anchor&&!target&&!zoomHold&&Math.abs(port.scrollTop-Math.min(maxScroll(),anchor.scrollTop))<1){
+      const rect=stack.children.item(anchor.index)?.getBoundingClientRect();
+      if(rect?.height){
+        const delta=rect.top-top+rect.height*anchor.fraction;
+        if(Math.abs(delta)>.5)port.scrollTop+=delta;
+      }
+    }
     const first=rowAt(top-h,cols)*cols, end=Math.min(stack.children.length,(rowAt(top+2*h,cols)+1)*cols);
     if(first!==start||end!==limit){
       start=first;limit=end;
@@ -57,7 +70,12 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
     if(zoomHold && !target)return;
     const max=maxScroll(), lastRow=Math.floor((stack.children.length-1)/cols);
     const row=max>1 && port.scrollTop>=max-1?lastRow:rowAt(top+h*.12,cols);
-    const current=target?.index??row*cols;
+    // Centering a source near the top can leave the normal 12% focus line
+    // on the previous sheet. Keep the source active until the reader moves.
+    if(centered)centered.top=port.scrollTop;
+    const current=target?.index??centered?.page??row*cols;
+    const rect=stack.children[current].getBoundingClientRect();
+    anchor=rect.height?{index:current,fraction:(top-rect.top)/rect.height,scrollTop:port.scrollTop}:undefined;
     if(current!==focused){focused=current;owner.focus(current);}
     // A neighbor can finish decoding after the requested page. Keep its resize from displacing the anchor.
     if(settling){
@@ -75,7 +93,12 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
     // A modified wheel only interrupts navigation when the zoom owner accepts it.
     if(!e.defaultPrevented && !e.metaKey && !e.ctrlKey)interrupt();
   }
-  function key(e:KeyboardEvent){if(["ArrowDown","ArrowUp","ArrowLeft","ArrowRight","PageUp","PageDown","Home","End"," "].includes(e.key))interrupt();}
+  function key(e:KeyboardEvent){
+    // The reader handles these keys by replacing a local destination. Publishing
+    // the old visible row first would discard repeats while the new tile decodes.
+    if(target?.local&&e.target===port&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey)return;
+    if(["ArrowDown","ArrowUp","ArrowLeft","ArrowRight","PageUp","PageDown","Home","End"," "].includes(e.key))interrupt();
+  }
   const resize=new ResizeObserver(schedule);
   resize.observe(port);resize.observe(stack);
   port.addEventListener("scroll",schedule,{passive:true});
@@ -97,6 +120,7 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
     interrupt,
     holdZoom(){
       const owner=Symbol();
+      centered=undefined;anchor=undefined;
       zoomHold=owner;
       interrupt();
       return ()=>{
@@ -105,7 +129,9 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
         schedule();
       };
     },
-    releaseSettling(page?:number){
+    releaseSettling(page?:number,center=false){
+      centered=center&&page!==undefined?{page,top:port.scrollTop}:undefined;
+      if(centered){anchor=undefined;schedule();}
       if((page===undefined || target?.index===page) && (settling||target?.local))interrupt();
     },
     deferPdfScroll(index:number){
@@ -149,9 +175,19 @@ export function beginZoomHold(port:HTMLElement):()=>void {
   return viewports.get(port)?.holdZoom() ?? (()=>{});
 }
 export function interruptContinuousJump(port:HTMLElement){viewports.get(port)?.interrupt();}
-export function releaseContinuousAnchor(port:HTMLElement,page?:number){viewports.get(port)?.releaseSettling(page);}
+export function releaseContinuousAnchor(port:HTMLElement,page?:number,center=false){viewports.get(port)?.releaseSettling(page,center);}
+export function revealSpreadPage(port:HTMLElement,index:number){
+  if(port.scrollWidth<=port.clientWidth)return;
+  const sheet=port.querySelector<HTMLElement>('[data-reader-sheet="'+index+'"]');
+  if(!sheet)return;
+  const page=sheet.getBoundingClientRect(),left=port.getBoundingClientRect().left+port.clientLeft;
+  const delta=page.left-left;
+  // Fit as much of the requested leaf as possible, starting at its reading edge.
+  port.scrollLeft+=Math.min(delta,Math.max(0,delta+page.width-port.clientWidth));
+}
 export function scrollToReaderSheet(port:HTMLElement,index:number){
   releaseContinuousAnchor(port);
+  if(port.querySelector(".ar-pdf-continuous-spread"))revealSpreadPage(port,index);
   if(viewports.get(port)?.deferPdfScroll(index))return;
   const sheet=port.querySelector<HTMLElement>('[data-reader-sheet="'+index+'"]');
   if(sheet)port.scrollTo({top:port.scrollTop+sheet.getBoundingClientRect().top-port.getBoundingClientRect().top-port.clientTop,behavior:"instant"});

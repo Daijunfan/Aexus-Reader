@@ -11,7 +11,7 @@ import { entries } from "./workbookEditing";
 
 export type NativeClipboardCommand = "copy" | "cut" | "paste";
 export type NativeClipboardOwner = Pick<GraphNodeActionOwner,
-  "read" | "host" | "active" | "commitInput" | "apply" | "select" | "reportError">;
+  "read" | "host" | "active" | "commitInput" | "apply" | "select" | "reportError"> & {canCut?():boolean};
 export interface NativeClipboardActions { run(command: NativeClipboardCommand): Promise<void> }
 
 type HistoryLabel = Parameters<NativeClipboardOwner["apply"]>[2];
@@ -101,7 +101,7 @@ export function useNativeClipboardActions(owner: NativeClipboardOwner): NativeCl
         anchor = capture();
         if (!anchor || !anchor.ids.length) return;
         const captured = anchor, initialSheet = captured.workbook.sheets.find(sheet => sheet.id === captured.sheetId);
-        if (command === "cut" && initialSheet && captured.ids.every(id => id === initialSheet.root.id)) return;
+        if (command === "cut" && (latest.current.canCut?.()===false || initialSheet && captured.ids.every(id => id === initialSheet.root.id))) return;
         const state = await prepare(captured, ticket.current);
         if (!state) return;
         prepared = state;
@@ -123,7 +123,8 @@ export function useNativeClipboardActions(owner: NativeClipboardOwner): NativeCl
         await clipboard.writeMindmapClipboard(encoded.selectionJson, selection.plainText, encoded.legacyTopicsJson, encoded.legacyTopicJson);
         check();
         // Rejections, timeouts and stale owners never reach source deletion.
-        if (command === "cut") apply(captured, state, planNativeClipboardCut(state.workbook, state.ids, selection), ["剪切", "Cut"]);
+        if (command === "cut" && latest.current.canCut?.()!==false)
+          apply(captured, state, planNativeClipboardCut(state.workbook, state.ids, selection), ["剪切", "Cut"]);
       } catch (reason) {
         if (ticket.current()) report(anchor, prepared, reason);
       }

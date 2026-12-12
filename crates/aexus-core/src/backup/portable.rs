@@ -14,6 +14,7 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 
 const PREFIX: &str = "aexus-library:/";
+pub(super) const REPLACEMENT_ROOT: &str = "library.backup.replacement-root-v1";
 
 fn count(conn: &Connection) -> Result<BTreeMap<String, usize>> {
     let mut out = BTreeMap::new();
@@ -306,6 +307,7 @@ fn canonical_locator(path: &Path) -> Result<PathBuf> {
 
 struct Copier<'a> {
     source: &'a Path,
+    replacement_root: Option<PathBuf>,
     output: &'a Path,
     protected: DatabaseFiles,
     assets: BTreeMap<String, InventoryFile>,
@@ -313,8 +315,29 @@ struct Copier<'a> {
 }
 
 impl Copier<'_> {
+    fn retained_original(&self, conn: &Connection, id: &str, name: &std::ffi::OsStr) -> Result<PathBuf> {
+        // Documents imported after a replacement still live in the regular root.
+        // Follow their current managed path instead of guessing which library owns it.
+        if self.replacement_root.is_some() {
+            let file: Option<String> = conn.query_row(
+                "SELECT file_path FROM documents WHERE id=?", [id], |r| r.get(0)
+            ).optional()?;
+            if let Some(file) = file {
+                let path = canonical_locator(Path::new(&file))?;
+                if path.starts_with(self.source.join("ManagedDocuments")) && path.file_name() == Some(name) {
+                    return Ok(path);
+                }
+            }
+        }
+        Ok(self.replacement_root.as_deref().unwrap_or(self.source)
+            .join("ManagedDocuments").join(id).join(name))
+    }
+
     fn relative(&self, path: &Path, kind: &str) -> Result<String> {
-        if let Ok(rel) = path.strip_prefix(self.source) {
+        // Re-export a replacement at its original depth, without accumulating
+        // ManagedDocuments/RestoredLibraries/Library-… on every round trip.
+        let base = self.replacement_root.as_deref().filter(|root| path.starts_with(root));
+        if let Ok(rel) = path.strip_prefix(base.unwrap_or(self.source)) {
             if rel.starts_with("ManagedDocuments") || rel.starts_with("Media") {
                 let name = portable_tail(rel)?;
                 checked_path(&name)?;
@@ -446,14 +469,7 @@ fn historical_path(conn: &Connection, root: &Path, token: &str) -> Result<PathBu
         ensure!(path.is_absolute(), "invalid absolute file locator");
         return Ok(path.to_owned());
     }
-    let (dir, name) = if let Some(n) = token.strip_prefix("managed:") {
-        ("ManagedDocuments", n)
-    } else if let Some(n) = token.strip_prefix("media:") {
-        ("Media", n)
-    } else {
-        anyhow::bail!("unsupported historical document locator")
-    };
-    let relative = format!("{dir}/{name}");
+    let relative = managed_reference(token).context("unsupported historical document locator")?;
     let mapped = portable_member_path(&relative)?;
     let raw = root.join(&relative);
     #[cfg(not(windows))]
@@ -465,12 +481,33 @@ fn historical_path(conn: &Connection, root: &Path, token: &str) -> Result<PathBu
     Ok(root.join(mapped))
 }
 
+pub(super) fn managed_reference(token: &str) -> Option<String> {
+    token.strip_prefix("managed:").map(|s| format!("ManagedDocuments/{s}"))
+        .or_else(|| token.strip_prefix("media:").map(|s| format!("Media/{s}")))
+}
+
 pub(super) fn alias_key(token: &str) -> String {
     format!(
         "library.backup.locator/{}",
         hex::encode(Sha256::digest(token.as_bytes()))
     )
 }
+// Rust snapshots store locators in the documents row ([id, payload_json]).
+// Only managed references can contribute files independently of a live document.
+pub(super) fn snapshot_sources(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let mut q = conn.prepare(
+        "SELECT DISTINCT d.key, p.value FROM notebook_version_refs r
+         JOIN notebook_versions v ON v.id=r.version_id
+         JOIN notebook_version_objects o ON o.hash=r.hash,
+         json_each(json_extract(CAST(o.bytes AS TEXT),'$.tables.documents.rows[0][1].Text'),'$.documentRefs') d,
+         json_each(d.value) p
+         WHERE r.role='snapshot' AND v.owner_kind='document'
+           AND p.key IN ('file','original','base') AND (p.value GLOB 'managed:*' OR p.value GLOB 'media:*')"
+    )?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn collect_history(
     conn: &Connection,
     copier: &mut Copier<'_>,
@@ -510,7 +547,7 @@ fn collect_history(
                 && id != "."
             {
                 if let Some(name) = path.file_name() {
-                    let retained = copier.source.join("ManagedDocuments").join(id).join(name);
+                    let retained = copier.retained_original(conn, id, name)?;
                     if retained.try_exists()? {
                         path = retained;
                     }
@@ -544,6 +581,18 @@ fn collect_history(
     }
     drop(cursor);
     drop(q);
+    for (id, token) in snapshot_sources(conn)? {
+        let key = alias_key(&token);
+        if mappings.contains_key(&key) {
+            continue;
+        }
+        let path = historical_path(conn, copier.source, &token)?;
+        if path.try_exists()? {
+            let mapped = copier.add(&path, "document", include)?;
+            mappings.insert(key, mapped[PREFIX.len()..].to_string());
+            ids.insert(id);
+        }
+    }
     conn.execute(
         "DELETE FROM app_kv WHERE key GLOB 'library.backup.locator/*'",
         [],
@@ -578,12 +627,15 @@ pub(super) fn prepare(
     )?;
     let mut copier = Copier {
         source: root,
+        replacement_root: tx.query_row("SELECT value FROM app_kv WHERE key=?", [REPLACEMENT_ROOT],
+            |r| r.get::<_, String>(0)).optional()?.map(|path| root.join(path)),
         protected: DatabaseFiles::new(database_path)?,
         output,
         assets: BTreeMap::new(),
         seen: BTreeMap::new(),
     };
-    // Unreferenced authored media and historical full-library managed sources survive round trips.
+    // After replacement, the root also contains the previous database's files.
+    // Only collect referenced assets there. Preserve the original policy for other libraries.
     for (folder, kind, enabled) in [
         ("Media", "media", true),
         (
@@ -593,7 +645,7 @@ pub(super) fn prepare(
         ),
     ] {
         let dir = root.join(folder);
-        if enabled && dir.is_dir() {
+        if copier.replacement_root.is_none() && enabled && dir.is_dir() {
             for item in fs::read_dir(&dir)? {
                 let item = item?;
                 if item.file_name() != ".DS_Store" {
@@ -638,7 +690,7 @@ pub(super) fn prepare(
             && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
         {
             if let Some(name) = path.file_name() {
-                let retained = root.join("ManagedDocuments").join(id).join(name);
+                let retained = copier.retained_original(&tx, id, name)?;
                 if retained.exists() {
                     path = retained;
                 }
@@ -670,6 +722,7 @@ pub(super) fn prepare(
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
     }
+    tx.execute("DELETE FROM app_kv WHERE key=?", [REPLACEMENT_ROOT])?;
     tx.execute_batch("DELETE FROM notebook_version_file_cache; DELETE FROM app_kv WHERE key IN ('library.backup.prepared-root-v1','library.backup.rebased-file-v1','backup.schedule.v1');")?;
     if matches!(
         mode,

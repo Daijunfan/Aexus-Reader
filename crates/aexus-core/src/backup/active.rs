@@ -4,7 +4,7 @@ use anyhow::{anyhow, ensure, Context, Result};
 use rusqlite::{
     params, params_from_iter,
     types::{Value, ValueRef},
-    Connection, OpenFlags, TransactionBehavior,
+    Connection, OpenFlags, OptionalExtension, TransactionBehavior,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,6 +17,8 @@ use std::{
 use uuid::Uuid;
 mod graph;
 use graph::Copies;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -186,6 +188,24 @@ fn clear(c: &Connection) -> Result<()> {
     c.execute("DELETE FROM app_kv WHERE key NOT IN ('backup.schedule.v1','migration.cross-platform-asset-root')",[])?;
     Ok(())
 }
+
+// The UI and other open clients retain compare-and-swap tokens for the same
+// database path. A replacement must invalidate those tokens even for equal revisions.
+fn advance_revisions(previous: &Connection, live: &Connection) -> Result<()> {
+    crate::db::remember_paper_revisions(previous, live, None, None)?;
+    crate::db::advance_paper_revisions(live, None, None)?;
+    let mut rows = previous.prepare("SELECT study_set_id,revision FROM study_mind_maps")?;
+    let mut current = live.prepare("SELECT revision FROM study_mind_maps WHERE study_set_id=?")?;
+    let mut update = live.prepare("UPDATE study_mind_maps SET revision=? WHERE study_set_id=?")?;
+    for row in rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+        let (id, before) = row?;
+        if let Some(revision) = current.query_row([&id], |r| r.get::<_, i64>(0)).optional()? {
+            let next = revision.max(before).checked_add(1).context("工作簿版本超出范围")?;
+            update.execute(params![next, id])?;
+        }
+    }
+    Ok(())
+}
 fn columns(c: &Connection, t: &str) -> Result<Vec<String>> {
     let s = c.prepare(&format!("SELECT * FROM {} LIMIT 0", identifier(t)?))?;
     Ok(s.column_names().into_iter().map(str::to_owned).collect())
@@ -277,6 +297,15 @@ fn settings(src: &Connection, dst: &Connection, g: Option<&Copies>) -> Result<()
             params![key, value],
         )?;
     }
+    // Older packages can lack aliases. Bind their references at replacement
+    // time, leaving later imports free to use the normal library root.
+    if g.is_none() {
+        let mut insert = dst.prepare("INSERT OR IGNORE INTO app_kv(key,value) VALUES(?,?)")?;
+        for (_, token) in portable::snapshot_sources(src)? {
+            let relative = portable::managed_reference(&token).context("invalid snapshot source")?;
+            insert.execute(params![portable::alias_key(&token), retained_relative(src, dst, &relative)?])?;
+        }
+    }
     Ok(())
 }
 fn ids(
@@ -364,12 +393,27 @@ pub fn apply_active_restore(
             None,
         )?;
         saved.execute_batch("PRAGMA journal_mode=DELETE")?;
+        // The safety database shares its asset directory with the live library.
+        // Keep an earlier replacement root or scope this original library to its own references.
+        saved.execute(
+            "INSERT OR IGNORE INTO app_kv(key,value) VALUES(?,'')",
+            [portable::REPLACEMENT_ROOT],
+        )?;
         let checked: String = saved.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         ensure!(checked == "ok", "恢复前副本校验失败 {checked}");
         drop(saved);
         safety.as_file().sync_all()?;
         safety.persist_noclobber(&previous)?;
-        if mode == ActiveRestoreMode::Replace {clear(&tx)?;}
+        if mode == ActiveRestoreMode::Replace {
+            clear(&tx)?;
+            tx.execute(
+                "INSERT INTO app_kv(key,value) VALUES(?,?)",
+                params![portable::REPLACEMENT_ROOT, stage.path().strip_prefix(&root)?.to_string_lossy()],
+            )?;
+        } else {
+            // Read the existing category names before imported item tags are visible.
+            crate::db::categories::merge(&src, &tx)?;
+        }
         let first_imported_fts:i64=tx.query_row("SELECT coalesce(max(rowid),0) FROM aexus_fts",[],|r|r.get(0))?;
         for &t in ROWS {
             copy_table(&src, &tx, t, g)?;
@@ -384,6 +428,7 @@ pub fn apply_active_restore(
         if let Some(g) = g {
             g.history(&src, &tx)?;
         } else {
+            advance_revisions(&backup_source, &tx)?;
             for &t in HISTORY {
                 copy_table(&src, &tx, t, None)?;
             }

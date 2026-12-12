@@ -231,7 +231,10 @@ export async function prepareLibrarySnapshot(req: LiveRequest, root: HTMLElement
       if ((scene === "library-docs" || scene === "library-docs-list") && !pane.querySelector('[data-library-kind="document"]')) return blocked("document items");
       if ((scene === "library-studysets" || scene === "library-studysets-list") && !pane.querySelector('[data-library-kind="study"]')) return blocked("study items");
       if (scene.startsWith("library-review") && !pane.querySelector('[data-library-kind="review"]')) return blocked("review items");
-    } else if (section === "trash" && !pane.querySelector(".al-utility .al-detail-row,.al-empty")) return blocked("trash content");
+    } else if (section === "trash") {
+      const count=state.documents.filter(d=>d.isTrashed).length+state.studySets.filter(s=>s.isTrashed).length;
+      if (count ? pane.querySelectorAll(".al-study-table .al-card-open").length!==count : !pane.querySelector(".al-empty")) return blocked("trash content");
+    }
     if (section === "versions" || section === "backup") {
       if (!pane.querySelector('.al-utility[data-ready="true"]')) return blocked("utility data");
     }

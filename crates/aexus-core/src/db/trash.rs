@@ -38,6 +38,7 @@ pub(super) fn delete_document(
         return Ok(Vec::new());
     };
     let old: Value = serde_json::from_str(&old)?;
+    super::remember_paper_revisions(conn, conn, None, Some(id))?;
     let mut q=conn.prepare("SELECT d.id,d.title FROM documents d WHERE d.id<>?1 AND EXISTS (SELECT 1 FROM json_each(d.payload_json,'$.virtualPDF.pages') p WHERE json_extract(p.value,'$.documentID')=?1)")?;
     for item in q.query_map([id], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -61,6 +62,7 @@ pub(super) fn delete_document(
         if let Some(ids) = study["documentIDs"].as_array_mut() {
             ids.retain(|v| v.as_str() != Some(id));
         }
+        super::prune_unmounted_pairs(&mut study);
         if study["activeDocumentID"].as_str() == Some(id) {
             study["activeDocumentID"] = study["documentIDs"].get(0).cloned().unwrap_or(Value::Null);
         }
@@ -113,6 +115,7 @@ pub(super) fn delete_document(
 
 pub(super) fn delete_study(conn: &Connection, id: &str) -> Result<()> {
     ensure!(!id.is_empty(), "空学习集标识属于独立文档");
+    super::remember_paper_revisions(conn, conn, Some(id), None)?;
     conn.execute(
         "DELETE FROM review_undo WHERE card_id IN(SELECT id FROM flashcards WHERE study_set_id=?)",
         [id],
@@ -163,6 +166,11 @@ pub(super) fn cleanup(db: &AexusDatabase, files: Vec<ManagedFile>) -> Result<()>
             references.extend(doc_files(&doc).filter_map(|path| std::fs::canonicalize(path).ok()));
         }
         drop(q);
+        // Document snapshots recover deleted owners from their managed source.
+        // The external original may be gone by the time a backup is restored.
+        let mut history = conn.prepare(
+            "SELECT EXISTS(SELECT 1 FROM notebook_versions WHERE owner_kind='document' AND owner_id=?)"
+        )?;
         for file in files {
             if uuid::Uuid::parse_str(&file.owner).is_err() {
                 continue;
@@ -171,7 +179,9 @@ pub(super) fn cleanup(db: &AexusDatabase, files: Vec<ManagedFile>) -> Result<()>
             let Ok(actual) = file.path.canonicalize() else {
                 continue;
             };
-            if actual.parent() != Some(dir.as_path()) || references.contains(&actual) {
+            if actual.parent() != Some(dir.as_path()) || references.contains(&actual)
+                || history.query_row([&file.owner], |r| r.get::<_, bool>(0))?
+            {
                 continue;
             }
             if file
@@ -196,7 +206,32 @@ pub struct EmptyTrashResult {
     pub first_failure: Option<String>,
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashSelection {
+    pub document_ids: BTreeSet<String>,
+    pub study_set_ids: BTreeSet<String>,
+}
+
 impl AexusDatabase {
+    // Patch only the trash flag and timestamp, preserving edits made since the shelf loaded.
+    pub fn restore_trash(&self, selection: &TrashSelection) -> Result<usize> {
+        self.with_transaction(|conn| {
+            let now = crate::models::now_millis();
+            let mut count = 0;
+            for (table, ids) in [("documents", &selection.document_ids), ("study_sets", &selection.study_set_ids)] {
+                if ids.is_empty() { continue; }
+                count += conn.execute(
+                    &format!("UPDATE {table} SET is_trashed=0, updated_at=?1, \
+                        payload_json=json_set(payload_json,'$.isTrashed',json('false'),'$.updatedAt',?1) \
+                        WHERE is_trashed=1 AND id IN (SELECT value FROM json_each(?2))"),
+                    params![now, serde_json::to_string(ids)?],
+                )?;
+            }
+            Ok(count)
+        })
+    }
+
     /// Permanently delete a document only if it is still in the trash inside the write transaction.
     pub fn delete_trashed_document_permanently(&self, id: &str) -> Result<bool> {
         let (deleted, files) = self.with_transaction(|conn| {
@@ -231,6 +266,11 @@ impl AexusDatabase {
     /// individual failures (e.g., documents still referenced by an active virtual PDF) just like Swift
     /// `AexusDatabase.deleteTrashedDocumentPermanently` + `LibraryStoreExtensions.libraryEmptyTrash`.
     pub fn empty_trash_partial(&self) -> Result<EmptyTrashResult> {
+        self.purge_trash(None)
+    }
+
+    /// Limit desktop confirmations to their original owners, even after a concurrent trash operation.
+    pub fn purge_trash(&self, selection: Option<&TrashSelection>) -> Result<EmptyTrashResult> {
         let (result, files) = self.with_transaction(|conn| {
             let studies: Vec<String> = {
                 let mut q = conn.prepare(
@@ -258,6 +298,7 @@ impl AexusDatabase {
             let empty_set = BTreeSet::new();
 
             for id in docs {
+                if selection.is_some_and(|s| !s.document_ids.contains(&id)) { continue; }
                 conn.execute_batch("SAVEPOINT empty_trash_item")?;
                 match delete_document(conn, &id, &empty_set) {
                     Ok(item_files) => {
@@ -277,6 +318,7 @@ impl AexusDatabase {
                 }
             }
             for id in studies {
+                if selection.is_some_and(|s| !s.study_set_ids.contains(&id)) { continue; }
                 conn.execute_batch("SAVEPOINT empty_trash_item")?;
                 match delete_study(conn, &id) {
                     Ok(()) => {
@@ -333,6 +375,31 @@ impl AexusDatabase {
 mod tests {
     use super::*;
     use crate::models::{AexusDocument, DocumentFormat, VirtualPdfLayout, VirtualPdfPage};
+
+    #[test]
+    fn confirmed_trash_targets_exclude_later_additions_and_restored_items() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let mut doc = AexusDocument::new("Draft", "/tmp/draft.pdf", DocumentFormat::Pdf, 2, 0);
+        doc.is_trashed = true;
+        db.upsert_document(&doc)?;
+        let selection = TrashSelection {
+            document_ids: BTreeSet::from([doc.id.clone()]),
+            study_set_ids: BTreeSet::new(),
+        };
+        let study = db.create_study_set("Later".into(), Vec::new(), None)?;
+        db.delete_study_set(&study.id, false)?;
+        doc.bookmarks.push(1);
+        db.upsert_document(&doc)?;
+        assert_eq!(db.restore_trash(&selection)?, 1);
+        assert_eq!(db.restore_trash(&selection)?, 0);
+        let result = db.purge_trash(Some(&selection))?;
+        assert!(result.deleted_document_ids.is_empty() && result.deleted_study_set_ids.is_empty());
+        let restored = db.get_document(&doc.id)?.unwrap();
+        assert!(!restored.is_trashed);
+        assert_eq!(restored.bookmarks, vec![1]);
+        assert_eq!(db.empty_trash_partial()?.deleted_study_set_ids, vec![study.id]);
+        Ok(())
+    }
 
     #[test]
     fn empty_trash_partial_skips_restored_items_and_continues_past_virtual_pdf_refs() -> Result<()> {

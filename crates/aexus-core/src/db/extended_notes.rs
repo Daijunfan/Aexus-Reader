@@ -1,10 +1,56 @@
 use crate::models::{CodablePoint,CodableRect,PdfExtendedNote};
 use crate::pdf_engine::{native_anchor_from_viewport,normalize_native_pdf_rects};
 use anyhow::{ensure,Context,Result};
-use rusqlite::{Connection,OptionalExtension};
+use rusqlite::{params,Connection,OptionalExtension};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,HashMap};
 use std::path::{Path,PathBuf};
+
+// Replacing or purging a notebook removes its revision rows, including deletion
+// markers. Retain the same high-water mark as the Swift store across recreation.
+pub(crate) fn remember_paper_revisions(
+    prior: &Connection,
+    live: &Connection,
+    study: Option<&str>,
+    document: Option<&str>,
+) -> Result<()> {
+    let highest: i32 = prior.query_row(
+        "SELECT max(coalesce(max(revision),0),
+            coalesce((SELECT CAST(value AS INTEGER) FROM app_kv WHERE key='notebook.purged-paper-revision'),0))
+         FROM pdf_extended_notes WHERE (?1 IS NULL OR study_set_id=?1) AND (?2 IS NULL OR document_id=?2)",
+        params![study,document], |r| r.get(0),
+    )?;
+    if highest > 0 {
+        live.execute(
+            "INSERT INTO app_kv(key,value) VALUES('notebook.purged-paper-revision',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(value AS INTEGER)<?1",
+            [highest],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn advance_paper_revisions(
+    conn: &Connection,
+    study: Option<&str>,
+    document: Option<&str>,
+) -> Result<()> {
+    let prior: i32 = conn.query_row(
+        "SELECT coalesce((SELECT CAST(value AS INTEGER) FROM app_kv WHERE key='notebook.purged-paper-revision'),0)",
+        [], |r| r.get(0),
+    )?;
+    let mut update = conn.prepare(
+        "UPDATE pdf_extended_notes SET revision=max(revision,?3)+1,
+         payload_json=json_set(payload_json,'$.revision',max(revision,?3)+1)
+         WHERE (?1 IS NULL OR study_set_id=?1) AND (?2 IS NULL OR document_id=?2)
+         RETURNING revision",
+    )?;
+    let mut rows = update.query(params![study, document, prior])?;
+    while let Some(row) = rows.next()? {
+        row.get::<_, i32>(0).context("扩展笔记版本号溢出")?;
+    }
+    Ok(())
+}
 
 fn document_path(conn:&Connection,id:&str)->Result<Option<PathBuf>> {
     let raw:Option<String> = conn.query_row("SELECT file_path FROM documents WHERE id=?1",[id],|r|r.get(0)).optional()?;

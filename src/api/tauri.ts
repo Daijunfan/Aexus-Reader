@@ -207,15 +207,19 @@ export const api = {
     documentId: string,
     currentPage: number,
     readingProgress: number,
-    mediaPositionMilliseconds?: number | null
+    mediaPositionMilliseconds?: number | null,
+    epubCharacterOffset?: number | null
   ) => invoke<AexusDocument>("patch_document_progress", {
     documentId, currentPage, readingProgress,
     mediaPositionMilliseconds: mediaPositionMilliseconds ?? null,
+    epubCharacterOffset: epubCharacterOffset ?? null,
   }),
   deleteDocument: (id: string, permanent = false) =>
     invoke<void>("delete_document", { id, permanent }),
-  emptyTrash: () =>
-    invoke<{ deletedDocumentIds: string[]; deletedStudySetIds: string[]; failedCount: number; firstFailure?: string | null }>("empty_trash"),
+  emptyTrash: (selection: {documentIds:string[];studySetIds:string[]}) =>
+    invoke<{ deletedDocumentIds: string[]; deletedStudySetIds: string[]; failedCount: number; firstFailure?: string | null }>("empty_trash",{selection}),
+  restoreTrash: (selection: {documentIds:string[];studySetIds:string[]}) =>
+    invoke<number>("restore_trash",{selection}),
 
   listFolders: () => invoke<CategoryFolder[]>("list_folders"),
   createFolder: (name: string, parentId?: string | null) =>
@@ -285,6 +289,7 @@ export const api = {
     colorIndex: number;
     rects: CodableRect[];
     kind?: Excerpt["kind"];
+    textGeometryAnchor?: Excerpt["textGeometryAnchor"];
     mediaRange?: MediaTimeRange | null;
     imagePngBase64?: string | null;
     autoAddToMindMap?: boolean;
@@ -366,6 +371,8 @@ export const api = {
     invoke<ReviewSchedulePreview[]>("preview_flashcard_ratings", { cardId }),
   rateFlashcard: (cardId: string, rating: number, durationMs?: number) =>
     invoke<ReviewSchedulePreview>("rate_flashcard", { cardId, rating, durationMs: durationMs ?? null }),
+  applyReviewBatch: (batch: {action:"star";ids:string[];starred:boolean} | {action:"remove";cards:[string,FlashcardEditSnapshot][]}) =>
+    invoke<void>("apply_review_batch",{batch}),
   deleteReviewCard: (cardId:string,expected:FlashcardEditSnapshot) => invoke<void>("delete_review_card",{cardId,expected}),
   setFlashcardDueDate: (cardId: string, dueDate: number) =>
     invoke<Flashcard>("set_flashcard_due_date", { cardId, dueDate }),
@@ -388,6 +395,8 @@ export const api = {
       versionId: string;
       currentDigest: string;
       targetDigest: string;
+      missingStudy: boolean;
+      missingDocument: boolean;
       excerptDelta: number;
       flashcardDelta: number;
       workbookChanged: boolean;
@@ -412,7 +421,7 @@ export const api = {
   inspectBackupWithDigest: (bundlePath: string) => invoke<{ manifest: BackupManifest; packageDigest: string }>("inspect_backup_with_digest", { bundlePath }),
   restoreBackupIfPackage: (bundlePath: string, targetDir: string, expectedPackageDigest: string) =>
     invoke<string>("restore_backup_if_package", { bundlePath, targetDir, expectedPackageDigest }),
-  listBackups: () => invoke<{ path: string; manifest: BackupManifest }[]>("list_backups"),
+  listBackups: () => invoke<{ path: string; manifest: BackupManifest | null; error?: string }[]>("list_backups"),
   getBackupSchedule: () => invoke<BackupScheduleConfig>("get_backup_schedule"),
   saveBackupSchedule: (config: BackupScheduleConfig) =>
     invoke<BackupScheduleConfig>("save_backup_schedule", { config }),

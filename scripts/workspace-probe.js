@@ -170,6 +170,15 @@ export async function probeWorkspace(store, dispatch, api, endpoint) {
     await wait(()=>query('[data-control-id="history.restore"]:enabled'),"saved version preview");
     check((await api.listVersions()).some(v=>v.ownerKind==="document"),"Missing document snapshot");
     report.steps.push("shelf progress and document version preview");
+    await command("app.open",{documentId:other.id,page:"1"});
+    query('.doc-icon.ar-menu-trigger [data-reader-glyph="ellipsis"]').closest("button").click();
+    (await wait(()=>query('[data-control-id="document.history"]'),"document history action")).click();
+    await wait(()=>query('.av-history[data-ready=true]'),"history opens for current document");
+    check(query('[data-control-id="history.notebooks"] [aria-pressed=true]')?.title===other.title,
+      "Version browser selected a different notebook");
+    query(".av-history > header button").click();
+    await wait(()=>query('.doc-ws')?.dataset.activeDocument===other.id,"return to originating document");
+    report.steps.push("document history opens and returns to correct owner");
     await scene("study-excerpt-bar");
     check(query(".ar-excerpt-hud blockquote")?.textContent,"No bound excerpt");
     const marker=await wait(()=>query(".ar-highlight-current"),"current excerpt");
@@ -323,6 +332,24 @@ export async function probeWorkspace(store, dispatch, api, endpoint) {
     await command("mind.undo");
     await wait(async()=>await locateParent()===parent.id,"restore original hierarchy");
     report.steps.push("node drag, undo and redo");
+    await command("mind.select",{topic:from.id});
+    query('.study-toolbar button[aria-label="卡片"],.study-toolbar button[aria-label="Cards"]').click();
+    const body=await wait(()=>query('.study-rich-card .study-card-prose[aria-label="编辑正文"],.study-rich-card .study-card-prose[aria-label="Edit body"]'),"card body");
+    body.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));
+    const draft=await wait(()=>query('.study-rich-card textarea[aria-label="摘录正文"],.study-rich-card textarea[aria-label="Card body"]'),"card draft");
+    setValue.call(draft,"Unsaved draft probe");
+    draft.dispatchEvent(new InputEvent("input",{bubbles:true,data:draft.value,inputType:"insertText"}));
+    (await wait(()=>query(".study-card-save button:nth-child(2)"),"keep draft")).click();
+    await wait(()=>!draft.isConnected,"card dismissal");
+    query('.study-toolbar button[aria-label="文库"],.study-toolbar button[aria-label="Library"]').click();
+    const retained=await wait(()=>query(".study-rich-card .study-card-save"),"reopen retained card on departure");
+    check(data().route.studySetId===studySetId && query(".study-rich-card").textContent.includes("Unsaved draft probe"),
+      "Leaving the study lost the parked draft");
+    retained.querySelector("button:last-child").click();
+    await wait(()=>!retained.isConnected,"explicit discard");
+    query(".study-card-close").click();
+    await wait(()=>!query(".study-rich-card"),"close clean card");
+    report.steps.push("parked card blocks departure and reopens its draft");
     await command("app.open",{review:studySetId});
     const stats=()=>invoke("get_review_stats",{studySetId});
     const previous=await stats();
@@ -334,6 +361,43 @@ export async function probeWorkspace(store, dispatch, api, endpoint) {
     await wait(async()=> (await stats()).totalReviews===previous.totalReviews+1,"one log entry");
     check((await stats()).reviewedToday===previous.reviewedToday+1,"Today count is stale");
     report.steps.push("review");
+    query('[data-review-anchor="stats"]').click();
+    (await wait(()=>query(".rv-expand-stats"),"review statistics")).click();
+    await wait(()=>query(".rv-view-switcher"),"full review views");
+    const browserTab=[...document.querySelectorAll('.rv-view-switcher [role=tab]')].find(el=>["卡片浏览","Card browser"].includes(el.textContent.trim()));
+    check(browserTab,"Card browser tab missing");
+    browserTab.click();
+    const searchCards=await wait(()=>query('.rv-browser-controls > input'),"card browser");
+    const controls=[...document.querySelectorAll('.rv-browser-controls input[type=checkbox]')];
+    controls.at(-1).click();
+    const allCards=await wait(()=>query(".rv-browser-batch button:enabled"),"select all cards");
+    allCards.click();
+    const selection=()=>JSON.parse(query(".rv-browser-batch").dataset.reviewBatchIds).sort();
+    const initialIDs=await wait(()=>selection().length>1 && selection(),"selected review IDs");
+    const filterCards=value=>{
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(searchCards,value);
+      searchCards.dispatchEvent(new InputEvent("input",{bubbles:true,data:value,inputType:"insertText"}));
+    };
+    filterCards("FSRS");
+    const keptIDs=await wait(()=>selection().length>0 && selection().length<initialIDs.length && selection(),"narrow the selected cards");
+    filterCards("");
+    await wait(()=>!query(".rv-browser-batch button").disabled && document.querySelectorAll(".rv-browser-line").length>keptIDs.length,"restore full card list");
+    check(JSON.stringify(keptIDs)===JSON.stringify(selection()),"Clearing search restored excluded selections");
+    for(const row of document.querySelectorAll("[data-review-browser-card]")){
+      check(row.querySelector("input").checked===keptIDs.includes(row.dataset.reviewBrowserCard),"Checkbox and batch targets differ");
+    }
+    report.steps.push("review select all and prune after search");
+    allCards.click();
+    await wait(()=>selection().length===initialIDs.length,"reselect review cards");
+    const batchButtons=query(".rv-browser-batch").querySelectorAll("button");
+    const star= !batchButtons[2].disabled;
+    batchButtons[star?2:3].click();
+    await wait(async()=>{
+      const saved=(await api.listFlashcards(studySetId,false)).filter(c=>initialIDs.includes(c.id));
+      return saved.length===initialIDs.length && saved.every(c=>c.isStarred===star);
+    },"batch stars committed");
+    await wait(()=>!batchButtons[star?3:2].disabled,"batch star UI settled");
+    report.steps.push("batch star writeback");
     await scene("library-filter");
     const menu=query('[role="menu"][data-library-menu="library-filter"]');
     const box=menu.getBoundingClientRect();
@@ -359,6 +423,32 @@ export async function probeWorkspace(store, dispatch, api, endpoint) {
     await sleep(100);
     check(!data().showOmniSearch,"Search did not close");
     report.steps.push("Latin and Chinese search, dismissal");
+    const trashDoc=await api.createBlankNotebook("Trash test","grid",1,null);
+    const trashStudy=await api.createStudySet("Trash test",[trashDoc.id],null);
+    await api.deleteStudySet(trashStudy.id);
+    await api.deleteDocument(trashDoc.id);
+    await data().refreshLibrary();
+    await command("app.open",{section:"trash"});
+    const trashRows=()=>[...document.querySelectorAll(".al-study-table .al-card-open")];
+    await wait(()=>trashRows().length===2,"trash document and study");
+    for(const row of trashRows()) row.click();
+    const restoreSelected=await wait(()=>query('[data-control-id="library.trash.restoreSelected"]:enabled'),"restore selection");
+    await wait(()=>trashRows().every(row=>row.getAttribute("aria-pressed")==="true"),"mixed selection");
+    restoreSelected.click();
+    await wait(()=>query(".al-empty"),"empty trash after restore");
+    check((await api.listDocuments()).some(d=>d.id===trashDoc.id) &&
+      (await api.listStudySets()).some(s=>s.id===trashStudy.id),"Restore failed");
+    report.steps.push("mixed trash selection and restore");
+    const parentFolder=await api.createFolder("Parent",null);
+    const childFolder=await api.createFolder("Child",parentFolder.id);
+    await data().refreshLibrary();
+    await command("app.open",{section:"documents"});
+    data().setActiveFolderId(childFolder.id);
+    await wait(()=>query(".al-scroll")?.dataset.libraryFolder===childFolder.id,"nested folder");
+    await api.deleteFolder(childFolder.id);
+    await data().refreshLibrary();
+    await wait(()=>query(".al-scroll")?.dataset.libraryFolder===parentFolder.id,"return to surviving parent");
+    report.steps.push("deleting current folder returns to parent");
     check(report.input.handlerP95Ms<8,"Input handler budget exceeded");
     check(frames>0 && !blank,"Missing PDF paint coverage");
     report.complete=true;

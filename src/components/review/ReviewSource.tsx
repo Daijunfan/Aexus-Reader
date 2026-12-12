@@ -71,7 +71,7 @@ function BookSource({ doc, page, zoom, excerpt, card, navigate, t, revision }: {
   const chapter = epub?.data?.chapters[page];
   const source = chapter?.html || chapter?.plainText || text?.data;
   if (error || source === undefined) return <p>{error ?? (epub?.data ? t("章节不存在","Chapter unavailable") : t("正在载入原文…","Loading source…"))}</p>;
-  return <div className="rv-source-text" ref={article}><ReaderArticle source={source} markdown={doc.format === "markdown"} fontSize={12 * zoom} lineHeight={1.55} chapters={epub?.data?.chapters} index={page}
+  return <div className="rv-source-text" ref={article}><ReaderArticle source={source} markdown={doc.format === "markdown"} plainText={doc.format==="markdown"&&/\.txt$/i.test(doc.filePath)} fontSize={12 * zoom} lineHeight={1.55} chapters={epub?.data?.chapters} index={page}
     onNavigate={(index,id) => { if(index === page){if(id)jump(id);return;} anchor.current = id; navigate(index); }} /></div>;
 }
 

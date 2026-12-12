@@ -18,9 +18,9 @@ export function reviewStateNames(t: Translate) {
   return [t("新卡片","New"),t("学习中","Learning"),t("复习中","Review"),t("重学中","Relearning")];
 }
 
-export function ReviewRows({cards, current, rowHeight, className, selected, empty, children}: {
+export function ReviewRows({cards, current, rowHeight, className, center=false, empty, children}: {
   cards: Flashcard[]; current?:Flashcard; rowHeight:number; className:string;
-  selected?:ReadonlySet<string>; empty: ReactNode; children:(card:Flashcard)=>ReactNode;
+  center?:boolean; empty: ReactNode; children:(card:Flashcard)=>ReactNode;
 }) {
   const list = useRef<HTMLDivElement>(null);
   const [range, setRange] = useState({ start: 0, end: 0 });
@@ -42,16 +42,15 @@ export function ReviewRows({cards, current, rowHeight, className, selected, empt
     const port = list.current!;
     if (index < 0) return;
     const y = index * rowHeight;
-    if (selected && y >= port.scrollTop && y + rowHeight <= port.scrollTop + port.clientHeight) return;
+    if (!center && y >= port.scrollTop && y + rowHeight <= port.scrollTop + port.clientHeight) return;
     port.scrollTo({top:y+(rowHeight-port.clientHeight)/2,
-      behavior:selected || matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"});
-  }, [index, current?.id, rowHeight]);
+      behavior:!center || matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"});
+  }, [index, current?.id, rowHeight, center]);
   const first = Math.min(range.start, Math.max(0,cards.length-(range.end-range.start)));
   const indices = new Set<number>();
   for (let i=first; i<Math.min(range.end,cards.length); i++) indices.add(i);
-  // Keep selected controls mounted for keyboard focus and native selection receipts.
+  // The active card retains keyboard focus when it scrolls off screen.
   if (index >= 0) indices.add(index);
-  if (selected?.size) cards.forEach((card,i)=>{ if (selected.has(card.id)) indices.add(i); });
   return <div className={className} ref={list}>{!cards.length ? empty :
     <div style={{position:"relative",height:cards.length*rowHeight}}>
       {[...indices].sort((a,b)=>a-b).map(i=><div key={cards[i].id} style={{position:"absolute",insetInline:0,top:i*rowHeight,height:rowHeight}}>
@@ -63,7 +62,7 @@ export function ReviewRows({cards, current, rowHeight, className, selected, empt
 
 const QueueRows = memo(function QueueRows({ cards, current, select, busy, t }: QueueProps) {
   const states = reviewStateNames(t);
-  return <ReviewRows cards={cards} current={current} rowHeight={44} className="rv-queue-list"
+  return <ReviewRows cards={cards} current={current} rowHeight={44} center className="rv-queue-list"
     empty={<div className="rv-empty"><Check size={18}/>{t("当前队列为空","Empty queue")}</div>}>
     {c =>
         <button key={c.id} type="button" className="rv-queue-item" disabled={busy} aria-pressed={c===current}

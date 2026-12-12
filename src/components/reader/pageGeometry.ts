@@ -1,4 +1,5 @@
-import type { CodablePoint, CodableRect, PdfTextSpan } from "../../types/aexus";
+import type { CodablePoint, CodableRect, Excerpt, PdfTextSpan } from "../../types/aexus";
+import { captureQuoteStart, quoteStart } from "./epubTextAnchor";
 
 export const unit = (value: number) => Math.max(0, Math.min(1, value));
 export function atPointer(x: number, y: number, box: DOMRect): CodablePoint {
@@ -31,7 +32,7 @@ export function selectionIn(surface: HTMLElement) {
   if (!surface.contains(range.startContainer) || !surface.contains(range.endContainer)) return null;
   const rects = rangeGeometry(surface,range);
   const text = selection.toString().trim();
-  return text && rects.length ? { text, rects } : null;
+  return text && rects.length ? { text, rects, textGeometryAnchor:captureQuoteStart(surface,range) } : null;
 }
 export function cropPage(img: HTMLImageElement, rect: CodableRect, outline?: CodablePoint[]) {
   const width = rect.width * img.naturalWidth, height = rect.height * img.naturalHeight;
@@ -76,9 +77,11 @@ function rangeGeometry(surface:HTMLElement,range:Range){
   return rects;
 }
 
-// Resolve reflowable quotes against their text, using their saved position to disambiguate repeats.
-export function projectQuotes(surface:HTMLElement, quotes:{id:string;text:string;rects:CodableRect[]}[]){
-  const article=surface.querySelector("article,.ar-pdf-text");
+// Remember the matched text offset while this excerpt is mounted. A later reflow
+// can place another occurrence closer to its original coordinates.
+const quoteOffsets=new WeakMap<object,number>();
+export function projectQuotes(surface:HTMLElement, quotes:Pick<Excerpt,"id"|"text"|"rects"|"textGeometryAnchor">[]){
+  const article=surface.querySelector<HTMLElement>("article,.ar-pdf-text");
   const result=new Map<string,CodableRect[]>();
   if(!article || !quotes.length)return result;
   const walker=document.createTreeWalker(article,NodeFilter.SHOW_TEXT);
@@ -91,20 +94,30 @@ export function projectQuotes(surface:HTMLElement, quotes:{id:string;text:string
     for(let i=0;i<node.length;i++)if(!/\s/.test(node.data[i])){text+=node.data[i];offsets.push(i);}
     if(offsets.length)segments.push({node,start,end:text.length,offsets});
   }
+  const box=surface.getBoundingClientRect();
+  if(!box.width||!box.height)return result;
   for(const quote of quotes){
     const needle=quote.text.replace(/\s/g,"");
     if(!needle)continue;
-    let closest=Infinity;
-    for(let i=text.indexOf(needle);i>=0;i=text.indexOf(needle,i+needle.length)){
+    const marker=quoteStart(article,quote.textGeometryAnchor);
+    const segment=marker&&segments.find(s=>s.node===marker.node);
+    const character=marker&&segment?segment.offsets.indexOf(marker.offset):-1;
+    const known=segment&&character>=0?segment.start+character:quoteOffsets.get(quote);
+    const pinned=known!==undefined&&text.startsWith(needle,known)?known:undefined;
+    const saved=quote.rects[0];
+    let closest=Infinity,best:Range|undefined;
+    for(let i=pinned??text.indexOf(needle);i>=0;i=text.indexOf(needle,i+needle.length)){
       const first=segments.find(s=>i>=s.start && i<s.end);
       const end=i+needle.length-1,last=segments.find(s=>end>=s.start && end<s.end);
       if(!first||!last)continue;
       const range=document.createRange();range.setStart(first.node,first.offsets[i-first.start]);range.setEnd(last.node,last.offsets[end-last.start]+1);
-      const rects=rangeGeometry(surface,range);if(!rects.length)continue;
-      const distance=Math.abs(rects[0].y-(quote.rects[0]?.y??0));
-      if(distance<closest){closest=distance;result.set(quote.id,rects);}
-      if(distance<.001)break;
+      const rect=range.getClientRects()[0];if(!rect)continue;
+      // Facing pages share baselines. Compare both axes before committing a match.
+      const distance=saved?Math.hypot(rect.left-box.left-saved.x*box.width,rect.top-box.top-saved.y*box.height):0;
+      if(distance<closest){closest=distance;best=range;quoteOffsets.set(quote,i);}
+      if(pinned!==undefined||distance<.5)break;
     }
+    if(best){const rects=rangeGeometry(surface,best);if(rects.length)result.set(quote.id,rects);}
   }
   return result;
 }

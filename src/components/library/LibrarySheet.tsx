@@ -25,7 +25,14 @@ export type SheetRequest =
   | { type: "tags"; entry: Entry }
   | { type: "attach"; entry: Entry }
   | { type: "move"; entries: Entry[] }
-  | { type: "trash" | "purge"; entries: Entry[]; emptyTrash?: boolean };
+  | { type: "trash" | "purge"; entries: Entry[]; fromTrash?: boolean };
+
+export function trashSelection(entries:Entry[]) {
+  return {
+    documentIds:entries.filter(e=>e.kind==="document").map(e=>e.id),
+    studySetIds:entries.filter(e=>e.kind==="study").map(e=>e.id),
+  };
+}
 
 function saveStudyDocumentChoices(studyID: string, choices: Record<string, boolean>) {
   const remaining = new Map(Object.entries(choices));
@@ -98,10 +105,10 @@ function LibraryForm({ request, close, completed }: {
     try {
       if (request.type === "newTag") await api.createLibraryCategory(name.trim(),request.parentName);
       if ("entries" in request) {
-        if (request.type === "purge" && request.emptyTrash) {
+        if (request.type === "purge" && request.fromTrash) {
           // Match Swift AexusDatabase.swift:1642 & LibraryStoreExtensions.swift:653:
           // verify is_trashed inside the write transaction and continue past individual virtual-PDF reference failures.
-          const res = await api.emptyTrash();
+          const res = await api.emptyTrash(trashSelection(request.entries));
           await refreshLibrary();
           if (res.failedCount > 0) {
             const deletedCount = res.deletedDocumentIds.length + res.deletedStudySetIds.length;
@@ -129,7 +136,10 @@ function LibraryForm({ request, close, completed }: {
   return <LibraryDialog title={title} close={close} locked={busy}><form data-control-id={request.type === "newTag" ? "library.category.create" : undefined} data-library-sheet={JSON.stringify(request)} onSubmit={submit}>
     {request.type === "newTag" && <p>{request.parentName ? t("所属分类","Parent category")+" · "+request.parentName : t("分类根目录","Category root")}</p>}
     {needsName && <label>{t("名称","Name")}<input data-control-id="library.category.create.name" autoFocus required value={name} onChange={e => setName(e.target.value)}/></label>}
-    {(request.type === "purge" || request.type === "trash") && <p>{request.entries.map(e => e.kind === "folder" ? folders.find(f => f.id === e.id)?.name : (e.kind === "document" ? documents : studySets).find(x => x.id === e.id)?.title).filter(Boolean).join("、")}</p>}
+    {request.type==="purge" && <p>{request.entries.every(e=>e.kind==="folder")
+      ? t("其中的文档、学习集和子文件夹将移至上一级。","Documents, study sets and subfolders will move to the parent folder.")
+      : t("永久删除后无法从回收站恢复。","Permanently deleted items cannot be recovered from Trash.")}</p>}
+    {(request.type === "purge" || request.type === "trash") && <p className="al-affected-items">{request.entries.map(e => e.kind === "folder" ? folders.find(f => f.id === e.id)?.name : (e.kind === "document" ? documents : studySets).find(x => x.id === e.id)?.title).filter(Boolean).join("、")}</p>}
     {request.type === "info" && <div className="al-info">
       <h3>{entity?.title ?? folder?.name}</h3>
       {study && <div>{study.documentIDs.map(id => <p key={id}>{documents.find(d => d.id === id)?.title ?? id}</p>)}</div>}

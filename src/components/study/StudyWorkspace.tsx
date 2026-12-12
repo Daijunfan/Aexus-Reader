@@ -1,4 +1,6 @@
-import { useAutomaticVersions } from "../../store/useAutomaticVersions";
+import { leaveNotebookFor, useNotebookSession } from "../../store/useNotebookSession";
+import { flushReaderPositions } from "../reader/readerPersistence";
+import { pendingStudyCard } from "./StudyCardModel";
 import { StudyDocumentList } from "./StudyDocumentList";
 import { StudyNavigatorSidebar } from "./StudyNavigatorSidebar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -99,7 +101,7 @@ export function StudyWorkspace(props: Props) {
 function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }) {
   const t = useText();
   const route = useAexusStore(state => state.route);
-  const { documents, studySets, folders, settings, setSetting, setRoute, refreshLibrary, platform, setShowOmniSearch, showToast, setShowShortcuts, theme } = useAexusFields("documents", "studySets", "folders", "settings", "setSetting", "setRoute", "refreshLibrary", "platform", "setShowOmniSearch", "showToast", "setShowShortcuts", "theme");
+  const { documents, studySets, folders, settings, setSetting, refreshLibrary, platform, setShowOmniSearch, showToast, setShowShortcuts, theme } = useAexusFields("documents", "studySets", "folders", "settings", "setSetting", "refreshLibrary", "platform", "setShowOmniSearch", "showToast", "setShowShortcuts", "theme");
   const mind = useRef<MindMapWorkspaceHandle>(null);
   const moreTrigger=useRef<HTMLButtonElement>(null);
   const [historyState,setHistoryState]=useState({canUndo:false,canRedo:false});
@@ -242,16 +244,36 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
     // folder and library statistic after each tab, split or toolbar change.
     if (useAexusStore.getState().dbPath === db && !adoptCommittedStudy(receipt, db)) await refreshLibrary();
   });
-  const commitStudy = () => mind.current ? mind.current.flush() : studySession(study.id).flush();
-  useAutomaticVersions("study",study.id,commitStudy);
+  const commitStudy = async () => {
+    if (mind.current) return mind.current.flush();
+    // A document-only study may never have mounted a map.
+    const session = studySession(study.id);
+    const snapshot = session.snapshot();
+    return !snapshot.book && !snapshot.dirty && !snapshot.conflict && !snapshot.blocked || session.flush();
+  };
+  useNotebookSession("study",study.id,async idle => {
+    const draft = pendingStudyCard(study.id);
+    if (draft !== undefined) {
+      if (!idle) {
+        if (immersive) await setSetting("reader.immersive","false");
+        if (useAexusStore.getState().route!==route) return false;
+        if (!cards || cardTarget!==draft) {
+          setCardRequest(undefined);
+          setCardTarget(draft);
+          showCards(true);
+        }
+      }
+      return false;
+    }
+    await flushReaderPositions();
+    return await commitStudy() && pendingStudyCard(study.id) === undefined;
+  });
   const flush = async () => {
     const ok = await commitStudy();
     if (!ok) showToast(t("请先处理脑图中未保存的更改", "Resolve the unsaved map changes first"));
     return ok;
   };
-  const routeAway = async (destination: Parameters<typeof setRoute>[0]) => {
-    try { if (await flush()) setRoute(destination); } catch (err) { report(err); }
-  };
+  const routeAway = (destination: Parameters<typeof leaveNotebookFor>[0]) => leaveNotebookFor(destination, route);
   const readerEditPending = (reference = false) => {
     const pane = reference ? ".study-reference" : ".study-primary";
     const pending = stage.current?.querySelector(pane + ' [data-reader-pending-edit="true"]');
@@ -426,6 +448,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   };
   const swap = () => void setSplit(orientation === "leftMapRightDoc" ? "leftDocRightMap" : orientation === "leftDocRightMap" ? "leftMapRightDoc" : orientation === "topMapBottomDoc" ? "topDocBottomMap" : "topMapBottomDoc").catch(report);
   const saveRatio = (value: number) => {
+    if(horizontal&&minimumMapWidth)setMinimumMapWidth(0);
     if (Math.abs(value - ratio) <= .000001) return;
     setRatio(value);
     void persist({splitRatio:value}).catch(report);
@@ -862,7 +885,9 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   const mapStyle: CSSProperties = {display:hasMap ? undefined : "none", order:mapFirst?0:2};
   const docStyle: CSSProperties = {display:hasDoc ? undefined : "none", order:mapFirst?2:0};
   const minPane = "min(220px, calc((100% - "+dividerThickness+"px) / 2))";
-  const mapMin = horizontal && minimumMapWidth ? "clamp("+minPane+", calc(100% - "+(220+dividerThickness)+"px), "+minimumMapWidth+"px)" : minPane;
+  const mapMin = horizontal && minimumMapWidth
+    ? "max("+minPane+",var(--study-map-min,min(calc(100% - min(300px,45%) - "+dividerThickness+"px),"+minimumMapWidth+"px)))"
+    : minPane;
   const gridTrack = "minmax("+(mapFirst?mapMin:minPane)+", var(--study-first, "+ratio+"fr)) "+dividerThickness+"px minmax("+(mapFirst?minPane:mapMin)+", var(--study-second, "+(1-ratio)+"fr))";
   const exportMenuItems = ([
     ["pdf","带批注 PDF (.pdf)","Annotated PDF (.pdf)","singleDocument"],

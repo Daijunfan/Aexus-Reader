@@ -101,3 +101,22 @@ fn failed_creation_removes_only_the_new_notebook_and_large_sources_keep_every_pa
     assert!(std::path::Path::new(&notebook.file_path).is_file());
     Ok(())
 }
+
+#[test]
+fn detaching_or_purging_a_tab_clears_the_pair_and_keeps_versions_restorable() -> Result<()> {
+    use crate::versions::{preview_version_restore, save_study_version};
+    let (db, study, pair) = fixture()?;
+    let bound = db.bind_attached_notebook(&study.id, &pair, None, None)?;
+    let change = StudyDocumentSelectionChange {
+        document_id: pair.notebook_document_id.clone(), selected: false,
+    };
+    let detached = db.apply_study_document_selection(&study.id, &[change])?;
+    assert!(detached.attached_notebooks.is_none());
+    db.upsert_study_set(&bound)?;
+    db.delete_document(&pair.source_document_id, false)?;
+    db.empty_trash_partial()?;
+    assert!(db.get_study_set(&study.id)?.unwrap().attached_notebooks.is_none());
+    let saved = save_study_version(&db, &study.id, "manual", "")?;
+    assert_eq!(preview_version_restore(&db, &saved.id)?.summary, "与当前版本一致");
+    Ok(())
+}

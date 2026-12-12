@@ -17,6 +17,13 @@ pub async fn patch_flashcard_text(
 }
 
 #[tauri::command]
+pub async fn apply_review_batch(
+    state: State<'_, AppState>, batch: aexus_core::db::ReviewBatch,
+) -> CmdResult<()> {
+    db_work(state, move |db| db.apply_review_batch(&batch).map_err(map_err)).await
+}
+
+#[tauri::command]
 pub async fn delete_review_card(
     state: State<'_, AppState>, card_id: String, expected: serde_json::Map<String,serde_json::Value>,
 ) -> CmdResult<()> {

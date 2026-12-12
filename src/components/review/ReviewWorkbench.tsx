@@ -44,8 +44,8 @@ export function ReviewWorkbench({opt,patch,cards,all,card,studyId,scopedStats,se
   if(opt.tab==="deckHome")return <ReviewDeckHome cards={all} logs={logs} studyId={studyId} t={t} {...deckControls}/>;
   const selected = new Set(opt.selectedCardIDs);
   const visibleSelected = selected.size ? cards.filter(c => selected.has(c.id)).map(c => c.id) : [];
-  const openRowMenu = (c: Flashcard) => {
-    if (!canUseNativeContextMenu()) return;
+  const openRowMenu = (c: Flashcard, row: HTMLElement) => {
+    if (deckControls.busy || !canUseNativeContextMenu()) return;
     void showNativeContextMenu([
       { kind: "item", id: "review", label: t("立即复习", "Review Now") },
       { kind: "item", id: "edit", label: t("编辑卡片…", "Edit Card…") },
@@ -56,7 +56,7 @@ export function ReviewWorkbench({opt,patch,cards,all,card,studyId,scopedStats,se
       { kind: "separator" },
       { kind: "item", id: "delete", label: t("从复习移除", "Remove from Review") },
     ], null).then(res => {
-      if (!res.handled || !res.selectedId) return;
+      if (!res.handled || !res.selectedId || !row.isConnected) return;
       if (res.selectedId === "review") onReviewNow?.(c);
       else if (res.selectedId === "edit") onEdit(c);
       else if (res.selectedId === "star") void onBatchStar?.([c.id], !c.isStarred);
@@ -91,24 +91,25 @@ export function ReviewWorkbench({opt,patch,cards,all,card,studyId,scopedStats,se
       <label><input type="checkbox" checked={opt.starredOnly} onChange={e=>patch({starredOnly:e.target.checked})}/>{t("星标","Starred")}</label>
       <label><input type="checkbox" checked={opt.compact} onChange={e=>patch({compact:e.target.checked})}/>{t("单行","Compact")}</label>
       <label><input type="checkbox" checked={opt.multiSelect} onChange={e=>patch({multiSelect:e.target.checked,selectedCardIDs:[]})}/>{t("多选","Multi-select")}</label></div>
-    {opt.multiSelect&&<div className="rv-browser-batch">
-      <small>{t("已选","Selected")} {visibleSelected.length}</small>
-      <button type="button" onClick={()=>patch({selectedCardIDs:visibleSelected.length===cards.length?[]:cards.map(c=>c.id)})}>{visibleSelected.length===cards.length&&cards.length>0?t("取消全选","Deselect all"):t("全选当前结果","Select all")}</button>
-      <button type="button" disabled={!visibleSelected.length||deckControls.busy} onClick={()=>void onBatchStar?.(visibleSelected,true)}><Star size={12}/>{t("星标","Star")}</button>
-      <button type="button" disabled={!visibleSelected.length||deckControls.busy} onClick={()=>void onBatchStar?.(visibleSelected,false)}>{t("取消星标","Unstar")}</button>
+    {opt.multiSelect&&<div className="rv-browser-batch" data-review-batch-ids={JSON.stringify(visibleSelected)}>
+      <small>{t("已选","Selected")} {visibleSelected.length} / {cards.length}</small>
+      <button type="button" disabled={visibleSelected.length===cards.length} onClick={()=>patch({selectedCardIDs:cards.map(c=>c.id)})}>{t("全选当前结果","Select all")}</button>
+      <button type="button" disabled={!visibleSelected.length} onClick={()=>patch({selectedCardIDs:[]})}>{t("取消选择","Deselect all")}</button>
+      <button type="button" disabled={deckControls.busy||!cards.some(c=>selected.has(c.id)&&!c.isStarred)} onClick={()=>void onBatchStar?.(visibleSelected,true)}><Star size={12}/>{t("星标","Star")}</button>
+      <button type="button" disabled={deckControls.busy||!cards.some(c=>selected.has(c.id)&&c.isStarred)} onClick={()=>void onBatchStar?.(visibleSelected,false)}>{t("取消星标","Unstar")}</button>
       <button type="button" className="rv-danger-btn" disabled={!visibleSelected.length||deckControls.busy} onClick={()=>void onBatchDelete?.(visibleSelected)}><Trash2 size={12}/>{t("移除","Remove")}</button>
     </div>}
     <div className="rv-browser-columns">
       <span>{t("正面（问题）","Question")}</span><span>{t("卡片组","Deck")}</span>
       <span>{t("题型","Type")}</span><span>{t("状态","State")}</span><span>{t("下次复习","Next review")}</span>
     </div>
-    <ReviewRows cards={cards} current={card} selected={selected} rowHeight={opt.compact?36:72} className="rv-browser-list"
+    <ReviewRows cards={cards} current={card} rowHeight={opt.compact?36:72} className="rv-browser-list"
       empty={<p>{t("没有符合筛选条件的卡片","No cards match these filters")}</p>}>
       {c=>{
         const title = c.frontTitle || c.frontPrompt || t("未命名卡片","Untitled");
         const prompt = opt.compact ? "" : splitClozes(c.clozeMarkup || c.frontPrompt).map(p=>p.group===undefined?p.text:"["+(p.hint||"…")+"]").join("");
         const pressed = opt.multiSelect ? selected.has(c.id) : c.id===card?.id;
-        return <div data-review-browser-card={c.id} className="rv-browser-line" onContextMenu={e=>{e.preventDefault();openRowMenu(c);}}>
+        return <div data-review-browser-card={c.id} className="rv-browser-line" onContextMenu={e=>{e.preventDefault();openRowMenu(c,e.currentTarget);}}>
           {opt.multiSelect&&<input type="checkbox" aria-label={t("选中卡片 ","Select card ")+title} checked={pressed} onChange={()=>choose(c)}/>}
           <button aria-pressed={pressed} onClick={()=>choose(c)}>
             <span><strong><i style={{background:(HIGHLIGHT_PALETTE[c.colorIndex]??HIGHLIGHT_PALETTE[0]).cardHeader}}/>{title}{c.isStarred && " ★"}</strong>

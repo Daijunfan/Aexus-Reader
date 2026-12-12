@@ -48,6 +48,7 @@ impl Fixture {
                 is_normalized: true,
             }],
             kind: Some(ExcerptKind::RectImage),
+            text_geometry_anchor: None,
             media_range: None,
             auto_add_to_mind_map: Some(true),
             image_png_base64: Some(image_png_base64),
@@ -79,6 +80,28 @@ fn png_data_url() -> Result<String> {
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()),
     ))
+}
+
+#[test]
+fn text_capture_keeps_the_selected_occurrence_across_reload_and_recolor() -> Result<()> {
+    let db = AexusDatabase::open_in_memory()?;
+    let book = AexusDocument::new("Book", "/book.epub", DocumentFormat::Epub, 1, 0);
+    db.upsert_document(&book)?;
+    let anchor = serde_json::json!({
+        "schemaVersion": 1, "sectionIndex": 0, "utf16Length": 9, "sourceTextDigest": "chapter",
+        "points": [{"utf16Offset": 6, "dxInLineHeights": 0.0, "dyInLineHeights": 0.0}],
+        "rectCorners": []
+    });
+    let input = serde_json::from_value(serde_json::json!({
+        "studySetId": "", "documentId": book.id, "pageIndex": 0, "text": "abc",
+        "kind": "text", "colorIndex": 1, "rects": [], "textGeometryAnchor": anchor
+    }))?;
+    let mut quote = create_excerpt(&db, input)?.excerpt;
+    quote.color_index = 2;
+    db.save_excerpt_changes(&quote, None)?;
+    let saved = db.get_excerpt(&quote.id)?.unwrap();
+    assert_eq!(serde_json::to_value(saved.text_geometry_anchor)?, anchor);
+    Ok(())
 }
 
 #[test]

@@ -45,11 +45,13 @@ pub async fn inspect_backup_with_digest<R:Runtime>(window:WebviewWindow<R>,bundl
 }
 
 #[tauri::command]
-pub async fn restore_backup_if_package<R:Runtime>(window:WebviewWindow<R>,bundle_path:PathBuf,target_dir:PathBuf,expected_package_digest:String)->Result<String,String>{
+pub async fn restore_backup_if_package<R:Runtime>(window:WebviewWindow<R>, restored:State<'_,crate::commands::backup::RestoredLibrary>,
+    bundle_path:PathBuf,target_dir:PathBuf,expected_package_digest:String)->Result<String,String>{
     require_workspace(&window)?;
     if expected_package_digest.len()!=64 || !expected_package_digest.bytes().all(|b|b.is_ascii_hexdigit()){return Err("备份摘要无效".into());}
-    core_task(move || aexus_core::backup::restore_backup_to_directory_if_package(&bundle_path,&target_dir,Some(&expected_package_digest))
-        .map(|p| p.to_string_lossy().into_owned())).await
+    let database=core_task(move || aexus_core::backup::restore_backup_to_directory_if_package(&bundle_path,&target_dir,Some(&expected_package_digest))).await?;
+    restored.remember(&database);
+    Ok(database.to_string_lossy().into_owned())
 }
 
 #[tauri::command]

@@ -42,6 +42,7 @@ impl AexusDatabase {
         };
         db.init_schema()?;
         db.prepare_native_library()?;
+        db.with_transaction(|conn| super::attached_notebooks::repair(conn, None))?;
         topic_index::prepare(&db)?;
         relocate::prepare(&db)?;
         db.repair_showcase_epub_title()?;

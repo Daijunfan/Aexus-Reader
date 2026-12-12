@@ -3,6 +3,7 @@ import { afterPdfPaint } from "./pdfPresentation";
 import { readMountedReaderStatus } from "./readerControlStatus";
 import { clampReaderZoom, readerPhysicalZoom as scale, readerPhysicalZoomReady } from "./readerZoom";
 import { beginContinuousJump, releaseContinuousAnchor } from "./readerContinuousViewport";
+import { epubFaces,epubLineHeight } from "./epubTextMetrics";
 import { epubViewport,scrollEpubView } from "./epubPagination";
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
@@ -138,6 +139,10 @@ function pageAtRequestedOrigin(view:LiveReader,index:number){
   const visible=visiblePdfPage(view);
   if(view.page!==index||!visible)return false;
   const {port,bounds,page}=visible;
+  if(view.display==="spread"||port.querySelector(".ar-pdf-continuous-spread")){
+    const width=Math.min(bounds.right,page.right)-Math.max(bounds.left,page.left);
+    if(width+1<Math.min(port.clientWidth,page.width))return false;
+  }
   // Page zero is the physical cover. A requested page farther down can be clamped by the actual scroll range.
   if(index===0||view.display!=="continuous")return Math.abs(port.scrollTop)<=1;
   const maximum=Math.max(0,port.scrollHeight-port.clientHeight);
@@ -185,23 +190,30 @@ function measuredPreference(view:LiveReader, key:string):string|number|boolean|n
   const article=sheet?.querySelector<HTMLElement>(".ar-reader-article");if(!article)return null;
   const style=getComputedStyle(article),points=parseFloat(style.fontSize);
   if(key==="epub-font-size")return points/view.zoom;
-  if(key==="epub-line-spacing")return parseFloat(style.lineHeight)/points;
-  if(key==="epub-margin")return parseFloat(style.paddingLeft);
+  if(key==="epub-line-spacing")return parseFloat(style.lineHeight)/(points*epubLineHeight);
+  if(key==="epub-margin")return parseFloat(view.display==="spread"?style.getPropertyValue("--ar-inline-inset"):style.paddingLeft);
   if(key==="epub-justified")return style.textAlign==="justify";
   if(key==="epub-paragraph-spacing")return parseFloat(style.getPropertyValue("--ar-paragraph-spacing"));
-  if(key==="epub-font")return style.fontFamily.replace(/["'\s]/g,"").toLowerCase();
+  if(key==="epub-font")return normalizedFamily(style.fontFamily);
   return null;
 }
+const normalizedFamily=(value:string)=>value.replace(/["'\s]/g,"").toLowerCase().replace("blinkmacsystemfont","system-ui");
 function reflects(cmd:string,saved:string,actual:ReturnType<typeof measuredPreference>){
   if(cmd==="epub-font"){
-    const fonts:Record<string,string>={system:"system-ui,sans-serif",sans:"system-ui,sans-serif",serif:"georgia,serif",rounded:"ui-rounded,system-ui,sans-serif",monospaced:"ui-monospace,monospace"};
-    return actual===fonts[saved];
+    return actual===normalizedFamily(epubFaces[saved]);
   }
   if(typeof actual==="number")return Number.isFinite(actual)&&Math.abs(actual-Number(saved))<.01;
   return actual!==null && String(actual)===saved;
 }
-type Anchor={documentID:string;page:number;x:number;y:number;zoom:number;mode:ReaderDisplay};
-const capture=(v:LiveReader):Anchor=>({documentID:v.doc.id,page:v.page,x:v.port?.scrollLeft??0,y:v.port?.scrollTop??0,zoom:scale(v),mode:v.display});
+type Anchor={documentID:string;page:number;x:number;y:number;sheetOffset?:number;zoom:number;mode:ReaderDisplay};
+function sheetOffset(port:HTMLElement,index:number){
+  const sheet=port.querySelector(".ar-page-stack")?.children.item(index);
+  return sheet?port.getBoundingClientRect().top-sheet.getBoundingClientRect().top:undefined;
+}
+function capture(v:LiveReader):Anchor{
+  const offset=v.display==="continuous"&&v.port?sheetOffset(v.port,v.page):undefined;
+  return {documentID:v.doc.id,page:v.page,x:v.port?.scrollLeft??0,y:v.port?.scrollTop??0,sheetOffset:offset,zoom:scale(v),mode:v.display};
+}
 const same=(a:Anchor,b:Anchor)=>a.documentID===b.documentID && a.page===b.page&&Math.abs(a.x-b.x)<1&&Math.abs(a.y-b.y)<1&&Math.abs(a.zoom-b.zoom)<.001&&a.mode===b.mode;
 type Trail={back:Anchor[];forward:Anchor[];last?:Anchor;restoring:boolean;owner?:()=>LiveReader;listeners:Set<()=>void>};
 const trails=new Map<string,Trail>();
@@ -249,7 +261,7 @@ export function useReaderLiveControls(view:LiveReader) {
     let lastPhase="";
     const goal:{current?:{index:number;edge:"start"|"end"|"sheet";navigation?:NonNullable<ReturnType<typeof beginContinuousJump>>}}={};
     function report(view:LiveReader){
-      if(cmd!=="scroll"&&cmd!=="viewport"&&cmd!=="page")return;
+      if(cmd!=="scroll"&&cmd!=="viewport"&&cmd!=="page"&&cmd!=="zoom")return;
       const p=view.port, index=goal.current?.index??view.page;
       const sheet=p?.querySelector<HTMLElement>('[data-reader-sheet="'+index+'"]');
       const image=sheet?.querySelector<HTMLImageElement>(".ar-reader-page>img");
@@ -259,7 +271,12 @@ export function useReaderLiveControls(view:LiveReader) {
       const detail=stage+" paperTop/height="+sheetOffset+" naturalWidth="+(image?.naturalWidth??0)+" op="+operation+" mode="+view.display+" actual="+view.page+" target="+index+" tile="+tile+" y="+Math.round(p?.scrollTop??0)+"/"+(p?p.scrollHeight-p.clientHeight:0);
       if(detail!==lastPhase){lastPhase=detail;request.reportPhase?.(detail);}
     }
-    const frame=()=>readerFrame(request.signal,deadline).catch(()=>{throw new Error("Reader command expired during "+(lastPhase||stage));});
+    function frame(view=check()){
+      // Background WebKit can suspend rAF and coalesce short timers into
+      // seconds. Use the mounted PDF's actual rendering cycle for each wait.
+      const rendered=view.doc.format==="pdf"?afterPdfPaint(view.port!,request.signal,deadline):readerFrame(request.signal,deadline);
+      return rendered.catch(()=>{throw new Error("Reader command expired during "+(lastPhase||stage));});
+    }
     let completed=false;
     function check(){
       if(!mounted.current || request.signal?.aborted || performance.now()>=deadline)throw new Error("Reader command expired or its document closed during "+(lastPhase||stage));
@@ -275,7 +292,7 @@ export function useReaderLiveControls(view:LiveReader) {
       for(;;){
         const current=check();goal.current?.navigation?.align();report(current);
         if(available(current)&&predicate(current))return current;
-        if(goal.current || stage==="initial viewport"&&(cmd==="viewport"||cmd==="page"))await contentChange(current.port!);
+        if(current.doc.format==="pdf" || stage==="initial viewport"&&(cmd==="viewport"||cmd==="page"))await contentChange(current.port!);
         else await frame();
       }
     }
@@ -391,8 +408,12 @@ export function useReaderLiveControls(view:LiveReader) {
         async function destination(predicate:(v:LiveReader)=>boolean=()=>true){
           for(;;){
             if(request.signal?.aborted||performance.now()>=deadline)throw new Error("The history destination did not become ready");
-            const next=trail.owner?.();if(next?.doc.id===target!.documentID&&available(next)&&predicate(next))return next;
-            await frame();
+            const next=trail.owner?.();
+            if(next?.doc.id!==target!.documentID || !next.port?.isConnected){
+              await readerFrame(request.signal,deadline);continue;
+            }
+            if(available(next)&&predicate(next))return next;
+            await frame(next);
           }
         }
         let dest=await destination();
@@ -400,14 +421,18 @@ export function useReaderLiveControls(view:LiveReader) {
         if(dest.display!==target.mode)await dest.setDisplay(target.mode);
         const targetZoom=clampReaderZoom(target.zoom);
         if(dest.doc.format!=="media")await dest.setZoom(targetZoom,()=>!request.signal?.aborted&&performance.now()<deadline&&trail.owner?.().doc.id===target.documentID);
-        await frame();dest=await destination(v=>v.display===target.mode&&(v.doc.format==="media"||Math.abs(scale(v)-targetZoom)<.02));
-        flushSync(()=>dest.go(index));await frame();
+        await frame(dest);dest=await destination(v=>v.display===target.mode&&(v.doc.format==="media"||Math.abs(scale(v)-targetZoom)<.02));
+        flushSync(()=>dest.go(index));await frame(dest);
         // Page state may lead the actual scroll while a far-away PDF decodes.
         // Finish that navigation before restoring the finer history offset.
         dest=await destination(v=>v.page===index &&
           (v.display!=="continuous" || v.doc.format!=="pdf" || !!presentedPdf(v)));
-        releaseContinuousAnchor(dest.port!,index);
-        dest.port!.scrollTo({left:target.x,top:target.y,behavior:"instant"});await frame();await frame();
+        // Pages above a historical location can acquire their real height between jumps.
+        const port=dest.port!,offset=sheetOffset(port,index);
+        const top=target.sheetOffset!==undefined&&offset!==undefined?port.scrollTop+target.sheetOffset-offset:target.y;
+        port.scrollTo({left:target.x,top,behavior:"instant"});
+        releaseContinuousAnchor(port,index,true);
+        await frame(dest);await frame(dest);
         const restored=await destination();
         list.pop();pushLocation(opposite,before);
         return {viewport:measure(restored),history:{back:trail.back.length,forward:trail.forward.length}};

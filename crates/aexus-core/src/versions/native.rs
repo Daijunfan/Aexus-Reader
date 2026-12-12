@@ -1,4 +1,4 @@
-mod document;
+pub(super) mod document;
 use super::*;
 use crate::db;
 use crate::models::{AexusDocument, MindMapNode};
@@ -195,6 +195,7 @@ pub(super) fn capture_document(conn: &Connection, id: &str) -> Result<DatabaseIm
             let mut row = (0..t.columns.len())
                 .map(|i| Cell::from_sql(data.get_ref(i)?))
                 .collect::<Result<Vec<_>>>()?;
+            if name == "pdf_extended_notes" && matches!(row[column(&t,"payload_json")?], Cell::Null) { continue; }
             if name == "app_kv" {
                 let key = string_cell(&t, &row, "key")?;
                 if !owned_settings(key, id) {
@@ -229,6 +230,7 @@ pub(super) fn capture_document(conn: &Connection, id: &str) -> Result<DatabaseIm
     }
     let mut image = DatabaseImage {
         format: 2,
+        study_sources: Vec::new(),
         owner: id.into(),
         tables,
         media: BTreeMap::new(),
@@ -286,7 +288,6 @@ pub(super) fn restore_document_image(conn: &Connection, image: &DatabaseImage) -
     let layers = document::merge_layers(&saved["inkLayers"], &current["inkLayers"]);
     source.note(id, &mut saved)?;
     let bookmarks = saved["bookmarks"].as_array().cloned().unwrap_or_default();
-    let paper_revisions = paper_revisions(conn, id)?;
     let groups = document::Groups::from_image(image)?;
     groups.guard(conn, id, &source)?;
     clear_document(conn, id)?;
@@ -366,15 +367,6 @@ pub(super) fn restore_document_image(conn: &Connection, image: &DatabaseImage) -
                                 "历史行与实际归属不一致"
                             );
                             source.apply_record(id, &mut v)?;
-                            if name == "pdf_extended_notes" {
-                                let rev = next_revision(
-                                    &paper_revisions,
-                                    string_cell(t, &row, "id")?,
-                                    index_cell(t, &row, "revision")?,
-                                )?;
-                                row[column(t, "revision")?] = Cell::Integer(rev);
-                                v["revision"] = json!(rev);
-                            }
                             row[col] = Cell::Text(serde_json::to_string(&v)?);
                         }
                     }
@@ -384,22 +376,6 @@ pub(super) fn restore_document_image(conn: &Connection, image: &DatabaseImage) -
         }
     }
     Ok(())
-}
-
-fn paper_revisions(conn: &Connection, id: &str) -> Result<BTreeMap<String, i64>> {
-    let mut q = conn.prepare(
-        "SELECT id,revision FROM pdf_extended_notes WHERE study_set_id='' AND document_id=?",
-    )?;
-    let rows = q.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-fn next_revision(revs: &BTreeMap<String, i64>, id: &str, old: i64) -> Result<i64> {
-    revs.get(id)
-        .copied()
-        .unwrap_or(0)
-        .max(old)
-        .checked_add(1)
-        .context("扩展笔记版本号溢出")
 }
 
 fn read_json(conn: &Connection, table: &str, id: &str) -> Result<Json> {
@@ -587,7 +563,6 @@ impl Graph {
         let scope = if study { id.as_str() } else { "" };
         let mut docs = BTreeMap::new();
         let mut sources = document::Sources::default();
-        let mut standalone_revisions = BTreeMap::new();
         for (k, bytes) in &self.records {
             if let Some(code) = k.strip_prefix("document-ref/") {
                 let data: Json = serde_json::from_slice(bytes)?;
@@ -623,6 +598,8 @@ impl Graph {
                                 && a["pageIndex"] == b["pageIndex"]),
                         "源文档虚拟页已更改，无法按原页码恢复"
                     );
+                } else {
+                    ensure!(live.pointer("/virtualPDF/pages").is_none(), "原文已重组，无法按原页码恢复");
                 }
                 docs.insert(doc.to_string(), live);
             }
@@ -630,10 +607,7 @@ impl Graph {
         if study {
             let mut saved = self.value("study")?;
             ensure!(saved["id"] == *id, "版本学习集标识不一致");
-            let live = read_json(conn, "study_sets", id)?;
-            for key in ["splitRatio", "splitOrientation", "viewMode", "updatedAt"] {
-                set_optional(&mut saved, key, live.get(key));
-            }
+            super::study::resolve(conn, id, &mut saved)?;
             let doc_ids = saved["documentIDs"].as_array().context("学习集文档无效")?;
             ensure!(
                 doc_ids
@@ -641,13 +615,6 @@ impl Graph {
                     .all(|v| v.as_str().is_some_and(|s| docs.contains_key(s))),
                 "学习集缺少源文档"
             );
-            saved["activeDocumentID"] = live
-                .get("activeDocumentID")
-                .filter(|v| doc_ids.contains(v))
-                .or_else(|| doc_ids.first())
-                .cloned()
-                .unwrap_or(Json::Null);
-            saved["isTrashed"] = json!(false);
             db::write_study(conn, &serde_json::from_value(saved.clone())?)?;
             preserve(conn, "study_sets", id, &saved)?;
             let key = format!("reader.studySet.coverPaletteIndex.{id}");
@@ -681,7 +648,6 @@ impl Graph {
         } else {
             let mut note = self.value("document")?;
             sources.note(id, &mut note)?;
-            standalone_revisions = paper_revisions(conn, id)?;
             document::Groups::graph(self, id, root)?.guard(conn, id, &sources)?;
             let mut doc = docs.get(id).context("未知源文档")?.clone();
             let layers = document::merge_layers(&note["layers"], &doc["inkLayers"]);
@@ -768,13 +734,6 @@ impl Graph {
             self.paths(&mut value, root)?;
             if !study {
                 sources.apply_record(id, &mut value)?;
-                if kind == "paper" {
-                    value["revision"] = json!(next_revision(
-                        &standalone_revisions,
-                        &row_id,
-                        value["revision"].as_i64().unwrap_or(0)
-                    )?);
-                }
             }
             if !study && kind == "excerpt" {
                 db::write_excerpt_row(conn, &serde_json::from_value(value.clone())?)?;

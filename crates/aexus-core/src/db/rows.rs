@@ -466,6 +466,7 @@ fn stored_payload<T: serde::Serialize>(conn: &Connection, table: &'static str, i
         }
         retain_extension_fields(old,&mut next);
     }
+    if table == "study_sets" { super::prune_unmounted_pairs(&mut next); }
     if matches!(table, "excerpts" | "page_annotations") {
         super::attached_notebooks::update_anchor(conn, &mut next)?;
     }

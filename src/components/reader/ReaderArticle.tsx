@@ -3,7 +3,7 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { marked } from "marked";
 import katex from "katex";
 import "katex/dist/katex.min.css";
-import { alignEpubBaselines } from "./epubTextMetrics";
+import { alignEpubBaselines, epubFaces, epubLineHeight } from "./epubTextMetrics";
 import type { ParsedEpub } from "../../types/aexus";
 
 const allowed = new Set("p div span article section header footer main aside blockquote h1 h2 h3 h4 h5 h6 br hr strong b em i s del ins sup sub small u pre code ol ul li dl dt dd table thead tbody tfoot tr th td caption figure figcaption img a ruby rt kbd mark".split(" "));
@@ -55,20 +55,29 @@ function articleHTML(source: string, markdown: boolean) {
     const text=paragraph.textContent??"";
     if(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)&&/[A-Za-z]/.test(text)) paragraph.setAttribute("data-reader-mixed-script","true");
   }
+  if(markdown){
+    const seen=new Map<string,number>();
+    for(const heading of root.querySelectorAll("h1,h2,h3,h4,h5,h6")){
+      if(heading.id)continue;
+      const slug=(heading.textContent??"").trim().toLowerCase().replace(/\s/g,"-").replace(/[^\p{L}\p{N}_-]/gu,"");
+      const count=seen.get(slug)??0;
+      seen.set(slug,count+1);
+      heading.id="reader-anchor-"+slug+(count?"-"+count:"");
+    }
+  }
   return root.innerHTML;
 }
 function anchorID(fragment?:string){
   if(!fragment)return undefined;
   try{return decodeURIComponent(fragment);}catch{return fragment;}
 }
-export function ReaderArticle({source,markdown,smartCrop=false,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,chapters,index,onNavigate}:{source:string;markdown:boolean;smartCrop?:boolean;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void}){
+export function ReaderArticle({source,markdown,plainText=false,smartCrop=false,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,chapters,index,onNavigate}:{source:string;markdown:boolean;plainText?:boolean;smartCrop?:boolean;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void}){
   const article=useRef<HTMLElement>(null);
-  const html=useMemo(()=>articleHTML(source,markdown),[source,markdown]);
-  const faces:Record<string,string>={system:"-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif",serif:"ui-serif,Georgia,serif",sans:"Helvetica Neue,Arial,sans-serif",rounded:"ui-rounded,system-ui,sans-serif",monospaced:"ui-monospace,SFMono-Regular,Consolas,monospace"};
+  const html=useMemo(()=>plainText?"":articleHTML(source,markdown),[source,markdown,plainText]);
   const inset=Math.max(16,Math.min(smartCrop?26:100,margin??52));
   // TextKit's default 16 pt system font has an 18 pt line fragment before its
   // user line-spacing multiplier. Keep that baseline separate from CSS font size.
-  const style={fontSize,lineHeight:markdown?lineHeight:lineHeight*1.125,fontFamily:faces[family]??faces.system,padding:markdown?(margin===undefined?undefined:inset):undefined,textAlign:justified?"justify":"start",
+  const style={fontSize,lineHeight:markdown?lineHeight:lineHeight*epubLineHeight,fontFamily:epubFaces[family]??epubFaces.system,padding:markdown?(margin===undefined?undefined:inset):undefined,textAlign:justified?"justify":"start",
     "--ar-text-size":fontSize+"px","--ar-inline-inset":inset+"px","--ar-block-inset":Math.max(24,Math.min(56,inset*.8))+"px","--ar-paragraph-spacing":Math.max(0,Math.min(2,paragraphSpacing))+"em","--ar-paragraph-space-px":fontSize*Math.max(0,Math.min(2,paragraphSpacing))+"px"} as CSSProperties;
   useLayoutEffect(()=>{
     if(markdown)return;
@@ -76,6 +85,7 @@ export function ReaderArticle({source,markdown,smartCrop=false,fontSize,lineHeig
     const align=()=>{if(alive&&article.current)alignEpubBaselines(article.current,fontSize,lineHeight,family);};
     align();void document.fonts.ready.then(align);return()=>{alive=false;};
   },[html,markdown,fontSize,lineHeight,family]);
+  if(plainText)return <article className="ar-reader-article" style={{...style,whiteSpace:"pre-wrap",textAlign:"start",tabSize:4}}>{source}</article>;
   return <article ref={article} className={"ar-reader-article"+(markdown?"":" ar-epub-article")} style={style} onClick={e=>{
     const link=(e.target as Element).closest<HTMLElement>("[data-reader-href]");
     if(!link)return;e.preventDefault();
@@ -86,6 +96,12 @@ export function ReaderArticle({source,markdown,smartCrop=false,fontSize,lineHeig
     const absolute=(p:string,from="")=>new URL(p,new URL(from,"https://reader.invalid/")).pathname;
     let next=index;
     if(path && chapters)next=chapters.findIndex(c=>absolute(c.href)===absolute(path,base) || c.href===path);
+    if(markdown&&anchor){
+      const headings=e.currentTarget.querySelectorAll("h1,h2,h3,h4,h5,h6");
+      const name=anchor.toLowerCase();
+      const match=Array.from(headings).find(h=>h.id==="reader-anchor-"+name||(h.textContent??"").trim().toLowerCase()===name);
+      if(match){onNavigate(index,match.id.slice("reader-anchor-".length));return;}
+    }
     if(next>=0)onNavigate(next,anchor);
   }} dangerouslySetInnerHTML={{__html:html}}/>;
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Circle, FileText, Network } from "lucide-react";
 import { api } from "../../api/tauri";
+import { leaveNotebookFor } from "../../store/useNotebookSession";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument, StudySet } from "../../types/aexus";
 
@@ -33,6 +34,7 @@ export function DocumentAttachSheet({ doc, translate: t, onDismiss }: Props) {
 
   async function confirm() {
     if (saving.current) return;
+    const origin = useAexusStore.getState().route;
     saving.current = true;
     setBusy(true);
     setError("");
@@ -54,12 +56,8 @@ export function DocumentAttachSheet({ doc, translate: t, onDismiss }: Props) {
         }
         savedId.current = destination.id;
       }
-      const { refreshLibrary, setRoute } = useAexusStore.getState();
-      await refreshLibrary();
-      const route = useAexusStore.getState().route;
-      if (route.kind === "document" && route.documentId === doc.id) {
-        setRoute({ kind: "study", studySetId: savedId.current, initialDocId: doc.id });
-      }
+      await useAexusStore.getState().refreshLibrary();
+      await leaveNotebookFor({ kind: "study", studySetId: savedId.current, initialDocId: doc.id }, origin);
     } catch (err) {
       setError(String(err));
     } finally {

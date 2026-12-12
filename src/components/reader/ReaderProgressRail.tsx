@@ -62,7 +62,8 @@ export function ReaderProgressRail({doc,epub,toc:contents,page,count,display,con
     const index=prefix.findIndex((sum,i)=>i>0 && sum>f*total);return index<0?lengths.length-1:index-1;
   }
   const displayed=preview===null?page:sectionAt(shown),spreadStart=Math.floor(displayed/2)*2;
-  const range=preview===null && (display==="spread"||continuousSpread) && !book && spreadStart+1<count?(spreadStart+1)+"-"+(spreadStart+2):String(displayed+1);
+  const pairedPdf=doc.format==="pdf"&&(display==="spread"||continuousSpread);
+  const range=preview===null && pairedPdf && spreadStart+1<count?(spreadStart+1)+"-"+(spreadStart+2):String(displayed+1);
   const bookRange=book&&display==="spread"&&preview===null ? String(scroll.viewportPage+1)+(scroll.viewportPage+1<scroll.pages?"-"+(scroll.viewportPage+2):"")+" / "+scroll.pages:null;
   const label=(bookRange??(range+" / "+count))+(book?" · "+Math.round(shown*100)+"%":"");
   const toc=useMemo(()=>tocList(contents.items),[contents.items]);
@@ -113,16 +114,16 @@ export function ReaderProgressRail({doc,epub,toc:contents,page,count,display,con
         <button type="submit" disabled={!target}>{t("跳转","Go")}</button></div>
       <small>{book?t("输入章节编号，或用百分比定位全文。","Enter a chapter number or a percentage of the book."):t("输入实际页码，或用百分比定位文档。","Enter a page number or a percentage of the document.")}</small>
       {book&&chapters?.[page]&&<small>{chapters[page].title} · {scroll.viewportPage+1} / {scroll.pages} · {Math.round(fraction*100)}%</small>}
-      <div className="ar-jump-turn"><button type="button" disabled={page===0&&(!book||scroll.local<=0)} onClick={()=>send("page","prev")}><ChevronLeft size={12}/>{t("上一页","Previous page")}</button>
-        <button type="button" disabled={page>=count-1&&(!book||scroll.pages<=1||scroll.local>=1)} onClick={()=>send("page","next")}>{t("下一页","Next page")}<ChevronRight size={12}/></button></div>
+      <div className="ar-jump-turn"><button type="button" disabled={pairedPdf?spreadStart===0:page===0&&(!book||scroll.local<=0)} onClick={()=>send("page",pairedPdf?String(spreadStart-2):"prev")}><ChevronLeft size={12}/>{t("上一页","Previous page")}</button>
+        <button type="button" disabled={pairedPdf?spreadStart+2>=count:page>=count-1&&(!book||scroll.pages<=1||scroll.local>=1)} onClick={()=>send("page",pairedPdf?String(spreadStart+2):"next")}>{t("下一页","Next page")}<ChevronRight size={12}/></button></div>
       <div className="ar-jump-thumbs">{nearby.map(i=><button type="button" key={i} aria-label={t("跳转至","Go to ")+(i+1)} aria-current={i===page?"page":undefined} onClick={()=>send("page",String(i),true)}>
         <ReaderThumbnailImage doc={doc} page={i}/><small>{i+1}</small></button>)}</div>
       {bookmarks.length>0&&<div className="ar-jump-marks"><Bookmark size={13}/>{bookmarks.map(i=><button key={i} type="button" onClick={()=>send("page",String(i),true)}>{i+1}</button>)}</div>}
       {(contents.status==="idle"||contents.status==="loading")&&<small role="status">{t("正在读取目录…","Loading contents…")}</small>}
       {contents.status==="error"&&<div role="alert"><small>{contents.error}</small><button type="button" onClick={contents.retry}>{t("重试目录","Retry contents")}</button></div>}
       {contents.status==="ready"&&!toc.length&&<small>{t("这份文档没有目录","This document has no table of contents")}</small>}
-      {contents.status==="ready"&&toc.length>0&&<div className="ar-jump-chapters">{toc.map(c=><button type="button" key={c.id} aria-current={c.pageIndex===page?"page":undefined}
-        style={{paddingInlineStart:Math.max(0,Math.min(c.level,6))*9}} onClick={()=>send("page",String(c.pageIndex),true)}><span>{c.title}</span><small>{c.pageIndex+1}</small></button>)}</div>}
+      {contents.status==="ready"&&toc.length>0&&<div className="ar-jump-chapters">{toc.map(c=><button type="button" key={c.id} aria-current={(contents.jumpToHeading?c.id===(contents.headingID??toc[0]?.id):c.pageIndex===page)?"page":undefined}
+        style={{paddingInlineStart:Math.max(0,Math.min(c.level,6))*9}} onClick={()=>{if(contents.jumpToHeading){dismiss();contents.jumpToHeading(c);}else send("page",String(c.pageIndex),true);}}><span>{c.title}</span><small>{c.pageIndex+1}</small></button>)}</div>}
     </form>}
   </footer>;
 }

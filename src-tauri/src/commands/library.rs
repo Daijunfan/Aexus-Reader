@@ -122,8 +122,17 @@ pub async fn delete_document(
 #[tauri::command]
 pub async fn empty_trash(
     state: State<'_, AppState>,
+    selection: Option<aexus_core::db::TrashSelection>,
 ) -> CmdResult<aexus_core::db::EmptyTrashResult> {
-    db_work(state, |db| db.empty_trash_partial().map_err(map_err)).await
+    db_work(state, move |db| db.purge_trash(selection.as_ref()).map_err(map_err)).await
+}
+
+#[tauri::command]
+pub async fn restore_trash(
+    state: State<'_, AppState>,
+    selection: aexus_core::db::TrashSelection,
+) -> CmdResult<usize> {
+    db_work(state, move |db| db.restore_trash(&selection).map_err(map_err)).await
 }
 
 #[tauri::command]
@@ -168,10 +177,10 @@ pub async fn delete_folder(state: State<'_, AppState>, id: String) -> CmdResult<
 #[tauri::command]
 pub async fn patch_document_progress(
     state: State<'_, AppState>, document_id: String, current_page: i32, reading_progress: f64,
-    media_position_milliseconds: Option<i64>,
+    media_position_milliseconds: Option<i64>, epub_character_offset: Option<u32>,
 ) -> CmdResult<AexusDocument> {
     db_work(state, move |db| {
-        db.patch_document_progress(&document_id, current_page, reading_progress, media_position_milliseconds).map_err(map_err)
+        db.patch_reader_position(&document_id, current_page, reading_progress, media_position_milliseconds, epub_character_offset).map_err(map_err)
     }).await
 }
 

@@ -7,6 +7,8 @@ import type { TocEditResult } from "../../types/toc";
 export interface ReaderTocState {
   status: "idle" | "loading" | "ready" | "error";
   items: TocItem[];
+  jumpToHeading?: (item: TocItem) => void;
+  headingID?: string;
   error: string | null;
   retry: () => void;
   accept: (edit: TocEditResult) => void;

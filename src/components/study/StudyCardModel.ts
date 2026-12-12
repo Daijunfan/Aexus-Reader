@@ -84,11 +84,12 @@ export interface CardDraft {
 // The editor may be closed by the workspace, a native menu, or a route change.
 // Keep only unsaved text in the window, scoped to its database and study set.
 export const flashcardDrafts = new Map<string, CardDraft>();
-export function hasStudyCardDraft(id: string) {
+export function pendingStudyCard(id: string) {
   const db = useAexusStore.getState().dbPath;
   const key = JSON.stringify([db, id]);
-  return hasRichDraft(db, id) || Array.from(flashcardDrafts.values()).some(draft => draft.study === key);
+  return richDraftId(db,id) ?? Array.from(flashcardDrafts.values()).find(draft => draft.study === key)?.id;
 }
+export const hasStudyCardDraft = (id:string) => pendingStudyCard(id)!==undefined;
 
 export interface RichDraft {title?:TextEdit;body?:TextEdit;tags?:TextEdit;blocks:Record<string,TextEdit>;composer:string;kind:"plainText"|"latex"|"markdown"}
 const drafts=new Map<string,RichDraft>();
@@ -102,7 +103,13 @@ export function keepRichDraft(key:string,draft:RichDraft){
   if(draft.title||draft.body||draft.tags||Object.keys(draft.blocks).length||draft.composer||draft.kind!=="plainText")drafts.set(key,draft);
   else drafts.delete(key);
 }
-export function hasRichDraft(db:string|null,study:string){return [...drafts].some(([key,edit])=>{const [d,s]=JSON.parse(key);return d===db&&s===study&&!!(edit.title||edit.body||edit.tags||edit.composer||Object.keys(edit.blocks).length);});}
+function richDraftId(db:string|null,study:string) {
+  for (const [key,edit] of drafts) {
+    const [d,s,id] = JSON.parse(key) as [string|null,string,string];
+    if (d===db && s===study && (edit.title||edit.body||edit.tags||edit.composer||Object.keys(edit.blocks).length)) return id;
+  }
+}
+export const hasRichDraft = (db:string|null,study:string) => richDraftId(db,study)!==undefined;
 
 /** Only the ledger's confirmed title-only entry may use this narrower history guard. */
 export function captureRichTitleHistory(db:string|null,study:string,topicId:string,readTopic:()=>Topic|undefined):()=>boolean {
@@ -136,7 +143,8 @@ export function orphanedRichDrafts(db:string|null,study:string,book:Workbook) {
   return [...drafts].flatMap(([key,edit])=>{
     const [d,s,id]=JSON.parse(key) as [string|null,string,string];
     if(d!==db||s!==study||locateCard(book,id))return [];
-    const strings=[edit.title?.text,edit.body?.text,edit.tags?.text,...Object.values(edit.blocks).map(b=>b.text),edit.composer].filter((v):v is string=>v!==undefined&&v!=="");
+    // Clearing a field is still an edit. Its owner must offer Discard after removal.
+    const strings=[edit.title?.text,edit.body?.text,edit.tags?.text,...Object.values(edit.blocks).map(b=>b.text),edit.composer||undefined].filter(v=>v!==undefined);
     return strings.length?[{key,id,text:strings.join("\n\n")}]:[];
   });
 }

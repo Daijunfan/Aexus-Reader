@@ -333,25 +333,23 @@ pub(super) fn configure(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn prohibit_activation_before_windows() -> Result<()> {
+pub(super) fn prohibit_activation() -> Result<()> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     let pid = std::process::id();
     let caller_thread = std::thread::current().id();
     let mtm = MainThreadMarker::new().with_context(|| format!(
-        "main UI thread required; phase=before-windows pid={pid} caller_thread={caller_thread:?} marker=false policy=unread app_class=unread"
+        "main UI thread required; pid={pid} caller_thread={caller_thread:?} marker=false policy=unread app_class=unread"
     ))?;
-    // Tao has created NSApp; Tauri has not created the configured windows yet.
     let app = NSApplication::sharedApplication(mtm);
-    // AppKit may return false if the requested policy is already in effect.
-    // Tao applies its configured policy again at applicationDidFinishLaunching.
+    ensure!(!app.isActive(), "Hidden desktop unexpectedly became active (pid={pid})");
     if app.activationPolicy() != NSApplicationActivationPolicy::Prohibited {
         let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     }
     let policy = app.activationPolicy();
     ensure!(
         policy == NSApplicationActivationPolicy::Prohibited,
-        "AppKit did not prohibit activation before hidden window creation; pid={pid} caller_thread={caller_thread:?} marker=true policy={} app_class={}",
+        "AppKit did not prohibit hidden desktop activation; pid={pid} caller_thread={caller_thread:?} marker=true policy={} app_class={}",
         policy.0, app.class().name().to_string_lossy()
     );
     Ok(())
@@ -371,7 +369,7 @@ fn verify_activation<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) -> Result<
         let app = NSApplication::sharedApplication(mtm);
         let policy = app.activationPolicy();
         ensure!(
-            policy == NSApplicationActivationPolicy::Prohibited,
+            !app.isActive() && policy == NSApplicationActivationPolicy::Prohibited,
             "hidden desktop has not adopted prohibited activation policy; pid={pid} caller_thread={caller_thread:?} query_thread={query_thread:?} marker=true policy={} app_class={}",
             policy.0, app.class().name().to_string_lossy()
         );

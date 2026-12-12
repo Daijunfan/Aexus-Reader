@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { Check, Network, X } from "lucide-react";
 import { StudyCardGlyph } from "../study/StudyCardGlyph";
@@ -90,7 +90,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const [contextOpen, setContextOpen] = useState(false);
   const [perspective, setPerspective] = useState<Perspective>("card");
   const [scratchOpen, setScratchOpen] = useState(false);
-  const [imageRevealed, setImageRevealed] = useState(false);
+  const [revealedImage, setRevealedImage] = useState<string|null>(null);
 
   const [branch,setBranch]=useState<ReviewBranch|null>(null);
   const [pane, setPane] = useState<Pane>(null);
@@ -121,21 +121,29 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const speechLanguage = useAexusStore(s => s.settings[languageKey] || "auto");
   const speechRate = rateFor(useAexusStore(s => s.settings[speedKey]));
   const inFlight = useRef(false);
+  const writeRevision = useRef(0);
   const presented = useRef(Date.now());
   const alive = useRef(true);
   const stage = useRef<HTMLDivElement>(null);
   const [editTarget, setEditTarget] = useState<string | null>(null);
-  const editCard = editTarget ? all?.find(c => c.id === editTarget) : undefined;
+  const editCard = pane==="edit" ? all?.find(c => c.id === editTarget) : undefined;
+  function openEditor(target:Flashcard) {
+    if (inFlight.current || pane==="edit") return;
+    setFocus(target.id);
+    setEditTarget(target.id);
+    setPane("edit");
+  }
   const words = [t("重来","Again"),t("困难","Hard"),t("良好","Good"),t("简单","Easy")];
   const algo = useAexusStore(s => s.settings["review.algorithm"] || "fsrs");
   const retention = useAexusStore(s => s.settings["review.desired-retention"] || "0.9");
   const revealMode = useAexusStore(s => s.settings["review.cloze-mode"] || "step") as RevealMode;
   const set = studySets.find(s => s.id === studyId && !s.isTrashed);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const ratings=useMemo(()=>opt.rating ? latestRatings(logs) : new Map<string,ReviewLog>(),[logs,!!opt.rating]);
   const documentTitles=useMemo(()=>new Map(documents.map(document=>[document.id,document.title])),[documents]);
   const scoped=useMemo(()=>branch?all?.filter(branch.includes)??[]:all??[],[all,branch]);
-  const filtered=useMemo(()=>filterReviewCards(scoped,opt,mode,asOf,seed,ratings,documentTitles),[scoped,opt,mode,asOf,seed,ratings,documentTitles]);
+  const filtered=useMemo(()=>filterReviewCards(scoped,opt,mode,asOf,seed,ratings,documentTitles),
+    [scoped,opt.deckName,opt.documentID,opt.dueOnly,opt.colorIndex,opt.starredOnly,opt.tag,opt.rating,opt.search,opt.sort,mode,asOf,seed,ratings,documentTitles]);
   const doneIDs=useMemo(()=>new Set(cramDone),[cramDone]);
   const left=useMemo(()=>studyQueue(filtered,opt.tab,doneIDs,incorrect,asOf),[filtered,opt.tab,doneIDs,incorrect,asOf]);
   const selectedIndex = useMemo(()=>focus ? Math.max(0,left.findIndex(c=>c.id===focus)) : 0,[focus,left]);
@@ -167,10 +175,11 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       document.removeEventListener("visibilitychange",wake);
     };
   },[deadline,card?.id]);
-  const editedCardID=(editCard??card)?.id;
+  // A conflict may move the edited card outside the active filter. Keep its
+  // form mounted as a sheet instead of anchoring it to a different card.
+  const editedCardID=editCard?.id===card?.id ? editCard?.id : undefined;
   const panelAnchor=useMemo<ReviewPanelAnchor|undefined>(()=>{
-    if(pane==="edit")return {edge:opt.tab==="cardBrowser"?"leading":"bottom",resolve:()=>{
-      if(!editedCardID)return null;
+    if(pane==="edit"&&editedCardID)return {edge:opt.tab==="cardBrowser"?"leading":"bottom",resolve:()=>{
       return Array.from(reviewRoot.current?.querySelectorAll<HTMLElement>("[data-review-edit-card]")??[])
         .find(button=>button.dataset.reviewEditCard===editedCardID)??null;
     }};
@@ -222,7 +231,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   function flipCard() {
     if (!card || inFlight.current) return;
     speech.stop();
-    if (flipped) { setImageRevealed(false); setAddingNote(false); }
+    if (flipped) { setRevealedImage(null); setAddingNote(false); }
     setReveal({ id:card.id, group:activeGroup, ids:flipped ? [] : blanks.map(p=>p.index), back:!flipped, flip:true });
   }
   function advance() {
@@ -234,7 +243,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const previewId = opt.tab === "dueStage" ? card?.id : undefined;
   const preview = useResource(useMemo(() => previewId ? () => api.previewFlashcardRatings(previewId) : null, [previewId, algo, retention, card?.reps, dbPath, resourceRevision]));
   const lock = () => { if (inFlight.current) return false; inFlight.current = true; setWorking(true); setProblem(""); return true; };
-  const unlock = () => { inFlight.current = false; if (alive.current) setWorking(false); };
+  const unlock = () => { writeRevision.current++; inFlight.current = false; if (alive.current) setWorking(false); };
   const showError = (e: unknown) => { if (alive.current) setProblem(String(e)); };
 
   const speechStage = opt.tab === "dueStage" || opt.tab === "cramAllStage" || opt.tab === "incorrect";
@@ -245,9 +254,9 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     clozeText: plainFront, hasCloze: blanks.length > 0, t, error: showError,
     reveal: () => { if (card) setReveal({id:card.id, group:activeGroup, ids:targets.map(p=>p.index), back:true}); },
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     presented.current = Date.now();
-    setImageRevealed(false);
+    setRevealedImage(null);
     setAddingNote(false);
     setReveal(old => old && old.id !== card?.id ? null : old);
   }, [card?.id]);
@@ -270,19 +279,22 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   async function rate(grade: number) {
     if (!card || inFlight.current) return;
     if (!flipped) { flipCard(); return; }
-    if (!cram && !preview?.data) return;
-    // P0-7: Cram / Incorrect practice sessions MUST NOT mutate formal FSRS/SM-2 schedule or review logs.
-    if (cram) {
-      // Match Swift ReviewStudioActions.swift:669: only rating Easy (4) clears from missed set.
-      setIncorrect(old => { const next = new Set(old); if (grade <= 2) next.add(card.id); else if (grade === 4) next.delete(card.id); return next; });
-      if (grade > 1) {
-        setCramDone(prev => [...prev, card.id]);
-      }
+    // Keyboard grading uses the scheduler directly. Preview IPC only supplies the interval labels.
+    if (!cram && preview?.error) return;
+    const advanceQueue = () => {
+      if (grade!==3) setIncorrect(old=>{
+        const next=new Set(old);
+        if(grade===4)next.delete(card.id);else next.add(card.id);
+        return next;
+      });
       setReviewed(count=>count+1);
-      setReveal(null);
-      setImageRevealed(false);
-      // Match Swift ReviewStudioActions.swift:639-640: pick first remaining card excluding current card.
-      setFocus(left.find(c => c.id !== card.id)?.id ?? left[0]?.id ?? "");
+      setReveal(null); setRevealedImage(null); setAddingNote(false);
+      setFocus(left.find(c=>c.id!==card.id)?.id ?? "");
+      presented.current=Date.now();
+    };
+    if (cram) {
+      if (grade!==1) setCramDone(prev=>[...prev,card.id]);
+      advanceQueue();
       return;
     }
     if (!lock()) return;
@@ -292,10 +304,8 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       setAll(old => old?.map(c => c.id === card.id ? result.updatedCard : c) ?? []);
       setLogs(prev=>[...prev,result.reviewLog]);
       setUndo(prev => [...prev,{ id: card.id, logId: result.reviewLog.id, wasIncorrect:incorrect.has(card.id) }]);
-      setIncorrect(old=>{const next=new Set(old);if(grade<=2)next.add(card.id);else if(grade===4)next.delete(card.id);return next;});
-      setReviewed(count=>count+1);
-      setAsOf(Date.now()); setReveal(null); setImageRevealed(false);
-      setFocus(left.find(c=>c.id!==card.id)?.id ?? "");
+      setAsOf(Date.now());
+      advanceQueue();
     } catch (e) { showError(e); } finally { unlock(); }
   }
   async function postpone() {
@@ -364,12 +374,36 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       setEditTarget(null);setPane(null);bumpEditRevision(value=>value+1);
     } catch(error) {showError(error);await reloadEditBase();} finally {unlock();}
   }
+  async function updateBatch(ids:string[], starred:boolean|"remove") {
+    if (!lock()) return;
+    try {
+      const selected = new Set(ids);
+      const targets = filtered.filter(row=>selected.has(row.id) && row.isStarred!==starred);
+      if (!targets.length) return;
+      const changed = new Set(targets.map(row=>row.id));
+      await api.applyReviewBatch(starred==="remove"
+        ? {action:"remove",cards:targets.map(row=>[row.id,flashcardEditSnapshot(row)])}
+        : {action:"star",ids:[...changed],starred});
+      if (!alive.current) return;
+      setUndo(prev=>prev.filter(item=>!changed.has(item.id)));
+      if (starred==="remove") {
+        setAll(old=>old?.filter(row=>!changed.has(row.id))??[]);
+        setCramDone(prev=>prev.filter(id=>!changed.has(id)));
+        setIncorrect(prev=>new Set([...prev].filter(id=>!changed.has(id))));
+        if (card && changed.has(card.id)) { speech.stop(); setReveal(null); setFocus(""); }
+      } else {
+        setAll(old=>old?.map(row=>changed.has(row.id)?{...row,isStarred:starred}:row)??[]);
+      }
+      bumpEditRevision(value=>value+1);
+    } catch(error) { showError(error); await reloadEditBase(); }
+    finally { unlock(); }
+  }
   async function changeSetting(key: string, value: string) {
     if (!lock()) return;
     try { await setSetting(key,value); } catch(e) { showError(e); } finally { unlock(); }
   }
   const resetFilters = () => { patch({starredOnly:false,tag:"",search:"",documentID:"",colorIndex:-1,rating:0,dueOnly:false});setMode(""); };
-  const restart = () => { setAll(null); setCramDone([]); setReviewed(0); setUndo([]); setFocus(""); setAsOf(Date.now()); setReveal(null); setEpoch(v=>v+1); };
+  const restart = () => { hasSnapshot.current=false; setLoadError(""); setAll(null); setCramDone([]); setReviewed(0); setUndo([]); setFocus(""); setAsOf(Date.now()); setReveal(null); setEpoch(v=>v+1); };
   async function refreshQuestions() {
     const selected = opt.tab==="cardBrowser" && opt.multiSelect ? new Set(opt.selectedCardIDs) : null;
     const ids=filtered.filter(c=>!selected || selected.has(c.id)).map(c=>c.id);
@@ -438,7 +472,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     const dialog = reviewRoot.current?.querySelector<HTMLElement>('[data-review-surface="'+next+'"]');
     if (!req.isPresented) {
       if (next === "edit" && dialog && (req.nodeID || req.documentID)) {
-        const edited = editCard ?? card;
+        const edited = editCard;
         if (!edited || (req.nodeID && edited.id !== req.nodeID && edited.sourceNodeID !== req.nodeID) ||
           (req.documentID && req.documentID !== edited.documentID)) {
           finish(t("当前编辑器属于另一张卡片","The editor belongs to a different card")); return;
@@ -455,7 +489,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     if (next === "edit" && !all) { if (loadError) finish(loadError); return; }
     const target = next === "edit" ? (req.nodeID || req.documentID
       ? all?.find(c => (!req.nodeID || c.id === req.nodeID || c.sourceNodeID === req.nodeID) && (!req.documentID || c.documentID === req.documentID))
-      : card) : null;
+      : editCard ?? card) : null;
     if (next === "edit" && !target) { finish(t("找不到关联卡片","Linked card unavailable")); return; }
     if (pane === next && dialog && (!target || dialog.querySelector("form")?.dataset.cardId === target.id)) {
       if(dialog.dataset.reviewPlacementError) {finish(dialog.dataset.reviewPlacementError);return;}
@@ -464,11 +498,12 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       return;
     }
     if (inFlight.current) { finish(t("当前操作尚未完成","A review operation is still in progress")); return; }
-    if (target) setEditTarget(target.id);
+    if (pane==="edit") { finish(t("请先完成当前卡片的编辑","Finish editing the current card first")); return; }
+    if (target) { openEditor(target); return; }
     if (next==="export") setExportDefault("md");
     setPane(next);
   }, [pendingRequest,all,studyId,pane,editCard,card,loadError,showOmniSearch,showShortcuts,t]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const listener = (e: KeyboardEvent) => {
       if (!["dueStage","cramAllStage","incorrect"].includes(opt.tab) || working || pane || showOmniSearch || showShortcuts || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat) return;
       if (document.querySelector('[aria-modal="true"],[role="menu"]')) return;
@@ -509,11 +544,11 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
         const delta=e.key==="ArrowLeft"||e.key==="["?-1:1;
         setFocus(left[(selectedIndex+delta+left.length)%left.length].id);
         setReveal(null);
-        setImageRevealed(false);
+        setRevealedImage(null);
         presented.current=Date.now();
         stage.current?.focus({preventScroll:true});
       }
-      else if (e.key.toLowerCase() === "e") { setEditTarget(null); setPane("edit"); }
+      else if (e.key.toLowerCase() === "e") openEditor(card);
       else if (e.key.toLowerCase() === "f") void saveFields(card,{...card,isStarred:!card.isStarred},false);
     };
     const onMenu = (e: Event) => {
@@ -566,7 +601,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     }
     hasSnapshot.current=true;setAll(cards);setLogs(updatedLogs);setAsOf(now);setLoadError("");setStamp(nextStamp);
   }
-  useReviewReload({root:reviewRoot,study:studyId,blocked:()=>!!(inFlight.current||pane||activeRequest.current||showOmniSearch||showShortcuts||
+  useReviewReload({root:reviewRoot,study:studyId,loading:all===null,writeRevision,blocked:()=>!!(inFlight.current||pane||activeRequest.current||showOmniSearch||showShortcuts||
     document.querySelector("dialog[open]") || reviewRoot.current?.querySelector("input:focus, textarea:focus,[contenteditable=true]:focus")),
     apply:applyRead,error:message=>{if(!hasSnapshot.current)setLoadError(message);else setProblem(message);}},epoch);
   const currentTab=opt.tab==="incorrect"?"cramAllStage":opt.tab;
@@ -575,6 +610,9 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     const visible=new Set(filtered.map(row=>row.id));
     return opt.selectedCardIDs.filter(id=>visible.has(id)).sort();
   },[opt.selectedCardIDs,filtered]);
+  useLayoutEffect(()=>{
+    if (opt.tab==="cardBrowser" && selectedIDs.length!==opt.selectedCardIDs.length) patch({selectedCardIDs:selectedIDs});
+  },[opt.tab,selectedIDs,opt.selectedCardIDs.length]);
   const alternative=opt.tab==="deckHome" || opt.tab==="statsHeatmap" || opt.tab==="cardBrowser";
   const actualReview={tab:currentTab,cardID:card?.id??null,deckName:opt.deckName,isBackRevealed:flipped,
     rightDrawer:!alternative&&contextOpen?drawerNames[perspective]:"closed",leftSidebar:!alternative&&queueOpen,dueOnly:opt.dueOnly,rating:opt.rating,
@@ -657,10 +695,11 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const sorts: Record<Order,string> = { due:t("到期时间","Due date"),new:t("最新创建","Newest"),title:t("标题","Title"),page:t("原文位置","Source position"),difficulty:t("难度","Difficulty"),random:t("随机","Shuffle") };
   const settingRow=(id:string,label:string,onClick:()=>void,checked?:boolean,disabled=false)=><button type="button" key={id} className="rv-row" data-review-setting={id} title={id==="new" ? names.newCard : undefined} disabled={disabled||working} aria-pressed={checked} onClick={onClick}><span className="rv-setting-indicator" aria-hidden="true">{checked && <Check size={10.5}/>}</span>{label}</button>;
   const sortRows=(["new","due","page","title","random","difficulty"] as const).map(key=>settingRow("sort."+key,sorts[key],()=>{setSort(key);if(key==="random")setSeed(Math.random());setPane(null);},key===sort));
-  function openCardContextMenu(event: React.MouseEvent) {
+  function openCardContextMenu(event: React.MouseEvent<HTMLElement>) {
     if (!card || working) return;
     event.preventDefault();
     event.stopPropagation();
+    const owner = event.currentTarget;
     void showNativeContextMenu([
       { kind: "item", id: "flip", label: flipped ? t("翻回正面", "Return to front") : t("显示答案", "Show answer"), accelerator: "Space", enabled: true },
       { kind: "item", id: "star", label: card.isStarred ? t("取消标记重点", "Remove star") : t("标记重点", "Star card"), enabled: true },
@@ -675,10 +714,10 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       { kind: "item", id: "postpone", label: t("推迟至明日", "Postpone to Tomorrow"), enabled: true },
       ...( !cram && undo.length > 0 ? [{ kind: "separator" as const }, { kind: "item" as const, id: "undo", label: t("撤销上次评分", "Undo last rating"), accelerator: "⌘Z", enabled: true }] : []),
     ]).then(result => {
-      if (!result.handled || !result.selectedId) return;
+      if (!result.handled || !result.selectedId || !owner.isConnected || owner.inert) return;
       if (result.selectedId === "flip") flipCard();
       else if (result.selectedId === "star") void saveFields(card, { ...card, isStarred: !card.isStarred }, false);
-      else if (result.selectedId === "edit") { setEditTarget(null); setPane("edit"); }
+      else if (result.selectedId === "edit") openEditor(card);
       else if (result.selectedId === "comment") { setScratchOpen(false); setAddingNote(true); }
       else if (result.selectedId === "speech") speech.toggle();
       else if (result.selectedId === "source") {
@@ -700,7 +739,11 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     : cram ? t("本轮演练已完成","Practice complete") : t("今日待复习卡片已完成","All due cards reviewed");
   const title = opt.deckName || set?.title || card?.deckName || t("复习","Review");
   const deckRows = useMemo(()=>pane==="deck" ? reviewDeckTotals(all ?? [], Date.now()).filter(([name])=>name.trim()) : [], [all,pane]);
-  return <main ref={reviewRoot} className="rv-workspace" data-headless={useAexusStore.getState().headlessHost ? "true" : undefined} data-can-undo-rating={!cram && undo.length > 0 && !working && !pane && !scratchOpen && !addingNote} data-review-deck-id={studyId??""} data-review-read={stamp} data-review-state={JSON.stringify(actualReview)}>
+  return <main ref={reviewRoot} className="rv-workspace" onClickCapture={event=>{
+    // After pointer activation the stage owns Space again. Keyboard users retain normal button focus.
+    if (speechStage && event.detail && event.target instanceof Element && event.target.closest(".rv-tools button,.rv-queue button,.rv-paper button,.rv-scratch-bar button,.rv-primary-reveal,.rv-ratings button"))
+      stage.current?.focus({preventScroll:true});
+  }} data-headless={useAexusStore.getState().headlessHost ? "true" : undefined} data-can-undo-rating={!cram && undo.length > 0 && !working && !pane && !scratchOpen && !addingNote} data-review-deck-id={studyId??""} data-review-read={stamp} data-review-state={JSON.stringify(actualReview)}>
     <header className="rv-chrome" tabIndex={-1}><div className="rv-titlebar" data-tauri-drag-region>{alternative?t("复习工作区","Review workspace"):completed?t("已完成 ","Completed ")+completedCount+" / "+completedCount:t("复习","Review")+" · "+currentIndex+" / "+(reviewed+left.length)}</div>
       <div className="rv-tools" data-tauri-drag-region><div><button className="rv-back" title={t("返回复习主库","Back to review library")} onClick={() => setRoute({kind:"library",section:"review"})}><ReviewToolbarGlyph kind="back"/>{t("复习","Review")}</button>
       {alternative?<button onClick={()=>patch({tab:"dueStage"})}>{t("继续复习","Continue review")}</button>:<button className="rv-queue-trigger" title={t("复习队列","Review queue")} aria-pressed={queueOpen} onClick={() => { if (!queueOpen) setContextOpen(false); setQueueOpen(!queueOpen); }}><ReviewToolbarGlyph kind="queue"/></button>}
@@ -744,7 +787,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
         setMode={setMode} select={setFocus} busy={working} t={t}/>}
       <div ref={stage} tabIndex={-1} className={"rv-stage"+(opt.tab==="statsHeatmap"?" rv-analytics-stage":opt.tab==="deckHome"?" rv-deck-home-stage":"")} data-review-page={alternative?undefined:currentTab}>{alternative&&all?
         <ReviewWorkbench scopedStats={scopedStats} opt={opt} patch={patch} cards={filtered} all={all} card={card} studyId={studyId} select={setFocus} image={image} back={flipped} t={t} revision={resourceRevision} logs={logs} deckControls={{activate:activateDeck,action:deckHomeAction,busy:working}}
-          onEdit={target=>{if(!inFlight.current){setFocus(target.id);setEditTarget(target.id);setPane("edit");}}}
+          onEdit={openEditor}
           onReviewNow={target=>{
             const now = Date.now();
             setAsOf(now);
@@ -753,35 +796,8 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
             setReveal(null);
             patch({tab: target.dueAt <= now ? "dueStage" : "cramAllStage"});
           }}
-          onBatchStar={async (ids, starred) => {
-            if (!lock()) return;
-            try {
-              const updatedMap = new Map<string, Flashcard>();
-              const rows=new Map(all.map(c=>[c.id,c]));
-              for (const id of ids) {
-                const row = rows.get(id);
-                if (row && row.isStarred !== starred) {
-                  const saved = await api.patchFlashcardText(row.id, { isStarred: row.isStarred }, { isStarred: starred });
-                  updatedMap.set(row.id, saved);
-                }
-              }
-              if (updatedMap.size) setAll(old => old?.map(c => updatedMap.get(c.id) ?? c) ?? []);
-            } catch (e) { showError(e); } finally { unlock(); }
-          }}
-          onBatchDelete={async (ids) => {
-            if (!lock()) return;
-            try {
-              const rows=new Map(all.map(c=>[c.id,c]));
-              const removed=new Set(ids);
-              for (const id of removed) {
-                const row = rows.get(id);
-                if (row) await api.deleteReviewCard(row.id, flashcardEditSnapshot(row));
-              }
-              setAll(old => old?.filter(c => !removed.has(c.id)) ?? []);
-              setUndo(prev=>prev.filter(item=>!removed.has(item.id)));
-              patch({ selectedCardIDs: [] });
-            } catch (e) { showError(e); } finally { unlock(); }
-          }}
+          onBatchStar={(ids,starred)=>updateBatch(ids,starred)}
+          onBatchDelete={ids=>updateBatch(ids,"remove")}
           onSetDueToday={async (target) => {
             if (!lock()) return;
             try {
@@ -840,7 +856,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
           if (!(target instanceof Element) || target.closest("button,a,input,select,textarea,[contenteditable=true],[role=button],[role=link]")) return;
           if (target.classList.contains("rv-paper-scroll") || (!hasCloze && target.closest(".rv-question-prompt"))) advance();
         }}>
-        <div className="rv-corners"><button title={card.isStarred?t("取消星标重点 (F)","Remove star (F)"):t("标记星标重点卡片 (F)","Star card (F)")} aria-pressed={card.isStarred} disabled={working} onClick={() => saveFields(card,{...card,isStarred:!card.isStarred},false)}><ReviewToolbarGlyph kind="star"/></button><button title={t("编辑卡片内容与挖空 (E)","Edit card (E)")} data-review-edit-card={card.id} aria-haspopup="dialog" aria-expanded={pane==="edit"} disabled={working} onClick={() => {setEditTarget(null);setPane("edit");}}><ReviewToolbarGlyph kind="pencil"/></button></div>
+        <div className="rv-corners"><button title={card.isStarred?t("取消星标重点 (F)","Remove star (F)"):t("标记星标重点卡片 (F)","Star card (F)")} aria-pressed={card.isStarred} disabled={working} onClick={() => saveFields(card,{...card,isStarred:!card.isStarred},false)}><ReviewToolbarGlyph kind="star"/></button><button title={t("编辑卡片内容与挖空 (E)","Edit card (E)")} data-review-edit-card={card.id} aria-haspopup="dialog" aria-expanded={pane==="edit"&&editedCardID===card.id} disabled={working} onClick={()=>openEditor(card)}><ReviewToolbarGlyph kind="pencil"/></button></div>
         <div className="rv-paper-scroll">
         {heading && <h2><RichText text={heading}/></h2>}
         {revealMode === "group" && groups.length > 1 && <div className="rv-groups" aria-label={t("选择遮挡组","Choose hidden group")}>
@@ -857,10 +873,10 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
           // compute effectiveQuestionMode (cloze when parsed clozes exist), and only exempt excerptToComment from masking.
           const effectiveQuestionMode = hasCloze ? "cloze" : card.questionMode;
           const shouldOcclude = effectiveQuestionMode !== "excerptToComment";
-          const revealed = !shouldOcclude || flipped || imageRevealed;
+          const revealed = !shouldOcclude || flipped || revealedImage===card.id;
           return <div className={"rv-card-image" + (revealed ? " is-revealed" : " is-occluded")}>
-            <img src={image} alt={card.frontTitle || t("复习图片卡片", "Review image card")} onClick={e => { if (!revealed) { e.stopPropagation(); setImageRevealed(true); } }}/>
-            {!revealed && <button type="button" className="rv-image-reveal-pill" onClick={e => { e.stopPropagation(); setImageRevealed(true); }}><ReaderGlyph kind="recallMask" size={13}/>{t("点击显示图片摘录","Reveal image")}</button>}
+            <img src={image} alt={card.frontTitle || t("复习图片卡片", "Review image card")} onClick={e => { if (!revealed) { e.stopPropagation(); setRevealedImage(card.id); } }}/>
+            {!revealed && <button type="button" className="rv-image-reveal-pill" onClick={e => { e.stopPropagation(); setRevealedImage(card.id); }}><ReaderGlyph kind="recallMask" size={13}/>{t("点击显示图片摘录","Reveal image")}</button>}
           </div>;
         })()}
         {flipped && answer && <div className={"rv-answer"+(hideFront?" rv-answer-only":"")}><RichText text={answer}/></div>}
@@ -892,7 +908,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
         </form>}
         </div>
       </article></ReviewPaper>{!flipped ? <button className="rv-primary-reveal" data-review-show-answer disabled={working} onClick={advance} aria-label={revealLabel} title={revealHelp}><span>{revealLabel}</span><kbd>Space</kbd></button> : <div className="rv-ratings">{words.map((word,i) => { const p=preview?.data?.find(p => p.rating===i+1); return <button key={i} disabled={working || (!cram && !p)} onClick={() => rate(i+1)} aria-label={word + (!cram && p ? " " + t(p.formattedInterval,p.compactEnglishInterval) : "")}><kbd>{i+1}</kbd> {word} {!cram && <span>{p ? t(p.formattedInterval,p.compactEnglishInterval) : "…"}</span>}</button>; })}</div>}
-      {preview?.error && <div className="rv-error" role="alert">{preview.error}<button onClick={restart}>{t("重试","Retry")}</button></div>}</>}</>}</div>
+      {preview?.error && <div className="rv-error" role="alert">{preview.error}<button onClick={()=>bumpEditRevision(value=>value+1)}>{t("重试","Retry")}</button></div>}</>}</>}</div>
       {!alternative && card && contextOpen && <ReviewSource key={JSON.stringify([dbPath,card.id])} resources={resources} revision={resourceRevision} card={card} perspective={perspective}
         logs={logs} back={flipped} preview={()=>chooseContext("document")} onBranch={changeBranch} close={()=>setContextOpen(false)} t={t}/>}
       {!alternative && !card && contextOpen && all && <aside className="rv-source"><header><strong>{perspectives[perspective]}</strong><button aria-label={t("关闭对照","Close context")} onClick={()=>setContextOpen(false)}>×</button></header><p>{t("选择卡片以查看来源","Select a card to view its source")}</p></aside>}
@@ -930,7 +946,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       </>}
       {pane==="stats" && <Stats studyId={studyId} scopedCards={scopedStats ? filtered : undefined} scopedLogs={logs} scopeLabel={branch?.title || opt.deckName || undefined} t={t} onExpand={()=>{patch({tab:"statsHeatmap"});setPane(null);}}/>}
       {pane==="export" && <ReviewExportConfiguration initialFormat={exportDefault} initial={deckDialogTarget?.studySetID ?? studyId ?? card?.studySetID ?? null} initialDeck={deckDialogTarget?.deckName} t={t} busyChanged={value=>{inFlight.current=value;setWorking(value);}} onClose={()=>{if(!inFlight.current)setPane(null);}}/>}
-      {pane==="edit" && (editCard || card ? <Editor key={(editCard ?? card)!.id} card={(editCard ?? card)!} t={t} onCancel={()=>{if(!inFlight.current)setPane(null);}} onDelete={deleteCard} onSave={(original,draft)=>saveFields(original,draft,true)}/> : <p>{t("没有选中的卡片","No card selected")}</p>)}
+      {pane==="edit" && (editCard ? <Editor key={editCard.id} card={editCard} t={t} onCancel={()=>{if(!inFlight.current)setPane(null);}} onDelete={deleteCard} onSave={(original,draft)=>saveFields(original,draft,true)}/> : <p>{t("没有选中的卡片","No card selected")}</p>)}
     </Panel>}
   </main>;
 }

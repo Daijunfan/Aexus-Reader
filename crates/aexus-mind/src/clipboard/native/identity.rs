@@ -388,6 +388,19 @@ impl Context {
             let Some(id) = self.topic(&topic.id) else { bail!("missing copied topic identity {}", topic.id) };
             topic.id = id.into();
             topic.foreign_id = None;
+            // Reader cards carry a second identity in their extras. Keep authored
+            // content and source references, but let the destination own the new row.
+            for key in ["aexus.margin.legacyNodeID", "aexusLegacyNodeID",
+                        "aexus.margin.richCardReadBase", "aexus.margin.syntheticChildRoot"] {
+                topic.extras.remove(key);
+            }
+            if let Some(detail) = topic.extras.get_mut("aexus.margin.nodeDetails").and_then(Value::as_object_mut) {
+                detail.insert("id".into(), json!(id));
+                for key in ["studySetID", "parentID", "childMindMapOwnerID", "hasChildMindMap",
+                            "linkedNodeIDs", "aexus.margin.richCardCreated"] {
+                    detail.remove(key);
+                }
+            }
             if let Some(link) = &topic.link { topic.link = Some(self.link(link)); }
             pending.extend(topic.children.iter_mut());
         }
@@ -399,6 +412,10 @@ impl Context {
                 *endpoint = id.into();
             }
             relationship.id = self.annotation("relationships", &relationship.id);
+            if let Some(key) = relationship.native_fields.get_mut("aexus.margin.legacyLinkID") {
+                *key = json!(relationship.id);
+            }
+            relationship.native_fields.remove("aexus.margin.linkRecord");
         }
         for (kind, groups) in [
             ("boundaries", sheet.boundaries.iter_mut().map(|a| (&mut a.id, &mut a.topics)).collect::<Vec<_>>()),
@@ -412,6 +429,11 @@ impl Context {
                     *topic = next.into();
                 }
                 *id = self.annotation(kind, id);
+            }
+        }
+        for boundary in &mut sheet.boundaries {
+            if let Some(key) = boundary.native_fields.get_mut("aexus.margin.legacyFrameID") {
+                *key = json!(boundary.id);
             }
         }
         Ok(())

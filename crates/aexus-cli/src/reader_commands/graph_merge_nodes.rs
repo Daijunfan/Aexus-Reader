@@ -146,15 +146,8 @@ pub(super) fn delete(c: &Connection, g: &mut Graph, token: &str, cascade: bool) 
             .is_some_and(|id| aliases.contains(id))
     });
     ensure!(!g.book.sheets.is_empty(), "cannot delete every sheet");
-    if g.book
-        .metadata
-        .get("activeSheetId")
-        .and_then(Value::as_str)
-        .is_some_and(|id| !g.book.sheets.iter().any(|s| s.id == id))
-    {
-        g.book
-            .metadata
-            .insert("activeSheetId".into(), json!(g.book.sheets[0].id));
+    if g.book.metadata.contains_key("activeSheetId") && selected_sheet(&g.book).is_none() {
+        select_sheet(&mut g.book, 0);
     }
     clean(g, &aliases);
     for alias in &aliases {

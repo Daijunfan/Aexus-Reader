@@ -53,15 +53,7 @@ fn local_image(src:&str,dir:Option<&Path>,base:&str,saved:&HashMap<String,Vec<u8
         return None;
     }
     if let Some(bytes)=saved.get(src).or_else(||saved.get(&archived_url(base,src))) {return image::load_from_memory(bytes).ok();}
-    let dir=dir?.canonicalize().ok()?;
-    if src.contains(':') || src.starts_with("//") || src.starts_with('\\') {return None;}
-    let part=src.split(['?','#']).next()?;
-    let mut bytes=vec![];let mut it=part.bytes();
-    while let Some(byte)=it.next() {
-        if byte==b'%' {let h=char::from(it.next()?).to_digit(16)?;let l=char::from(it.next()?).to_digit(16)?;bytes.push((16*h+l) as u8);}else{bytes.push(byte);}
-    }
-    let path=dir.join(String::from_utf8(bytes).ok()?).canonicalize().ok()?;
-    if !path.starts_with(&dir) || !path.is_file(){return None;}
+    let path=crate::import::local_image_path(dir?,src)?;
     super::providers::read_image(&path).ok()
 }
 fn flush(runs:&mut Vec<ReadingRun>,out:&mut Vec<ReadingBlock>) {

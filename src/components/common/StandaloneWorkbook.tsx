@@ -182,7 +182,11 @@ export function StandaloneWorkbook({ path }: { path: string }) {
     try {
       await flush(current.id); requireAvailable(signal);
       const doc = getDoc(current.id);
-      if (!doc) throw new Error("The workbook was closed before saving");
+      const editor = editors.current.get(current.id);
+      if (!doc || !editor) throw new Error("The workbook was closed before saving");
+      // Sheet navigation is view state. Only the file snapshot needs its archive ID.
+      const sheet = doc.book.sheets[editor.selection().sheetIndex];
+      const snapshot = {...doc.book, metadata:{...doc.book.metadata, activeSheetId:sheet.foreignID ?? sheet.id}};
       let file = target ?? (copy ? null : doc.path);
       if (!file) {
         if (isolated) throw new Error("An explicit destination is required for this isolated workbook");
@@ -197,8 +201,8 @@ export function StandaloneWorkbook({ path }: { path: string }) {
       let revision: string;
       if (doc.path && keyFor(file) === keyFor(doc.path) && doc.fileRevision && !copy) {
         if (doc.saved === doc.book) return true;
-        revision = await api.saveWorkbookFile(doc.path, doc.book, doc.fileRevision);
-      } else revision = await api.createWorkbookFile(file, doc.book);
+        revision = await api.saveWorkbookFile(doc.path, snapshot, doc.fileRevision);
+      } else revision = await api.createWorkbookFile(file, snapshot);
       if (alive.current && !copy) {
         const savedPath = file;
         revise(doc.id, item => ({ ...item, path: savedPath, name: workbookTitle(savedPath), saved: doc.book, fileRevision: revision }));
@@ -327,6 +331,11 @@ export function StandaloneWorkbook({ path }: { path: string }) {
       if (target.kind === "workbook") invoke(() => handlers.current.openPath(target.path));
       else invoke(() => handlers.current.requestDeparture({ kind:"route", route:target }));
     }
+    // Cmd+W closes a tab. Quit must visit every unsaved workbook, including background tabs.
+    function quit(event: Event) {
+      if ((event as CustomEvent<string>).detail==="app.quit" && !isolated && !pendingDecision.current)
+        invoke(()=>handlers.current.requestDeparture({kind:"window"}));
+    }
     function key(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing.current.has(latest.current.active ?? "") ||
           event.altKey || !(event.ctrlKey || event.metaKey) || pendingDecision.current) return;
@@ -341,8 +350,9 @@ export function StandaloneWorkbook({ path }: { path: string }) {
     function unload(event: BeforeUnloadEvent) {
       if (!departing.current && latest.current.list.some(dirty)) { event.preventDefault(); event.returnValue = ""; }
     }
+    window.addEventListener("aexus-menu-action", quit);
     window.addEventListener("aexus-leave-workbook", leave); window.addEventListener("keydown", key); window.addEventListener("beforeunload", unload);
-    return () => { cancelled = true; nativeListenerReady.current = false; detach?.(); window.removeEventListener("aexus-leave-workbook", leave); window.removeEventListener("keydown", key); window.removeEventListener("beforeunload", unload); };
+    return () => { cancelled = true; nativeListenerReady.current = false; detach?.(); window.removeEventListener("aexus-menu-action",quit); window.removeEventListener("aexus-leave-workbook", leave); window.removeEventListener("keydown", key); window.removeEventListener("beforeunload", unload); };
   }, []);
   useEffect(() => { const node = dialog.current; if (decision && node && !node.open) node.showModal(); else if (!decision && node?.open) node.close(); }, [decision]);
 

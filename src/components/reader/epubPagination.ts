@@ -1,17 +1,31 @@
 import { useLayoutEffect, useState } from "react";
-import type { RefObject, ReactNode } from "react";
+import type { RefObject } from "react";
 import type { ExcerptPageMargin } from "./ReaderExcerptMenu";
 
-export function useEpubColumns(ref:RefObject<HTMLDivElement|null>,enabled:boolean,content:ReactNode,pageMargin:ExcerptPageMargin="none"){
+import { epubOffset,epubGlyph } from "./epubInkGeometry";
+import type { ParsedEpub } from "../../types/aexus";
+
+type Columns={stride:number;starts:Range[];anchor?:{step:number;marker:Range}};
+const spreads=new WeakMap<HTMLElement,Columns>();
+const restoredLines=new WeakMap<HTMLElement,{top:number;offset:number}>();
+function spreadMarker(columns:Columns,step:number){
+  return columns.anchor?.step===step?columns.anchor.marker:columns.starts[step];
+}
+
+export function useEpubColumns(ref:RefObject<HTMLDivElement|null>,enabled:boolean,pageMargin:ExcerptPageMargin="none"){
+  // A spread can change size or reflow without changing chapters. Retain the
+  // first character of each spread, as EPUBNativeSpreadView does for TextKit.
   const [layout,setLayout]=useState({leaves:0,width:0,height:0,outer:0,gutter:0,verticalMargin:0,pageWidth:0,pageHeight:0,stride:0});
   useLayoutEffect(()=>{
     const surface=ref.current,port=surface?.closest<HTMLElement>(".ar-reader-scroll"),article=surface?.querySelector<HTMLElement>(".ar-reader-article");
-    if(!enabled||!surface||!port||!article){setLayout(v=>v.leaves?{leaves:0,width:0,height:0,outer:0,gutter:0,verticalMargin:0,pageWidth:0,pageHeight:0,stride:0}:v);return;}
+    if(!enabled||!surface||!port||!article){if(article)spreads.delete(article);setLayout(v=>v.leaves?{leaves:0,width:0,height:0,outer:0,gutter:0,verticalMargin:0,pageWidth:0,pageHeight:0,stride:0}:v);return;}
     let alive=true;
     function measure(){
       if(!alive||!surface||!port||!article)return;
       const bounds=port.getBoundingClientRect(),width=bounds.width,height=bounds.height;
       if(width<=0||height<=0)return;
+      const old=spreads.get(article),spread=old?Math.round(port.scrollLeft/old.stride):0;
+      const anchor=old&&spreadMarker(old,spread);
       surface.style.setProperty("--epub-port-width",width+"px");
       surface.style.setProperty("--epub-port-height",height+"px");
       const style=getComputedStyle(article);
@@ -38,21 +52,50 @@ export function useEpubColumns(ref:RefObject<HTMLDivElement|null>,enabled:boolea
       // The multicolumn article itself remains viewport-wide. Read real line and image fragments
       // to count the last occupied leaf, including a short chapter with a blank facing page.
       let right=origin;
+      const starts:Range[]=[];
       const walk=document.createTreeWalker(article,NodeFilter.SHOW_TEXT),range=document.createRange();
       while(walk.nextNode()){
         if(!walk.currentNode.textContent?.trim())continue;
         range.selectNodeContents(walk.currentNode);
-        for(const rect of Array.from(range.getClientRects()))if(rect.width>0&&rect.height>0)right=Math.max(right,rect.right);
+        for(const rect of range.getClientRects()){
+          if(!rect.width||!rect.height)continue;
+          right=Math.max(right,rect.right);
+          const page=Math.floor((rect.left-origin+.5)/stride);
+          if(page<1||starts[page])continue;
+          // A paragraph may span several spreads. Locate the first glyph on
+          // the new spread without measuring every character in the chapter.
+          const node=walk.currentNode as Text,marker=document.createRange();
+          let lo=0,hi=node.length-1;
+          while(lo<hi){
+            const mid=(lo+hi)>>1;
+            marker.setStart(node,mid);marker.setEnd(node,mid+1);
+            if(marker.getBoundingClientRect().left-origin+.5<page*stride)lo=mid+1;else hi=mid;
+          }
+          marker.setStart(node,lo);marker.setEnd(node,lo+1);starts[page]=marker;
+        }
       }
       article.querySelectorAll("img,table").forEach(el=>{for(const rect of Array.from(el.getClientRects()))right=Math.max(right,rect.right);});
       const leaves=Math.max(1,Math.ceil((right-origin-.25)/leafWidth));
       surface.style.setProperty("--epub-flow-width",((Math.ceil(leaves/2)-1)*stride+width)+"px");
+      const columns:Columns={stride,starts};
+      spreads.set(article,columns);
+      if(spread||anchor){
+        const marker=anchor&&article.contains(anchor.startContainer)?anchor:undefined;
+        const target=marker?Math.floor((marker.getBoundingClientRect().left-origin+.5)/stride):spread;
+        const step=Math.max(0,Math.min(Math.ceil(leaves/2)-1,target));
+        // A slider drag can reflow the same passage many times. Keep its actual
+        // glyph instead of walking backwards to each newly computed spread start.
+        if(marker)columns.anchor={step,marker};
+        port.scrollLeft=step*stride;
+      }
       setLayout(old=>old.leaves===leaves&&old.width===width&&old.height===height?old:{leaves,width,height,outer,gutter,verticalMargin,pageWidth,pageHeight,stride});
     }
     measure();const resize=new ResizeObserver(measure);resize.observe(port);resize.observe(article);
+    const changes=new MutationObserver(measure);
+    changes.observe(article,{childList:true,attributes:true,attributeFilter:["style"]});
     article.addEventListener("load",measure,true);void document.fonts.ready.then(measure);
-    return()=>{alive=false;resize.disconnect();article.removeEventListener("load",measure,true);};
-  },[enabled,ref,content,pageMargin]);
+    return()=>{alive=false;resize.disconnect();changes.disconnect();article.removeEventListener("load",measure,true);};
+  },[enabled,ref,pageMargin]);
   return layout;
 }
 export function epubViewport(port:HTMLElement){
@@ -66,6 +109,57 @@ export function epubViewport(port:HTMLElement){
   const pages=Math.ceil(maximum/stride)+1,index=port.scrollTop>=maximum-.5?pages-1:Math.max(0,Math.floor(port.scrollTop/stride+.001));
   return {axis:"y" as const,pages,index,views:pages,step:index,stride,maximum,fraction:maximum?Math.max(0,Math.min(1,port.scrollTop/maximum)):0};
 }
+function chapterArticle(port:HTMLElement,page:number) {
+  return port.querySelector<HTMLElement>('[data-reader-sheet="'+page+'"] .ar-epub-article');
+}
+
+export function epubAnchor(port:HTMLElement,page:number) {
+  const article=chapterArticle(port,page);
+  if(!article)return;
+  const bounds=article.getBoundingClientRect(),view=port.getBoundingClientRect();
+  const columns=spreads.get(article),step=columns?Math.round(port.scrollLeft/columns.stride):0;
+  const fraction=columns?epubViewport(port).fraction:
+    Math.max(0,Math.min(1,(view.top-bounds.top)/Math.max(1,bounds.height-port.clientHeight)));
+  // Reflow may wrap the old first glyph into the middle of a line. Keep that
+  // exact character until scrolling changes the paragraph under the viewport.
+  const line=restoredLines.get(article);
+  if(line&&!columns&&Math.abs(view.top-bounds.top-line.top)<1)return {offset:line.offset,fraction};
+  if(line)restoredLines.delete(article);
+  const marker=columns&&spreadMarker(columns,step);
+  const offset=!marker&&fraction===0?0:epubOffset(article,marker,{
+    x:bounds.left+parseFloat(getComputedStyle(article).paddingLeft)+2,y:view.top+4,
+  });
+  return {offset,fraction};
+}
+
+export function readEpubPosition(port:HTMLElement,page:number,book:ParsedEpub) {
+  const position=epubAnchor(port,page);
+  if(!position)return;
+  const {offset,fraction}=position;
+  let total=0,read=0;
+  book.chapters.forEach((chapter,i)=>{
+    const length=Math.max(1,chapter.plainText.length);
+    total+=length;if(i<=page)read+=length*(i===page?fraction:1);
+  });
+  return {offset,progress:read/Math.max(1,total)};
+}
+
+export function restoreEpubPosition(port:HTMLElement,page:number,offset:number){
+  const article=chapterArticle(port,page);
+  if(!article)return;
+  const columns=spreads.get(article),view=port.getBoundingClientRect();
+  restoredLines.delete(article);
+  const point=offset?epubGlyph(article,offset):null;
+  if(columns){
+    const step=point?Math.floor((point.x-article.getBoundingClientRect().left+.5)/columns.stride):0;
+    columns.anchor=point?{step,marker:point.range}:undefined;
+    port.scrollLeft=step*columns.stride;
+  }else{
+    port.scrollTop+=(point?.y??article.getBoundingClientRect().top)-view.top;
+    if(point)restoredLines.set(article,{top:view.top-article.getBoundingClientRect().top,offset});
+  }
+}
+
 const spreadTurns = new WeakMap<HTMLElement, { outgoing: HTMLElement; layers: Animation[] }>();
 
 export function cancelEpubSpreadTurn(port: HTMLElement) {

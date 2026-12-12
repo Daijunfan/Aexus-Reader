@@ -16,8 +16,15 @@ fn text<'a>(v: &'a Json, key: &str) -> Result<&'a str> {
 }
 
 fn locator(p: &str, root: &Path) -> String {
+    // SQLite can return /private/var for a library opened through /var.
+    let path = Path::new(p);
+    let canonical;
+    let path = if path.starts_with(root) { path } else {
+        canonical = path.canonicalize().ok();
+        canonical.as_deref().unwrap_or(path)
+    };
     for (folder, prefix) in [("ManagedDocuments", "managed:"), ("Media", "media:")] {
-        if let Ok(rel) = Path::new(p).strip_prefix(root.join(folder)) {
+        if let Ok(rel) = path.strip_prefix(root.join(folder)) {
             return format!(
                 "{prefix}{}",
                 rel.to_string_lossy()
@@ -53,9 +60,10 @@ fn resolve(conn: &Connection, value: &Json) -> Result<Option<PathBuf>> {
         ("ManagedDocuments", s)
     } else if let Some(s) = raw.strip_prefix("media:") {
         ("Media", s)
-    } else if let Some(s) = raw.strip_prefix("file:") {
-        let p = PathBuf::from(s);
-        return Ok(p.is_absolute().then_some(p));
+    } else if raw.starts_with("file:") {
+        // An absolute path in an old snapshot does not identify a file on
+        // this machine. Only a packaged alias above can bind it to this library.
+        return Ok(None);
     } else {
         return Err(anyhow!("未知的历史源位置 {raw}"));
     };
@@ -91,6 +99,11 @@ fn reference(doc: &Json, root: &Path, owned: Option<&BTreeSet<String>>) -> Resul
             out[key] = json!(locator(path, root));
         }
     }
+    // An import's external original may later name an unrelated file.
+    // The managed reading copy (or the base of a virtual PDF) is stable.
+    if out["original"].as_str().is_some_and(|s| s.starts_with("file:")) {
+        out["original"] = out.get("base").unwrap_or(&out["file"]).clone();
+    }
     if let Some(pages) = doc.pointer("/virtualPDF/pages").and_then(Json::as_array) {
         let mut list = Vec::new();
         for p in pages {
@@ -110,6 +123,20 @@ fn reference(doc: &Json, root: &Path, owned: Option<&BTreeSet<String>>) -> Resul
         out["occurrences"] = Json::Array(list);
     }
     Ok(out)
+}
+
+// A restore keeps the live document files. Compare the title and page
+// identities, without treating a move to another library as a page edit.
+pub(in crate::versions) fn preview_metadata(image: &DatabaseImage) -> Result<Json> {
+    let mut data = document_payload(image)?;
+    if let Some(refs) = data["documentRefs"].as_object_mut() {
+        for fields in refs.values_mut().filter_map(Json::as_object_mut) {
+            for key in ["file", "original", "base"] {
+                fields.remove(key);
+            }
+        }
+    }
+    Ok(data)
 }
 
 pub(super) fn projected(conn: &Connection, id: &str) -> Result<Json> {
@@ -177,12 +204,6 @@ fn attach(conn: &Connection, r: &Json) -> Result<Json> {
         })
         .with_context(|| format!("找不到历史源文档 {id}"))?;
     let count = i32::try_from(r["pageCount"].as_i64().context("历史文档分页无效")?)?;
-    if fmt == crate::models::DocumentFormat::Pdf {
-        ensure!(
-            crate::pdf_engine::inspect_pdf(file)?.0 == count,
-            "历史 PDF 分页不同：{id}"
-        );
-    }
     let size = i64::try_from(std::fs::metadata(file)?.len())?;
     let mut doc = AexusDocument::new(
         text(r, "title")?,
@@ -194,6 +215,11 @@ fn attach(conn: &Connection, r: &Json) -> Result<Json> {
     doc.id = id.into();
     doc.original_file_path = original.as_ref().map(|p| p.to_string_lossy().into_owned());
     doc.media_info = serde_json::from_value(r["mediaInfo"].clone())?;
+    let pages = match fmt {
+        crate::models::DocumentFormat::Image | crate::models::DocumentFormat::Media => Vec::new(),
+        _ => crate::import::inspect_source(&mut doc, None)?,
+    };
+    ensure!(doc.page_count == count, "历史文档分页不同：{id}");
     let mut doc = serde_json::to_value(doc)?;
     if let Some(pages) = r["occurrences"].as_array() {
         ensure!(pages.len() == usize::try_from(count)?, "历史虚拟页数不匹配");
@@ -201,6 +227,9 @@ fn attach(conn: &Connection, r: &Json) -> Result<Json> {
     }
     db::write_document(conn, &serde_json::from_value(doc.clone())?)?;
     preserve(conn, "documents", id, &doc)?;
+    for (index, title, body) in pages {
+        db::write_page(conn, id, index, &title, &body, "")?;
+    }
     Ok(doc)
 }
 
@@ -209,6 +238,22 @@ struct Source {
     captured: i64,
     positions: Option<BTreeMap<i64, i64>>,
 }
+
+// Share virtual-page identity checks with standalone document history. A study
+// snapshot stores page identity only and cannot recreate a missing document.
+pub(in crate::versions) fn study_positions(conn: &Connection, saved: &Json) -> Result<Option<Vec<usize>>> {
+    let mut sources = Sources::default();
+    sources.add(conn, saved)?;
+    let source = &sources.entries[text(saved, "id")?];
+    let Some(positions) = &source.positions else {
+        return Ok(None);
+    };
+    let inverse: Vec<_> = (0..source.captured)
+        .map(|old| positions.get(&old).map_or(usize::MAX, |&new| new as usize))
+        .collect();
+    Ok((!inverse.iter().copied().eq(0..inverse.len())).then_some(inverse))
+}
+
 #[derive(Default)]
 pub(super) struct Sources {
     entries: BTreeMap<String, Source>,

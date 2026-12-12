@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUpRight, Copy, RotateCw, X } from "lucide-react";
-import { invoke } from "@tauri-apps/api/core";
-import { api } from "../../api/tauri";
+import { api, flashcardChanges } from "../../api/tauri";
 import { finishPresentation } from "../../store/presentationAck";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -39,6 +38,18 @@ function remember(key: string, next?: CardDraft) {
 }
 function textOf(card: Flashcard): CardText {
   return { frontTitle: card.frontTitle, frontPrompt: card.frontPrompt, backContent: card.backContent, clozeMarkup: card.clozeMarkup };
+}
+
+// A question is compared as a unit. Refresh untouched fields in both the draft
+// and its baseline, leaving divergent edits for the explicit conflict choices.
+function reconcileDraft(key:string, card:Flashcard) {
+  const draft=drafts.get(key);
+  if (!draft || draft.questionMode!==card.questionMode) return;
+  const base={...draft.base}, text={...draft.text};
+  for (const field of fields) {
+    if (base[field]===text[field] || card[field]===text[field]) base[field]=text[field]=card[field];
+  }
+  remember(key,{...draft,base,text});
 }
 
 function normalized(value: unknown): string | undefined {
@@ -118,6 +129,7 @@ function FlashcardTextEditor({ studyId, target, requestId, close, goTo, flush, c
   const key = JSON.stringify([study, selected]);
   const draft = drafts.get(key);
   const text = draft?.text ?? (card && textOf(card));
+  const modeConflict = !!card && !!draft && draft.questionMode !== card.questionMode;
   const conflicts = card && draft ? fields.filter(f => draft.base[f] !== draft.text[f] && card[f] !== draft.base[f] && card[f] !== draft.text[f]) : [];
   const labels: Record<Field, string> = {
     frontTitle: t("标题", "Title"), frontPrompt: t("正面", "Front"), backContent: t("背面", "Back"), clozeMarkup: t("挖空", "Cloze"),
@@ -144,6 +156,11 @@ function FlashcardTextEditor({ studyId, target, requestId, close, goTo, flush, c
     setResolved(null);
     api.listFlashcards(studyId).then(async rows => {
       if (session !== generation.current) return;
+      for (const draft of drafts.values()) {
+        if (draft.study!==study) continue;
+        const row=rows.find(c=>c.id===draft.id);
+        if (row) reconcileDraft(JSON.stringify([study,row.id]),row);
+      }
       setCards(rows);
       const hit = target ? await resolveTarget(studyId, target, rows) : undefined;
       if (session !== generation.current) return;
@@ -203,19 +220,14 @@ function FlashcardTextEditor({ studyId, target, requestId, close, goTo, flush, c
 
   async function persist() {
     if (!draft) return true;
-    if (!card || lock.current || conflicts.length) return false;
+    if (!card || modeConflict || lock.current || conflicts.length) return false;
     const session = generation.current;
-    const expected: Partial<CardText> = {}, changes: Partial<CardText> = {};
-    for (const field of fields) {
-      if (draft.base[field] !== draft.text[field]) {
-        expected[field] = draft.base[field];
-        changes[field] = draft.text[field];
-      }
-    }
+    const original = { ...card, ...draft.base, questionMode:draft.questionMode };
+    const {expected,changes} = flashcardChanges(original, { ...original, ...draft.text });
     lock.current = true;
     setBusy(true);
     try {
-      const updated = await invoke<Flashcard>("patch_flashcard_text", { cardId: selected, expected, changes });
+      const updated = await api.patchFlashcardText(selected, expected, changes);
       if (drafts.get(key) === draft) remember(key);
       if (generation.current !== session) return false;
       setCards(rows => rows.map(c => c.id === updated.id ? updated : c));
@@ -229,12 +241,7 @@ function FlashcardTextEditor({ studyId, target, requestId, close, goTo, flush, c
           if (generation.current === session) {
             setCards(rows);
             const latest = rows.find(c => c.id === selected);
-            if (latest && drafts.get(key) === draft) {
-              // A timeout can follow a committed write. Reconcile only values already present.
-              const base = { ...draft.base };
-              fields.forEach(f => { if (latest[f] === draft.text[f]) base[f] = latest[f]; });
-              remember(key, { ...draft, base });
-            }
+            if (latest && drafts.get(key) === draft) reconcileDraft(key,latest);
           }
         } catch { /* The original save error remains visible and the draft is retained. */ }
       }
@@ -257,7 +264,7 @@ function FlashcardTextEditor({ studyId, target, requestId, close, goTo, flush, c
       <button title={t("同步脑图卡片", "Sync cards from map")} aria-label={t("同步脑图卡片", "Sync cards from map")} disabled={busy || loading || recovered.length > 0} onClick={() => void sync()}><RotateCw size={14}/></button>
       <button title={t("关闭", "Close")} aria-label={t("关闭", "Close")} disabled={busy} onClick={async () => { if (await persist()) close(); }}><X size={15}/></button>
     </header>
-    {error && <p role="alert">{error} <button disabled={busy} onClick={() => setSerial(v => v + 1)}>{t("重新读取", "Reload")}</button></p>}
+    {(error || modeConflict) && <p role="alert">{modeConflict ? t("题型已变更。请先复制草稿，再放弃草稿并按新题型编辑。","The question type changed. Copy your draft before discarding it and editing the new question.") : error} <button disabled={busy} onClick={() => setSerial(v => v + 1)}>{t("重新读取", "Reload")}</button></p>}
     {loading ? <p>{t("正在载入卡片…","Loading cards…")}</p> : !cards.length && !orphaned.length ? <p>{t("此学习集还没有卡片。可先创建摘录，再同步脑图卡片。","Create an excerpt and sync the map to add cards to this study set.")}</p> : <>
       <select aria-label={t("选择卡片","Select a card")} value={selected} disabled={busy} onChange={e => { setSelected(e.target.value); setError(""); }}>
         {!selected && <option value="">{t("选择卡片","Select a card")}</option>}
@@ -271,7 +278,7 @@ function FlashcardTextEditor({ studyId, target, requestId, close, goTo, flush, c
               : <textarea value={text[field]} disabled={busy} onChange={e => edit(field,e.target.value)}/>}
           </label>)}
         {draft && !card && <p>{t("原卡片已移除，可复制草稿。", "The original card was removed. You can copy the draft.")}</p>}
-        {card && conflicts.map(field => <div key={field}>
+        {card && !modeConflict && conflicts.map(field => <div key={field}>
           <p>{labels[field]} · {t("资料库中的新值", "New library value")}</p><blockquote>{card[field]}</blockquote>
           <button onClick={() => resolve(field,false)}>{t("采用资料库值", "Use library value")}</button>
           <button onClick={() => resolve(field,true)}>{t("保留我的修改", "Keep my edit")}</button>
@@ -281,7 +288,7 @@ function FlashcardTextEditor({ studyId, target, requestId, close, goTo, flush, c
           try { await navigator.clipboard.writeText(fields.filter(f => text[f]).map(f => text[f]).join("\n\n")); }
           catch (err) { setError(String(err)); }
         }}><Copy size={14}/>{t("复制草稿","Copy draft")}</button>}
-        <button disabled={!draft || !card || busy || conflicts.length > 0} onClick={() => void persist()}>{t("保存卡片","Save card")}</button>
+        <button disabled={!draft || !card || busy || modeConflict || conflicts.length > 0} onClick={() => void persist()}>{t("保存卡片","Save card")}</button>
         {draft && <button disabled={busy} onClick={close}>{t("保留草稿并关闭", "Keep draft and close")}</button>}
         {draft && <button disabled={busy} onClick={() => { remember(key); setError(""); if (!card) setSelected(cards[0]?.id ?? ""); }}>{t("放弃草稿", "Discard draft")}</button>}
         {card?.documentID && <button onClick={() => goTo(card.documentID!, card.pageIndex ?? 0, card.sourceExcerptID ?? undefined)}><ArrowUpRight size={14}/>{t("返回原文","Open source")}</button>}

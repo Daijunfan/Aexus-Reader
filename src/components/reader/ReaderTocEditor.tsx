@@ -71,7 +71,9 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, standalone
       return true;
     });
   }, [rows, query, collapsed]);
-  const active = useMemo(() => activeReaderTocID(toc.items, page, new Set(visible.map(row => row.item.id))), [toc.items, page, visible]);
+  const active = useMemo(() => toc.jumpToHeading ? toc.headingID ?? rows[0]?.item.id :
+    activeReaderTocID(toc.items, page, new Set(visible.map(row => row.item.id))), [toc.items, toc.jumpToHeading, toc.headingID, rows, page, visible]);
+  const navigate = (item: TocItem) => toc.jumpToHeading ? toc.jumpToHeading(item) : go(item.pageIndex);
   const draftKind = draft?.kind, renameID = draft?.kind === "rename" ? draft.id : null;
   useEffect(() => { if (draftKind) input.current?.focus({ preventScroll: true }); }, [draftKind, renameID]);
   useActiveReaderRow(list, editing || draftKind ? null : active ?? null, 0);
@@ -140,7 +142,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, standalone
     { title: t("重新读取文档目录", "Reload document contents"), separatorBefore: true, disabled: blocked || toc.status === "loading", run: toc.retry },
     ...(doc.format === "pdf" ? [{ title: t("还原原始目录…", "Restore original contents…"), destructive: true, disabled: !writable, run: () => setResetConfirmation(true) }] : []),
   ] : menu?.kind === "row" ? [
-    { title: t("跳转到第 " + (menu.row.item.pageIndex + 1) + (doc.format === "epub" ? " 章" : " 页"), "Go to " + (doc.format === "epub" ? "chapter " : "page ") + (menu.row.item.pageIndex + 1)), run: () => go(menu.row.item.pageIndex) },
+    { title: t("跳转到第 " + (menu.row.item.pageIndex + 1) + (doc.format === "epub" ? " 章" : " 页"), "Go to " + (doc.format === "epub" ? "chapter " : "page ") + (menu.row.item.pageIndex + 1)), run: () => navigate(menu.row.item) },
     ...(doc.format === "pdf" ? [
       ...(onReorganizeChapter ? [{ title: t("加入重组清单", "Add chapter to reorganization"), separatorBefore: true,
         disabled: !writable || menu.base.signature !== signature, run: () => chapterAction(onReorganizeChapter, menu.row, menu.base) }] : []),
@@ -187,7 +189,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, standalone
         }}>
           {editing && <button type="button" className="ar-toc-select" disabled={!writable || changed} aria-label={t("选择 " + item.title + " 及子目录", "Select " + item.title + " and descendants")} aria-pressed={selected.has(item.id)} data-control-id={"reader.drawer.toc.select." + item.id} onClick={() => toggle(item.id)}><SelectionCircle selected={selected.has(item.id)}/></button>}
           {item.children?.length && !query.trim() ? <button className="ar-toc-disclosure" type="button" aria-label={(collapsed.has(item.id) ? t("展开 ", "Expand ") : t("收起 ", "Collapse ")) + item.title} aria-expanded={!collapsed.has(item.id)} onClick={() => setCollapsed(previous => { const value = new Set(previous); if (value.has(item.id)) value.delete(item.id); else value.add(item.id); return value; })}>{collapsed.has(item.id) ? <ChevronRight size={10}/> : <ChevronDown size={10}/>}</button> : <span className="ar-toc-disclosure"/>}
-          <button className="ar-toc-target" type="button" disabled={editing && (!writable || changed)} aria-current={active === item.id ? "location" : undefined} aria-pressed={editing ? selected.has(item.id) : undefined} aria-label={item.title + "，" + t("第 ", "page ") + (item.pageIndex + 1) + (doc.format === "epub" ? t(" 章", "") : t(" 页", ""))} title={item.title} data-toc-index={index} data-control-id={"reader.drawer.toc.item." + item.id} onClick={() => editing ? toggle(item.id) : go(item.pageIndex)} onKeyDown={event => {
+          <button className="ar-toc-target" type="button" disabled={editing && (!writable || changed)} aria-current={active === item.id ? "location" : undefined} aria-pressed={editing ? selected.has(item.id) : undefined} aria-label={item.title + "，" + t("第 ", "page ") + (item.pageIndex + 1) + (doc.format === "epub" ? t(" 章", "") : t(" 页", ""))} title={item.title} data-toc-index={index} data-control-id={"reader.drawer.toc.item." + item.id} onClick={() => editing ? toggle(item.id) : navigate(item)} onKeyDown={event => {
             if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") { event.preventDefault(); event.stopPropagation(); openRowMenu(row, event.currentTarget.getBoundingClientRect()); }
           }}><span>{item.title}{count > 0 && <em>{count}{t(" 张卡片", " cards")}</em>}</span><small>{item.pageIndex + 1}</small></button>
         </div>;

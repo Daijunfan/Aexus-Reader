@@ -100,3 +100,28 @@ fn invalid_notebooks_keep_existing_pdf_errors_and_publish_no_document() -> Resul
     assert!(fixture.db.list_documents(true)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn markdown_keeps_local_images_without_indexing_binary_data_or_changing_source() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let dir = fixture.directory.path().join("texts");
+    std::fs::create_dir_all(dir.join("images"))?;
+    let chart = dir.join("images/图 1.png");
+    image::RgbImage::new(3, 2).save(&chart)?;
+    std::fs::copy(&chart, dir.parent().unwrap().join("outside.png"))?;
+    let file = dir.join("note.md");
+    let source = "# Note\r\n![图](images/图%201.png)\r\n```\n![code](images/图%201.png)\n```\n![ignore](../outside.png)";
+    std::fs::write(&file, source)?;
+    let doc = crate::import::import_local_document(&fixture.db, &file, None)?;
+    std::fs::remove_dir_all(dir)?;
+    let rendered = get_markdown_content(&fixture.db, &doc.id)?;
+    assert!(rendered.starts_with("# Note\r\n![图](data:image/png;base64,"));
+    assert_eq!(rendered.matches("data:image").count(), 1);
+    assert!(rendered.ends_with("![ignore](../outside.png)"));
+    assert_eq!(
+        std::fs::read_to_string(doc.original_file_path.unwrap())?,
+        source
+    );
+    assert!(fixture.db.search_full_text("base64", 20)?.is_empty());
+    Ok(())
+}

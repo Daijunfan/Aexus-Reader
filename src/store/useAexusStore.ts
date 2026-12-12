@@ -69,6 +69,7 @@ interface AexusStore {
   activeFolderId: string | null;
   activeTag: string | null;
   libraryView: "grid" | "rows";
+  historyOrigin: Extract<AppRoute,{kind:"study"|"document"}> | null;
   showOmniSearch: boolean;
   showShortcuts: boolean;
   toastMessage: string | null;
@@ -84,6 +85,14 @@ interface AexusStore {
   setShowShortcuts: (v: boolean) => void;
   showToast: (msg: string) => void;
   setSetting: (key: string, value: string) => Promise<void>;
+}
+
+// Deleting a folder moves its children to its parent, including the open shelf.
+function retainedFolder(state: AexusStore, folders: CategoryFolder[]) {
+  const id = state.activeFolderId;
+  if (!id || folders.some(f=>f.id===id)) return id;
+  const parent = state.folders.find(f=>f.id===id)?.parentID;
+  return parent && folders.some(f=>f.id===parent) ? parent : null;
 }
 
 let bootstrapTask: Promise<void> | undefined;
@@ -201,6 +210,7 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
   activeFolderId: null,
   activeTag: null,
   libraryView: "grid",
+  historyOrigin: null,
   showOmniSearch: false,
   showShortcuts: false,
   toastMessage: null,
@@ -251,6 +261,7 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
         document.documentElement.dataset.theme = theme;
         set(state => ({
           ...snapshot, settings, theme,
+          activeFolderId: retainedFolder(state, snapshot.folders),
           studySets: snapshot.dbPath === state.dbPath
             ? read.merge(snapshot.studySets, state.studySets) : snapshot.studySets,
         }));
@@ -272,7 +283,7 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
         api.libraryStats(),
       ]);
       if (revision === libraryRevision) set(state => ({
-        folders, documents, studySets: read.merge(studySets, state.studySets), stats,
+        folders, documents, activeFolderId: retainedFolder(state, folders), studySets: read.merge(studySets, state.studySets), stats,
       }));
     } catch (error) {
       const label = englishUI(get().settings) ? "Could not refresh the library" : "文库刷新失败";
@@ -291,7 +302,9 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
       const request = new CustomEvent<AppRoute>("aexus-leave-workbook", { detail: route, cancelable: true });
       if (!window.dispatchEvent(request)) return;
     }
-    set({ route, showOmniSearch: false, showShortcuts: false });
+    const historyOrigin = route.kind === "library" && route.section === "versions" &&
+      (current.kind === "document" || current.kind === "study") ? current : null;
+    set({ route, historyOrigin, showOmniSearch: false, showShortcuts: false });
   },
   setActiveFolderId: (id) => set({ activeFolderId: id, activeTag: null }),
   setActiveTag: (tag) => set({ activeTag: tag, activeFolderId: null }),

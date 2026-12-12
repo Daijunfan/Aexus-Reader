@@ -215,11 +215,10 @@ pub(super) fn child_sheet(g: &mut Graph, k: &Key, want: bool) -> Result<Option<S
         children.append(&mut g.book.sheets[i].floating);
         g.edit(k)?.children.extend(children);
         put(g.edit(k)?, "hasChildMindMap", json!(false));
-        let id = g.book.sheets[k.0].id.clone();
-        let removed = g.book.sheets.remove(i);
-        if g.book.metadata.get("activeSheetId") == Some(&json!(removed.id)) {
-            g.book.metadata.insert("activeSheetId".into(), json!(id));
+        if selected_sheet(&g.book) == Some(i) {
+            select_sheet(&mut g.book, k.0);
         }
+        g.book.sheets.remove(i);
         return Ok(None);
     }
     let owner = g.get(k)?;

@@ -1,7 +1,7 @@
 import type { Sheet, SheetLayout, SkeletonKey, Topic, TopicStyle, Workbook } from "../../types/aexus";
 import type { GraphTopicSortOrder } from "./GraphNodeContextMenu";
 import { planMapAction } from "./MapLiveActions";
-import { entries, newSheet, newTopic, topicReferences } from "./workbookEditing";
+import { assignCopiedTopicID, entries, newSheet, newTopic, topicReferences } from "./workbookEditing";
 import { topicTaskProgressState } from "./TopicTaskProgress";
 
 export interface GraphNodeSelection { sheetId: string; ids: readonly string[] }
@@ -39,7 +39,7 @@ function reidentified(root: Topic): Topic {
   for (const topic of nodes) {
     const id = ids.get(topic.id);
     if (!id) throw new Error("The copied branch could not be reidentified");
-    topic.id = id; delete topic.foreignID;
+    assignCopiedTopicID(topic,id);
     const link = topic.link?.trim();
     if (!link?.toLowerCase().startsWith("xmind:#")) continue;
     let reference = link.slice(7);

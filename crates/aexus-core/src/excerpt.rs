@@ -5,7 +5,7 @@ mod image_asset;
 #[cfg(test)]
 mod tests;
 
-use crate::models::{CodableRect, Excerpt, ExcerptKind, MediaTimeRange};
+use crate::models::{CodableRect, Excerpt, ExcerptKind, MediaTimeRange, ReaderTextGeometryAnchor};
 use crate::AexusDatabase;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,7 @@ pub struct CreateExcerptInput {
     pub text: String,
     pub color_index: i32,
     pub rects: Vec<CodableRect>,
+    pub text_geometry_anchor: Option<ReaderTextGeometryAnchor>,
     pub kind: Option<ExcerptKind>,
     pub media_range: Option<MediaTimeRange>,
     pub auto_add_to_mind_map: Option<bool>,
@@ -85,6 +86,7 @@ pub fn create_excerpt(
         input.color_index,
     );
     excerpt.rects = input.rects;
+    excerpt.text_geometry_anchor = input.text_geometry_anchor;
     if let Some(kind) = input.kind {
         excerpt.kind = kind;
     }

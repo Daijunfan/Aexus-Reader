@@ -37,12 +37,13 @@ export function useLiveCodeEditor({
 }: Options) {
   const drafts = useMemo(() => documentDrafts(owner, studyStorage), [owner, studyStorage]);
   const lease = useRef<(() => boolean) | null>(null);
-  function ownsInput() {
-    if (!mounted.current || owner?.active() === false) return false;
+  function ownsDocument() {
+    if (!mounted.current) return false;
     // Parent layout effects install the Study lease after the child mounts.
     if (!studyStorage) return true;
     return (lease.current ??= studyStorage.captureOwner())();
   }
+  const ownsInput = () => owner?.active() !== false && ownsDocument();
   const initial = useRef(drafts.get(sheet.id));
   const [text, setText] = useState(initial.current?.text ?? "");
   const [language, setLanguage] = useState<CodeLanguage>(initial.current?.language ?? "markdown");
@@ -259,7 +260,8 @@ export function useLiveCodeEditor({
         api.serializeMindmapCode(s, lang),
         keepAuthoredText ? api.serializeMindmapCode(source.sheet, lang) : undefined,
       ]);
-      if (!mounted.current || !ownsInput() || version.current !== revision || active.current !== s || format.current !== lang) return "stale";
+      // A background tab can finish displaying its own source without owning input.
+      if (!ownsDocument() || version.current !== revision || active.current !== s || format.current !== lang) return "stale";
       // A storage receipt can normalize metadata without changing the code.
       // Keep the user's formatting through that acknowledgement.
       const next = keepAuthoredText && submitted === rendered ? source.text : rendered;
@@ -273,7 +275,7 @@ export function useLiveCodeEditor({
       setIssues([]);
       return "applied";
     } catch (error) {
-      if (mounted.current && ownsInput() && version.current === revision && active.current === s && format.current === lang) {
+      if (ownsDocument() && version.current === revision && active.current === s && format.current === lang) {
         setIssues([liveCodeError(error)]);
         setStatus("error");
         return "failed";
@@ -360,7 +362,7 @@ export function useLiveCodeEditor({
     const pending = serialize(active.current, next);
     const revision = version.current;
     const result = await pending;
-    if (result === "failed" && ownsInput() && revision === version.current && format.current === next) {
+    if (result === "failed" && ownsDocument() && revision === version.current && format.current === next) {
       // Keep the untouched source paired with its language when IPC serialization fails.
       format.current = previous;
       setLanguage(previous);

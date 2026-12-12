@@ -1,8 +1,10 @@
 import { Component, createRef, type CSSProperties, type ReactNode } from "react";
+import { epubAnchor, restoreEpubPosition } from "./epubPagination";
 import { afterPdfPaint } from "./pdfPresentation";
 
 interface PdfTransitionProps {
   enabled:boolean;
+  epubLayout?:string;
   scope:object;
   layoutKey:string;
   target:string;
@@ -46,7 +48,11 @@ export class PdfPageTransition extends Component<PdfTransitionProps> {
     document.removeEventListener("visibilitychange",this.onFrame);
     this.clear();
   }
-  getSnapshotBeforeUpdate(previous:PdfTransitionProps):HTMLCanvasElement|null {
+  getSnapshotBeforeUpdate(previous:PdfTransitionProps):HTMLCanvasElement|number|null {
+    // Capture before React changes the text metrics or replaces the continuous stack.
+    if(this.port&&this.props.epubLayout&&previous.epubLayout!==this.props.epubLayout&&previous.pages[0]===this.props.pages[0]){
+      return epubAnchor(this.port,previous.pages[0])?.offset??0;
+    }
     if(!previous.enabled||!this.props.enabled||previous.scope!==this.props.scope||previous.target===this.props.target||this.canvas)return null;
     // The same sheet is already displaying this locally previewed width. A real page turn still snapshots.
     if(this.port?.dataset.readerWheelZoom==="preview" && previous.layoutKey===this.props.layoutKey &&
@@ -80,7 +86,11 @@ export class PdfPageTransition extends Component<PdfTransitionProps> {
     canvas.style.filter=getComputedStyle(port).filter;
     return canvas;
   }
-  componentDidUpdate(previous:PdfTransitionProps,_state:unknown,snapshot:HTMLCanvasElement|null){
+  componentDidUpdate(previous:PdfTransitionProps,_state:unknown,snapshot:HTMLCanvasElement|number|null){
+    if(typeof snapshot==="number"){
+      if(this.port)restoreEpubPosition(this.port,this.props.pages[0],snapshot);
+      return;
+    }
     if(!this.props.enabled||previous.scope!==this.props.scope){this.clear();return;}
     if(previous.target!==this.props.target){
       this.pending?.abort();this.pending=null;

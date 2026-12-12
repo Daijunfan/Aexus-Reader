@@ -1,4 +1,4 @@
-import { useLayoutEffect, type RefObject } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import { useText } from "../../store/i18n";
 
 export const dividerThickness = 1;
@@ -10,6 +10,7 @@ export interface StudySplitDrag {
   divider: HTMLDivElement;
   frame: number | null;
   position: number;
+  start: number;
   snap: boolean;
   ratio: number;
 }
@@ -24,6 +25,7 @@ function constrain(value: number, span: number, snap: boolean) {
 
 function clearPreview(active: StudySplitDrag) {
   if (active.frame !== null) cancelAnimationFrame(active.frame);
+  active.host.style.removeProperty("--study-map-min");
   active.host.style.removeProperty("--study-first");
   active.host.style.removeProperty("--study-second");
 }
@@ -37,7 +39,9 @@ export function StudySplitDivider({ horizontal, drag, ratio, begin, save }: {
   save: (value: number) => void;
 }) {
   const t = useText();
+  const reset=useRef<Animation|null>(null);
   useLayoutEffect(() => () => {
+    reset.current?.cancel();
     if (drag.current) clearPreview(drag.current);
     drag.current = null;
   }, [drag, horizontal]);
@@ -52,18 +56,29 @@ export function StudySplitDivider({ horizontal, drag, ratio, begin, save }: {
     const next = constrain(point / span, span, active.snap);
     if (next === active.ratio) return;
     active.ratio = next;
+    active.host.style.setProperty("--study-map-min","0px");
     active.host.style.setProperty("--study-first", next + "fr");
     active.host.style.setProperty("--study-second", (1 - next) + "fr");
     active.divider.setAttribute("aria-valuenow", String(Math.round(next * 100)));
   }
 
+  function center(divider:HTMLElement){
+    const host=divider.parentElement;
+    if(!host||drag.current)return;
+    const span=(horizontal?host.clientWidth:host.clientHeight)-dividerThickness;
+    const axis=horizontal?"gridTemplateColumns":"gridTemplateRows";
+    const from=getComputedStyle(host)[axis];
+    reset.current?.cancel();
+    if(!document.hidden&&!matchMedia("(prefers-reduced-motion: reduce)").matches&&Math.abs(parseFloat(from)-span/2)>1.5){
+      const to=span/2+"px "+dividerThickness+"px "+span/2+"px";
+      reset.current=host.animate([{[axis]:from},{[axis]:to}],{duration:240,easing:"cubic-bezier(.333333,1,.666667,1)"});
+    }
+    save(.5);
+  }
+
   function finish(pointerID: number, commit: boolean) {
     const active = drag.current;
     if (!active || active.id !== pointerID) return;
-    if (commit && active.frame !== null) {
-      cancelAnimationFrame(active.frame);
-      preview(active);
-    }
     clearPreview(active);
     drag.current = null;
     active.divider.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
@@ -77,9 +92,11 @@ export function StudySplitDivider({ horizontal, drag, ratio, begin, save }: {
       const host = e.currentTarget.parentElement;
       if (e.button !== 0 || drag.current || !host) return;
       e.preventDefault();
+      reset.current?.cancel();
       e.currentTarget.setPointerCapture(e.pointerId);
       begin();
-      drag.current = { id: e.pointerId, host, divider: e.currentTarget, frame: null, ratio, position: 0, snap: false };
+      const start=horizontal?e.clientX:e.clientY;
+      drag.current = { id: e.pointerId, host, divider: e.currentTarget, frame: null, ratio, position:start, start, snap:false };
     }}
     onPointerMove={e => {
       const active = drag.current;
@@ -88,7 +105,18 @@ export function StudySplitDivider({ horizontal, drag, ratio, begin, save }: {
       active.snap = !e.altKey;
       if (active.frame === null) active.frame = requestAnimationFrame(() => preview(active));
     }}
-    onPointerUp={e => finish(e.pointerId, true)}
+    onPointerUp={e => {
+      const active=drag.current;
+      if(!active||active.id!==e.pointerId)return;
+      const end=horizontal?e.clientX:e.clientY;
+      if(end!==active.start||active.position!==end){
+        if(active.frame!==null)cancelAnimationFrame(active.frame);
+        active.position=end;
+        active.snap=!e.altKey;
+        preview(active);
+      }
+      finish(e.pointerId,true);
+    }}
     onPointerCancel={e => finish(e.pointerId, false)}
     onLostPointerCapture={e => finish(e.pointerId, false)}
     onKeyDown={e => {
@@ -99,6 +127,6 @@ export function StudySplitDivider({ horizontal, drag, ratio, begin, save }: {
       const span = (horizontal ? host.clientWidth : host.clientHeight) - dividerThickness;
       save(constrain(ratio + (e.key === keys[0] ? -.02 : .02), span, false));
     }}
-    onDoubleClick={() => save(.5)}
+    onDoubleClick={e => center(e.currentTarget)}
   />;
 }

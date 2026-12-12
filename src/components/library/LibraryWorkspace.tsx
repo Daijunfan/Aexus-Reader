@@ -20,7 +20,7 @@ import { LibraryFilterPopover, type FilterGroup } from "./LibraryFilterPopover";
 import { LibrarySidebar, categoryDescendants, libraryCategories, type LibSection } from "./LibrarySidebar";
 import { ShelfItem, DocumentShelfItem, FolderCover, formatName, invalidateDocumentCovers } from "./ShelfItem";
 import { DeckCover, StudyShelfItem, StudyPreviewBatch } from "./ShelfPreviews";
-import { LibrarySheet, type Entry, type SheetRequest } from "./LibrarySheet";
+import { LibrarySheet, trashSelection, type Entry, type SheetRequest } from "./LibrarySheet";
 import { BackupLibrary } from "./LibraryUtilities";
 import { VersionLibrary } from "./VersionLibrary";
 import { waitForReaderWrites } from "../reader/readerPersistence";
@@ -74,6 +74,7 @@ export function LibraryWorkspace() {
     useAexusFields("route","documents","folders","studySets","stats","platform","activeFolderId","activeTag");
   const { setRoute, setActiveFolderId, setActiveTag, setShowShortcuts, setShowOmniSearch, refreshLibrary, showToast } = useAexusStore.getState();
   const section = route.kind === "library" ? route.section : "documents";
+  const trash = section==="trash";
   const utility = section==="versions" || section==="backup";
   const lastShelf = useRef<LibSection>("documents");
   useEffect(()=>{ if (!utility) lastShelf.current=section; },[section,utility]);
@@ -149,8 +150,10 @@ export function LibraryWorkspace() {
   const title = scope==="recent" && !folder && !activeTag ? t("最近打开","Recently opened") : sections[section];
   const scopeNames: Record<Scope,string>={all:t("全部","All"),pinned:t("收藏","Starred"),recent:t("最近","Recent"),uncategorized:t("未分类","Uncategorized")};
   const readStatusNames: Record<ReadStatus,string>={all:t("全部状态","All status"),unread:t("未读","Unread"),reading:t("阅读中","In progress"),completed:t("已读完","Completed"),linked:t("已关联学习集","In a study set"),bookmarked:t("含书签","Bookmarked")};
-  const allTrashedEntries=section==="trash" ? [...documents.filter(d=>d.isTrashed).map(d=>({kind:"document" as const,id:d.id,title:d.title})),...studySets.filter(s=>s.isTrashed).map(s=>({kind:"study" as const,id:s.id,title:s.title}))] : [];
-  const allEntries=allTrashedEntries.filter(e=>match(e.title));
+  const allTrashedEntries = useMemo(()=>trash ? [
+    ...studySets.filter(s=>s.isTrashed).map(s=>({kind:"study" as const,id:s.id})),
+    ...documents.filter(d=>d.isTrashed).map(d=>({kind:"document" as const,id:d.id})),
+  ] : [],[trash,studySets,documents]);
   const folderScope = useMemo(() => {
     if (!activeFolderId) return null;
     const children = new Map<string,string[]>();
@@ -165,7 +168,8 @@ export function LibraryWorkspace() {
     return scope;
   }, [folders, activeFolderId]);
   const linkedDocs = useMemo(() => new Set(readStatus === "linked" ? activeStudies.flatMap(study => study.documentIDs) : []), [activeStudies, readStatus]);
-  const visibleDocs = useMemo(() => section !== "documents" ? [] : activeDocs.filter(doc => {
+  const visibleDocs = useMemo(() => !trash && section !== "documents" ? [] : (trash?documents:activeDocs).filter(doc => {
+    if (trash) return doc.isTrashed && (match(doc.title) || match(doc.filePath) || doc.tags.some(match));
     if (folderScope && (!doc.folderID || !folderScope.has(doc.folderID))) return false;
     if (activeCategoryScope && !doc.tags.some(tag=>activeCategoryScope.has(tag))) return false;
     if (format !== "all" && doc.format !== format) return false;
@@ -182,7 +186,7 @@ export function LibraryWorkspace() {
       default: return true;
     }
   }).sort((a, b) => {
-    if (a.isPinned !== b.isPinned) return Number(b.isPinned) - Number(a.isPinned);
+    if (!trash && a.isPinned !== b.isPinned) return Number(b.isPinned) - Number(a.isPinned);
     let cmp: number;
     switch (sort) {
       case "name": cmp = naturalOrder.compare(b.title,a.title); break;
@@ -194,13 +198,14 @@ export function LibraryWorkspace() {
       case "recent": cmp = (b.lastOpenedAt ?? b.updatedAt) - (a.lastOpenedAt ?? a.updatedAt); break;
     }
     return (ascending ? -cmp : cmp) || a.id.localeCompare(b.id);
-  }), [section,activeDocs,folderScope,activeCategoryScope,format,match,scope,readStatus,sort,ascending,linkedDocs]);
+  }), [section,trash,documents,activeDocs,folderScope,activeCategoryScope,format,match,scope,readStatus,sort,ascending,linkedDocs]);
   const subfolders = useMemo(() => {
     if (activeTag || scope !== "all" || readStatus !== "all" || (section !== "studySets" && (section !== "documents" || format !== "all"))) return [];
     return folders.filter(f=>(f.parentID ?? null)===(activeFolderId ?? null) && match(f.name))
       .sort((a,b)=>a.sortOrder-b.sortOrder || naturalOrder.compare(a.name,b.name));
   }, [activeTag,scope,readStatus,section,format,folders,activeFolderId,match]);
-  const filteredStudies=useMemo(() => section!=="studySets" && section!=="review" ? [] : activeStudies.filter(s => {
+  const filteredStudies=useMemo(() => !trash && section!=="studySets" && section!=="review" ? [] : (trash?studySets:activeStudies).filter(s => {
+    if (trash) return s.isTrashed && (match(s.title) || s.tags.some(match));
     if (folderScope && (!s.folderID || !folderScope.has(s.folderID))) return false;
     if (activeCategoryScope && !s.tags.some(tag=>activeCategoryScope.has(tag))) return false;
     if (!match(s.title) && !s.tags.some(match) && !s.documentIDs.some(id => {
@@ -211,8 +216,8 @@ export function LibraryWorkspace() {
     if (scope === "uncategorized") return !s.tags.length;
     if (scope === "recent") return s.updatedAt >= Date.now() - 7 * 86400000;
     return true;
-  }),[activeStudies,match,activeCategoryScope,folderScope,scope,section,docsById]);
-  const shelfTable=(section==="studySets" || section==="documents") && view==="rows";
+  }),[trash,studySets,activeStudies,match,activeCategoryScope,folderScope,scope,section,docsById]);
+  const shelfTable=trash || (section==="studySets" || section==="documents") && view==="rows";
   const folderCounts=useMemo(()=>{
     const counts=new Map<string,number>();
     if(!shelfTable || !subfolders.length) return counts;
@@ -228,11 +233,11 @@ export function LibraryWorkspace() {
   },[shelfTable,subfolders,foldersById,activeStudies,activeDocs,section]);
   const linkedByStudy=useMemo(()=>{
     const result=new Map<string,AexusDocument[]>();
-    if(section==="studySets" || section==="review") for(const study of filteredStudies)
+    if(trash || section==="studySets" || section==="review") for(const study of filteredStudies)
       result.set(study.id,study.documentIDs.map(id=>docsById.get(id)).filter((doc):doc is AexusDocument=>doc!==undefined));
     return result;
   },[section,filteredStudies,docsById]);
-  const rankByCounts=(section==="studySets" || section==="review") && (sort==="pages" || sort==="progress");
+  const rankByCounts=(trash || section==="studySets" || section==="review") && (sort==="pages" || sort==="progress");
   const [ranks,setRanks]=useState<{scope:StudySet[];revision:typeof stats;items:Record<string,LibraryStudyPreview>}>();
   useEffect(()=>{
     if(!rankByCounts || !filteredStudies.length) return;
@@ -253,13 +258,13 @@ export function LibraryWorkspace() {
       return sort==="created" ? study.createdAt : study.updatedAt;
     }
     return filteredStudies.slice().sort((a,b)=>{
-      if(a.isPinned!==b.isPinned) return Number(b.isPinned)-Number(a.isPinned);
+      if(!trash && a.isPinned!==b.isPinned) return Number(b.isPinned)-Number(a.isPinned);
       const av=value(a), bv=value(b);
       const cmp=sort==="name" ? naturalOrder.compare(b.title,a.title) :
         av===undefined || bv===undefined ? b.updatedAt-a.updatedAt : bv-av;
       return (ascending ? -cmp : cmp) || a.id.localeCompare(b.id);
     });
-  },[filteredStudies,linkedByStudy,sort,ascending,rankItems]);
+  },[trash,filteredStudies,linkedByStudy,sort,ascending,rankItems]);
   function navigate(to:LibSection,id:string|null=null,tag?:string) {
     if(tag) setActiveTag(tag); else setActiveFolderId(id);
     setMenu(null); setRoute({kind:"library",section:to}); setQuery(""); setFind(false); setScope("all"); setReadStatus("all"); setFormat("all"); selectOne([]); setSelect(false); setError("");
@@ -714,11 +719,13 @@ export function LibraryWorkspace() {
     });
   });
   const selectedSet = useMemo(() => new Set(selected), [selected]);
-  const orderedIDs = useMemo(() => (section==="documents" ? visibleDocs : visibleStudies).map(item=>item.id), [section,visibleDocs,visibleStudies]);
+  const orderedIDs = useMemo(()=>trash
+    ? [...visibleStudies.map(s=>"study:"+s.id),...visibleDocs.map(d=>"document:"+d.id)]
+    : (section==="documents"?visibleDocs:visibleStudies).map(item=>item.id),[section,trash,visibleDocs,visibleStudies]);
   const scrollPane = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const pane = scrollPane.current;
-    if (!pane || view !== "grid") return;
+    if (!pane || trash || view !== "grid") return;
     const cardWidth = section==="studySets" || section==="review" ? 190 : 160;
     const observer = new ResizeObserver(([entry]) => {
       const usable = entry.contentRect.width;
@@ -730,6 +737,26 @@ export function LibraryWorkspace() {
     observer.observe(pane);
     return () => observer.disconnect();
   }, [section,view,coverRevision]);
+  function restore(entries:Entry[]) {
+    void perform(async()=>{
+      const count=await api.restoreTrash(trashSelection(entries));
+      await refreshLibrary();
+      selectOne([]);setSelect(false);
+      showToast(t(`已恢复 ${count} 项`,`Restored ${count} items`));
+    });
+  }
+  function shelfControls(entry:Entry) {
+    const id=trash?entry.kind+":"+entry.id:entry.id;
+    return {
+      itemID:id, selected:selectedSet.has(id), batchMode:trash||select, onToggle:()=>toggleOne(id),
+      draggableId:trash?undefined:entry.id,
+      onOpen:(event:MouseEvent<HTMLButtonElement>)=>activateCard(event,id,orderedIDs,()=>trash?toggleOne(id):openEntry(entry)),
+      onMenu:(event:MouseEvent<HTMLElement>)=>trash?show(rect(event),[
+        action(t("恢复","Restore"),()=>restore([entry])),
+        {...action(t("永久删除…","Delete permanently…"),()=>setSheet({type:"purge",entries:[entry],fromTrash:true})),destructive:true},
+      ]):entityMenu(entry,rect(event)),
+    };
+  }
   function documentCard(d:AexusDocument){
     const entry:Entry={kind:"document",id:d.id};
     const badge=d.format==="image"?"IMG":d.format==="media"?t("媒体","Media"):formatName[d.format];
@@ -739,19 +766,18 @@ export function LibraryWorkspace() {
     const progress=(Number.isFinite(d.readingProgress)?Math.round(Math.max(0,Math.min(1,d.readingProgress))*100):0)+"%";
     const folder=foldersById.get(d.folderID ?? "")?.name;
     return <DocumentShelfItem key={d.id} doc={d} badge={badge} pageCount={!shelfTable && d.format!=="image" && d.pageCount>0?d.pageCount:undefined}
-      pinned={d.isPinned} draggableId={d.id} kind="document" itemID={d.id} batchMode={select} onToggle={()=>toggleOne(d.id)}
-      selected={selectedSet.has(d.id)} subtitle={shelfTable?badge:folder || d.tags[0]} description={badge+" · "+pages+" · "+progress}
+      pinned={d.isPinned} kind="document" {...shelfControls(entry)} subtitle={shelfTable?badge:folder || d.tags[0]} description={badge+" · "+pages+" · "+progress}
       rowColumns={shelfTable && <ShelfTableCells folder={folder ?? t("根目录","Root")} tags={d.tags} count={pages} review={progress}
         bytes={d.fileSize} date={d.lastOpenedAt ?? d.updatedAt}/>}
-      onOpen={event=>activateCard(event,d.id,orderedIDs,()=>openEntry(entry))} onMenu={e=>entityMenu(entry,rect(e))}/>;
+      />;
   }
   function studyCard(s:StudySet,review=false){
     const entry:Entry={kind:"study",id:s.id};
     const linked=linkedByStudy.get(s.id) ?? [];
     const common={itemID:s.id,selected:selectedSet.has(s.id),batchMode:select,onToggle:()=>toggleOne(s.id)};
-    if (!review) return <StudyShelfItem key={s.id} {...common} study={s} draggableId={s.id} linked={linked} folder={foldersById.get(s.folderID ?? "")?.name}
-      rows={view==="rows"} batch={previewBatch} summary={rankItems?.[s.id]} moreControlId={"reader.library.studySet.more."+s.id}
-      onOpen={event=>activateCard(event,s.id,orderedIDs,()=>openEntry(entry))} onMenu={event=>entityMenu(entry,rect(event))}/>;
+    if (!review) return <StudyShelfItem key={s.id} {...shelfControls(entry)} study={s} linked={linked} folder={foldersById.get(s.folderID ?? "")?.name}
+      rows={shelfTable} batch={previewBatch} summary={rankItems?.[s.id]} moreControlId={"reader.library.studySet.more."+s.id}
+      />;
     const deck=decks.get(s.id), due=deck?.due ?? 0, total=deck?.total ?? 0, fresh=deck?.fresh ?? 0;
     const metrics=t(`${total} 张卡片 · ${due} 张待复习`,`${total} cards · ${due} due`);
     const start=()=>setRoute({kind:"review",studySetId:s.id});
@@ -789,7 +815,8 @@ export function LibraryWorkspace() {
   const chosen = useMemo(() => selectedSet.size ? orderedIDs.filter(id=>selectedSet.has(id)) : [], [orderedIDs,selectedSet]);
   const menuStudyID = (section==="studySets" || (section==="review" && cards!==null)) && selected.length===1 && chosen.length===1 ? chosen[0] : undefined;
   const selectionActive = select || chosen.length > 0;
-  const selectedEntries = chosen.map(id => ({kind:section === "documents" ? "document" as const : "study" as const,id}));
+  const visibleTrash = trash ? new Set(chosen) : null;
+  const selectedEntries = visibleTrash ? allTrashedEntries.filter(e=>visibleTrash.has(e.kind+":"+e.id)) : chosen.map(id => ({kind:section === "documents" ? "document" as const : "study" as const,id}));
   const toggleSelection=()=>{setSelect(!selectionActive);selectOne([]);};
   const allSelectedPinned = selectedEntries.length > 0 && selectedEntries.every(entry =>
     (entry.kind === "document" ? docsById : studiesById).get(entry.id)?.isPinned === true
@@ -817,13 +844,14 @@ export function LibraryWorkspace() {
         else if (find) { event.preventDefault(); setQuery(""); setFind(false); }
         return;
       }
-      if (section === "trash" || !orderedIDs.length) return;
+      if (!orderedIDs.length) return;
       if (mod && !event.shiftKey && key === "a") {
         event.preventDefault();
         setSelect(true);
         selectOne(orderedIDs);
         return;
       }
+      if (trash) return;
       const cursor = focusedItem.current;
       const current = cursor && selectedSet.has(cursor) && chosen.includes(cursor) ? cursor : chosen[0];
       if (plain && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(event.key)) {
@@ -908,13 +936,22 @@ export function LibraryWorkspace() {
   }
   const path = [];
   for (let item = folder; item && path.length < folders.length; item = foldersById.get(item.parentID ?? "")) path.push(item);
-  const itemCount = section==="trash" ? allEntries.length : orderedIDs.length + subfolders.length;
+  const itemCount = orderedIDs.length + subfolders.length;
   const searchLabel = section==="documents" ? t("搜索文档","Search documents") : section==="studySets" ? t("搜索学习集","Search study sets")
     : section==="review" ? t("搜索卡片组","Search decks") : t("搜索回收站","Search trash");
   const folderCards=subfolders.map(f=><div className="al-folder-tile" key={f.id} data-library-folder={f.id} {...folderTarget(f.id)}>
             <ShelfItem rowColumns={shelfTable && <ShelfTableCells count={t((folderCounts.get(f.id) ?? 0)+" 项",(folderCounts.get(f.id) ?? 0)+" items")} date={f.createdAt}/>}
               moreControlId={"reader.library.folder.more." + f.id} title={f.name} onOpen={()=>navigate(section==="studySets"?"studySets":"documents",f.id)} onMenu={e=>entityMenu({kind:"folder",id:f.id},rect(e))}><FolderCover/></ShelfItem></div>);
 
+  function table(study:boolean) {
+    return <section className="al-rows al-study-table">
+      <ShelfTableHeader study={study} sort={sort} ascending={ascending} choose={field=>{
+        if(sort===field || study && field==="updated" && sort==="recent") setAscending(!ascending);
+        else {setSort(field);setAscending(field==="name");}
+      }}/>
+      {!trash && folderCards}{study?visibleStudies.map(s=>studyCard(s)):visibleDocs.map(documentCard)}
+    </section>;
+  }
   return <div className="al-library" ref={libraryRoot} data-library-section={section} data-menu-study-id={menuStudyID} data-snapshot-request={snapshotRequest || undefined} aria-label={t("资料库","Library")}>
     <div id="library-sidebar" className="al-sidebar-slot" data-expanded={sidebar} inert={!sidebar}><LibrarySidebar section={section} recentScope={scope==="recent"} categories={categoryTree} showTags={showTags} toggle={()=>setSidebarVisible(false)} nav={navigate} onSelectRecent={()=>{navigate("studySets");setScope("recent");}} newCategory={parentName=>setSheet({type:"newTag",parentName})}
       categoryMenu={(parentName,anchor)=>show(anchor,[action(t("新建子分类…","New subcategory…"),()=>setSheet({type:"newTag",parentName}))])} newFolder={()=>setSheet({type:"folder",parent:null})}
@@ -944,7 +981,7 @@ export function LibraryWorkspace() {
           <button className="al-icon" data-control-id="reader.library.help" aria-label={t("快捷键帮助","Keyboard shortcuts")} onClick={()=>setShowShortcuts(true)}><LibraryGlyph name="help" size={18.5}/></button></div>
       </header>}
       {!utility && <div className="al-actions">
-        <div className="al-tools">{section!=="trash" && <button data-control-id="reader.library.batchSelectButton" aria-pressed={selectionActive} onClick={toggleSelection}>{selectionActive?t("完成","Done"):t("选择","Select")}</button>}
+        <div className="al-tools"><button data-control-id="reader.library.batchSelectButton" aria-pressed={selectionActive} onClick={toggleSelection}>{selectionActive?t("完成","Done"):t("选择","Select")}</button>
           <div className="al-find" data-expanded={find} onBlur={e=>{
             if (!query && !e.currentTarget.contains(e.relatedTarget)) setFind(false);
           }}>
@@ -989,22 +1026,23 @@ export function LibraryWorkspace() {
         <button type="button" className="al-filter-reset" onClick={clearFilters}>{t("清除筛选","Clear filters")}</button>
       </div>}
       {section === "trash" && <div className="al-trash-bar">
-        <span>{t(`${documents.length-activeDocs.length} 个文档、${studySets.length-activeStudies.length} 个学习集`, `${allTrashedEntries.length} items in Trash`)}{query.trim() ? t(`（当前匹配 ${allEntries.length} 项）`, ` (${allEntries.length} matching)`) : ""}</span>
+        <span>{t(`${documents.length-activeDocs.length} 个文档、${studySets.length-activeStudies.length} 个学习集`, `${allTrashedEntries.length} items in Trash`)}{query.trim() ? t(`（当前匹配 ${itemCount} 项）`, ` (${itemCount} matching)`) : ""}</span>
         <div>
-          <button type="button" disabled={busy || !allTrashedEntries.length} onClick={()=>void perform(async()=>{
-            for (const e of allTrashedEntries) {
-              if (e.kind === "document") { const d = documents.find(x => x.id === e.id); if (d) await api.updateDocument({...d, isTrashed: false}); }
-              else { const s = studySets.find(x => x.id === e.id); if (s) await api.updateStudySet({...s, isTrashed: false}); }
-            }
-            await refreshLibrary();
-          })}>{t("全部恢复","Restore all")}</button>
-          <button type="button" className="al-danger" disabled={busy || !allTrashedEntries.length} onClick={()=>setSheet({type:"purge",entries:allTrashedEntries,emptyTrash:true})}>{t("清空回收站…","Empty Trash…")}</button>
+          <button type="button" data-control-id="library.trash.restoreSelected" disabled={busy || !selectedEntries.length} onClick={()=>restore(selectedEntries)}>{t("恢复所选","Restore selected")}</button>
+          <button type="button" className="al-danger" disabled={busy || !allTrashedEntries.length}
+            title={t("右键可全部恢复","Right-click to restore all")}
+            onContextMenu={e=>{e.preventDefault();show(rect(e),[action(t("全部恢复","Restore all"),()=>restore(allTrashedEntries))]);}}
+            onClick={()=>setSheet({type:"purge",entries:allTrashedEntries,fromTrash:true})}>{t("清空回收站","Empty Trash")}</button>
         </div>
       </div>}
-      {selectionActive && section !== "trash" && <div className="al-batch">
+      {selectionActive && <div className="al-batch">
         <span>{t(`已选择 ${chosen.length} 项`, `${chosen.length} selected`)}</span>
         <button className="al-batch-accent" onClick={()=>selectOne(chosen.length===orderedIDs.length ? [] : orderedIDs)}>{chosen.length===orderedIDs.length && orderedIDs.length > 0 ? t("取消全选","Deselect all") : t("全选","Select all")}</button>
         <i aria-hidden="true"/>
+        {trash ? <>
+          <button disabled={!chosen.length} onClick={()=>restore(selectedEntries)}>{t("恢复","Restore")}</button>
+          <button className="al-danger" disabled={!chosen.length} onClick={()=>setSheet({type:"purge",entries:selectedEntries,fromTrash:true})}>{t("永久删除…","Delete permanently…")}</button>
+        </> : <>
         {section === "documents" && <button disabled={!chosen.length} onClick={()=>newStudy(chosen)}><ReaderGlyph kind="notebook" size={14}/>{t("创建学习集","New study set")}</button>}
         {section === "review" && <button disabled={chosen.length!==1} onClick={()=>setRoute({kind:"review",studySetId:chosen[0]})}><ReaderGlyph kind="play" size={13}/>{t("开始复习","Start review")}</button>}
         <button disabled={!chosen.length} onClick={()=>setSheet({type:"move",entries:selectedEntries})}><ReaderGlyph kind="folder" size={14}/>{t("移动","Move")}</button>
@@ -1012,15 +1050,10 @@ export function LibraryWorkspace() {
         <button disabled={!chosen.length} onClick={()=>setSheet({type:"batchTags",entries:selectedEntries})}><Tag size={13} strokeWidth={1.6}/>{t("标签","Tags")}</button>
         <button disabled={!chosen.length} onClick={()=>setSheet({type:"trash",entries:selectedEntries})}><ReaderGlyph kind="trash" size={14}/>{t("移入回收站","Trash")}</button>
         <button className="al-danger" disabled={!chosen.length} onClick={()=>setSheet({type:"purge",entries:selectedEntries})}>{t("直接删除…","Delete…")}</button>
+        </>}
       </div>}
       <div ref={scrollPane} className="al-scroll" data-library-view={view} data-library-folder={activeFolderId ?? undefined} data-library-tag={activeTag ?? undefined} aria-busy={busy || catalogStatus === "loading" || (section === "review" && cards === null)} key={section + "-" + coverRevision}>
-        {shelfTable && (subfolders.length>0 || (section==="documents"?visibleDocs:visibleStudies).length>0) && <section className="al-rows al-study-table">
-          <ShelfTableHeader study={section==="studySets"} sort={sort} ascending={ascending} choose={field=>{
-            if(sort===field || section==="studySets" && field==="updated" && sort==="recent") setAscending(!ascending);
-            else {setSort(field);setAscending(field==="name");}
-          }}/>
-          {folderCards}{section==="documents"?visibleDocs.map(documentCard):visibleStudies.map(s=>studyCard(s))}
-        </section>}
+        {shelfTable && !trash && itemCount>0 && table(section==="studySets")}
         {!shelfTable && subfolders.length>0 && <section className="al-shelf"><h2>{t("文件夹","Folders")} · {subfolders.length}</h2><div className={shelfClass}>{folderCards}</div></section>}
         {section==="documents" && <>
           {!shelfTable && visibleDocs.length>0 && <section className="al-shelf">{!!subfolders.length && <h2>{folder?.name || (activeTag?"# "+activeTag:scopeNames[scope])} · {visibleDocs.length} {t("个文档","documents")}</h2>}<div className={shelfClass}>{visibleDocs.map(documentCard)}</div></section>}
@@ -1036,10 +1069,10 @@ export function LibraryWorkspace() {
           query || hasFilters ? noMatches : <LibraryEmpty kind="review" action={()=>navigate("studySets")}/>)}
         {section==="versions" && <VersionLibrary t={t} goBack={()=>navigate(lastShelf.current)}/>}
         {section==="backup" && <BackupLibrary t={t} goBack={()=>navigate(lastShelf.current)}/>}
-        {section==="trash" && (allEntries.length?<div className="al-utility">{allEntries.map(e=><div className="al-detail-row" key={e.kind+e.id}><span>{e.title}</span><div><button disabled={busy} onClick={()=>void perform(async()=>{
-          if(e.kind==="document"){const d=documents.find(d=>d.id===e.id);if(d)await api.updateDocument({...d,isTrashed:false});}
-          else {const s=studySets.find(s=>s.id===e.id);if(s)await api.updateStudySet({...s,isTrashed:false});}await refreshLibrary();
-        })}>{t("恢复","Restore")}</button><button className="al-danger" onClick={()=>setSheet({type:"purge",entries:[e]})}>{t("永久删除","Delete permanently")}</button></div></div>)}</div>: query ? noMatches : <LibraryEmpty kind="trash" action={()=>navigate("documents")}/>)}
+        {trash && (itemCount ? <>
+          {!!visibleStudies.length && <section className="al-shelf"><h2>{t("已删除的学习集","Deleted study sets")} · {visibleStudies.length}</h2>{table(true)}</section>}
+          {!!visibleDocs.length && <section className="al-shelf"><h2>{t("已删除的文档","Deleted documents")} · {visibleDocs.length}</h2>{table(false)}</section>}
+        </> : query ? noMatches : <LibraryEmpty kind="trash" action={()=>navigate("documents")}/>)}
       </div>
     </main>
     {menu?.surface === "library-filter"

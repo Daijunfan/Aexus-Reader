@@ -71,10 +71,10 @@ export function useStudyExcerptFilter(owner: FilterOwner) {
     if (blocked) { host?.disable(); return; }
     const previous = accepted.current;
     accepted.current = display;
-    if (!sheet || !raw || (previous?.sheet?.id === sheet.id && previous.raw === raw)) return;
+    if (!sheet || !filter || (previous?.sheet?.id === sheet.id && (previous.raw ?? previous.retained) === filter)) return;
     const current = owner.selection();
     if (current.sheetId !== sheet.id) return;
-    const selected = current.ids.filter(id => raw.has(id));
+    const selected = current.ids.filter(id => filter.has(id));
     if (!selected.length && current.ids.length) selected.push(sheet.root.id);
     if (selected.length !== current.ids.length || selected.some((id, i) => id !== current.ids[i])) {
       owner.select(selected, sheet);

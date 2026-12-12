@@ -1,7 +1,7 @@
 use super::{blocking, db_work, map_err, AppState, CmdResult};
 use tauri::State;
 use aexus_core::backup::{
-    export_manual_backup, inspect_library_backup, list_backup_history, load_backup_schedule,
+    export_manual_backup, inspect_library_backup, inspect_backup_history, load_backup_schedule,
     restore_backup_to_directory, BackupManifest,
     BackupScheduleConfig, LibraryBackupMode,
 };
@@ -115,19 +115,22 @@ pub async fn restore_backup(bundle_path: String, target_dir: String) -> CmdResul
 #[serde(rename_all = "camelCase")]
 pub struct BackupHistoryItem {
     pub path: String,
-    pub manifest: BackupManifest,
+    pub manifest: Option<BackupManifest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[tauri::command]
 pub async fn list_backups(state: State<'_, AppState>) -> CmdResult<Vec<BackupHistoryItem>> {
     db_work(state, move |db| {
         let cfg = load_backup_schedule(db).map_err(map_err)?;
-        let items = list_backup_history(&PathBuf::from(&cfg.folder)).map_err(map_err)?;
+        let items = inspect_backup_history(Path::new(&cfg.folder)).map_err(map_err)?;
         Ok(items
             .into_iter()
             .map(|(p, m)| BackupHistoryItem {
                 path: p.to_string_lossy().to_string(),
-                manifest: m,
+                error: m.as_ref().err().map(map_err),
+                manifest: m.ok(),
             })
             .collect())
     }).await
