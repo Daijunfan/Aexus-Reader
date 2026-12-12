@@ -102,3 +102,32 @@ fn study_restore_invalidates_only_its_review_undo_and_rolls_back_on_failure() ->
     assert_eq!(db.undo_flashcard_rating(&outside.review_log.id)?.reps, 0);
     Ok(())
 }
+
+#[test]
+fn preview_and_autosave_compare_the_same_notebook_contents() -> Result<()> {
+    use crate::models::{AexusDocument, DocumentFormat};
+    use super::{current_version_digest, preview_version_restore, restore_version_if_current, save_document_version};
+
+    let db = AexusDatabase::open_in_memory()?;
+    let mut doc = AexusDocument::new("Guide", "/guide.pdf", DocumentFormat::Pdf, 2, 0);
+    db.upsert_document(&doc)?;
+    let study = StudySet::new("Guide", vec![doc.id.clone()]);
+    db.upsert_study_set(&study)?;
+    let baseline = current_version_digest(&db, "document", &doc.id)?;
+    assert!(list_versions(&db, None)?.is_empty());
+    let version = save_document_version(&db, &doc.id, "manual", "")?;
+    assert_eq!(baseline, version.digest);
+    assert_eq!(current_version_digest(&db, "study", &study.id)?,
+        save_study_version(&db, &study.id, "manual", "")?.digest);
+    let preview = preview_version_restore(&db, &version.id)?;
+    assert_eq!(preview.current_digest, baseline);
+    doc.bookmarks.push(1);
+    db.upsert_document(&doc)?;
+    let edited = current_version_digest(&db, "document", &doc.id)?;
+    assert_ne!(edited, baseline);
+    assert!(restore_version_if_current(&db, &version.id, Some(&baseline)).is_err());
+    assert_eq!(list_versions(&db, Some(&doc.id))?.len(), 1);
+    restore_version_if_current(&db, &version.id, Some(&edited))?;
+    assert_eq!(current_version_digest(&db, "document", &doc.id)?, baseline);
+    Ok(())
+}

@@ -68,6 +68,7 @@ interface AexusStore {
   skeletons: SkeletonDescriptor[];
   activeFolderId: string | null;
   activeTag: string | null;
+  libraryView: "grid" | "rows";
   showOmniSearch: boolean;
   showShortcuts: boolean;
   toastMessage: string | null;
@@ -199,6 +200,7 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
   skeletons: [],
   activeFolderId: null,
   activeTag: null,
+  libraryView: "grid",
   showOmniSearch: false,
   showShortcuts: false,
   toastMessage: null,

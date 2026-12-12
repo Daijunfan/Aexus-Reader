@@ -1,32 +1,46 @@
-import { useLayoutEffect } from "react";
-import type { RefObject } from "react";
-import type { CodableRect } from "../../types/aexus";
-import { pageRect } from "./pageGeometry";
+import { useLayoutEffect, type RefObject } from "react";
+import { useAexusStore } from "../../store/useAexusStore";
+import { excerptPage, excerptRegion, type ExcerptSelection } from "./ReaderExcerptMenuActions";
 
-/** Keep the compact excerpt controls at their physical selection as the page scrolls or reflows. */
-export function useExcerptToolbar(root:RefObject<HTMLElement|null>,hud:RefObject<HTMLElement|null>,id:string|undefined,page:number|undefined,rect:CodableRect|undefined,changed:boolean){
+/** Anchor the bar to the whole selection, including wrapped lines and folded slices. */
+export function useExcerptToolbar(root:RefObject<HTMLElement|null>,hud:RefObject<HTMLElement|null>,selection:ExcerptSelection|null){
   useLayoutEffect(()=>{
     const host=root.current,bar=hud.current,port=host?.querySelector<HTMLElement>(".ar-reader-scroll");
-    if(!host||!bar||!port)return;
-    function place(){
-      if(!host||!bar||!port)return;
+    if(!host||!bar||!port||!selection)return;
+    const motion=!useAexusStore.getState().headlessHost&&!matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let flip:Animation|undefined;
+    const place=()=>{
       const base=host.getBoundingClientRect(),view=port.getBoundingClientRect();
-      const hits=id?Array.from(port.querySelectorAll<HTMLElement>('[data-excerpt-id="'+CSS.escape(id)+'"]')).map(el=>el.getBoundingClientRect()):[];
-      let box=hits.find(r=>r.bottom>view.top&&r.top<view.bottom&&r.right>view.left&&r.left<view.right);
-      if(!box&&rect&&page!==undefined){
-        const paper=port.querySelector<HTMLElement>('[data-reader-sheet="'+page+'"] .ar-reader-page');
-        if(paper){const p=paper.getBoundingClientRect(),width=Number(paper.dataset.paperWidth)||p.width;
-          const r=pageRect(rect,width,width*p.height/Math.max(1,p.width),paper.dataset.displayToPage?.split(",").map(Number));box=new DOMRect(p.left+r.x*p.width,p.top+r.y*p.height,r.width*p.width,r.height*p.height);}
+      const hits="id" in selection?Array.from(port.querySelectorAll<HTMLElement>('[data-excerpt-id="'+CSS.escape(selection.id)+'"]'))
+        .map(el=>el.getBoundingClientRect()).filter(r=>r.bottom>view.top&&r.top<view.bottom&&r.right>view.left&&r.left<view.right):[];
+      if(!hits.length){
+        const paper=port.querySelector<HTMLElement>('[data-reader-sheet="'+excerptPage(selection)+'"] .ar-reader-page');
+        const p=paper?.getBoundingClientRect(),rect=excerptRegion(selection,port);
+        if(p&&rect)hits.push(new DOMRect(p.left+rect.x*p.width,p.top+rect.y*p.height,rect.width*p.width,rect.height*p.height));
       }
-      if(!box){bar.style.removeProperty("left");bar.style.removeProperty("top");bar.removeAttribute("data-anchored");return;}
+      if(!hits.length){
+        bar.style.removeProperty("left");bar.style.removeProperty("top");delete bar.dataset.anchored;return;
+      }
+      const center=(Math.min(...hits.map(r=>r.left))+Math.max(...hits.map(r=>r.right)))/2;
+      const first=Math.min(...hits.map(r=>r.top)),last=Math.max(...hits.map(r=>r.bottom));
+      bar.style.setProperty("--excerpt-room",Math.max(0,view.width-16)+"px");
       const w=bar.offsetWidth,h=bar.offsetHeight;
-      const x=Math.max(view.left+5,Math.min(view.right-w-5,box.left+box.width/2-w/2));
-      const top=box.top-h-6>=view.top?box.top-h-6:Math.min(view.bottom-h-5,Math.max(view.top+5,box.bottom+6));
-      bar.dataset.above=String(top<box.top);bar.style.setProperty("--excerpt-arrow",(box.left+box.width/2-x)+"px");
-      bar.dataset.anchored="true";bar.style.left=(x-base.left)+"px";bar.style.top=(Math.max(4,top-base.top))+"px";
-    }
-    place();const observer=new ResizeObserver(place);observer.observe(bar);observer.observe(port);
-    port.addEventListener("scroll",place,{passive:true});window.addEventListener("resize",place);
-    return()=>{observer.disconnect();port.removeEventListener("scroll",place);window.removeEventListener("resize",place);};
-  },[root,hud,id,page,rect,changed]);
+      const x=Math.max(view.left+8,Math.min(view.right-w-8,center-w/2));
+      // The arrow is 7pt high and leaves 10pt between its tip and the text.
+      const above=first-h-17>=base.top+8;
+      const y=Math.max(8,Math.min(view.bottom-h-8,above?first-h-17:last+17)-base.top);
+      if(motion&&bar.dataset.anchored&&bar.dataset.above!==String(above)){
+        flip?.cancel();
+        flip=bar.animate([{transform:"translateY("+(bar.offsetTop-y)+"px)"},{transform:"none"}],
+          {duration:220,easing:"cubic-bezier(.2,.9,.25,1.05)"});
+      }
+      bar.dataset.above=String(above);bar.style.setProperty("--excerpt-arrow",(center-x)+"px");
+      bar.dataset.anchored="true";bar.style.left=(x-base.left)+"px";bar.style.top=y+"px";
+    };
+    place();
+    if(motion)bar.animate([{opacity:0,scale:".96"},{opacity:1,scale:"1"}],{duration:140,easing:"ease-out"});
+    const observer=new ResizeObserver(place);observer.observe(bar);observer.observe(port);
+    port.addEventListener("scroll",place,{passive:true});
+    return()=>{flip?.cancel();observer.disconnect();port.removeEventListener("scroll",place);};
+  },[root,hud,selection]);
 }

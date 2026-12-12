@@ -1,30 +1,15 @@
-import {
-  ArrowUpDown, BookOpen, ChevronDown, Eraser, Hand, Highlighter,
-  Lasso, MessageSquarePlus, MoveUpRight, Pencil, ScanText,
-  Square, SquareDashed, TextCursorInput, Type,
-} from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import { ArrowUpDown, BookOpen, ChevronDown } from "lucide-react";
 import { useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 import { ActionMenu } from "../common/ActionMenu";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
-import { Popup } from "../study/StudyControls";
+import { Popup, toolsForReader, readerMenuTools } from "../study/StudyControls";
 import { ReaderPopoverMenu } from "../study/StudyPopoverPanels";
-import { StudyReaderGlyph } from "../study/StudyReaderGlyph";
 import { useText } from "../../store/i18n";
 import { useAexusFields } from "../../store/useAexusStore";
 import type { AexusDocument, ReaderToolMode } from "../../types/aexus";
 import { displayForFormat, persistReaderDisplay } from "./readerDisplay";
 import { supportedReaderTools, type DirectReaderActions } from "./DocumentReaderPane";
-
-const tools: ReadonlyArray<[ReaderToolMode,LucideIcon,string,string]> = [
-  ["hand",Hand,"抓手浏览","Pan"],["selectText",Type,"划词摘录","Select text"],
-  ["rectExcerpt",SquareDashed,"矩形摘录","Rectangle excerpt"],["lassoExcerpt",Lasso,"套索摘录","Lasso excerpt"],
-  ["extendNote",MessageSquarePlus,"页边笔记","Margin note"],["pen",Pencil,"钢笔","Pen"],
-  ["highlighter",Highlighter,"荧光笔","Highlighter"],["eraser",Eraser,"橡皮擦","Eraser"],
-  ["ocrBox",ScanText,"识别选区文字","Recognize text in region"],["shapeRect",Square,"矩形","Rectangle"],
-  ["shapeArrow",MoveUpRight,"箭头","Arrow"],["textbox",TextCursorInput,"文本框","Text box"],
-];
 
 interface Props {
   format:AexusDocument["format"]; actions:DirectReaderActions; tool:ReaderToolMode;
@@ -40,6 +25,7 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
   const openPop=(kind:"tools"|"mode"|"finder",el:HTMLElement)=>setPop(p=>p?.kind===kind?null:{kind,anchor:el.getBoundingClientRect(),trigger:el});
   const { settings, setSetting, setShowOmniSearch, showToast } = useAexusFields("settings", "setSetting", "setShowOmniSearch", "showToast");
   const supported=supportedReaderTools(format);
+  const handNote=(settings["reader.hand-double-click-note"]??settings["reader.hand_double_click_note"])==="true";
   const mode=displayForFormat(format,settings["reader.display-mode"]??settings["reader.display_mode"]);
   const paired=(settings["reader.two-page-continuous"]??settings["reader.two_page_continuous"])==="true";
   const modeName=mode==="continuous"?t("竖向阅读","Continuous"):mode==="spread"?t("双页阅读","Facing pages"):t("翻页阅读","Paged");
@@ -56,8 +42,8 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
         <ReaderGlyph kind="gear" size={18}/><ChevronDown size={10}/>
       </button>
       <div className="doc-primary-tools">
-        {tools.slice(0,4).filter(([id])=>supported.includes(id)).map(([id,Icon,zh,en])=><button key={id} type="button"
-          className="doc-icon doc-tool" aria-pressed={id===tool} aria-label={t(zh,en)} title={t(zh,en)} onClick={()=>onTool(id)}>{id==="hand"?<ReaderGlyph kind="hand" size={18}/>:id==="selectText"?<StudyReaderGlyph kind="textCursor"/>:id==="rectExcerpt"?<StudyReaderGlyph kind="marqueeSelect"/>:id==="lassoExcerpt"?<ReaderGlyph kind="lasso" size={18}/>:<Icon size={18} strokeWidth={1.5}/>}</button>)}
+        {toolsForReader.slice(0,4).filter(([id])=>supported.includes(id)).map(([id,icon,zh,en])=><button key={id} type="button"
+          className="doc-icon doc-tool" aria-pressed={id===tool} aria-label={t(zh,en)} title={t(zh,en)} onClick={()=>onTool(id)}>{icon}</button>)}
       </div>
       <button className="doc-icon ar-menu-trigger" title={t("笔盒","Pen box")} aria-label={t("笔盒","Pen box")} aria-pressed={actions.penOpen} aria-expanded={actions.penOpen} onClick={actions.togglePen}><ReaderGlyph kind="pen" size={18}/></button>
     </>}
@@ -74,15 +60,15 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
     <button className="doc-icon doc-research-button" title={t("研究","Research")} aria-label={t("研究","Research")} aria-pressed={research} onPointerDown={captureSelection} onClick={onResearch}><ReaderGlyph kind="research" size={18}/></button>
     <button className="doc-icon ar-menu-trigger" title={t("文档更多设置","More document settings")} aria-label={t("阅读显示","Reader display")} aria-expanded={actions.displayOpen} onClick={actions.toggleDisplay}><ReaderGlyph kind="ellipsis" size={18}/></button>
     {pop && <Popup className="sp-popover" anchor={pop.anchor} trigger={pop.trigger} close={()=>setPop(null)} label={pop.kind==="tools"?t("阅读工具","Reading tools"):pop.kind==="mode"?t("阅读模式","Reading mode"):t("书页查找","Page finder")}>
-      {pop.kind==="tools" && <ReaderPopoverMenu minWidth={184} onClose={()=>setPop(null)} sections={[{
+      {pop.kind==="tools" && <ReaderPopoverMenu minWidth={204} onClose={()=>setPop(null)} sections={[{
         id: "tools",
-        title: t("阅读与批注工具", "Reading Tools"),
-        items: tools.filter(([id])=>supported.includes(id)).map(([id,,zh,en]) => ({
-          id,
-          title: t(zh, en),
-          selected: tool === id,
-          onClick: () => onTool(id),
-        })),
+        items: [
+          ...readerMenuTools.filter(([id])=>supported.includes(id)).map(([id,icon,zh,en])=>({
+            id,icon,title:t(zh,en),selected:tool===id,onClick:()=>onTool(id),
+          })),
+          ...(format==="pdf"?[{id:"hand-double-click-note",title:t("手形双击插入扩展笔记","Double-click with hand to add a note"),toggle:true,selected:handNote,
+            onClick:()=>void setSetting("reader.hand-double-click-note",String(!handNote)).catch(error=>showToast(String(error)))}]:[]),
+        ],
       }]}/>}
       {pop.kind==="mode" && <ReaderPopoverMenu minWidth={176} onClose={()=>setPop(null)} sections={[{
         id: "mode",

@@ -19,8 +19,8 @@ import { useGraphCalloutDrag, type GraphCalloutDragCommit } from "./useGraphCall
 import { createGraphFrame, startGraphSurfaceRenderer, type GraphSurfacePaintRecord } from "./GraphSurfaceRenderer";
 import type { DropTarget } from "./GraphSurfaceTransient";
 import type { LayoutNode, Sheet, SheetLayout, SkeletonDescriptor, Topic } from "../../types/aexus";
-import { between, buildIndex, clampZoom, collapsePoint, compareTopicLayers, contains, quickAddRect, filterLayout, fitCamera, intersects, sceneBounds, screen, stops, world, MAX_ZOOM, MIN_ZOOM, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
-import { detailBadges, taskPoint, type BadgeKind } from "./GraphSurfacePaint";
+import { between, buildIndex, clampZoom, collapseHandle, withBadgeCounts, widthHandles, resizedWidth, compareTopicLayers, contains, quickAddRect, filterLayout, fitCamera, intersects, sceneBounds, screen, stops, world, MAX_ZOOM, MIN_ZOOM, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
+import { detailBadges, taskPoint, type HoverBadge } from "./GraphSurfacePaint";
 import { topicIndex } from "./MapLayoutResources";
 import { entries } from "./workbookEditing";
 import { topicHasSource } from "./SourceMerge";
@@ -118,7 +118,7 @@ export interface GraphSurfaceProps {
   onReorderTopic?:(id:string,anchorId:string,placement:"before"|"after")=>void;
   onMoveFloating?:(id:string,position:Point)=>void;
   onToggleTask?:(id:string,progress:number)=>void;
-  onResizeTopic?:(id:string,width:number)=>void;
+  onResizeTopic?:(id:string,width:number|null)=>void;
   onResizeImage?:(id:string,width:number,height:number)=>void;
   onBranchClipboard?:(operation:BranchOperation,clipboard:BranchClipboard)=>void;
   onAddChild?:(parentId?:string)=>void;
@@ -164,12 +164,12 @@ export function GraphSurface(props:GraphSurfaceProps) {
   const scope=useContext(StandaloneOwnerContext);
   const {sheet,selectedTopicId,isDark,inspectorInset=0,readOnly=false}=props;
   const wholeLayout=props.layout?.sheetId===sheet.id?props.layout:null;
-  const layout=useMemo(()=>filterLayout(wholeLayout,sheet,props.filterIds),[wholeLayout,sheet,props.filterIds]);
-  const nodes=layout?.nodes??emptyNodes;
-  const index=useMemo(()=>buildIndex(nodes),[nodes]);
   // Excerpt projections unfold ancestors for navigation. Reorders still use the workbook topology.
   const sharedTopics=props.excerptMatches==null?props.indexedTopics:undefined;
   const topics=useMemo(()=>sharedTopics??topicIndex(sheet),[sharedTopics,sheet]);
+  const layout=useMemo(()=>withBadgeCounts(filterLayout(wholeLayout,sheet,props.filterIds),topics),[wholeLayout,sheet,props.filterIds,topics]);
+  const nodes=layout?.nodes??emptyNodes;
+  const index=useMemo(()=>buildIndex(nodes),[nodes]);
   const modelTopics=props.indexedTopics??topics;
   const dimmed=useMemo(()=>{
     const fold=(s:string)=>s.normalize("NFD").replace(/\p{M}/gu,"").toLocaleLowerCase();
@@ -201,10 +201,10 @@ export function GraphSurface(props:GraphSurfaceProps) {
   const [detail,setDetail]=useState<string|null>(null);
   const [edit,setEdit]=useState<TopicEdit|null>(null);
   const editing=useRef<TopicEdit|null>(null),composing=useRef(false);
-  const [hoverState,setHover]=useState<{id:string|null;badge:BadgeKind|null}>({id:null,badge:null}),hoverRef=useRef(hoverState);
+  const [hoverState,setHover]=useState<{id:string|null;badge:HoverBadge|null}>({id:null,badge:null}),hoverRef=useRef(hoverState);
   const {id:hover,badge:hoverBadge}=hoverState;
   const damage=useRef({sequence:0,fullView:0,rectCount:0,totalArea:0});
-  const hoverRequests=useRef<{full:boolean;rects:Box[]}>({full:false,rects:[]});
+  const hoverRequests=useRef({full:false,rects:new Map<string,Box>()});
   const renderedScene=useRef<object|null>(null);
   const [gesture,setGesture]=useState<Gesture|null>(null);
   const drag=useRef<Gesture|null>(null);
@@ -236,8 +236,16 @@ export function GraphSurface(props:GraphSurfaceProps) {
   const changeCamera=useCallback((next:Camera,animate:boolean|number=false)=>{animateTo.current=animate?{camera:next,duration:typeof animate==="number"?animate:.26}:null;camera.current=next;setView(next);},[]);
   const manual=useRef(false);
   const frame=useRef({key:"",width:0,height:0});
+  const zoomHUD=useRef<HTMLSpanElement>(null);
+  function showZoom(){
+    const el=zoomHUD.current;if(!el||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+    const current=el.getAnimations()[0];
+    if(current)current.currentTime=0;
+    else el.animate([{opacity:1},{opacity:1,offset:670/850},{opacity:0}],850);
+  }
   const zoomTo=useCallback((level:number,anchor:Point,animate=true)=>{
-    const c=camera.current,wp=world(anchor,c),scale=clampZoom(level);
+    const c=lastPaint.current?.view??camera.current,wp=world(anchor,c),scale=clampZoom(level);
+    showZoom();
     manual.current=true;changeCamera({scale,x:anchor.x-wp.x*scale,y:anchor.y-wp.y*scale},animate);
   },[changeCamera]);
   const commandAnchor=()=>{
@@ -250,11 +258,11 @@ export function GraphSurface(props:GraphSurfaceProps) {
     const dst=direction>0?(stops.find(n=>n>scale+.000001)??MAX_ZOOM):([...stops].reverse().find(n=>n<scale-.000001)??MIN_ZOOM);
     zoomTo(dst,commandAnchor());
   };
-  const fit=()=>{if(bounds){manual.current=false;changeCamera(fitCamera(bounds,usable,size.height,undefined),true);}};
+  const fit=()=>{if(bounds){showZoom();manual.current=false;changeCamera(fitCamera(bounds,usable,size.height,undefined),true);}};
   function centerOn(node:LayoutNode|undefined){
     if(!node){fit();return;}
-    const scale=camera.current.scale;
-    manual.current=true;changeCamera({scale,x:usable/2-(node.x+node.width/2)*scale,y:size.height/2-(node.y+node.height/2)*scale},true);
+    const scale=presentedCamera().scale;
+    manual.current=true;changeCamera({scale,x:usable/2-(node.x+node.width/2)*scale,y:Math.max(1,size.height-24)/2-(node.y+node.height/2)*scale},true);
   }
   useLayoutEffect(()=>{
     const element=host.current;if(!element)return;
@@ -452,16 +460,18 @@ export function GraphSurface(props:GraphSurfaceProps) {
     if(key===lastFocus.current)return;
     lastFocus.current=key;
     if(drag.current)return;
-    const c=camera.current,p=screen(node,c),right=p.x+node.width*c.scale,bottom=p.y+node.height*c.scale;
-    const inset=Math.min(30,usable/8,size.height/8);
-    if(right<0 || p.x>usable || bottom<0 || p.y>size.height){
-      changeCamera({...c,x:usable/2-(node.x+node.width/2)*c.scale,y:size.height/2-(node.y+node.height/2)*c.scale});
-      return;
+    const c=camera.current,p=screen(node,c);
+    // Keep the selected topic clear of the bottom controls and inspector.
+    function reveal(start:number,length:number,limit:number) {
+      const inset=Math.min(30,limit/4);
+      if(length>limit-2*inset)return (limit-length)/2-start;
+      return Math.max(inset-start,Math.min(0,limit-inset-start-length));
     }
-    let dx=0,dy=0;
-    if(p.x<inset)dx=inset-p.x;else if(right>usable-inset)dx=usable-inset-right;
-    if(p.y<inset)dy=inset-p.y;else if(bottom>size.height-inset)dy=size.height-inset-bottom;
-    if(dx||dy)changeCamera({...c,x:c.x+dx,y:c.y+dy});
+    const dx=reveal(p.x,node.width*c.scale,usable),dy=reveal(p.y,node.height*c.scale,Math.max(1,size.height-24));
+    if(Math.abs(dx)>.5||Math.abs(dy)>.5){
+      manual.current=true;
+      changeCamera({...c,x:c.x+dx,y:c.y+dy},true);
+    }
   },[sheet.id,selectedTopicId,index,props.layoutReady,props.takeCenterRequest,usable,size,changeCamera]);
   useEffect(()=>{const input=rootInput.current;if(edit && input){input.focus();if(caretAtEnd.current)input.setSelectionRange(input.value.length,input.value.length);else input.select();}},[edit?.id]);
   useLayoutEffect(()=>{
@@ -620,7 +630,22 @@ export function GraphSurface(props:GraphSurfaceProps) {
   function badgeAt(node:LayoutNode,p:Point){
     return detailBadges(node,topics.get(node.id)).find(b=>Math.abs(p.x-b.x)<=8 && Math.abs(p.y-b.y)<=9);
   }
-  function requestHover(id:string|null,badge:BadgeKind|null=null){
+  function resizeAt(n:LayoutNode,p:Point,scale:number){
+    if(!resize||selected.size!==1||!selected.has(n.id)||editing.current?.id===n.id||scale<=.3)return -1;
+    return widthHandles(n,scale).findIndex(h=>contains(h,p,4/scale));
+  }
+  function collapseAt(n:LayoutNode,p:Point){
+    return !readOnly&&n.childCount&&(selected.has(n.id)||hoverRef.current.id===n.id||n.collapsed)&&contains(collapseHandle(n),p,3);
+  }
+  function quickAddAt(n:LayoutNode,p:Point,scale:number){
+    return quickAdd&&editing.current?.id!==n.id&&scale>.35&&contains(quickAddRect(n),p,3);
+  }
+  function taskAt(n:LayoutNode,p:Point){
+    if(readOnly||!props.onToggleTask||n.taskProgress==null)return false;
+    const task=taskPoint(n,topics.get(n.id));
+    return Math.abs(p.x-task.x)<9&&Math.abs(p.y-task.y)<9;
+  }
+  function requestHover(id:string|null,badge:typeof hoverBadge=null){
     const previous=hoverRef.current;
     if(id===previous.id && badge===previous.badge)return;
     hoverRef.current={id,badge};
@@ -636,10 +661,14 @@ export function GraphSurface(props:GraphSurfaceProps) {
       const p=screen(box,c),pad=48*c.scale+5;
       const x=Math.max(0,Math.floor((p.x-pad)*dpr)/dpr),y=Math.max(0,Math.floor((p.y-pad)*dpr)/dpr);
       const right=Math.min(size.width,Math.ceil((p.x+box.width*c.scale+pad)*dpr)/dpr),bottom=Math.min(size.height,Math.ceil((p.y+box.height*c.scale+pad)*dpr)/dpr);
-      if(right>x&&bottom>y)rects.push({x,y,width:right-x,height:bottom-y});
+      if(right>x&&bottom>y){
+        const rect={x,y,width:right-x,height:bottom-y};
+        hoverRequests.current.rects.set(n.id,rect);
+        rects.push(rect);
+      }
     }
     damage.current={sequence:damage.current.sequence+1,fullView:Number(full),rectCount:rects.length,totalArea:rects.reduce((sum,b)=>sum+b.width*b.height,0)};
-    hoverRequests.current.full||=full;hoverRequests.current.rects.push(...rects);setHover(hoverRef.current);
+    hoverRequests.current.full||=full;setHover(hoverRef.current);
   }
   const imagePreview=gesture?.mode==="image"&&gesture.image&&gesture.id?{id:gesture.id,rect:resizedImage(gesture.image.rect,gesture.image.corner,(gesture.at.x-gesture.start.x)/gesture.camera.scale,(gesture.at.y-gesture.start.y)/gesture.camera.scale)}:null;
   const marquee=gesture?.mode==="marquee"&&gesture.moved?between(world(gesture.start,view),world(gesture.at,view)):null;
@@ -662,7 +691,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
         nodeId:gesture.id,start:gesture.start,at:gesture.at,leftEdge:!!gesture.leftEdge,
       }:null,
     },{
-      canvas:el,frames,motion,animateTo,lastPaint,renderedScene,hoverRequests,
+      canvas:el,frames,motion,animateTo,lastPaint,renderedScene,hoverRequests,zoomHUD:zoomHUD.current,
       editor:{input:rootInput,topic:editing,positionAnnotation(presentation,presented){
         const annotation=annotations.draft?.annotation,ctx=canvas.current?.getContext("2d");
         const rect=annotation&&ctx&&presentation?annotationEditorRect(ctx,presentation,sheet,topics,annotation,presented.scale):null;
@@ -680,6 +709,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
       // so further precise deltas before the next paint accumulate on the updated camera.
       const c=!discrete&&animateTo.current?(lastPaint.current?.view??motion.camera):camera.current;
       const unit=discrete?(zoom ? .038/.008 : 12):e.deltaMode===2?size.height:1;
+      if(zoom)showZoom();
       manual.current=true;changeCamera(applyCanvasWheel(c,(shift?e.deltaY:e.deltaX)*unit,(shift?0:e.deltaY)*unit,local({x:e.clientX,y:e.clientY}),zoom),discrete ? .14 : false);
     }
     el.addEventListener("wheel",wheel,{passive:false});return ()=>el.removeEventListener("wheel",wheel);
@@ -856,8 +886,12 @@ export function GraphSurface(props:GraphSurfaceProps) {
     }
     if(e.button===1||e.altKey||spaceKey.current.down){if(spaceKey.current.down)spaceKey.current.panned=true;make("pan");return;}
     const showing=presentedIndex(),bucket=showing.near(p);
+    for(let i=bucket.length-1;i>=0;i--){
+      const n=bucket[i];
+      if(collapseAt(n,p)){props.onToggleCollapse(n.id);return;}
+    }
     const hovered=hover?showing.byId.get(hover):undefined;
-    if(!readOnly&&props.onAddChild&&hovered&&c.scale>.35&&contains(quickAddRect(hovered),p)){props.onAddChild(hovered.id);return;}
+    if(hovered&&quickAddAt(hovered,p,c.scale)){props.onAddChild?.(hovered.id);return;}
     if(props.onResizeImage&&!readOnly){
       let best:{id:string;rect:Box;corner:number;distance:number}|undefined;
       for(const id of selected){const n=showing.byId.get(id);if(!n)continue;const rect=placedImage(n,images.get(id));if(!rect)continue;
@@ -870,10 +904,8 @@ export function GraphSurface(props:GraphSurfaceProps) {
     }
     for(let i=bucket.length-1;i>=0;i--){
       const n=bucket[i];
-      if(!readOnly && props.onResizeTopic && selected.has(n.id) && Math.abs(p.y-n.y-n.height/2)<10/c.scale){
-        const left=Math.abs(p.x-n.x)<5/c.scale,right=Math.abs(p.x-n.x-n.width)<5/c.scale;
-        if(left||right){make("resize",n.id,left);return;}
-      }
+      const handle=resizeAt(n,p,c.scale);
+      if(handle>=0){make("resize",n.id,handle===0);return;}
     }
     if(relationshipDrag.begin({pointerId:e.pointerId,screen:at,point:p,zoom:c.scale})){make("relationship");return;}
     const callout=calloutAt(p,c);
@@ -881,20 +913,13 @@ export function GraphSurface(props:GraphSurfaceProps) {
       if(annotations.select(callout)&&calloutDrag.begin({topicId:callout.id,pointerId:e.pointerId,screen:at,point:p}))make("callout",callout.id);
       return;
     }
-    for(let i=bucket.length-1;i>=0;i--){
-      const n=bucket[i];
-      if(!readOnly && n.childCount && (selected.has(n.id)||hover===n.id||n.collapsed)){
-        const cp=collapsePoint(n);
-        if(Math.abs(p.x-cp.x)<(n.collapsed?12:7)&&Math.abs(p.y-cp.y)<9){props.onToggleCollapse(n.id);return;}
-      }
-    }
     const node=nodeAt(p),multi=e.metaKey||e.ctrlKey||e.shiftKey;
     if(!node){const annotation=annotationAt(p,c);if(annotation){annotations.select(annotation);return;}}
     annotations.clear();
     if(node){
       if(multi){toggleTopic(node.id);return;}
-      const topic=topics.get(node.id),task=taskPoint(node,topic);
-      if(!readOnly && node.taskProgress!=null && props.onToggleTask && Math.abs(p.x-task.x)<9 && Math.abs(p.y-task.y)<9){
+      const topic=topics.get(node.id);
+      if(props.onToggleTask&&taskAt(node,p)){
         choose([node.id],node.id);props.onToggleTask(node.id,node.taskProgress===100?0:100);return;
       }
       const badge=badgeAt(node,p);
@@ -937,13 +962,22 @@ export function GraphSurface(props:GraphSurfaceProps) {
     if(pinch.current && pointers.current.size>=2){
       const [a,b]=[...pointers.current.values()],start=pinch.current,ratio=Math.hypot(b.x-a.x,b.y-a.y)/start.distance;
       const scale=clampZoom(start.camera.scale*ratio),anchor=world(start.center,start.camera);
+      showZoom();
       manual.current=true;changeCamera({x:(a.x+b.x)/2-anchor.x*scale,y:(a.y+b.y)/2-anchor.y*scale,scale});return;
     }
     const d=drag.current;
     if(!d||d.pointer!==pointerId){
-      const p=world(at,c),hit=nodeAt(p),old=hover&&index.byId.get(hover);
-      const close=old&&(Math.hypot(p.x-collapsePoint(old).x,p.y-collapsePoint(old).y)<12||(c.scale>.35&&contains(quickAddRect(old),p)));
-      requestHover(hit?.id??(close?hover:null),hit?badgeAt(hit,p)?.kind:null);return;
+      const p=world(at,c),shown=presentedIndex(),old=hoverRef.current.id;
+      const previous=old?shown.byId.get(old):null;
+      if(previous&&quickAddAt(previous,p,c.scale))return requestHover(previous.id,"quickAdd");
+      for(const n of shown.near(p)){
+        if(collapseAt(n,p))return requestHover(n.id,"collapse");
+        if(resizeAt(n,p,c.scale)>=0)return requestHover(n.id,"resize");
+      }
+      const hit=nodeAt(p);
+      // Keep the disclosure alive across the narrow gap before the '+' handle.
+      if(!hit&&previous&&quickAdd&&c.scale>.35&&contains(previous,p,5))return requestHover(previous.id);
+      requestHover(hit?.id??null,hit?(taskAt(hit,p)?"task":badgeAt(hit,p)?.kind):null);return;
     }
     if(d.mode==="relationship"){
       relationshipDrag.move({pointerId,screen:at,point:world(at,c)});
@@ -993,7 +1027,11 @@ export function GraphSurface(props:GraphSurfaceProps) {
     const at=local({x:e.clientX,y:e.clientY}),p=world(at,presentedCamera());
     if(!d.moved&&Math.hypot(at.x-d.start.x,at.y-d.start.y)<=POINTER_DRAG_THRESHOLD)return;
     if(d.mode==="marquee"){const rect=between(world(d.start,d.camera),p),ids=index.inRect(rect).map(n=>n.id);choose([...selected,...ids]);}
-    if(d.mode==="resize"&&d.id){const n=index.byId.get(d.id);if(n)props.onResizeTopic?.(d.id,Math.round(Math.max(64,Math.min(2400,n.width+(at.x-d.start.x)/d.camera.scale*(d.leftEdge?-1:1)))));}
+    if(d.mode==="resize"&&d.id){
+      const n=index.byId.get(d.id);if(!n)return;
+      const width=resizedWidth(n.width,at.x-d.start.x,d.camera.scale,!!d.leftEdge);
+      if(Math.abs(width-n.width)>2)props.onResizeTopic?.(d.id,width);
+    }
     if(d.mode==="image"&&d.id&&d.image&&sheet===d.image.sheet){
       const rect=resizedImage(d.image.rect,d.image.corner,(at.x-d.start.x)/d.camera.scale,(at.y-d.start.y)/d.camera.scale);
       if(Math.abs(rect.width-d.image.rect.width)>.01||Math.abs(rect.height-d.image.rect.height)>.01)props.onResizeImage?.(d.id,rect.width,rect.height);
@@ -1251,7 +1289,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
   }, [sheet.showLegend, topics]);
   const modifyingWorkbook=!!edit || !!annotationDraft || (!!gesture?.moved && (gesture.mode==="topic"||gesture.mode==="resize"||gesture.mode==="image"||gesture.mode==="relationship"||gesture.mode==="callout"));
   return <div ref={host} className="gs-surface" data-graph-surface="" data-selected-annotation-kind={annotations.selected?.kind} data-selected-annotation-id={annotations.selected?.id} data-workbook-editing={modifyingWorkbook?"true":undefined}>
-    <canvas ref={canvas} tabIndex={0} className="gs-canvas" style={{cursor:gesture?.mode==="image"?(gesture.image?.corner===0||gesture.image?.corner===2?"nwse-resize":"nesw-resize"):gesture?.mode==="resize"?"ew-resize":gesture?.mode==="pan"&&gesture.moved?"grabbing":dragged?"grabbing":hover?"pointer":"grab"}}
+    <canvas ref={canvas} tabIndex={0} className="gs-canvas" style={{cursor:gesture?.mode==="image"?(gesture.image?.corner===0||gesture.image?.corner===2?"nwse-resize":"nesw-resize"):gesture?.mode==="resize"?"ew-resize":gesture?.mode==="pan"&&gesture.moved?"grabbing":dragged?"grabbing":hoverBadge==="resize"?"ew-resize":hoverBadge?"pointer":"default"}}
       aria-label={tr("脑图画布","Mind map canvas")+(selectedNode?" · "+selectedNode.title:"")}
       onPointerDown={down} onPointerMove={move} onPointerUp={e=>up(e)} onPointerCancel={e=>up(e,true)}
       onLostPointerCapture={e=>{
@@ -1263,7 +1301,12 @@ export function GraphSurface(props:GraphSurfaceProps) {
       onCopy={event=>systemClipboard(event,"copy")} onCut={event=>systemClipboard(event,"cut")} onPaste={event=>systemClipboard(event,"paste")}
       onKeyUp={e=>{if(canInteract()&&releaseKey(e)){e.preventDefault();e.stopPropagation();}}}
       onBlur={()=>{spaceKey.current={down:false,panned:false};}}
-      onDoubleClick={e=>{if(!canInteract())return;const p=world(local({x:e.clientX,y:e.clientY}),presentedCamera()),callout=calloutAt(p);
+      onDoubleClick={e=>{if(!canInteract())return;
+        const c=presentedCamera(),p=world(local({x:e.clientX,y:e.clientY}),c),callout=calloutAt(p);
+        for(const n of presentedIndex().near(p)){
+          if(collapseAt(n,p))return;
+          if(resizeAt(n,p,c.scale)>=0){props.onResizeTopic?.(n.id,null);return;}
+        }
         if(callout){beginAnnotation(callout);return;}const node=nodeAt(p);
         if(node)beginEdit(node);else{const annotation=annotationAt(p);if(annotation)beginAnnotation(annotation);else if(!readOnly)props.onAddFloatingAt?.(p);}}}
       onContextMenu={e=>{
@@ -1335,6 +1378,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
       <strong>{tr("图例","Legend")}</strong>
       <ul>{legendMarkers.map(id => <li key={id}><LegendGlyph id={id}/><span>{id.replace(/^priority-/, tr("优先级 ","Priority ")).replace(/^task-/, tr("进度 · ","Task · ")).replace(/^flag-/, tr("旗帜 · ","Flag · ")).replace(/^star-?/, tr("星标 ","Star ")).replace(/^smiley-/, tr("表情 · ","Face · ")).replace(/^symbol-/, tr("符号 · ","Symbol · ")).replace(/^arrow-/, tr("箭头 · ","Arrow · "))}</span></li>)}</ul>
     </aside>}
+    <span className="gs-zoom-flash" ref={zoomHUD} aria-hidden="true"/>
     {layout&&<GraphCanvasControls scale={view.scale} usableWidth={usable} height={size.height}
       right={size.width-usable+(inspectorInset>0?10:12)} edgeInset={inspectorInset>0?10:12}
       minimap={mini} focused={!!props.focused} hasSelection={!!selectedNode} zoomOpen={zoomMenu} text={tr}

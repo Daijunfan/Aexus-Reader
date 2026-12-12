@@ -1,5 +1,5 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Search } from "lucide-react";
+import { ChevronRight, FileText, LocateFixed, MoreHorizontal, Plus, Search } from "lucide-react";
 import { HIGHLIGHT_PALETTE, type Sheet, type Topic, type TaskInfo } from "../../types/aexus";
 import { useAexusStore } from "../../store/useAexusStore";
 import { rawDetail, detailKey } from "../study/StudyCardModel";
@@ -110,14 +110,19 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
     if(onEditAll)onEditAll(sheets=>{for(const s of sheets)fn(s);});
     else onEdit?.(fn);
   };
+  const [activeLevel,setLevel]=useState(0);
+  const rapidEntry=useRef<string|null>(null);
+  const [expandedNote,setExpandedNote]=useState<string|null>(null);
+  const fold=(id:string)=>{setLevel(0);onToggleCollapse(id);};
   const changeDepth=(level:number)=>{
+    setLevel(level);
+    setQuery("");
     const target=new Map<string,boolean>();
     for(const row of model.scope){
-      const collapsed=level<0||(level>0&&row.depth>=level-1);
+      const collapsed=level!==0&&row.depth>=Math.max(1,level);
       if(row.topic.children.length&&row.topic.collapsed!==collapsed)target.set(row.key,collapsed);
     }
     if(!target.size)return;
-    setQuery("");
     updateSheets(s=>{for(const {topic} of entries(s)){
       const next=target.get(JSON.stringify([s.id,topic.id]));if(next!==undefined)topic.collapsed=next;
     }});
@@ -137,6 +142,7 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
   const menuRow = rows.find(row=>row.topic.id===menu?.id);
   const showRow = (id:string) => {const key=JSON.stringify([sheet.id,id]);selectionAnchor.current=key;setMarked([key]);onSelect(id);requestAnimationFrame(()=>{if(selectionAnchor.current===key)focused.current.get(id)?.focus();});};
   function finishTitle(input: HTMLInputElement, topic: Topic) {
+    rapidEntry.current=null;
     const next = input.value.trim();
     if (!cancelled.current && next && next !== topic.title) onRename(topic.id,next);
     setEditing(id => id === topic.id ? "" : id);
@@ -148,7 +154,7 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
     onEdit(s=>{ target=treeAction(s,id,action,t("主题","Topic")); return target!==null; });
     if (target) {
       setQuery("");
-      if (["after","before","parent"].includes(action)) { onSelect(target); cancelled.current=false;typedEntry.current=false;setDraft(t("主题","Topic"));setEditing(target); }
+      if (["after","before","parent"].includes(action)) { rapidEntry.current=target;onSelect(target); cancelled.current=false;typedEntry.current=false;setDraft(t("主题","Topic"));setEditing(target); }
       else showRow(target);
     }
   };
@@ -211,15 +217,15 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
     if (e.key==="ContextMenu" || (e.shiftKey&&e.key==="F10")) {
       const rect=e.currentTarget.getBoundingClientRect();openMenu(topic,rect.right-160,rect.top);
     } else if (modifier && e.key.toLowerCase()==="a")changeMarked(projected);
-    else if (modifier && e.key==="/" && topic.children.length) onToggleCollapse(topic.id);
+    else if (modifier && e.key==="/" && topic.children.length) fold(topic.id);
     else if(e.key==="Enter"&&onEdit)run(topic.id,modifier?"parent":e.altKey||e.shiftKey?"before":"after");
     else if(modifier)return;
     else if(e.altKey && (e.key==="ArrowDown"||e.key==="ArrowUp"))run(topic.id,e.key==="ArrowUp"?"up":"down");
     else if(e.key==="ArrowUp"||e.key==="ArrowDown")navigate(index+(e.key==="ArrowUp"?-1:1));
     else if(e.key==="Home"||e.key==="End")navigate(e.key==="Home"?0:filtered.length-1);
     else if(e.key==="PageUp"||e.key==="PageDown")navigate(index+(e.key==="PageUp"?-12:12));
-    else if(e.key==="ArrowLeft") {if(topic.children.length&&!topic.collapsed&&!modelFiltered)onToggleCollapse(topic.id);else if(parent)showRow(parent.id);}
-    else if(e.key==="ArrowRight"){if(topic.children.length && topic.collapsed&&!modelFiltered)onToggleCollapse(topic.id);else if(topic.children.length)navigate(index+1);}
+    else if(e.key==="ArrowLeft") {if(topic.children.length&&!topic.collapsed&&!modelFiltered)fold(topic.id);else if(parent)showRow(parent.id);}
+    else if(e.key==="ArrowRight"){if(topic.children.length && topic.collapsed&&!modelFiltered)fold(topic.id);else if(topic.children.length)navigate(index+1);}
     else if(e.key===" "||e.key==="F2"||e.key==="Enter")begin(topic);
     else if(e.key==="Tab"&&onEdit){if(!e.shiftKey&&topic.id===sheet.root.id)onAddChild(topic.id);else run(topic.id,e.shiftKey?"outdent":"indent");}
     else if((e.key==="Delete"||e.key==="Backspace")&&onEdit)run(topic.id,"delete");
@@ -236,8 +242,20 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
     if(e.key==="Escape"&&(menu||details)){e.preventDefault();e.stopPropagation();setMenu(null);setDetails(null);}
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="f"){e.preventDefault();e.stopPropagation();search.current?.focus();}
   }}>
-    <header className="mm-tools"><strong>{t("大纲","Outline")}</strong>
-      <label className="mm-find"><Search size={13}/><input ref={search} type="search" aria-label={t("搜索大纲","Search outline")} value={query} onChange={e=>setQuery(e.target.value)} placeholder={t("搜索主题、标签、笔记","Search topics, tags, notes")}/></label>
+    <header className="mm-tools"><strong title={sheet.title}>{sheet.title||t("大纲","Outline")}</strong>
+      {onEdit&&<div className="mm-levels">{t("层级","Level")}
+        {[1,2,3,0].map(level=><button key={level} type="button" aria-pressed={activeLevel===level}
+          title={level?t("展开至第 "+level+" 级","Expand to level "+level):t("展开全部","Expand all")}
+          onClick={()=>changeDepth(level)}>{level||t("全部","All")}</button>)}
+      </div>}
+      <label className="mm-find"><Search size={14}/><input ref={search} type="search" aria-label={t("搜索大纲","Search outline")} value={query} onChange={e=>setQuery(e.target.value)} placeholder={t("搜索大纲…","Search outline")}
+        onKeyDown={e=>{
+          if(e.nativeEvent.isComposing||e.keyCode===229)return;
+          if(e.key==="Enter"){
+            const match=filtered.find(row=>!row.ancestorOnly);
+            if(match)showRow(match.topic.id);
+          }else if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setQuery("");if(lead)showRow(lead.topic.id);}
+        }}/></label>
       <OutlinePanelButton name="outline-filter-panel" model={model}/><OutlinePanelButton name="outline-sort-panel" model={model}/>
       <OutlinePanelButton name="outline-expand-level-panel" model={model} disabled={!onEdit||!projected.length}/>
       <OutlinePanelButton name="outline-more-panel" model={model}/>
@@ -271,7 +289,7 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
       const {topic,depth}=row;
       return <div key={topic.id} role="treeitem" data-topic-id={topic.id} data-sheet-id={sheet.id} data-marked={markedSet.has(row.key)} data-context={row.ancestorOnly} ref={el=>{if(el)focused.current.set(topic.id,el);else focused.current.delete(topic.id);}}
         aria-level={depth+1} aria-expanded={topic.children.length?Boolean(modelFiltered||!topic.collapsed):undefined} aria-selected={selectedRows.length>1?markedSet.has(row.key):selectedTopicId===topic.id}
-        className="mm-tree-row" data-drop={drop?.id===topic.id?drop.place:undefined} style={{paddingInlineStart:Math.min(depth,20)*19+8}}
+        className="mm-tree-row" data-root={topic.id===sheet.root.id} data-drop={drop?.id===topic.id?drop.place:undefined}
         tabIndex={(selectedTopicId===topic.id||(!selectionVisible&&index===0))?0:-1}
         onMouseDown={e=>{if(e.ctrlKey||e.metaKey||e.shiftKey)e.preventDefault();}}
         onFocus={e=>{if(e.target===e.currentTarget&&selectedRows.length<2)onSelect(topic.id);}}
@@ -282,8 +300,10 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
         onDragStart={e=>{e.dataTransfer.setData("application/x-aexus-topic",topic.id);e.dataTransfer.effectAllowed="move";}}
         onDragOver={e=>{if(onEdit&&e.dataTransfer.types.includes("application/x-aexus-topic")){e.preventDefault();setDrop({id:topic.id,place:placement(e)});}}}
         onDragEnd={()=>setDrop(null)} onDrop={e=>{const id=e.dataTransfer.getData("application/x-aexus-topic");setDrop(null);if(id&&onEdit){e.preventDefault();const place=placement(e);model.setSort("manualOrder");onEdit(s=>place==="into"?moveTopic(s,id,topic.id):reorderTopic(s,id,topic.id,place));}}}>
-        {topic.children.length?<button disabled={modelFiltered} aria-label={t("展开或折叠","Expand or collapse")} onClick={()=>onToggleCollapse(topic.id)}>{modelFiltered||!topic.collapsed?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>:<span className="mm-leaf">•</span>}
-        {typeof topic.extras.aexusColorIndex==="number"&&HIGHLIGHT_PALETTE[topic.extras.aexusColorIndex]&&<i className="os-row-color" style={{background:HIGHLIGHT_PALETTE[topic.extras.aexusColorIndex].base}}/>}
+        {!!depth&&<i className="mm-tree-guides" style={{width:Math.min(depth,16)*20}}/>}
+        {(topic.id!==sheet.root.id||topic.collapsed)&&(topic.children.length?<button className="mm-tree-fold" disabled={modelFiltered} aria-label={t("展开或折叠","Expand or collapse")} onClick={()=>fold(topic.id)}><ChevronRight size={13}/></button>:<span className="mm-leaf">•</span>)}
+        {topic.task&&<input type="checkbox" aria-label={t("完成任务","Complete task")} checked={topic.task.progress===100} disabled={!onEdit}
+          onChange={e=>{const progress=e.currentTarget.checked?100:0;onEdit?.(s=>editTask(s,topic.id,{progress}));}}/>}
         <div className="mm-tree-text">{editing===topic.id?<input value={draft} autoFocus data-workbook-editing="true" onFocus={e=>{delete e.currentTarget.dataset.pendingBlur;if(typedEntry.current)e.target.setSelectionRange(e.target.value.length,e.target.value.length);else e.target.select();}} onChange={e=>setDraft(e.target.value)}
           onCompositionStart={e=>{e.currentTarget.dataset.composing="true";}}
           onCompositionEnd={e=>{
@@ -297,16 +317,36 @@ export function OutlineView({sheet,selectedTopicId,onSelect,onRename,onAddChild,
             if(input.dataset.composing)input.dataset.pendingBlur="true";
             else finishTitle(input,topic);
           }}
-          onKeyDown={e=>{if(e.currentTarget.dataset.composing||e.nativeEvent.isComposing||e.keyCode===229){e.stopPropagation();return;}if(e.key==="Escape"||e.key==="Enter"){cancelled.current=e.key==="Escape";e.preventDefault();e.stopPropagation();e.currentTarget.blur();showRow(topic.id);}}}/>:<strong>{showText(topic.title)}</strong>}
-          {topic.notes&&<small>{showText(topic.notes)}</small>}{topic.labels.length>0&&<span>{topic.labels.join(" · ")}</span>}</div>
-        <button aria-label={t("添加子主题","Add subtopic")} onClick={()=>onAddChild(topic.id)}><Plus size={14}/></button>
-        <button aria-label={t("主题操作","Topic actions")} onClick={e=>{const rect=e.currentTarget.getBoundingClientRect();openMenu(topic,rect.left,rect.bottom);}}><MoreHorizontal size={15}/></button>
+          onKeyDown={e=>{
+            if(e.currentTarget.dataset.composing||e.nativeEvent.isComposing||e.keyCode===229){e.stopPropagation();return;}
+            if(!["Escape","Enter","Tab"].includes(e.key))return;
+            e.preventDefault();e.stopPropagation();
+            const rapid=rapidEntry.current===topic.id,value=e.currentTarget.value;
+            cancelled.current=e.key==="Escape";
+            e.currentTarget.blur();
+            if(cancelled.current||!onEdit)showRow(topic.id);
+            else if(e.key==="Enter"&&rapid&&(!value.trim()||value===topic.title)){
+              if(!value.trim())run(topic.id,"delete");else showRow(topic.id);
+            }else if(e.key==="Tab"&&(e.shiftKey||topic.id!==sheet.root.id)){
+              run(topic.id,e.shiftKey?"outdent":"indent");
+            }else run(topic.id,"after");
+          }}/>:<div className="mm-tree-line">
+            <strong>{showText(topic.title)||t("未命名","Untitled")}</strong>
+            {term&&!row.ancestorOnly&&<Search size={13}/>}
+            {topic.notes&&<button aria-label={t("展开或收起内联笔记","Toggle inline notes")} aria-expanded={expandedNote===topic.id} onClick={()=>setExpandedNote(id=>id===topic.id?null:topic.id)}><FileText size={13}/></button>}
+            {topic.labels.map((label,i)=><span key={i}>{label}</span>)}
+          </div>}
+          {topic.notes&&<small data-expanded={expandedNote===topic.id}>{showText(topic.notes)}</small>}</div>
+        {onShowMap&&<button className="mm-tree-locate" aria-label={t("在导图中显示","Show on map")} onClick={()=>onShowMap(topic.id)}><LocateFixed size={14}/></button>}
+        <button className="mm-tree-action" aria-label={t("添加子主题","Add subtopic")} onClick={()=>onAddChild(topic.id)}><Plus size={14}/></button>
+        <button className="mm-tree-action" aria-label={t("主题操作","Topic actions")} onClick={e=>{const rect=e.currentTarget.getBoundingClientRect();openMenu(topic,rect.left,rect.bottom);}}><MoreHorizontal size={15}/></button>
       </div>;})}
       {projected.filter(row=>row.sheetId!==sheet.id).map(row=><button key={row.key} type="button" className="os-external" role="treeitem" aria-level={row.depth+1}
         aria-selected={markedSet.has(row.key)} data-sheet-id={row.sheetId} data-topic-id={row.topic.id} style={{paddingInlineStart:8+Math.min(row.depth,20)*19}}
         onClick={e=>pickRow(e,row)}>{showText(row.topic.title)}<small>{allSheets?.find(s=>s.id===row.sheetId)?.title}</small></button>)}
       {!projected.length&&<p className="mm-empty">{t("未找到匹配的主题","No matching topics")}</p>}
-    </div><footer className="mm-foot">{projected.length} {t("个可见主题","visible topics")}</footer>
+    </div><footer className="mm-foot">{term&&<span>{projected.filter(r=>!r.ancestorOnly).length} {t("项匹配","matches")}</span>}
+      <span>{t("↩ 同级  ⇥ 缩进  ⇧⇥ 取消缩进  ⌥↑↓ 排序  ⌘/ 折叠  拖拽移动","↩ Sibling  ⇥ Indent  ⇧⇥ Outdent  ⌥↑↓ Reorder  ⌘/ Fold  Drag to Move")}</span></footer>
     {menu&&menuRow&&<div role="menu" className="mm-outline-menu" style={{left:menu.x,top:menu.y}}>
       <button role="menuitem" onClick={()=>begin(menuRow.topic)}>{t("重命名","Rename")}</button>
       {onEdit&&<><button role="menuitem" onClick={()=>openDetails(menuRow.topic)}>{t("编辑备注和标签","Edit notes and labels")}</button>

@@ -6,7 +6,7 @@ export type ReaderGlyphKind = "hand" | "pen" | "highlighter" | "eraser" | "lasso
   | "documentSearch" | "pageFinder" | "appearance" | "immersive" | "research" | "gear" | "home"
   | "jumpSource" | "cloze" | "copy" | "recallMask" | "addChild" | "addSibling" | "childMap" | "focus" | "crossLink" | "trash"
   | "singleDocument" | "mindMapTree" | "comment" | "ocr" | "command"
-  | "ellipsis" | "folder" | "importDoc" | "play" | "check"
+  | "ellipsis" | "folder" | "importDoc" | "play" | "check" | "filter"
   | "splitLeftMapRightDoc" | "splitLeftDocRightMap" | "splitTopDocBottomMap" | "splitTopMapBottomDoc";
 
 /**
@@ -56,6 +56,7 @@ export function ReaderGlyph({ kind, size = 18.5 }: { kind: ReaderGlyphKind; size
     {kind === "compare" && <><rect x="8" y="20" width="84" height="60" rx="7"/><path d="M50 20V80"/></>}
     {kind === "notebook" && <><path d="M75 12H29Q20 12 20 22V80Q20 88 29 88H77 M25 73H77V12 M24 73Q16 80 25 88 M29 77H69"/><path d="M77 79V88"/></>}
     {kind === "plus" && <path d="M50 18V82 M18 50H82"/>}
+    {kind === "filter" && <path d="M13 17H87L58 50V74L42 84V50Z"/>}
     {kind === "close" && <path d="M24 24L76 76 M76 24L24 76"/>}
     {kind === "search" && <><circle cx="43" cy="43" r="30"/><path d="M64.6 64.6L87 87" strokeWidth={line(width * 1.12)}/></>}
     {kind === "contents" && <path d="M50 23Q30 12 10 20V80Q30 72 50 85Q70 72 90 80V20Q70 12 50 23Z M50 23V85"/>}

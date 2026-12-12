@@ -1,3 +1,4 @@
+import { useActiveReaderRow } from "./readerDisplay";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Layers, Pencil, X } from "lucide-react";
 import { ActionMenu, type ActionItem } from "../common/ActionMenu";
@@ -59,7 +60,7 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
     return()=>{window.removeEventListener("keydown",escape,true);window.removeEventListener("pointerdown",outside,true);};
   },[showLayers]);
   useEffect(()=>{if(editing!==null&&!bookmarks.includes(editing))setEditing(null);},[bookmarks,editing]);
-  useEffect(()=>{scroll.current?.querySelector('[data-current-page="true"]')?.scrollIntoView({block:tab===3?"start":"nearest"});},[page,tab]);
+  useActiveReaderRow(scroll,page,tab);
   const title=(p:number)=>t("第 ","Page ")+(p+1)+(doc.format==="epub"?t(" 章",""):t(" 页",""));
   const show=(event:React.MouseEvent,items:ActionItem[])=>{event.preventDefault();setMenu({anchor:new DOMRect(event.clientX,event.clientY,0,0),items});};
   const pageMenu=(p:number):ActionItem[]=>[

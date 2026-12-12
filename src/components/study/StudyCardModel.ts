@@ -8,6 +8,16 @@ export interface CardLocation extends Entry { sheet:Sheet }
 export const detailKey="aexus.margin.nodeDetails";
 function record(value:unknown):Record<string,unknown>{return value && typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:{};}
 export function rawDetail(topic:Topic){return record(topic.extras[detailKey]);}
+// Migration may use a real legacy card as the sheet root. Generated empty roots also
+// have an ID and title, so neither alone establishes a stored card in a study set.
+export function isStudyCard(topic:Topic,sheet:Sheet):boolean {
+  if(topic!==sheet.root)return true;
+  return Boolean(topic.foreignID || topic.extras["aexus.margin.legacyNodeID"] || topic.extras.aexusLegacyNodeID ||
+    rawDetail(topic).id ||
+    topic.notes.trim() || topic.labels.length || topic.markers.length || topic.image || topic.task || topic.callout || topic.equation ||
+    topic.sticker || (topic.link && !topic.link.startsWith("xmind:#")));
+}
+
 export function nodeKey(topic:Topic){return typeof topic.extras["aexus.margin.legacyNodeID"]==="string"?topic.extras["aexus.margin.legacyNodeID"]:topic.id;}
 function equalID(left:unknown,right:string){return typeof left==="string" && (left===right || (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(left)&&left.toLowerCase()===right.toLowerCase()));}
 export function locateCard(book:Workbook,id?:string):CardLocation|undefined{

@@ -1,4 +1,7 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { TextCursor } from "lucide-react";
+import { ReaderGlyph } from "../common/ReaderGlyph";
+import { ReviewToolbarGlyph } from "./ReviewToolbarGlyph";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { Translate } from "./ReviewContent";
 
@@ -87,15 +90,27 @@ function paint(c: HTMLCanvasElement, drawing: Drawing, pointRun?: Point[]) {
   }
 }
 
-export function Scratch({ session, cardId, t }: { session: ScratchSession; cardId: string; t: Translate }) {
+export function Scratch({ session, cardId, t, close }: {
+  session: ScratchSession; cardId: string; t: Translate; close: () => void;
+}) {
   const [draft, setDraft] = useState<Draft>(() => session.get(cardId) ?? {text:"", strokes:[], undo:[], redo:[]});
-  const [erase, setErase] = useState(false);
+  const [tool, setTool] = useState<"pen"|"typing"|"eraser">("pen");
+  const typing = tool === "typing";
   const canvas = useRef<HTMLCanvasElement>(null), active = useRef<Gesture | null>(null);
   const theme = useAexusStore(s => s.theme);
   useLayoutEffect(() => { remember(session, cardId, draft); }, [session, cardId, draft]);
   useLayoutEffect(() => {
-    if (canvas.current) paint(canvas.current, draft.strokes);
+    const c = canvas.current!;
+    const resize = () => {
+      const width = Math.round(c.clientWidth * devicePixelRatio), height = Math.round(c.clientHeight * devicePixelRatio);
+      if (width !== c.width || height !== c.height) { c.width = width; c.height = height; }
+      paint(c, draft.strokes);
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(c);
+    resize();
     active.current = null;
+    return () => observer.disconnect();
   }, [draft.strokes, theme]);
 
   function commit(strokes: Drawing) {
@@ -109,6 +124,17 @@ export function Scratch({ session, cardId, t }: { session: ScratchSession; cardI
       undo: forward ? [...draft.undo,draft.strokes] : draft.undo.slice(0,-1),
       redo: forward ? draft.redo.slice(0,-1) : [...draft.redo,draft.strokes]}));
   }
+  useLayoutEffect(() => {
+    if (typing) return;
+    const keyboard = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "z" ||
+        document.querySelector("input:focus,textarea:focus,select:focus,[contenteditable=true]:focus,[role=dialog],[role=menu]")) return;
+      e.preventDefault();
+      undoStep(e.shiftKey);
+    };
+    document.addEventListener("keydown", keyboard);
+    return () => document.removeEventListener("keydown", keyboard);
+  }, [typing,draft]);
   function sample(event: PointerEvent<HTMLCanvasElement>) {
     const g = active.current;
     if (!g || g.id !== event.pointerId) return;
@@ -132,25 +158,29 @@ export function Scratch({ session, cardId, t }: { session: ScratchSession; cardI
     active.current = null;
     commit(g.erase ? g.strokes : [...g.strokes,strokeOf(g.points)]);
   }
-  return <><textarea rows={2} maxLength={16384} aria-label={t("草稿文字","Scratch notes")}
-    placeholder={t("随手记录演算或要点…","Jot down notes or working…")} value={draft.text}
-    onChange={e => setDraft({...draft,text:e.target.value})}/>
-    <canvas ref={canvas} width={800} height={420} className="rv-scratch" aria-label={t("草稿画布","Scratch canvas")}
+  return <div className="rv-scratch" data-typing={typing}>
+    <canvas ref={canvas} aria-label={t("当前复习卡片的手写草稿","Scratch canvas")}
       onPointerDown={e=>{
         if (active.current || e.button !== 0) return;
         e.preventDefault();
         const c = e.currentTarget, b = c.getBoundingClientRect();
         if (!b.width || !b.height) return;
         c.setPointerCapture(e.pointerId);
-        active.current = { id:e.pointerId, erase, strokes:draft.strokes, points:[], width:b.width, height:b.height };
+        active.current = { id:e.pointerId, erase:tool==="eraser", strokes:draft.strokes, points:[], width:b.width, height:b.height };
         sample(e);
       }}
       onPointerMove={sample} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}/>
+    {typing ? <textarea autoFocus maxLength={16384} aria-label={t("当前复习卡片的文字草稿","Scratch notes")}
+      value={draft.text} onChange={e => setDraft({...draft,text:e.target.value})}/> :
+      draft.text && <div className="rv-scratch-preview">{draft.text}</div>}
     <div className="rv-scratch-bar">
-      <button type="button" onClick={() => setErase(!erase)}>{erase?t("切换到画笔","Use pen"):t("切换到橡皮","Use eraser")}</button>
-      <button type="button" disabled={!draft.undo.length} onClick={()=>undoStep(false)}>{t("撤销","Undo")}</button>
-      <button type="button" disabled={!draft.redo.length} onClick={()=>undoStep(true)}>{t("重做","Redo")}</button>
-      <button type="button" disabled={!draft.strokes.length} onClick={()=>commit([])}>{t("清空画布","Clear")}</button>
+      <button title={t("画笔","Pen")} aria-pressed={tool==="pen"} onClick={()=>setTool("pen")}><ReviewToolbarGlyph kind="pencil"/></button>
+      <button title={t("文字草稿","Type")} aria-pressed={typing} onClick={()=>setTool("typing")}><TextCursor size={15}/></button>
+      <button title={t("橡皮","Eraser")} aria-pressed={tool==="eraser"} onClick={()=>setTool("eraser")}><ReaderGlyph kind="eraser" size={15}/></button>
+      <button title={t("撤销手写草稿","Undo drawing")} disabled={typing||!draft.undo.length} onClick={()=>undoStep(false)}><ReviewToolbarGlyph kind="undo"/></button>
+      <button title={t("重做手写草稿","Redo drawing")} disabled={typing||!draft.redo.length} onClick={()=>undoStep(true)}><ReaderGlyph kind="redo" size={15}/></button>
+      <button disabled={typing||!draft.strokes.length} onClick={()=>commit([])}>{t("清空手写","Clear ink")}</button>
+      <button title={t("关闭草稿","Close scratchpad")} onClick={close}><ReaderGlyph kind="close" size={12}/></button>
     </div>
-    <p>{t("草稿按当前卡片自动保留。","Scratch notes are kept per card during this session.")}</p></>;
+  </div>;
 }

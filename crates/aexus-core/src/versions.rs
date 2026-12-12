@@ -345,15 +345,32 @@ fn store_image(
     Ok(info)
 }
 
+fn current_image(
+    db: &AexusDatabase, conn: &Connection, kind: &str, id: &str, persist_media: bool,
+) -> Result<DatabaseImage> {
+    let mut image = match kind {
+        "document" => native::capture_document(conn, id)?,
+        "study" => capture(conn, id)?,
+        _ => return Err(anyhow!("未知的笔记本类型 {kind}")),
+    };
+    capture_media(conn, &mut image, persist_media, &db.storage_root())?;
+    Ok(image)
+}
+
+pub fn current_version_digest(db: &AexusDatabase, kind: &str, id: &str) -> Result<String> {
+    db.with_conn(|conn| {
+        let read = conn.transaction()?;
+        let image = current_image(db, &read, kind, id, false)?;
+        read.commit()?;
+        Ok(hex::encode(Sha256::digest(serde_json::to_vec(&image)?)))
+    })
+}
+
 pub fn save_study_version(
-    db: &AexusDatabase,
-    study_set_id: &str,
-    reason: &str,
-    note: &str,
+    db: &AexusDatabase, study_set_id: &str, reason: &str, note: &str,
 ) -> Result<NotebookVersionInfo> {
     db.with_transaction(|conn| {
-        let mut image = capture(conn, study_set_id)?;
-        capture_media(conn, &mut image, true, &db.storage_root())?;
+        let image = current_image(db, conn, "study", study_set_id, true)?;
         store_image(conn, &image, reason, note)
     })
 }
@@ -362,8 +379,7 @@ pub fn save_document_version(
     db: &AexusDatabase, document_id: &str, reason: &str, note: &str,
 ) -> Result<NotebookVersionInfo> {
     db.with_transaction(|conn| {
-        let mut image=native::capture_document(conn,document_id)?;
-        capture_media(conn,&mut image,true,&db.storage_root())?;
+        let image = current_image(db, conn, "document", document_id, true)?;
         store_image(conn,&image,reason,note)
     })
 }
@@ -447,12 +463,7 @@ pub fn preview_version_restore(db: &AexusDatabase, version_id: &str) -> Result<V
         // A preview may locate a detached document; roll those temporary rows back.
         conn.execute_batch("SAVEPOINT version_sources_preview")?;
         prepare_document_sources(conn,&info,&target)?;
-        let mut current = if info.owner_kind == "document" {
-            native::capture_document(conn, &info.owner_id)?
-        } else {
-            capture(conn, &info.owner_id)?
-        };
-        capture_media(conn, &mut current, false, &db.storage_root())?;
+        let current = current_image(db, conn, &info.owner_kind, &info.owner_id, false)?;
         conn.execute_batch("ROLLBACK TO version_sources_preview; RELEASE version_sources_preview")?;
         let (count_ex, count_fc, workbook_changed) = match target {
             Target::Native(graph) => graph.preview(&current)?,
@@ -669,12 +680,7 @@ pub fn restore_version_if_current(
     let info = db.with_transaction(|conn| {
         let (info, target) = load(conn, version_id)?;
         prepare_document_sources(conn,&info,&target)?;
-        let mut current = if info.owner_kind == "document" {
-            native::capture_document(conn, &info.owner_id)?
-        } else {
-            capture(conn, &info.owner_id)?
-        };
-        capture_media(conn, &mut current, true, &db.storage_root())?;
+        let current = current_image(db, conn, &info.owner_kind, &info.owner_id, true)?;
         if let Some(expected) = expected {
             anyhow::ensure!(
                 hex::encode(Sha256::digest(serde_json::to_vec(&current)?)) == expected,

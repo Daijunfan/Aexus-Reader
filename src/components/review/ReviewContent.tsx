@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, memo } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { Flashcard } from "../../types/aexus";
@@ -19,7 +19,7 @@ export function cardClozes(card: Flashcard) {
   return splitClozes(card.frontPrompt);
 }
 
-export function RichText({ text }: { text: string }) {
+export const RichText = memo(function RichText({ text }: { text: string }) {
   const parts = text.split(/(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?:\\.|[^$\n])+?\$)/g);
   return <>{parts.map((part, i) => {
     if (i % 2 === 0) return <Fragment key={i}>{part.split(/(\n)/).map((line,j) => {
@@ -36,4 +36,4 @@ export function RichText({ text }: { text: string }) {
     const html = katex.renderToString(part.slice(trim, -trim), { displayMode: display, throwOnError: false, trust: false });
     return <span key={i} dangerouslySetInnerHTML={{ __html: html }} />;
   })}</>;
-}
+});

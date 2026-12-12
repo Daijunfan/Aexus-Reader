@@ -121,7 +121,12 @@ export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: re
       available: () => valid() && current.current.allowWheel(),
       scale: () => pdfScale({ ...current.current, port: host }),
       clamp: clampReaderZoom,
-      apply: owned.apply,
+      multiplier: () => current.current.zoom,
+      apply: (scale,fit) => {
+        if (!fit) return owned.apply(scale);
+        target = null;
+        setState({owner,multiplier:1,target:null});
+      },
       publish: async (scale, owns) => {
         if (current.current.primary) await publishZoom(scale, () => valid() && owns() && current.current.primary);
       },

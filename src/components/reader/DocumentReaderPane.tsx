@@ -33,7 +33,7 @@ import { readerFrame } from "./readerFrame";
 import { useReaderLiveControls } from "./readerLiveControls";
 import { displayForFormat, moveTextViewport, persistReaderDisplay, useTextPageWheel, type ReaderDisplay as Display } from "./readerDisplay";
 import { cancelEpubSpreadTurn } from "./epubPagination";
-import { ReaderSheet } from "./ReaderSheet";
+import { ReaderSheet, useContinuousSheets } from "./ReaderSheet";
 import { PdfPageTransition } from "./PdfPageTransition";
 import { PdfScrollbars } from "./PdfScrollbars";
 import { scrollToReaderSheet } from "./readerContinuousViewport";
@@ -42,6 +42,7 @@ import { useExcerptToolbar } from "./excerptToolbar";
 import { ReaderPenBox } from "./ReaderPenBox";
 import { ReaderProgressRail } from "./ReaderProgressRail";
 import { ReaderNavigator } from "./ReaderNavigator";
+import { EpubThumbnailSource } from "./ReaderThumbnailImage";
 import { useReaderToc } from "./readerToc";
 import { useReaderTocEditing } from "./readerTocEditing";
 import { useReaderTocChapterActions } from "./readerTocChapterActions";
@@ -90,7 +91,8 @@ interface Props {
 }
 export function supportedReaderTools(format:AexusDocument["format"]):ReaderToolMode[]{
   if(format==="media")return [];
-  const tools:ReaderToolMode[]=["hand","selectText","extendNote","pen","highlighter","eraser","shapeRect","shapeArrow","textbox"];
+  const tools:ReaderToolMode[]=["hand","selectText","pen","highlighter","eraser","shapeRect","shapeArrow","textbox"];
+  if(format==="pdf")tools.push("extendNote");
   return format==="pdf"||format==="image"?[...tools,"rectExcerpt","lassoExcerpt","ocrBox"]:tools;
 }
 export function DocumentReaderPane(props:Props) {
@@ -131,6 +133,13 @@ function ReaderSession(props:Props){
   const [error,setError]=useState(""),[reload,setReload]=useState(0),[contentReady,setContentReady]=useState(doc.format==="pdf");
   const [navTab,setNavTab]=useState(0);
   const [findOpen,setFindOpen]=useState(false);
+  const [spacePan,setSpacePan]=useState(false);
+  useEffect(()=>{
+    if(!spacePan)return;
+    const stop=()=>setSpacePan(false);
+    window.addEventListener("blur",stop);
+    return()=>window.removeEventListener("blur",stop);
+  },[spacePan]);
   const immersiveNavigation=useRef({active:Boolean(props.immersive),visible:false});
   useLayoutEffect(()=>{
     const previous=immersiveNavigation.current,next=Boolean(props.immersive);
@@ -220,7 +229,7 @@ function ReaderSession(props:Props){
   const continuousSpread=doc.format==="pdf" && mode==="continuous" && (settings["reader.two-page-continuous"]??settings["reader.two_page_continuous"])==="true";
   const penWidth=toolMode==="highlighter"?Number(settings["reader.highlighter-width"])||14:Number(settings["reader.pen-width"])||2.6;
   useEffect(()=>{setFullPalette(false);setMoreExcerpt(false);},[pick?.id,draft]);
-  useExcerptToolbar(root,hud,pick?.id,pick?.pageIndex??draft?.page,(pick??draft)?.rects[0],fullPalette||moreExcerpt);
+  useExcerptToolbar(root,hud,selectedExcerpt);
   const hudOpen = Boolean(pick || draft);
   useEffect(()=>{
     if(!hudOpen)return;
@@ -256,6 +265,12 @@ function ReaderSession(props:Props){
     measure();
     const observer=new ResizeObserver(measure);observer.observe(el);return()=>observer.disconnect();
   },[doc.format]);
+  const continuous=mode==="continuous" && (doc.format==="pdf"||doc.format==="epub");
+  const continuousSheets=useContinuousSheets(port,continuous&&contentReady?count:0,index=>{
+    if(!port.current?.offsetWidth)return;
+    if(!continuousSpread)go(index,false);
+    else if(Math.floor(index/2)!==Math.floor(page/2))go(index-index%2,false);
+  });
   useLayoutEffect(()=>{
     const viewport=port.current;
     if(!viewport || !contentReady || (doc.format!=="pdf"&&doc.format!=="epub")) return;
@@ -375,11 +390,12 @@ function ReaderSession(props:Props){
   },[pairedPage,page,count]);
   const readerControls=useReaderLiveControls({reference:props.role==="reference",port:port.current,getPort:()=>port.current,doc,study,page,count,zoom,zoomPreference,paperWidth,display:mode,tool:toolMode,
     supported:supportedReaderTools(doc.format),epub,go,setZoom,cancelWheelZoom,setDisplay:persistReaderDisplay,setTool:props.onToolChange});
-  const turnMarkdown=useCallback((forward:boolean)=>{if(port.current)moveTextViewport(port.current,forward?1:-1);},[]);
+  function turnText(forward:boolean) {
+    if(doc.format==="epub")void readerControls.run("page",forward?"next":"prev").catch(report);
+    else if(port.current)moveTextViewport(port.current,forward?1:-1);
+  }
   const epubSpread = doc.format==="epub"&&mode==="spread";
-  useTextPageWheel(port,epubSpread||doc.format==="markdown"&&mode==="single",epubSpread
-    ? forward=>void readerControls.run("page",forward?"next":"prev").catch(report)
-    : turnMarkdown);
+  useTextPageWheel(port,mode!=="continuous"&&(doc.format==="epub"||doc.format==="markdown"),turnText);
   useLayoutEffect(()=>{
     const viewport=port.current;
     if(epubSpread&&viewport)return ()=>cancelEpubSpreadTurn(viewport);
@@ -784,8 +800,8 @@ function ReaderSession(props:Props){
       }finally{busyRef.current=false;if(alive.current)setBusy(false);}
     })();
   });
-  function openNote(p:number,y:number,x:number,sourceExcerptID:string|null=null){
-    openSavedNote({id:crypto.randomUUID(),documentID:doc.id,studySetID:study,pageIndex:p,anchorY:y,anchorX:x,minimumHeight:96,strokes:[],displayMode:(settings["reader.extended-note-mode"]??settings["reader.extended_note_mode"])==="margin"?"margin":"embedded",sourceExcerptID,
+  function openNote(p:number,y:number,x:number,mode?:"embedded"|"margin",sourceExcerptID:string|null=null){
+    openSavedNote({id:crypto.randomUUID(),documentID:doc.id,studySetID:study,pageIndex:p,anchorY:y,anchorX:x,minimumHeight:96,strokes:[],displayMode:mode??((settings["reader.extended-note-mode"]??settings["reader.extended_note_mode"])==="margin"?"margin":"embedded"),sourceExcerptID,
       blocks:[{id:crypto.randomUUID(),kind:"markdown",content:"",drawingStrokes:[],createdAt:Date.now()}],revision:0,updatedAt:Date.now()});
   }
   async function saveInk(a:PageAnnotation){
@@ -814,8 +830,7 @@ function ReaderSession(props:Props){
       await props.onExcerptChanged?.();saved=true;
     });return saved;
   }
-  function removeSelectedExcerpt(){
-    const selected=pick;if(!selected)return;
+  function removeExcerpt(selected:Excerpt){
     const token=selectionOwner.capture();
     void exclusive(async()=>{
       if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())return;
@@ -823,7 +838,7 @@ function ReaderSession(props:Props){
       await api.deleteExcerpt(selected.id);
       if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
       setExcerpts(rows=>rows.filter(row=>row.id!==selected.id));
-      if(selectionOwner.isCurrent(token)){clearExcerptSelection();}
+      if(pick?.id===selected.id&&selectionOwner.isCurrent(token))clearExcerptSelection();
       await props.onExcerptChanged?.();
     });
   }
@@ -841,7 +856,7 @@ function ReaderSession(props:Props){
         const paper=port.current?.querySelector<HTMLElement>('[data-reader-sheet="'+selected.pageIndex+'"] .ar-reader-page'),box=paper?.getBoundingClientRect();
         const width=Number(paper?.dataset.paperWidth)||612,height=box&&box.width?width*box.height/box.width:792;
         const rect=selected.rects[0]?pageRect(selected.rects[0],width,height,paper?.dataset.displayToPage?.split(",").map(Number)):null;
-        openNote(selected.pageIndex,Math.max(0,Math.min(.99,rect?rect.y+rect.height:.5)),rect?.x??0,selected.id);
+        openNote(selected.pageIndex,Math.max(0,Math.min(.99,rect?rect.y+rect.height:.5)),rect?.x??0,undefined,selected.id);
       }
       clearExcerptSelection();
     });
@@ -1052,17 +1067,20 @@ function ReaderSession(props:Props){
     selectionOwner.cancel();setActive(ex.id);setPick(ex);setDraft(null);
   }
   function select(ex:Excerpt){go(ex.pageIndex);showSource(ex.pageIndex,ex.rects,performance.now(),ex.id,ex.mediaRange,ex.colorIndex);setPick(ex);setDraft(null);}
+  function openLinkedCard(ex:Excerpt) {
+    if(ex.linkedNodeID)void props.onNavigateTopic?.(ex.linkedNodeID,false);
+  }
   const popup=(m:Menu)=>setMenu(old=>old===m?null:m);
   const renderPage=(p:number)=>{
-    return <ReaderSheet key={p} doc={doc} index={p} previewedFolds={folds.previewed} selectionOwner={selectionOwner} epubSpread={doc.format==="epub"&&mode==="spread"} textMargin={textMargin} pageMargin={pageMargin} contentGeneration={reload} rowsGeneration={rowsGeneration} study={study} tool={toolMode} color={color} penWidth={penWidth}
+    return <ReaderSheet key={p} doc={doc} index={p} previewedFolds={folds.previewed} selectionOwner={selectionOwner} epubSpread={doc.format==="epub"&&mode==="spread"} textMargin={textMargin} pageMargin={pageMargin} contentGeneration={reload} rowsGeneration={rowsGeneration} study={study} tool={spacePan?"hand":toolMode} color={color} penWidth={penWidth}
       layerId={activeLayerID} referenceLayerId={referenceLayerID} bindsTextboxes={activeInkLayers?.bindsTextboxes ?? false} annotations={inkByPage.get(p) ?? emptyPage} excerpts={excerptsByPage.get(p) ?? emptyPage}
       notes={notesByPage.get(p) ?? emptyPage} onEditNote={n=>{openSavedNote(n);go(n.pageIndex);}}
       onDeleteNote={n=>void exclusive(async()=>{await api.deleteExtendedNote(n.id,n.revision);if(alive.current){setNotes(ns=>ns.filter(x=>x.id!==n.id));if(note?.id===n.id)setNote(null);}})}
-      onDeleteExcerpt={ex=>void exclusive(async()=>{if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())return;await api.deleteExcerpt(ex.id);if(!alive.current)return;setExcerpts(rows=>rows.filter(r=>r.id!==ex.id));if(pick?.id===ex.id)clearExcerptSelection();await props.onExcerptChanged?.();})}
-      onOpenCard={ex=>{if(ex.linkedNodeID)void props.onNavigateTopic?.(ex.linkedNodeID,false);}}
+      onDeleteExcerpt={removeExcerpt}
+      onOpenCard={openLinkedCard}
       onRatio={(_,w)=>{if(p===page)setPaperWidth(w);}} activeExcerpt={active} onPick={pickExisting} onDraft={(d,token)=>{if(loaded&&selectionOwner.isCurrent(token)){setPick(null);setDraft(d);if(settings["excerpt.continuous"]==="true"&&["rectImage","lassoImage","ocrText"].includes(d.kind))void commitDraft(d,color,token);}}} onTextbox={setTextbox} onInk={saveInk} onErase={erase}
       onNote={openNote} onError={report} imageUrl={doc.format==="image"?source:undefined}
-      focus={focus?.page===p?focus:undefined} activePage={p===page} continuous={mode==="continuous" && (doc.format==="pdf" || doc.format==="epub")} onView={v=>{if(!port.current?.offsetWidth)return;if(!continuousSpread)go(v,false);else if(Math.floor(v/2)!==Math.floor(page/2))go(v-v%2,false);}}
+      focus={focus?.page===p?focus:undefined} activePage={p===page} continuous={continuous}
       onExpand={id=>folds.preview(id,false)}>
       {(doc.format==="markdown"||doc.format==="epub") && <ReaderArticle smartCrop={doc.format==="epub"&&doc.smartCropEnabled} source={doc.format==="markdown"?source:epub?.chapters[p]?.html||epub?.chapters[p]?.plainText||""}
         markdown={doc.format==="markdown"} fontSize={textSize*zoom} lineHeight={leading}
@@ -1078,8 +1096,7 @@ function ReaderSession(props:Props){
   const mime=doc.mediaInfo?.mimeType??"";
   const audioOnly=doc.mediaInfo?.hasVideo===false || mime.startsWith("audio/") || /\.(mp3|wav|flac|aac|m4a|oga|opus|aiff?)$/i.test(doc.filePath);
   const MediaTag=audioOnly?"audio":"video";
-  const paperPages=mode==="continuous"&&(doc.format==="pdf"||doc.format==="epub")?Array.from({length:count},(_,i)=>i):
-    mode==="spread"&&doc.format==="pdf"?[Math.floor(page/2)*2,Math.floor(page/2)*2+1].filter(n=>n<count):[page];
+  const paperPages=mode==="spread"&&doc.format==="pdf"?[Math.floor(page/2)*2,Math.floor(page/2)*2+1].filter(n=>n<count):[page];
   useEffect(()=>{
     const openJump=(event:Event)=>{if(props.role==="reference")return;const id=(event as CustomEvent<{documentID?:string}>).detail?.documentID;
       if((!id||id===doc.id)&&!props.immersive && doc.format!=="media" && root.current?.offsetWidth)setMenu("jump");};
@@ -1188,19 +1205,22 @@ function ReaderSession(props:Props){
       return;
     }
     if((e.target as Element).closest("input,textarea,button,select,video,[contenteditable=true],[role=dialog],[role=menu]"))return;
-    if(doc.format==="markdown"){
+    if(doc.format==="markdown"||doc.format==="epub"){
       const selected=Boolean(window.getSelection()?.toString());
-      const forward=e.key==="PageDown"&&!e.shiftKey || !selected&&(e.key===" "&&!e.shiftKey || mode==="single"&&e.key==="ArrowRight"&&!e.shiftKey);
-      const backward=e.key==="PageUp"&&!e.shiftKey || !selected&&(e.key===" "&&e.shiftKey || mode==="single"&&e.key==="ArrowLeft"&&!e.shiftKey);
-      if(forward||backward){e.preventDefault();turnMarkdown(forward);}
+      if(mode==="continuous" && !e.shiftKey && !selected && (e.key==="ArrowDown"||e.key==="ArrowUp")){
+        e.preventDefault();port.current?.scrollBy({top:e.key==="ArrowDown"?56:-56,behavior:"instant"});return;
+      }
+      const forward=!e.shiftKey && (e.key==="PageDown" || !selected&&(e.key===" " || mode!=="continuous"&&e.key==="ArrowRight"));
+      const backward=!e.shiftKey && e.key==="PageUp" || !selected&&(e.key===" "&&e.shiftKey || mode!=="continuous"&&e.key==="ArrowLeft"&&!e.shiftKey);
+      if(forward||backward){e.preventDefault();turnText(forward);}
       return;
     }
-    if(doc.format==="epub" && (["ArrowRight","ArrowLeft","PageDown","PageUp"].includes(e.key)
-      || epubSpread&&e.key===" "&&!window.getSelection()?.toString())){
-      const forward=e.key==="ArrowRight"||e.key==="PageDown"||e.key===" "&&!e.shiftKey;
-      e.preventDefault();void readerControls.run("page",forward?"next":"prev").catch(report);return;
-    }
     const step=mode==="spread"||continuousSpread?2:1;
+    if(doc.format==="pdf" && e.target===port.current && !e.shiftKey){
+      if(e.key===" "){e.preventDefault();if(!e.repeat)setSpacePan(true);return;}
+      if(e.key==="Home"||e.key==="End"){e.preventDefault();go(e.key==="Home"?0:count-1);return;}
+      if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();go(page+(e.key==="ArrowDown"?step:-step));return;}
+    }
     if(e.key==="ArrowRight" || e.key==="PageDown"){e.preventDefault();go(page+step);}
     if(e.key==="ArrowLeft" || e.key==="PageUp"){e.preventDefault();go(page-step);}
   };
@@ -1257,21 +1277,26 @@ function ReaderSession(props:Props){
       }
       setMenu(null);setFindOpen(false);clearExcerptSelection();flush();return true;
     }});
-  return <section ref={root} data-organizer-expanded={surface.expanded} data-reader-format={doc.format} data-reader-role={props.role??"primary"} data-document-id={doc.id} data-reader-document-id={doc.id} data-reader-pending-edit={pendingOutsideVirtual||virtualDirty} data-reader-nonvirtual-pending={pendingOutsideVirtual}
+  const finder=nav && <ReaderNavigator onExpandOrganizer={props.immersive?undefined:surface.expand} removeExcerpt={removeExcerpt} openCard={openLinkedCard} doc={doc} standalone={directDocument} tab={navTab} setTab={setNavTab} toc={toc} tocBusy={busy} tocScope={tocScope} tocEditing={tocEditing} tocChapters={tocChapters} tocImport={props.onImportTOC&&study?tocImport:undefined} foldControls={foldControls} page={page}
+        excerpts={excerpts} ink={visibleInk} inkLayers={activeInkLayers} notes={notes} go={go} pick={select} toggleBookmark={bookmarkAt} locateInk={locateInk} reorganize={organizePage} layers={layerControls}
+        editNote={n=>{go(n.pageIndex);openSavedNote(n);}} addFold={()=>openFoldEditor()}
+        removeFold={removeFold}/>;
+  return <EpubThumbnailSource value={epub}><section ref={root} data-organizer-expanded={surface.expanded} data-reader-format={doc.format} data-reader-role={props.role??"primary"} data-document-id={doc.id} data-reader-document-id={doc.id} data-reader-pending-edit={pendingOutsideVirtual||virtualDirty} data-reader-nonvirtual-pending={pendingOutsideVirtual}
     data-undo-title={inkHistory.canUndo?t("撤销批注","Undo annotation"):""} data-redo-title={inkHistory.canRedo?t("重做批注","Redo annotation"):""}
     data-text-margin={textMargin} data-page-margin={pageMargin} data-immersive={props.immersive} data-immersive-writing={props.immersive && settings["excerpt.recall-mask"]!=="true" && (menu==="pen" || ["pen","highlighter","eraser","shapeRect","shapeArrow"].includes(toolMode))} data-committed-page-index={page} data-navigator-enabled={nav} data-navigator-tab={["toc","bookmarks","excerpts","annotations","folds","thumbnails"][navTab]}
     data-reader-load-error={reloadError.current?.generation===reload?String(reloadError.current.reason):undefined}
     data-reader-load-error-generation={reloadError.current?.generation===reload?reload:undefined}
     data-content-generation={contentGeneration} data-rows-generation={rowsGeneration} data-reader-excerpt-count={excerpts.length}
     data-reader-annotation-count={ink.length} data-reader-note-count={notes.length} className={"ar-reader"+(props.role==="reference"?" ar-reader-reference":"")} tabIndex={0} onKeyDown={keyDown} aria-label={t("文档阅读器","Document reader")}>
-    {!props.immersive && <><header className={"ar-reader-header"+(props.headerToolbar?" ar-study-header":"")}>
+    {!props.immersive && (!props.directToolbar||props.headerCenter) && <header className={"ar-reader-header"+(props.headerToolbar?" ar-study-header":"")}>
       {props.headerToolbar ? props.headerToolbar(toolbarActions) : <>
         {!props.directToolbar && <><button type="button" title={t("文档导航","Document navigator")} aria-expanded={nav} onClick={()=>setNav(!nav)}><List size={16}/></button>
         <button className="ar-menu-trigger" title={t("阅读显示","Reader display")} aria-expanded={menu==="display"} onClick={()=>popup("display")}><BookOpen size={15}/></button></>}
         <div className="ar-reader-tabs">{props.headerCenter??<span title={doc.title}><FileText size={13}/>{doc.title}</span>}</div>
         {props.headerRightExtra}
       </>}
-    </header>{!surface.expanded && props.directToolbar?.(toolbarActions)}</>}
+    </header>}
+    {!props.immersive && !surface.expanded && props.directToolbar?.(toolbarActions)}
     {props.immersive && props.immersiveToolbar?.(toolbarActions)}
     {findOpen&&<ReaderFindBar doc={doc} epub={epub} source={source} generation={reload} port={port} onLocate={value=>go(value)} onClose={()=>findActions.current.close()}/>}
     {menu==="display" && <div className="ar-reader-pop ar-reader-settings" role="dialog" aria-label={t("阅读设置","Reader settings")}>
@@ -1310,16 +1335,11 @@ function ReaderSession(props:Props){
       retryRows={()=>{setError("");setReload(n=>n+1);}} onReturn={surface.collapse}
       onOpen={(selections,target)=>setVirtual({mode:target?"append":"create",selections,target})}/>}
     <div className="ar-reader-body">
-      {nav && (props.immersive ? <div className="ar-immersive-finder" role="dialog" aria-label={t("书页查找", "Page finder")} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setNav(false);}}}><button type="button" aria-label={t("关闭书页查找", "Close page finder")} onClick={()=>setNav(false)}><X size={12}/></button><ReaderNavigator doc={doc} standalone={directDocument} tab={navTab} setTab={setNavTab} toc={toc} tocBusy={busy} tocScope={tocScope} tocEditing={tocEditing} tocChapters={tocChapters} tocImport={props.onImportTOC&&study?tocImport:undefined} foldControls={foldControls} page={page}
-        excerpts={excerpts} ink={visibleInk} inkLayers={activeInkLayers} notes={notes} go={go} pick={select} toggleBookmark={bookmarkAt} locateInk={locateInk} reorganize={organizePage} layers={layerControls}
-        editNote={n=>{go(n.pageIndex);openSavedNote(n);}} addFold={()=>openFoldEditor()}
-        removeFold={removeFold}/></div> : <ReaderNavigator onExpandOrganizer={surface.expand} doc={doc} standalone={directDocument} tab={navTab} setTab={setNavTab} toc={toc} tocBusy={busy} tocScope={tocScope} tocEditing={tocEditing} tocChapters={tocChapters} tocImport={props.onImportTOC&&study?tocImport:undefined} foldControls={foldControls} page={page}
-        excerpts={excerpts} ink={visibleInk} inkLayers={activeInkLayers} notes={notes} go={go} pick={select} toggleBookmark={bookmarkAt} locateInk={locateInk} reorganize={organizePage} layers={layerControls}
-        editNote={n=>{go(n.pageIndex);openSavedNote(n);}} addFold={()=>openFoldEditor()}
-        removeFold={removeFold}/>)}
+      {nav && (props.immersive ? <div className="ar-immersive-finder" role="dialog" aria-label={t("书页查找", "Page finder")} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setNav(false);}}}><button type="button" aria-label={t("关闭书页查找", "Close page finder")} onClick={()=>setNav(false)}><X size={12}/></button>{finder}</div> : finder)}
       <div className="ar-reader-viewport-column" data-pdf-viewport={doc.format==="pdf"}>
       <div className="ar-reader-surface">
-      <div className="ar-reader-scroll" ref={port} tabIndex={0} style={{filter:Number(settings["reader.brightness"]??1)<1?"brightness("+Math.max(.25,Number(settings["reader.brightness"]))+")":undefined}}>
+      <div className="ar-reader-scroll" ref={port} tabIndex={0} data-space-pan={spacePan||undefined}
+        onKeyUp={e=>{if(e.key===" ")setSpacePan(false);}} onBlur={()=>setSpacePan(false)} style={{filter:Number(settings["reader.brightness"]??1)<1?"brightness("+Math.max(.25,Number(settings["reader.brightness"]))+")":undefined}}>
         {!contentReady && !error && <div className="ar-reader-message" role="status">{t("正在打开文档…","Opening document…")}</div>}
         {contentReady && count===0 && <div className="ar-reader-message">{t("这份文档没有可阅读的页面","This document contains no pages")}</div>}
         {contentReady && doc.format==="media" && <div className="ar-reader-media">
@@ -1343,14 +1363,14 @@ function ReaderSession(props:Props){
         </div>}
         {contentReady && count>0 && doc.format!=="media" && <PdfPageTransition enabled={doc.format==="pdf"&&mode!=="continuous"} scope={pdfScope}
           layoutKey={[mode,paperPages.length,paperPages[0],paperPages.at(-1),viewportWidth,paperWidth].join("|")} target={[mode,paperPages.join(","),zoom,viewportWidth,paperWidth].join("|")} pages={paperPages} className={"ar-page-stack ar-mode-"+mode+(continuousSpread?" ar-pdf-continuous-spread":"")+(doc.format==="epub"&&mode==="spread"?" ar-epub-spread":"")} style={{width:doc.format==="pdf" && viewportWidth ? Math.min(viewportWidth-(viewportWidth>=980?32:0),mode!=="spread"&&!continuousSpread&&paperWidth>=420?paperWidth*1.32:Infinity)*zoom : doc.format==="epub"&&mode!=="spread"&&viewportWidth ? (doc.smartCropEnabled||viewportWidth<=420?viewportWidth:Math.min(Math.max(360,viewportWidth-(viewportWidth>=640?36:20)),Math.max(500,820*Math.max(.8,Math.min(1.85,zoom))))) : ((doc.format==="epub"||doc.format==="markdown"?1:zoom)*100)+"%"}}>
-          {paperPages.map(renderPage)}
+          {continuous?continuousSheets(page,renderPage):paperPages.map(renderPage)}
         </PdfPageTransition>}
       </div>
       {(doc.format==="pdf" || doc.format==="epub"&&!epubSpread) && <PdfScrollbars port={port} documentId={doc.id}/>}
       {doc.format==="pdf" && previewedFolds.length>0 && <ReaderPDFFoldEdges scopeKey={foldScope} pageCount={count} previews={previewedFolds} port={port}
         busy={busy||excerptPending||inkHistory.pending||virtual!==null||fold?.scope===foldScope||textbox!==null} prepare={prepareFoldEdge} onError={report}/>}
       </div>
-      {directDocument && progressRail}
+      {!surface.expanded && progressRail}
       </div>
       {note && <aside className="ar-note-editor" role="dialog" aria-label={t("页边笔记","Margin note")}>
         <div className="ar-pop-head"><strong>{t("页边笔记","Margin note")} · {note.pageIndex+1}</strong><button title={t("关闭","Close")} onClick={()=>setNote(null)}><X size={14}/></button></div>
@@ -1378,7 +1398,6 @@ function ReaderSession(props:Props){
         {notes.some(n=>n.id===note.id) && <button disabled={busy || conflict?.id===note.id} onClick={()=>void exclusive(async()=>{await api.deleteExtendedNote(note.id,note.revision);if(alive.current){setNotes(ns=>ns.filter(n=>n.id!==note.id));setNote(null);}})}>{t("删除笔记","Delete note")}</button>}
       </aside>}
     </div>
-    {!surface.expanded && !directDocument && progressRail}
     {!surface.expanded && (pick||draft) && <section ref={hud} className="ar-reader-pop ar-excerpt-hud" role="dialog" aria-label={t("摘录","Excerpt")}
       style={{"--excerpt-width":pick?"418px":"385px"} as import("react").CSSProperties}
       onPointerDown={e=>{if((e.target as HTMLElement).closest("button"))e.preventDefault();}}>
@@ -1387,7 +1406,7 @@ function ReaderSession(props:Props){
         fullPalette={fullPalette} more={moreExcerpt} onDismissMore={()=>setMoreExcerpt(false)} onPalette={()=>{setFullPalette(value=>!value);setMoreExcerpt(false);}} onMore={()=>{setMoreExcerpt(value=>!value);setFullPalette(false);}}
         onColor={index=>{props.onSelectColor?.(index);if(draft)void commitDraft(draft,index);else void saveExcerptPatch({colorIndex:index});}}
         onCopy={copySelectedExcerpt} onExcerpt={addSelectedExcerpt}
-        onExtend={extendSelectedExcerpt} onRemove={removeSelectedExcerpt} onSave={saveExcerptPatch} onClose={clearExcerptSelection} onPending={setExcerptPending}
+        onExtend={extendSelectedExcerpt} onRemove={()=>{if(pick)removeExcerpt(pick);}} onSave={saveExcerptPatch} onClose={clearExcerptSelection} onPending={setExcerptPending}
         menu={{margin:pageMargin,setMargin:setPageMargin,merge:study?mergeSelectedExcerpt:undefined,title:titleFromSelectedExcerpt,
           fold:foldSelectedExcerpt,canFold:Boolean(selectedExcerpt?.rects.length),reorganize:reorganizeSelectedExcerpt,insertContents:insertExcerptContents,
           recognize:recognizeSelectedExcerpt,canRecognize:["pdf","image"].includes(doc.format)&&Boolean(selectedExcerpt?.rects.length),
@@ -1411,7 +1430,7 @@ function ReaderSession(props:Props){
       pageCount={fold.session.document.pageCount} page={fold.page} initial={fold.session.previous} newFoldID={fold.session.expected.foldID}
       busy={busy} error={folds.error} conflict={folds.conflict} onSave={value=>folds.savePrepared(fold.session,value)}
       onClose={()=>{foldRequest.current++;setFold(current=>current===fold?null:current);}}/>}
-  </section>;
+  </section></EpubThumbnailSource>;
 }
 function formatTime(ms:number){
   const s=Math.floor(Math.max(0,ms)/1000);

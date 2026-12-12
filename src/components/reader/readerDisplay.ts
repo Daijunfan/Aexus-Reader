@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument } from "../../types/aexus";
@@ -51,4 +51,31 @@ export function useTextPageWheel(port:RefObject<HTMLDivElement|null>,paged:boole
 export function moveTextViewport(port:HTMLElement,direction:number) {
   const view=epubViewport(port);
   void scrollEpubView(port,Math.max(0,Math.min(view.views-1,view.step+direction)));
+}
+
+// Move only the drawer, even when it is embedded in a split or an immersive overlay.
+export function useActiveReaderRow(list:RefObject<HTMLElement|null>,active:string|number|null,tab:number) {
+  const previous=useRef<number|null>(null);
+  useLayoutEffect(()=>{
+    const host=list.current;
+    const row=host?.querySelector<HTMLElement>('[aria-current="location"],[data-current-page="true"]');
+    if(!host||!row||active===null)return;
+    const initial=previous.current!==tab;
+    previous.current=tab;
+    const item=row.getBoundingClientRect(),start=host.scrollTop;
+    const y=start+item.top-host.getBoundingClientRect().top-(tab===3?0:(host.clientHeight-item.height)/2);
+    const end=Math.max(0,Math.min(host.scrollHeight-host.clientHeight,y));
+    if(initial || matchMedia("(prefers-reduced-motion: reduce)").matches){host.scrollTop=end;return;}
+    if(Math.abs(end-start)<1)return;
+    const began=performance.now();
+    const tick=(now:number)=>{
+      const t=Math.max(0,Math.min(1,(now-began)/160));
+      host.scrollTop=start+(end-start)*t*t*(3-2*t);
+      if(t<1)frame=requestAnimationFrame(tick);
+    };
+    let frame=requestAnimationFrame(tick);
+    const stop=()=>cancelAnimationFrame(frame);
+    host.addEventListener("wheel",stop,{passive:true});
+    return()=>{stop();host.removeEventListener("wheel",stop);};
+  },[list,active,tab]);
 }

@@ -75,6 +75,19 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
   const actual=doc?currentReader(doc.id):undefined;
   const [expanded,setExpanded]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const [view,setView]=useState<View|null>(null),[nav,setNav]=useState(false),[research,setResearch]=useState(false);
+  const [position,setPosition] = useState<{left:number;top:number}>();
+  useLayoutEffect(()=>{
+    if (route.kind!=="document") return;
+    const anchor = document.querySelector("[data-doc-popover-toggle]");
+    if (!anchor) return;
+    function place() {
+      const rect = anchor!.getBoundingClientRect();
+      setPosition({left:Math.max(16,Math.min(innerWidth-368,rect.left+rect.width/2-176)),top:rect.bottom+15});
+    }
+    place();
+    window.addEventListener("resize",place);
+    return ()=>window.removeEventListener("resize",place);
+  },[route]);
   const [cropped,setCropped]=useState(doc?.smartCropEnabled??false);
   const life=useRef<AbortController|null>(null),locked=useRef(false);
   const setting=(key:string,fallback:string)=>settings[key]??fallback;
@@ -117,7 +130,7 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
     disabled={busy} commit={v=>writeMetric(key,v)}/>;
   const toggleSetting=(key:string,zh:string,en:string,fallback:boolean,disabled=false,hint?:string)=>
     <SettingSwitch label={t(zh,en)} hint={hint} on={setting(key,String(fallback))==="true"} disabled={disabled||busy} change={v=>save(key,String(v))}/>;
-  return <CommonDialog title={study?t("学习集阅读设置","Study reading settings"):t("文档阅读设置","Document reading settings")} variant="theme-right" appearanceExpanded={expanded} onDismiss={onClose}>
+  return <CommonDialog title={study?t("学习集阅读设置","Study reading settings"):t("文档阅读设置","Document reading settings")} variant="theme-right" position={position} appearanceExpanded={expanded} onDismiss={onClose}>
     <section className="ax-reading-panel" data-appearance-expanded={expanded} aria-busy={busy}>
       <Metric label={t("文档亮度","Document brightness")} value={numeric("reader.brightness",1)} min={.25} max={1} step={.01}
         format={v=>Math.round(v*100)+"%"} disabled={!activeReader} commit={v=>writeMetric("reader.brightness",v)} reset={1}/>

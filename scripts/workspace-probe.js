@@ -147,6 +147,29 @@ export async function probeWorkspace(store, dispatch, api, endpoint) {
         "Document switched to stale content");
     }
     report.steps.push("document switch");
+    // Return before the debounced position timer fires. The shelf must receive
+    // the committed progress even though its reader is already gone.
+    await command("reader.page",{value:"2"});
+    query('.doc-ws-title [data-reader-glyph="home"]').closest("button").click();
+    await wait(()=>query(".al-library") && data().documents.some(d=>d.id===doc &&
+      d.currentPage===2 && d.readingProgress===1),"committed progress on shelf");
+    check((await api.listDocuments()).some(d=>d.id===doc && d.currentPage===2),"Position was not saved");
+    const shelfDoc=data().documents.find(d=>d.id===doc);
+    query('[data-control-id="reader.library.doc.more.'+doc+'"]').click();
+    const pin=await wait(()=>[...document.querySelectorAll('.al-menu button')].find(button=>
+      /^(置顶|取消置顶|Pin|Unpin)$/.test(button.textContent)),"pin menu");
+    await api.patchDocumentProgress(doc,1,0.5);
+    pin.click();
+    await wait(()=>data().documents.some(d=>d.id===doc && d.isPinned!==shelfDoc.isPinned),"shelf pin");
+    check((await api.listDocuments()).some(d=>d.id===doc && d.currentPage===1 && d.readingProgress===0.5),
+      "Open menu overwrote the more recent reading position");
+    report.steps.push("pin keeps newer reader position");
+    await scene("library-versions");
+    const firstSnapshot = await wait(()=>query('[data-control-id="history.emptyCreateSnapshot"]:enabled'),"document versions");
+    firstSnapshot.click();
+    await wait(()=>query('[data-control-id="history.restore"]:enabled'),"saved version preview");
+    check((await api.listVersions()).some(v=>v.ownerKind==="document"),"Missing document snapshot");
+    report.steps.push("shelf progress and document version preview");
     await scene("study-excerpt-bar");
     check(query(".ar-excerpt-hud blockquote")?.textContent,"No bound excerpt");
     const marker=await wait(()=>query(".ar-highlight-current"),"current excerpt");
@@ -159,6 +182,39 @@ export async function probeWorkspace(store, dispatch, api, endpoint) {
     check(jump.pageIndex===pageIndex && jump.excerptID===excerptID && jump.pulse?.applied &&
       jump.pulse.visibleBounds?.width>0,"Incorrect excerpt return position");
     report.steps.push("excerpt return");
+    await scene("study-comparison");
+    const bounds = selector => query(selector).getBoundingClientRect();
+    const reference=bounds(".study-reference .ar-reader-scroll");
+    check(Math.abs(reference.top-bounds(".study-primary .ar-reader-scroll").top)<1 &&
+      Math.abs(bounds(".study-primary .ar-study-header").width-bounds(".study-comparison").width)<1,
+      "Comparison pages or shared tabs misaligned");
+    query(".study-reference .ar-page-counter").click();
+    const jumpInput=await wait(()=>query(".study-reference .ar-jump input"),"reference page jump");
+    const panel=bounds(".study-reference .ar-jump");
+    check(panel.left>=reference.left && panel.right<=reference.right && panel.top>=reference.top &&
+      panel.bottom<=reference.bottom && jumpInput.offsetWidth>0,"Clipped reference page jump");
+    key(jumpInput,"Escape");
+    await wait(()=>!jumpInput.isConnected,"reference page jump dismissal");
+    report.steps.push("comparison alignment and reference page jump");
+    await scene("outline");
+    const rows=()=>document.querySelectorAll(".mm-outline [role=treeitem]");
+    const total=rows().length;
+    query(".mm-levels button").click();
+    await wait(()=>rows().length>1 && rows().length<total && [...rows()].every(row=>Number(row.ariaLevel)<=2),"first outline level");
+    query(".mm-levels button:last-child").click();
+    await wait(()=>rows().length===total,"expand outline");
+    const find=query(".mm-find input");
+    find.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(find,"FSRS");
+    find.dispatchEvent(new InputEvent("input",{bubbles:true,data:"FSRS",inputType:"insertText"}));
+    await wait(()=>rows().length<total,"filter outline");
+    key(find,"Enter");
+    await wait(()=>query(".mm-tree-row[aria-selected=true] strong")?.textContent.includes("FSRS"),"first outline match");
+    find.focus();
+    key(find,"Escape");
+    await wait(()=>rows().length===total,"clear outline search");
+    await command("mind.select",{topic:"root"}); // Flush collapse edits before switching layouts.
+    report.steps.push("outline levels and keyboard search");
     await scene("study-split-inspector");
     for (const tab of ["map","structure","style"]) {
       const id=tab==="structure"?"skeleton":tab;

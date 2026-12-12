@@ -13,6 +13,25 @@
   user-select: none;
 }
 .gs-canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; }
+.gs-zoom-flash {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  opacity: 0;
+  pointer-events: none;
+  box-sizing: border-box;
+  min-width: 72px;
+  height: 32px;
+  padding-inline: 16px;
+  border-radius: 9px;
+  text-align: center;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 32px;
+  background: var(--floating-bar-bg, var(--card-bg));
+  box-shadow: 0 3px 12px rgb(0 0 0 / 8%), inset 0 0 0 .5px var(--divider);
+}
 .gs-canvas:focus { outline: none; }
 .gs-canvas:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .gs-menu, .gs-minimap {
@@ -84,6 +103,7 @@
   overflow: hidden;
   user-select: none;
 }
+.gs-filter[data-map-study-scene] { top:10px; max-height:calc(100% - 18px); }
 .gs-filter:focus { outline: none; }
 .gs-filter header,.gs-filter footer {
   flex: none; display: flex; align-items: center; justify-content: space-between;
@@ -97,11 +117,12 @@
 .gs-filter-body { overflow-y: auto; min-height: 0; height: 360px; overscroll-behavior: contain; }
 .gs-filter h4 { display: flex; align-items: center; margin: 0; min-height: 26px; padding: 0 12px; background: var(--subtle-surface); font-size: 12px; }
 .gs-filter p { padding: 7px 12px; margin: 0; font-size: 11px; color: var(--muted-text); }
-.gs-filter .gs-filter-row { display: flex; align-items: center; width: 100%; min-height: 28px; padding: 3px 12px; gap: 7px; text-align: left; font-size: 12px; }
+.gs-filter .gs-filter-row { display: flex; align-items: center; width: 100%; min-height: 30px; padding: 3px 12px; gap: 7px; text-align: left; font-size: 12px; }
 .gs-filter-row span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .gs-filter-row small { color: var(--muted-text); font-variant-numeric: tabular-nums; }
 .gs-filter-row svg { color: var(--accent); flex: none; }
-.gs-filter-row i { width: 11px; height: 11px; flex: none; border: .5px solid #7777; border-radius: 50%; }
+.gs-filter-row[aria-checked=false] svg { color:var(--muted-text); }
+.gs-filter-row i { width: 14px; height: 14px; flex: none; border: .5px solid #7777; border-radius: 50%; }
 .gs-filter-row:hover { background: var(--hover-fill); }
 .gs-filter-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; pointer-events: none; }
 .gs-filter-empty strong { color: var(--secondary-text); font-size: 13px; font-weight: 550; }

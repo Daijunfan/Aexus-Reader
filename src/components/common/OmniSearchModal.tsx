@@ -246,11 +246,7 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
       if (event.repeat) return;
       const state = useAexusStore.getState();
       if (key === "/") state.setShowShortcuts(true);
-      else {
-        const studySearch = state.route === route && route.kind === "study" && active.studyOwner?.isConnected
-          && active.studyOwner.dataset.studySetId === route.studySetId && active.studyOwner.getClientRects().length > 0;
-        state.setShowOmniSearch(!(key === "k" && studySearch));
-      }
+      else if (key === "k") state.setShowOmniSearch(false);
       return;
     }
     if (!names && !event.altKey && !event.shiftKey && mod && /^[1-4]$/.test(event.key)) {

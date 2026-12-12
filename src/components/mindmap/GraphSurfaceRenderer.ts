@@ -1,5 +1,5 @@
 import type { LayoutNode, Sheet, SheetLayout, Topic } from "../../types/aexus";
-import { screen, type buildIndex, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
+import { screen, resizedWidth, type buildIndex, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
 import type { GraphSurfaceMotion } from "./GraphSurfaceMotion";
 import { paintScene, type PaintOptions } from "./GraphSurfacePaint";
 import { dropCue, type DropTarget } from "./GraphSurfaceTransient";
@@ -46,7 +46,8 @@ export interface GraphSurfaceRenderState {
   animateTo: Readonly<CurrentValue<{ camera: Camera; duration: number } | null>>;
   lastPaint: CurrentValue<GraphSurfacePaintRecord | null>;
   renderedScene: CurrentValue<object | null>;
-  hoverRequests: CurrentValue<{ full: boolean; rects: Box[] }>;
+  hoverRequests: CurrentValue<{ full: boolean; rects: Map<string,Box> }>;
+  zoomHUD: HTMLSpanElement | null;
   editor: {
     input: Readonly<CurrentValue<HTMLTextAreaElement | null>>;
     topic: Readonly<CurrentValue<{ id: string } | null>>;
@@ -82,7 +83,6 @@ export function createGraphFrame() {
   return {schedule, cancel};
 }
 const VIEWPORT_OVERSCAN = 48;
-const MIN_TOPIC_WIDTH = 64;
 const RESIZE_OUTLINE_WIDTH = 1.5;
 const RESIZE_OUTLINE_DASH = [4, 3];
 const EDITOR_LIMITS = { width: 44, height: 25, minFont: 10, maxFont: 100 };
@@ -101,13 +101,14 @@ function paintWidthPreview(ctx: CanvasRenderingContext2D, scene: GraphSurfaceSce
   if (!resizing) return;
   const node = scene.index.byId.get(resizing.nodeId);
   if (!node) return;
-  const width = Math.max(MIN_TOPIC_WIDTH,
-    node.width + (resizing.at.x - resizing.start.x) / view.scale * (resizing.leftEdge ? -1 : 1));
-  const at = screen({ x: resizing.leftEdge ? node.x + node.width - width : node.x, y: node.y }, view);
+  const width = resizedWidth(node.width, resizing.at.x - resizing.start.x, view.scale, resizing.leftEdge);
+  const at = screen({ x: node.x + (node.width - width) / 2, y: node.y }, view);
   ctx.strokeStyle = scene.paint.accent;
   ctx.lineWidth = RESIZE_OUTLINE_WIDTH;
   ctx.setLineDash(RESIZE_OUTLINE_DASH);
-  ctx.strokeRect(at.x, at.y, width * view.scale, node.height * view.scale);
+  ctx.beginPath();
+  ctx.roundRect(at.x, at.y, width * view.scale, node.height * view.scale, 8 * view.scale);
+  ctx.stroke();
   ctx.setLineDash([]);
 }
 
@@ -144,7 +145,13 @@ export function startGraphSurfaceRenderer(scene: GraphSurfaceScene, state: Graph
     const target = drop ? scene.index.byId.get(drop.target) : undefined;
     const dragged = paint.drag;
     const cue = target && drop && dragged ? dropCue(target, drop, layout?.nodes[0], dragged.at, presentedCamera.scale) : null;
-    motion.feedback.targets(motion.now(), matchMedia("(prefers-reduced-motion: reduce)").matches, dimmed, dragged?.id ?? null, cue);
+    const now=motion.now(),reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
+    motion.feedback.targets(now, reduced, dimmed, dragged?.id ?? null, cue);
+    const hoverProgress=motion.feedback.sampleHover(now,reduced,paint.hover,paint.hoverBadge);
+    if(state.zoomHUD && state.lastPaint.current?.view.scale!==presentedCamera.scale){
+      const percent=presentedCamera.scale*100;
+      state.zoomHUD.textContent=percent.toFixed(percent<10?1:0)+"%";
+    }
     const { opacity: searchOpacity, ghost: ghostAlpha, cue: presentedCue } = motion.feedback;
 
     const pixelWidth = Math.max(1, Math.round(width * dpr));
@@ -160,20 +167,20 @@ export function startGraphSurfaceRenderer(scene: GraphSurfaceScene, state: Graph
       paintScene(ctx, sheet, presentation, topics, {
         ...paint, width: logicalWidth, height: logicalHeight, camera, viewport,
         index: presentation?.nodes === layout?.nodes ? scene.index : undefined,
-        searchOpacity, ghostAlpha, dropCue: presentedCue,
+        searchOpacity, ghostAlpha, hoverProgress, dropCue: presentedCue,
         drop: drop?.side === "child" ? drop.target : null,
       }, branchViewport);
       paintWidthPreview(ctx, scene, camera);
     }
 
     const requested = state.hoverRequests.current;
-    state.hoverRequests.current = { full: false, rects: [] };
-    if (!motion.running && state.renderedScene.current === sceneKey && !requested.full && requested.rects.length) {
+
+    if (!motion.running && state.renderedScene.current === sceneKey && !requested.full && requested.rects.size) {
       context.save();
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
       context.beginPath();
       let left = width, top = height, right = 0, bottom = 0;
-      for (const rect of requested.rects) {
+      for (const rect of requested.rects.values()) {
         context.rect(rect.x, rect.y, rect.width, rect.height);
         left = Math.min(left, rect.x);
         top = Math.min(top, rect.y);
@@ -186,6 +193,11 @@ export function startGraphSurfaceRenderer(scene: GraphSurfaceScene, state: Graph
       draw(context, presentedCamera, width, height, dpr, branches);
       context.restore();
     } else draw(context, presentedCamera);
+    // Reuse the same clipped damage until the 110 ms hover fade completes.
+    if(!motion.feedback.fading||state.renderedScene.current!==sceneKey||motion.running){
+      requested.full=false;
+      requested.rects.clear();
+    }else for(const id of requested.rects.keys())if(!hoverProgress.has(id))requested.rects.delete(id);
     state.renderedScene.current = sceneKey;
 
     const input = state.editor.input.current, editing = state.editor.topic.current;
@@ -200,7 +212,7 @@ export function startGraphSurfaceRenderer(scene: GraphSurfaceScene, state: Graph
       totalTopicCount: topics.size, draw,
       drawAtScale: (ctx, scale) => draw(ctx, presentedCamera, width, height, scale),
     } : null;
-    if (motion.realtime) frames.schedule(render);
+    if (motion.realtime || (!motion.manual && motion.feedback.fading)) frames.schedule(render);
   }
 
   state.renderNow.current = render;

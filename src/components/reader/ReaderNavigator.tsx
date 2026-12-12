@@ -1,21 +1,23 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { ReaderPageFinderPanels } from "./ReaderPageFinderPanels";
 import { ReaderTocEditor } from "./ReaderTocEditor";
 import { ChevronRight, Maximize2, Trash2 } from "lucide-react";
 import { HIGHLIGHT_PALETTE, type AexusDocument, type Excerpt, type PageAnnotation, type PdfExtendedNote, type ReaderInkLayerState } from "../../types/aexus";
-import { api } from "../../api/tauri";
 import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/nativeContextMenu";
-import { useAexusStore } from "../../store/useAexusStore";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
 import { useText } from "../../store/i18n";
 import type { ReaderTocState } from "./readerToc";
 import type { ReaderTocEditing } from "./readerTocEditing";
 import type { ReaderTocChapterActions } from "./readerTocChapterActions";
 import type { ReaderTocImport } from "./readerTocImport";
+import { useAexusStore } from "../../store/useAexusStore";
+import { splitClozes } from "../common/clozeText";
+import { cardBodyMarkup, CardImage } from "../study/StudyCardSources";
+import { ReaderThumbnailSlot } from "./ReaderThumbnailImage";
 
-export function ReaderNavigator({doc,toc,tocBusy,tocScope,tocEditing,tocChapters,tocImport,foldControls,page,tab,setTab,excerpts,ink,inkLayers,notes,go,pick,toggleBookmark,locateInk,reorganize,layers,editNote,removeFold,addFold,onExpandOrganizer,standalone=false}:
+export function ReaderNavigator({doc,toc,tocBusy,tocScope,tocEditing,tocChapters,tocImport,foldControls,page,tab,setTab,excerpts,ink,inkLayers,notes,go,pick,removeExcerpt,openCard,toggleBookmark,locateInk,reorganize,layers,editNote,removeFold,addFold,onExpandOrganizer,standalone=false}:
 {doc:AexusDocument;tab:number;setTab:(n:number)=>void;toc:ReaderTocState;tocBusy:boolean;tocScope:string;tocEditing:ReaderTocEditing;tocChapters:ReaderTocChapterActions;tocImport?:ReaderTocImport;foldControls?:ReactNode;page:number;excerpts:Excerpt[];ink:PageAnnotation[];inkLayers?:ReaderInkLayerState|null;notes:PdfExtendedNote[];
- go:(page:number)=>void;pick:(ex:Excerpt)=>void;toggleBookmark:(page?:number)=>void;locateInk:(annotation:PageAnnotation)=>void;reorganize:(page:number)=>void;layers:ReactNode;standalone?:boolean;onExpandOrganizer?:()=>void;
+ go:(page:number)=>void;pick:(ex:Excerpt)=>void;removeExcerpt:(ex:Excerpt)=>void;openCard:(ex:Excerpt)=>void;toggleBookmark:(page?:number)=>void;locateInk:(annotation:PageAnnotation)=>void;reorganize:(page:number)=>void;layers:ReactNode;standalone?:boolean;onExpandOrganizer?:()=>void;
  editNote:(n:PdfExtendedNote)=>void;removeFold:(id:string)=>void;addFold:()=>void}){
   const t=useText(),identity=useId(),[query,setQuery]=useState(""),[colorFilter,setColorFilter]=useState<number|null>(null);
   const tabs:{id:number;title:string;icon:ReaderGlyphKind}[]=[
@@ -24,11 +26,21 @@ export function ReaderNavigator({doc,toc,tocBusy,tocScope,tocEditing,tocChapters
     {id:2,title:t("卡片","Cards"),icon:"outline"}
   ];
   const panelID=identity+"-panel-"+tab,labelledBy=tabs.some(item=>item.id===tab)?identity+"-tab-"+tab:undefined;
-  const match=(value:string)=>value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
-  useEffect(()=>{setQuery("");setColorFilter(null);},[doc.id]);
-  const chooseTab=(id:number)=>{setTab(id);setQuery("");setColorFilter(null);};
-  const usedColors = [...new Set(excerpts.map(e => e.colorIndex))].sort((a,b) => a - b);
-  const filteredExcerpts = excerpts.filter(excerpt => (colorFilter === null || excerpt.colorIndex === colorFilter) && (match(excerpt.text) || match(excerpt.commentText ?? "")));
+  const [onlyCloze,setOnlyCloze]=useState(false),recall=useAexusStore(s=>s.settings["excerpt.recall-mask"]==="true");
+  const chooseTab=(id:number)=>{setTab(id);setQuery("");setColorFilter(null);setOnlyCloze(false);};
+  const needle=query.trim().toLocaleLowerCase();
+  const match=(value:string)=>value.toLocaleLowerCase().includes(needle);
+  const filteredExcerpts=useMemo(()=>tab!==2?[]:excerpts.flatMap(excerpt=>{
+    if(colorFilter!==null&&colorFilter!==excerpt.colorIndex)return [];
+    const parts=splitClozes(cardBodyMarkup(excerpt.text||excerpt.ocrText||"",excerpt));
+    if(onlyCloze&&!excerpt.isEmphasis&&!parts.some(p=>p.group))return [];
+    const plain=parts.map(p=>p.text).join("");
+    if(needle&&!match([plain,excerpt.text,excerpt.ocrText,excerpt.commentText,...excerpt.tags].join(" ")))return [];
+    const project=(part:typeof parts[number])=>recall&&part.group?"["+(part.hint||"…")+"]":part.text;
+    const body=parts.map((part,i)=>part.group&&!recall?<mark key={i}>{part.text}</mark>:project(part));
+    return [{excerpt,plain,body,comment:splitClozes(excerpt.commentText??"").map(project).join("")}];
+  }),[tab,excerpts,needle,onlyCloze,colorFilter,recall]);
+  const placeholder=tab===2?t("搜索当前文档摘录","Search this document’s excerpts"):t("筛选条目","Filter items");
   return <aside className="ar-reader-nav" data-reader-nav-index={tab} data-toc-status={toc.status} aria-busy={tab===0&&toc.status==="loading"}>
     <div className="ar-nav-header"><div className="ar-nav-tabs" role="tablist" aria-label={t("文档导航","Document navigation")} onKeyDown={event=>{
       if(event.nativeEvent.isComposing||event.nativeEvent.keyCode===229||event.ctrlKey||event.metaKey||event.altKey)return;
@@ -51,52 +63,46 @@ export function ReaderNavigator({doc,toc,tocBusy,tocScope,tocEditing,tocChapters
       onImportChapter={tocImport?.chapter} onImportAll={tocImport?.all}/>
       :[1,3,5].includes(tab)?<ReaderPageFinderPanels doc={doc} page={page} tab={tab} panelID={panelID} labelledBy={labelledBy} excerpts={excerpts} ink={ink} inkLayers={inkLayers} notes={notes} go={go} toggleBookmark={toggleBookmark} locateInk={locateInk} editNote={editNote} reorganize={reorganize} layers={layers}/>
       :<>
-        <div className="ar-nav-search"><label><ReaderGlyph kind="search" size={12}/><input type="search" aria-label={t("筛选条目","Filter items")} placeholder={t("筛选条目","Filter items")} value={query} onChange={event=>setQuery(event.target.value)}/></label></div>
-        {tab===2 && usedColors.length > 0 && <div className="ar-nav-colors" role="group" aria-label={t("按颜色筛选摘录","Filter excerpts by color")}>
+        <div className="ar-nav-search"><label><ReaderGlyph kind="search" size={13}/><input type="search" aria-label={placeholder} placeholder={placeholder} value={query} onChange={event=>setQuery(event.target.value)}/></label>
+          {tab===2&&<button type="button" aria-label={t("仅看含重点挖空的摘录","Only show cloze excerpts")} title={t("仅看含重点挖空 {{c1::…}} 的摘录","Only show cloze excerpts")} aria-pressed={onlyCloze} onClick={()=>setOnlyCloze(!onlyCloze)}><ReaderGlyph kind="cloze" size={14}/></button>}
+        </div>
+        {tab===2 && <div className="ar-nav-colors" role="group" aria-label={t("按颜色筛选摘录","Filter excerpts by color")}>
           <button type="button" className="ar-nav-color-all" aria-pressed={colorFilter === null} onClick={()=>setColorFilter(null)}>{t("全部","All")}</button>
-          {usedColors.map(idx => {
-            const sw = HIGHLIGHT_PALETTE[idx];
-            if (!sw) return null;
-            return <button key={idx} type="button" className="ar-nav-color-dot" title={t(sw.name,"Color "+(idx+1))} aria-label={t(sw.name,"Color "+(idx+1))} aria-pressed={colorFilter === idx} onClick={()=>setColorFilter(colorFilter === idx ? null : idx)}><i style={{backgroundColor:sw.base}}/></button>;
-          })}
+          {HIGHLIGHT_PALETTE.map(({index,name,base})=><button key={index} type="button" className="ar-nav-color-dot" title={t(name,"Color "+(index+1))} aria-label={t(name,"Color "+(index+1))} aria-pressed={colorFilter===index} onClick={()=>setColorFilter(colorFilter===index?null:index)}><i style={{backgroundColor:base}}/></button>)}
         </div>}
         <div id={panelID} className="ar-nav-list" role="tabpanel" aria-labelledby={labelledBy} aria-label={labelledBy?undefined:t("折叠","Folds")} data-nav-tab={tab}>
-          {tab===2&&filteredExcerpts.map(excerpt=>{
+          {tab===2&&filteredExcerpts.map(({excerpt,plain,body,comment})=>{
             const sw = HIGHLIGHT_PALETTE[excerpt.colorIndex];
-            return <button type="button" className="ar-nav-excerpt-row" key={excerpt.id} onClick={()=>pick(excerpt)}
+            return <div className="ar-nav-excerpt-row" key={excerpt.id} style={{borderRightColor:sw?.cardHeader}}>
+              <button type="button" className="ar-nav-excerpt-source" onClick={()=>pick(excerpt)}
               onContextMenu={e => {
                 if (!canUseNativeContextMenu()) return;
                 e.preventDefault();
                 void showNativeContextMenu([
                   { kind: "item", id: "jump", label: t("跳转到原文位置", "Jump to Source") },
-                  { kind: "item", id: "copy", label: t("复制摘录文本", "Copy Excerpt Text"), enabled: !!(excerpt.text || excerpt.ocrText) },
+                  { kind: "item", id: "copy", label: t("复制摘录文本", "Copy Excerpt Text"), enabled: !!plain },
                   ...(doc.format === "pdf" ? [{ kind: "item" as const, id: "reorg", label: t("将摘录原页加入重组清单", "Add Page to Organizer") }] : []),
                   { kind: "separator" },
                   { kind: "item", id: "delete", label: t("删除摘录", "Delete Excerpt") },
                 ], null).then(res => {
                   if (!res.handled || !res.selectedId) return;
                   if (res.selectedId === "jump") pick(excerpt);
-                  else if (res.selectedId === "copy") void navigator.clipboard.writeText(excerpt.text || excerpt.ocrText || "");
+                  else if (res.selectedId === "copy") void navigator.clipboard.writeText(plain);
                   else if (res.selectedId === "reorg") reorganize(excerpt.pageIndex);
-                  else if (res.selectedId === "delete") {
-                    void api.deleteExcerpt(excerpt.id)
-                      .then(() => useAexusStore.getState().showToast(t("已删除摘录", "Excerpt deleted")))
-                      .catch(err => useAexusStore.getState().showToast(String(err)));
-                  }
+                  else if (res.selectedId === "delete") removeExcerpt(excerpt);
                 });
               }}>
-              <i className="ar-nav-excerpt-bar" style={{backgroundColor:sw?.base ?? "var(--accent)"}}/>
-              <span className="ar-nav-excerpt-body">
-                <b>{excerpt.text || excerpt.ocrText || t("图像摘录","Image excerpt")}</b>
-                {excerpt.commentText && <em>{excerpt.commentText}</em>}
-              </span>
-              <span className="ar-nav-excerpt-meta">
-                {excerpt.linkedNodeID && <ReaderGlyph kind="mindMapTree" size={11}/>}
-                <small>P.{excerpt.pageIndex+1}</small>
-              </span>
-            </button>;
+                <span className="ar-nav-excerpt-body">
+                  {excerpt.imagePath&&<ReaderThumbnailSlot><CardImage path={excerpt.imagePath}/></ReaderThumbnailSlot>}
+                  <b>{body.length?body:t("图像摘录","Image excerpt")}</b>
+                  {comment&&<em title={comment}><ReaderGlyph kind="comment" size={12}/>{comment}</em>}
+                  <small>P.{excerpt.pageIndex+1}{excerpt.kind==="ocrText"?" · OCR":""}</small>
+                </span>
+              </button>
+              {!standalone&&excerpt.linkedNodeID&&<button type="button" className="ar-nav-excerpt-card" aria-label={t("定位到关联脑图卡片","Locate linked card")} onClick={()=>openCard(excerpt)}><ReaderGlyph kind="mindMapTree" size={13.5}/></button>}
+            </div>;
           })}
-          {tab===2&&!filteredExcerpts.length&&<p className="ar-nav-empty">{excerpts.length ? t("没有匹配的摘录","No matching excerpts") : t("尚无摘录","No excerpts yet")}</p>}
+          {tab===2&&!filteredExcerpts.length&&<p className="ar-nav-empty">{t("暂无匹配摘录","No matching excerpts")}</p>}
           {tab===4&&<>{doc.format==="pdf"&&<button type="button" onClick={addFold}>{t("按页面范围创建折叠","Fold a page range")}</button>}
             {(doc.pdfReadingFolds??[]).filter(fold=>match(fold.title)).map(fold=><div className="ar-nav-line" key={fold.id}><button type="button" onClick={()=>go(fold.bands[0]?.pageIndex??0)}><ChevronRight size={14}/>{fold.title}</button><button type="button" title={t("删除折叠","Remove fold")} onClick={()=>removeFold(fold.id)}><Trash2 size={13}/></button></div>)}</>}
         </div>

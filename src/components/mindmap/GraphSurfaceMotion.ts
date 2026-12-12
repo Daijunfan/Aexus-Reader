@@ -1,5 +1,5 @@
-import type { LayoutEdge, SheetLayout } from "../../types/aexus";
-import type { Box, Camera, Point } from "./GraphSurfaceGeometry";
+import type { LayoutEdge, LayoutNode, SheetLayout } from "../../types/aexus";
+import type { Box, Camera, Point, PresentedNode } from "./GraphSurfaceGeometry";
 import { cameraEase, reflowEase, GraphSurfaceTransient } from "./GraphSurfaceTransient";
 import { projectCalloutGeometry } from "./GraphCalloutGeometry";
 
@@ -8,15 +8,6 @@ const point=(a:Point,b:Point,t:number)=>({x:mix(a.x,b.x,t),y:mix(a.y,b.y,t)});
 const box=(a:Box,b:Box,t:number)=>({...point(a,b,t),width:mix(a.width,b.width,t),height:mix(a.height,b.height,t)});
 function cameraAt(a:Camera,b:Camera,t:number):Camera {
   return {...point(a,b,t),scale:mix(a.scale,b.scale,t)};
-}
-function routePoint(p:Point[],at:number):Point {
-  const pos=at*(p.length-1),i=Math.floor(pos);
-  return point(p[i],p[Math.min(i+1,p.length-1)],pos-i);
-}
-function blendRoute(a:Point[],b:Point[],t:number){
-  if(!a.length||!b.length)return b;
-  const count=b.length;
-  return b.map((p,i)=>point(routePoint(a,i/Math.max(1,count-1)),p,t));
 }
 interface Transition {phase:"entering"|"retiring";alpha:number}
 const transitions=new WeakMap<object,Transition>();
@@ -27,35 +18,111 @@ export function inheritFrameTransition<T extends object>(source:object,target:T)
 }
 function tag<T extends object>(item:T,phase:Transition["phase"],alpha:number){transitions.set(item,{phase,alpha});return item;}
 const edgeKey=(e:LayoutEdge)=>JSON.stringify([e.fromId,e.toId,e.kind]);
-export function presentedLayout(from:SheetLayout,to:SheetLayout,t:number):SheetLayout{
-  if(t>=1||from===to||from.sheetId!==to.sheetId)return to;
-  const previous=new Map(from.nodes.map(n=>[n.id,n])),dest=new Map(to.nodes.map(n=>[n.id,n]));
-  const zero=(r:Box)=>({x:r.x+r.width/2,y:r.y+r.height/2,width:0,height:0});
-  const nodes:SheetLayout["nodes"]=to.nodes.map(n=>{
-    const old=previous.get(n.id),anchor=(n.parentId&&previous.get(n.parentId))||n;
-    const bounds=box(old??zero(anchor),n,t);
-    const next={...n,...bounds,
-      imageRect:n.imageRect&&old?.imageRect?box(old.imageRect,n.imageRect,t):n.imageRect,
-      textContentRect:n.textContentRect&&old?.textContentRect?box(old.textContentRect,n.textContentRect,t):n.textContentRect};
-    return !old||frameOpacity(old)<1?tag(next,"entering",mix(old?frameOpacity(old):0,1,t)):next;
-  });
-  for(const n of from.nodes)if(!dest.has(n.id)){
-    const anchor=n.parentId&&dest.get(n.parentId)||n;
-    const b=box(n,zero(anchor),t);
-    if(b.width>.5&&b.height>.5)nodes.push(tag({...n,...b},"retiring",frameOpacity(n)*(1-t)));
+const center=(n:Box)=>({x:n.x+n.width/2,y:n.y+n.height/2});
+
+function ancestorFrame(n:LayoutNode,tree:Map<string,LayoutNode>,other:Map<string,LayoutNode>):Box {
+  // Retain body size, even when an entire subtree shares one surviving ancestor.
+  let id=n.parentId;
+  while(id){
+    const ancestor=other.get(id);
+    if(ancestor){
+      const p=center(ancestor);
+      return {x:p.x-n.width/2,y:p.y-n.height/2,width:n.width,height:n.height};
+    }
+    id=tree.get(id)?.parentId;
   }
-  // Multiple matrix decorations may share a graph-edge key. Preserve each edge's ordered occurrence.
+  return n;
+}
+
+// Bend the existing route with its endpoints. A retiring child folds back
+// along its old branch, even if its new parent is on the other side of the map.
+function displacedRoute(e:LayoutEdge,tree:Map<string,LayoutNode>,other:Map<string,LayoutNode>,retiring:boolean){
+  const a=e.points[0],b=e.points.at(-1)!;
+  const delta=(id:string)=>{
+    const n=tree.get(id);
+    if(!n)return {x:0,y:0};
+    const start=center(n),end=center(other.get(id)??ancestorFrame(n,tree,other));
+    return {x:end.x-start.x,y:end.y-start.y};
+  };
+  const parent=delta(e.fromId),child=delta(e.toId);
+  if(e.kind==="matrix")return e.points.map(p=>({x:p.x+child.x,y:p.y+child.y}));
+  const dx=b.x-a.x,dy=b.y-a.y,d=dx*dx+dy*dy;
+  if(retiring&&other.has(e.fromId)&&!other.has(e.toId)){
+    child.x=parent.x-dx;child.y=parent.y-dy;
+  }else if(retiring&&other.has(e.toId)&&other.get(e.toId)?.parentId!==e.fromId){
+    return e.points.map(p=>({x:p.x+parent.x,y:p.y+parent.y}));
+  }
+  return e.points.map(p=>{
+    const t=d?Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/d)):.5;
+    return {x:p.x+mix(parent.x,child.x,t),y:p.y+mix(parent.y,child.y,t)};
+  });
+}
+
+// Resolve membership and route correspondence once, not on every display tick.
+// Fixed topics and paths retain the solver's objects, including their text metrics.
+function prepareLayout(from:SheetLayout,to:SheetLayout) {
+  const previous=new Map<string,PresentedNode>(from.nodes.map(n=>[n.id,n])),dest=new Map(to.nodes.map(n=>[n.id,n]));
+  const moving:{index:number;node:LayoutNode;a:Box;b:Box;alpha:number;badge:number;count:number}[]=[];
+  for(const [index,node] of to.nodes.entries()){
+    const old=previous.get(node.id),alpha=old?frameOpacity(old):0;
+    const badge=old?.collapseFraction??Number(old?.collapsed??node.collapsed);
+    if(old&&alpha===1&&badge===Number(node.collapsed)&&old.x===node.x&&old.y===node.y&&old.width===node.width&&old.height===node.height)continue;
+    moving.push({index,node,a:old??ancestorFrame(node,dest,previous),b:node,alpha,badge,count:old?.descendantCount??node.childCount});
+  }
+  let count=to.nodes.length;
+  for(const node of from.nodes)if(!dest.has(node.id)){
+    moving.push({index:count++,node,a:node,b:ancestorFrame(node,previous,dest),alpha:frameOpacity(node),badge:Number(node.collapsed),count:node.childCount});
+  }
+  // Matrix decorations can share a key. Match occurrences in document order.
   const previousEdges=new Map<string,LayoutEdge[]>();
   for(const e of from.edges){const key=edgeKey(e),list=previousEdges.get(key)??[];list.push(e);previousEdges.set(key,list);}
-  const edges=to.edges.map(e=>{
-    const old=previousEdges.get(edgeKey(e))?.shift();
-    if(!e.points.length)return e;
-    const next={...e,points:blendRoute(old?.points??[e.points[0]],e.points,t),width:mix(old?.width??0,e.width,t)};
-    return !old||frameOpacity(old)<1?tag(next,"entering",mix(old?frameOpacity(old):0,1,t)):next;
-  });
-  for(const list of previousEdges.values())for(const e of list){
-    if(e.points.length)edges.push(tag({...e,width:e.width*(1-t),points:e.points.map(p=>point(p,e.points[0],t))},"retiring",frameOpacity(e)*(1-t)));
+  const routes:{index:number;edge:LayoutEdge;a:Point[];b:Point[];alpha:number}[]=[];
+  for(const [index,edge] of to.edges.entries()){
+    const old=previousEdges.get(edgeKey(edge))?.shift(),b=edge.points;
+    if(!b.length)continue;
+    const alpha=old?frameOpacity(old):0;
+    const a=old?.points.length===b.length?old.points:displacedRoute(edge,dest,previous,false);
+    if(alpha===1&&a.every((p,i)=>p.x===b[i].x&&p.y===b[i].y))continue;
+    routes.push({index,edge,a,b,alpha});
   }
+  count=to.edges.length;
+  for(const list of previousEdges.values())for(const edge of list)if(edge.points.length){
+    routes.push({index:count++,edge,a:edge.points,b:displacedRoute(edge,previous,dest,true),alpha:frameOpacity(edge)});
+  }
+  const annotations=[from,to].some(l=>l.boundaries.length||l.summaries.length||l.relationships.length||l.callouts?.length);
+  if(!moving.length&&!routes.length&&!annotations)return null;
+  return (progress:number)=>{
+    const t=reflowEase(progress),pulse=Math.sin(progress*Math.PI);
+    const nodes=moving.length?to.nodes.slice():to.nodes;
+    for(const {index,node,a,b,alpha,badge,count} of moving){
+      const next:PresentedNode={...node,...box(a,b,t)};
+      const old=previous.get(node.id);
+      if(old?.imageRect&&node.imageRect)next.imageRect=box(old.imageRect,node.imageRect,t);
+      if(old?.textContentRect&&node.textContentRect)next.textContentRect=box(old.textContentRect,node.textContentRect,t);
+      if(index>=to.nodes.length)tag(next,"retiring",alpha*(1-t));
+      else {
+        if(alpha<1)tag(next,"entering",mix(alpha,1,t));
+        if(badge!==Number(node.collapsed)&&node.childCount){
+          next.collapseFraction=mix(badge,Number(node.collapsed),t);
+          next.collapsePulse=pulse;
+          next.descendantCount??=count;
+        }
+      }
+      nodes[index]=next;
+    }
+    const edges=routes.length?to.edges.slice():to.edges;
+    for(const {index,edge,a,b,alpha} of routes){
+      const next={...edge,points:b.map((p,i)=>point(a[i],p,t))};
+      if(index>=to.edges.length)tag(next,"retiring",alpha*(1-t));
+      else if(alpha<1)tag(next,"entering",mix(alpha,1,t));
+      edges[index]=next;
+    }
+    return annotations?presentAnnotations(from,to,nodes,edges,t):{...to,nodes,edges};
+  };
+}
+
+function presentAnnotations(from:SheetLayout,to:SheetLayout,nodes:LayoutNode[],edges:LayoutEdge[],t:number):SheetLayout{
+  const zero=(r:Box)=>({...center(r),width:0,height:0});
   const oldBounds=new Map(from.boundaries.map(b=>[b.id,b])),oldSummary=new Map(from.summaries.map(s=>[s.id,s])),oldRelations=new Map(from.relationships.map(r=>[r.id,r]));
   const boundaries=to.boundaries.map(b=>{const old=oldBounds.get(b.id);oldBounds.delete(b.id);const next={...b,...box(old??zero(b),b,t)};return old?next:tag(next,"entering",t);});
   for(const b of oldBounds.values())boundaries.push(tag({...b,...box(b,zero(b),t)},"retiring",frameOpacity(b)*(1-t)));
@@ -85,7 +152,7 @@ export function presentedLayout(from:SheetLayout,to:SheetLayout,t:number):SheetL
 export class GraphSurfaceMotion {
   readonly feedback=new GraphSurfaceTransient();
   private manualTime:number|null=null;
-  private layoutTween:{from:SheetLayout;start:number}|null=null;
+  private layoutTween:{sample:(progress:number)=>SheetLayout;start:number}|null=null;
   private cameraTween:{from:Camera;start:number;duration:number}|null=null;
   private targetLayout:SheetLayout|null=null;
   private targetCamera:Camera={x:0,y:0,scale:1};
@@ -111,7 +178,8 @@ export class GraphSurfaceMotion {
     this.evaluate();
     const changedSheet=layout?.sheetId!==this.targetLayout?.sheetId;
     if(layout!==this.targetLayout){
-      this.layoutTween=!reduce&&!changedSheet&&layout&&this.layout?{from:this.layout,start:now}:null;
+      const sample=!reduce&&!changedSheet&&layout&&this.layout?prepareLayout(this.layout,layout):null;
+      this.layoutTween=sample?{sample,start:now}:null;
       this.targetLayout=layout;
     }
     if(camera!==this.targetCamera){
@@ -124,7 +192,7 @@ export class GraphSurfaceMotion {
     const now=this.now(),l=this.layoutTween,c=this.cameraTween;this.feedback.sample(now);
     if(l&&now-l.start>=.30-1e-8)this.layoutTween=null;
     if(c&&now-c.start>=c.duration-1e-8)this.cameraTween=null;
-    this.layout=this.layoutTween&&l&&this.targetLayout?presentedLayout(l.from,this.targetLayout,reflowEase((now-l.start)/.30)):this.targetLayout;
+    this.layout=this.layoutTween&&l?l.sample((now-l.start)/.30):this.targetLayout;
     this.camera=this.cameraTween&&c?cameraAt(c.from,this.targetCamera,cameraEase((now-c.start)/c.duration)):this.targetCamera;
   }
   decorations(){

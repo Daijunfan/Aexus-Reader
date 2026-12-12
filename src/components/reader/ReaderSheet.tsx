@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { readerSourcePulse } from "./readerSourcePulse";
-import type { ComponentProps } from "react";
+import type { ComponentProps, RefObject, ReactElement } from "react";
 import { useText } from "../../store/i18n";
 import { NotePaper,NoteMargin } from "./NotePaper";
 import { useAexusStore } from "../../store/useAexusStore";
 import { readerFrame } from "./readerFrame";
-import { destinationReady, observeContinuousSheet, releaseContinuousAnchor } from "./readerContinuousViewport";
+import { destinationReady, observeContinuousStack, releaseContinuousAnchor } from "./readerContinuousViewport";
 import { ReaderPage, tileAffine } from "./ReaderPage";
 import { api } from "../../api/tauri";
 import { pdfPageSource, usePdfSelectionLines } from "./pdfSelectionLines";
@@ -17,18 +17,51 @@ type SheetMetrics = { key:string; w:number; h:number; matrix?:readonly number[] 
 // The PDF renderer clamps requests to at least this scale; this bitmap is never displayed.
 const GEOMETRY_RENDER_SCALE = .35;
 
-export function ReaderSheet({continuous,activePage,onView,onExpand,focus,rowsGeneration,previewedFolds,...props}:Omit<ComponentProps<typeof ReaderPage>,"selectionLines">&{
+// Offscreen pages retain only a proportional spacer. Measure the entire sheet
+// (including notes, folded bands and margins) before it leaves the render range.
+function spacer(index:number,ratio=1.4142){
+  return <div key={index} data-reader-sheet={index} className="ar-reader-sheet" style={{aspectRatio:"1/"+ratio}}/>;
+}
+
+export function useContinuousSheets(port:RefObject<HTMLElement|null>,count:number,onView:(page:number)=>void) {
+  const focus=useEffectEvent(onView);
+  const blanks=useMemo(()=>Array.from({length:count},(_,i)=>spacer(i)),[count]);
+  const [range,setRange]=useState({first:0,end:0,pages:blanks});
+  useLayoutEffect(()=>{
+    const host=port.current,stack=host?.querySelector<HTMLElement>(".ar-page-stack");
+    if(!count||!host||!stack)return;
+    let start=0,limit=0,pages=blanks;
+    return observeContinuousStack(host,stack,{focus,range(first,end){
+      const next=pages.slice();
+      for(let i=start;i<limit;i++){
+        if(i>=first&&i<end)continue;
+        const rect=stack.children[i]?.getBoundingClientRect();
+        if(rect?.width && rect.height)next[i]=spacer(i,rect.height/rect.width);
+      }
+      start=first;limit=end;pages=next;
+      setRange({first,end,pages});
+    }});
+  },[port,count,blanks]);
+  return (active:number,render:(index:number)=>ReactElement)=>{
+    const pages=(range.pages.length===count?range.pages:blanks).slice();
+    for(let i=range.first;i<Math.min(count,range.end);i++)pages[i]=render(i);
+    if(active>=0&&active<count&&(active<range.first||active>=range.end))pages[active]=render(active);
+    return pages;
+  };
+}
+
+export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration,previewedFolds,...props}:Omit<ComponentProps<typeof ReaderPage>,"selectionLines">&{
   rowsGeneration:number;
   previewedFolds?:ReadonlySet<string>;
   focus?:{rects:CodableRect[];nonce:number;colorIndex?:number;pulseOwner?:object;quoteId?:string};
-  continuous:boolean;activePage:boolean;onView:(p:number)=>void;onExpand:(id:string)=>void
+  continuous:boolean;activePage:boolean;onExpand:(id:string)=>void
 }){
   const body=useRef<HTMLDivElement>(null);
   const opensMargin=useAexusStore(s=>(s.settings["reader.extended-note-mode"]??s.settings["reader.extended_note_mode"])==="margin");
   const preferredMargin=useAexusStore(s=>Number(s.settings["reader.extended-note-margin-width"]??s.settings["reader.extended_note_margin_width"])||0);
-  const root=useRef<HTMLDivElement>(null), [observedNear,setNear]=useState(!continuous);
-  const near=activePage||observedNear,generation=props.contentGeneration??0;
-  const selectionLines=usePdfSelectionLines(props.doc,props.index,props.study,props.excerpts,generation,rowsGeneration===generation,near,props.onError);
+  const root=useRef<HTMLDivElement>(null);
+  const generation=props.contentGeneration??0;
+  const selectionLines=usePdfSelectionLines(props.doc,props.index,props.study,props.excerpts,generation,rowsGeneration===generation,props.onError);
   const [ratio,setRatio]=useState(1.4142), t=useText();
   const {sourceId,sourcePage}=pdfPageSource(props.doc,props.index);
   const db=useAexusStore(state=>state.dbPath);
@@ -45,7 +78,6 @@ export function ReaderSheet({continuous,activePage,onView,onExpand,focus,rowsGen
   const shouldCrop=props.doc.format==="pdf" && props.doc.smartCropEnabled;
   useEffect(()=>{
     if(!shouldCrop){setCrop(undefined);return;}
-    if(!near)return;
     let alive=true;
     setCrop(previous=>previous?.key===cropKey&&previous.error===undefined?previous:undefined);
     smartCrop(sourceId,sourcePage,cropKey).then(rect=>{if(alive)setCrop({key:cropKey,rect});})
@@ -57,13 +89,7 @@ export function ReaderSheet({continuous,activePage,onView,onExpand,focus,rowsGen
         props.onError(error);
       });
     return()=>{alive=false;};
-  },[cropKey,sourceId,sourcePage,shouldCrop,near]);
-  const onViewRef=useRef(onView);onViewRef.current=onView;
-  useEffect(()=>{
-    if(!continuous){setNear(true);return;}
-    const page=root.current,port=page?.closest<HTMLElement>(".ar-reader-scroll");if(!page||!port)return;
-    return observeContinuousSheet(port,page,setNear,()=>onViewRef.current(props.index));
-  },[continuous,props.index]);
+  },[cropKey,sourceId,sourcePage,shouldCrop]);
   const collapsed=(props.doc.pdfReadingFolds??[]).filter(f=>previewedFolds?!previewedFolds.has(f.id):f.collapsed).flatMap(f=>f.bands.filter(b=>b.pageIndex===props.index && b.to>b.from).map(b=>({...b,fold:f}))).sort((a,b)=>a.from-b.from);
 
   const known=focus?.rects.filter(r=>r.isNormalized || metrics || (r.isNormalized===undefined && Math.max(r.y,r.height)<=1))
@@ -75,7 +101,7 @@ export function ReaderSheet({continuous,activePage,onView,onExpand,focus,rowsGen
   const folds=collapsed.filter(b=>(!focus || (known.length>0 && !known.some(r=>r.y<=b.to && r.y+r.height>=b.from))) && b.to>region.y && b.from<region.y+region.height);
   const foldedRanges=folds.map(b=>b.from+":"+b.to).join("|");
   useEffect(()=>{
-    if(props.doc.format!=="pdf" || !activePage || !near || metrics || root.current?.querySelector(".ar-reader-page"))return;
+    if(props.doc.format!=="pdf" || !activePage || metrics || root.current?.querySelector(".ar-reader-page"))return;
     const origin=props.selectionOwner.capture();let current=true;
     const owns=()=>current && useAexusStore.getState().dbPath===db && props.selectionOwner.isScopeCurrent(origin);
     if(!geometryRequest.current || geometryRequest.current.key!==cropKey){
@@ -91,7 +117,7 @@ export function ReaderSheet({continuous,activePage,onView,onExpand,focus,rowsGen
       if(owns()&&!request.reported){request.reported=true;props.onError(error);}
     });
     return()=>{current=false;};
-  },[cropKey,sourceId,sourcePage,activePage,near,Boolean(metrics),foldedRanges]);
+  },[cropKey,sourceId,sourcePage,activePage,Boolean(metrics),foldedRanges]);
   const target=known[0],nonce=focus?.nonce,owner=focus?.pulseOwner;
   const pulse=useMemo(()=>nonce===undefined ? undefined : readerSourcePulse(owner??{},cropKey),
     [owner,nonce,cropKey]);
@@ -99,7 +125,7 @@ export function ReaderSheet({continuous,activePage,onView,onExpand,focus,rowsGen
   const focusId=focus?[focus.nonce,props.index,target?.x,target?.y].join("|"):null;
   useLayoutEffect(()=>{
     if(!focusId || !pulse){consumed.current=null;return;}
-    if(!near || (consumed.current?.pulse===pulse && consumed.current.id===focusId) ||
+    if((consumed.current?.pulse===pulse && consumed.current.id===focusId) ||
        (props.doc.format==="pdf" && !metrics))return;
     const pending=new AbortController();
     void readerFrame(pending.signal).then(async()=>{
@@ -130,7 +156,7 @@ export function ReaderSheet({continuous,activePage,onView,onExpand,focus,rowsGen
       }
     }).catch(()=>{});
     return()=>pending.abort();
-  },[focusId,pulse,near,metrics,target?.y,props.activeExcerpt,props.excerpts.length,continuous,props.doc.format,props.index]);
+  },[focusId,pulse,metrics,target?.y,props.activeExcerpt,props.excerpts.length,continuous,props.doc.format,props.index]);
   const pdf=props.doc.format==="pdf",paperWidth=Math.max(1,(metrics?.w??612)*region.width);
   const visibleNotes=(pdf?props.notes:[]).filter(n=>n.anchorY>=region.y && n.anchorY<=region.y+region.height && !folds.some(f=>n.anchorY>f.from && n.anchorY<f.to))
     .map(n=>opensMargin&&n.displayMode==="collapsed"?{...n,displayMode:"margin" as const}:n).sort((a,b)=>a.anchorY-b.anchorY);
@@ -169,7 +195,7 @@ export function ReaderSheet({continuous,activePage,onView,onExpand,focus,rowsGen
     data-reader-source-width-pt={metrics?metrics.w*region.width:undefined}
     data-crop-state={shouldCrop?(crop?(currentCrop?.error!==undefined?"fallback":"applied"):"loading"):"off"}
     data-crop-error={shouldCrop?currentCrop?.error:undefined} className="ar-reader-sheet">
-    {!near?<div style={{aspectRatio:"1/"+ratio}}/>:expanded?<div className="ar-page-margin-expansion" style={{
+    {expanded?<div className="ar-page-margin-expansion" style={{
       boxSizing:"border-box",paddingTop:percent(margin.top),paddingRight:percent(margin.right),
       paddingBottom:percent(margin.bottom),paddingLeft:percent(margin.left),
     }}>{content}</div>:content}

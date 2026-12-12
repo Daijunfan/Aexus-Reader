@@ -2,19 +2,20 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { canUseNativeContextMenu, showNativeContextMenu, type NativeMenuSpec } from "../../api/nativeContextMenu";
 import "./ActionMenu.css";
 
-export interface ActionItem {
+export type ActionItem = {
   controlId?: string;
   actionKey?: string;
   title: string;
-  run: () => void;
+  icon?: React.ReactNode;
+  heading?: string;
+  shortcut?: string;
   destructive?: boolean;
   disabled?: boolean;
   checked?: boolean;
   toggle?: boolean;
   separatorBefore?: boolean;
   accelerator?: string;
-  children?: ActionItem[];
-}
+} & ({run:()=>void; children?:never} | {children:ActionItem[]; run?:never});
 
 const VIEWPORT_INSET = 6;
 const ANCHOR_GAP = 3;
@@ -26,7 +27,7 @@ function toNativeSpecs(items: ActionItem[], handlers: Map<string, () => void>, p
       out.push({ kind: "separator" });
     }
     const id = `${prefix}_${index}`;
-    if (item.children && item.children.length > 0) {
+    if (item.children) {
       out.push({
         kind: "submenu",
         label: item.title,
@@ -64,6 +65,7 @@ export function ActionMenu({ anchor, items, surface, close }: {
     itemsRef.current = items;
   }, [close, items]);
   const isPointerAnchor = anchor.width === 0 && anchor.height === 0;
+  const popover = surface === "library-creation" || surface === "library-review-options";
   // Genuine OS native menu (NSMenu / TrackPopupMenu) is used for right-click context menus (0x0 pointer anchor);
   // toolbar dropdowns (non-zero button rect) render as themed in-app popovers matching Swift ReaderCustomPopoverButton.
   const [useDomFallback, setUseDomFallback] = useState(() => !isPointerAnchor || !canUseNativeContextMenu());
@@ -99,18 +101,20 @@ export function ActionMenu({ anchor, items, surface, close }: {
     if (!element) return;
     const place = () => {
       const { width, height } = element.getBoundingClientRect();
-      const below = anchor.bottom + ANCHOR_GAP;
+      const below = anchor.bottom + (popover ? 16 : ANCHOR_GAP);
       const preferredTop = below + height <= window.innerHeight - VIEWPORT_INSET
         ? below : anchor.top - height - ANCHOR_GAP;
       const top = Math.max(VIEWPORT_INSET, Math.min(preferredTop, window.innerHeight - height - VIEWPORT_INSET));
-      const left = Math.max(VIEWPORT_INSET, Math.min(anchor.left, window.innerWidth - width - VIEWPORT_INSET));
+      const inset = popover ? 16 : VIEWPORT_INSET;
+      const x = popover ? anchor.left + (anchor.width-width)/2 : anchor.left;
+      const left = Math.max(inset, Math.min(x, window.innerWidth - width - inset));
       setPosition(current => current.top === top && current.left === left ? current : { top, left });
     };
     place();
     const observer = new ResizeObserver(place);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [anchor.left, anchor.top, anchor.bottom, submenuPath, useDomFallback]);
+  }, [anchor.left, anchor.top, anchor.bottom, anchor.width, popover, submenuPath, useDomFallback]);
 
   useLayoutEffect(() => {
     if (useDomFallback && !menu.current?.contains(document.activeElement)) restoreFocus.current = document.activeElement;
@@ -205,22 +209,27 @@ export function ActionMenu({ anchor, items, surface, close }: {
         entries[next].focus();
       }
     }}>
+    {popover && position.top>=anchor.bottom && <i className="ax-menu-arrow" style={{left:anchor.left+anchor.width/2-6,top:position.top-6}}/>}
     {currentHeader && <>
       <button type="button" role="menuitem" onClick={() => setSubmenuPath(p => p.slice(0, -1))}>‹ {currentHeader}</button>
       <hr role="separator"/>
     </>}
     {currentItems.map((item, index) => <Fragment key={item.controlId ?? item.actionKey ?? `${item.title}:${index}`}>
       {item.separatorBefore && <hr role="separator"/>}
+      {item.heading && <strong>{item.heading}</strong>}
       <button type="button" data-menu-index={index} aria-haspopup={item.children?.length ? "menu" : undefined}
         data-control-id={item.controlId} data-library-action={item.actionKey}
         role={item.toggle ? "menuitemcheckbox" : item.checked === undefined ? "menuitem" : "menuitemradio"} aria-checked={item.checked}
         disabled={item.disabled} className={item.destructive ? "al-danger" : undefined}
         onClick={() => {
-          if (item.children?.length) { setSubmenuPath(p => [...p, index]); return; }
+          if (item.children) { setSubmenuPath(p => [...p, index]); return; }
           close();
           item.run();
         }}>
-        {item.checked && "✓  "}{item.title}{item.children?.length ? "  ›" : ""}
+        {item.icon}{item.title}
+        {item.shortcut && <kbd>{item.shortcut}</kbd>}
+        {item.checked && <span aria-hidden="true" className="ax-menu-check">✓</span>}
+        {item.children && <span aria-hidden="true" className="ax-menu-next">›</span>}
       </button>
     </Fragment>)}
   </div>;

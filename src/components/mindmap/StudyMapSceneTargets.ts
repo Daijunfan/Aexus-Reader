@@ -1,5 +1,5 @@
 import type { AexusDocument, Excerpt, Sheet, StudySet, Topic, Workbook } from "../../types/aexus";
-import { bodyOf, rawDetail } from "../study/StudyCardModel";
+import { bodyOf, isStudyCard, rawDetail } from "../study/StudyCardModel";
 import { sourcesFor } from "./SourceMerge";
 import { graphOwners } from "./StudyGraphScope";
 import { entries, fixedBoundaryRect } from "./workbookEditing";
@@ -15,17 +15,6 @@ export interface StudyMapSceneTarget {
   sheetIndex:number;
   recordID?:string;
   topicIDs?:string[];
-}
-
-// Migration may use a real legacy card as the sheet root. Generated empty roots also
-// have an ID and title, so neither alone establishes a stored card for a capture.
-function card(topic:Topic,sheet:Sheet):boolean {
-  if(topic!==sheet.root)return true;
-  const detail=topic.extras["aexus.margin.nodeDetails"];
-  return Boolean(topic.foreignID || topic.extras["aexus.margin.legacyNodeID"] || topic.extras.aexusLegacyNodeID ||
-    (detail && typeof detail==="object" && !Array.isArray(detail) && "id" in detail && detail.id) ||
-    topic.notes.trim() || topic.labels.length || topic.markers.length || topic.image || topic.task || topic.callout || topic.equation ||
-    topic.sticker || (topic.link && !topic.link.startsWith("xmind:#")));
 }
 
 function visibleTopics(sheet:Sheet):Topic[] {
@@ -83,7 +72,7 @@ export function findStudyMapSceneTarget(
       const topic=visibleTopics(sheet).find(candidate=>hasExcerptBody(candidate,excerptIDs));
       if(topic)return {...base,recordID:topic.id};
     }else if(scene==="outline-batch-color-panel"){
-      const topics=visibleTopics(sheet).filter(topic=>card(topic,sheet));
+      const topics=visibleTopics(sheet).filter(topic=>isStudyCard(topic,sheet));
       if(topics.length>=2)return {...base,topicIDs:topics.slice(0,2).map(t=>t.id)};
     }else if(scene==="mindmap-cross-link-editor"||scene==="mindmap-frame-editor"){
       const ids=new Set(visibleTopics(sheet).map(topic=>topic.id));

@@ -1,7 +1,9 @@
-import { Pencil, Star, Trash2 } from "lucide-react";
+import { Pencil, Star, Trash2, Play } from "lucide-react";
 import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/nativeContextMenu";
 import { HIGHLIGHT_PALETTE, type AexusDocument, type Flashcard, type ReviewLog } from "../../types/aexus";
-import { RichText, type Translate } from "./ReviewContent";
+import { ReaderGlyph } from "../common/ReaderGlyph";
+import { ReviewRows, reviewStateNames } from "./ReviewQueue";
+import { RichText, splitClozes, type Translate } from "./ReviewContent";
 import { questionModes } from "./ReviewQueueState";
 import { Stats } from "./ReviewPanels";
 import { ReviewDeckHome, type DeckHomeControls } from "./ReviewDeckHome";
@@ -18,9 +20,18 @@ export function tabLabel(tab:ReviewTab,t:Translate) {
   }
 }
 
-export function ReviewWorkbench({opt,patch,cards,all,card,studyId,scopedStats,select,flip,back,t,revision,logs,deckControls,onEdit,onReviewNow,onBatchStar,onBatchDelete,onSetDueToday,onOpenSource,onLocateMap}:{
+function dueLabel(seconds:number,t:Translate) {
+  if (seconds<=0) return t("已到期","Due");
+  const [unit,zh,en] = seconds<3600 ? [60,"分钟","m"] as const : seconds<86400 ? [3600,"小时","h"] as const :
+    seconds<2592000 ? [86400,"天","d"] as const : seconds<31536000 ? [2592000,"个月","mo"] as const : [31536000,"年","y"] as const;
+  const count=seconds/unit;
+  const label=unit>=2592000 && count<10 ? count.toFixed(1) : Math.max(1,Math.round(count));
+  return t(label+zh+"后","in "+label+en);
+}
+
+export function ReviewWorkbench({opt,patch,cards,all,card,studyId,scopedStats,select,back,t,image,revision,logs,deckControls,onEdit,onReviewNow,onBatchStar,onBatchDelete,onSetDueToday,onOpenSource,onLocateMap}:{
   opt:ReviewOptions;patch:(values:Partial<ReviewOptions>)=>void; cards:Flashcard[];all:Flashcard[];card?:Flashcard;
-  studyId:string|null;scopedStats:boolean;select:(id:string)=>void;flip:()=>void;back:boolean;t:Translate;revision:number;logs:ReviewLog[];deckControls:DeckHomeControls;
+  studyId:string|null;scopedStats:boolean;select:(id:string)=>void;back:boolean;image?:string|null;t:Translate;revision:number;logs:ReviewLog[];deckControls:DeckHomeControls;
   onEdit:(card:Flashcard)=>void;
   onReviewNow?:(card:Flashcard)=>void;
   onBatchStar?:(ids:string[], starred:boolean)=>Promise<void>;
@@ -55,13 +66,25 @@ export function ReviewWorkbench({opt,patch,cards,all,card,studyId,scopedStats,se
       else if (res.selectedId === "delete") void onBatchDelete?.([c.id]);
     });
   };
-  return <section className={"rv-workbench rv-browser"+(opt.compact?" compact":"")} data-review-page="cardBrowser">
-    <header><h2>{tabLabel("cardBrowser",t)}</h2><span>{cards.length}</span></header>
-    <div className="rv-browser-controls"><input value={opt.search} aria-label={t("搜索卡片","Search cards")} placeholder={t("搜索卡片","Search cards")} onChange={e=>patch({search:e.target.value})}/>
+  const states = reviewStateNames(t);
+  const types = {cloze:t("挖空填空","Cloze"),frontBack:t("正反闪卡","Front/back"),
+    titleToContent:t("标题问答","Title Q&A"),excerptToComment:t("摘录批注","Comment")};
+  const now = Date.now();
+  const choose = (c:Flashcard) => {
+    select(c.id);
+    if (opt.multiSelect) patch({selectedCardIDs:selected.has(c.id) ? visibleSelected.filter(id=>id!==c.id) : [...visibleSelected,c.id]});
+  };
+  return <section className={"rv-browser"+(opt.compact?" compact":"")} data-review-page="cardBrowser">
+    <div className="rv-browser-table">
+    <div className="rv-browser-controls"><input value={opt.search} aria-label={t("搜索卡片","Search cards")} placeholder={t("搜索卡片标题、正文或 #标签","Search card titles, text or #tags")} onChange={e=>patch({search:e.target.value})}/>
+      <small>{t("共 "+cards.length+" 张",cards.length+" cards")}</small></div>
+    <div className="rv-browser-controls">
       <select aria-label={t("排序方式","Sort order")} value={opt.sort} onChange={e=>patch({sort:e.target.value as ReviewOptions["sort"]})}>
         <option value="due">{t("到期时间","Due date")}</option>
         <option value="new">{t("最新创建","Newest")}</option>
         <option value="title">{t("标题","Title")}</option>
+        <option value="page">{t("原文位置","Source position")}</option>
+        <option value="random">{t("随机","Shuffle")}</option>
         <option value="difficulty">{t("难度","Difficulty")}</option>
       </select>
       <label><input type="checkbox" checked={opt.dueOnly} onChange={e=>patch({dueOnly:e.target.checked})}/>{t("仅待复习","Due only")}</label>
@@ -75,19 +98,50 @@ export function ReviewWorkbench({opt,patch,cards,all,card,studyId,scopedStats,se
       <button type="button" disabled={!visibleSelected.length||deckControls.busy} onClick={()=>void onBatchStar?.(visibleSelected,false)}>{t("取消星标","Unstar")}</button>
       <button type="button" className="rv-danger-btn" disabled={!visibleSelected.length||deckControls.busy} onClick={()=>void onBatchDelete?.(visibleSelected)}><Trash2 size={12}/>{t("移除","Remove")}</button>
     </div>}
-    <div className="rv-browser-list">{cards.map(c=><div key={c.id} data-review-browser-card={c.id} className="rv-browser-line" onContextMenu={e=>{e.preventDefault();openRowMenu(c);}}>
-      {opt.multiSelect&&<input type="checkbox" aria-label={t("选中卡片 ","Select card ")+c.frontTitle} checked={selected.has(c.id)}
-        onChange={e=>patch({selectedCardIDs:e.target.checked?[...opt.selectedCardIDs,c.id]:opt.selectedCardIDs.filter(id=>id!==c.id)})}/>}
-      <button aria-pressed={c.id===card?.id} onClick={()=>select(c.id)}><strong>{c.isStarred && "★ "}{c.frontTitle||c.frontPrompt}</strong>
-        {!opt.compact&&<small>{c.deckName} · {c.frontPrompt||c.backContent}</small>}</button></div>)}
-      {!cards.length&&<p>{t("没有符合筛选条件的卡片","No cards match these filters")}</p>}</div>
-    {card&&<article className="rv-browser-preview" data-review-browser-preview={card.id} data-review-browser-back={back}><header><strong>{card.frontTitle}</strong>
+    <div className="rv-browser-columns">
+      <span>{t("正面（问题）","Question")}</span><span>{t("卡片组","Deck")}</span>
+      <span>{t("题型","Type")}</span><span>{t("状态","State")}</span><span>{t("下次复习","Next review")}</span>
+    </div>
+    <ReviewRows cards={cards} current={card} selected={selected} rowHeight={opt.compact?36:72} className="rv-browser-list"
+      empty={<p>{t("没有符合筛选条件的卡片","No cards match these filters")}</p>}>
+      {c=>{
+        const title = c.frontTitle || c.frontPrompt || t("未命名卡片","Untitled");
+        const prompt = opt.compact ? "" : splitClozes(c.clozeMarkup || c.frontPrompt).map(p=>p.group===undefined?p.text:"["+(p.hint||"…")+"]").join("");
+        const pressed = opt.multiSelect ? selected.has(c.id) : c.id===card?.id;
+        return <div data-review-browser-card={c.id} className="rv-browser-line" onContextMenu={e=>{e.preventDefault();openRowMenu(c);}}>
+          {opt.multiSelect&&<input type="checkbox" aria-label={t("选中卡片 ","Select card ")+title} checked={pressed} onChange={()=>choose(c)}/>}
+          <button aria-pressed={pressed} onClick={()=>choose(c)}>
+            <span><strong><i style={{background:(HIGHLIGHT_PALETTE[c.colorIndex]??HIGHLIGHT_PALETTE[0]).cardHeader}}/>{title}{c.isStarred && " ★"}</strong>
+              {!opt.compact && <>
+                {prompt && prompt!==title && <small>{prompt}</small>}
+                <small className="rv-browser-narrow">{c.deckName} · {types[c.questionMode]}</small>
+                {!!c.tags.length && <small>{c.tags.map(tag=>tag.startsWith("#")?tag:"#"+tag).join("  ")}</small>}
+              </>}
+            </span>
+            <span>{c.deckName}</span><span>{types[c.questionMode]}</span><span data-state={c.state}>{states[c.state]}</span>
+            <span title={new Date(c.dueAt).toLocaleString()} data-due={c.dueAt<=now}>{dueLabel((c.dueAt-now)/1000,t)}</span>
+          </button>
+        </div>;
+      }}
+    </ReviewRows>
+    </div>
+    {card&&<article key={card.id} className="rv-browser-preview" data-review-browser-preview={card.id} data-review-browser-back={back}>
+      <header><strong>{t("卡片详情","Card details")}</strong>
+        <button data-review-edit-card={card.id} aria-haspopup="dialog" disabled={deckControls.busy} onClick={()=>onEdit(card)}><Pencil size={11.5}/>{t("编辑","Edit")}</button>
+      </header>
+      <div className="rv-browser-paper">
+        <small>{t("正面","Front")}</small><strong>{card.frontTitle||card.frontPrompt}</strong>
+        {card.clozeMarkup && <code>{card.clozeMarkup}</code>}
+        {image && <img src={image} alt={t("当前复习卡片的图片","Review card image")}/>}
+        <hr/><small>{t("背面","Back")}</small>
+        <div><RichText text={splitClozes(card.backContent).map(p=>p.text).join("")}/></div>
+      </div>
       <div className="rv-browser-detail-actions">
-        {onReviewNow&&<button type="button" onClick={()=>onReviewNow(card)}>{t("进入复习","Review")}</button>}
-        <button type="button" data-review-edit-card={card.id} aria-haspopup="dialog" disabled={deckControls.busy} onClick={()=>onEdit(card)}><Pencil size={11.5}/>{t("编辑","Edit")}</button>
-        <button type="button" aria-pressed={back} onClick={flip}>{back?t("正面","Show front"):t("背面","Show back")}</button>
-      </div></header>
-      <RichText text={back?card.backContent:card.frontPrompt}/></article>}
+        {onReviewNow&&<button onClick={()=>onReviewNow(card)}><Play size={11}/>{t("进入复习","Review")}</button>}
+        {(card.documentID||card.sourceExcerptID) && onOpenSource && <button onClick={()=>onOpenSource(card)}><ReaderGlyph kind="jumpSource" size={12}/>{t("回源","Source")}</button>}
+        {card.sourceNodeID && onLocateMap && <button onClick={()=>onLocateMap(card)}><ReaderGlyph kind="focus" size={12}/>{t("脑图","Map")}</button>}
+      </div>
+    </article>}
   </section>;
 }
 

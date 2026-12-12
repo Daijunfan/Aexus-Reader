@@ -466,7 +466,7 @@ export function useReaderLiveControls(view:LiveReader) {
       if(cmd==="annotations" && initial.doc.format==="media")throw new Error("Media does not render annotation overlays");
       const beforeValue=measuredPreference(initial,cmd);
       if(beforeValue===null)throw new Error("The requested control is not rendered on this page");
-      if(cmd==="progress" && va!==undefined && (["true","1","on"].includes(va)||va==="toggle"&&!beforeValue) && (initial.doc.format==="media"||!initial.port?.closest(".ar-reader")?.querySelector(".ar-reader-header")))
+      if(cmd==="progress" && va!==undefined && (["true","1","on"].includes(va)||va==="toggle"&&!beforeValue) && (initial.doc.format==="media"||!initial.port?.closest(".ar-reader")?.querySelector(".ar-reader-header,.doc-ws-tools")))
         throw new Error("Progress controls are unavailable for this reader layout");
       if(va!==undefined){
         const isSwitch=cmd==="annotations"||cmd==="progress"||cmd==="epub-justified";

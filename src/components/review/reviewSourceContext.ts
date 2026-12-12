@@ -1,7 +1,7 @@
 import { api } from "../../api/tauri";
 import type { Excerpt, Flashcard, Topic, Workbook } from "../../types/aexus";
 import { sourcesFor } from "../mindmap/SourceMerge";
-import { rawDetail } from "../study/StudyCardModel";
+import { commentsOf, rawDetail } from "../study/StudyCardModel";
 import type { Translate } from "./ReviewContent";
 
 export interface ReviewSourceContext {
@@ -20,15 +20,6 @@ function key(value: unknown) {
   if (typeof value !== "string" || !value.trim()) return "";
   return /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value) ? value.toLowerCase() : value;
 }
-function matches(topic: Topic, id: string) {
-  const owns = (candidate: unknown) => {
-    if (!candidate || typeof candidate !== "object") return false;
-    const row = candidate as Partial<Topic>;
-    return [row.id, row.foreignID, row.extras?.["aexus.margin.legacyNodeID"]].some(alias => key(alias) === id);
-  };
-  const archived = topic.extras.aexusMergedTopics;
-  return owns(topic) || Array.isArray(archived) && archived.some(owns);
-}
 function ordered(nodes: Topic[]) {
   // The workbook array carries the current order after editing. Use an imported order only when complete.
   const order = nodes.map(node => rawDetail(node).sortOrder);
@@ -39,45 +30,59 @@ function ordered(nodes: Topic[]) {
 
 type Neighborhood = Omit<ReviewSourceContext, "excerpts" | "imagePath">;
 
-function neighborhood(book: Workbook, id: string, t: Translate): Neighborhood {
-  let result: Neighborhood | undefined;
+// Build one alias and parent index for a study revision. Flipping or stepping
+// through a queue never needs to traverse the entire workbook again.
+function indexTopics(book: Workbook) {
+  const lookup = new Map<string, Topic | null>();
+  const parents = new Map<Topic, Topic | null>();
+  const sheets = new Map<Topic, Workbook["sheets"][number]>();
+  const bySheet = new Map<Workbook["sheets"][number], Map<string,Topic>>();
   for (const sheet of book.sheets) {
-    const roots = [sheet.root, ...sheet.floating];
-    const parents = new Map<Topic, Topic | null>();
-    const byID = new Map<string, Topic>();
-    const todo = roots.map(topic => ({topic, parent: null as Topic | null}));
-    let selected: Topic | undefined;
+    const byID = new Map<string,Topic>();
+    bySheet.set(sheet, byID);
+    const todo = [sheet.root, ...sheet.floating].map(topic => ({topic, parent: null as Topic | null}));
     while (todo.length) {
-      const row = todo.pop();
-      if (!row || parents.has(row.topic)) continue;
-      const {topic, parent} = row;
+      const {topic,parent} = todo.pop()!;
+      if (parents.has(topic)) continue;
       parents.set(topic, parent);
-      byID.set(topic.id, topic);
-      if (matches(topic, id)) {
-        if (selected || result) throw new Error(t("来源卡片对应多个脑图节点", "Several topics match the source card"));
-        selected = topic;
+      sheets.set(topic, sheet);
+      byID.set(topic.id,topic);
+      const archived = topic.extras.aexusMergedTopics;
+      for (const row of [topic, ...Array.isArray(archived) ? archived : []] as Partial<Topic>[]) {
+        for (const alias of [row?.id,row?.foreignID,row?.extras?.["aexus.margin.legacyNodeID"]]) {
+          const id = key(alias);
+          if (id) lookup.set(id, !lookup.has(id) || lookup.get(id) === topic ? topic : null);
+        }
       }
-      for (const child of topic.children) todo.push({topic: child, parent: topic});
+      for (const child of topic.children) todo.push({topic:child,parent:topic});
     }
-    if (!selected) continue;
-    const topic = selected, parent = parents.get(topic);
+  }
+  return (id: string, t: Translate): Neighborhood => {
+    const topic = lookup.get(key(id));
+    if (topic === null) throw new Error(t("来源卡片对应多个脑图节点", "Several topics match the source card"));
+    if (!topic) return {ancestors:[],siblings:[],children:[],links:[]};
+    const sheet = sheets.get(topic)!, byID = bySheet.get(sheet)!;
     const ancestors: Topic[] = [];
-    for (let p = parent; p; p = parents.get(p)) ancestors.push(p);
-    const siblings = (parent?.children ?? roots).filter(peer => peer !== topic);
+    for (let p = parents.get(topic); p; p = parents.get(p)) ancestors.push(p);
+    const siblings = (ancestors[0]?.children ?? [sheet.root,...sheet.floating]).filter(peer => peer !== topic);
     const links = sheet.relationships.flatMap(link => {
       const other = link.source === topic.id ? link.target : link.target === topic.id ? link.source : undefined;
       return other === undefined ? [] : [{id: link.id, topic: byID.get(other)}];
     });
-    result = {topic, ancestors: ancestors.reverse(), children: ordered(topic.children), siblings: ordered(siblings), links};
-  }
-  return result ?? {ancestors: [], siblings: [], children: [], links: []};
+    return {topic, ancestors: ancestors.reverse(), children: ordered(topic.children), siblings: ordered(siblings), links};
+  };
 }
 
 // One lazy snapshot per mounted study and read revision. Both the image and drawer can
 // request the same excerpt. A failed read is discarded so reopening the drawer retries.
 export function createReviewResources(studyID: string) {
   let index: Promise<Map<string,Excerpt>> | undefined;
-  let workbook: Promise<Workbook> | undefined;
+  let indexByTopic: Promise<ReturnType<typeof indexTopics>> | undefined;
+  const neighborhood = async (id:string,t:Translate) => {
+    const find = await (indexByTopic ??= api.getStudyWorkbook(studyID).then(snapshot => indexTopics(snapshot.workbook))
+      .catch(error => { indexByTopic = undefined; throw error; }));
+    return find(id,t);
+  };
   const excerpts = () => index ??= api.listExcerpts(studyID).then(rows => {
     const byID = new Map<string,Excerpt>();
     for (const row of rows) {
@@ -91,8 +96,11 @@ export function createReviewResources(studyID: string) {
   return {
     excerpts,
     image: async (id: string) => (await excerpts()).get(key(id))?.imagePath ?? null,
-    workbook: () => workbook ??= api.getStudyWorkbook(studyID).then(snapshot => snapshot.workbook)
-      .catch(error => { workbook = undefined; throw error; }),
+    neighborhood,
+    comments: async (id:string,t:Translate) => {
+      const {topic}=await neighborhood(id,t);
+      return topic ? commentsOf(topic).filter(c=>c.content?.trim()) : [];
+    },
   };
 }
 export type ReviewResources = ReturnType<typeof createReviewResources>;
@@ -135,11 +143,11 @@ export function reviewBranch(studyID:string, root:Topic):ReviewBranch {
 /** Resolve the entire study once. An excerpt merged from another book must retain its own address. */
 export async function reviewSourceContext(card: Flashcard, includeMap: boolean, t: Translate, resources: ReviewResources): Promise<ReviewSourceContext> {
   const id = includeMap ? key(card.sourceNodeID) : "";
-  const [book, rows] = await Promise.all([
-    id ? resources.workbook() : undefined,
+  const [neighborhood, rows] = await Promise.all([
+    id ? resources.neighborhood(id,t) : undefined,
     id || card.sourceExcerptID ? resources.excerpts() : new Map<string,Excerpt>(),
   ]);
-  const graph: Neighborhood = book ? neighborhood(book, id, t) :
+  const graph: Neighborhood = neighborhood ??
     {ancestors: [], siblings: [], children: [], links: []};
   const excerpts = relatedExcerpts(card, graph.topic, rows);
   const primary = rows.get(key(card.sourceExcerptID));

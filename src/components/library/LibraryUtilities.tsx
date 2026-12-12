@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { join } from "@tauri-apps/api/path";
+import { homeDir, isAbsolute, join } from "@tauri-apps/api/path";
+import { backup, type BackupRun, type RestorePreview, type RestoreReport } from "../../api/backup";
 import { api } from "../../api/tauri";
 import { useAexusFields } from "../../store/useAexusStore";
-import type { BackupManifest, BackupScheduleConfig, NotebookVersionInfo } from "../../types/aexus";
-import { LibraryDialog } from "./LibraryControls";
+import type { BackupManifest, BackupScheduleConfig } from "../../types/aexus";
+import { Archive, Check, ChevronLeft, Files, Folder, HardDrive, History, Library, NotepadText, RotateCcw, RotateCw } from "lucide-react";
+import "./LibraryBackup.css";
 
-type Translate = (zh: string, en: string) => string;
+export type Translate = (zh: string, en: string) => string;
 type Job = () => Promise<void>;
 
-function useJob() {
+export function useJob() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const lock = useRef(false);
@@ -22,111 +24,316 @@ function useJob() {
   return { busy, error, run };
 }
 
-export function VersionLibrary({ t }: { t: Translate }) {
-  const { studySets, refreshLibrary, showToast } = useAexusFields("studySets", "refreshLibrary", "showToast");
-  const studies = studySets.filter(study => !study.isTrashed);
-  const [owner, setOwner] = useState("");
-  const [note, setNote] = useState("");
-  const [versions, setVersions] = useState<NotebookVersionInfo[]>([]);
-  const [storage, setStorage] = useState<{uniqueObjectCount: number; dedupedBytes: number}>();
-  const [selectedId, setSelectedId] = useState("");
-  const [diff, setDiff] = useState("");
-  const [previewOwner,setPreviewOwner] = useState<string | null>(null);
-  const [previewError,setPreviewError] = useState("");
-  const [confirm, setConfirm] = useState<"restore" | "delete" | null>(null);
-  const { busy, error, run } = useJob();
-  const load = useCallback(async () => {
-    const [list, stats] = await Promise.all([api.listVersions(), api.getVersionStorage()]);
-    setVersions(list); setStorage(stats);
-  }, []);
-  useEffect(() => { void run(load); }, [load, run]);
-  const visible = versions.filter(v => !owner || v.ownerId === owner);
-  const selected = visible.find(v => v.id === selectedId) ?? visible[0];
-  const id = selected?.id;
-  useEffect(() => {
-    let live = true; setDiff(""); setPreviewOwner(null); setPreviewError("");
-    if (id) void api.previewVersion(id).then(v => { if (live) { setDiff(v.summary); setPreviewOwner(id); } }).catch(e => { if (live) setPreviewError(String(e)); });
-    return () => { live = false; };
-  }, [id]);
-  return <div className="al-utility" data-ready={!!storage && !busy && !error && (!id || previewOwner === id)}>
-    <div className="al-controls"><select data-control-id="history.notebooks" aria-label={t("学习集","Study set")} value={owner} onChange={e => setOwner(e.target.value)}>
-      <option value="">{t("全部学习集","All study sets")}</option>{studies.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
-    </select><button data-control-id="history.compact" disabled={busy} onClick={() => void run(async () => { await api.compactVersions(); await load(); })}>{t("整理磁盘空间","Compact storage")}</button></div>
-    {previewError && <p role="alert" className="al-error">{previewError}</p>}
-    {error && <p className="al-error" role="alert">{error} <button onClick={() => void run(load)}>{t("重试","Retry")}</button></p>}
-    <p>{visible.length} {t("个版本","versions")} · {storage?.uniqueObjectCount ?? 0} {t("个去重对象","unique objects")} · {Math.round((storage?.dedupedBytes ?? 0) / 1024)} KB</p>
-    <div className="al-version-grid"><div className="al-listbox">{visible.map(v => <button key={v.id} className={v.id === id ? "al-active" : ""} onClick={() => setSelectedId(v.id)}>{v.ownerTitle}<small>{new Date(v.createdAt).toLocaleString()} · {v.note}</small></button>)}</div>
-    <section>{selected ? <><h3>{selected.ownerTitle}</h3><p>{new Date(selected.createdAt).toLocaleString()} · {selected.recordCount} {t("条记录","records")}</p><p>{selected.note}</p><p aria-live="polite">{diff || t("正在比较…","Comparing…")}</p>
-      <div className="al-controls"><button data-control-id="history.restore" disabled={busy} onClick={() => setConfirm("restore")}>{t("恢复此版本","Restore version")}</button><button data-control-id="history.remove" disabled={busy} className="al-danger" onClick={() => setConfirm("delete")}>{t("删除版本","Delete version")}</button></div></> : <p>{busy ? t("正在读取版本…","Loading versions…") : t("尚无版本","No saved versions")}</p>}</section></div>
-    <form className="al-controls" onSubmit={e => { e.preventDefault(); void run(async () => {
-      if (!owner) return;
-      const v = await api.saveVersion(owner, note.trim()); setNote(""); await load(); setSelectedId(v.id); showToast(t("已保存版本","Version saved"));
-    }); }}><input value={note} onChange={e => setNote(e.target.value)} placeholder={t("版本说明（可选）","Version note (optional)")}/><button className="al-primary" data-control-id="history.save" disabled={!owner || busy}>{t("保存当前版本","Save version")}</button></form>
-    {confirm && selected && <LibraryDialog locked={busy} close={() => setConfirm(null)} title={confirm === "restore" ? t("恢复历史版本？","Restore this version?") : t("删除历史版本？","Delete this version?")}>
-      <p>{selected.ownerTitle} · {new Date(selected.createdAt).toLocaleString()}</p>{error && <p className="al-error">{error}</p>}
-      <footer><button disabled={busy} onClick={() => setConfirm(null)}>{t("取消","Cancel")}</button><button disabled={busy} className="al-primary" onClick={() => void run(async () => {
-        if (confirm === "restore") { await api.restoreVersion(selected.id); await refreshLibrary(); } else await api.deleteVersion(selected.id);
-        setConfirm(null); await load();
-      })}>{t("确认","Confirm")}</button></footer></LibraryDialog>}
-  </div>;
-}
+type Mode = BackupScheduleConfig["mode"];
+type Tab = "create" | "restore" | "schedule";
+type Package = { path: string; manifest: BackupManifest };
+type Receipt = Package & { tab: Tab; database?: string; active?: RestoreReport };
 
-export function BackupLibrary({ t }: { t: Translate }) {
-  const { showToast } = useAexusFields("showToast");
-  const [config, setConfig] = useState<BackupScheduleConfig>();
-  const [history, setHistory] = useState<{path: string; manifest: BackupManifest}[]>([]);
-  const [inspectedPath,setInspectedPath] = useState("");
-  const [verified, setVerified] = useState<{path:string; manifest:BackupManifest; packageDigest:string}>();
-  const [restoreDir,setRestoreDir] = useState("");
-  const [confirmRestore,setConfirmRestore] = useState(false);
-  const [tab, setTab] = useState<"create" | "restore" | "schedule">("create");
+export function BackupLibrary({ t, goBack }: { t: Translate; goBack: () => void }) {
+  const { dbPath, showToast, reloadWorkspace } = useAexusFields("dbPath", "showToast", "reloadWorkspace");
+  const [tab, setTab] = useState<Tab>("create");
+  const [mode, setMode] = useState<Mode>("full");
+  const [output, setOutput] = useState("");
+  const [input, setInput] = useState("");
+  const [destination, setDestination] = useState("");
+  const [verified, setVerified] = useState<Package & { packageDigest: string }>();
+  const [confirmation, setConfirmation] = useState<"new" | RestorePreview | null>(null);
+  const [result, setResult] = useState<Receipt>();
+  const [status, setStatus] = useState<BackupRun>();
+  const saved = status?.status;
+  const [plan, setPlan] = useState<BackupScheduleConfig>();
+  const [history, setHistory] = useState<Package[]>([]);
+  const [reading, setReading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const panel = useRef<HTMLDivElement>(null);
   const { busy, error, run } = useJob();
-  const load = useCallback(async () => {
-    const [conf, list] = await Promise.all([api.getBackupSchedule(), api.listBackups()]);
-    setConfig(conf); setHistory(list);
-  }, []);
-  useEffect(() => { void run(load); }, [load, run]);
-  const modes: Record<BackupScheduleConfig["mode"], string> = { full:t("完整文库","Entire library"), studyDocuments:t("学习集原文与笔记","Study documents and notes"), notesAndHistory:t("笔记与历史","Notes and history"), notesOnly:t("仅笔记","Notes only") };
-  const frequencies: Record<BackupScheduleConfig["frequency"], string> = {manual:t("手动","Manual"), hourly:t("每小时","Hourly"), "6h":t("每 6 小时","Every 6 hours"), "12h":t("每 12 小时","Every 12 hours"), daily:t("每天","Daily"), weekly:t("每周","Weekly")};
-  async function create(custom: boolean) {
-    if (!config) return;
-    const filename = "Aexus-" + new Date().toISOString().replace(/[:.]/g, "-") + ".aexusbackup";
-    const path = custom ? await save({ defaultPath: filename }) : await join(config.folder, filename);
-    if (path) { await api.exportBackup(config.mode, path); await load(); showToast(t("已创建备份","Backup created")); }
+  const edited = plan && saved && (plan.folder !== saved.folder || plan.frequency !== saved.frequency || plan.mode !== saved.mode);
+  const name = dbPath.split(/[\\/]/).at(-2);
+  const library = !name || /^aexus/i.test(name) || name === "Application Support" ? t("Reader 默认文库","Default Reader library") : name;
+  const tabs = [
+    ["create",HardDrive,t("手动备份","Manual backup")],
+    ["restore",RotateCcw,t("检查与恢复","Check and restore")],
+    ["schedule",History,t("本机计划","Local schedule")],
+  ] as const;
+  const modes = {
+    full:[Library,t("完整文库","Entire library"),t("文库记录、全部阅读原文件、附件与历史版本。","Library records, all original documents, attachments and versions.")],
+    studyDocuments:[Files,t("学习集原文","Study documents"),t("整库笔记与附件，外加学习集引用的阅读原文件。","All notes and attachments plus originals used in study sets.")],
+    notesAndHistory:[History,t("笔记与历史版本","Notes and versions"),t("整库笔记、自建附件与历史版本快照。","All notes, custom attachments and saved versions.")],
+    notesOnly:[NotepadText,t("仅笔记","Notes only"),t("仅文库记录、脑图笔记与自建附件，体积最轻巧。","Just the records, mind map notes and custom attachments.")],
+  } as const;
+  const frequencies = {manual:t("手动","Manual"), hourly:t("每小时","Hourly"), "6h":t("每 6 小时","Every 6 hours"),
+    "12h":t("每 12 小时","Every 12 hours"), daily:t("每天","Daily"), weekly:t("每周","Weekly")};
+  const locale = t("zh-CN","en-US");
+  const date = (value:string) => new Date(value).toLocaleString(locale);
+  const size = (manifest:BackupManifest) => {
+    const bytes = manifest.entries.reduce((n,row)=>n+row.size,0);
+    const power = Math.min(4, Math.floor(Math.log10(Math.max(1,bytes))/3));
+    return (bytes/1000**power).toLocaleString(locale,{maximumFractionDigits:1})+" "+["B","KB","MB","GB","TB"][power];
+  };
+  const refresh = useCallback(async () => {
+    const value = await backup.schedule();
+    setStatus(value);
+    if (!edited) setPlan(value.status);
+  }, [edited]);
+
+  useEffect(()=>{
+    if (tab !== "schedule") return;
+    const reload = () => void run(refresh);
+    window.addEventListener("focus",reload);
+    return () => window.removeEventListener("focus",reload);
+  },[tab,run,refresh]);
+  useEffect(()=>{
+    if (tab !== "schedule" || !saved?.folder) return;
+    let active = true;
+    setReading(true); setHistory([]); setHistoryError("");
+    api.listBackups().then(list=>{if(active)setHistory(list);},reason=>{if(active)setHistoryError(String(reason));})
+      .finally(()=>{if(active)setReading(false);});
+    return ()=>{active=false;};
+  },[tab,saved]);
+  useEffect(()=>{panel.current?.scrollTo(0,0);},[tab,result,error]);
+
+  async function location(value:string) {
+    let path=value.trim();
+    if (/^~[\\/]/.test(path)) path=await join(await homeDir(),path.slice(2));
+    if (!await isAbsolute(path)) throw new Error(t("请选择位置，或输入绝对路径。","Choose a location or enter an absolute path."));
+    return path;
   }
-  async function inspect(path: string) {
-    setTab("restore"); setInspectedPath(path); setConfirmRestore(false); setVerified(undefined);
-    if (path !== inspectedPath) setRestoreDir("");
-    const inspected = await api.inspectBackupWithDigest(path);
-    if (!/^[0-9a-f]{64}$/i.test(inspected.packageDigest)) throw new Error(t("备份包摘要无效，请重新检查","The backup digest is invalid. Inspect the package again."));
-    setVerified({path,manifest:inspected.manifest,packageDigest:inspected.packageDigest});
+  async function create() {
+    setResult(undefined);
+    const path = await location(output);
+    const bundle = /\.aexusbackup$/i.test(path) ? path : path + ".aexusbackup";
+    const manifest = await api.exportBackup(mode,bundle);
+    setOutput(bundle); setResult({path:bundle,manifest,tab:"create"});
   }
-  return <div className="al-utility" data-ready={!!config && !busy && !error}>
-    <div className="al-controls">{(["create","restore","schedule"] as const).map((key, i) => <button key={key} className={tab === key ? "al-active" : ""} onClick={() => setTab(key)}>{[t("创建备份","Create backup"),t("恢复备份","Restore backup"),t("定时计划","Schedule")][i]}</button>)}</div>
-    {error && !confirmRestore && <p role="alert" className="al-error">{error} <button disabled={busy} onClick={() => void run(tab === "restore" && inspectedPath ? () => inspect(inspectedPath) : load)}>{tab === "restore" && inspectedPath ? t("重新检查","Inspect again") : t("重试","Retry")}</button></p>}
-    {!config ? <p>{busy ? t("正在读取…","Loading…") : t("备份配置不可用","Backup settings unavailable")}</p> : <>
-      {tab === "create" && <section><h3>{t("备份内容","Backup contents")}</h3><div className="al-options">{(Object.keys(modes) as Array<keyof typeof modes>).map(mode => <label key={mode}><input type="radio" name="backupMode" checked={config.mode === mode} disabled={busy} onChange={() => void run(async () => setConfig(await api.saveBackupSchedule({...config, mode})))}/>{modes[mode]}</label>)}</div>
-        <footer><button disabled={busy} onClick={() => void run(() => create(true))}>{t("另存备份包…","Save backup as…")}</button><button className="al-primary" data-control-id="backup.create" disabled={busy} onClick={() => void run(() => create(false))}>{t("立即备份","Back up now")}</button></footer></section>}
-      {tab === "restore" && <section><h3>{t("检查与恢复","Inspect and restore")}</h3><button data-control-id="backup.inspect" disabled={busy} onClick={() => void run(async () => { const path = await open({ directory:true }); if (typeof path === "string") await inspect(path); })}>{t("选择备份包…","Choose backup…")}</button>
-        {inspectedPath && <p>{inspectedPath}</p>}
-        {verified && <><p>{new Date(verified.manifest.createdAt).toLocaleString()} · {modes[verified.manifest.mode]} · {verified.manifest.entries.length} {t("个文件","files")}</p><button data-control-id="backup.restore" disabled={busy} onClick={() => void run(async () => {
-          const dir = await open({directory:true,defaultPath:restoreDir || undefined,title:t("选择恢复目标空目录","Choose an empty destination folder")});
-          if (typeof dir === "string") { setRestoreDir(dir); setConfirmRestore(true); }
-        })}>{t("恢复到独立目录…","Restore to a separate folder…")}</button></>}</section>}
-      {tab === "schedule" && <section><h3>{t("本地备份计划","Local backup schedule")}</h3><label>{t("频率","Frequency")} <select data-control-id="backup.schedule.frequency" disabled={busy} value={config.frequency} onChange={e => { const frequency = e.target.value as BackupScheduleConfig["frequency"]; void run(async () => setConfig(await api.saveBackupSchedule({...config, frequency}))); }}>{(Object.keys(frequencies) as Array<keyof typeof frequencies>).map(f => <option key={f} value={f}>{frequencies[f]}</option>)}</select></label>
-        <p>{config.folder}</p><button disabled={busy} onClick={() => void run(async () => { const folder = await open({directory:true}); if (typeof folder === "string") { setConfig(await api.saveBackupSchedule({...config, folder})); await load(); } })}>{t("更改备份目录…","Change backup folder…")}</button>
-        <h3>{t("备份历史","Backup history")}</h3>{history.length ? history.map(item => <div className="al-detail-row" key={item.path}><span>{new Date(item.manifest.createdAt).toLocaleString()} · {modes[item.manifest.mode]}</span><button disabled={busy} onClick={() => void run(() => inspect(item.path))}>{t("检查","Inspect")}</button></div>) : <p>{t("暂无备份","No backups yet")}</p>}</section>}
-    </>}
-    {confirmRestore && verified && <LibraryDialog title={t("恢复此备份？","Restore this backup?")} close={()=>setConfirmRestore(false)} locked={busy}>
-      <p>{verified.path}</p><p>SHA-256 <code style={{overflowWrap:"anywhere"}}>{verified.packageDigest}</code></p>
-      <p>{t("目标目录","Destination")} · {restoreDir}</p>
-      {error && <p className="al-error" role="alert">{error}</p>}
-      <footer><button disabled={busy} onClick={()=>setConfirmRestore(false)}>{t("取消","Cancel")}</button>
-        {error && <button disabled={busy} onClick={()=>void run(()=>inspect(verified.path))}>{t("重新检查","Inspect again")}</button>}
-        <button className="al-primary" data-control-id="backup.restore.confirm" disabled={busy} onClick={()=>void run(async()=>{
-          const result=await api.restoreBackupIfPackage(verified.path,restoreDir,verified.packageDigest);
-          setConfirmRestore(false); showToast(t("已恢复至 ","Restored to ")+result);
-        })}>{t("确认恢复","Restore")}</button></footer>
-    </LibraryDialog>}
+  function changeInput(value:string) {
+    setInput(value); setVerified(undefined); setConfirmation(null); setDestination("");
+    if (result?.tab==="restore") setResult(undefined);
+  }
+  async function inspect(value:string) {
+    changeInput(value); setTab("restore");
+    const path = await location(value);
+    const checked = await api.inspectBackupWithDigest(path);
+    if (!/^[0-9a-f]{64}$/i.test(checked.packageDigest)) throw new Error(t("备份包摘要无效，请重新检查","Invalid backup digest. Check again."));
+    setVerified({path,...checked});
+  }
+  async function restore() {
+    if (!verified) return;
+    const path = await location(destination);
+    setDestination(path);
+    if (confirmation!=="new") {setConfirmation("new");return;}
+    setConfirmation(null);
+    const database = await api.restoreBackupIfPackage(verified.path,path,verified.packageDigest);
+    setResult({...verified,tab:"restore",database});
+  }
+  async function savePlan() {
+    if (!plan) return;
+    const folder = plan.folder.trim() ? await location(plan.folder) : "";
+    const config = await api.saveBackupSchedule({...plan,folder});
+    setStatus({status:config,outcome:"saved"}); setPlan(config); showToast(t("本机备份计划已保存","Local schedule saved"));
+  }
+  async function backupNow() {
+    if (!saved || edited) return;
+    setResult(undefined);
+    // Manual defaults can point to a folder that has not been created yet.
+    if (saved.frequency === "manual") {
+      const path = await join(saved.folder,"Aexus-"+new Date().toISOString().replace(/[:.]/g,"-")+".aexusbackup");
+      const manifest = await api.exportBackup(saved.mode,path);
+      setResult({path,manifest,tab:"schedule"});
+      await refresh();
+      return;
+    }
+    const value = await backup.schedule(true);
+    setStatus(value); setPlan(value.status);
+    if (value.report && value.status.lastBackupPath) {
+      setResult({path:value.status.lastBackupPath,manifest:value.report,tab:"schedule"});
+    } else showToast(t("本次未创建备份","No backup was created"));
+  }
+  async function preview(action:RestorePreview["mode"]) {
+    if (!verified) return;
+    const checked = await backup.preview(verified.path,action);
+    if (checked.packageDigest!==verified.packageDigest) throw new Error(t("备份包已更改，请重新检查","The package changed. Check it again."));
+    setConfirmation(checked);
+  }
+  async function apply() {
+    if (!verified || !confirmation || confirmation==="new") return;
+    setConfirmation(null);
+    const active = await backup.apply(verified.path,confirmation);
+    setResult({...verified,tab:"restore",active});
+    await reloadWorkspace();
+  }
+  useEffect(()=>{
+    const key = (e:KeyboardEvent) => {
+      if (busy || e.defaultPrevented || e.isComposing || e.repeat || document.querySelector("dialog[open],[role=menu]")) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (e.key==="Escape" && confirmation) { e.preventDefault();setConfirmation(null);return; }
+      if (e.altKey || e.shiftKey) return;
+      const id = tab==="schedule" && mod ? ({s:"schedule.save",i:"schedule.inspectLatest",enter:"schedule.run"} as Record<string,string>)[e.key.toLowerCase()]
+        : e.key==="Enter" && tab==="create" && !mod ? "create"
+        : e.key==="Enter" && tab==="restore" ? mod ? "inspect" : confirmation==="new" ? "restore.confirm" : "restore" : null;
+      if (!id || e.target instanceof Element && e.target.closest("button,select,summary")) return;
+      const action = panel.current?.querySelector<HTMLButtonElement>('[data-control-id="backup.'+id+'"]');
+      if (action && !action.disabled) { e.preventDefault();action.click(); }
+    };
+    window.addEventListener("keydown",key);
+    return ()=>window.removeEventListener("keydown",key);
+  },[tab,busy,confirmation]);
+  function pathRow(id:string,label:string,value:string,change:(path:string)=>void) {
+    async function choose() {
+      const name = t("文库-","Library-") + new Date().toLocaleDateString("sv-SE") + ".aexusbackup";
+      const path = id==="output"
+        ? await save({title:t("创建本地文库备份","Create a local backup"),canCreateDirectories:true,defaultPath:value || name,filters:[{name:"Aexus Reader",extensions:["aexusbackup"]}]})
+        : await open({directory:true,canCreateDirectories:id!=="input",title:label,defaultPath:value || undefined});
+      if (!path) return;
+      if (id==="input") await inspect(path);
+      else change(path);
+    }
+    return <div className="ab-path">
+      <label htmlFor={"backup.path."+id}>{label}</label>
+      <div className="ab-row">
+        <input id={"backup.path."+id} data-control-id={"backup.path."+id} value={value} spellCheck={false}
+          onChange={e=>change(e.target.value)} placeholder={t("选择位置，或粘贴绝对路径","Choose a location or paste an absolute path")}/>
+        <button type="button" onClick={()=>void run(choose)} aria-label={t("选择","Choose ")+label}>{t("选择…","Choose…")}</button>
+      </div>
+    </div>;
+  }
+  const field=(label:string,value:string)=><div className="ab-pair"><span>{label}</span><span>{value}</span></div>;
+  function receipt(title:string,{path,manifest}:Package,database?:string,active?:RestoreReport) {
+    const file = manifest.entries.find(e=>e.path==="Library/library.sqlite");
+    const files = manifest.entries.filter(e=>e.kind!=="directory").length;
+    return <section data-control-id="backup.receipt">
+      <h3>{title}</h3>
+      <div className="ab-counts">{[["documents",t("文档","Documents")],["studySets",t("学习集","Study sets")],["excerpts",t("摘录","Excerpts")],["versions",t("历史版本","Versions")]]
+        .map(([key,label])=><div key={key}>{label}<strong>{manifest.counts[key]??0}</strong></div>)}</div>
+      <hr/>
+      {field(t("备份内容","Backup contents"),modes[manifest.mode][1])}
+      {field(t("创建时间","Created"),date(manifest.createdAt))}
+      {field(t("包内文件","Package files"),files+t(" 个 · "," files · ")+size(manifest))}
+      {field(t("备份包","Package"),path)}
+      {database && field(t("新文库数据库","Restored database"),database)}
+      {active?.mode==="merge" && field(t("已加入","Imported"),Object.keys(active.documentIDs).length+t(" 份文档 · "," documents · ")+Object.keys(active.studyIDs).length+t(" 个学习集"," study sets"))}
+      {active && field(t("原数据库安全副本","Safety copy"),active.previousDatabasePath)}
+      <details><summary>{t("校验信息","Verification")}</summary>
+        {file && field(t("数据库 SHA-256","Database SHA-256"),file.sha256)}
+        {verified?.path===path && field(t("备份包 SHA-256","Package SHA-256"),verified.packageDigest)}
+        {field(t("格式版本","Format version"),String(manifest.formatVersion))}
+      </details>
+    </section>;
+  }
+
+  return <div className="al-utility al-backup" data-ready={!busy && !error}>
+    <header data-tauri-drag-region>
+      <button className="ab-icon" title={t("返回资料库","Back to library")} onClick={goBack}><ChevronLeft size={16}/></button>
+      <strong>{t("备份与恢复","Backup and restore")}</strong>
+      <span>·</span><span title={dbPath}>{t("当前文库 · ","Current library · ")+library}</span>
+      <button className="ab-icon" title={t("显示当前文库位置","Show library in file manager")} onClick={()=>void run(backup.reveal)}><Folder size={13}/></button>
+      {busy && <progress aria-label={t("处理中","Working")}/>}
+    </header>
+    <nav data-control-id="backup.tabs">{tabs.map(([id,Icon,label])=><button key={id} disabled={busy} aria-pressed={tab===id}
+      onClick={()=>{setConfirmation(null);setTab(id);if(id==="schedule")void run(refresh);}}>
+      <Icon size={15}/>{label}
+    </button>)}</nav>
+    <div className="ab-scroll" ref={panel}>
+      <fieldset disabled={busy}>
+        {result?.tab===tab && receipt(result.active ? result.active.mode==="merge" ? t("已合并到当前资料库","Merged into this library") : t("当前资料库已替换","Library replaced") : tab==="create"?t("备份已创建","Backup created"):tab==="restore"?t("新文库已恢复","Library restored"):t("本机计划备份已完成","Local backup complete"),result,result.database,result.active)}
+        {error && <p role="alert">{error}</p>}
+        {tab==="create" && <section>
+          <h3>{t("创建本地备份","Create a local backup")}</h3>
+          <div className="ab-ranges">
+            <strong>{t("备份范围","Backup scope")}</strong>
+            <div>{(Object.keys(modes) as Mode[]).map(key=>{
+              const [Icon,label,description]=modes[key];
+              return <button key={key} className="ab-mode" aria-pressed={key===mode} aria-label={label} onClick={()=>setMode(key)}>
+                <span><Icon size={16}/>{label}<i>{key===mode&&<Check size={11} strokeWidth={3}/>}</i></span>
+                <small>{description}</small>
+              </button>;
+            })}</div>
+          </div>
+          {pathRow("output",t("备份包位置","Backup location"),output,setOutput)}
+          <footer><button className="al-primary" data-control-id="backup.create" disabled={!output.trim()} onClick={()=>void run(create)}>{t("创建备份","Create backup")}</button></footer>
+        </section>}
+        {tab==="restore" && <>
+          <section>
+            <h3>{t("检查备份包","Check a backup")}</h3>
+            {pathRow("input",t("本地 .aexusbackup 备份包","Local .aexusbackup package"),input,changeInput)}
+            <footer><button data-control-id="backup.inspect" disabled={!input.trim()} onClick={()=>void run(()=>inspect(input))}>{t("检查备份","Check backup")}</button></footer>
+          </section>
+          {verified && <>
+            <section>
+              <h3>{t("恢复为新文库","Restore as a new library")}</h3>
+              {pathRow("restore",t("新文库文件夹","New library folder"),destination,value=>{if(confirmation==="new")setConfirmation(null);setDestination(value);})}
+              {confirmation==="new" ? <>
+                <p>{t("已检查的备份将写入以下新建或空文件夹。","The checked backup will be written to this new or empty folder.")}</p>
+                <code>{destination}</code>
+                <footer><button onClick={()=>setConfirmation(null)}>{t("取消","Cancel")}</button>
+                  <button className="al-primary" data-control-id="backup.restore.confirm" onClick={()=>void run(restore)}>{t("确认恢复","Restore")}</button></footer>
+              </> : <footer><span>{t("恢复后可从新位置使用独立的文库数据库。","The restored database is independent of this library.")}</span>
+                <button data-control-id="backup.restore" disabled={!destination.trim()||!!confirmation} onClick={()=>void run(restore)}>{t("恢复为新文库…","Restore as a new library…")}</button></footer>}
+            </section>
+            <section>
+              <h3>{t("当前资料库","Current library")}</h3>
+              {field(t("当前数据库","Current database"),dbPath)}
+              {confirmation && confirmation!=="new" ? <>
+                <p>{confirmation.mode==="merge" ? t("确认将检查过的备份合并到当前资料库？文档与学习集将作为导入项加入书架。","Merge the checked backup? Its documents and study sets will be imported.")
+                  : t("确认用已检查的备份替换正在使用的资料库？原数据库将保留为安全副本。","Replace this library with the checked backup? A safety copy of the current database will be retained.")}</p>
+                {field(t("已检查的备份","Checked package"),verified.path)}
+                <footer>
+                  <button onClick={()=>setConfirmation(null)}>{t("取消","Cancel")}</button>
+                  <button className={confirmation.mode==="merge"?"al-primary":"al-danger"} data-control-id={"backup."+confirmation.mode+".confirm"} onClick={()=>void run(apply)}>
+                    {confirmation.mode==="merge"?t("确认合并到当前资料库","Confirm merge"):t("确认替换当前资料库","Confirm replacement")}
+                  </button>
+                </footer>
+              </> : <footer>
+                <button data-control-id="backup.merge" disabled={!!confirmation} onClick={()=>void run(()=>preview("merge"))}>{t("合并到当前资料库…","Merge into current library…")}</button>
+                <button className="al-danger" data-control-id="backup.replace" disabled={!!confirmation} onClick={()=>void run(()=>preview("replace"))}>{t("替换当前资料库…","Replace current library…")}</button>
+              </footer>}
+            </section>
+            {result?.tab!=="restore" && receipt(t("备份检查完成","Backup checked"),verified)}
+          </>}
+        </>}
+        {tab==="schedule" && <>
+          <section>
+            <h3>{t("本机备份计划","Local backup schedule")}</h3>
+            {plan && saved && <>
+              {pathRow("schedule",t("本地备份文件夹","Local backup folder"),plan.folder,folder=>setPlan({...plan,folder}))}
+              <div className="ab-row ab-options">
+                <label>{t("频率","Frequency")}<select data-control-id="backup.schedule.frequency" value={plan.frequency}
+                  onChange={e=>setPlan({...plan,frequency:e.target.value as BackupScheduleConfig["frequency"]})}>
+                  {(Object.keys(frequencies) as Array<keyof typeof frequencies>).map(f=><option key={f} value={f}>{frequencies[f]}</option>)}
+                </select></label>
+                <label><input type="checkbox" checked={plan.mode==="full" || plan.mode==="studyDocuments"}
+                  onChange={e=>setPlan({...plan,mode:e.target.checked?"full":"notesAndHistory"})}/>{t("包含阅读原文件","Include original documents")}</label>
+              </div>
+              <p>{modes[plan.mode][2]}</p>
+              <footer>
+                <button data-control-id="backup.schedule.save" disabled={!edited || (plan.frequency!=="manual"&&!plan.folder.trim())} onClick={()=>void run(savePlan)}>{t("保存计划","Save schedule")}</button>
+                <button className="ab-icon" title={t("刷新本机计划","Refresh schedule")} onClick={()=>void run(refresh)}><RotateCw size={14}/></button>
+                <button className="al-primary" data-control-id="backup.schedule.run" disabled={edited||!saved.folder} onClick={()=>void run(backupNow)}>{t("立即备份","Back up now")}</button>
+              </footer>
+              <hr/>
+              {field(t("已保存的计划","Saved schedule"),frequencies[saved.frequency]+" · "+modes[saved.mode][1])}
+              {saved.folder && field(t("备份位置","Location"),saved.folder)}
+              {status?.lastAttempt && field(t("上次尝试","Last attempt"),date(status.lastAttempt))}
+              {status?.lastError && <p role="alert">{status.lastError}</p>}
+              {saved.lastBackupAt && field(t("上次成功","Last success"),date(saved.lastBackupAt))}
+              {saved.lastBackupPath && field(t("上次备份","Latest backup"),saved.lastBackupPath)}
+            </>}
+            {!saved && error && <button onClick={()=>void run(refresh)}>{t("重试","Retry")}</button>}
+          </section>
+          {saved?.folder && <section data-control-id="backup.schedule.history">
+            <h3>{t("计划目录中的备份","Backups in the scheduled folder")}</h3>
+            {reading ? <progress/> : historyError ? <p role="alert">{historyError}</p> : history.length ? <>
+              <footer><span>{history.length} {t("个备份包","backups")}</span>
+                <button data-control-id="backup.schedule.inspectLatest" onClick={()=>void run(()=>inspect(history[0].path))}>{t("检查最新备份","Check latest backup")}</button>
+              </footer>
+              {history.map(item=><div className="ab-row ab-history" key={item.path}>
+                <Archive size={15}/><div title={item.path}>{item.path.split(/[\\/]/).at(-1)}
+                  <small>{date(item.manifest.createdAt)} · {modes[item.manifest.mode][1]} · {size(item.manifest)}</small></div>
+                <button onClick={()=>void run(()=>inspect(item.path))}>{t("检查","Check")}</button>
+              </div>)}
+            </> : <p>{t("此文件夹中尚无备份包。","No backups in this folder yet.")}</p>}
+          </section>}
+        </>}
+      </fieldset>
+    </div>
   </div>;
 }

@@ -42,7 +42,7 @@ interface PageProps {
   onDeleteExcerpt?: (item: Excerpt) => void;
   onOpenCard?: (item: Excerpt) => void;
   onTextbox: (value:PageAnnotation)=>void; onInk: (value: PageAnnotation) => void; onErase: (id: string) => void;
-  onNote: (page: number, anchorY: number,anchorX:number) => void;
+  onNote: (page: number, anchorY: number,anchorX:number,mode?:"embedded"|"margin") => void;
   onError: (error: unknown) => void;
   onRatio?: (heightOverWidth: number, widthPt:number,heightPt:number,matrix?:readonly number[]) => void;
   jumpRect?: CodableRect; jumpKey?: number; jumpColor?: number; jumpQuoteId?: string;
@@ -91,7 +91,10 @@ function nearestInk(items: PageAnnotation[], point: Point, box: DOMRect, w:numbe
     if(item.kind==="ellipse"&&r.width>0&&r.height>0)return Math.abs(Math.hypot((point.x-r.x-r.width/2)/(r.width/2),(point.y-r.y-r.height/2)/(r.height/2))-1)*Math.min(r.width*box.width,r.height*box.height)/2<6+item.lineWidth/2;
     const pts=item.rect.isNormalized===false?item.points.map(p=>rasterPoint(p,w,h,matrix)):item.points;
     const visible = item.kind === "inkPen" || item.kind === "highlighterStroke" ? inkHitPolyline(pts, box.width, box.height) : pts;
-    return visible.some((p,i)=>dist(p,visible[i+1]??p)<6+item.lineWidth/2);
+    const tolerance=item.kind==="highlighterStroke"?Math.max(10,item.lineWidth*box.width/w*.5+4):6+item.lineWidth/2;
+    if(!visible.length)return item.kind==="highlighterStroke" && Math.max(r.x-point.x,point.x-r.x-r.width)*box.width<=tolerance
+      && Math.max(r.y-point.y,point.y-r.y-r.height)*box.height<=tolerance;
+    return visible.some((p,i)=>dist(p,visible[i+1]??p)<=tolerance);
   });
 }
 export function ReaderPage(props: PageProps) {
@@ -106,6 +109,7 @@ export function ReaderPage(props: PageProps) {
   const annotationsVisible=useAexusStore(s=>(s.settings["reader.shows-annotations"]??s.settings["reader.shows_annotations"])!=="false");
   const paper = useRef<HTMLDivElement>(null), image = useRef<HTMLImageElement>(null);
   const flow=useEpubColumns(paper,Boolean(props.epubSpread),props.children,props.pageMargin??(props.textMargin?"right":"none"));
+  const press=useRef<PointerEvent|null>(null);
   const gesture = useRef<Gesture | null>(null), draftToken = useRef<ReaderSelectionToken | null>(null);
   const draftSink=useRef(props.onDraft);
   useLayoutEffect(()=>{draftSink.current=props.onDraft;},[props.onDraft]);
@@ -121,7 +125,7 @@ export function ReaderPage(props: PageProps) {
   const {sourceId,sourcePage}=pdfPageSource(doc,index);
   const isPdf = doc.format === "pdf", raster = isPdf || doc.format === "image";
   function measurePaper(){
-    const el=paper.current;if(!el)return;
+    const el=paper.current;if(!el||el.closest("[data-reader-wheel-zoom]"))return;
     const w=el.clientWidth,h=el.clientHeight,dpr=window.devicePixelRatio||1;
     setSize(s=>s.w===w&&s.h===h&&s.dpr===dpr?s:{w,h,dpr});
   }
@@ -129,8 +133,12 @@ export function ReaderPage(props: PageProps) {
     const el=paper.current;if(!el)return;
     measurePaper();
     const observer=new ResizeObserver(measurePaper);
+    const port=el.closest(".ar-reader-scroll");
+    // During a zoom gesture the existing raster scales with its sheet. Request
+    // fresh pixels once for the committed size, not at every intermediate scale.
     observer.observe(el);window.addEventListener("resize",measurePaper);
-    return()=>{observer.disconnect();window.removeEventListener("resize",measurePaper);};
+    port?.addEventListener("aexus-zoom-settled",measurePaper);
+    return()=>{observer.disconnect();window.removeEventListener("resize",measurePaper);port?.removeEventListener("aexus-zoom-settled",measurePaper);};
   },[]);
   useLayoutEffect(()=>{
     if(!isPdf)return;
@@ -212,7 +220,7 @@ export function ReaderPage(props: PageProps) {
   function cancelSelection() {
     const token=draftToken.current;draftToken.current=null;
     if(token)props.selectionOwner.cancel(token);
-    gesture.current=null;setPreview([]);
+    gesture.current=null;press.current=null;setPreview([]);
   }
   function pickText() {
     if (tool!=="selectText" || !paper.current) return;
@@ -230,8 +238,12 @@ export function ReaderPage(props: PageProps) {
   };
   function start(e:Pointer<HTMLDivElement>) {
     if (e.button!==0 || !e.isPrimary) return;
+    press.current=null;
     const selection=beginSelection();
-    if (interaction==="selectText" || (e.target as HTMLElement).closest("button,a,input,textarea")) return;
+    const action=isPdf&&tool==="selectText"&&e.altKey?(e.shiftKey?"ocrBox":"rectExcerpt"):interaction;
+    if ((e.target as HTMLElement).closest("button,a,input,textarea") && action===interaction) return;
+    if (isPdf&&(action==="hand"||action==="selectText")&&!e.currentTarget.closest("[data-space-pan]"))press.current=e.nativeEvent;
+    if (action==="selectText") return;
     if (raster && !image.current?.naturalWidth) return;
     const box=e.currentTarget.getBoundingClientRect();
     const p=atPointer(e.clientX,e.clientY,box);
@@ -243,12 +255,15 @@ export function ReaderPage(props: PageProps) {
       return;
     }
     if(!raster && ["rectExcerpt","lassoExcerpt","ocrBox"].includes(tool)) return;
-    const scroll=e.currentTarget.closest(".ar-reader-scroll");
-    gesture.current={id:e.pointerId,tool:interaction,points:[p],client:{x:e.clientX,y:e.clientY},scroll:{x:scroll?.scrollLeft||0,y:scroll?.scrollTop||0},selection};
+    const scroll=e.currentTarget.closest<HTMLElement>(".ar-reader-scroll");
+    if(isPdf)scroll?.focus({preventScroll:true});
+    gesture.current={id:e.pointerId,tool:action,points:[p],client:{x:e.clientX,y:e.clientY},scroll:{x:scroll?.scrollLeft||0,y:scroll?.scrollTop||0},selection};
     e.currentTarget.setPointerCapture(e.pointerId); e.preventDefault();
     setPreview([p]);
   }
   function move(e:Pointer<HTMLDivElement>) {
+    const hold=press.current;
+    if(hold&&Math.hypot(e.clientX-hold.clientX,e.clientY-hold.clientY)>4)press.current=null;
     const g=gesture.current;
     if(!g || g.id!==e.pointerId) return;
     if(g.tool==="hand"){
@@ -267,7 +282,7 @@ export function ReaderPage(props: PageProps) {
   }
   const life = useRef(true);
   useLayoutEffect(()=>{
-    life.current=true;gesture.current=null;setPreview([]);
+    life.current=true;gesture.current=null;press.current=null;setPreview([]);
     return()=>{
       life.current=false;
       const token=draftToken.current;draftToken.current=null;
@@ -276,8 +291,13 @@ export function ReaderPage(props: PageProps) {
     };
   },[props.selectionOwner,doc.id,doc.format,sourceId,sourcePage,generation,doc.filePath,doc.fileSize,tool]);
   async function end(e:Pointer<HTMLDivElement>) {
-    if(interaction==="selectText"){ pickText(); return; }
+    const hold=press.current;press.current=null;
+    if(hold&&hold.pointerId===e.pointerId&&e.timeStamp-hold.timeStamp>=600&&Math.hypot(e.clientX-hold.clientX,e.clientY-hold.clientY)<=4){
+      const point=atPointer(hold.clientX,hold.clientY,e.currentTarget.getBoundingClientRect());
+      cancelSelection();props.onNote(index,point.y,point.x);return;
+    }
     const g=gesture.current;
+    if(!g && interaction==="selectText"){ pickText(); return; }
     if(!g || g.id!==e.pointerId) return;
     gesture.current=null; setPreview([]);
     if(g.tool==="hand")return;
@@ -386,35 +406,21 @@ export function ReaderPage(props: PageProps) {
         return;
       }
     }
-    if (!annotationsVisible) return;
-    // Priority 3 (matching Swift ReaderInkAndSelectionCanvas.swift:882 & 3080-3133):
-    // hit-test editable highlighter strokes on the active ink layer using actual stroke width.
-    const pointToSegmentDist = (pt: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) => {
-      const dx = b.x - a.x, dy = b.y - a.y;
-      const lenSq = dx * dx + dy * dy;
-      if (lenSq <= 1e-12) return Math.hypot(pt.x - a.x, pt.y - a.y);
-      const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
-      return Math.hypot(pt.x - (a.x + t * dx), pt.y - (a.y + t * dy));
-    };
-    let hit: PageAnnotation | undefined;
-    for (let i = projectedInk.length - 1; i >= 0; i--) {
-      const a = projectedInk[i];
-      if (a.kind !== "highlighterStroke") continue;
-      if (!isEditableAnnotation(a)) continue;
-      const pts = a.rect.isNormalized === false ? a.points.map(pt => rasterPoint(pt, w, h, displayToPage)) : a.points;
-      const poly = inkHitPolyline(pts, r.width, r.height);
-      const hitTol = Math.max(0.012, ((a.lineWidth || 12) * 0.65) / Math.max(1, Math.min(r.width, r.height)));
-      let matched = poly.length === 1 && Math.hypot(poly[0].x - p.x, poly[0].y - p.y) <= hitTol;
-      for (let j = 0; !matched && j + 1 < poly.length; j++) {
-        if (pointToSegmentDist(p, poly[j], poly[j + 1]) <= hitTol) matched = true;
-      }
-      if (matched) {
-        hit = a;
-        break;
-      }
+    const targetStroke = annotationsVisible && nearestInk(
+      projectedInk.filter(a=>a.kind==="highlighterStroke"&&isEditableAnnotation(a)),p,r,w,h,displayToPage);
+    if(!targetStroke){
+      if(!isPdf || window.getSelection()?.toString())return;
+      e.preventDefault();e.stopPropagation();
+      void showNativeContextMenu([
+        {kind:"item",id:"embedded",label:t("在此插入笔记空间","Insert note space here")},
+        {kind:"item",id:"margin",label:t("在此添加页边笔记","Add a margin note here")},
+      ],null).then(result=>{
+        if(!result.handled)return;
+        const {selectedId}=result;
+        if(life.current&&(selectedId==="embedded"||selectedId==="margin"))props.onNote(index,p.y,p.x,selectedId);
+      });
+      return;
     }
-    if (!hit) return;
-    const targetStroke = hit;
     e.preventDefault();
     e.stopPropagation();
     void showNativeContextMenu([
@@ -443,6 +449,13 @@ export function ReaderPage(props: PageProps) {
   }
   return <div ref={paper} className={"ar-reader-page ar-tool-"+tool+(props.epubSpread?" ar-epub-flow":"")} data-epub-leaves={props.epubSpread?flow.leaves:undefined} data-epub-stride={props.epubSpread?flow.stride:undefined} data-page-index={index} data-pdf-paint-key={isPdf?paintKey:undefined} data-pdf-primary={isPdf?Boolean(props.activePdfPage):undefined} data-selection-lines-state={isPdf?props.selectionLines.status:undefined} data-selection-lines-error={isPdf?props.selectionLines.error:undefined} data-recall-enabled={recall} data-shows-annotations={annotationsVisible} data-text-status={isPdf?textStatus:"ready"} data-text-error={isPdf&&textStatus==="error"?textError:undefined} data-display-to-page={isPdf?displayToPage?.join(","):undefined} data-paper-width={isPdf?tile?.pageWidthPt:undefined} data-tile-generation={tileGeneration} data-text-generation={textGeneration} data-tile-error={loadError||undefined}
     style={{aspectRatio:isPdf?(tile?tile.pageWidthPt+"/"+tile.pageHeightPt:props.estimatedPdfAspect?"1/"+props.estimatedPdfAspect:undefined):undefined}}
+    onDoubleClick={e=>{
+      if(!isPdf||tool!=="hand"||e.currentTarget.closest("[data-space-pan]")||(e.target as Element).closest("button"))return;
+      const {settings}=useAexusStore.getState();
+      if((settings["reader.hand-double-click-note"]??settings["reader.hand_double_click_note"])!=="true")return;
+      const point=atPointer(e.clientX,e.clientY,e.currentTarget.getBoundingClientRect());
+      props.onNote(index,point.y,point.x);
+    }}
     onContextMenu={handlePageContextMenu}
     onPointerDown={start} onPointerMove={move} onPointerUp={end}
     onPointerCancel={cancelSelection} onLostPointerCapture={()=>{if(gesture.current)cancelSelection();}} onKeyUp={e=>{if(e.shiftKey)pickText();}}>
@@ -464,7 +477,7 @@ export function ReaderPage(props: PageProps) {
       return <button key={ex.id+"-"+index} type="button" tabIndex={index===0?0:-1} aria-label={label} title={label}
         data-excerpt-id={ex.id} data-excerpt-kind={ex.kind} data-fill-style={fillStyle} data-recall-masked={masked}
         className={"ar-highlight"+(ex.id===props.activeExcerpt?" ar-highlight-current":"")}
-        style={{...box,"--excerpt-stroke":palette(ex.colorIndex).cardHeader,pointerEvents:tool==="selectText" || recall ? "auto":"none"} as CSSProperties}
+        style={{...box,"--excerpt-stroke":palette(ex.colorIndex).cardHeader,pointerEvents:tool==="selectText" || tool==="hand" || recall ? "auto":"none"} as CSSProperties}
         onClick={()=>{
           if (!recall) { props.onPick(ex); return; }
           setRevealed(previous=>{
@@ -496,7 +509,7 @@ export function ReaderPage(props: PageProps) {
       onClick={()=>props.onEditNote(note)}>✎</button>)}
     <svg className="ar-ink" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
       {annotationsVisible && projectedInk.map(a=><g key={a.id} data-ink-id={a.id} data-ink-reference={!isEditableAnnotation(a)||undefined} opacity={isEditableAnnotation(a)?undefined:0.35}><Ink a={a} w={w} h={h} matrix={displayToPage} scale={isPdf&&size.w&&tile?size.w/w:1} theme={theme}/></g>)}
-      {preview.length>1 && (["rectExcerpt","ocrBox","shapeRect","textbox"].includes(interaction) ? <rect {...svgRect(bounds(preview))} className="ar-region"/>
+      {preview.length>1 && (["rectExcerpt","ocrBox","shapeRect","textbox"].includes(gesture.current?.tool??interaction) ? <rect {...svgRect(bounds(preview))} className="ar-region"/>
         : <path d={smoothInkPath(preview,tool==="lassoExcerpt")} fill={tool==="lassoExcerpt"?"var(--selection-fill)":"none"} stroke={tool==="lassoExcerpt"?"var(--accent)":tool==="highlighter"?readerHighlight(props.color,theme):palette(props.color).cardHeader}
           strokeWidth={props.penWidth*(isPdf&&size.w&&tile?size.w/w:1)} opacity={tool==="highlighter"?1:opacity} className={tool==="highlighter"?"ar-live-highlighter":undefined} strokeLinecap={tool==="highlighter"?"butt":"round"} vectorEffect="non-scaling-stroke"/>)}
     </svg>

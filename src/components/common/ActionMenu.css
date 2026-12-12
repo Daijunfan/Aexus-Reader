@@ -38,3 +38,14 @@
 .ax-action-menu > button.al-danger { color: var(--status-danger); }
 .ax-action-menu > button:disabled { opacity: .45; cursor: default; }
 .ax-action-menu hr { height: .5px; flex: none; border: 0; margin: 4px 5px; background: var(--divider); }
+.ax-action-menu > button { gap:8px; }
+.ax-action-menu > button svg { flex:none; color:var(--secondary-text); }
+.ax-action-menu kbd,.ax-menu-next,.ax-menu-check { margin-left:auto; }
+.ax-action-menu kbd { color:var(--secondary-text); font:500 11px -apple-system,sans-serif; }
+.ax-menu-next { font-size:16px; }
+.ax-menu-check { color:var(--accent); font-weight:600; }
+.ax-action-menu > strong { padding:2px 8px; color:var(--secondary-text); font-size:11px; font-weight:600; }
+.ax-action-menu:is([data-library-menu="library-creation"],[data-library-menu="library-review-options"]) {
+  width:236px; padding:8px; border-radius:11px; font-size:12.5px;
+}
+.ax-menu-arrow { position:fixed; width:12px; height:12px; background:var(--floating-bar-bg); transform:rotate(45deg); border:solid var(--card-border); border-width:.5px 0 0 .5px; }

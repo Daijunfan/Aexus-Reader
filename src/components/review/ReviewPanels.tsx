@@ -127,6 +127,18 @@ function Heatmap({ days, compact, t }: { days: ReviewStats["heatmap"]; compact?:
   </div>;
 }
 
+export function averageRecall(cards: Flashcard[], now:number) {
+  let total=0, count=0;
+  for (const c of cards) {
+    if (c.state === 0) continue;
+    const elapsedDays = Math.max(0, (now - (c.lastReviewedAt ?? c.createdAt)) / 86400000);
+    const stability = c.stability > 0 ? c.stability : c.sm2Interval;
+    if (stability > 0) total += Math.pow(1 + (19 / 81) * (elapsedDays / stability), -0.5);
+    count++;
+  }
+  return count ? total/count : 1;
+}
+
 function scopeReviewStats(cards: Flashcard[], logs: ReviewLog[]): ReviewStats {
   const now = Date.now();
   const startOfToday = new Date(now);
@@ -146,7 +158,6 @@ function scopeReviewStats(cards: Flashcard[], logs: ReviewLog[]): ReviewStats {
   const relearningCards = cards.filter(c => c.state === 3).length;
   const stabilities: number[] = [];
   const difficulties: number[] = [];
-  const retrievabilities: number[] = [];
   const stabilityDistribution = [0, 0, 0, 0, 0];
   const localDayKey = (ms: number) => {
     const d = new Date(ms);
@@ -163,11 +174,6 @@ function scopeReviewStats(cards: Flashcard[], logs: ReviewLog[]): ReviewStats {
     if (c.state !== 0) {
       stabilities.push(stability);
       difficulties.push(Number.isFinite(c.difficulty) ? Math.max(1, Math.min(10, c.difficulty)) : 5);
-      // Match Swift FSRSv5Scheduler.swift:220: refDate = card.lastReviewedAt ?? card.createdAt
-      const refMs = c.lastReviewedAt ?? c.createdAt;
-      const elapsedDays = Math.max(0, (now - refMs) / 86400000);
-      const effectiveStability = c.stability > 0 ? c.stability : c.sm2Interval > 0 ? c.sm2Interval : 0;
-      retrievabilities.push(effectiveStability > 0 ? Math.pow(1 + (19 / 81) * (elapsedDays / effectiveStability), -0.5) : 0);
     }
     const bucket = c.state === 0 || (c.stability <= 0 && c.sm2Interval <= 0) ? 0
       : stability < 3 ? 1 : stability < 15 ? 2 : stability < 60 ? 3 : 4;
@@ -183,7 +189,7 @@ function scopeReviewStats(cards: Flashcard[], logs: ReviewLog[]): ReviewStats {
   }
   const averageStability = stabilities.length ? stabilities.reduce((a, b) => a + b, 0) / stabilities.length : 0;
   const averageDifficulty = difficulties.length ? difficulties.reduce((a, b) => a + b, 0) / difficulties.length : 5;
-  const averageRetrievability = retrievabilities.length ? retrievabilities.reduce((a, b) => a + b, 0) / retrievabilities.length : 1;
+  const averageRetrievability = averageRecall(cards, now);
   const tomorrowMs = new Date(todayY, todayM, todayD + 1).getTime();
   const reviewedToday = scopedLogs.filter(l => l.reviewedAt >= todayMs && l.reviewedAt < tomorrowMs).length;
   const totalReviews = scopedLogs.length;

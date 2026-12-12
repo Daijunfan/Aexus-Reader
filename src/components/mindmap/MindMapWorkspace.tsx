@@ -1583,7 +1583,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
             id: "view-modes",
             title: t("视图与演说", "View & Presentation"),
             items: [
-              { id: "filter", title: t("筛选主题", "Filter topics"), icon: "search", selected: mapFilter.active, toggle: true, onClick: () => setFilterOpen(true) },
+              { id: "filter", title: t("筛选主题", "Filter topics"), icon: "search", selected: mapFilter.active, onClick: () => setFilterOpen(true) },
               { id: "grid", title: t("显示网格", "Grid"), icon: "grid", selected: grid, toggle: true, onClick: () => setGrid(!grid) },
               { id: "pitch", title: t("演说模式", "Present"), icon: "play", onClick: () => { void (async () => { if (await flushCode()) setPitch(true); })(); } },
               { id: "zen", title: t("禅模式", "Zen mode"), icon: "immersive", shortcut: "⌥⌘Z", selected: zen, toggle: true, onClick: () => { setZen(!zen); host.current?.focus(); } },

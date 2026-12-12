@@ -57,7 +57,9 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
     }
     return false;
   });
-  const title = kind === "picker" ? t("打开文档", "Open document") : t("文档库", "Document library");
+  const picker = kind === "picker";
+  const searchLabel = picker ? t("搜索文档","Search documents") : t("搜索文档名称","Search document titles");
+  const title = picker ? t("打开文档", "Open document") : t("文档库", "Document library");
   const openDocContextMenu = (doc: AexusDocument) => {
     if (!canUseNativeContextMenu()) return;
     const isOpen = openIds.includes(doc.id);
@@ -75,7 +77,7 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
       else if (res.selectedId === "close-tab") onCloseTab?.(doc.id);
       else if (res.selectedId === "reveal") void api.revealDocumentSource(doc.id).catch(err => st.showToast(String(err)));
       else if (res.selectedId === "trash") {
-        void api.updateDocument({ ...doc, isTrashed: true })
+        void api.deleteDocument(doc.id)
           .then(() => st.refreshLibrary())
           .catch(err => st.showToast(String(err)));
       } else if (res.selectedId === "delete") {
@@ -98,11 +100,11 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
     </div>}
     <div className="doc-browser-controls">
       <label><Search size={14} /><input autoFocus={kind === "picker"} type="search" value={query}
-        aria-label={t("搜索文档名称", "Search document titles")} placeholder={t("搜索文档名称", "Search document titles")}
+        aria-label={searchLabel} placeholder={searchLabel}
         onChange={e => setQuery(e.target.value)} onKeyDown={e => {
           if (e.key === "Enter" && !e.nativeEvent.isComposing && visible[0]) onOpen(visible[0].id);
         }} /></label>
-      {folders.length > 0 && <label><FolderOpen size={14} /><select aria-label={t("文档文件夹", "Document folder")} value={folder} onChange={e => setFolder(e.target.value)}>
+      {!picker && folders.length > 0 && <label><FolderOpen size={14} /><select aria-label={t("文档文件夹", "Document folder")} value={folder} onChange={e => setFolder(e.target.value)}>
         <option value="">{t("全部文件夹", "All folders")}</option>
         {folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
       </select></label>}
@@ -111,12 +113,12 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
       onContextMenu={e => { e.preventDefault(); openDocContextMenu(doc); }}
       className={doc.id === current ? "selected" : ""} aria-current={doc.id === current ? "page" : undefined}>
       <DocumentIcon doc={doc} />
-      <span><strong>{doc.title}</strong><small>{doc.format.toUpperCase()}{doc.format !== "media" && doc.pageCount > 0 && (" · " + doc.pageCount + " " + (doc.format === "epub" ? t("章", "chapters") : t("页", "pages")))}{openIds.includes(doc.id) && " · " + t("已打开", "Open")}</small></span>
-      {doc.id === current && <Check size={13} />}
+      <span><strong title={doc.title}>{doc.title}</strong>{!picker&&<small>{doc.format.toUpperCase()}{doc.format !== "media" && doc.pageCount > 0 && (" · " + doc.pageCount + " " + (doc.format === "epub" ? t("章", "chapters") : t("页", "pages")))}{openIds.includes(doc.id) && " · " + t("已打开", "Open")}</small>}</span>
+      {(picker?openIds.includes(doc.id):doc.id===current)&&<Check size={12} color="var(--accent)"/>}
     </button>)}{!visible.length && <p>{t("没有匹配的文档", "No matching documents")}</p>}</div>
-    <footer><button type="button" disabled={importing} onClick={onImport}><Upload size={14} />{importing ? t("正在导入…", "Importing…") : t("从文件导入…", "Import files…")}</button></footer>
+    <footer><button type="button" disabled={importing} onClick={()=>{if(picker)onClose();onImport();}}><Upload size={14} />{importing ? t("正在导入…", "Importing…") : t("从文件导入…", "Import files…")}</button></footer>
   </>;
-  return kind === "picker"
+  return picker
     ? <dialog ref={dialog} aria-label={title} className="doc-browser doc-picker" onCancel={e => { e.preventDefault(); onClose(); }}>{content}</dialog>
     : <aside aria-label={title} className="doc-browser doc-sidebar">{content}</aside>;
 }

@@ -1,5 +1,6 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Check } from "lucide-react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Circle, CircleCheck } from "lucide-react";
+import { isStudyCard } from "../study/StudyCardModel";
 import { api } from "../../api/tauri";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import type { Excerpt, Sheet, Topic } from "../../types/aexus";
@@ -117,21 +118,29 @@ export function useMapFilter(sheet:Sheet|undefined,studySetId:string|undefined,o
   }
   const {all,visible}=useMemo(()=>collect(sheet),[sheet]);
   const tags=useMemo(()=>{
+    if(!open)return [];
     const totals=new Map<string,number>();
     for(const t of all)for(const tag of new Set(t.labels.map(normTag).filter(Boolean)))totals.set(tag,(totals.get(tag)??0)+1);
     return [...totals].sort(([a,ac],[b,bc])=>bc-ac||a.localeCompare(b,undefined,{numeric:true}));
-  },[all]);
-  const ids=useMemo(()=>{
-    if(!active||!sheet)return null;
+  },[all,open]);
+  const {ids,count}=useMemo(()=>{
+    if(!active||!sheet){
+      const container=studySetId&&sheet&&!isStudyCard(sheet.root,sheet);
+      return {ids:null,count:visible.length-(container?1:0)};
+    }
+    let count=0;
     const retained=new Set<string>([sheet.root.id]);
     // Reverse preorder keeps every matching topic and its ancestors, including collapsed branches.
     for(let position=all.length-1;position>=0;position--){
       const topic=all[position];
-      if(matches(topic,criteria,index)||topic.children.some(child=>retained.has(child.id)))retained.add(topic.id);
+      const hit=matches(topic,criteria,index);
+      if(hit&&(!studySetId||isStudyCard(topic,sheet)))count++;
+      if(hit||topic.children.some(child=>retained.has(child.id)))retained.add(topic.id);
     }
-    return retained;
-  },[active,sheet,all,criteria,index]);
+    return {ids:retained,count};
+  },[active,sheet,all,visible,criteria,index,studySetId]);
   const mounted=useMemo(()=>{
+    if(!open)return [];
     const set=sets.find(s=>s.id===studySetId);
     const linked=new Set((set?.documentIDs??[]).map(key));
     if(!studySetId){
@@ -141,14 +150,27 @@ export function useMapFilter(sheet:Sheet|undefined,studySetId:string|undefined,o
         for(const id of [ext.aexusDocumentID,ext.documentID,...objects(ext.aexusSources).map(s=>s.documentID)])if(typeof id==="string")linked.add(key(id));
       }
     }
-    return docs.filter(d=>linked.has(key(d.id))&&!d.isTrashed);
-  },[sets,docs,studySetId,all]);
-  return {criteria,setCriteria,enabled,setEnabled,hasCriteria,active,ids,tags,mounted,count:ids?.size??visible.length,loading,error,retry:()=>retry(v=>v+1),reset,disable,matchesTopic,disableForEditing};
+    const byID=new Map(docs.filter(d=>linked.has(key(d.id))&&!d.isTrashed).map(d=>[key(d.id),d]));
+    return Array.from(linked).flatMap(id=>byID.get(id)??[]);
+  },[sets,docs,studySetId,all,open]);
+  return {criteria,setCriteria,enabled,setEnabled,hasCriteria,active,ids,tags,mounted,count,loading,error,retry:()=>retry(v=>v+1),reset,disable,matchesTopic,disableForEditing};
 }
 type Filter=ReturnType<typeof useMapFilter>;
 export function MapFilter({filter:f,onClose,studyScene=false}:{filter:Filter;onClose:()=>void;studyScene?:boolean}){
   const tr=useText(),ref=useRef<HTMLDivElement>(null),scope=useContext(StandaloneOwnerContext);
   const done=useRef(onClose);done.current=onClose;
+  useLayoutEffect(()=>{
+    const el=ref.current,host=el?.offsetParent;
+    const button=el?.closest(".mm-workspace")?.querySelector(".mm-excerpt-picker");
+    if(!studyScene||!el||!host||!button)return;
+    const place=()=>{
+      const anchor=button.getBoundingClientRect(),area=host.getBoundingClientRect();
+      el.style.left=Math.max(8,Math.min(area.width-el.offsetWidth-8,anchor.left+anchor.width/2-area.left-el.offsetWidth/2))+"px";
+    };
+    place();
+    const observer=new ResizeObserver(place);observer.observe(host);
+    return ()=>observer.disconnect();
+  },[studyScene]);
   useEffect(()=>{
     const previous=document.activeElement instanceof HTMLElement?document.activeElement:null;
     if(scope?.active()!==false)ref.current?.focus({preventScroll:true});
@@ -163,7 +185,8 @@ export function MapFilter({filter:f,onClose,studyScene=false}:{filter:Filter;onC
   }
   function row(title:string,checked:boolean,action:()=>void,count?:number,color?:string,rowKey=title){
     return <button key={rowKey} className="gs-filter-row" type="button" role="checkbox" aria-checked={checked} onClick={action}>
-      {color&&<i aria-hidden="true" style={{backgroundColor:color}}/>}<span>{title}</span>{count!=null&&<small>{count}</small>}{checked&&<Check size={14} aria-hidden="true"/>}
+      {checked?<CircleCheck size={16} aria-hidden="true"/>:<Circle size={16} aria-hidden="true"/>}
+      {color&&<i aria-hidden="true" style={{backgroundColor:color}}/>}<span>{title}</span>{count!=null&&<small>{count}</small>}
     </button>;
   }
   return <div ref={ref} id="map-filter-panel" data-map-study-scene={studyScene?"mindmap-filter-panel":undefined} aria-busy={f.loading} role="dialog" tabIndex={-1} aria-label={tr("筛选","Filters")} className="gs-filter"

@@ -7,9 +7,9 @@ import { paintCallout } from "./GraphCalloutPaint";
 import { taskProgressPercent } from "./TaskProgressValue";
 import type { GraphAnnotationHit } from "./GraphAnnotationHit";
 import { annotationSummaryFill, paintAnnotationArrow as arrow, paintAnnotationSelection, paintAnnotationSummaryLabel, traceAnnotationBoundary as boundaryPath, traceAnnotationSummary } from "./GraphAnnotationSelection";
-import { paintDropCue, type GraphSurfaceTransient } from "./GraphSurfaceTransient";
+import { paintDropCue, type GraphSurfaceTransient, type HoverProgress } from "./GraphSurfaceTransient";
 import { imageCorners, placedImage, topicAttachment } from "./GraphSurfaceImages";
-import { collapseHandle, collapsePoint, compareTopicLayers, quickAddRect, intersects, type buildIndex, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
+import { collapseHandle, widthHandles, type PresentedNode, compareTopicLayers, quickAddRect, intersects, type buildIndex, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
 
 type Context = CanvasRenderingContext2D;
 import { boundaryLabelRect, labelFont, labelRect, relationshipAnchor, systemFont } from "./GraphSurfaceLabels";
@@ -19,7 +19,7 @@ export interface PaintOptions {
   transparentBackground?:boolean;
   index?:ReturnType<typeof buildIndex>;
   searchOpacity?:ReadonlyMap<string,number>;dropCue?:GraphSurfaceTransient["cue"];ghostAlpha?:number;
-  quickAdd?:boolean;hoverBadge?:BadgeKind|null;
+  quickAdd?:boolean;hoverBadge?:HoverBadge|null;hoverProgress?:ReadonlyMap<string,HoverProgress>;
   relationshipTarget?:string|null;
   calloutFill:string;calloutText:string;searchMatches?:ReadonlySet<string>|null;
   imageHandles?:boolean;imagePreview?:{id:string;rect:Box}|null;
@@ -227,6 +227,7 @@ function wrap(ctx:Context,value:string,maxWidth:number,rows:number) {
   }
   return result;
 }
+export type HoverBadge=BadgeKind|"collapse"|"quickAdd"|"resize"|"task";
 export type BadgeKind = "notes"|"link"|"topicLink"|"attachment";
 function contentArea(node:LayoutNode):Box {
   const px=node.depth===0?24:15,py=node.depth===0?14:9;
@@ -288,9 +289,8 @@ function badgeGlyph(ctx:Context,x:number,y:number,kind:BadgeKind,color:string) {
   ctx.stroke();ctx.restore();
 }
 function drawTopicBadges(ctx:Context,n:LayoutNode,t:Topic|undefined,o:PaintOptions) {
-  // Keep the existing topic-details gate; callouts have their own .26 threshold.
-  if(o.camera.scale<=.20&&!o.selected.has(n.id)&&n.depth!==0)return;
-  const opacity=ctx.globalAlpha*frameOpacity(n)*(o.searchOpacity?.get(n.id)??1);if(opacity<=0)return;
+  if(o.camera.scale<=.26&&!o.selected.has(n.id)&&!o.searchMatches?.has(n.id)&&n.depth!==0)return;
+  const opacity=ctx.globalAlpha*frameOpacity(n)*(o.selected.has(n.id)?1:o.searchOpacity?.get(n.id)??1);if(opacity<=0)return;
   const ink=t?.style?.textColor||n.effectiveText,hovered=o.hover===n.id;
   for(const badge of detailBadges(n,t)){
     const color=badge.kind==="notes"||/^(white|#fff(?:fff)?)$/i.test(ink)?ink:badge.kind==="link"?o.accent:badge.kind==="topicLink"?"#af52de":"#ff9500";
@@ -304,11 +304,12 @@ function drawTopicBadges(ctx:Context,n:LayoutNode,t:Topic|undefined,o:PaintOptio
     badgeGlyph(ctx,badge.x,badge.y,badge.kind,color);ctx.restore();
   }
 }
-function drawTopic(ctx:Context,n:LayoutNode,t:Topic|undefined,defaultFont:string|undefined,o:PaintOptions) {
-  const {x,y,width:w,height:h}=n, selected=o.selected.has(n.id),hovered=o.hover===n.id,drop=o.drop===n.id;
+function drawTopic(ctx:Context,n:PresentedNode,t:Topic|undefined,defaultFont:string|undefined,o:PaintOptions) {
+  const {x,y,width:w,height:h}=n, selected=o.selected.has(n.id),drop=o.drop===n.id;
+  const hover=o.hoverProgress?.get(n.id),hovered=hover?.alpha??Number(o.hover===n.id);
   const scale=o.camera.scale,style=t?.style,plain=/^(none|plain|text|underline|line|bracket)$/.test(n.shape);
   const ink=style?.textColor || n.effectiveText;
-  const opacity=ctx.globalAlpha*frameOpacity(n)*(o.searchOpacity?.get(n.id)??1);if(opacity<=0)return;
+  const opacity=ctx.globalAlpha*frameOpacity(n)*(o.selected.has(n.id)?1:o.searchOpacity?.get(n.id)??1);if(opacity<=0)return;
   ctx.save();ctx.globalAlpha=opacity;topicPath(ctx,n,n.shape);
   if(!plain){
     ctx.save();ctx.globalAlpha=opacity*Math.max(0,Math.min(n.fillOpacity??1,1));
@@ -322,37 +323,39 @@ function drawTopic(ctx:Context,n:LayoutNode,t:Topic|undefined,defaultFont:string
     ctx.globalAlpha=opacity*(underline ? .92 : style?.border ? 1 : n.depth===0 ? .25 : n.depth===1 ? .88 : .58);
     ctx.lineWidth=width;ctx.setLineDash(linePattern(n.borderDash,width));ctx.stroke();ctx.restore();
   }
-  const relationshipTarget=o.relationshipTarget===n.id;
-  if(o.editing!==n.id&&(selected||hovered||drop||relationshipTarget)){
+  const relationshipTarget=o.relationshipTarget===n.id,match=o.searchMatches?.has(n.id);
+  if(o.editing!==n.id&&(selected||hovered||match||drop||relationshipTarget)){
     const pad=selectionRing.outset/scale,b={x:x-pad,y:y-pad,width:w+2*pad,height:h+2*pad};
     const active=selected||drop||relationshipTarget;
-    topicPath(ctx,b,plain?"rounded":n.shape);ctx.strokeStyle=o.accent;
+    topicPath(ctx,b,plain?"rounded":n.shape);ctx.strokeStyle=match?(o.dark?"#ff9f0a":"#ff9500"):o.accent;
     if(relationshipTarget){ctx.globalAlpha=opacity*selectionRing.relationshipFillAlpha;ctx.fillStyle=o.accent;ctx.fill();}
     if(active){ctx.globalAlpha=opacity*selectionRing.haloAlpha;ctx.lineWidth=selectionRing.haloWidth/scale;ctx.stroke();}
-    ctx.globalAlpha=opacity*(active?1:selectionRing.hoverAlpha);
+    ctx.globalAlpha=opacity*(active||match?1:selectionRing.hoverAlpha*hovered);
     ctx.lineWidth=(active?selectionRing.activeWidth:selectionRing.hoverWidth)/scale;ctx.stroke();ctx.globalAlpha=opacity;
-    if(selected && o.resize && scale>=.3){ctx.fillStyle=o.accent;
-      const height=Math.min(h*.52,16/scale),width=4.5/scale;
-      for(const hx of [x-3.5/scale,x+w+3.5/scale]){
-        round(ctx,{x:hx-width/2,y:y+h/2-height/2,width,height},width/2);ctx.fill();
+    if(selected&&o.resize&&o.selected.size===1&&scale>.3){
+      ctx.fillStyle=o.accent;
+      for(const handle of widthHandles(n,scale)){
+        round(ctx,handle,handle.width/2);ctx.fill();
         ctx.strokeStyle=o.paper;ctx.lineWidth=.9/scale;ctx.stroke();
       }
     }
   }
-  if(scale>.20 || selected || n.depth===0) {
-    const font=n.fontSize||14,area=contentArea(n),badges=detailBadges(n,t);
-    const optical="titleWidthScale" in n?n.titleWidthScale:undefined,titleScale=typeof optical==="number"&&Number.isFinite(optical)&&optical>0?optical:1;
-    const badgeWidth=badges.length?badges.length*16+2:0;
-    const image=o.images?.get(n.id),rect=o.imagePreview?.id===n.id?o.imagePreview.rect:placedImage(n,image);
-    if(image&&rect){
-      ctx.drawImage(image,rect.x,rect.y,rect.width,rect.height);
-      if(selected&&o.imageHandles){
-        ctx.save();ctx.strokeStyle=o.accent;ctx.lineWidth=1/scale;ctx.strokeRect(rect.x,rect.y,rect.width,rect.height);
-        const side=7/scale;ctx.fillStyle=o.paper;
-        for(const p of imageCorners(rect)){round(ctx,{x:p.x-side/2,y:p.y-side/2,width:side,height:side},1.5/scale);ctx.fill();ctx.stroke();}
-        ctx.restore();
-      }
+  const details=scale>.26||selected||match||n.depth===0;
+  const image=o.images?.get(n.id),rect=o.imagePreview?.id===n.id?o.imagePreview.rect:placedImage(n,image);
+  if(image&&rect&&o.editing!==n.id&&(details||scale>=.14&&Math.min(rect.width,rect.height)*scale>=16)){
+    ctx.drawImage(image,rect.x,rect.y,rect.width,rect.height);
+    if(selected&&o.imageHandles){
+      ctx.save();ctx.strokeStyle=o.accent;ctx.lineWidth=1/scale;ctx.strokeRect(rect.x,rect.y,rect.width,rect.height);
+      const side=7/scale;ctx.fillStyle=o.paper;
+      for(const p of imageCorners(rect)){round(ctx,{x:p.x-side/2,y:p.y-side/2,width:side,height:side},1.5/scale);ctx.fill();ctx.stroke();}
+      ctx.restore();
     }
+  }
+  if(!details){ctx.restore();return;}
+  {
+    const font=n.fontSize||14,area=contentArea(n),badges=detailBadges(n,t);
+    const optical=n.titleWidthScale,titleScale=typeof optical==="number"&&Number.isFinite(optical)&&optical>0?optical:1;
+    const badgeWidth=badges.length?badges.length*16+2:0;
     const family=(style?.fontName||defaultFont||"").replace(/["\\]/g,"");
     const weights:Record<string,string>={ultralight:"100",thin:"200",light:"300",normal:"400",regular:"400",medium:"500",semibold:"600",bold:"700",heavy:"800",black:"900"};
     const weight=style?.fontWeight && (weights[style.fontWeight.toLowerCase()] || (/^[1-9]00$/.test(style.fontWeight)?style.fontWeight:null)) || (style?.bold===true?"700":style?.bold===false?"400":n.depth===0?"700":n.depth===1?"600":"400");
@@ -451,18 +454,40 @@ function drawTopic(ctx:Context,n:LayoutNode,t:Topic|undefined,defaultFont:string
       ctx.fillStyle=pill.color;ctx.fillText(pill.text,tx+5,ty+7.5);tx+=width+4;
     }
   }
-  if(n.childCount>0 && (hovered||selected||n.collapsed)){
-    const p=collapsePoint(n);
-    round(ctx,collapseHandle(n),7);
-    ctx.fillStyle=o.paper;ctx.fill();ctx.lineWidth=1;ctx.strokeStyle=o.accent;ctx.stroke();
-    if(n.collapsed){ctx.fillStyle=o.accent;ctx.font="600 10px "+systemFont;ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(String(n.childCount),p.x,p.y);}
-    else{ctx.beginPath();ctx.moveTo(p.x-3.5,p.y);ctx.lineTo(p.x+3.5,p.y);ctx.stroke();}
+  const fraction=n.collapseFraction??Number(n.collapsed);
+  if(n.childCount&&(hovered||selected||n.collapsed||fraction>.001)){
+    const box=collapseHandle(n),cx=box.x+box.width/2,cy=box.y+box.height/2;
+    const hot=hover?.collapse??0,filled=fraction>.5;
+    const alpha=opacity*(selected||n.collapsed||fraction>.001?1:hovered);
+    const pulse=n.collapsePulse??0,boost=(1+.08*pulse)*(1+.12*hot);
+    ctx.save();ctx.globalAlpha=alpha;ctx.translate(cx,cy);ctx.rotate(pulse*(n.collapsed ? .055 : -.055));ctx.scale(boost,boost);
+    round(ctx,{...box,x:-box.width/2,y:-box.height/2},box.height/2);
+    ctx.strokeStyle=o.paper;ctx.lineWidth=Math.max(1.5/scale,2.2);ctx.stroke();
+    ctx.fillStyle=filled?n.branchColor:o.paper;ctx.fill();
+    if(hot&&!filled){ctx.fillStyle=o.accent;ctx.globalAlpha=alpha*.12*hot;ctx.fill();ctx.globalAlpha=alpha;}
+    ctx.strokeStyle=filled?n.branchColor:selected||hot>.25?o.accent:o.dark?"#ffffff5c":"#00000047";
+    ctx.lineWidth=Math.max(.75/scale,1.1);ctx.stroke();
+    if(fraction<1){
+      ctx.globalAlpha=alpha*(1-fraction);ctx.strokeStyle=selected||hot>.25?o.accent:o.ink;
+      ctx.beginPath();ctx.moveTo(-3,0);ctx.lineTo(3,0);ctx.stroke();
+    }
+    if(fraction>0){
+      const count=n.descendantCount??n.childCount;
+      ctx.globalAlpha=alpha*fraction;ctx.fillStyle=filled?readableInk(n.branchColor,"#fff"):n.branchColor;
+      ctx.font="600 9.5px "+systemFont;ctx.textAlign="center";ctx.textBaseline="middle";
+      ctx.fillText(count>99?"99+":String(count),0,0);
+    }
+    ctx.restore();
   }
   if(o.quickAdd&&hovered&&o.editing!==n.id&&scale>.35){
-    const box=quickAddRect(n),cx=box.x+box.width/2,cy=box.y+box.height/2,arm=box.width*.26;
-    ctx.beginPath();ctx.arc(cx,cy,box.width/2,0,Math.PI*2);ctx.fillStyle=o.paper;ctx.fill();
-    ctx.strokeStyle=o.accent;ctx.lineWidth=Math.max(.85/scale,1.1);ctx.save();ctx.globalAlpha*=.85;ctx.stroke();ctx.restore();
-    ctx.beginPath();ctx.lineWidth=Math.max(1/scale,1.3);ctx.moveTo(cx-arm,cy);ctx.lineTo(cx+arm,cy);ctx.moveTo(cx,cy-arm);ctx.lineTo(cx,cy+arm);ctx.stroke();
+    const box=quickAddRect(n),arm=box.width*.26,hot=hover?.quickAdd??0,alpha=opacity*hovered;
+    ctx.save();ctx.globalAlpha=alpha;ctx.translate(box.x+box.width/2,box.y+box.height/2);if(hot)ctx.scale(1+.1*hot,1+.1*hot);
+    ctx.beginPath();ctx.arc(0,0,box.width/2,0,Math.PI*2);ctx.fillStyle=o.paper;ctx.fill();
+    if(hot){ctx.fillStyle=o.accent;ctx.globalAlpha=alpha*.16*hot;ctx.fill();}
+    ctx.strokeStyle=o.accent;ctx.lineWidth=Math.max(.85/scale,1.1);ctx.globalAlpha=alpha*(.85+.15*hot);ctx.stroke();
+    ctx.globalAlpha=alpha;ctx.beginPath();ctx.lineWidth=Math.max(1/scale,1.3);
+    ctx.moveTo(-arm,0);ctx.lineTo(arm,0);ctx.moveTo(0,-arm);ctx.lineTo(0,arm);ctx.stroke();
+    ctx.restore();
   }
   ctx.restore();
 }

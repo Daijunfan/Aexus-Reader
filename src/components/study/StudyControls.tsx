@@ -1,17 +1,28 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { MoveUpRight, Square, TextCursorInput } from "lucide-react";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import type { ReaderToolMode, SplitOrientation, StudySet, StudyViewMode } from "../../types/aexus";
 import { api } from "../../api/tauri";
 import { StudyReaderGlyph } from "./StudyReaderGlyph";
 
-export const toolsForReader = [
-  ["hand", <ReaderGlyph kind="hand"/>, "抓手", "Pan"], ["selectText", <StudyReaderGlyph kind="textCursor"/>, "划词摘录", "Text excerpt"],
-  ["rectExcerpt", <StudyReaderGlyph kind="marqueeSelect"/>, "框选摘录", "Rectangle excerpt"], ["lassoExcerpt", <ReaderGlyph kind="lasso"/>, "套索摘录", "Lasso excerpt"],
-  ["extendNote", <StudyReaderGlyph kind="pageNote"/>, "页边笔记", "Page note"], ["pen", <ReaderGlyph kind="pen"/>, "钢笔", "Pen"],
-  ["highlighter", <ReaderGlyph kind="highlighter"/>, "荧光笔", "Highlighter"], ["eraser", <ReaderGlyph kind="eraser"/>, "橡皮擦", "Eraser"],
-  ["ocrBox", <StudyReaderGlyph kind="visionOCR"/>, "框选识别", "Recognize text"]
-] as const satisfies ReadonlyArray<readonly [ReaderToolMode, ReactNode, string, string]>;
+const toolLabels:Record<ReaderToolMode,[ReactNode,string,string]> = {
+  selectText: [<StudyReaderGlyph kind="textCursor"/>, "划词摘录", "Text excerpt"],
+  extendNote: [<StudyReaderGlyph kind="pageNote"/>, "扩展笔记", "Extended note"],
+  rectExcerpt: [<StudyReaderGlyph kind="marqueeSelect"/>, "矩形截图摘录", "Rectangle excerpt"],
+  lassoExcerpt: [<ReaderGlyph kind="lasso"/>, "自由套索摘录", "Lasso excerpt"],
+  ocrBox: [<StudyReaderGlyph kind="visionOCR"/>, "框选离线 OCR", "Offline OCR"],
+  pen: [<ReaderGlyph kind="pen"/>, "钢笔批注", "Pen"],
+  highlighter: [<ReaderGlyph kind="highlighter"/>, "荧光涂抹", "Highlighter"],
+  eraser: [<ReaderGlyph kind="eraser"/>, "橡皮擦", "Eraser"],
+  shapeRect: [<Square/>, "矩形标注", "Rectangle annotation"],
+  shapeArrow: [<MoveUpRight/>, "箭头标注", "Arrow annotation"],
+  textbox: [<TextCursorInput/>, "文本框", "Text box"],
+  hand: [<ReaderGlyph kind="hand"/>, "抓手平移", "Pan"],
+};
+const readerTool = (id:ReaderToolMode) => [id,...toolLabels[id]] as const;
+export const readerMenuTools = (Object.keys(toolLabels) as ReaderToolMode[]).map(readerTool);
+export const toolsForReader = (["hand","selectText","rectExcerpt","lassoExcerpt","extendNote","pen","highlighter","eraser","ocrBox"] as const).map(readerTool);
 export const orientations: [SplitOrientation, string, string, number][] = [
   ["leftMapRightDoc", "左图右文", "Map left", .54], ["leftDocRightMap", "左文右图", "Document left", .46],
   ["topMapBottomDoc", "上图下文", "Map above", .5], ["topDocBottomMap", "上文下图", "Document above", .5]

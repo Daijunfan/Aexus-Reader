@@ -4,11 +4,11 @@ import { useText } from "../../store/i18n";
 export type ShelfColumnSort="name"|"pages"|"progress"|"size"|"updated"|"recent";
 const listDate=new Intl.DateTimeFormat("sv-SE",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
 
-export function ShelfTableHeader({sort,reverse,study,choose}:{sort:string;reverse:boolean;study:boolean;choose:(field:ShelfColumnSort)=>void}) {
+export function ShelfTableHeader({sort,ascending,study,choose}:{sort:string;ascending:boolean;study:boolean;choose:(field:ShelfColumnSort)=>void}) {
   const t=useText();
   function header(label:string,field:ShelfColumnSort,extra="") {
     const active=sort===field || study && field==="updated" && sort==="recent";
-    const Arrow=(field==="name")!==reverse ? ChevronUp : ChevronDown;
+    const Arrow=ascending ? ChevronUp : ChevronDown;
     return <button type="button" className={"al-study-cell "+extra} aria-pressed={active} onClick={()=>choose(field)}>
       {label}{active && <Arrow size={12} aria-hidden="true"/>}</button>;
   }

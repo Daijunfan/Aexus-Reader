@@ -48,3 +48,14 @@ export function clozeHeading(card: Flashcard, parts: ClozePart[], revealed: bool
 export function suppressFrontOnBack(prompt: string, answer: string, cloze: boolean, revealed: boolean): boolean {
   return revealed && !cloze && headingDuplicates(prompt, answer) && headingKey(answer).length > headingKey(prompt).length;
 }
+
+/** Remove whole repeated paragraphs only. A shared prefix or math delimiter is part of the answer. */
+export function answerText(body: string, heading: string, cloze: string, comments: string[]) {
+  const omit = new Set(comments.map(text=>text.trim()));
+  const hasMath = /\$|\\(?:[([\]]|frac|sum|int|begin\{|end\{)/.test(body);
+  if (cloze && !hasMath) for (const line of cloze.split("\n")) omit.add(line.trim());
+  const title = headingKey(heading);
+  return body.split("\n").map(line=>line.trim()).filter(line =>
+    line && !omit.has(line) && (!title || headingKey(line)!==title)
+  ).join(hasMath ? "\n" : "\n\n");
+}

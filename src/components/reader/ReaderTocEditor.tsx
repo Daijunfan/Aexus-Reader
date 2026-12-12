@@ -1,3 +1,4 @@
+import { useActiveReaderRow } from "./readerDisplay";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -73,7 +74,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, standalone
   const active = useMemo(() => activeReaderTocID(toc.items, page, new Set(visible.map(row => row.item.id))), [toc.items, page, visible]);
   const draftKind = draft?.kind, renameID = draft?.kind === "rename" ? draft.id : null;
   useEffect(() => { if (draftKind) input.current?.focus({ preventScroll: true }); }, [draftKind, renameID]);
-  useEffect(() => { if (!editing && !draftKind) list.current?.querySelector('[aria-current="location"]')?.scrollIntoView({ block: "nearest" }); }, [active, editing, draftKind]);
+  useActiveReaderRow(list, editing || draftKind ? null : active ?? null, 0);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);

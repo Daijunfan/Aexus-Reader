@@ -12,7 +12,7 @@ use aexus_core::exporters::{
 use aexus_core::versions::{
     compact_versions as core_compact_versions, delete_version as core_delete_version,
     list_versions as core_list_versions, preview_version_restore,
-    restore_version as core_restore_version, save_study_version, version_storage_stats,
+    current_version_digest, restore_version_if_current, save_document_version, save_study_version, version_storage_stats,
     VersionPreviewDiff, VersionStorageStats,
 };
 use aexus_core::models::{NotebookVersionInfo, StudySet};
@@ -30,20 +30,27 @@ pub async fn list_versions(
 }
 
 #[tauri::command]
+pub async fn version_digest(
+    state: State<'_, AppState>, kind: String, id: String,
+) -> CmdResult<String> {
+    db_work(state, move |db| current_version_digest(db, &kind, &id).map_err(map_err)).await
+}
+
+#[tauri::command]
 pub async fn save_version(
     state: State<'_, AppState>,
-    study_set_id: String,
+    study_set_id: Option<String>,
+    document_id: Option<String>,
     reason: Option<String>,
     note: String,
 ) -> CmdResult<NotebookVersionInfo> {
     db_work(state, move |db| {
-        save_study_version(
-            db,
-            &study_set_id,
-            reason.as_deref().unwrap_or("manual"),
-            &note,
-        )
-        .map_err(map_err)
+        let reason = reason.as_deref().unwrap_or("manual");
+        match (document_id, study_set_id) {
+            (Some(id), None) => save_document_version(db, &id, reason, &note),
+            (None, Some(id)) => save_study_version(db, &id, reason, &note),
+            _ => return Err("请指定一个文档或学习集".into()),
+        }.map_err(map_err)
     }).await
 }
 
@@ -59,8 +66,9 @@ pub async fn preview_version(
 pub async fn restore_version(
     state: State<'_, AppState>,
     version_id: String,
+    current_digest: Option<String>,
 ) -> CmdResult<NotebookVersionInfo> {
-    db_work(state, move |db| core_restore_version(db, &version_id).map_err(map_err)).await
+    db_work(state, move |db| restore_version_if_current(db, &version_id, current_digest.as_deref()).map_err(map_err)).await
 }
 
 #[tauri::command]

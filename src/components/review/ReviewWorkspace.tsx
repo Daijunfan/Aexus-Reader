@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { Check, MessageSquare, Network, PenLine, Star, X } from "lucide-react";
+import { Check, Network, X } from "lucide-react";
 import { StudyCardGlyph } from "../study/StudyCardGlyph";
+import { LibraryGlyph } from "../library/LibraryGlyph";
+import { ReaderGlyph } from "../common/ReaderGlyph";
+import { MiddleEllipsis } from "../common/MiddleEllipsis";
+import { ReviewPaper } from "./ReviewPaper";
+import { ReviewQueue } from "./ReviewQueue";
 import { ReviewClozeFlow } from "./ReviewClozeFlow";
 import { ReviewToolbarGlyph } from "./ReviewToolbarGlyph";
 import { api, flashcardChanges, flashcardEditSnapshot } from "../../api/tauri";
@@ -14,8 +19,8 @@ import { HIGHLIGHT_PALETTE, type Flashcard, type ReviewLog } from "../../types/a
 import { isDarkTheme } from "../../types/themePresets";
 import { RichText, splitClozes, cardClozes, useResource, type ClozePart } from "./ReviewContent";
 import { ReviewRetentionSelect } from "../common/ReviewRetentionSelect";
-import { clozeHeading, frontPrompt, suppressFrontOnBack } from "./ReviewPrompt";
-import { Editor, Panel, Scratch, Stats } from "./ReviewPanels";
+import { answerText, clozeHeading, frontPrompt, suppressFrontOnBack } from "./ReviewPrompt";
+import { averageRecall, Editor, Panel, Scratch, Stats } from "./ReviewPanels";
 import type { ScratchSession } from "./ReviewScratch";
 import type { ReviewPanelAnchor } from "./ReviewPanelHost";
 import { saveStudyAs } from "../../api/studyExport";
@@ -32,7 +37,7 @@ import { languageKey, rateFor, reviewSpeechLanguages, reviewSpeechRates, speedKe
 import type { DeckHomeAction, DeckTarget } from "./ReviewDeckHome";
 import "./review.css";
 
-type Pane = DeckAction | "deck" | "sort" | "filter" | "more" | "settings" | "stats" | "export" | "edit" | "scratch" | "note" | "speech" | null;
+type Pane = DeckAction | "deck" | "sort" | "filter" | "settings" | "stats" | "export" | "edit" | "speech" | null;
 
 type RevealMode = "step" | "all" | "group";
 
@@ -52,9 +57,9 @@ function clozeColors(index: number, dark: boolean): CSSProperties & Record<`--rv
 
 const panelAnchors:Partial<Record<NonNullable<Pane>,string>>={
   deck:".rv-deck",newCard:".rv-chrome",generate:".rv-chrome",
-  settings:'[data-review-anchor="settings"]',more:'[data-review-anchor="settings"]',
+  settings:'[data-review-anchor="settings"]',
   filter:'[data-review-anchor="filter"]',stats:'[data-review-anchor="stats"]',
-  sort:".rv-sort",speech:"#review\\.speech\\.settings",scratch:'[data-review-anchor="scratch"]',
+  sort:".rv-sort",speech:"#review\\.speech\\.settings",
 };
 const reviewSurfaces: Partial<Record<PresentationRequest["surface"], NonNullable<Pane>>> = {
   "review-settings": "settings", "review-statistics": "stats", "review-export": "export", "card-editor": "edit",
@@ -84,7 +89,8 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const [queueOpen, setQueueOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [perspective, setPerspective] = useState<Perspective>("card");
-  const [imageRevealed, setImageRevealed] = useState<Record<string, boolean>>({});
+  const [scratchOpen, setScratchOpen] = useState(false);
+  const [imageRevealed, setImageRevealed] = useState(false);
 
   const [branch,setBranch]=useState<ReviewBranch|null>(null);
   const [pane, setPane] = useState<Pane>(null);
@@ -96,8 +102,6 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const [incorrect,setIncorrect]=useState<Set<string>>(()=>new Set());
   const patch=(values:Partial<ReviewOptions>)=>setOptions(previous=>({...previous,...values}));
   const {search,starredOnly:stars,tag,sort}=opt;
-  const setSearch=(value:string)=>patch({search:value});
-  const setTag=(value:string)=>patch({tag:value});
   const setSort=(value:Order)=>patch({sort:value});
   const [mode,setMode]=useState("");
   const activeFilterCount=[opt.dueOnly,opt.rating!==0,stars,!!tag,!!opt.documentID,opt.colorIndex>=0,!!mode].filter(Boolean).length;
@@ -106,9 +110,9 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const setCram=(value:boolean)=>patch({tab:value?"cramAllStage":"dueStage"});
   const [asOf, setAsOf] = useState(Date.now);
   const [seed, setSeed] = useState(() => Math.random());
-  const [reveal, setReveal] = useState<{ id: string; ids: number[]; back: boolean; group?: number } | null>(null);
+  const [reveal, setReveal] = useState<{ id: string; ids: number[]; back: boolean; group?: number; flip?:boolean } | null>(null);
   const [notes, setNotes] = useState<Record<string,string[]>>({});
-  const [note, setNote] = useState("");
+  const [addingNote, setAddingNote] = useState(false);
   const [working, setWorking] = useState(false);
   const [problem, setProblem] = useState("");
   const [pendingRequest, setPendingRequest] = useState<PresentationRequest | null>(null);
@@ -128,13 +132,14 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const revealMode = useAexusStore(s => s.settings["review.cloze-mode"] || "step") as RevealMode;
   const set = studySets.find(s => s.id === studyId && !s.isTrashed);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  const ratings=useMemo(()=>latestRatings(logs),[logs]);
+  const ratings=useMemo(()=>opt.rating ? latestRatings(logs) : new Map<string,ReviewLog>(),[logs,!!opt.rating]);
   const documentTitles=useMemo(()=>new Map(documents.map(document=>[document.id,document.title])),[documents]);
   const scoped=useMemo(()=>branch?all?.filter(branch.includes)??[]:all??[],[all,branch]);
   const filtered=useMemo(()=>filterReviewCards(scoped,opt,mode,asOf,seed,ratings,documentTitles),[scoped,opt,mode,asOf,seed,ratings,documentTitles]);
   const doneIDs=useMemo(()=>new Set(cramDone),[cramDone]);
   const left=useMemo(()=>studyQueue(filtered,opt.tab,doneIDs,incorrect,asOf),[filtered,opt.tab,doneIDs,incorrect,asOf]);
-  const card = left.find(c => c.id === focus) ?? left[0];
+  const selectedIndex = useMemo(()=>focus ? Math.max(0,left.findIndex(c=>c.id===focus)) : 0,[focus,left]);
+  const card = left[selectedIndex];
   // Refresh once at the next local deadline, even when the last card was rated Again.
   // Preserve the frontmost card while newly due cards enter the selected sort order.
   const deadline=useMemo(()=>{
@@ -174,7 +179,13 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     const resolve=()=>reviewRoot.current?.querySelector<HTMLElement>(selector)??null;
     return pane==="filter"?{resolve}:{resolve,edge:"bottom"};
   },[pane,editedCardID,opt.tab]);
-  const currentIndex = card ? reviewed + left.indexOf(card) + 1 : reviewed;
+  const currentIndex = card ? reviewed + selectedIndex + 1 : reviewed;
+  const completed = !card && !!all && (reviewed > 0 || filtered.length > 0);
+  const completedCount = Math.max(reviewed, filtered.length);
+  const missed = !card ? filtered.filter(c=>incorrect.has(c.id)).length : 0;
+  const emptyFilter = !filtered.length && !!(activeFilterCount || search.trim()) && scoped.some(c=>!opt.deckName || c.deckName===opt.deckName);
+  const recall = useMemo(()=>completed && reviewed ? averageRecall(opt.deckName ? scoped.filter(c=>c.deckName===opt.deckName) : scoped,asOf) : 0,
+    [completed,reviewed,scoped,opt.deckName,asOf]);
   const tokens = useMemo(() => card ? cardClozes(card) : [],[card]);
   const plainFront = tokens.map(token => token.text).join("").trim();
   const rawAnswer = useMemo(() => splitClozes(card?.backContent ?? "").map(p => p.text).join("").trim(),[card?.backContent]);
@@ -189,11 +200,11 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const prompt = card ? frontPrompt(card) : "";
   const heading = card && hasCloze ? clozeHeading(card, tokens, flipped) : "";
   const hideFront = suppressFrontOnBack(prompt, rawAnswer, hasCloze, flipped);
-  const answer = !hideFront && plainFront && rawAnswer.startsWith(plainFront) ? rawAnswer.slice(plainFront.length).trimStart() : rawAnswer;
   const sourceDocument = documents.find(document => document.id === card?.documentID);
   const shown = (p: ClozePart) => p.group === undefined || flipped || (revealMode === "group" && p.group !== activeGroup) || !!revealed?.ids.includes(p.index);
   function toggleBlank(index: number) {
     if (!card || inFlight.current) return;
+    if (flipped) setAddingNote(false);
     const current = flipped ? targets.map(p => p.index) : revealed?.ids ?? [];
     const group = targets.find(p => p.index === index)?.group;
     const siblings = targets.filter(p => p.group === group).map(p => p.index);
@@ -208,26 +219,11 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     ? t("揭示下一处 ("+(groups.length-remainingGroups+1)+"/"+groups.length+")","Reveal next ("+(groups.length-remainingGroups+1)+"/"+groups.length+")")
     : t("显示答案","Show answer");
   const revealHelp = progressive ? t("逐项揭示下一处挖空 (Space)","Reveal the next blank (Space)") : t("翻转卡片查看答案 (Space)","Flip to show the answer (Space)");
-  const [flipMotion, setFlipMotion] = useState<"" | "out-back" | "in-back" | "out-front" | "in-front" | "settled">("");
-  const flipTimer = useRef<number>(0);
-  useEffect(() => () => { window.clearTimeout(flipTimer.current); }, []);
   function flipCard() {
     if (!card || inFlight.current) return;
     speech.stop();
-    const goingToBack = !flipped;
-    const applyFlip = () => {
-      if (!goingToBack) setImageRevealed({});
-      setReveal({ id:card.id, group:activeGroup, ids:goingToBack ? blanks.map(p=>p.index) : [], back:goingToBack });
-    };
-    const reduced = typeof window !== "undefined" && (useAexusStore.getState().headlessHost || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-    if (reduced) { applyFlip(); return; }
-    window.clearTimeout(flipTimer.current);
-    setFlipMotion(goingToBack ? "out-back" : "out-front");
-    flipTimer.current = window.setTimeout(() => {
-      applyFlip();
-      setFlipMotion(goingToBack ? "in-back" : "in-front");
-      flipTimer.current = window.setTimeout(() => setFlipMotion("settled"), 190);
-    }, 150);
+    if (flipped) { setImageRevealed(false); setAddingNote(false); }
+    setReveal({ id:card.id, group:activeGroup, ids:flipped ? [] : blanks.map(p=>p.index), back:!flipped, flip:true });
   }
   function advance() {
     if (!card || inFlight.current) return;
@@ -249,17 +245,32 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     clozeText: plainFront, hasCloze: blanks.length > 0, t, error: showError,
     reveal: () => { if (card) setReveal({id:card.id, group:activeGroup, ids:targets.map(p=>p.index), back:true}); },
   });
-  useEffect(() => { presented.current = Date.now(); setImageRevealed({}); window.clearTimeout(flipTimer.current); setFlipMotion(""); }, [card?.id]);
+  useEffect(() => {
+    presented.current = Date.now();
+    setImageRevealed(false);
+    setAddingNote(false);
+    setReveal(old => old && old.id !== card?.id ? null : old);
+  }, [card?.id]);
+  useEffect(() => { if (!speechStage) setScratchOpen(false); }, [speechStage]);
   const resources=useMemo(()=>createReviewResources(card?.studySetID ?? ""),[card?.studySetID,dbPath,resourceRevision]);
   const sourceImage=useResource(useMemo(()=>{
     const id=card?.sourceExcerptID;
-    return id && !card?.imagePath && speechStage ? () => resources.image(id) : null;
-  },[card?.sourceExcerptID,card?.imagePath,speechStage,resources]));
+    return id && !card?.imagePath && (speechStage || opt.tab==="cardBrowser") ? () => resources.image(id) : null;
+  },[card?.sourceExcerptID,card?.imagePath,speechStage,opt.tab,resources]));
+  const imgPath = card?.imagePath || sourceImage?.data;
+  const image = imgPath && "__TAURI_INTERNALS__" in window ? convertFileSrc(imgPath) : imgPath;
+  const sourceComments=useResource(useMemo(()=>{
+    const id=card?.sourceNodeID;
+    return id && speechStage && flipped ? () => resources.comments(id,t) : null;
+  },[card?.sourceNodeID,speechStage,flipped,resources,t]));
+  const answer = useMemo(()=>flipped ? answerText(rawAnswer, hideFront ? "" : prompt, hasCloze ? plainFront : "",
+    sourceComments?.data?.map(c=>c.content) ?? []) : "",[flipped,rawAnswer,hideFront,prompt,hasCloze,plainFront,sourceComments]);
   useEffect(() => { if (resourceRevision) void speech.refresh(); }, [resourceRevision]);
   useEffect(() => { if (pane === "speech") void speech.refresh(); }, [pane]);
   async function rate(grade: number) {
-    if (!card || (!cram && !preview?.data) || inFlight.current) return;
-    if (!flipped) { setReveal({ id:card.id, group:activeGroup, ids:targets.map(p=>p.index), back:true }); return; }
+    if (!card || inFlight.current) return;
+    if (!flipped) { flipCard(); return; }
+    if (!cram && !preview?.data) return;
     // P0-7: Cram / Incorrect practice sessions MUST NOT mutate formal FSRS/SM-2 schedule or review logs.
     if (cram) {
       // Match Swift ReviewStudioActions.swift:669: only rating Easy (4) clears from missed set.
@@ -269,10 +280,9 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       }
       setReviewed(count=>count+1);
       setReveal(null);
-      setImageRevealed({});
+      setImageRevealed(false);
       // Match Swift ReviewStudioActions.swift:639-640: pick first remaining card excluding current card.
-      const nextQueue = left.filter(c => c.id !== card.id);
-      setFocus(nextQueue[0]?.id ?? left[0]?.id ?? "");
+      setFocus(left.find(c => c.id !== card.id)?.id ?? left[0]?.id ?? "");
       return;
     }
     if (!lock()) return;
@@ -284,9 +294,23 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       setUndo(prev => [...prev,{ id: card.id, logId: result.reviewLog.id, wasIncorrect:incorrect.has(card.id) }]);
       setIncorrect(old=>{const next=new Set(old);if(grade<=2)next.add(card.id);else if(grade===4)next.delete(card.id);return next;});
       setReviewed(count=>count+1);
-      setAsOf(Date.now()); setReveal(null); setImageRevealed({});
+      setAsOf(Date.now()); setReveal(null); setImageRevealed(false);
       setFocus(left.find(c=>c.id!==card.id)?.id ?? "");
     } catch (e) { showError(e); } finally { unlock(); }
+  }
+  async function postpone() {
+    if (!card || !lock()) return;
+    try {
+      const updated = await api.setFlashcardDueDate(card.id, Date.now() + 86400000);
+      if (!alive.current) return;
+      setAll(old => old?.map(c => c.id === card.id ? updated : c) ?? []);
+      setUndo(prev => prev.filter(item => item.id !== card.id));
+      setCramDone(prev => [...prev, card.id]);
+      setAsOf(Date.now());
+      setReveal(null);
+      setFocus(left.find(c => c.id !== card.id)?.id ?? "");
+      showToast(t("已推迟该卡片至明日复习", "Postponed to tomorrow"));
+    } catch (error) { showError(error); } finally { unlock(); }
   }
   async function undoRating() {
     const last = undo.at(-1);
@@ -299,7 +323,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       setIncorrect(old=>{const next=new Set(old);if(last.wasIncorrect)next.add(last.id);else next.delete(last.id);return next;});
       setReviewed(count=>Math.max(0,count-1)); setAsOf(Date.now());
       setUndo(prev => prev.slice(0,-1));
-      setFocus(restored.id); setReveal({ id: restored.id, ids:[], back:true });
+      setFocus(restored.id); setReveal(null);
       showToast(t("已撤销评分","Rating undone"));
     } catch(e) { showError(e); } finally { unlock(); }
   }
@@ -322,6 +346,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
         bumpEditRevision(value=>value+1);
       }
       if (alive.current && close) setPane(null);
+      else if (alive.current && changes.isStarred !== undefined) showToast(draft.isStarred ? t("已加入星标重点卡片","Card starred") : t("已取消星标重点","Star removed"));
     } catch(error) {showError(error);await reloadEditBase();} finally {unlock();}
   }
   async function deleteCard(original:Flashcard) {
@@ -446,11 +471,21 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   useEffect(() => {
     const listener = (e: KeyboardEvent) => {
       if (!["dueStage","cramAllStage","incorrect"].includes(opt.tab) || working || pane || showOmniSearch || showShortcuts || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat) return;
-      if (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable=true],[role=dialog],[role=menu]")) return;
       if (document.querySelector('[aria-modal="true"],[role="menu"]')) return;
+      if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        if (addingNote) setAddingNote(false);
+        else if (scratchOpen) setScratchOpen(false);
+        else if (contextOpen) setContextOpen(false);
+        else if (queueOpen) setQueueOpen(false);
+        else return;
+        e.preventDefault();
+        stage.current?.focus({preventScroll:true});
+        return;
+      }
+      if (addingNote || (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable=true],[role=dialog],[role=menu]"))) return;
       if (!card || e.altKey || e.shiftKey) return;
       const letter=e.key.toLowerCase(),modifier=e.ctrlKey||e.metaKey;
-      if ((!modifier&&letter==="m"&&card.sourceNodeID) || (!modifier&&letter==="s" || modifier&&letter==="l")&&
+      if ((!modifier&&letter==="m"&&card.sourceNodeID) || (!modifier&&(letter==="o"||letter==="s") || modifier&&letter==="l")&&
         (card.documentID||card.sourceExcerptID||card.sourceNodeID)) {
         const host=reviewRoot.current;
         if(!host)return;
@@ -462,14 +497,20 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       if (modifier) return;
       const focusedControl = e.target instanceof Element && e.target.closest("button,a,[role=button],[tabindex]:not([tabindex='-1']):not(.rv-paper)");
       if (/^[1-4]$/.test(e.key)) { e.preventDefault(); void rate(Number(e.key)); }
+      else if (e.key === "Enter" && !focusedControl && !flipped) { e.preventDefault(); flipCard(); }
+      else if (letter === "c") { e.preventDefault(); toggleContext(); }
+      else if (letter === "b") { e.preventDefault(); void postpone(); }
       else if (e.code === "Space" && !focusedControl) { e.preventDefault(); advance(); }
       else if (e.key === "Tab" && !focusedControl && !flipped && hasCloze) {
         if (nextBlank) { e.preventDefault(); toggleBlank(nextBlank.index); }
       }
-      else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      else if (["ArrowLeft","ArrowRight","[","]"].includes(e.key)) {
         e.preventDefault();
-        const delta=e.key==="ArrowLeft"?-1:1;
-        setFocus(left[(left.indexOf(card)+delta+left.length)%left.length].id);
+        const delta=e.key==="ArrowLeft"||e.key==="["?-1:1;
+        setFocus(left[(selectedIndex+delta+left.length)%left.length].id);
+        setReveal(null);
+        setImageRevealed(false);
+        presented.current=Date.now();
         stage.current?.focus({preventScroll:true});
       }
       else if (e.key.toLowerCase() === "e") { setEditTarget(null); setPane("edit"); }
@@ -483,7 +524,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
         if(format) {setExportDefault(format);setPane("export");} return;
       }
       if (command==="review.sync_current" && set && !pane) {void syncScope();return;}
-      if (command === "review.undo_rating" && !cram && undo.length && !working && !pane && !showOmniSearch && !showShortcuts && !hasInputFocus()) void undoRating();
+      if (command === "review.undo_rating" && !scratchOpen && !addingNote && !cram && undo.length && !working && !pane && !showOmniSearch && !showShortcuts && !hasInputFocus()) void undoRating();
     };
     window.addEventListener("aexus-menu-action",onMenu);
     window.addEventListener("keydown",listener);
@@ -513,7 +554,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       }
       setBranch(null);setOptions(next);setSeed(random);
       if(resetCram)setCramDone([]);
-      if(searchSelection){setMode("");setQueueFilter("all");setReviewed(0);setContextOpen(false);}
+      if(searchSelection){setMode("");setReviewed(0);setContextOpen(false);}
       setFocus(selected?.id??"");
       if(intent.back!==undefined||intent.cardID||!selected) {
         const ids=selected&&intent.back?cardClozes(selected).filter(p=>p.group!==undefined).map(p=>p.index):[];
@@ -594,10 +635,14 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     } catch (error) { showError(error); } finally { unlock(); }
   }
 
-  const names = {generate:t("添加卡片到复习卡片组","Generate review cards"),newCard:t("新建复习卡片","New review card"),rename:t("重命名复习卡片组","Rename review deck"), deck:t("选择复习卡片组","Choose review deck"),sort:t("队列排序","Queue order"),filter:t("筛选卡片","Filter cards"),more:t("复习选项","Review options"),settings:t("复习设置","Review settings"),stats:t("复习统计","Review statistics"),export:t("导出卡片","Export cards"),edit:t("编辑卡片","Edit card"),scratch:t("草稿纸","Scratchpad"),note:t("复习批注","Session comment"),speech:t("朗读设置","Speech settings") };
+  const names = {generate:t("添加卡片到复习卡片组","Generate review cards"),newCard:t("新建复习卡片","New review card"),rename:t("重命名复习卡片组","Rename review deck"), deck:t("选择复习卡片组","Choose review deck"),sort:t("队列排序","Queue order"),filter:t("筛选卡片","Filter cards"),settings:t("复习设置","Review settings"),stats:t("复习统计","Review statistics"),export:t("导出卡片","Export cards"),edit:t("编辑卡片","Edit card"),speech:t("朗读设置","Speech settings") };
   const perspectives = { card:t("卡片","Card"),map:t("脑图","Map"),document:t("文档","Document"),dual:t("双栏","Both") };
   const hasBook=!!(card?.documentID||card?.sourceExcerptID);
   const available={card:true,map:!!card?.sourceNodeID,document:hasBook,dual:!!card?.sourceNodeID&&hasBook};
+  function toggleContext() {
+    if (!contextOpen) setQueueOpen(false);
+    setContextOpen(!contextOpen);
+  }
   const chooseContext=(key:Perspective)=>{
     setPerspective(key);
     setContextOpen(key!=="card");
@@ -610,15 +655,8 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     setBranch(value);
   };
   const sorts: Record<Order,string> = { due:t("到期时间","Due date"),new:t("最新创建","Newest"),title:t("标题","Title"),page:t("原文位置","Source position"),difficulty:t("难度","Difficulty"),random:t("随机","Shuffle") };
-  const settingRow=(id:string,label:string,onClick:()=>void,checked?:boolean,disabled=false)=><button type="button" key={id} className="rv-row" data-review-setting={id} disabled={disabled||working} aria-pressed={checked} onClick={onClick}><span className="rv-setting-indicator" aria-hidden="true">{checked && <Check size={10.5}/>}</span>{label}</button>;
+  const settingRow=(id:string,label:string,onClick:()=>void,checked?:boolean,disabled=false)=><button type="button" key={id} className="rv-row" data-review-setting={id} title={id==="new" ? names.newCard : undefined} disabled={disabled||working} aria-pressed={checked} onClick={onClick}><span className="rv-setting-indicator" aria-hidden="true">{checked && <Check size={10.5}/>}</span>{label}</button>;
   const sortRows=(["new","due","page","title","random","difficulty"] as const).map(key=>settingRow("sort."+key,sorts[key],()=>{setSort(key);if(key==="random")setSeed(Math.random());setPane(null);},key===sort));
-  const [queueFilter, setQueueFilter] = useState<"all" | "cloze" | "qa" | "starred">("all");
-  const visibleQueue = useMemo(() => left.filter(item => {
-    if (queueFilter === "cloze") return cardClozes(item).some(p => p.group !== undefined);
-    if (queueFilter === "qa") return !cardClozes(item).some(p => p.group !== undefined);
-    if (queueFilter === "starred") return item.isStarred;
-    return true;
-  }), [left, queueFilter]);
   function openCardContextMenu(event: React.MouseEvent) {
     if (!card || working) return;
     event.preventDefault();
@@ -627,21 +665,21 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       { kind: "item", id: "flip", label: flipped ? t("翻回正面", "Return to front") : t("显示答案", "Show answer"), accelerator: "Space", enabled: true },
       { kind: "item", id: "star", label: card.isStarred ? t("取消标记重点", "Remove star") : t("标记重点", "Star card"), enabled: true },
       { kind: "item", id: "edit", label: t("编辑卡片…", "Edit card…"), enabled: true },
-      { kind: "item", id: "comment", label: t("添加本轮批注…", "Add session comment…"), enabled: true },
+      { kind: "item", id: "comment", label: t("添加本轮批注…", "Add session comment…"), enabled: flipped },
       { kind: "separator" },
       ...(speech.supported ? [{ kind: "item" as const, id: "speech", label: speech.phase === "off" ? t("朗读卡片", "Read card aloud") : t("停止朗读", "Stop reading"), enabled: true }] : []),
       { kind: "item", id: "source", label: contextOpen ? t("收起来源对照", "Hide source context") : t("查看来源对照", "Show source context"), enabled: available.document || available.map },
       ...(available.document ? [{ kind: "item" as const, id: "open-doc", label: t("查看原文", "Open Source Document"), enabled: true }] : []),
       ...(available.map ? [{ kind: "item" as const, id: "open-map", label: t("在脑图中定位", "Locate in Mind Map"), enabled: true }] : []),
       { kind: "separator" },
-      { kind: "item", id: "postpone", label: t("推迟至明日", "Postpone to Tomorrow"), enabled: !cram },
+      { kind: "item", id: "postpone", label: t("推迟至明日", "Postpone to Tomorrow"), enabled: true },
       ...( !cram && undo.length > 0 ? [{ kind: "separator" as const }, { kind: "item" as const, id: "undo", label: t("撤销上次评分", "Undo last rating"), accelerator: "⌘Z", enabled: true }] : []),
     ]).then(result => {
       if (!result.handled || !result.selectedId) return;
       if (result.selectedId === "flip") flipCard();
       else if (result.selectedId === "star") void saveFields(card, { ...card, isStarred: !card.isStarred }, false);
       else if (result.selectedId === "edit") { setEditTarget(null); setPane("edit"); }
-      else if (result.selectedId === "comment") { setNote(""); setPane("note"); }
+      else if (result.selectedId === "comment") { setScratchOpen(false); setAddingNote(true); }
       else if (result.selectedId === "speech") speech.toggle();
       else if (result.selectedId === "source") {
         if (contextOpen) setContextOpen(false);
@@ -652,32 +690,26 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
           const owns = () => reviewRoot.current === host && host.isConnected && host.querySelector<HTMLElement>(".rv-paper")?.dataset.cardId === card.id;
           void (result.selectedId==="open-doc"?openReviewSource:openReviewMapNode)(card, owns, t);
         }
-      } else if (result.selectedId === "postpone") {
-        const tomorrow = Date.now() + 86400000;
-        void api.setFlashcardDueDate(card.id, tomorrow).then(updated => {
-          setAll(old => old?.map(c => c.id === card.id ? updated : c) ?? []);
-          setUndo(prev => prev.filter(item => item.id !== card.id));
-          setCramDone(prev => [...prev, card.id]);
-          setAsOf(Date.now());
-          setReveal(null);
-          showToast(t("已推迟至明日", "Postponed to tomorrow"));
-        }).catch(showError);
-      } else if (result.selectedId === "undo") void undoRating();
+      } else if (result.selectedId === "postpone") void postpone();
+      else if (result.selectedId === "undo") void undoRating();
     });
   }
-  const title = opt.deckName || set?.title || (studyId ? card?.deckName : t("全部学习集","All study sets"));
+  const completionTitle = emptyFilter ? t("没有符合筛选的卡片","No matching cards")
+    : !filtered.length ? t("复习卡片组是空的","This deck is empty")
+    : opt.tab==="incorrect" ? t("错题演练已完成","Mistakes practice complete")
+    : cram ? t("本轮演练已完成","Practice complete") : t("今日待复习卡片已完成","All due cards reviewed");
+  const title = opt.deckName || set?.title || card?.deckName || t("复习","Review");
   const deckRows = useMemo(()=>pane==="deck" ? reviewDeckTotals(all ?? [], Date.now()).filter(([name])=>name.trim()) : [], [all,pane]);
-  const noteKey = card?.id ?? "";
-  return <main ref={reviewRoot} className="rv-workspace" data-headless={useAexusStore.getState().headlessHost ? "true" : undefined} data-can-undo-rating={!cram && undo.length > 0 && !working && !pane} data-review-deck-id={studyId??""} data-review-read={stamp} data-review-state={JSON.stringify(actualReview)}>
-    <header className="rv-chrome" tabIndex={-1}><div className="rv-titlebar" data-tauri-drag-region>{alternative?t("复习工作区","Review workspace"):t("复习","Review")+" · "+currentIndex+" / "+(reviewed+left.length)}</div>
-      <div className="rv-tools" data-tauri-drag-region><div><button className="rv-back" onClick={() => setRoute({kind:"library",section:"review"})}><ReviewToolbarGlyph kind="back"/>{t("复习","Review")}</button>
+  return <main ref={reviewRoot} className="rv-workspace" data-headless={useAexusStore.getState().headlessHost ? "true" : undefined} data-can-undo-rating={!cram && undo.length > 0 && !working && !pane && !scratchOpen && !addingNote} data-review-deck-id={studyId??""} data-review-read={stamp} data-review-state={JSON.stringify(actualReview)}>
+    <header className="rv-chrome" tabIndex={-1}><div className="rv-titlebar" data-tauri-drag-region>{alternative?t("复习工作区","Review workspace"):completed?t("已完成 ","Completed ")+completedCount+" / "+completedCount:t("复习","Review")+" · "+currentIndex+" / "+(reviewed+left.length)}</div>
+      <div className="rv-tools" data-tauri-drag-region><div><button className="rv-back" title={t("返回复习主库","Back to review library")} onClick={() => setRoute({kind:"library",section:"review"})}><ReviewToolbarGlyph kind="back"/>{t("复习","Review")}</button>
       {alternative?<button onClick={()=>patch({tab:"dueStage"})}>{t("继续复习","Continue review")}</button>:<button className="rv-queue-trigger" title={t("复习队列","Review queue")} aria-pressed={queueOpen} onClick={() => { if (!queueOpen) setContextOpen(false); setQueueOpen(!queueOpen); }}><ReviewToolbarGlyph kind="queue"/></button>}
       {branch && <button type="button" className="rv-branch" title={branch.title} disabled={working}
         aria-label={t("取消分支筛选","Clear branch filter")} onClick={()=>changeBranch(null)}>
         <Network size={12}/><span>{branch.title}</span><X size={10}/>
       </button>}
       </div>
-      <button className="rv-deck" disabled={working} aria-haspopup="dialog" aria-expanded={pane==="deck"} onClick={() => setPane("deck")}><span>{title}</span><StudyCardGlyph kind="chevronDown" size={9} lineWidth={1.45}/></button>
+      <button className="rv-deck" disabled={working} aria-haspopup="dialog" aria-expanded={pane==="deck"} onClick={() => setPane("deck")}><MiddleEllipsis text={title}/><StudyCardGlyph kind="chevronDown" size={9} lineWidth={1.45}/></button>
       <div className="rv-actions">
         {!cram && undo.length > 0 && <button disabled={working} title={t("撤销评分","Undo rating") + (platform === "macos" ? " (⌘Z)" : " (Ctrl+Z)")} onClick={undoRating}><ReviewToolbarGlyph kind="undo"/></button>}
         {!alternative && <>
@@ -694,8 +726,9 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
           aria-pressed={pane==="filter" || activeFilterCount>0} onClick={() => setPane(pane==="filter" ? null : "filter")}><ReviewToolbarGlyph kind="filter"/>{activeFilterCount>0 && <span className="rv-filter-count" aria-hidden="true">{activeFilterCount}</span>}</button>
         <button data-review-flip title={flipped?t("翻回正面 (Space)","Return to front (Space)"):t("显示答案 (Space)","Show answer (Space)")}
           aria-label={t("翻转卡片","Flip card")} aria-pressed={flipped} disabled={!card || working} onClick={flipCard}><ReviewToolbarGlyph kind="flip"/></button>
-        <button title={names.scratch} data-review-anchor="scratch" onClick={() => setPane("scratch")}><ReviewToolbarGlyph kind="pencil"/></button>
-        <button title={t("来源对照","Source context")} aria-pressed={contextOpen} onClick={() => { if (!contextOpen) setQueueOpen(false); setContextOpen(!contextOpen); }}><StudyCardGlyph kind="mindMapTree" size={17}/></button>
+        <button title={t("手写草稿演练","Scratchpad")} data-review-anchor="scratch" aria-pressed={scratchOpen} disabled={!card}
+          onClick={()=>{setAddingNote(false);setScratchOpen(!scratchOpen);}}><ReviewToolbarGlyph kind="pencil"/></button>
+        <button title={t("查看原卡片、脑图与文档上下文 (C)","Source context (C)")} aria-pressed={contextOpen} disabled={!card} onClick={toggleContext}><StudyCardGlyph kind="mindMapTree" size={17}/></button>
         </>}<button title={names.stats} data-review-anchor="stats" aria-haspopup="dialog" aria-expanded={pane==="stats"} onClick={() => setPane("stats")}><ReviewToolbarGlyph kind="stats"/></button>
         <button title={names.settings} data-review-anchor="settings" aria-haspopup="dialog" aria-expanded={pane==="settings"} onClick={() => setPane(pane==="settings" ? null : "settings")}><StudyCardGlyph kind="ellipsis" size={17}/></button>
       </div></div>
@@ -705,31 +738,13 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
         ))}
       </div>}</header>
     {problem && <div className="rv-error" role="alert">{problem}<button onClick={() => setProblem("")}>×</button></div>}
-    <div className="rv-body">{!alternative && queueOpen && <aside className="rv-queue"><strong>{t("复习队列","Review queue")} · {visibleQueue.length}</strong><input aria-label={t("搜索卡片","Find cards")} placeholder={t("搜索卡片","Find cards")} value={search} onChange={e => setSearch(e.target.value)}/>
-      <div className="rv-queue-chips" role="group" aria-label={t("快捷筛选","Quick filter")}>
-        {([["all","全部","All"],["cloze","挖空","Cloze"],["qa","问答","Q&A"],["starred","重点","Starred"]] as const).map(([key, zh, en]) =>
-          <button key={key} type="button" aria-pressed={queueFilter === key} onClick={() => setQueueFilter(key)}>{t(zh, en)}</button>)}
-      </div>
-      {visibleQueue.map((c,i) => {
-        const swatch = HIGHLIGHT_PALETTE[c.colorIndex] ?? HIGHLIGHT_PALETTE[0];
-        const stateKind = c.state === 0 ? "new" : c.state === 2 ? "review" : "learning";
-        const stateLabel = c.state === 0 ? t("新卡","New") : c.state === 2 ? t("复习","Review") : t("学习中","Learning");
-        return <button key={c.id} className="rv-queue-item" disabled={working} aria-pressed={c.id===card?.id} onClick={() => setFocus(c.id)}>
-          <i className="rv-queue-dot" style={{ background: swatch.base }} aria-hidden="true"/>
-          <span className="rv-queue-body">
-            <span className="rv-queue-title">{c.frontTitle || c.frontPrompt}</span>
-            <span className="rv-queue-meta">
-              <small>#{i+1}</small>
-              {c.pageIndex != null && <small>p.{reviewSourcePage(c.pageIndex,0) + 1}</small>}
-              <span className="rv-queue-state" data-state={stateKind}>{stateLabel}</span>
-            </span>
-          </span>
-          {c.isStarred && <Star size={12} strokeWidth={1.5} color="var(--status-warning)" fill="var(--status-warning)"/>}
-        </button>;
-      })}</aside>}
+    <div className="rv-body">
+      {!alternative && (queueOpen || contextOpen) && <div className="rv-drawer-shade" onClick={()=>{setQueueOpen(false);setContextOpen(false);}}/>}
+      {!alternative && queueOpen && <ReviewQueue scope={scoped} cards={left} current={card} opt={opt} patch={patch} mode={mode}
+        setMode={setMode} select={setFocus} busy={working} t={t}/>}
       <div ref={stage} tabIndex={-1} className={"rv-stage"+(opt.tab==="statsHeatmap"?" rv-analytics-stage":opt.tab==="deckHome"?" rv-deck-home-stage":"")} data-review-page={alternative?undefined:currentTab}>{alternative&&all?
-        <ReviewWorkbench scopedStats={scopedStats} opt={opt} patch={patch} cards={filtered} all={all} card={card} studyId={studyId} select={setFocus} flip={()=>setReveal(card?{id:card.id,ids:[],back:!flipped}:null)} back={flipped} t={t} revision={resourceRevision} logs={logs} deckControls={{activate:activateDeck,action:deckHomeAction,busy:working}}
-          onEdit={target=>{if(!inFlight.current){setEditTarget(target.id);setPane("edit");}}}
+        <ReviewWorkbench scopedStats={scopedStats} opt={opt} patch={patch} cards={filtered} all={all} card={card} studyId={studyId} select={setFocus} image={image} back={flipped} t={t} revision={resourceRevision} logs={logs} deckControls={{activate:activateDeck,action:deckHomeAction,busy:working}}
+          onEdit={target=>{if(!inFlight.current){setFocus(target.id);setEditTarget(target.id);setPane("edit");}}}
           onReviewNow={target=>{
             const now = Date.now();
             setAsOf(now);
@@ -797,30 +812,37 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
           {(Object.keys(perspectives) as Perspective[]).map(k => <button type="button" key={k} disabled={!available[k]}
             aria-pressed={contextOpen ? perspective===k : k==="card"} onClick={()=>chooseContext(k)}>{perspectives[k]}</button>)}
         </div>
-      {loadError ? <div className="rv-empty" role="alert"><p>{loadError}</p><button onClick={restart}>{t("重试","Retry")}</button></div> : !all ? <div className="rv-empty" role="status">{t("正在载入卡片…","Loading cards…")}</div> : !card ? <div className="rv-empty"><strong>{reviewed ? t("本轮复习完成","Session complete") : t("当前队列没有待复习卡片","No cards due in this queue")}</strong><p>{reviewed ? t(`本轮已完成 ${reviewed} 张 · 错题 ${incorrect.size} 张`, `Reviewed ${reviewed} · Missed ${incorrect.size}`) : ""}</p>
-        <div className="rv-empty-actions">{(activeFilterCount > 0 || search.trim()) && <button onClick={resetFilters}>{t("清除筛选","Clear filters")}</button>}{incorrect.size > 0 && <button onClick={() => { setCramDone([]); patch({ tab: "incorrect" }); }}>{t(`重练 ${incorrect.size} 张错题`, `Practice ${incorrect.size} missed`)}</button>}<button onClick={() => { resetFilters(); setCram(true); restart(); }}>{t("练习全部卡片","Practice all cards")}</button>{!cram && undo.length > 0 && <button onClick={undoRating} disabled={working}>{t("撤销最后评分","Undo last rating")}</button>}{studyId && !(all.length) && <button disabled={working} onClick={()=>void syncScope()}>{t("从学习集生成卡片","Generate from study set")}</button>}</div></div> :
-      <><article key={card.id} className={"rv-paper" + (flipped ? " is-flipped" : "")} data-flip-motion={flipMotion || undefined} data-card-id={card.id} tabIndex={0} aria-label={t("复习卡片，空格揭示答案","Review card. Press Space to reveal.")} onContextMenu={openCardContextMenu} onClick={e => {
+      {loadError ? <div className="rv-empty" role="alert"><p>{loadError}</p><button onClick={restart}>{t("重试","Retry")}</button></div> : !all ? <div className="rv-empty" role="status">{t("正在载入卡片…","Loading cards…")}</div> : !card ?
+        <div className="rv-empty rv-complete">
+          {filtered.length ? <ReaderGlyph kind="check" size={32}/> : <LibraryGlyph name="review" size={32}/>}
+          <strong>{completionTitle}</strong>
+          <p>{emptyFilter ? t("清除筛选，即可继续查看此卡片组。","Clear filters to see this deck.")
+            : filtered.length ? t("可以再次演练全部卡片，或复习本轮需要巩固的卡片。","Practice the whole deck again or review the cards you missed.")
+            : t("从学习集中的脑图或摘录添加卡片，即可开始复习。","Add cards from your mind map or excerpts to start reviewing.")}</p>
+          {reviewed>0 && <div className="rv-completion-stats">
+            <span>{t("本轮复习","Reviewed")} <b>{t(reviewed+" 张",String(reviewed))}</b></span>
+            <span>{t("待巩固","Missed")} <b>{t(missed+" 张",String(missed))}</b></span>
+            <span>{t("保留率","Retention")} <b>{Math.round(recall*100)}%</b></span>
+          </div>}
+          <div className="rv-empty-actions">
+            <button onClick={()=>setRoute({kind:"library",section:"review"})}>{t("返回卡片组","Back to decks")}</button>
+            {emptyFilter ? <button onClick={resetFilters}>{t("清除筛选","Clear filters")}</button> : filtered.length ? <>
+              {missed>0 && <button className="rv-danger-btn" onClick={()=>{setCramDone([]);patch({tab:"incorrect"});}}>{t("复习错题","Practice mistakes")} ({missed})</button>}
+              <button className="rv-primary" onClick={()=>{setCramDone([]);setCram(true);}}>{t("全卡演练","Practice all")} ({filtered.length})</button>
+            </> : <button className="rv-primary" onClick={()=>setPane("generate")}><ReaderGlyph kind="plus" size={12}/>{t("添加卡片到复习","Add review cards")}</button>}
+          </div>
+        </div> :
+      <><ReviewPaper cardID={card.id} back={flipped} flip={!!revealed?.flip} scratch={scratchOpen &&
+        <Scratch session={scratch} key={card.id} cardId={card.id} t={t} close={()=>setScratchOpen(false)}/>}>
+        <article key={card.id + (flipped ? ":back" : ":front")} className="rv-paper" data-card-id={card.id} tabIndex={0} aria-label={t("复习卡片，空格揭示答案","Review card. Press Space to reveal.")} onContextMenu={openCardContextMenu} onClick={e => {
           if (flipped || e.defaultPrevented || window.getSelection()?.toString()) return;
           const target = e.target;
           if (!(target instanceof Element) || target.closest("button,a,input,select,textarea,[contenteditable=true],[role=button],[role=link]")) return;
-          if (target === e.currentTarget || (!hasCloze && target.closest(".rv-question-prompt"))) advance();
+          if (target.classList.contains("rv-paper-scroll") || (!hasCloze && target.closest(".rv-question-prompt"))) advance();
         }}>
-        <div className="rv-corners"><button title={t("标记重点","Star card")} aria-pressed={card.isStarred} disabled={working} onClick={() => saveFields(card,{...card,isStarred:!card.isStarred},false)}><Star fill={card.isStarred?"currentColor":"none"}/></button><button title={names.edit} data-review-edit-card={card.id} aria-haspopup="dialog" aria-expanded={pane==="edit"} disabled={working} onClick={() => {setEditTarget(null);setPane("edit");}}><PenLine/></button></div>
+        <div className="rv-corners"><button title={card.isStarred?t("取消星标重点 (F)","Remove star (F)"):t("标记星标重点卡片 (F)","Star card (F)")} aria-pressed={card.isStarred} disabled={working} onClick={() => saveFields(card,{...card,isStarred:!card.isStarred},false)}><ReviewToolbarGlyph kind="star"/></button><button title={t("编辑卡片内容与挖空 (E)","Edit card (E)")} data-review-edit-card={card.id} aria-haspopup="dialog" aria-expanded={pane==="edit"} disabled={working} onClick={() => {setEditTarget(null);setPane("edit");}}><ReviewToolbarGlyph kind="pencil"/></button></div>
+        <div className="rv-paper-scroll">
         {heading && <h2><RichText text={heading}/></h2>}
-        {(() => {
-          const imgPath = card.imagePath || sourceImage?.data || null;
-          if (!imgPath) return null;
-          // Match Swift ReviewStudioCardStage.swift:1200 & ReviewStudioView.swift:496:
-          // compute effectiveQuestionMode (cloze when parsed clozes exist), and only exempt excerptToComment from masking.
-          const effectiveQuestionMode = hasCloze ? "cloze" : card.questionMode;
-          const shouldOcclude = effectiveQuestionMode !== "excerptToComment";
-          const revealed = !shouldOcclude || flipped || !!imageRevealed[card.id];
-          const src = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window ? convertFileSrc(imgPath) : imgPath;
-          return <div className={"rv-card-image" + (revealed ? " is-revealed" : " is-occluded")}>
-            <img src={src} alt={card.frontTitle || t("复习图片卡片", "Review image card")} onClick={e => { if (!revealed) { e.stopPropagation(); setImageRevealed(prev => ({ ...prev, [card.id]: true })); } }}/>
-            {!revealed && <button type="button" className="rv-image-reveal-pill" onClick={e => { e.stopPropagation(); setImageRevealed(prev => ({ ...prev, [card.id]: true })); }}>{t("点击揭示图片","Reveal image")}</button>}
-          </div>;
-        })()}
         {revealMode === "group" && groups.length > 1 && <div className="rv-groups" aria-label={t("选择遮挡组","Choose hidden group")}>
           {groups.map(group => <button key={group} aria-pressed={activeGroup === group} onClick={() => setReveal({id:card.id, group, ids:flipped ? blanks.map(p=>p.index) : [], back:flipped})}>{t("填空 ","Blank ") + group}</button>)}
         </div>}
@@ -829,10 +851,47 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
           <ReviewClozeFlow tokens={tokens} activeGroup={activeGroup} groupOnly={revealMode==="group"}
             shown={shown} nextIndex={nextBlank?.index} working={working} t={t} toggle={toggleBlank}/>
           : <RichText text={prompt}/>}</div>}
+        {(() => {
+          if (!image) return null;
+          // Match Swift ReviewStudioCardStage.swift:1200 & ReviewStudioView.swift:496:
+          // compute effectiveQuestionMode (cloze when parsed clozes exist), and only exempt excerptToComment from masking.
+          const effectiveQuestionMode = hasCloze ? "cloze" : card.questionMode;
+          const shouldOcclude = effectiveQuestionMode !== "excerptToComment";
+          const revealed = !shouldOcclude || flipped || imageRevealed;
+          return <div className={"rv-card-image" + (revealed ? " is-revealed" : " is-occluded")}>
+            <img src={image} alt={card.frontTitle || t("复习图片卡片", "Review image card")} onClick={e => { if (!revealed) { e.stopPropagation(); setImageRevealed(true); } }}/>
+            {!revealed && <button type="button" className="rv-image-reveal-pill" onClick={e => { e.stopPropagation(); setImageRevealed(true); }}><ReaderGlyph kind="recallMask" size={13}/>{t("点击显示图片摘录","Reveal image")}</button>}
+          </div>;
+        })()}
         {flipped && answer && <div className={"rv-answer"+(hideFront?" rv-answer-only":"")}><RichText text={answer}/></div>}
-        {flipped && <div className="rv-card-footer"><div>{card.tags.length ? card.tags.map(tagName => <button key={tagName} onClick={() => setTag(tag === tagName ? "" : tagName)}>{tagName.startsWith("#")?tagName:"#"+tagName}</button>) : sourceDocument && <span className="rv-source-caption">{sourceDocument.title} · p.{reviewSourcePage(card.pageIndex,sourceDocument.pageCount)+1}</span>}</div><button onClick={() => {setNote("");setPane("note");}}><MessageSquare size={13}/>{t("批注","Comment")}</button></div>}
-        {(notes[card.id] ?? []).map((n,i) => <p key={i} className="rv-comment">{n}</p>)}
-      </article>{!flipped ? <button className="rv-primary-reveal" data-review-show-answer disabled={working} onClick={advance} aria-label={revealLabel} title={revealHelp}><span>{revealLabel}</span><kbd>Space</kbd></button> : <div className="rv-ratings">{words.map((word,i) => { const p=preview?.data?.find(p => p.rating===i+1); return <button key={i} disabled={working || (!cram && !p)} onClick={() => rate(i+1)} aria-label={word + (!cram && p ? " " + t(p.formattedInterval,p.compactEnglishInterval) : "")}><kbd>{i+1}</kbd> {word} {!cram && <span>{p ? t(p.formattedInterval,p.compactEnglishInterval) : "…"}</span>}</button>; })}</div>}
+        {flipped && sourceComments?.data?.map(c=><div key={c.id} className="rv-node-comment">
+          <RichText text={c.kind==="latex"?"$"+c.content+"$":c.content}/>
+        </div>)}
+        {flipped && notes[card.id]?.length > 0 && <section className="rv-comments">
+          <header><ReaderGlyph kind="comment" size={12}/>{t("本轮批注","Session comments")}
+            <button aria-label={t("清空当前卡片的本轮批注","Clear session comments")} onClick={()=>setNotes(old=>({...old,[card.id]:[]}))}>{t("清空","Clear")}</button>
+          </header>
+          {notes[card.id].map((n,i) => <p key={i}><RichText text={n}/></p>)}
+        </section>}
+        {flipped && <div className="rv-card-footer">
+          <div>{card.tags.length ? card.tags.map(name => name.startsWith("#")?name:"#"+name).join("  ") : sourceDocument &&
+            <span className="rv-source-caption">{sourceDocument.title} · p.{reviewSourcePage(card.pageIndex,sourceDocument.pageCount)+1}</span>}</div>
+          {!addingNote && <button onClick={()=>setAddingNote(true)}><ReaderGlyph kind="comment" size={13}/>{t("批注","Comment")}</button>}
+        </div>}
+        {flipped && addingNote && <form className="rv-add-note" onSubmit={e=>{
+          e.preventDefault();
+          const text = String(new FormData(e.currentTarget).get("text")).trim();
+          if (!text) return;
+          setNotes(old=>({...old,[card.id]:[...(old[card.id]??[]),text]}));
+          setAddingNote(false);
+          showToast(t("已添加本次复习临时批注","Session comment added"));
+        }}>
+          <input autoFocus name="text" aria-label={t("本轮批注","Session comment")} placeholder={t("在这里添加复习过程的批注…","Add a session comment…")}/>
+          <button className="rv-primary">{t("保存","Save")}</button>
+          <button type="button" aria-label={t("取消","Cancel")} onClick={()=>setAddingNote(false)}><X size={12}/></button>
+        </form>}
+        </div>
+      </article></ReviewPaper>{!flipped ? <button className="rv-primary-reveal" data-review-show-answer disabled={working} onClick={advance} aria-label={revealLabel} title={revealHelp}><span>{revealLabel}</span><kbd>Space</kbd></button> : <div className="rv-ratings">{words.map((word,i) => { const p=preview?.data?.find(p => p.rating===i+1); return <button key={i} disabled={working || (!cram && !p)} onClick={() => rate(i+1)} aria-label={word + (!cram && p ? " " + t(p.formattedInterval,p.compactEnglishInterval) : "")}><kbd>{i+1}</kbd> {word} {!cram && <span>{p ? t(p.formattedInterval,p.compactEnglishInterval) : "…"}</span>}</button>; })}</div>}
       {preview?.error && <div className="rv-error" role="alert">{preview.error}<button onClick={restart}>{t("重试","Retry")}</button></div>}</>}</>}</div>
       {!alternative && card && contextOpen && <ReviewSource key={JSON.stringify([dbPath,card.id])} resources={resources} revision={resourceRevision} card={card} perspective={perspective}
         logs={logs} back={flipped} preview={()=>chooseContext("document")} onBranch={changeBranch} close={()=>setContextOpen(false)} t={t}/>}
@@ -847,10 +906,6 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       {pane==="sort" && sortRows}
       {pane==="filter" && <ReviewQueueFilters cards={all??[]} documents={documents} opt={opt} patch={patch} t={t}
         mode={mode} setMode={setMode} count={filtered.length} activeFilterCount={activeFilterCount} clear={resetFilters}/>}
-      {pane==="more" && <><h4>{t("复习视图","Review views")}</h4>{(["deckHome","dueStage","cramAllStage","incorrect","cardBrowser","statsHeatmap"] as ReviewTab[]).map(tab=>
-        <button className="rv-row" key={tab} aria-pressed={opt.tab===tab} onClick={()=>{patch({tab});if(tab==="cramAllStage"||tab==="incorrect")setCramDone([]);setPane(null);}}>{tabLabel(tab,t)}{opt.tab===tab && <Check/>}</button>)}
-        <hr/><h4>{t("卡片与设置","Cards & settings")}</h4>{(["generate","newCard","rename","settings","stats","export"] as const).map(k => <button className="rv-row" key={k} disabled={k==="rename"&&!all?.length} onClick={() => {if(k==="export")setExportDefault("md");setPane(k);}}>{names[k]}</button>)}
-        <hr/><button className="rv-row" onClick={() => {setCram(!cram);setPane(null);}}>{cram?t("只复习到期卡片","Review due cards only"):t("包括未到期卡片","Include future cards")}{cram && <Check/>}</button></>}
       {(pane==="generate"||pane==="newCard"||pane==="rename") && <ReviewDeckActions action={pane} initial={deckDialogTarget?.studySetID??studyId??card?.studySetID??null} initialDeck={deckDialogTarget?.deckName??opt.deckName} cards={all??[]} pending={working} t={t} onCancel={()=>{if(!inFlight.current)setPane(null);}} run={changeDeck}/>}
       {pane==="settings" && <><h4>{t("挖空遮挡揭晓方式","Cloze reveal mode")}</h4>
         {([["step","全遮单显 (渐进揭示)","Reveal one at a time"],["all","全遮全显","Reveal all at once"],["group","单遮单显","Hide one group"]] as const).map(([id,zh,en])=>settingRow("cloze."+id,t(zh,en),()=>{setReveal(null);void changeSetting("review.cloze-mode",id);setPane(null);},revealMode===id))}
@@ -876,8 +931,6 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       {pane==="stats" && <Stats studyId={studyId} scopedCards={scopedStats ? filtered : undefined} scopedLogs={logs} scopeLabel={branch?.title || opt.deckName || undefined} t={t} onExpand={()=>{patch({tab:"statsHeatmap"});setPane(null);}}/>}
       {pane==="export" && <ReviewExportConfiguration initialFormat={exportDefault} initial={deckDialogTarget?.studySetID ?? studyId ?? card?.studySetID ?? null} initialDeck={deckDialogTarget?.deckName} t={t} busyChanged={value=>{inFlight.current=value;setWorking(value);}} onClose={()=>{if(!inFlight.current)setPane(null);}}/>}
       {pane==="edit" && (editCard || card ? <Editor key={(editCard ?? card)!.id} card={(editCard ?? card)!} t={t} onCancel={()=>{if(!inFlight.current)setPane(null);}} onDelete={deleteCard} onSave={(original,draft)=>saveFields(original,draft,true)}/> : <p>{t("没有选中的卡片","No card selected")}</p>)}
-      {pane==="scratch" && <Scratch session={scratch} key={JSON.stringify([dbPath,card?.id])} cardId={card?.id ?? "none"} t={t}/>}
-      {pane==="note" && card && <form onSubmit={e=>{e.preventDefault();if(note.trim()){setNotes(all=>({...all,[noteKey]:[...(all[noteKey]??[]),note.trim()]}));setPane(null);}}}><label>{t("本轮批注","Session comment")}<textarea value={note} onChange={e=>setNote(e.target.value)} rows={4}/></label><button disabled={!note.trim()} className="rv-primary">{t("添加批注","Add comment")}</button></form>}
     </Panel>}
   </main>;
 }

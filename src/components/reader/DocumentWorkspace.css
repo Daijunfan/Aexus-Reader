@@ -33,6 +33,7 @@
 .doc-ws-stage .ar-reader-header { padding-inline:0 4px; gap:0; }
 .doc-ws-stage .ar-reader-header>.doc-icon { width:32px; height:28px; margin-inline:4px; border-inline-start:.5px solid var(--divider); border-radius:0; }
 .doc-ws-stage .ar-reader-settings { top:72px; right:6px; left:auto; max-height:calc(100% - 78px); }
+.doc-ws-stage .doc-ws-tools:first-child ~ .ar-reader-settings {top:38px;max-height:calc(100% - 44px)}
 @container (max-width:679.99px) { .doc-reading-mode.doc-control-select { display:none; } }
 @container (max-width:599.99px) { .doc-ws-tools .doc-immersive-button { display:none; } }
 @container (max-width:559.99px) { .doc-ws-tools .doc-research-button { display:none; } }
@@ -104,8 +105,21 @@
 .doc-browser-list .doc-cover-icon { width:24px; height:32px; }
 .doc-browser footer { padding:8px; border-top:.5px solid var(--divider); }
 .doc-browser footer button { display:flex; gap:5px; align-items:center; }
-.doc-picker { width:min(420px,90vw); }
-.doc-picker .doc-browser-list { height:min(36vh,320px); }
+/* The compact open-document sheet keeps folder browsing in the library sidebar. */
+.doc-picker { width:min(340px,90vw); padding:14px; box-sizing:border-box; }
+.doc-picker header { padding:0; border:0; font-size:14px; }
+.doc-picker .doc-icon { width:24px; height:24px; }
+.doc-picker .doc-browser-controls { padding:10px 0; }
+.doc-picker .doc-browser-controls label { padding:0 8px; border:0; height:31px; }
+.doc-picker .doc-browser-list { min-height:100px; max-height:min(310px,calc(80vh - 160px)); }
+.doc-picker .doc-browser-list > button { min-height:34px; padding:0 8px; gap:8px; border:0; border-radius:5px; }
+.doc-picker .doc-browser-list > button+button { margin-top:2px; }
+.doc-picker .doc-browser-list > button.selected:not(:hover) { background:transparent; }
+.doc-picker .doc-browser-list strong { font-weight:400; }
+.doc-picker .doc-browser-list .doc-cover-icon { width:16px; height:16px; }
+.doc-picker footer { margin-top:10px; padding:10px 0 0; }
+.doc-picker footer button { width:100%; height:30px; padding:0 8px; gap:7px; border:0; background:transparent; color:var(--accent); font-weight:500; }
+.doc-picker footer button:hover { background:var(--hover-fill); }
 .doc-ws-open-tabs { position:relative; width:30px; height:28px; flex:none; color:var(--secondary-text); display:grid; place-items:center; }
 .doc-ws-open-tabs select { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer; }
 .doc-ws-open-tabs:focus-within { outline:2px solid var(--accent); border-radius:4px; }

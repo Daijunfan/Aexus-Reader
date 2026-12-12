@@ -1,3 +1,4 @@
+import { useAutomaticVersions } from "../../store/useAutomaticVersions";
 import { StudyDocumentList } from "./StudyDocumentList";
 import { StudyNavigatorSidebar } from "./StudyNavigatorSidebar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -38,7 +39,7 @@ import { useRecordedStudyHost } from "./useRecordedStudyHost";
 import { useReaderResearchCommand } from "../reader/readerResearchCommand";
 import { StudyCards } from "./StudyCards";
 import { useStudyColorRevision } from "./useStudyColorRevision";
-import { Control, modes, orientations, Popup, toolsForReader, updateStudy } from "./StudyControls";
+import { Control, modes, orientations, Popup, readerMenuTools, toolsForReader, updateStudy } from "./StudyControls";
 import { StudyReaderGlyph } from "./StudyReaderGlyph";
 import { StudySplitDivider, dividerThickness, type StudySplitDrag } from "./StudySplitDivider";
 import { indexStudySources, type SourceLocation } from "./studySourceLocations";
@@ -241,8 +242,10 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
     // folder and library statistic after each tab, split or toolbar change.
     if (useAexusStore.getState().dbPath === db && !adoptCommittedStudy(receipt, db)) await refreshLibrary();
   });
+  const commitStudy = () => mind.current ? mind.current.flush() : studySession(study.id).flush();
+  useAutomaticVersions("study",study.id,commitStudy);
   const flush = async () => {
-    const ok = mind.current ? await mind.current.flush() : await studySession(study.id).flush();
+    const ok = await commitStudy();
     if (!ok) showToast(t("请先处理脑图中未保存的更改", "Resolve the unsaved map changes first"));
     return ok;
   };
@@ -701,7 +704,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
           if (mind.current?.fit()) {consume();showToast(t("已缩放适应全图","Fit the mind map to the workspace"));}
           return;
         }
-        if (mapOwnsFocus || !doc) return;
+        if (mapOwnsFocus || !doc || el?.closest('[data-reader-format="pdf"] .ar-reader-scroll')) return;
         consume();action(requestNavigator);return;
       }
       if (!mapOwnsFocus && ((shiftOnly && (key==="s" || event.code==="KeyS")) ||
@@ -878,6 +881,33 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
   }));
   const isOutlineActive = view === "outlineOnly" || view === "splitDocAndOutline";
   const recallMaskOn = settings["excerpt.recall-mask"] === "true";
+  const autoSections: PopoverMenuSection[] = [{
+    id: "auto",
+    title: t("自动摘录设置", "Automatic Excerpt Settings"),
+    items: [
+      { id: "auto-add", title: t("摘录自动加入脑图", "Add excerpts to the map"), selected: autoAdd, toggle: true, onClick: () => action(() => persist(current => ({ autoAddToMindMap: !current.autoAddToMindMap }))) },
+      { id: "auto-ocr", title: t("截图摘录自动识别文字", "Auto-OCR image excerpts"), selected: study.autoOcr, toggle: true, onClick: () => action(() => persist(current => ({ autoOcr: !current.autoOcr }))) },
+      { id: "continuous-excerpt", title: t("连续框选后直接保存摘录", "Save consecutive excerpts"), selected: settings["excerpt.continuous"]==="true", toggle:true,
+        onClick:()=>action(()=>setSetting("excerpt.continuous",String(settings["excerpt.continuous"]!=="true"))) },
+      { id: "expand-rect", title: t("矩形选区横向扩至版心", "Expand selection to text width"), selected: settings["excerpt.auto-horizontal-expand"]==="true", toggle:true,
+        onClick:()=>action(()=>setSetting("excerpt.auto-horizontal-expand",String(settings["excerpt.auto-horizontal-expand"]!=="true"))) },
+    ],
+  }];
+  function activateTool(id:ReaderToolMode) {
+    void setTool(id);
+    if(!hasDoc)action(()=>setMode("splitDocAndMindMap"));
+  }
+  const handNote=(settings["reader.hand-double-click-note"]??settings["reader.hand_double_click_note"])==="true";
+  const readerTools:PopoverMenuSection={
+    id:"sub-tools",title:t("阅读工具","Reading tools"),
+    items:readerMenuTools.filter(([id])=>allowedTools.includes(id)).map(([id,,zh,en])=>({
+      id,title:t(zh,en),selected:currentTool===id,onClick:()=>activateTool(id),
+    })),
+  };
+  if(doc?.format==="pdf")readerTools.items.push({
+    id:"hand-double-click-note",title:t("手形双击插入扩展笔记","Double-click with the hand tool to insert a note"),
+    selected:handNote,toggle:true,onClick:()=>action(()=>setSetting("reader.hand-double-click-note",String(!handNote))),
+  });
   const moreSections: PopoverMenuSection[] = [
     {
       id: "view",
@@ -907,6 +937,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
       title: t("阅读与摘录工具", "Reading & Excerpt Tools"),
       items: [
         { id: "pen-box", title: t("笔盒", "Pen toolbox"), icon: "pen", onClick: () => window.dispatchEvent(new CustomEvent("aexus-presentation", { detail: { surface: "reader-pen-box", isPresented: true, studySetID: study.id, documentID: doc?.id } })) },
+        { id: "tool-submenu", title: t("摘录与手写工具栏","Excerpt and ink tools"), icon:"pen", children:[readerTools,...autoSections] },
         { id: "recall-mask", title: recallMaskOn ? t("关闭回忆遮罩", "Disable recall mask") : t("开启回忆遮罩", "Enable recall mask"), icon: "recallMask", shortcut: "⇧⌘M", selected: recallMaskOn, toggle: true, onClick: () => action(toggleRecallMask) },
         { id: "auto-map", title: autoAdd ? t("摘录自动加入脑图", "Auto-add excerpts to map") : t("摘录暂不加入脑图", "Manual add to map"), icon: "addChild", selected: autoAdd, toggle: true, onClick: () => action(() => persist(current => ({ autoAddToMindMap: !current.autoAddToMindMap }))) },
         { id: "export", title: t("导出学习集", "Export study set"), icon: "copy", children: [{ id: "export-formats", title: t("导出格式", "Export format"), items: exportMenuItems }] },
@@ -941,15 +972,6 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
       onClick: () => setLink(id),
     })),
   }];
-  const autoSections: PopoverMenuSection[] = [{
-    id: "auto",
-    title: t("自动摘录设置", "Automatic Excerpt Settings"),
-    items: [
-      { id: "auto-add", title: t("摘录自动加入脑图", "Add excerpts to the map"), selected: autoAdd, toggle: true, onClick: () => action(() => persist(current => ({ autoAddToMindMap: !current.autoAddToMindMap }))) },
-      { id: "auto-child", title: t("插入为选中节点的子主题", "Insert under selected topic"), selected: asChild, toggle: true, onClick: () => action(() => persist(current => ({ autoInsertAsChild: !current.autoInsertAsChild }))) },
-      { id: "auto-ocr", title: t("截图摘录自动识别文字", "Auto-OCR image excerpts"), selected: study.autoOcr, toggle: true, onClick: () => action(() => persist(current => ({ autoOcr: !current.autoOcr }))) },
-    ],
-  }];
   const otherStudies = useMemo(() => studySets.filter(s => !s.isTrashed && s.id !== study.id), [studySets, study.id]);
   return <section className="study-shell" data-organizer-expanded={organizer.expanded} data-study-set-id={study.id} data-active-document-id={doc?.id} data-reference-document-id={referenceID??undefined} data-has-selected-topic={hasMap && hasSelectedTopic} data-split-orientation={orientation} data-research-enabled={research}>
     {platform === "macos" && <div className="study-title-rail" data-tauri-drag-region/>}
@@ -983,9 +1005,9 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
       <Control controlId="study.view.document" label={t("显示文档","Show document")} active={hasDoc} onClick={() => action(() => setMode(hasDoc ? ((view === "splitDocAndOutline" || (view === "docOnly" && prefersOutline.current)) ? "outlineOnly":"mindMapOnly") : (view === "outlineOnly" ? "splitDocAndOutline":"splitDocAndMindMap")))}>{t("文档","Doc")}</Control>
       <Control controlId="study.view.map" label={t("显示脑图","Show mind map")} active={hasMap} onClick={() => action(() => setMode(hasMap ? "docOnly" : prefersOutline.current ? "splitDocAndOutline" : "splitDocAndMindMap"))}>{t("脑图","Map")}</Control>
       {trigger("link",t("双向联动","Source linking"),<StudyReaderGlyph kind="crossLink"/>,link !== "none" ? "is-active":"")}
-      <i/>{trigger("auto",t("摘录选项","Excerpt options"),<StudyReaderGlyph kind="automaticExcerpt"/>)}
+      <i/>{!!allowedTools.length&&trigger("auto",t("自动摘录设置","Automatic excerpt settings"),<StudyReaderGlyph kind="automaticExcerpt"/>)}
       {toolsForReader.filter(([id]) => allowedTools.includes(id)).map(([id,icon,zh,en]) =>
-        <Control key={id} label={t(zh,en)} active={currentTool===id} readerTool disabled={!doc} onClick={() => { setTool(id); if (!hasDoc) action(() => setMode("splitDocAndMindMap")); }}>{icon}</Control>)}
+        <Control key={id} label={t(zh,en)} active={currentTool===id} readerTool disabled={!doc} onClick={() => activateTool(id)}>{icon}</Control>)}
       <span onContextMenu={e => {
         if (!canUseNativeContextMenu()) return;
         e.preventDefault();
@@ -1113,7 +1135,7 @@ function Study({ study, initialDocId, initialPage }: Props & { study: StudySet }
     {menu?.kind==="excerpts" && <StudyExcerptPicker studyID={study.id} model={picker} documents={linkedDocs}
       anchor={menu.anchor} trigger={menu.trigger} close={closeMenu} onSelect={selectExcerpt}
       onInsert={insertExcerpt}/>}
-    {menu && menu.kind !== "documents" && menu.kind !== "excerpts" && <Popup className={menu.kind === "layout" ? "sp-popover sp-split-popup" : "sp-popover"} centerOnToolbar={menu.kind === "layout"} anchor={menu.anchor} trigger={menu.trigger} label={t("学习集选项","Study options")} close={closeMenu}>
+    {menu && menu.kind !== "documents" && menu.kind !== "excerpts" && <Popup className={menu.kind === "layout" ? "sp-popover sp-split-popup" : "sp-popover"} centerOnToolbar={menu.kind === "layout" || menu.kind === "study"} anchor={menu.anchor} trigger={menu.trigger} label={t("学习集选项","Study options")} close={closeMenu}>
       {menu.kind==="sources" && <div className="sp-sources"><strong>{t("选择原文位置","Choose a source")}</strong>{sourceChoices.map((src,index) => <button className="study-option" key={index} onClick={()=>{goTo(src.doc,src.page,src.ex,src);closeMenu();}}><span>{libraryDocs.get(src.doc)?.title ?? src.doc} · p.{src.page+1}<br/><small>{src.ex ? committedExcerpts.get(src.ex)?.text : null}</small></span></button>)}</div>}
       {menu.kind==="link" && <ReaderPopoverMenu sections={linkSections} onClose={closeMenu} minWidth={184}/>}
       {menu.kind==="auto" && <ReaderPopoverMenu sections={autoSections} onClose={closeMenu} minWidth={228}/>}

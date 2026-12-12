@@ -1,10 +1,15 @@
-import type { LayoutNode, Sheet, SheetLayout } from "../../types/aexus";
+import type { LayoutNode, Sheet, SheetLayout, Topic } from "../../types/aexus";
 import { fixedBoundaryRect } from "./workbookEditing";
 import { annotationSummaryTextRect,boundaryLabelRect,labelContext,relationPoint,relationshipAnchor } from "./GraphSurfaceLabels";
 
 export interface Point { x: number; y: number }
 export interface Box extends Point { width: number; height: number }
 export interface Camera extends Point { scale: number }
+export interface PresentedNode extends LayoutNode {
+  descendantCount?:number;
+  collapseFraction?:number;
+  collapsePulse?:number;
+}
 export const MIN_ZOOM = .002;
 export const MAX_ZOOM = 4;
 export const stops = [MIN_ZOOM, .005, .01, .02, .05, .1, .25, .5, .75, 1, 1.25, 1.5, 2, 3, MAX_ZOOM];
@@ -12,7 +17,7 @@ export const world = (p: Point, c: Camera): Point => ({ x: (p.x-c.x)/c.scale, y:
 export const screen = (p: Point, c: Camera): Point => ({ x: p.x*c.scale+c.x, y: p.y*c.scale+c.y });
 export const clampZoom = (value: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
 export const intersects = (a: Box, b: Box) => a.x <= b.x+b.width && a.x+a.width >= b.x && a.y <= b.y+b.height && a.y+a.height >= b.y;
-export const contains = (b: Box,p: Point) => p.x>=b.x && p.x<=b.x+b.width && p.y>=b.y && p.y<=b.y+b.height;
+export const contains = (b: Box,p: Point,pad=0) => p.x>=b.x-pad && p.x<=b.x+b.width+pad && p.y>=b.y-pad && p.y<=b.y+b.height+pad;
 export const between = (a:Point,b:Point):Box => ({x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),width:Math.abs(a.x-b.x),height:Math.abs(a.y-b.y)});
 
 export function filterLayout(layout:SheetLayout|null,sheet:Sheet,ids:ReadonlySet<string>|null|undefined):SheetLayout|null {
@@ -73,30 +78,52 @@ export function fitCamera(bounds:Box,width:number,height:number,opening:LayoutNo
   return {x,y,scale};
 }
 
-export function collapsePoint(n:LayoutNode):Point {
-  const down=["organization","tree","treeLeft","matrix","treeTableVertical","timelineVertical"].includes(n.resolvedSkeleton);
-  const up=n.resolvedSkeleton==="organizationUp";
-  const left=["left","logicLeft","bracketLeft","fishboneRight","counterclockwise"].includes(n.resolvedSkeleton) || n.side<0;
-  const width=n.collapsed?Math.max(18,String(n.childCount).length*6+10):12;
-  const offset=n.collapsed?(down||up?12:width/2+4):8;
-  return {
-    x:n.x+n.width/2+(down||up?0:(left?-1:1)*(n.width/2+offset)),
-    y:n.y+n.height/2+(down||up?(up?-1:1)*(n.height/2+offset):0),
-  };
+// Only collapsed subtrees need counting. Their hidden descendants are disjoint.
+export function withBadgeCounts(layout:SheetLayout|null,topics:ReadonlyMap<string,Topic>) {
+  if(!layout?.nodes.some(n=>n.collapsed&&n.childCount))return layout;
+  return {...layout,nodes:layout.nodes.map(node=>{
+    if(!node.collapsed||!node.childCount)return node;
+    const children=topics.get(node.id)?.children;
+    if(!children?.length)return node;
+    const pending=children.slice();
+    for(let i=0;i<pending.length;i++)for(const child of pending[i].children)pending.push(child);
+    return {...node,descendantCount:pending.length};
+  })};
 }
 
-export function collapseHandle(n:LayoutNode):Box{
-  const p=collapsePoint(n),width=n.collapsed?Math.max(18,String(n.childCount).length*6+10):12,height=n.collapsed?16:12;
-  return {x:p.x-width/2,y:p.y-height/2,width,height};
+function outerDirection(n:LayoutNode):Point {
+  switch(n.resolvedSkeleton){
+    case "organization":case "tree":case "treeLeft":case "matrix":
+    case "treeTableVertical":case "timelineVertical":return {x:0,y:1};
+    case "organizationUp":return {x:0,y:-1};
+    case "left":case "logicLeft":case "bracketLeft":
+    case "fishboneRight":case "counterclockwise":return {x:-1,y:0};
+    default:return {x:1,y:0};
+  }
+}
+
+export function collapseHandle(n:PresentedNode):Box{
+  const t=n.collapseFraction??Number(n.collapsed),d=outerDirection(n);
+  const width=12+(Math.max(18,String(n.descendantCount??n.childCount).length*6+10)-12)*t,height=12+4*t;
+  const offset=(size:number)=>8+(size/2-4)*t;
+  const x=n.x+(n.width-width)/2+d.x*(n.width/2+offset(width));
+  const y=n.y+(n.height-height)/2+d.y*(n.height/2+offset(height));
+  return {x,y,width,height};
 }
 export function quickAddRect(n:LayoutNode):Box{
-  const p=collapsePoint(n),cx=n.x+n.width/2,cy=n.y+n.height/2,dx=Math.sign(p.x-cx),dy=Math.sign(p.y-cy);
-  const h=collapseHandle(n);
-  const x=n.childCount?p.x+dx*(h.width/2+11.5):cx+dx*(n.width/2+12.5);
-  const y=n.childCount?p.y+dy*(h.height/2+11.5):cy+dy*(n.height/2+12.5);
+  const d=outerDirection(n),anchor=n.childCount?collapseHandle(n):n,gap=n.childCount?4:5;
+  const x=anchor.x+anchor.width/2+d.x*(anchor.width/2+7.5+gap);
+  const y=anchor.y+anchor.height/2+d.y*(anchor.height/2+7.5+gap);
   return {x:x-7.5,y:y-7.5,width:15,height:15};
 }
-
+export function resizedWidth(width:number,dx:number,scale:number,left:boolean){
+  return Math.max(64,Math.min(900,width+dx/scale*(left?-2:2)));
+}
+export function widthHandles(n:LayoutNode,scale:number){
+  const width=4.5/scale,height=Math.min(n.height*.52,16/scale),offset=3.5/scale;
+  const y=n.y+(n.height-height)/2;
+  return [n.x-offset,n.x+n.width+offset].map(cx=>({x:cx-width/2,y,width,height}));
+}
 /** Native stable layers: selected, then hovered, then depth; equal layers keep scene rank. */
 export function compareTopicLayers(a:LayoutNode,b:LayoutNode,selected:ReadonlySet<string>,hover:string|null):number {
   const priority=(node:LayoutNode)=>selected.has(node.id)?2:node.id===hover?1:0;

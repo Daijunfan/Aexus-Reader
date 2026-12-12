@@ -25,10 +25,10 @@ function inputRect(r:CodableRect):CodableRect {
 
 // One logical sheet owns this request. Its cropped and folded views consume the same ordered rows.
 export function usePdfSelectionLines(doc:AexusDocument,page:number,study:string,excerpts:Excerpt[],
-  generation:number,rowsReady:boolean,near:boolean,onError:(reason:unknown)=>void):PdfSelectionLines {
+  generation:number,rowsReady:boolean,onError:(reason:unknown)=>void):PdfSelectionLines {
   const db=useAexusStore(s=>s.dbPath);
   const {sourceId,sourcePage}=pdfPageSource(doc,page);
-  const active=doc.format==="pdf" && near && rowsReady;
+  const active=doc.format==="pdf" && rowsReady;
   const inputs=active?excerpts.filter(e=>e.kind==="text"&&e.rects.length).map(e=>({id:e.id,rects:e.rects.map(inputRect)})):[];
   const key=inputs.length?JSON.stringify([db,study,doc.id,page,doc.filePath,doc.fileSize,doc.virtualPDF?.pages[page]?.id,
     sourceId,sourcePage,generation,inputs]):"";

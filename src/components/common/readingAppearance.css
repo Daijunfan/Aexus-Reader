@@ -1,5 +1,7 @@
 .ax-theme-right[data-appearance-expanded] { width:352px; max-height:min(540px,calc(100dvh - 80px)); }
 .ax-theme-right[data-appearance-expanded] .ax-dialog-inner { height:auto; }
+.doc-ws .ax-theme-right[data-appearance-expanded] { right:auto; max-height:min(540px,calc(100dvh - 130px)); }
+.ax-reading-panel .ax-read-switch input::before { transition:left 160ms ease-in-out; }
 .ax-reading-panel { display:flex; flex-direction:column; gap:12px; padding:14px; min-width:0; }
 .ax-reading-panel h3 { margin:0; font:500 12px/18px var(--font-system,system-ui,sans-serif); }
 .ax-reading-panel small { color:var(--secondary-text); font-size:11px; line-height:1.35; }

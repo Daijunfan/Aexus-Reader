@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.1] - 2026-12-12
+
+- Keep reading position in sync on the shelf, including when pinning or moving a document after returning from the reader.
+- Render full pages near the viewport, reuse graph geometry during branch animations and limit mounted review rows in large decks.
+- Restore folder breadcrumbs, PDF shortcuts, excerpt gestures, outline navigation, comparison layout and card flip behavior from the Swift edition.
+- Save versions of individual documents and study sets. Automatic versions are optional. Restoration checks for edits since the preview.
+- Separate manual backups from the local schedule and preview merges or replacements before applying them.
+
 ## [1.0.0] - 2026-12-11
 
 ### Unified Cross-Platform Edition (macOS & Windows)

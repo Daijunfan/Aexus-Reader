@@ -1,3 +1,4 @@
+import { useAutomaticVersions } from "../../store/useAutomaticVersions";
 import { ReaderImmersiveChrome } from "./ReaderImmersiveChrome";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, FileDown, Globe, Maximize2, Network, Plus } from "lucide-react";
@@ -34,6 +35,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   const docs = useMemo(() => documents.filter(d => !d.isTrashed), [documents]);
   const byId = useMemo(() => new Map(docs.map(item => [item.id, item] as const)), [docs]);
   const doc = byId.get(documentId);
+  useAutomaticVersions("document",doc?.id);
   // A fast A → B → A switch can beat the asynchronous progress write and the next library refresh.
   const tabPages = useRef(new Map<string,number>());
   const rememberPage = useCallback((id:string, page:number) => { tabPages.current.set(id,page); }, []);
@@ -550,6 +552,8 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
             appearance={surface==="appearance"} onAppearance={()=>setSurface(current=>current==="appearance"?null:"appearance")}
             onImmersive={enterImmersive} research={research} captureSelection={captureSelection} onResearch={toggleResearch}/>}
           directMoreItems={dismiss=><>
+            {!showTabs&&<button onClick={()=>{dismiss();setSurface("picker");}}><Plus size={14}/>{t("打开文档","Open document")}</button>}
+            <label><input type="checkbox" checked={tabsPreference} onChange={e=>changeVisibility("reader.shows-tabs",e.target.checked)}/>{t("显示文档标签栏","Show document tabs")}</label>
             <button onClick={()=>{dismiss();enterImmersive();}}><Maximize2 size={14}/>{t("沉浸阅读","Immersive reading")}</button>
             <button onPointerDown={captureSelection} onClick={()=>{dismiss();toggleResearch();}}><Globe size={14}/>{t("研究","Research")}</button>
             {doc.format!=="media" && <button onClick={()=>{dismiss();void requestPageJump();}}>{t("跳转到页","Go to page")}</button>}

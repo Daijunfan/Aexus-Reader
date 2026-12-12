@@ -47,8 +47,33 @@ export function paintDropCue(ctx:CanvasRenderingContext2D,cue:Cue|null,scale:num
   }
   ctx.restore();
 }
+export interface HoverProgress {alpha:number;collapse:number;quickAdd:number}
 const empty=new Map<string,number>();
 export class GraphSurfaceTransient{
+  private hoverTime=0;
+  private hover=new Map<string,HoverProgress>();
+  fading=false;
+  sampleHover(now:number,reduced:boolean,id:string|null,badge:string|null|undefined){
+    if(!id&&!this.hover.size)return this.hover;
+    const next=new Map<string,HoverProgress>();
+    const step=reduced?1:Math.min(.05,Math.max(0,now-this.hoverTime))/.11;
+    this.hoverTime=now;
+    this.fading=false;
+    const advance=(v:number,on:boolean)=>{
+      const value=on?Math.min(1,v+step):Math.max(0,v-step);
+      if(value!==Number(on))this.fading=true;
+      return value;
+    };
+    const update=(key:string,prior?:HoverProgress)=>{
+      const active=key===id,alpha=advance(prior?.alpha??0,active);
+      if(active||alpha>0)next.set(key,{alpha,
+        collapse:advance(prior?.collapse??0,active&&badge==="collapse"),
+        quickAdd:advance(prior?.quickAdd??0,active&&badge==="quickAdd")});
+    };
+    for(const [key,value] of this.hover)update(key,value);
+    if(id&&!this.hover.has(id))update(id);
+    return this.hover=next;
+  }
   opacity:ReadonlyMap<string,number>=empty;
   private dimmed:ReadonlySet<string>|null=null;
   private destination:ReadonlyMap<string,number>=empty;

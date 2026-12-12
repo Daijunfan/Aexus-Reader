@@ -42,7 +42,7 @@ export function desktopCommand(id: string) {
     state.setRoute({kind: "library", section: sections[id]});
     return;
   }
-  if (id === "search.omni" || id === "search.advanced") { state.setShowOmniSearch(true); return; }
+  if (id === "search.omni" || id === "search.advanced") { state.setShowOmniSearch(id === "search.advanced" || !state.showOmniSearch); return; }
   if (id === "help.shortcuts") { state.setShowShortcuts(!state.showShortcuts); return; }
   if (id === "review.start_all") { state.setRoute({kind: "review", studySetId: null}); return; }
   if (id === "reader.preserve_image_colors") {

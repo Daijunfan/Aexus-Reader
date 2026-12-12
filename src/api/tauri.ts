@@ -379,8 +379,10 @@ export const api = {
 
   listVersions: (ownerId?: string | null) =>
     invoke<NotebookVersionInfo[]>("list_versions", { ownerId: ownerId ?? null }),
-  saveVersion: (studySetId: string, note: string, reason = "manual") =>
-    invoke<NotebookVersionInfo>("save_version", { studySetId, note, reason }),
+  versionDigest: (kind: "study" | "document", id: string) =>
+    invoke<string>("version_digest", { kind, id }),
+  saveVersion: (id: string, note: string, reason = "manual", kind: "study" | "document" = "study") =>
+    invoke<NotebookVersionInfo>("save_version", { [kind === "study" ? "studySetId" : "documentId"]: id, note, reason }),
   previewVersion: (versionId: string) =>
     invoke<{
       versionId: string;
@@ -391,8 +393,8 @@ export const api = {
       workbookChanged: boolean;
       summary: string;
     }>("preview_version", { versionId }),
-  restoreVersion: (versionId: string) =>
-    invoke<NotebookVersionInfo>("restore_version", { versionId }),
+  restoreVersion: (versionId: string, currentDigest: string) =>
+    invoke<NotebookVersionInfo>("restore_version", { versionId, currentDigest }),
   deleteVersion: (versionId: string) => invoke<void>("delete_version", { versionId }),
   getVersionStorage: () =>
     invoke<{ versionCount: number; uniqueObjectCount: number; dedupedBytes: number }>(

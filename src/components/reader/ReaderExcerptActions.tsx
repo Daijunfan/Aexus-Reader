@@ -81,7 +81,7 @@ function ExcerptUtilityGlyph({ kind }: { kind: "palette" | "chevron" | "more" })
 export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props>(function ReaderExcerptActions({ excerpt, text, selectionKey, selectionOwner, pdf, direct, color, busy, fullPalette, more,
   onPalette, onMore, onDismissMore, onColor, onCopy, onExcerpt, onExtend, onRemove, onSave, onClose, onPending, menu }, ref) {
   const t = useText();
-  const store = useAexusFields("settings", "setSetting", "showToast");
+  const store = useAexusFields("settings", "setSetting", "showToast", "headlessHost");
   const moreButton = useRef<HTMLButtonElement>(null);
   const translation = useReaderTranslation({ enabled: direct, selectionKey: JSON.stringify([excerpt?.id ?? null, selectionKey, text]), owner: selectionOwner,
     report: reason => store.showToast(reason instanceof Error ? reason.message : String(reason)) });
@@ -184,7 +184,7 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
     row("clear", "清除选区", "Clear selection", onClose),
   ];
 
-  return <div className="ar-excerpt-content" data-existing={Boolean(excerpt)}>
+  return <div className="ar-excerpt-content" data-existing={Boolean(excerpt)} data-headless={store.headlessHost || undefined}>
     <div className="ar-hud-primary" role="toolbar" aria-label={t("摘录操作", "Excerpt actions")}>
       {action("copy", t("复制", "Copy"), <Copy size={18} strokeWidth={1.5}/>, onCopy)}
       {action("excerpt", t("摘录", "Save excerpt"), <ReaderGlyph kind={direct ? "highlighter" : "childMap"} size={18}/>, onExcerpt)}

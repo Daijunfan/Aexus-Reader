@@ -1,4 +1,5 @@
 pub(crate) mod archive;
+pub(crate) mod backup;
 pub(crate) mod clipboard_graph;
 pub(crate) mod document_folds;
 pub(crate) mod excerpts;

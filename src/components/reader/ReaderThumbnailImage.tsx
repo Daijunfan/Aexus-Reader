@@ -1,17 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { FileText } from "lucide-react";
-import type { AexusDocument, ThemePreset } from "../../types/aexus";
+import type { AexusDocument, ParsedEpub, ThemePreset } from "../../types/aexus";
 import { api } from "../../api/tauri";
 import { usePdfTileUrl } from "../../api/pdfRaster";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useResource } from "../common/useResource";
 import { pdfPageSource } from "./pdfSelectionLines";
+export const EpubThumbnailSource=createContext<ParsedEpub|null>(null);
+
 // The native cache validates the physical file stamp and paper settings. Offscreen rows own no raster.
 const thumbTargets=new WeakMap<Element,(visible:boolean)=>void>();
 let thumbObserver:IntersectionObserver|undefined;
 // Export page pickers preview original PDF paper independently of reader appearance.
 interface ThumbnailProps {doc:AexusDocument;page:number;themeOverride?:ThemePreset}
-export function ReaderThumbnailImage({doc,page,themeOverride}:ThumbnailProps){
+export function ReaderThumbnailSlot({children}:{children:ReactNode}){
   const host=useRef<HTMLSpanElement>(null),[visible,setVisible]=useState(false);
   useEffect(()=>{
     const target=host.current;
@@ -21,8 +23,12 @@ export function ReaderThumbnailImage({doc,page,themeOverride}:ThumbnailProps){
     },{rootMargin:"120px"});
     thumbTargets.set(target,setVisible);thumbObserver.observe(target);
     return ()=>{thumbObserver?.unobserve(target);thumbTargets.delete(target);};
-  },[doc.format]);
-  return <span ref={host} className="ar-thumb-image">{visible && doc.format==="pdf"?<VisibleThumbnail doc={doc} page={page} themeOverride={themeOverride}/>:visible && doc.format==="epub"?<TextThumbnail doc={doc} page={page}/>:<FileText size={18}/>}</span>;
+  },[]);
+  return <span ref={host} className="ar-thumb-image">{visible?children:<FileText size={18}/>}</span>;
+}
+
+export function ReaderThumbnailImage(props:ThumbnailProps){
+  return <ReaderThumbnailSlot>{props.doc.format==="pdf"?<VisibleThumbnail {...props}/>:props.doc.format==="epub"?<TextThumbnail page={props.page}/>:<FileText size={18}/>}</ReaderThumbnailSlot>;
 }
 
 function VisibleThumbnail({doc,page,themeOverride}:ThumbnailProps){
@@ -37,16 +43,15 @@ function VisibleThumbnail({doc,page,themeOverride}:ThumbnailProps){
   return url?<img alt="" src={url} onLoad={e=>{
     const img=e.currentTarget,slot=img.parentElement;
     // Keep the scroll rail steady after releasing a portrait or landscape thumbnail.
-    if(slot?.parentElement?.classList.contains("ar-nav-thumb"))slot.style.minHeight=62*img.naturalHeight/img.naturalWidth+"px";
+    if(slot?.closest(".ar-page-preview"))slot.style.aspectRatio=img.naturalWidth+"/"+img.naturalHeight;
   }}/>:<span title={result?.error}><FileText size={18}/></span>;
 }
 
-function TextThumbnail({doc,page}:{doc:AexusDocument;page:number}) {
-  const theme=useAexusStore(s=>s.theme),db=useAexusStore(s=>s.dbPath);
-  const load=useMemo(()=>()=>api.getEpubContent(doc.id),[doc.id,doc.updatedAt,db]);
-  const result=useResource(load),host=useRef<HTMLImageElement>(null),[raster,setRaster]=useState("");
+function TextThumbnail({page}:{page:number}) {
+  const chapter=useContext(EpubThumbnailSource)?.chapters[page],theme=useAexusStore(s=>s.theme);
+  const host=useRef<HTMLImageElement>(null),[raster,setRaster]=useState("");
   useEffect(()=>{
-    const chapter=result?.data?.chapters[page];if(!chapter){setRaster("");return;}
+    if(!chapter){setRaster("");return;}
     let alive=true;
     void document.fonts.ready.then(()=>{
       if(!alive||!host.current)return;
@@ -74,6 +79,6 @@ function TextThumbnail({doc,page}:{doc:AexusDocument;page:number}) {
       ctx.restore();if(alive)setRaster(canvas.toDataURL("image/png"));
     });
     return()=>{alive=false;};
-  },[result?.data,page,theme]);
+  },[chapter,page,theme]);
   return <img ref={host} alt="" width="336" height="456" src={raster||undefined} data-thumbnail-ready={Boolean(raster)} style={{visibility:raster?undefined:"hidden",aspectRatio:"336 / 456"}}/>;
 }

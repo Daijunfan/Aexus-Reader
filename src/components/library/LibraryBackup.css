@@ -1,0 +1,98 @@
+.al-utility.al-backup {
+  display:flex; flex-direction:column; height:100%; max-width:none; background:var(--shelf-bg); font-size:12px;
+}
+.al-backup > header,.al-backup .ab-row,.al-backup > nav,.al-backup .ab-pair,.al-backup .ab-options label,.al-backup .ab-counts {
+  display:flex; align-items:center; gap:8px;
+}
+.al-backup > header {
+  flex:none; height:32px; gap:10px; padding:0 16px; background:var(--toolbar-bg); border-bottom:.5px solid var(--divider);
+  color:var(--secondary-text); font-size:11px; white-space:nowrap;
+}
+.al-backup > header strong { font-size:15px; font-weight:600; color:var(--primary-text); }
+.al-backup > header span { text-overflow:ellipsis; overflow:hidden; }
+.al-backup > header progress { margin-left:auto; width:68px; }
+.al-backup button.ab-icon {
+  background:transparent; box-shadow:none; padding:0; width:28px; height:28px; display:grid; place-items:center; flex:none;
+  color:var(--secondary-text);
+}
+.al-backup > header button.ab-icon:last-of-type { margin-left:-9px; width:24px; color:var(--muted-text); }
+.al-backup > nav {
+  flex:none; gap:20px; padding-inline:max(20px, (100% - 920px)/2);
+  background:color-mix(in srgb,var(--toolbar-bg) 55%,transparent); border-bottom:.5px solid var(--divider);
+}
+.al-backup > nav button {
+  display:flex; align-items:center; gap:6px; position:relative; padding:0 6px 2px; height:38px;
+  background:transparent; font-weight:500; font-size:13px; color:var(--secondary-text); white-space:nowrap;
+}
+.al-backup > nav button[aria-pressed=true] { color:var(--accent); font-weight:600; }
+.al-backup > nav button[aria-pressed=true]::after {
+  content:""; position:absolute; inset:auto 0 0; height:2px; border-radius:2px; background:currentColor;
+}
+.ab-scroll { flex:1; overflow:auto; }
+.al-backup fieldset,.al-backup section { display:flex; flex-direction:column; align-items:stretch; gap:12px; min-width:0; }
+.al-backup fieldset { width:100%; max-width:960px; border:0; margin:auto; padding:16px 20px 24px; }
+.al-backup fieldset section {
+  padding:16px; margin:0; border:none; border-radius:10px; background:var(--card-elevated);
+  box-shadow:inset 0 0 0 .5px var(--card-border),var(--shadow-card);
+}
+.al-backup section h3 { margin:0; font-size:14px; line-height:18px; font-weight:600; }
+.al-backup fieldset p { margin:0; }
+.al-backup fieldset [role=alert] { color:var(--status-danger); user-select:text; }
+.al-backup section hr { border:none; height:.5px; width:100%; margin:0; background:var(--divider); }
+.al-backup section button {
+  height:28px; padding:0 14px; border-radius:6px; box-shadow:inset 0 0 0 .5px var(--card-border);
+  white-space:nowrap; font-weight:500;
+}
+.al-backup section button.al-primary { height:28px; padding:0 14px; font-size:12px; }
+.al-backup section button.al-primary:disabled {
+  background:var(--subtle-surface); color:var(--muted-text); opacity:.75;
+}
+.ab-ranges>strong,.ab-path>label { display:block; font-size:13px; line-height:17px; font-weight:600; }
+.ab-ranges>div { margin-top:8px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.al-backup .ab-ranges .ab-mode {
+  display:flex; flex-direction:column; align-items:stretch; gap:8px; padding:12px; text-align:left;
+  min-height:88px; height:auto; white-space:normal; background:var(--subtle-surface);
+  box-shadow:inset 0 0 0 .5px var(--card-border);
+}
+.ab-mode>span { display:flex; align-items:center; gap:8px; font-size:13px; height:20px; font-weight:600; }
+.ab-mode>span svg { width:20px; color:var(--secondary-text); }
+.ab-mode i { margin-left:auto; display:grid; place-items:center; width:14px; height:14px; flex:none; color:var(--muted-text); box-shadow:inset 0 0 0 1.1px currentColor; border-radius:50%; }
+.ab-mode i svg { width:11px; color:white; }
+.al-backup .ab-ranges .ab-mode[aria-pressed=true] {
+  background:var(--selection-fill); box-shadow:inset 0 0 0 1.25px var(--accent);
+}
+.ab-mode[aria-pressed=true]>span>svg { color:var(--accent); }
+.ab-mode[aria-pressed=true] i { color:var(--accent); background:var(--accent); }
+.al-backup section small { display:block; font-weight:400; font-size:11px; line-height:15px; color:var(--secondary-text); }
+.ab-path .ab-row { margin-top:5px; }
+.al-backup .ab-path input:not([type=radio]) {
+  flex:1; height:28px; font-size:12px; padding:0 10px; border:none; border-radius:6px; background:var(--card-elevated);
+  box-shadow:inset 0 0 0 .5px var(--card-border);
+}
+.al-backup section footer { gap:8px; padding:0; }
+.al-backup footer>:first-child:not(:last-child) { margin-right:auto; }
+.al-backup footer>span { font-size:11px; color:var(--secondary-text); }
+.al-backup .ab-options { gap:24px; flex-wrap:wrap; }
+.al-backup .ab-options select { min-width:108px; background:var(--subtle-surface); }
+.al-backup .ab-options input[type=checkbox] { margin:0; accent-color:var(--accent); }
+.al-backup .ab-pair { align-items:baseline; justify-content:space-between; }
+.ab-pair>span:first-child { flex:none; }
+.ab-pair>span:last-child,.al-backup code { user-select:text; overflow-wrap:anywhere; text-align:end; color:var(--secondary-text); }
+.ab-pair>span:last-child { font-variant-numeric:tabular-nums; }
+.al-backup .ab-counts { gap:20px; flex-wrap:wrap; font-size:11px; color:var(--secondary-text); }
+.ab-counts>div { min-width:60px; }
+.ab-counts strong { display:block; font-size:18px; font-variant-numeric:tabular-nums; color:var(--primary-text); }
+.ab-history { padding:8px 0; border-bottom:.5px solid var(--divider); }
+.ab-history>div { flex:1; min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.ab-history small { margin-top:3px; }
+.al-backup details summary { cursor:pointer; margin-bottom:5px; }
+.al-backup details .ab-pair { margin-top:6px; font-size:11px; font-family:ui-monospace,monospace; }
+@container (max-width:540px) {
+  .ab-ranges>div { grid-template-columns:1fr; }
+  .al-backup>nav { gap:6px; padding-inline:8px; overflow:auto; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .al-backup .ab-mode { transition:background-color .11s ease-out,box-shadow .11s ease-out; }
+  .al-backup > nav button::after { animation:ab-tab .22s cubic-bezier(.2,.8,.3,1); }
+  @keyframes ab-tab { from { transform:scaleX(.6); opacity:0; } }
+}

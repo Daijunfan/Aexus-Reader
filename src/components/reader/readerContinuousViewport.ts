@@ -1,4 +1,4 @@
-type SheetOwner = { near: (value:boolean)=>void; focus: ()=>void };
+type ViewportOwner = { range: (first:number,end:number)=>void; focus: (index:number)=>void };
 type Jump = { index:number; edge:"start"|"end"|"sheet"; interrupted:boolean; local?:boolean };
 
 // Keep the current sheet under the viewport while React mounts the destination.
@@ -18,9 +18,8 @@ export function destinationReady(sheet:Element) {
   return true;
 }
 
-function createViewport(port:HTMLElement, stack:HTMLElement) {
-  const owners=new Map<HTMLElement,SheetOwner>();
-  let nearby=new Set<HTMLElement>(), focused:HTMLElement|null=null, scheduled=false;
+function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner) {
+  let start=0, limit=0, focused:number|null=null, scheduled=false, disposed=false;
   let target:Jump|null=null, settling=false;
   let zoomHold:symbol|undefined;
   const columnCount=()=>stack.classList.contains("ar-pdf-continuous-spread")?2:1;
@@ -44,31 +43,30 @@ function createViewport(port:HTMLElement, stack:HTMLElement) {
   }
   function refresh() {
     scheduled=false;
-    if(!owners.size||!port.isConnected||!port.clientHeight||!stack.children.length)return;
+    if(disposed||!port.isConnected||!port.clientHeight||!stack.children.length)return;
     if(target&&!align(target))return;
-    if(target?.local){target=null;tileChanges.disconnect();}
+    if(target?.local)settling=true;
     const top=port.getBoundingClientRect().top+port.clientTop, h=port.clientHeight, cols=columnCount();
     const first=rowAt(top-h,cols)*cols, end=Math.min(stack.children.length,(rowAt(top+2*h,cols)+1)*cols);
-    const next=new Set<HTMLElement>();
-    for(let i=first;i<end;i++){
-      const sheet=stack.children[i] as HTMLElement;
-      next.add(sheet);
-      if(!nearby.has(sheet))owners.get(sheet)?.near(true);
+    if(first!==start||end!==limit){
+      start=first;limit=end;
+      owner.range(first,end);
     }
-    for(const old of nearby)if(!next.has(old))owners.get(old)?.near(false);
-    nearby=next;
     // A changing paper width can move the focus line across pages. Keep loading
     // neighbors, but only publish the settled page to the paired reader.
     if(zoomHold && !target)return;
     const max=maxScroll(), lastRow=Math.floor((stack.children.length-1)/cols);
     const row=max>1 && port.scrollTop>=max-1?lastRow:rowAt(top+h*.12,cols);
-    const current=stack.children.item(target?.index??row*cols) as HTMLElement|null;
-    if(current && current!==focused && owners.has(current)){focused=current;owners.get(current)!.focus();}
+    const current=target?.index??row*cols;
+    if(current!==focused){focused=current;owner.focus(current);}
     // A neighbor can finish decoding after the requested page. Keep its resize from displacing the anchor.
-    if(settling && [...next].every(sheet=>{
-      const paper=sheet.querySelector<HTMLElement>(".ar-reader-page");
-      return paper?Boolean(paper.dataset.paperWidth||paper.dataset.tileError):Boolean(sheet.querySelector(".ar-fold-band"));
-    })){target=null;settling=false;tileChanges.disconnect();}
+    if(settling){
+      for(let i=first;i<end;i++){
+        const sheet=stack.children[i],paper=sheet.querySelector<HTMLElement>(".ar-reader-page");
+        if(paper?!paper.dataset.paperWidth&&!paper.dataset.tileError:!sheet.querySelector(".ar-fold-band"))return;
+      }
+      target=null;settling=false;tileChanges.disconnect();
+    }
   }
   function schedule() {if(!scheduled){scheduled=true;queueMicrotask(refresh);}}
   const tileChanges=new MutationObserver(schedule);
@@ -85,21 +83,16 @@ function createViewport(port:HTMLElement, stack:HTMLElement) {
   port.addEventListener("touchstart",interrupt,{passive:true});
   port.addEventListener("pointerdown",interrupt,{passive:true});
   port.addEventListener("keydown",key);
+  schedule();
   return {
-    observe(sheet:HTMLElement,owner:SheetOwner){
-      owners.set(sheet,owner);
-      if(nearby.has(sheet))owner.near(true);
-      schedule();
-      return ()=>{
-        owners.delete(sheet);nearby.delete(sheet);
-        if(focused===sheet)focused=null;
-        if(owners.size)return;
-        resize.disconnect();
-        port.removeEventListener("scroll",schedule);
-        port.removeEventListener("wheel",wheel);port.removeEventListener("touchstart",interrupt);
-        port.removeEventListener("pointerdown",interrupt);port.removeEventListener("keydown",key);
-        interrupt();viewports.delete(port);
-      };
+    dispose(){
+      disposed=true;
+      resize.disconnect();tileChanges.disconnect();
+      port.removeEventListener("scroll",schedule);
+      port.removeEventListener("wheel",wheel);port.removeEventListener("touchstart",interrupt);
+      port.removeEventListener("pointerdown",interrupt);port.removeEventListener("keydown",key);
+      if(target)target.interrupted=true;
+      viewports.delete(port);
     },
     interrupt,
     holdZoom(){
@@ -144,12 +137,10 @@ function createViewport(port:HTMLElement, stack:HTMLElement) {
 type Viewport=ReturnType<typeof createViewport>;
 const viewports=new WeakMap<HTMLElement,Viewport>();
 
-export function observeContinuousSheet(port:HTMLElement,sheet:HTMLElement,near:SheetOwner["near"],focus:SheetOwner["focus"]){
-  const stack=sheet.parentElement;
-  if(!stack)return;
-  let viewport=viewports.get(port);
-  if(!viewport){viewport=createViewport(port,stack);viewports.set(port,viewport);}
-  return viewport.observe(sheet,{near,focus});
+export function observeContinuousStack(port:HTMLElement,stack:HTMLElement,owner:ViewportOwner){
+  const viewport=createViewport(port,stack,owner);
+  viewports.set(port,viewport);
+  return viewport.dispose;
 }
 export function beginContinuousJump(port:HTMLElement,index:number,edge:Jump["edge"]){
   return viewports.get(port)?.begin(index,edge);

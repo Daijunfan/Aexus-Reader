@@ -35,7 +35,7 @@ pub use notes::{
 pub use study::{AttachedPdfNotebook, MindMapLayoutStyle, SplitOrientation, StudySet, StudyViewMode};
 pub use theme::ThemePreset;
 
-pub const APP_VERSION: &str = "1.0.0";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn now_millis() -> f64 {
     Utc::now().timestamp_millis() as f64

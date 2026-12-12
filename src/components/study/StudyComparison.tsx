@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
-import { Columns2, X } from "lucide-react";
+import { Book, Columns2, X } from "lucide-react";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument, Excerpt, ReaderToolMode, StudySet } from "../../types/aexus";
@@ -78,7 +78,7 @@ export function StudyComparison({study,documents,primary,referenceID,onReference
     },
   };
   const bound=(value:number)=>{
-    const width=(host.current?.clientWidth??0)-6;
+    const width=(host.current?.clientWidth??0)-1;
     return width>=500?Math.max(260/width,Math.min(1-240/width,value)):Math.max(.25,Math.min(.75,value));
   };
   return <ReaderComparisonContext.Provider value={comparison}><div ref={host} className={"study-comparison"+(reference?" has-reference":"")} style={{"--comparison-width":ratio*100+"%"} as CSSProperties}>
@@ -88,7 +88,7 @@ export function StudyComparison({study,documents,primary,referenceID,onReference
       onKeyDown={e=>{if(e.key==="ArrowLeft"||e.key==="ArrowRight") {e.preventDefault();e.stopPropagation();setRatio(v=>bound(v+(e.key==="ArrowLeft"?-.025:.025)));}}}
       onDoubleClick={()=>setRatio(bound(.5))}
       onPointerDown={e=>{if(e.button!==0)return;e.preventDefault();drag.current=e.pointerId;e.currentTarget.setPointerCapture(e.pointerId);}}
-      onPointerMove={e=>{const box=host.current?.getBoundingClientRect();if(drag.current===e.pointerId&&box&&box.width>6)setRatio(bound((e.clientX-box.left-3)/(box.width-6)));}}
+      onPointerMove={e=>{const box=host.current?.getBoundingClientRect();if(drag.current===e.pointerId&&box&&box.width>1)setRatio(bound((e.clientX-box.left-.5)/(box.width-1)));}}
       onPointerUp={()=>{drag.current=null;}} onLostPointerCapture={()=>{drag.current=null;}}/>
       <section className="study-reference" data-reference-document-id={reference.id} aria-label={t("对照文档","Reference document")}>
         <DocumentReaderPane key={reference.id} role="reference" initialPage={pair ? undefined : positions.current.get(reference.id)} document={reference} studySetId={study.id} committedExcerpts={committedExcerpts}
@@ -96,10 +96,15 @@ export function StudyComparison({study,documents,primary,referenceID,onReference
           toolMode={allowed.includes(tool)?tool:(allowed[0]??"hand")} activeColorIndex={color} immersive={immersive}
           onToolChange={onToolChange} onSelectColor={onSelectColor} onExcerptChanged={onExcerptChanged}
           onExcerptCreated={onExcerptChanged?async()=>{await onExcerptChanged();}:undefined} onDocumentUpdated={onDocumentUpdated}
-          headerCenter={<label className="study-reference-picker"><Columns2 size={13}/>
-            <select aria-label={t("对照文档","Reference document")} value={reference.id} onChange={e=>onReferenceChange(e.target.value)}>
-              {available.map(d=><option key={d.id} value={d.id}>{d.title}</option>)}</select></label>}
-          headerRightExtra={<button type="button" aria-label={t("关闭双文对照","Close comparison")} title={t("关闭双文对照","Close comparison")} onClick={()=>onReferenceChange(null)}><X size={14}/></button>}/>
+          headerToolbar={()=><>
+            <label className="study-reference-picker" title={reference.title}>
+              {pair?.notebookDocumentID===reference.id?<Book size={13}/>:<Columns2 size={13}/>}
+              <select aria-label={t("对照文档","Reference document")} value={reference.id} onChange={e=>onReferenceChange(e.target.value)}>
+                {available.map(d=><option key={d.id} value={d.id}>{d.title}</option>)}
+              </select>
+            </label>
+            <button type="button" aria-label={t("关闭双文对照","Close comparison")} title={t("关闭双文对照","Close comparison")} onClick={()=>onReferenceChange(null)}><X size={14}/></button>
+          </>}/>
       </section></>}
   </div></ReaderComparisonContext.Provider>;
 }

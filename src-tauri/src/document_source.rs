@@ -27,6 +27,16 @@ fn ensure_workspace<R: Runtime>(
 }
 
 #[tauri::command]
+pub async fn reveal_library_database<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    mode: State<'_, HostWindowMode>,
+) -> Result<(), String> {
+    ensure_workspace(&window, &mode)?;
+    platform::reveal(window, mode.inner().clone(), state.db.db_path.clone()).await
+}
+
+#[tauri::command]
 pub async fn reveal_document_source<R: Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, AppState>,

@@ -1,10 +1,11 @@
 import { readerIconLineWidth } from "../common/readerIconMetrics";
 
-type Glyph = "back" | "queue" | "undo" | "flip" | "stats" | "filter" | "sort" | "pencil" | "speech" | "pause";
+type Glyph = "back" | "star" | "queue" | "undo" | "flip" | "stats" | "filter" | "sort" | "pencil" | "speech" | "pause";
 
 // ReviewVisualPrimitives and ReaderIcons draw in a 100-unit square with point strokes.
 const paths = {
   back: "M64 20L32 50L64 80",
+  star: "M50 12L59.9 38.4 88 39.6 66 57.2 73.5 84.4 50 68.8 26.5 84.4 34 57.2 12 39.6 40.1 38.4Z",
   undo: "M22 42H58A18 18 0 0 1 58 78H34M38 26L20 42L38 58",
   flip: "M41 37H77M64 25L77 37L64 49M59 63H23M36 51L23 63L36 75",
   stats: "M14 84H86M28 84V52M50 84V24M72 84V40",
@@ -23,7 +24,7 @@ export function ReviewToolbarGlyph({ kind }: { kind: Glyph }) {
   return <svg viewBox="0 0 100 100" width={size} height={size} fill="none" stroke="currentColor"
     strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
     {kind === "queue" ? [23,50,77].map(y => <g key={y}>
-      <rect x={10.75} y={y-7.75} width={15.5} height={15.5} rx={2}/>
+      <rect x={10.75} y={y-7.75} width={15.5} height={15.5} fill="currentColor" stroke="none"/>
       <path d={`M36.5 ${y}H87.5`}/>
     </g>) : <path d={paths[kind]}/>}
     {kind === "flip" && <rect x={9} y={9} width={82} height={82} rx={60/size}/>}
