@@ -36,6 +36,10 @@ clap = { version = "4.5", features = ["derive"] }
 tokio = { version = "1.42", features = ["full"] }
 tempfile = "3.14"
 
+# Reuse clap builder temporaries so debug and test builds fit the Windows 1 MiB stack.
+[profile.dev.package.aexus-cli]
+opt-level = 1
+
 [profile.release]
 opt-level = 3
 lto = "thin"
