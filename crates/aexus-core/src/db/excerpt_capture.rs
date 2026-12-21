@@ -1,5 +1,6 @@
 use super::*;
 use crate::excerpt::ExcerptPlacement;
+use crate::PreferenceCatalog;
 use aexus_mind::{Sheet, Topic};
 use base64::Engine as _;
 
@@ -32,13 +33,15 @@ fn load_excerpt_image_payload(path: &str) -> Option<(String, f64, f64)> {
 }
 
 fn resolve_insertion_mode(
-    study: &StudySet, mode: Option<ExcerptInsertionMode>, target: Option<&str>,
-) -> ExcerptInsertionMode {
+    conn: &Connection, mode: Option<ExcerptInsertionMode>, target: Option<&str>,
+) -> Result<ExcerptInsertionMode> {
     // Legacy callers (including CLI --parent) supply a parent without a mode.
     match (mode, target) {
-        (Some(mode), _) => mode,
-        (None, Some(_)) => ExcerptInsertionMode::Child,
-        (None, None) => study.excerpt_insertion_mode,
+        (Some(mode), _) => Ok(mode),
+        (None, Some(_)) => Ok(ExcerptInsertionMode::Child),
+        (None, None) => Ok(ExcerptInsertionMode::from_preference(
+            PreferenceCatalog::get_in(conn, "excerpt.default-insertion-mode")?,
+        )),
     }
 }
 
@@ -128,7 +131,7 @@ pub(super) fn capture_in_tx(
         anyhow::ensure!(!study.is_trashed && study.document_ids.contains(&doc.id), "文档不属于当前学习集");
         let mut insert = |book: &mut Workbook| -> Result<()> {
             let sheet = book.sheets.get_mut(placement.sheet_index).context("脑图工作表已移除")?;
-            let mode = resolve_insertion_mode(&study, placement.mode, placement.target_id);
+            let mode = resolve_insertion_mode(conn, placement.mode, placement.target_id)?;
             let topic = excerpt_topic(excerpt, &doc);
             let id = topic.id.clone();
             insert_topic(sheet, mode, placement.target_id, topic)?;
@@ -238,10 +241,9 @@ mod tests {
     }
 
     #[test]
-    fn saved_mode_applies_without_target_and_explicit_mode_overrides_legacy_parent() -> Result<()> {
-        let (db, mut study, before) = fixture()?;
-        study.excerpt_insertion_mode = ExcerptInsertionMode::Floating;
-        db.upsert_study_set(&study)?;
+    fn global_mode_applies_without_target_and_explicit_mode_overrides_legacy_parent() -> Result<()> {
+        let (db, study, before) = fixture()?;
+        PreferenceCatalog::set(&db, "excerpt.default-insertion-mode", "floating")?;
         let new = || Excerpt::new(&study.id, &before.document_id, 0, "new", 1);
         let first = db.capture_excerpt(new(), None, 0, None)?;
         let anchor = first.linked_node_id.as_deref().context("floating anchor")?;
@@ -255,6 +257,48 @@ mod tests {
         assert_eq!(floating[0].id, anchor);
         assert_eq!(floating[0].children[0].id, child.linked_node_id.unwrap());
         assert_eq!(floating[1].id, peer.linked_node_id.unwrap());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_child_and_migrated_study_modes_never_override_global_placement() -> Result<()> {
+        use ExcerptInsertionMode::*;
+        let (db, study, source) = fixture()?;
+        let key = "excerpt.default-insertion-mode";
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE study_sets SET payload_json=json_set(json_remove(payload_json,'$.excerptInsertionMode'),
+                 '$.autoInsertAsChild',json('true')) WHERE id=?1", [&study.id],
+            )?;
+            assert_eq!(resolve_insertion_mode(conn, None, None)?, Sibling);
+            Ok(())
+        })?;
+        let migrated = db.get_study_set(&study.id)?.context("study")?;
+        assert_eq!(migrated.excerpt_insertion_mode, Child);
+        assert_eq!(PreferenceCatalog::values(&db)?[key], "sibling");
+        assert!(PreferenceCatalog::validate(key, "invalid").is_err());
+        assert_eq!(PreferenceCatalog::set(&db, "excerpt.default_insertion_mode", " Floating ")?, "floating");
+        let attached = db.attach_existing_excerpt(&source.id, source.updated_at, 0, None)?;
+        db.upsert_study_set(&migrated)?;
+        let saved = db.capture_excerpt(Excerpt::new(&study.id, &source.document_id, 0, "next", 1), None, 0, None)?;
+        let (_, book) = db.load_or_create_workbook(&study.id)?;
+        let floating = &book.sheets[0].floating;
+        assert_eq!(floating.len(), 2);
+        assert_eq!(floating[0].id, attached.linked_node_id.unwrap());
+        assert_eq!(floating[1].id, saved.linked_node_id.unwrap());
+        Ok(())
+    }
+
+    #[test]
+    fn anchors_are_scoped_trimmed_and_removed_on_clear() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        assert!(db.set_excerpt_anchor(" ", Some("id")).is_err());
+        db.set_excerpt_anchor("a", Some(" node "))?;
+        db.set_kv("excerpt_anchor_b", " ")?;
+        assert_eq!(db.get_excerpt_anchor("a")?.as_deref(), Some("node"));
+        assert_eq!(db.get_excerpt_anchor("b")?, None);
+        db.set_excerpt_anchor("a", Some(" "))?;
+        assert_eq!(db.get_kv("excerpt_anchor_a")?, None);
         Ok(())
     }
 

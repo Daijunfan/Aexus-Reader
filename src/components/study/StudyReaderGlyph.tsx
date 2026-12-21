@@ -1,6 +1,6 @@
-import { SquarePen } from "lucide-react";
+import { MousePointer2, SquarePen } from "lucide-react";
 
-type Glyph = "textCursor" | "marqueeSelect" | "pageNote" | "crossLink" | "automaticExcerpt" | "chevronDown" | "visionOCR";
+type Glyph = "mousePointer" | "marqueeSelect" | "pageNote" | "crossLink" | "automaticExcerpt" | "chevronDown" | "visionOCR";
 
 // ReaderIcons.swift uses these 29 points, not a circular SVG arc.
 const refresh = Array.from({length:29},(_,i) => {
@@ -22,12 +22,13 @@ export function StudyReaderGlyph({kind,size:requestedSize}:{kind:Glyph;size?:num
   const size=requestedSize??nativeSize;
   // The native SF symbol is regular; its outline is unavailable in the source.
   // SquarePen is a portable approximation, never the unrelated extendMargin arrow.
+  if(kind==="mousePointer") return <MousePointer2 size={size} data-study-glyph={kind} aria-hidden="true" focusable="false"
+    style={{width:size,height:size,strokeWidth:1.5*24/size}}/>;
   if(kind==="pageNote") return <SquarePen size={size} data-study-glyph={kind} aria-hidden="true" focusable="false"
     style={{width:size,height:size,strokeWidth:1.5*24/size}}/>;
   return <svg width={size} height={size} viewBox={`0 0 ${nativeSize} ${nativeSize}`} data-study-glyph={kind}
     aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round"
     style={{width:size,height:size,strokeWidth:kind==="chevronDown"?1.3375:1.5}}>
-    {kind==="textCursor" && <path d="M5.92 3.33H12.58 M9.25 3.33V15.17 M5.92 15.17H12.58"/>}
     {kind==="marqueeSelect" && <>
       <path d="M4.5325 2.96H13.9675 M4.5325 15.54H13.9675 M2.59 4.9025V13.5975 M15.91 4.9025V13.5975" strokeWidth={1.08} strokeLinecap="butt"/>
       <g fill="currentColor" stroke="none">

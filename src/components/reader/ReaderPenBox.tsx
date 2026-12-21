@@ -1,19 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Dock, Ellipsis, EyeOff, FilePlus, Hand, Link2, Network, ScanText, SlidersHorizontal, Square, SquareDashed } from "lucide-react";
-import type { AexusDocument, ExcerptInsertionMode, ReaderToolMode, StudySet } from "../../types/aexus";
+import type { AexusDocument, ReaderToolMode, StudySet } from "../../types/aexus";
 import { useReaderOcr } from "./useReaderOcr";
 import { selectPenSettings } from "./readerSettings";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
+import { GLOBAL_EXCERPT_INSERTION_MODE_KEY, resolveGlobalInsertionMode } from "../study/excerptInsertionModes";
+import { StudyReaderGlyph } from "../study/StudyReaderGlyph";
 import { ExcerptInsertionModeControl } from "../study/ExcerptInsertionModeControl";
 import "./ReaderPenBox.css";
 
 type Panel = "brush" | "tools" | "lasso" | "rules" | "dock" | "overview" | "penWidth" | "highlighterWidth" | null;
 type DockEdge = "top" | "leading" | "trailing" | "bottom";
 const labels: Partial<Record<ReaderToolMode, [string, string]>> = {
-  hand: ["抓手", "Hand"], selectText: ["文本划选", "Select text"], extendNote: ["扩展笔记", "Extended note"], pen: ["钢笔", "Pen"],
+  hand: ["抓手", "Hand"], selectText: ["选择 / 划词摘录", "Select / Text excerpt"], extendNote: ["扩展笔记", "Extended note"], pen: ["钢笔", "Pen"],
   highlighter: ["荧光笔", "Highlighter"], eraser: ["橡皮", "Eraser"], ocrBox: ["文字识别摘录", "OCR excerpt"],
   rectExcerpt: ["矩形摘录", "Rectangle excerpt"], lassoExcerpt: ["自由套索摘录", "Lasso excerpt"],
   shapeRect: ["矩形批注框", "Rectangle annotation"], shapeArrow: ["指示箭头", "Arrow annotation"], textbox: ["文本框批注", "Text annotation"]
@@ -28,12 +30,12 @@ interface Props {
   doc: AexusDocument; page: number;
   studyRules?: StudySet; bindInk: boolean;
   toggleRule: (key:"autoAddToMindMap"|"autoOcr")=>void;
-  onChangeMode: (mode:ExcerptInsertionMode)=>void;
   canUndo: boolean; undo: () => void;
 }
 
-export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layers, studyRules, canUndo, undo, doc, page, bindInk, toggleRule, onChangeMode }: Props) {
+export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layers, studyRules, canUndo, undo, doc, page, bindInk, toggleRule }: Props) {
   const ocr=useReaderOcr(doc,page);
+  const insertionMode=useAexusStore(s=>resolveGlobalInsertionMode(s.settings));
   const mac=useAexusStore(s=>s.platform==="macos");
   const t = useText(), settings = useAexusStore(selectPenSettings), save = useAexusStore(s => s.setSetting);
   const [panel, setPanel] = useState<Panel>(null), [mini, setMini] = useState(false);
@@ -249,12 +251,12 @@ export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layer
           <SquareDashed size={15}/>{t("矩形套索摘录","Rectangle lasso")}
         </button>
       </>}
-      {panel==="tools"&&<>{onTool&&tools.filter(k=>!["pen","highlighter","eraser","lassoExcerpt","rectExcerpt"].includes(k)).map(k=><button type="button" key={k} data-extra-tool={k} aria-pressed={tool===k} onClick={()=>{onTool(k);setPanel(null);}}>{labels[k]?t(...labels[k]!):k}</button>)}{layers}</>}
+      {panel==="tools"&&<>{onTool&&tools.filter(k=>!["pen","highlighter","eraser","lassoExcerpt","rectExcerpt"].includes(k)).map(k=><button type="button" key={k} data-extra-tool={k} aria-pressed={tool===k} onClick={()=>{onTool(k);setPanel(null);}}>{k==="selectText"&&<StudyReaderGlyph kind="mousePointer" size={16}/>}{labels[k]?t(...labels[k]!):k}</button>)}{layers}</>}
       {panel==="rules"&&<>
         <div className="ar-pen-rules">
           {studyRules&&<>
             {rule(<Network/>,t("新摘录自动加入脑图","Add new excerpts to map"),studyRules.autoAddToMindMap,()=>toggleRule("autoAddToMindMap"))}
-            <ExcerptInsertionModeControl value={studyRules.excerptInsertionMode} onChange={onChangeMode}/>
+            <ExcerptInsertionModeControl value={insertionMode} onChange={mode=>void save(GLOBAL_EXCERPT_INSERTION_MODE_KEY,mode)}/>
             {rule(<ScanText/>,t("框选自动执行离线 OCR","Recognize regions offline"),studyRules.autoOcr,()=>toggleRule("autoOcr"))}
           </>}
           {toggle(<FilePlus/>,"excerpt.continuous","连续框选保存摘录","Save regions continuously")}

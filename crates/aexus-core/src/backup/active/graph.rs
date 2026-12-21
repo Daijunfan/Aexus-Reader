@@ -231,10 +231,11 @@ impl Copies {
             ("notebook.restore/study/", "study"),
             ("focused_branch_", "study"),
             ("focused_node_", "study"),
+            ("excerpt_anchor_", "study"),
         ] {
             if let Some(id) = key.strip_prefix(prefix) {
                 *key = format!("{prefix}{}", self.id(kind, id));
-                if prefix.starts_with("focused_") {
+                if prefix.starts_with("focused_") || prefix == "excerpt_anchor_" {
                     *value = self.id("node", value);
                 }
                 return Ok(true);
@@ -567,6 +568,16 @@ impl Copies {
 #[cfg(test)]
 mod tests {
     use super::Copies;
+
+    #[test]
+    fn excerpt_anchor_follows_both_copied_study_and_topic() {
+        let copies = Copies::new();
+        let mut key = "excerpt_anchor_study-a".to_owned();
+        let mut value = "topic-a".to_owned();
+        assert!(copies.setting(&mut key, &mut value).unwrap());
+        assert_eq!(key, format!("excerpt_anchor_{}", copies.id("study", "study-a")));
+        assert_eq!(value, copies.id("node", "topic-a"));
+    }
 
     #[test]
     fn copies_id_preserves_split_cloze_suffix_for_cards() {

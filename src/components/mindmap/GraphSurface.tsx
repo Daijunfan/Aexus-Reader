@@ -995,11 +995,11 @@ export function GraphSurface(props:GraphSurfaceProps) {
         }
         return;
       }
-      choose([node.id],node.id);
       if(!readOnly && node.id!==sheet.root.id && (props.onReparentTopic||props.onReorderTopic||props.onMoveFloating)){
         updateDrag({mode:"topic",pointer:e.pointerId,start:at,at,camera:c,id:node.id,moved:false,
           offset:{x:p.x-node.x,y:p.y-node.y}});return;
       }
+      choose([node.id],node.id);
       make("pan");return;
     }
     if(!multi)choose([]);
@@ -1086,7 +1086,11 @@ export function GraphSurface(props:GraphSurfaceProps) {
     }
     if(!canInteract()||cancelled||readOnly||d.mode==="pan")return;
     const at=local({x:e.clientX,y:e.clientY}),p=world(at,presentedCamera());
-    if(!d.moved&&Math.hypot(at.x-d.start.x,at.y-d.start.y)<=POINTER_DRAG_THRESHOLD)return;
+    if(!d.moved&&Math.hypot(at.x-d.start.x,at.y-d.start.y)<=POINTER_DRAG_THRESHOLD){
+      // Defer navigation until we know this gesture was a click, not a move.
+      if(d.mode==="topic"&&d.id)choose([d.id],d.id);
+      return;
+    }
     if(d.mode==="marquee"){const rect=between(world(d.start,d.camera),p),ids=index.inRect(rect).map(n=>n.id);choose([...selected,...ids]);}
     if(d.mode==="resize"&&d.id){
       const n=index.byId.get(d.id);if(!n)return;
@@ -1122,7 +1126,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
     }
     if(e.key==="Escape"&&props.focused&&props.onToggleFocus){props.onToggleFocus();return true;}
     if(e.key==="Escape"&&unmodified&&props.zen&&props.onExitZen){props.onExitZen();return true;}
-    if(e.key==="Escape"&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey){choose([sheet.root.id]);return true;}
+    if(e.key==="Escape"&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey){choose([sheet.root.id],undefined,"projection");return true;}
     if(e.key===" "&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey){
       if(!spaceKey.current.down)spaceKey.current={down:true,panned:false};
       return true;

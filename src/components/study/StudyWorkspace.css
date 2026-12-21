@@ -115,7 +115,7 @@
 .study-immersive-pill { position:absolute; z-index:20; top:8px; left:50%; transform:translateX(-50%); display:inline-flex; align-items:center; gap:3px; height:32px; padding:0 8px; border-radius:999px; border:.5px solid var(--card-border); background:color-mix(in srgb,var(--floating-bar-bg) 94%,transparent); -webkit-backdrop-filter:blur(14px); backdrop-filter:blur(14px); box-shadow:var(--shadow-hud); }
 .study-immersive-pill button { height:24px; min-width:26px; padding:0 6px; border:0; border-radius:999px; background:transparent; color:var(--secondary-text); display:inline-flex; align-items:center; justify-content:center; gap:4px; font-size:11.5px; }
 .study-immersive-pill button:hover { background:var(--hover-fill); color:var(--primary-text); }
-.study-immersive-pill button[aria-pressed=true] { background:var(--selection-fill); color:var(--primary-text); }
+.study-immersive-pill button[aria-pressed=true] { background:var(--selection-fill); color:var(--accent); }
 .study-immersive-pill button[aria-pressed=true] svg { color:var(--accent); }
 .study-immersive-pill i { width:.5px; height:14px; background:var(--divider); margin-inline:2px; }
 .study-immersive-pill .study-exit-immersive-btn { color:var(--accent); font-weight:600; padding:0 9px; }

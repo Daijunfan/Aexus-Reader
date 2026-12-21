@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { GLOBAL_EXCERPT_INSERTION_MODE_KEY, NATIVE_EXCERPT_INSERTION_MODE_KEY, resolveGlobalInsertionMode } from "../components/study/excerptInsertionModes";
 import { api } from "../api/tauri";
 import { invalidateEpubAssetCache } from "../api/epubAssetCache";
 import { DEFAULT_THEME_PRESET, requireThemePreset } from "../types/themePresets";
@@ -151,6 +152,20 @@ export function adoptCommittedStudy(study: StudySet, expectedDbPath: string): bo
 
 // Serialize edits to each preference so a slower earlier write cannot overwrite a newer one.
 const pendingSettings = new Map<string, Promise<string>>();
+
+function placementKey(key: string) {
+  return key === GLOBAL_EXCERPT_INSERTION_MODE_KEY || key === NATIVE_EXCERPT_INSERTION_MODE_KEY;
+}
+
+export function pendingSettingUpdate(key: string): Promise<string> | undefined {
+  return pendingSettings.get(placementKey(key) ? GLOBAL_EXCERPT_INSERTION_MODE_KEY : key);
+}
+
+// Only used to roll back an unsuccessful burst of optimistic writes.
+let placementRollback: string;
+function placementSettings(value: string) {
+  return { [GLOBAL_EXCERPT_INSERTION_MODE_KEY]: value, [NATIVE_EXCERPT_INSERTION_MODE_KEY]: value };
+}
 
 /** Serialize by public key. The caller checks ownership again before publishing the receipt. */
 export function persistSetting(key: string, value: string, checkOwner?: () => void): Promise<string> {
@@ -391,6 +406,22 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
   setSetting: async (key, value) => {
     try {
       const normalizedKey = key.trim().toLowerCase();
+      if (placementKey(normalizedKey)) {
+        const setting = GLOBAL_EXCERPT_INSERTION_MODE_KEY;
+        if (!pendingSettingUpdate(setting)) placementRollback = resolveGlobalInsertionMode(get().settings);
+        const task = persistSetting(setting, value);
+        const publish = (mode: string) => set(state => ({ settings: { ...state.settings, ...placementSettings(mode) } }));
+        publish(value);
+        try {
+          const saved = await task;
+          placementRollback = saved;
+          if (!pendingSettingUpdate(setting) && saved !== value) publish(saved);
+        } catch (error) {
+          if (!pendingSettingUpdate(setting)) publish(placementRollback);
+          throw error;
+        }
+        return true;
+      }
       const reviewKey = reviewSettingKeys.find((pair) =>
         normalizedKey === pair.key.toLowerCase() || normalizedKey === pair.native.toLowerCase());
       const themeSetting = normalizedKey === "theme" || normalizedKey === "theme_preset";

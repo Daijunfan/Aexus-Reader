@@ -1,10 +1,12 @@
 use aexus_core::models::{AexusDocument, DocumentFormat, ExcerptInsertionMode, StudySet};
-use aexus_core::AexusDatabase;
+use aexus_core::{AexusDatabase, PreferenceCatalog};
 use aexus_mind::{Sheet, Topic, Workbook};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
+
+const MODE: &str = "excerpt.default-insertion-mode";
 
 #[test]
 fn offline_excerpt_parent_still_creates_a_child_with_sibling_default() -> Result<()> {
@@ -115,11 +117,10 @@ fn offline_capture(
 
 #[test]
 fn offline_captures_follow_saved_focus_on_its_sheet_and_ignore_unavailable_focus() -> Result<()> {
-    use ExcerptInsertionMode::*;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("reader.sqlite");
     let db = AexusDatabase::open(&path)?;
-    let (doc, mut study, id) = study_fixture(&db)?;
+    let (doc, study, id) = study_fixture(&db)?;
     let focus = |target: &str| {
         cli(
             &path,
@@ -138,16 +139,15 @@ fn offline_captures_follow_saved_focus_on_its_sheet_and_ignore_unavailable_focus
         Ok(db.load_or_create_workbook(&study.id)?.1)
     };
     assert_eq!(focus(&id)?["focusedNodeID"], id);
-    for mode in [Sibling, Child] {
-        study.excerpt_insertion_mode = mode;
-        db.upsert_study_set(&study)?;
+    for mode in ["sibling", "child"] {
+        PreferenceCatalog::set(&db, MODE, mode)?;
         for (verb, extra) in CAPTURES {
-            let title = format!("{mode:?}-{verb}");
+            let title = format!("{mode}-{verb}");
             let book = capture(verb, &title, extra)?;
             let sheet = &book.sheets[1];
             let peers = &sheet.root.children[0].children[0].children;
             assert_eq!(peers[0].id, id);
-            if mode == Sibling {
+            if mode == "sibling" {
                 assert_eq!(peers[1].title, title);
             } else {
                 assert_eq!(peers[0].children.last().unwrap().title, title);
@@ -156,17 +156,14 @@ fn offline_captures_follow_saved_focus_on_its_sheet_and_ignore_unavailable_focus
     }
     let first = capture("create", "override", &["--sheet", "0"])?;
     assert_eq!(first.sheets[0].root.children[0].title, "override");
-    study.excerpt_insertion_mode = Root;
-    db.upsert_study_set(&study)?;
+    PreferenceCatalog::set(&db, MODE, "root")?;
     let root = capture("create", "branch", &[])?;
     assert_eq!(root.sheets[0].root.children.last().unwrap().title, "branch");
-    study.excerpt_insertion_mode = Floating;
-    db.upsert_study_set(&study)?;
+    PreferenceCatalog::set(&db, MODE, "floating")?;
     let floating = capture("create", "float", &[])?;
     assert_eq!(floating.sheets[0].floating[0].title, "float");
 
-    study.excerpt_insertion_mode = Sibling;
-    db.upsert_study_set(&study)?;
+    PreferenceCatalog::set(&db, MODE, "sibling")?;
     focus("--clear")?;
     let cleared = capture("create", "cleared", &[])?;
     assert_eq!(
@@ -185,6 +182,86 @@ fn offline_captures_follow_saved_focus_on_its_sheet_and_ignore_unavailable_focus
         stale.sheets[1].root.children.last().unwrap().title,
         "deleted"
     );
+    Ok(())
+}
+
+#[test]
+fn anchor_survives_reopen_and_focus_clear_and_follows_the_current_parent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("reader.sqlite");
+    let db = AexusDatabase::open(&path)?;
+    let (doc, mut study, id) = study_fixture(&db)?;
+    study.excerpt_insertion_mode = ExcerptInsertionMode::Child;
+    db.upsert_study_set(&study)?;
+    db.set_excerpt_anchor(&study.id, Some(&format!(" {id} ")))?;
+    let capture = |verb, text, extra: &[&str]| -> Result<Workbook> {
+        offline_capture(&path, &study.id, &doc.id, verb, text, extra)?;
+        Ok(db.load_or_create_workbook(&study.id)?.1)
+    };
+    let focus = |target| {
+        cli(
+            &path,
+            &[
+                "--offline",
+                "mindmap",
+                "node-focus",
+                "--studyset",
+                &study.id,
+                target,
+            ],
+        )
+    };
+    focus("next")?;
+    let focused = capture("create", "after focus", &[])?;
+    let peers = &focused.sheets[1].root.children[0].children[0].children;
+    assert_eq!(peers[2].title, "after focus");
+    let new_parent = peers[1].id.clone();
+    focus("--clear")?;
+    assert_eq!(
+        db.get_excerpt_anchor(&study.id)?.as_deref(),
+        Some(id.as_str())
+    );
+    let remembered = capture("create", "remembered", &[])?;
+    assert_eq!(
+        remembered.sheets[1].root.children[0].children[0].children[1].title,
+        "remembered"
+    );
+
+    cli(
+        &path,
+        &[
+            "--offline",
+            "mindmap",
+            "node-reparent",
+            &id,
+            "--studyset",
+            &study.id,
+            "--parent",
+            &new_parent,
+        ],
+    )?;
+    db.set_kv(&format!("focused_node_{}", study.id), "deleted")?;
+    let moved = capture("create-rect", "moved", CAPTURES[1].1)?;
+    let peers = &moved.sheets[1].find(&new_parent).unwrap().children;
+    assert_eq!(peers[0].id, id);
+    assert_eq!(peers[1].title, "moved");
+
+    PreferenceCatalog::set(&db, MODE, "child")?;
+    for (verb, extra) in CAPTURES {
+        capture(verb, verb, extra)?;
+    }
+    let (_, book) = db.load_or_create_workbook(&study.id)?;
+    let children = &book.sheets[1].find(&id).unwrap().children;
+    assert_eq!(
+        children
+            .iter()
+            .map(|n| n.title.as_str())
+            .collect::<Vec<_>>(),
+        ["create", "create-rect"]
+    );
+    db.set_excerpt_anchor(&study.id, Some("deleted"))?;
+    let stale = capture("create", "fallback", &[])?;
+    assert_eq!(stale.sheets[0].root.children[0].title, "fallback");
     Ok(())
 }
 
@@ -253,7 +330,7 @@ fn live_capture_uses_the_matching_selection_and_reloads_only_after_commit() -> R
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("reader.sqlite");
     let db = Arc::new(AexusDatabase::open(&path)?);
-    let (doc, mut study, id) = study_fixture(&db)?;
+    let (doc, study, id) = study_fixture(&db)?;
     let run = |args: &[&str]| cli(&path, args);
     // Persist a conflicting selection before mounting the live map.
     run(&[
@@ -311,8 +388,7 @@ fn live_capture_uses_the_matching_selection_and_reloads_only_after_commit() -> R
     );
     let first = capture("create", &["--text", "first sheet", "--sheet", "0"])?;
     assert_eq!(first.sheets[0].root.children[0].title, "first sheet");
-    study.excerpt_insertion_mode = ExcerptInsertionMode::Child;
-    db.upsert_study_set(&study)?;
+    PreferenceCatalog::set(&db, MODE, "child")?;
     let child = capture(
         "create-rect",
         &[

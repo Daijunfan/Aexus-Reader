@@ -41,6 +41,7 @@ import { ReaderSheet, useContinuousSheets } from "./ReaderSheet";
 import { PdfPageTransition } from "./PdfPageTransition";
 import { PdfScrollbars } from "./PdfScrollbars";
 import { revealSpreadPage, scrollToReaderSheet } from "./readerContinuousViewport";
+import { resolveGlobalInsertionMode } from "../study/excerptInsertionModes";
 import { updateStudy } from "../study/StudyControls";
 import { useExcerptToolbar } from "./excerptToolbar";
 import { ReaderPenBox } from "./ReaderPenBox";
@@ -80,7 +81,7 @@ interface Props {
   committedExcerpts?:ReadonlyMap<string,Excerpt>;
   committedExcerptsReady?:boolean;
   onExcerptChanged?:()=>void | Promise<void>;
-  onExcerptCreated?:(item:Excerpt,linkedTopicId?:string|null,ownsSelection?:()=>boolean,options?:{revealMap?:boolean;insertionMode:ExcerptPlacement["insertionMode"]})=>void | Promise<void>;
+  onExcerptCreated?:(item:Excerpt,linkedTopicId?:string|null,ownsSelection?:()=>boolean,options?:{revealMap?:boolean})=>void | Promise<void>;
   onCaptureExcerpt?:typeof api.createExcerpt;
   onAttachExcerpt?:typeof api.attachExcerptToMap;
   onToolChange?:(tool:ReaderToolMode)=>void;
@@ -626,7 +627,7 @@ function ReaderSession(props:Props){
   }
   async function getInsertionTarget(addToMap=true):Promise<ExcerptPlacement> {
     if(addToMap&&props.getInsertionTarget)return props.getInsertionTarget();
-    return {sheetIndex:0,targetTopicId:null,insertionMode:"sibling"};
+    return {sheetIndex:0,targetTopicId:null,insertionMode:resolveGlobalInsertionMode(useAexusStore.getState().settings)};
   }
   async function createFromDraft(d:ExcerptDraft,swatch:number,options:{autoAdd?:boolean;signal?:AbortSignal;keepSelection?:boolean;selectionToken?:ReaderSelectionToken;continuous?:boolean;focusCreated?:boolean;revealMap?:boolean;initialText?:string}={}){
       const {autoAdd=props.autoAddToMindMap??true,signal,keepSelection=false,selectionToken,focusCreated=true}=options;
@@ -658,7 +659,7 @@ function ReaderSession(props:Props){
         }
         if(owns&&(current===d||!current&&root.current?.dataset.committedPageIndex===String(d.page)))setActive(result.excerpt.id);
         const ownsSelection=()=>alive.current&&!signal?.aborted&&ownsPlacement();
-        await props.onExcerptCreated?.(result.excerpt,result.linkedTopicId,focusCreated?ownsSelection:undefined,{revealMap:options.revealMap,insertionMode:target.insertionMode});
+        await props.onExcerptCreated?.(result.excerpt,result.linkedTopicId,focusCreated?ownsSelection:undefined,{revealMap:options.revealMap});
       }
       return result.excerpt;
   }
@@ -722,7 +723,7 @@ function ReaderSession(props:Props){
         setPick(keepSelection?saved:null);
         if(!keepSelection)setActive(saved.id);
       }
-      await props.onExcerptCreated?.(saved,saved.linkedNodeID,keepSelection?undefined:ownsSelection,{revealMap:!keepSelection,insertionMode:target.insertionMode});
+      await props.onExcerptCreated?.(saved,saved.linkedNodeID,keepSelection?undefined:ownsSelection,{revealMap:!keepSelection});
     }
     return saved;
   }
@@ -1613,8 +1614,7 @@ function ReaderSession(props:Props){
     {menu==="pen" && <ReaderPenBox doc={doc} page={page} canUndo={inkHistory.canUndo} undo={()=>void inkHistory.undo()}
       tool={toolMode} tools={supportedReaderTools(doc.format)} color={color} onTool={props.onToolChange} onColor={props.onSelectColor}
       close={()=>setMenu(null)} layers={layerControls} studyRules={currentStudy} bindInk={!!props.getFocusedTopicId}
-      toggleRule={key=>saveStudyRule(latest=>({[key]:!latest[key]}))}
-      onChangeMode={excerptInsertionMode=>saveStudyRule(()=>({excerptInsertionMode}))}/>}
+      toggleRule={key=>saveStudyRule(latest=>({[key]:!latest[key]}))}/>}
     {error && <div role="alert" className="ar-reader-error"><span>{error}</span><button onClick={()=>{setError("");setReload(n=>n+1);}}>{t("重试","Retry")}</button><button onClick={()=>setError("")} title={t("关闭","Close")}><X size={12}/></button></div>}
     {organizer?.tab && <ReaderOrganizerContent host={organizer} doc={doc} study={study} scope={tocScope}
       tab={organizer.tab} toc={toc} ink={ink} excerpts={excerpts} recalling={settings["excerpt.recall-mask"]==="true"}

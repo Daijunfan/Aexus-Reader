@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.16] - 2026-12-22
+
+- **Global One-Click Excerpt Placement Toggle (`全局并列 ↔ 全局子级`)**:
+  - Promoted excerpt placement to a single global preference (`excerpt.default-insertion-mode`, defaulting to **`sibling` / 全局并列**) so existing study sets carrying legacy `autoInsertAsChild: true` are never hijacked back into child mode.
+  - Upgraded the Mind Map toolbar control into a direct **split button**: single-clicking the main button immediately toggles globally between **`全局并列`** and **`全局子级`** across all study sets, while the adjacent chevron opens the full 4-mode menu (`全局并列`, `全局子级`, `全局根分支`, `全局浮动`).
+- **Dynamic Live-Tree Excerpt Anchor Memory & Drag-Reparent Following**:
+  - Added per-study persisted excerpt anchor tracking (`excerpt_anchor_<studyId>`, with backup ID remapping and deleted-anchor graceful fallback).
+  - Consecutive excerpts remember the last excerpted card's hierarchy level even after deselecting the canvas, flipping PDF pages, switching to document-only mode, or reopening the study set.
+  - Dragging any card to change its parent/branch immediately keeps it selected and updates the remembered anchor so subsequent excerpts automatically land as siblings at its **new** hierarchy level.
+- **Classic Mouse Pointer Icon for Select / Text Excerpt**:
+  - Replaced the confusing letter `I` (`textCursor`) toolbar icon with a crisp classic **mouse pointer arrow** (`MousePointer2`) across Study toolbars, Standalone Reader toolbars, Immersive controls, and Reader PenBox, with clear `"选择 / 划词摘录"` / `"Select / Text excerpt"` tooltips.
+
 ## [1.0.15] - 2026-12-21
 
 - **Excerpt Insertion Mode Selector & Anti-Staircase Continuous Excerpting**:

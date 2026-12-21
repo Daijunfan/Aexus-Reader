@@ -19,11 +19,12 @@ import { finishPresentation } from "../../store/presentationAck";
 import { dispatchLiveCommand, useLiveCommands } from "../../store/liveCommands";
 import { guardLiveDeparture } from "../../store/liveReaderActions";
 import { hasInputFocus } from "../../store/desktopCommands";
-import { adoptCommittedStudy, useAexusStore, useAexusFields } from "../../store/useAexusStore";
-import type { AexusDocument, Excerpt, ExcerptInsertionMode, ReaderToolMode, SplitOrientation, StudySet, StudyViewMode, Topic } from "../../types/aexus";
+import { adoptCommittedStudy, pendingSettingUpdate, useAexusStore, useAexusFields } from "../../store/useAexusStore";
+import type { AexusDocument, Excerpt, ExcerptInsertionMode, ExcerptPlacement, ReaderToolMode, SplitOrientation, StudySet, StudyViewMode, Topic, Workbook } from "../../types/aexus";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { ThemePopover } from "../common/ThemePopover";
 import { MindMapWorkspace, type MindMapWorkspaceHandle } from "../mindmap/MindMapWorkspace";
+import { resolveExcerptTarget, resolveSurvivingAnchor } from "../mindmap/workbookEditing";
 import { studySession } from "../mindmap/WorkbookSession";
 import { LibraryPackageExport } from "../library/LibraryPackageExport";
 import { pngMap, saveOutput } from "../mindmap/LiveCodeExport";
@@ -39,13 +40,13 @@ import { useStudyReaderToc } from "./studyReaderToc";
 import { useStudyCardTitleEditing } from "./studyCardTitleEditing";
 import { useReaderOrganizer } from "../reader/useReaderOrganizer";
 import { useStudyExcerptPicker } from "./useStudyExcerptPicker";
-import { excerptInsertionModes } from "./excerptInsertionModes";
+import { excerptInsertionModes, GLOBAL_EXCERPT_INSERTION_MODE_KEY, resolveGlobalInsertionMode } from "./excerptInsertionModes";
 import { StudyExcerptPicker } from "./StudyExcerptPicker";
 import { useRecordedStudyHost } from "./useRecordedStudyHost";
 import { useReaderResearchCommand } from "../reader/readerResearchCommand";
 import { StudyCards } from "./StudyCards";
 import { useStudyColorRevision } from "./useStudyColorRevision";
-import { Control, modes, orientations, pendingStudyUpdate, Popup, readerMenuTools, toolsForReader, updateStudy } from "./StudyControls";
+import { Control, modes, orientations, Popup, readerMenuTools, toolsForReader, updateStudy } from "./StudyControls";
 import { StudyReaderGlyph } from "./StudyReaderGlyph";
 import { StudySplitDivider, dividerThickness, type StudySplitDrag } from "./StudySplitDivider";
 import { indexStudySources, type SourceLocation } from "./studySourceLocations";
@@ -97,14 +98,18 @@ function StudyAttachPanel({ documents, linked, onAttach }: {
   </div>;
 }
 
+// Writes outlive the mounted study. A quick reopen must read after its last write.
+const pendingAnchorWrites = new Map<string, Promise<void>>();
+
 export function StudyWorkspace(props: Props) {
+  const dbPath = useAexusStore(s => s.dbPath);
   const t = useText();
   const study = useAexusStore(s => s.studySets.find(item => item.id === props.studySetId));
   if (!study) return <div className="study-empty">{t("找不到该学习集", "Study set unavailable")}</div>;
-  return <Study key={study.id} {...props} study={study}/>;
+  return <Study key={JSON.stringify([dbPath,study.id])} dbPath={dbPath} {...props} study={study}/>;
 }
 
-function Study({ study, initialDocId, initialPage, openTocImport }: Props & { study: StudySet }) {
+function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Props & { study: StudySet; dbPath: string }) {
   const t = useText();
   const route = useAexusStore(state => state.route);
   const { documents, studySets, folders, settings, setSetting, refreshLibrary, platform, setShowOmniSearch, showToast, setShowShortcuts, theme } = useAexusFields("documents", "studySets", "folders", "settings", "setSetting", "refreshLibrary", "platform", "setShowOmniSearch", "showToast", "setShowShortcuts", "theme");
@@ -153,7 +158,7 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
   const link: LinkMode = storedLink === "documentToMap" ? "docToMap" : storedLink === "mapToDocument" ? "mapToDoc" : storedLink === "none" ? "none" : "both";
   const setLink = (mode: LinkMode) => setSetting("study.link-mode",mode === "docToMap" ? "documentToMap" : mode === "mapToDoc" ? "mapToDocument" : mode).catch(reason => showToast(String(reason)));
   const autoAdd = study.autoAddToMindMap;
-  const insertionMode = study.excerptInsertionMode;
+  const insertionMode = resolveGlobalInsertionMode(settings);
   const [topicTitle,setTopicTitle] = useState("");
   const [minimumMapWidth, setMinimumMapWidth] = useState(0);
   const [hasSelectedTopic, setHasSelectedTopic] = useState(false);
@@ -225,12 +230,44 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
   const report = (error: unknown) => showToast(String(error));
   const ownsStudy = (documentID?:string) => {
     const route=useAexusStore.getState().route, host=stage.current;
-    if (!host?.isConnected || route.kind!=="study" || route.studySetId!==study.id) return false;
+    if (!host?.isConnected || useAexusStore.getState().dbPath!==dbPath || route.kind!=="study" || route.studySetId!==study.id) return false;
     return !documentID || host.querySelector<HTMLElement>('.study-doc .ar-reader[data-reader-role="primary"]')?.dataset.readerDocumentId===documentID;
   };
+  const excerptAnchorRef = useRef<string | null>(null);
+  const anchorEpochRef = useRef(0);
+  const anchorLoad = useRef<Promise<void> | undefined>(undefined);
+  const anchorKey = JSON.stringify([dbPath, study.id]);
+  function updateExcerptAnchor(nextId: string | null) {
+    anchorEpochRef.current++;
+    if (excerptAnchorRef.current === nextId) return;
+    excerptAnchorRef.current = nextId;
+    const save = async () => {
+      if (useAexusStore.getState().dbPath === dbPath) await api.setExcerptAnchor(study.id, nextId);
+    };
+    const previous = pendingAnchorWrites.get(anchorKey);
+    const task = (previous ? previous.then(save) : save()).catch(error => {
+      if (ownsStudy()) report(error);
+    });
+    pendingAnchorWrites.set(anchorKey, task);
+    void task.then(() => {
+      if (pendingAnchorWrites.get(anchorKey) === task) pendingAnchorWrites.delete(anchorKey);
+    });
+  }
+  useEffect(() => {
+    let mounted = true;
+    const epoch = anchorEpochRef.current;
+    const current = () => mounted && epoch === anchorEpochRef.current && ownsStudy();
+    anchorLoad.current = (async () => {
+      await pendingAnchorWrites.get(anchorKey);
+      if (!current()) return;
+      const loaded = await api.getExcerptAnchor(study.id);
+      if (current()) excerptAnchorRef.current = loaded;
+    })().catch(error => { if (current()) report(error); });
+    return () => { mounted = false; };
+  }, [study.id, dbPath]);
   const closeMenu = useCallback(() => setMenu(null), []);
-  const openMenu = (kind: Menu, element?: HTMLElement | null) => {
-    const anchor = element?.getBoundingClientRect() ?? null;
+  const openMenu = (kind: Menu, element?: HTMLElement | null, anchorRect?: DOMRect) => {
+    const anchor = anchorRect ?? element?.getBoundingClientRect() ?? null;
     setMenu(prev => prev?.kind === kind && prev.trigger===element ? null : {kind, anchor,trigger:element});
     if (kind === "study") titleDraft.current = study.title;
   };
@@ -367,6 +404,7 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
     setSelectedTopic(topic);
     setTopicTitle(topic?.title ?? "");
     if (origin === "recorded" || origin === "projection") return;
+    if (id) updateExcerptAnchor(id);
     if (!locatingFromDoc.current && (link === "both" || link === "mapToDoc") && hasDoc && topic && id) {
       const src = sourcesFor(id,topic).find(item => validDocument(item.doc));
       if (src) goTo(src.doc,src.page,src.ex,src);
@@ -581,11 +619,44 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
     return receipt.createdCount;
   };
   async function committedInsertionMode() {
-    // Pen box, picker and toolbar writes share the same per-study queue.
-    await pendingStudyUpdate(study.id);
-    const current=useAexusStore.getState().studySets.find(row=>row.id===study.id);
-    if (!current || !ownsStudy()) throw new DOMException("Study changed","AbortError");
-    return current.excerptInsertionMode;
+    if (!anchorEpochRef.current) await anchorLoad.current;
+    for (let pending; (pending = pendingSettingUpdate(GLOBAL_EXCERPT_INSERTION_MODE_KEY));) await pending;
+    if (!ownsStudy()) throw new DOMException("Study changed","AbortError");
+    return resolveGlobalInsertionMode(useAexusStore.getState().settings);
+  }
+  function focusCommittedExcerpt(input: ExcerptPlacement, linked: string | null | undefined, epoch: number) {
+    if (!linked || !ownsStudy() || epoch !== anchorEpochRef.current) return;
+    const id = input.insertionMode === "child" ? input.targetTopicId : linked;
+    if (!id) return;
+    updateExcerptAnchor(id);
+    focusFromDoc(id);
+  }
+  function excerptPlacement<T extends ExcerptPlacement>(input: T) {
+    let placement = input;
+    let epoch = anchorEpochRef.current;
+    function reconcilePlacement(previous: Workbook, next: Workbook) {
+      const { sheetIndex, targetTopicId } = placement;
+      const before = previous.sheets[sheetIndex];
+      const sheet = next.sheets[sheetIndex] ?? next.sheets[0];
+      if (!sheet) throw new Error(t("学习集脑图尚未就绪","The study workbook is not ready"));
+      const fallback = targetTopicId && before?.id === sheet.id
+        ? resolveSurvivingAnchor(before, sheet, targetTopicId) : sheet.root.id;
+      if (fallback === targetTopicId && next.sheets[sheetIndex]) return;
+      placement = { ...placement, sheetIndex: next.sheets[sheetIndex] ? sheetIndex : 0, targetTopicId: fallback };
+      if (!ownsStudy()) return;
+      if (epoch !== anchorEpochRef.current) {
+        // The map can repair the anchor during lease close. Never supersede a manual selection.
+        const selection = mind.current?.selection();
+        if (epoch + 1 !== anchorEpochRef.current || excerptAnchorRef.current !== fallback ||
+            (selection?.hasExplicitSelection && selection.topicId === fallback)) return;
+      } else updateExcerptAnchor(fallback);
+      epoch = anchorEpochRef.current;
+    }
+    return {
+      read: () => placement,
+      reconcilePlacement,
+      focus: (linked?: string | null) => focusCommittedExcerpt(placement, linked, epoch),
+    };
   }
   async function syncUnrecordedLink(linked?:string|null) {
     if (!linked || !ownsStudy()) return;
@@ -601,22 +672,30 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
       if (!session.hasActiveScope() && !await session.load())
         throw new Error(session.snapshot().error || t("学习集脑图尚未就绪","The study workbook is not ready"));
       const mode=await committedInsertionMode();
-      const target=mind.current?.selection();
-      return {sheetIndex:target?.sheetIndex??0,targetTopicId:target?.topicId??null,insertionMode:mode};
+      const selection=mind.current?.selection();
+      const workbook=session.snapshot().book;
+      const sheetIndex=selection?.sheetIndex ?? Math.max(0,workbook?.sheets.findIndex(sheet =>
+        sheet.id===workbook.metadata.activeSheetId || sheet.foreignID===workbook.metadata.activeSheetId) ?? -1);
+      const sheet=mind.current?.activeSheet() ?? workbook?.sheets[sheetIndex];
+      if (!sheet) throw new Error(t("学习集脑图尚未就绪","The study workbook is not ready"));
+      const candidate=(selection?.hasExplicitSelection ? selection.topicId : null) ?? excerptAnchorRef.current;
+      return {sheetIndex,targetTopicId:resolveExcerptTarget(sheet,candidate),insertionMode:mode};
     },
     onCaptureExcerpt:async input=>{
       if (!input.autoAddToMindMap) return api.createExcerpt(input);
-      const session=studySession(study.id);
-      if (session.hasActiveScope()) return session.captureExcerpt(input);
-      const result=await api.createExcerpt(input);
-      await syncUnrecordedLink(result.linkedTopicId);
+      const session=studySession(study.id), placement=excerptPlacement(input);
+      const recorded=session.hasActiveScope();
+      const result=await (recorded ? session.captureExcerpt(placement.read,placement.reconcilePlacement) : api.createExcerpt(input));
+      if (!recorded) await syncUnrecordedLink(result.linkedTopicId);
+      placement.focus(result.linkedTopicId);
       return result;
     },
     onAttachExcerpt:async input=>{
-      const session=studySession(study.id);
-      if (session.hasActiveScope()) return session.attachExcerpt(input);
-      const result=await api.attachExcerptToMap(input);
-      await syncUnrecordedLink(result.linkedNodeID);
+      const session=studySession(study.id), placement=excerptPlacement(input);
+      const recorded=session.hasActiveScope();
+      const result=await (recorded ? session.attachExcerpt(placement.read,placement.reconcilePlacement) : api.attachExcerptToMap(input));
+      if (!recorded) await syncUnrecordedLink(result.linkedNodeID);
+      placement.focus(result.linkedNodeID);
       return result;
     },
     onExcerptCreated:async (ex,node,ownsSelection,options)=>{
@@ -625,8 +704,7 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
       await loadExcerpts();
       const linked=node??ex.linkedNodeID;
       if (!linked || !owns()) return;
-      if (options?.revealMap && !await revealExcerptMap(owns)) return;
-      if (options?.insertionMode!=="child") focusFromDoc(linked);
+      if (options?.revealMap) await revealExcerptMap(owns);
     },
   };
   const refreshReaderExcerpts = async () => {
@@ -1087,12 +1165,14 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
   }));
   const isOutlineActive = view === "outlineOnly" || view === "splitDocAndOutline";
   const recallMaskOn = settings["excerpt.recall-mask"] === "true";
-  const changeInsertionMode = (mode: ExcerptInsertionMode) => persist({ excerptInsertionMode: mode });
+  const changeGlobalInsertionMode = async (mode: ExcerptInsertionMode) => {
+    if (!await setSetting(GLOBAL_EXCERPT_INSERTION_MODE_KEY, mode)) throw new Error(t("设置保存失败","Could not save the setting"));
+  };
   const placementSection: PopoverMenuSection = {
-    id: "placement", title: t("新摘录归位", "New excerpt placement"),
+    id: "placement", title: t("全局摘录归位", "Global excerpt placement"),
     items: excerptInsertionModes.map(({ id, icon, title, subtitle }) => ({
       id, icon, title: t(...title), subtitle: t(...subtitle), selected: insertionMode === id,
-      onClick: () => { if (id !== insertionMode) void changeInsertionMode(id).catch(report); },
+      onClick: () => { if (id !== insertionMode) void changeGlobalInsertionMode(id).catch(report); },
     })),
   };
   const autoAddItem = {
@@ -1220,7 +1300,7 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
       <button type="button" title={t("返回文库","Library")} onClick={() => action(() => routeAway({kind:"library",section:"studySets"}))}><ReaderGlyph kind="home" size={16}/></button>
       <button type="button" title={t("学习集导航","Study navigator")} aria-pressed={nav} onClick={() => action(async () => { if (await setImmersive(false)) showNav(true); })}><ReaderGlyph kind="sidebar" size={16}/></button>
       {doc && <button type="button" title={t("书页查找与目录","Page finder")} onClick={() => action(requestNavigator)}><ReaderGlyph kind="contents" size={16}/></button>}
-      {doc && allowedTools.includes("selectText") && <button type="button" title={t("文本选择","Text selection")} aria-pressed={currentTool === "selectText"} onClick={() => activateTool("selectText")}><StudyReaderGlyph kind="textCursor"/></button>}
+      {doc && allowedTools.includes("selectText") && <button type="button" title={t("选择 / 划词摘录","Select / Text excerpt")} aria-label={t("选择 / 划词摘录","Select / Text excerpt")} aria-pressed={currentTool === "selectText"} onClick={() => activateTool("selectText")}><StudyReaderGlyph kind="mousePointer"/></button>}
       {doc && (allowedTools.includes("lassoExcerpt") || allowedTools.includes("rectExcerpt")) && (
         <button
           type="button"
@@ -1323,7 +1403,12 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
       <div className="study-stage" ref={stage} data-study-mode={organizer.expanded?"docOnly":view} data-split-ratio={ratio} style={horizontal?{gridTemplateColumns:hasDoc && hasMap ? gridTrack : "minmax(0,1fr)",gridTemplateRows:"minmax(0,1fr)"}:{gridTemplateRows:hasDoc && hasMap ? gridTrack : "minmax(0,1fr)",gridTemplateColumns:"minmax(0,1fr)"}}>
         <div className="study-map" style={mapStyle}>
           <MindMapWorkspace ref={mind} initialMode={view === "outlineOnly" || view === "splitDocAndOutline" ? "outline" : "map"} captureRecordedStudyHost={captureRecordedStudyHost} studyChangePending={studyChangePending} excerptFilter={excerptFilter} studySetId={study.id} onHistoryChanged={onHistoryChanged} onSidePanelRequiredWidthChanged={setMinimumMapWidth} onHasSelectedTopicChanged={setHasSelectedTopic} onPickExcerpt={trigger => openMenu("excerpts", trigger ?? null)}
-            insertionMode={insertionMode} onPickPlacement={trigger => openMenu("placement", trigger)} placementOpen={menu?.kind==="placement"}
+            getExcerptAnchor={()=>excerptAnchorRef.current} onAnchorChange={updateExcerptAnchor}
+            insertionMode={insertionMode} onTogglePlacement={()=>{
+              closeMenu();
+              const mode=resolveGlobalInsertionMode(useAexusStore.getState().settings);
+              void changeGlobalInsertionMode(mode==="sibling"?"child":"sibling").catch(report);
+            }} onPickPlacement={(trigger, anchor) => openMenu("placement", trigger, anchor)} placementOpen={menu?.kind==="placement"}
             onOpenTocImport={tocEligibleDocs.length ? () => openTocImportDialog() : undefined} tocImportDocTitle={doc && doc.format !== "media" && doc.format !== "image" ? doc.title : tocEligibleDocs[0]?.title ?? null} onSwapPanes={hasDoc&&hasMap?swap:undefined} onJumpSource={onJump} onSelectionChange={onSelected}/>
         </div>
         {hasDoc && hasMap && <StudySplitDivider key={orientation} horizontal={horizontal} drag={drag} ratio={ratio} begin={noteIntent} save={saveRatio}/>}
@@ -1425,7 +1510,7 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
     {menu?.kind === "documents" && <StudyDocumentList anchor={menu.anchor} trigger={menu.trigger} study={study} documents={linkedDocs} activeID={docId} closedIDs={hidden}
       onSelect={id=>{if(activate(id) && !hasDoc)void setMode(view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap").catch(report);}}
       onOpenAll={()=>setHidden([])} onReorder={moveTabs} onSettings={()=>setThemeOpen(true)} close={closeMenu}/>}
-    {menu?.kind==="excerpts" && <StudyExcerptPicker study={study} onChangeMode={changeInsertionMode} model={picker} documents={linkedDocs}
+    {menu?.kind==="excerpts" && <StudyExcerptPicker studyID={study.id} onChangeMode={changeGlobalInsertionMode} model={picker} documents={linkedDocs}
       anchor={menu.anchor} trigger={menu.trigger} close={closeMenu} onSelect={selectExcerpt}
       onInsert={insertExcerpt}/>}
     {menu && menu.kind !== "documents" && menu.kind !== "excerpts" && <Popup className={menu.kind === "layout" ? "sp-popover sp-split-popup" : "sp-popover"} centerOnToolbar={menu.kind === "study"} anchor={menu.anchor} trigger={menu.trigger} label={t("学习集选项","Study options")} close={closeMenu}>

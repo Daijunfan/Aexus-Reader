@@ -22,7 +22,7 @@ type MutateSheet = (fn:(sheet:Sheet)=>void)=>void;
 interface OutlineProps {
   clipboardOwner:NativeClipboardOwner; selectedTopicIds?:readonly string[];
   deleteRef?:RefObject<(()=>void)|null>;
-  sheet: Sheet; selectedTopicId: string|null; onSelect:(id:string,origin?:"recorded"|"projection")=>void; onRename:(id:string,title:string)=>void;
+  sheet: Sheet; selectedTopicId: string|null; onSelect:(id:string,origin?:"recorded"|"projection"|"move")=>void; onRename:(id:string,title:string)=>void;
   onAddChild:(id:string)=>void; onToggleCollapse:(id:string)=>void; onEdit?:MutateSheet;
   onShowMap?:(id:string)=>void; onJumpSource?:(id:string,anchor?:DOMRect)=>void;
   studySetId?:string; allSheets?:Sheet[]; focusId?:string|null;
@@ -48,10 +48,10 @@ function treeAction(sheet:Sheet,id:string,action:OutlineAction,title:string):str
   }
   if (i<0) return null;
   switch(action) {
-    case "indent": if (i===0) return null; moveTopic(sheet,id,siblings[i-1].id); break;
-    case "outdent": if (!parent || parent.id===sheet.root.id) return null; reorderTopic(sheet,id,parent.id,"after"); break;
-    case "up": if (i===0) return null; reorderTopic(sheet,id,siblings[i-1].id,"before"); break;
-    case "down": if (i===siblings.length-1) return null; reorderTopic(sheet,id,siblings[i+1].id,"after"); break;
+    case "indent": return i>0&&moveTopic(sheet,id,siblings[i-1].id)?id:null;
+    case "outdent": return parent&&parent.id!==sheet.root.id&&reorderTopic(sheet,id,parent.id,"after")?id:null;
+    case "up": return i>0&&reorderTopic(sheet,id,siblings[i-1].id,"before")?id:null;
+    case "down": return i<siblings.length-1&&reorderTopic(sheet,id,siblings[i+1].id,"after")?id:null;
     case "before": case "after": {
       const node=newTopic(title); siblings.splice(i+(action==="after"?1:0),0,node); return node.id;
     }
@@ -61,7 +61,6 @@ function treeAction(sheet:Sheet,id:string,action:OutlineAction,title:string):str
     }
     case "delete": removeBranches(sheet,[id]); return parent?.id ?? sheet.root.id;
   }
-  return id;
 }
 
 export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwner,deleteRef,onSelect,onRename,onAddChild,onToggleCollapse,onEdit,onShowMap,onJumpSource,studySetId,allSheets,focusId,onEditAll,onSelectMany,onNavigateSheet,displaySheet,onHiddenEdit}:OutlineProps) {
@@ -198,7 +197,7 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
   const showText=(value:string)=>recall?value.replace(/\{\{c\d+::([^}]+)\}\}/gi,(_whole,inside:string)=>"["+((inside.split("::")[1])||"…")+"]"):value;
   const selectionVisible=filtered.some(item=>item.topic.id===selectedTopicId);
   const menuRow = rows.find(row=>row.topic.id===menu?.id);
-  function showRow(id:string,origin?:"recorded"|"projection") {
+  function showRow(id:string,origin?:"recorded"|"projection"|"move") {
     const key=JSON.stringify([sheet.id,id]);
     selectionAnchor.current=key;
     pendingFocus.current=id;
@@ -225,8 +224,8 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
         cancelled.current=false;typedEntry.current=false;
         setInitialTitle(t("主题","Topic"));setEditing(target);
       }
-      else showRow(target, action==="delete" ? "projection" : undefined);
-    }else showRow(id);
+      else showRow(target, action==="delete" ? "projection" : "move");
+    }
   };
   function canRemove(selection:OutlineEntry[]){
     if(selection.some(row=>row.ancestorOnly))return false;
@@ -478,7 +477,7 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
         className="mm-tree-row" data-root={topic.id===sheet.root.id} data-drop={drop?.id===topic.id?drop.place:undefined}
         tabIndex={(selectedTopicId===topic.id||(!selectionVisible&&index===0))?0:-1}
         onMouseDown={e=>{if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey)e.preventDefault();}}
-        onFocus={e=>{if(e.target===e.currentTarget&&selectedRows.length<2&&selectedTopicId!==topic.id)showRow(topic.id);}}
+        onFocus={e=>{if(e.target===e.currentTarget&&selectedRows.length<2&&selectedTopicId!==topic.id&&e.currentTarget.matches(":focus-visible"))showRow(topic.id);}}
         onClick={e=>{if(!(e.target as Element).closest("button,input,textarea"))pickRow(e,row);}}
         onDoubleClick={e=>{if(!(e.target as Element).closest("button,input,textarea"))begin(topic);}}
         onContextMenu={e=>{
@@ -488,7 +487,20 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
         draggable={Boolean(onEdit&&!editing&&topic.id!==sheet.root.id)}
         onDragStart={e=>{e.dataTransfer.setData("application/x-aexus-topic",topic.id);e.dataTransfer.effectAllowed="move";}}
         onDragOver={e=>{if(onEdit&&e.dataTransfer.types.includes("application/x-aexus-topic")){e.preventDefault();setDrop({id:topic.id,place:placement(e)});}}}
-        onDragEnd={()=>setDrop(null)} onDrop={e=>{const id=e.dataTransfer.getData("application/x-aexus-topic");setDrop(null);if(id&&onEdit){e.preventDefault();const place=placement(e);model.setSort("manualOrder");onEdit(s=>place==="into"?moveTopic(s,id,topic.id):reorderTopic(s,id,topic.id,place));}}}>
+        onDragEnd={()=>setDrop(null)} onDrop={e=>{
+          const id=e.dataTransfer.getData("application/x-aexus-topic");
+          setDrop(null);
+          if(!id||!onEdit)return;
+          e.preventDefault();
+          const place=placement(e);
+          model.setSort("manualOrder");
+          let moved=false;
+          onEdit(s=>{
+            moved=place==="into"?moveTopic(s,id,topic.id):reorderTopic(s,id,topic.id,place);
+            return moved;
+          });
+          if(moved)showRow(id,"move");
+        }}>
         {!!depth&&<i className="mm-tree-guides" style={{width:Math.min(depth,16)*20}}/>}
         {(topic.id!==sheet.root.id||topic.collapsed)&&(topic.children.length?<button className="mm-tree-fold" disabled={modelFiltered} aria-label={t("展开或折叠","Expand or collapse")} onClick={()=>fold(topic.id)}><ChevronRight size={13}/></button>:<span className="mm-leaf">•</span>)}
         {topic.task&&<input type="checkbox" aria-label={t("完成任务","Complete task")} checked={topic.task.progress===100} disabled={!onEdit}

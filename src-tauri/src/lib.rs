@@ -137,6 +137,8 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::reader::run_ocr_on_region,
             commands::excerpts::list_excerpts,
             commands::excerpts::study_excerpt_catalog,
+            commands::excerpts::get_excerpt_anchor,
+            commands::excerpts::set_excerpt_anchor,
             commands::excerpts::create_excerpt,
             commands::excerpts::attach_excerpt_to_map,
             commands::excerpts::merge_excerpt_into_topic,

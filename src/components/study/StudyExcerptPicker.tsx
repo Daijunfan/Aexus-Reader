@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, FileText, Palette, Quote, Search, X } from "lucide-react";
+import { useAexusStore } from "../../store/useAexusStore";
+import { resolveGlobalInsertionMode } from "./excerptInsertionModes";
 import { useText } from "../../store/i18n";
-import { HIGHLIGHT_PALETTE, type AexusDocument, type Excerpt, type ExcerptInsertionMode, type StudySet } from "../../types/aexus";
+import { HIGHLIGHT_PALETTE, type AexusDocument, type Excerpt, type ExcerptInsertionMode } from "../../types/aexus";
 import { splitClozes } from "../common/clozeText";
 import { linkedExcerptIDs } from "../mindmap/StudyExcerptNavigation";
 import { studySession } from "../mindmap/WorkbookSession";
@@ -11,7 +13,7 @@ import type { StudyExcerptPickerModel } from "./useStudyExcerptPicker";
 import "./StudyExcerptPicker.css";
 
 interface Props {
-  study: StudySet;
+  studyID: string;
   onChangeMode: (mode: ExcerptInsertionMode) => Promise<void>;
   model: StudyExcerptPickerModel;
   documents: readonly AexusDocument[];
@@ -36,11 +38,11 @@ function sourcePosition(excerpt: Excerpt) {
   return startMs === endMs ? clock(startMs) : clock(startMs) + "–" + clock(endMs);
 }
 
-export function StudyExcerptPicker({ study, onChangeMode, model, documents, anchor, trigger, close, onSelect, onInsert }: Props) {
+export function StudyExcerptPicker({ studyID, onChangeMode, model, documents, anchor, trigger, close, onSelect, onInsert }: Props) {
   const t = useText();
   const { criteria, change, matches, colors, exLoading, exError, loadExcerpts, ownsPicker } = model;
   const { query, documentID, colorIndex, active } = criteria;
-  const studyID = study.id;
+  const insertionMode = useAexusStore(s => resolveGlobalInsertionMode(s.settings));
   const session = studySession(studyID);
   const book = useSyncExternalStore(session.subscribe, () => session.snapshot().book);
   // Badges represent direct references. The map also resolves group and legacy matches on activation.
@@ -108,7 +110,7 @@ export function StudyExcerptPicker({ study, onChangeMode, model, documents, anch
         <ChevronDown size={9} strokeWidth={2.5} aria-hidden="true"/>
       </div>
     </div>
-    <ExcerptInsertionModeControl value={study.excerptInsertionMode} disabled={busy} onChange={mode => void run(() => onChangeMode(mode))}/>
+    <ExcerptInsertionModeControl value={insertionMode} disabled={busy} onChange={mode => void run(() => onChangeMode(mode))}/>
     <div className="sep-filter">
       <label><input data-control-id="study.mindmap.filterTopics" type="checkbox" checked={active}
         disabled={!ready} onChange={event => change({ active: event.currentTarget.checked })}/>

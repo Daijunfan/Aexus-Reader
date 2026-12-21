@@ -326,6 +326,10 @@ export const api = {
     }),
   studyExcerptCatalog: (studySetId: string) =>
     invoke<StudyExcerptCatalog>("study_excerpt_catalog", { studySetId }),
+  getExcerptAnchor: (studySetId: string) =>
+    invoke<string | null>("get_excerpt_anchor", { studySetId }),
+  setExcerptAnchor: (studySetId: string, topicId: string | null) =>
+    invoke<void>("set_excerpt_anchor", { studySetId, topicId }),
   createExcerpt: (input: CreateExcerptInput) =>
     invoke<CreateExcerptOutput>("create_excerpt", { input }),
   attachExcerptToMap: (input: AttachExcerptInput) =>

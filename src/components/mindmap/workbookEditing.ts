@@ -51,6 +51,26 @@ export function entries(sheet: Sheet): Entry[] {
   return result;
 }
 
+export function resolveExcerptTarget(sheet: Sheet, candidate?: string | null): string {
+  return candidate && entries(sheet).some(row => row.topic.id === candidate) ? candidate : sheet.root.id;
+}
+
+export function resolveSurvivingAnchor(previousSheet: Sheet, nextSheet: Sheet, anchorId: string): string {
+  const surviving = new Set(entries(nextSheet).map(row => row.topic.id));
+  if (surviving.has(anchorId)) return anchorId;
+  const previous = new Map(entries(previousSheet).map(row => [row.topic.id, row]));
+  const anchor = previous.get(anchorId);
+  if (!anchor || anchor.topic === previousSheet.root) return nextSheet.root.id;
+  const siblings = anchor.parent?.children ?? previousSheet.floating;
+  const index = siblings.indexOf(anchor.topic);
+  for (let i = index + 1; i < siblings.length; i++) if (surviving.has(siblings[i].id)) return siblings[i].id;
+  for (let i = index - 1; i >= 0; i--) if (surviving.has(siblings[i].id)) return siblings[i].id;
+  for (let parent = anchor.parent; parent; parent = previous.get(parent.id)?.parent ?? null) {
+    if (surviving.has(parent.id)) return parent.id;
+  }
+  return nextSheet.root.id;
+}
+
 export function fixedBoundaryRect(boundary:Boundary):CodableRect|undefined {
   const rect=(boundary as Boundary & {["aexus.margin.frameRect"]?:Partial<CodableRect>})["aexus.margin.frameRect"];
   if(!rect||typeof rect!=="object")return;

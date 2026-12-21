@@ -1,5 +1,5 @@
 mod records;
-use crate::{AexusDatabase, ThemePreset};
+use crate::{AexusDatabase, ExcerptInsertionMode, ThemePreset};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -68,6 +68,7 @@ catalog! {
     ("reader.highlighter-width", "reader.readerHighlighterLineWidth", "reader", "14.0", "Highlighter stroke width", Rule::Number(8.000, 28.000)),
     ("reader.stroke-opacity", "reader.readerStrokeOpacity", "reader", "0.92", "Ink stroke opacity", Rule::Number(0.250, 1.000)),
     ("excerpt.color", "excerpt.color_index", "excerpt", "0", "Default excerpt color index (0-15)", Rule::Integer(0, 15)),
+    ("excerpt.default-insertion-mode", "excerpt.default_insertion_mode", "excerpt", "sibling", "Default excerpt insertion mode", Rule::Choice(&["sibling", "child", "root", "floating"])),
     ("excerpt.recall-mask", "excerpt.recall_mask_enabled", "excerpt", "false", "Recall mask overlay mode", Rule::Bool),
     ("excerpt.fill-style", "reader.readerExcerptFillStyle", "excerpt", "borderAndFill", "Excerpt fill style", Rule::Choice(&["borderAndFill", "fillOnly", "borderOnly"])),
     ("excerpt.continuous", "reader.readerContinuousExcerptMode", "excerpt", "false", "Continuous excerpt mode", Rule::Bool),
@@ -92,6 +93,14 @@ catalog! {
     ("review.speech.language", "review.speech.language", "review", "auto", "Review TTS language", Rule::Choice(&["auto", "en-US", "zh-CN", "pt-PT", "fr-FR", "de-DE", "it-IT", "es-ES", "ru-RU", "ja-JP", "ko-KR"])),
     ("language", "ui.language", "ui", "zh-CN", "Application language", Rule::Choice(&["zh-CN","en-US"])),
     ("review.cloze-mode", "review.cloze-mode", "review", "step", "Cloze reveal mode", Rule::Choice(&["step","group","all"])),
+}
+
+impl ExcerptInsertionMode {
+    pub fn from_preference(value: Option<String>) -> Self {
+        value
+            .and_then(|mode| Self::deserialize(serde_json::Value::String(mode)).ok())
+            .unwrap_or_default()
+    }
 }
 
 impl PreferenceCatalog {

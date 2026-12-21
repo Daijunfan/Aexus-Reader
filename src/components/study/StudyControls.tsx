@@ -8,7 +8,7 @@ import { StudyReaderGlyph } from "./StudyReaderGlyph";
 import "./StudyPopup.css";
 
 const toolLabels:Record<ReaderToolMode,[ReactNode,string,string]> = {
-  selectText: [<StudyReaderGlyph kind="textCursor"/>, "划词摘录", "Text excerpt"],
+  selectText: [<StudyReaderGlyph kind="mousePointer"/>, "选择 / 划词摘录", "Select / Text excerpt"],
   extendNote: [<StudyReaderGlyph kind="pageNote"/>, "扩展笔记", "Extended note"],
   rectExcerpt: [<StudyReaderGlyph kind="marqueeSelect"/>, "矩形截图摘录", "Rectangle excerpt"],
   lassoExcerpt: [<ReaderGlyph kind="lasso"/>, "自由套索摘录", "Lasso excerpt"],
@@ -125,10 +125,6 @@ export function Popup({ anchor, close, children, label, trigger, centerOnToolbar
 
 // Read the latest persisted entity at the head of each queued partial update.
 const studies = new Map<string, Promise<unknown>>();
-export function pendingStudyUpdate(id: string) {
-  return studies.get(id);
-}
-
 export function updateStudy(id: string, patch: (latest: StudySet) => Partial<StudySet>) {
   const write = async () => {
     const latest = (await api.listStudySets()).find(s => s.id === id);

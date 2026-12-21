@@ -27,6 +27,25 @@ pub async fn study_excerpt_catalog(
 }
 
 #[tauri::command]
+pub async fn get_excerpt_anchor(
+    state: State<'_, AppState>,
+    study_set_id: String,
+) -> CmdResult<Option<String>> {
+    db_work(state, move |db| db.get_excerpt_anchor(&study_set_id).map_err(map_err)).await
+}
+
+#[tauri::command]
+pub async fn set_excerpt_anchor(
+    state: State<'_, AppState>,
+    study_set_id: String,
+    topic_id: Option<String>,
+) -> CmdResult<()> {
+    db_work(state, move |db| {
+        db.set_excerpt_anchor(&study_set_id, topic_id.as_deref()).map_err(map_err)
+    }).await
+}
+
+#[tauri::command]
 pub async fn create_excerpt(
     state: State<'_, AppState>,
     input: CreateExcerptInput,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { BookOpen, Brain, ChevronDown, FileText, MessageSquare, Minimize2, Network, RefreshCw } from "lucide-react";
+import { BookOpen, Brain, ChevronDown, FileText, Minimize2, Network, RefreshCw } from "lucide-react";
 import { useText } from "../../store/i18n";
 import { useAexusFields } from "../../store/useAexusStore";
 import type { AexusDocument, ReaderToolMode } from "../../types/aexus";
@@ -86,7 +86,7 @@ export function ReaderImmersiveChrome({ documents, document, actions, tool, supp
         {button(t("书写与编辑模式", "Writing and editing mode"), "document.immersive.mode.writing", <ReaderGlyph kind="pen" size={20}/>, ()=>void changeMode("writing"), mode==="writing", document.format === "media")}
         {button(t("回忆模式", "Recall mode"), "document.immersive.mode.recall", <Brain size={20}/>, ()=>void changeMode("recall"), mode==="recall")}{divider}
         {mode==="reading" && <>{themeButton}
-          {button(t("标题摘录", "Title excerpt"), "document.immersive.titleLink", <MessageSquare size={20}/>, ()=>onTool(tool==="selectText"?"hand":"selectText"), tool==="selectText", !supportedTools.includes("selectText"))}
+          {button(t("选择 / 划词摘录", "Select / Text excerpt"), "document.immersive.titleLink", <StudyReaderGlyph kind="mousePointer" size={20}/>, ()=>onTool(tool==="selectText"?"hand":"selectText"), tool==="selectText", !supportedTools.includes("selectText"))}
           <button type="button" aria-label={t("套索摘录（自由 / 矩形）", "Lasso excerpt (freehand / rectangle)")} title={t("套索摘录（点击选择自由套索或矩形套索）", "Lasso excerpt (click to choose freehand or rectangle)")}
             data-control-id="document.immersive.excerpt" aria-pressed={tool==="lassoExcerpt"||tool==="rectExcerpt"} aria-haspopup="menu" disabled={!supportedTools.includes("lassoExcerpt")}
             onClick={e=>showMenu(e,[

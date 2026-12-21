@@ -53,6 +53,7 @@ export function invalidateRestoredWorkbooks(studyId?:string) {
 
 const autosaveDelay = 100;
 const editLabel = ["编辑导图", "Edit Mind Map"] as const;
+type RemoteAdopted = (previous: Workbook, remote: Workbook) => void;
 
 export class WorkbookSession {
   private readonly dbPath = useAexusStore.getState().dbPath;
@@ -212,13 +213,13 @@ export class WorkbookSession {
 
   hasActiveScope = () => !!this.lease?.initialized && this.lease.active();
 
-  captureExcerpt = (input: CreateExcerptInput) =>
+  captureExcerpt = (input: CreateExcerptInput | (() => CreateExcerptInput), onRemoteAdopted?: RemoteAdopted) =>
     this.recordCommand(["摘录并加入导图", "Capture Excerpt to Map"], (scope, revision, group) =>
-      api.createExcerptRecorded(scope, revision, group, input));
+      api.createExcerptRecorded(scope, revision, group, typeof input === "function" ? input() : input), onRemoteAdopted);
 
-  attachExcerpt = async (input: AttachExcerptInput) => {
+  attachExcerpt = async (input: AttachExcerptInput | (() => AttachExcerptInput), onRemoteAdopted?: RemoteAdopted) => {
     const result = await this.recordCommand(["插入摘录", "Insert Excerpt"], (scope, revision, group) =>
-      api.attachExcerptToMapRecorded(scope, revision, group, input));
+      api.attachExcerptToMapRecorded(scope, revision, group, typeof input === "function" ? input() : input), onRemoteAdopted);
     return result.excerpt;
   };
 
@@ -241,6 +242,7 @@ export class WorkbookSession {
   private recordCommand<T extends { commit: RecordedWorkbookCommit | null }>(
     label: readonly [string, string],
     dispatch: (scope: StudyHistoryScope, revision: number, group: string) => Promise<T>,
+    onRemoteAdopted?: RemoteAdopted,
   ): Promise<T> {
     this.cancelAutosave();
     const lease = this.lease;
@@ -277,6 +279,7 @@ export class WorkbookSession {
               const remote = await api.getStudyWorkbook(this.id);
               if (ready() && !this.edits.pending && remote.revision > revision) {
                 await this.adoptRead(remote);
+                onRemoteAdopted?.(book, remote.workbook);
                 if (retry && this.ownsHead(lease, remote.workbook, remote.revision, epoch + 1))
                   return await attempt(false);
               }

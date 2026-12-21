@@ -15,32 +15,39 @@ pub(super) fn visible_owner(db: &AexusDatabase) -> Result<impl Fn(&Excerpt) -> b
 }
 
 fn capture_selection(
-    db: &AexusDatabase,
-    study: &StudySet,
-    offline: bool,
-) -> Result<Option<study_workspace::MindSelection>> {
-    use ExcerptInsertionMode::{Child, Sibling};
-    if !offline {
-        if let Some(live) = study_workspace::mind_selection(db, &study.id) {
-            return Ok(Some(live));
+    db: &AexusDatabase, study_id: &str, mode: ExcerptInsertionMode,
+    sheet: Option<usize>, offline: bool,
+) -> Result<study_workspace::MindSelection> {
+    use study_workspace::MindSelection;
+    let live = if offline { None } else { study_workspace::mind_selection(db, study_id) };
+    let sheet = sheet.or_else(|| live.as_ref().map(|s| s.sheet_index));
+    let fallback = MindSelection { sheet_index: sheet.unwrap_or_default(), topic_id: None };
+    if !matches!(mode, ExcerptInsertionMode::Sibling | ExcerptInsertionMode::Child) {
+        return Ok(fallback);
+    }
+
+    // Resolve IDs against the current workbook, never by title or prefix. A stale
+    // focus must not hide a surviving anchor or move capture off the active sheet.
+    let candidates = [
+        live.and_then(|s| s.topic_id),
+        db.get_kv(&format!("focused_node_{study_id}"))?,
+        db.get_excerpt_anchor(study_id)?,
+    ];
+    if candidates.iter().all(Option::is_none) {
+        return Ok(fallback);
+    }
+    let (_, book) = db.load_or_create_workbook(study_id)?;
+    for id in candidates.iter().flatten().filter(|id| !id.trim().is_empty()) {
+        if let Some((sheet_index, id)) = excerpt_merge::locate(&book, id, false)? {
+            if sheet.is_none_or(|index| index == sheet_index) {
+                return Ok(MindSelection { sheet_index, topic_id: Some(id) });
+            }
         }
     }
-    if !matches!(study.excerpt_insertion_mode, Sibling | Child) {
-        return Ok(None);
-    }
-    let focus = db.get_kv(&format!("focused_node_{}", study.id))?;
-    let Some(id) = focus.filter(|id| !id.trim().is_empty()) else {
-        return Ok(None);
-    };
-    let (_, book) = db.load_or_create_workbook(&study.id)?;
-    // A saved focus is an ID, never a title or prefix that could match another card.
-    Ok(excerpt_merge::locate(&book, &id, false)?.map(|(sheet_index, id)| {
-        study_workspace::MindSelection { sheet_index, topic_id: Some(id) }
-    }))
+    Ok(fallback)
 }
 
-/// Only an explicit --parent has legacy Child semantics. Live and saved anchors
-/// follow the study mode and are valid only on their own sheet.
+/// Only an explicit --parent has legacy Child semantics.
 pub(super) fn capture(
     db: &AexusDatabase, study: Option<&StudySet>, excerpt: Excerpt, add: Option<bool>,
     sheet: Option<usize>, parent: Option<&str>, offline: bool,
@@ -48,18 +55,19 @@ pub(super) fn capture(
     let Some(study) = study else {
         return db.capture_excerpt(excerpt, add, sheet.unwrap_or_default(), parent);
     };
-    let selection = if parent.is_none() && add.unwrap_or(study.auto_add_to_mind_map) {
-        capture_selection(db, study, offline)?
-            .filter(|s| sheet.is_none_or(|index| index == s.sheet_index))
+    let saved = if parent.is_none() && add.unwrap_or(study.auto_add_to_mind_map) {
+        let mode = ExcerptInsertionMode::from_preference(
+            PreferenceCatalog::get(db, "excerpt.default-insertion-mode")?,
+        );
+        let selection = capture_selection(db, &study.id, mode, sheet, offline)?;
+        db.capture_excerpt_with_mode(excerpt, add, ExcerptPlacement {
+            sheet_index: selection.sheet_index,
+            target_id: selection.topic_id.as_deref(),
+            mode: Some(mode),
+        })
     } else {
-        None
-    };
-    let anchor = selection.as_ref().and_then(|s| s.topic_id.as_deref());
-    let saved = db.capture_excerpt_with_mode(excerpt, add, ExcerptPlacement {
-        sheet_index: selection.as_ref().map_or(sheet.unwrap_or_default(), |s| s.sheet_index),
-        target_id: parent.or(anchor),
-        mode: anchor.map(|_| study.excerpt_insertion_mode),
-    })?;
+        db.capture_excerpt(excerpt, add, sheet.unwrap_or_default(), parent)
+    }?;
     // The write is committed. Never report it as failed if the editor closed or changed study.
     let _ = study_workspace::optional_live(
         db, offline, "study.reload-workspace", json!({"studySetID":study.id}),

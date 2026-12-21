@@ -13,6 +13,20 @@ use rusqlite::{params, OptionalExtension};
 mod canonical_tests;
 
 impl AexusDatabase {
+    pub fn get_excerpt_anchor(&self, study_set_id: &str) -> Result<Option<String>> {
+        Ok(self.get_kv(&format!("excerpt_anchor_{study_set_id}"))?
+            .filter(|id| !id.trim().is_empty()))
+    }
+
+    pub fn set_excerpt_anchor(&self, study_set_id: &str, topic_id: Option<&str>) -> Result<()> {
+        anyhow::ensure!(!study_set_id.trim().is_empty(), "学习集 ID 不能为空");
+        let key = format!("excerpt_anchor_{study_set_id}");
+        match topic_id.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => self.set_kv(&key, id),
+            None => self.delete_kv(&key),
+        }
+    }
+
     pub fn create_study_with_workbook(&self, study: &StudySet, workbook: &Workbook) -> Result<()> {
         self.with_transaction(|conn| {
             write_study(conn, study)?;

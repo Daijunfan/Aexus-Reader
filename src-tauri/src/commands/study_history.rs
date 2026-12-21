@@ -184,18 +184,36 @@ fn excerpt_ipc_resolves_both_target_names_and_keeps_sequential_peers() {
         }).unwrap().deserialize::<Value>().unwrap()
     };
 
-    let mut target = Value::Null;
-    for index in 0..7 {
+    let key = "excerpt.default-insertion-mode";
+    let get_mode = || invoke("get_setting", json!({"key": key}));
+    let get_anchor = || invoke("get_excerpt_anchor", json!({"studySetId": study.id}));
+    let set_anchor = |id: &Value| {
+        invoke("set_excerpt_anchor", json!({"studySetId": study.id, "topicId": id}))
+    };
+    assert_eq!(get_mode(), "sibling");
+    assert_eq!(get_anchor(), Value::Null);
+    let mut capture = |text: String| {
         let result = invoke("create_excerpt_recorded", json!({
-            "scope": scope, "expectedRevision": revision, "historyGroupId": format!("step-{index}"),
+            "scope": scope, "expectedRevision": revision, "historyGroupId": text,
             "input": { "studySetId": study.id, "documentId": doc.id, "pageIndex": 0,
-                "text": format!("peer-{index}"), "rects": [], "colorIndex": 0,
-                "targetTopicId": target, "insertionMode": "sibling" }
+                "text": text, "rects": [], "colorIndex": 0,
+                "targetTopicId": get_anchor(), "insertionMode": get_mode() }
         }));
-        target = result["linkedTopicId"].clone();
-        assert!(target.is_string());
         revision += 1;
         assert_eq!(result["commit"]["revision"], revision);
+        assert!(result["linkedTopicId"].is_string());
+        result["linkedTopicId"].clone()
+    };
+    for index in 0..7 {
+        let peer = capture(format!("peer-{index}"));
+        set_anchor(&peer);
+        assert_eq!(get_anchor(), peer);
+    }
+    let target = get_anchor();
+    assert_eq!(invoke("set_setting", json!({"key": key, "value": "Child"})), "child");
+    for index in 0..2 {
+        capture(format!("child-{index}"));
+        assert_eq!(get_anchor(), target);
     }
     let source = |text| db.capture_excerpt(
         Excerpt::new(&study.id, &doc.id, 0, text, 0), Some(false), 0, None,
@@ -215,5 +233,8 @@ fn excerpt_ipc_resolves_both_target_names_and_keeps_sequential_peers() {
     let peers = &book.sheets[0].root.children;
     assert_eq!(peers.len(), 8);
     assert_eq!(peers[7].title, "attached");
-    assert_eq!(peers[6].children[0].title, "legacy");
+    let children = &peers[6].children;
+    assert_eq!(children.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["child-0", "child-1", "legacy"]);
+    set_anchor(&Value::Null);
+    assert_eq!(get_anchor(), Value::Null);
 }

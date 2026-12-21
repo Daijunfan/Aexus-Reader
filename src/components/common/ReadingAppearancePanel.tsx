@@ -9,10 +9,11 @@ import { useText } from "../../store/i18n";
 import { HIGHLIGHT_PALETTE, type SplitOrientation, type StudySet } from "../../types/aexus";
 import { THEME_OPTIONS } from "../../types/themePresets";
 import { CommonDialog } from "./CommonDialog";
+import { GLOBAL_EXCERPT_INSERTION_MODE_KEY, resolveGlobalInsertionMode } from "../study/excerptInsertionModes";
 import { ExcerptInsertionModeControl } from "../study/ExcerptInsertionModeControl";
 import "./readingAppearance.css";
 
-export type StudyReadingOption = "autoAddToMindMap" | "excerptInsertionMode" | "autoOcr";
+export type StudyReadingOption = "autoAddToMindMap" | "autoOcr";
 export interface ReadingAppearanceBindings {
   documentId?: string | null;
   colorIndex?: number;
@@ -188,8 +189,8 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
             <button disabled={!activeReader||zoom===undefined||zoom>=5||doc?.format==="media"} aria-label={t("放大文档","Zoom in")} onClick={()=>run(()=>owner("reader.zoom",String(Math.min(5,Number(((zoom??1)+.15).toFixed(2))))))}><Plus size={14}/></button></div></div>}
         {study&&reading?.onStudyOption&&<div className="ax-read-section ax-reading-divider">
           {studyFlags.map(([key,zh,en])=><SettingSwitch key={key} label={t(zh,en)} on={study[key]} disabled={busy} change={value=>run(()=>reading.onStudyOption?.(key,value))}/>)}
-          <ExcerptInsertionModeControl label={t("新摘录脑图位置","New excerpt placement")}
-            value={study.excerptInsertionMode} disabled={busy} onChange={mode=>run(()=>reading.onStudyOption?.("excerptInsertionMode",mode))}/>
+          <ExcerptInsertionModeControl label={t("全局摘录归位","Global excerpt placement")}
+            value={resolveGlobalInsertionMode(settings)} disabled={busy} onChange={mode=>save(GLOBAL_EXCERPT_INSERTION_MODE_KEY,mode)}/>
         </div>}
         <div className="ax-read-section ax-reading-divider">
           {toggleSetting("reader.shows-progress","显示滚动条","Show reading progress",true,!actual||immersive||doc?.format==="media",t("阅读进度与前后视图跳转","Reading progress and back/forward navigation"))}
