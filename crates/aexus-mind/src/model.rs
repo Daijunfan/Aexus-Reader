@@ -413,13 +413,16 @@ impl Topic {
         }
     }
 
-    pub fn find(&self, id: &str) -> Option<&Topic> {
-        if self.id.eq_ignore_ascii_case(id)
+    fn matches_id(&self, id: &str) -> bool {
+        self.id.eq_ignore_ascii_case(id)
             || self
                 .foreign_id
                 .as_deref()
                 .is_some_and(|f| f.eq_ignore_ascii_case(id))
-        {
+    }
+
+    pub fn find(&self, id: &str) -> Option<&Topic> {
+        if self.matches_id(id) {
             return Some(self);
         }
         for child in &self.children {
@@ -431,12 +434,7 @@ impl Topic {
     }
 
     pub fn find_mut(&mut self, id: &str) -> Option<&mut Topic> {
-        if self.id.eq_ignore_ascii_case(id)
-            || self
-                .foreign_id
-                .as_deref()
-                .is_some_and(|f| f.eq_ignore_ascii_case(id))
-        {
+        if self.matches_id(id) {
             return Some(self);
         }
         for child in &mut self.children {
@@ -769,8 +767,22 @@ impl Sheet {
         self.floating.iter().find_map(|f| f.parent_of(id))
     }
 
+    // Expand only ancestors of a successful match. A sibling leaves the target folded.
+    fn uncollapse_path(&mut self, id: &str) -> Option<&mut Topic> {
+        fn visit<'a>(node: &'a mut Topic, id: &str) -> Option<&'a mut Topic> {
+            if node.matches_id(id) {
+                return Some(node);
+            }
+            let target = node.children.iter_mut().find_map(|child| visit(child, id))?;
+            node.collapsed = false;
+            Some(target)
+        }
+        visit(&mut self.root, id)
+            .or_else(|| self.floating.iter_mut().find_map(|node| visit(node, id)))
+    }
+
     pub fn add_child(&mut self, parent_id: &str, child: Topic) -> bool {
-        if let Some(parent) = self.find_mut(parent_id) {
+        if let Some(parent) = self.uncollapse_path(parent_id) {
             parent.collapsed = false;
             parent.children.push(child);
             return true;
@@ -779,7 +791,7 @@ impl Sheet {
     }
 
     pub fn add_sibling(&mut self, target_id: &str, sibling: Topic) -> bool {
-        let Some(target) = self.find(target_id) else {
+        let Some(target) = self.uncollapse_path(target_id) else {
             return false;
         };
         let target_id = target.id.clone();
@@ -788,6 +800,7 @@ impl Sheet {
             return true;
         }
         if self.root.id.eq_ignore_ascii_case(&target_id) {
+            self.root.collapsed = false;
             self.root.children.push(sibling);
             return true;
         }
@@ -954,3 +967,45 @@ impl Workbook {
 #[cfg(test)]
 #[path = "callout_style_tests.rs"]
 mod callout_style_tests;
+
+#[cfg(test)]
+mod insertion_tests {
+    use super::{Sheet, Topic};
+
+    #[test]
+    fn insertions_expand_only_the_required_path_in_each_tree() {
+        let mut anchor = Topic::new("anchor");
+        anchor.foreign_id = Some("legacy".into());
+        anchor.collapsed = true;
+        let mut branch = Topic::with_children("branch", vec![anchor]);
+        branch.collapsed = true;
+        let mut root = Topic::with_children("root", vec![branch]);
+        root.collapsed = true;
+        for floating in [false, true] {
+            let mut sheet = Sheet::new("sheet", root.clone());
+            if floating {
+                sheet.root = Topic::new("other");
+                sheet.root.collapsed = true;
+                sheet.floating.push(root.clone());
+            }
+            let before = sheet.clone();
+            assert!(!sheet.add_child("missing", Topic::new("missing")));
+            assert!(!sheet.add_sibling("missing", Topic::new("missing")));
+            assert_eq!(sheet, before);
+            assert!(sheet.add_sibling("LEGACY", Topic::new("peer")));
+            let tree = sheet.find(&root.id).unwrap();
+            assert!(!tree.collapsed && !tree.children[0].collapsed);
+            assert!(tree.children[0].children[0].collapsed);
+            assert_eq!(tree.children[0].children[1].title, "peer");
+
+            let mut sheet = before;
+            assert!(sheet.add_child("legacy", Topic::new("child")));
+            let tree = sheet.find(&root.id).unwrap();
+            assert!(!tree.collapsed && !tree.children[0].collapsed);
+            let anchor = &tree.children[0].children[0];
+            assert!(!anchor.collapsed);
+            assert_eq!(anchor.children[0].title, "child");
+            assert_eq!(sheet.root.collapsed, floating);
+        }
+    }
+}

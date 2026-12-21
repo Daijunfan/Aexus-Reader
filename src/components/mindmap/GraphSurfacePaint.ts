@@ -230,7 +230,9 @@ function wrap(ctx:Context,value:string,maxWidth:number,rows:number) {
 export type HoverBadge=BadgeKind|"collapse"|"quickAdd"|"resize"|"task";
 export type BadgeKind = "notes"|"link"|"topicLink"|"attachment";
 function contentArea(node:LayoutNode):Box {
-  const px=node.depth===0?24:15,py=node.depth===0?14:9;
+  // Floating topics share depth zero with the center but use regular topic insets.
+  const central=node.depth===0&&node.bold;
+  const px=central?24:15,py=central?14:9;
   const r=node.textContentRect;
   const x=Math.max(px,r?.x??px),y=Math.max(py,r?.y??py);
   const right=Math.min(node.width-px,r?r.x+r.width:node.width-px);
@@ -358,7 +360,7 @@ function drawTopic(ctx:Context,n:PresentedNode,t:Topic|undefined,defaultFont:str
     const badgeWidth=badges.length?badges.length*16+2:0;
     const family=(style?.fontName||defaultFont||"").replace(/["\\]/g,"");
     const weights:Record<string,string>={ultralight:"100",thin:"200",light:"300",normal:"400",regular:"400",medium:"500",semibold:"600",bold:"700",heavy:"800",black:"900"};
-    const weight=style?.fontWeight && (weights[style.fontWeight.toLowerCase()] || (/^[1-9]00$/.test(style.fontWeight)?style.fontWeight:null)) || (style?.bold===true?"700":style?.bold===false?"400":n.depth===0?"700":n.depth===1?"600":"400");
+    const weight=style?.fontWeight && (weights[style.fontWeight.toLowerCase()] || (/^[1-9]00$/.test(style.fontWeight)?style.fontWeight:null)) || (style?.bold===true?"700":style?.bold===false?"400":n.bold?"700":n.depth===1?"600":"400");
     ctx.font=(n.italic?"italic ":"")+weight+" "+font+"px "+(family?'"'+family+'", ':"")+systemFont;
     const task=n.taskProgress!=null,taskSpace=task?18:0,row=titleRow(n,t),sticker=t?.sticker?.trim();
     const stickerSize=sticker?Math.min(24,Math.max(16,row.height-2)):0;

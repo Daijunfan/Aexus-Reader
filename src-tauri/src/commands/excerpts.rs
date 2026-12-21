@@ -1,8 +1,8 @@
 use super::{db_work, map_err, CmdResult};
 use crate::AppState;
 use aexus_core::db::StudyExcerptCatalog;
-use aexus_core::excerpt::{CreateExcerptInput, CreateExcerptOutput};
-use aexus_core::models::{Excerpt, PageAnnotation, PdfExtendedNote};
+use aexus_core::excerpt::{CreateExcerptInput, CreateExcerptOutput, ExcerptPlacement};
+use aexus_core::models::{Excerpt, ExcerptInsertionMode, PageAnnotation, PdfExtendedNote};
 use tauri::State;
 
 #[tauri::command]
@@ -40,10 +40,15 @@ pub async fn create_excerpt(
 #[tauri::command]
 pub async fn attach_excerpt_to_map(
     state: State<'_, AppState>, id: String, expected_updated_at: f64,
-    sheet_index: usize, parent_topic_id: Option<String>,
+    sheet_index: usize, parent_topic_id: Option<String>, target_topic_id: Option<String>,
+    insertion_mode: Option<ExcerptInsertionMode>,
 ) -> CmdResult<Excerpt> {
-    db_work(state, move |db| db.attach_existing_excerpt(
-        &id, expected_updated_at, sheet_index, parent_topic_id.as_deref(),
+    db_work(state, move |db| db.attach_existing_excerpt_with_mode(
+        &id, expected_updated_at, ExcerptPlacement {
+            sheet_index,
+            target_id: target_topic_id.as_deref().or(parent_topic_id.as_deref()),
+            mode: insertion_mode,
+        },
     ).map_err(map_err)).await
 }
 

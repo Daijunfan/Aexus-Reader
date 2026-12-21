@@ -522,6 +522,7 @@ pub(super) fn retain_extension_fields(previous: &serde_json::Value, next: &mut s
                     // Preserve native fields beyond the v4 editing schema; omit historical
                     // aliases where the canonical key was already emitted by Serde.
                     let canonical = match key.as_str() {
+                        "autoInsertAsChild" => "excerptInsertionMode",
                         "autoOCR" => "autoOcr", "startMilliseconds" => "startMs",
                         "endMilliseconds" => "endMs", "displayMode" => "mode", _ => "",
                     };

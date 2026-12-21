@@ -20,6 +20,10 @@ export function chooseStudyReference(study:StudySet,documents:AexusDocument[],pr
   return available.find(d=>d.id===pairedID)??available[0]??null;
 }
 
+export type ReaderMapBindings = Pick<ComponentProps<typeof DocumentReaderPane>,
+  "autoAddToMindMap"|"beforeCreateExcerpt"|"getFocusedTopicId"|"getInsertionTarget"|"onImportTOC"|
+  "onCaptureExcerpt"|"onAttachExcerpt"|"onExcerptCreated">;
+
 interface Props {
   study:StudySet;documents:AexusDocument[];primary:AexusDocument;referenceID:string|null;
   onReferenceChange:(id:string|null)=>void;tool:ReaderToolMode;color:number;
@@ -27,7 +31,7 @@ interface Props {
   onExcerptChanged?:()=>void|Promise<void>;onDocumentUpdated?:(document:AexusDocument)=>void;
   committedExcerpts?:ReadonlyMap<string,Excerpt>;
   committedExcerptsReady?:boolean;
-  mapBindings:Pick<ComponentProps<typeof DocumentReaderPane>,"autoAddToMindMap"|"beforeCreateExcerpt"|"getFocusedTopicId"|"getInsertionTarget"|"targetParentTopicId"|"sheetIndex"|"onImportTOC">;
+  mapBindings:ReaderMapBindings;
   onNavigateTopic:(documentID:string,nodeID:string,edit?:boolean,ownsSelection?:()=>boolean)=>void|Promise<void>;
   children:(initialPage?:number)=>ReactNode;
 }
@@ -96,7 +100,7 @@ export function StudyComparison({study,documents,primary,referenceID,onReference
           {...mapBindings} onNavigateTopic={(nodeID,edit,ownsSelection)=>onNavigateTopic(reference.id,nodeID,edit,ownsSelection)}
           toolMode={allowed.includes(tool)?tool:(allowed[0]??"hand")} activeColorIndex={color} immersive={immersive}
           onToolChange={onToolChange} onSelectColor={onSelectColor} onExcerptChanged={onExcerptChanged}
-          onExcerptCreated={onExcerptChanged?async()=>{await onExcerptChanged();}:undefined} onDocumentUpdated={onDocumentUpdated}
+          onDocumentUpdated={onDocumentUpdated}
           headerToolbar={()=><>
             <label className="study-reference-picker" title={reference.title}>
               {pair?.notebookDocumentID===reference.id?<Book size={13}/>:<Columns2 size={13}/>}

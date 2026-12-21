@@ -135,6 +135,8 @@ export interface AexusDocument {
   customToc?: TocItem[] | null;
 }
 
+export type ExcerptInsertionMode = "sibling" | "child" | "root" | "floating";
+
 export interface StudySet {
   inkLayersByDocument?: Record<string, ReaderInkLayerState> | null;
   attachedNotebooks?: { id?: string; sourceDocumentID: string; notebookDocumentID: string; pageOffset: number }[] | null;
@@ -147,7 +149,7 @@ export interface StudySet {
   splitRatio: number;
   viewMode: StudyViewMode;
   autoAddToMindMap: boolean;
-  autoInsertAsChild: boolean;
+  excerptInsertionMode: ExcerptInsertionMode;
   autoOcr: boolean;
   folderID?: string | null;
   tags: string[];
@@ -173,6 +175,36 @@ export type NotebookExportRequest = (
 export interface MediaTimeRange {
   startMs: number;
   endMs: number;
+}
+
+export interface ExcerptPlacement {
+  sheetIndex: number;
+  targetTopicId: string | null;
+  insertionMode: ExcerptInsertionMode;
+}
+
+export interface CreateExcerptInput extends ExcerptPlacement {
+  studySetId: string;
+  documentId: string;
+  pageIndex: number;
+  text: string;
+  colorIndex: number;
+  rects: CodableRect[];
+  kind?: Excerpt["kind"];
+  textGeometryAnchor?: Excerpt["textGeometryAnchor"];
+  mediaRange?: MediaTimeRange | null;
+  imagePngBase64?: string | null;
+  autoAddToMindMap: boolean;
+}
+
+export interface CreateExcerptOutput {
+  excerpt: Excerpt;
+  linkedTopicId: string | null;
+}
+
+export interface AttachExcerptInput extends ExcerptPlacement {
+  id: string;
+  expectedUpdatedAt: number;
 }
 
 export interface Excerpt {

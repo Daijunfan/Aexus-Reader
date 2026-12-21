@@ -1,7 +1,7 @@
 import { api } from "../../api/tauri";
 import { useAexusStore } from "../../store/useAexusStore";
-import type { Workbook } from "../../types/aexus";
-import type { RecordedWorkbookCommit } from "../../types/studyHistory";
+import type { AttachExcerptInput, CreateExcerptInput, Workbook } from "../../types/aexus";
+import type { RecordedWorkbookCommit, StudyHistoryScope } from "../../types/studyHistory";
 import type { StudyWorkbookEnvelope as Envelope } from "../../types/studyWorkbook";
 import { StudyHistoryLedger, type HistoryIntent, type StudyHistorySummary } from "./StudyHistoryLedger";
 import { WorkbookHistoryLease } from "./WorkbookHistoryLease";
@@ -210,69 +210,104 @@ export class WorkbookSession {
     return this.enqueue(() => this.savePending(lease));
   };
 
-  appendTopicComment = (
+  hasActiveScope = () => !!this.lease?.initialized && this.lease.active();
+
+  captureExcerpt = (input: CreateExcerptInput) =>
+    this.recordCommand(["摘录并加入导图", "Capture Excerpt to Map"], (scope, revision, group) =>
+      api.createExcerptRecorded(scope, revision, group, input));
+
+  attachExcerpt = async (input: AttachExcerptInput) => {
+    const result = await this.recordCommand(["插入摘录", "Insert Excerpt"], (scope, revision, group) =>
+      api.attachExcerptToMapRecorded(scope, revision, group, input));
+    return result.excerpt;
+  };
+
+  appendTopicComment = async (
     topicId: string,
     text: string,
     label: readonly [string, string],
     sourceCardId?: string | null,
   ): Promise<"added" | "duplicate" | "failed"> => {
+    try {
+      const result = await this.recordCommand(label, (scope, revision, group) =>
+        api.appendStudyTopicCommentRecorded(scope, revision, topicId, text, group, sourceCardId));
+      return result.status === "duplicate" ? "duplicate" : result.commit ? "added" : "failed";
+    } catch {
+      return "failed";
+    }
+  };
+
+  // Core commands that return an optional workbook receipt share one history boundary.
+  private recordCommand<T extends { commit: RecordedWorkbookCommit | null }>(
+    label: readonly [string, string],
+    dispatch: (scope: StudyHistoryScope, revision: number, group: string) => Promise<T>,
+  ): Promise<T> {
     this.cancelAutosave();
     const lease = this.lease;
-    return this.enqueue<"added" | "duplicate" | "failed">(async () => {
-      if (!await this.savePending(lease)) return "failed";
-      if (!lease?.active() || lease !== this.lease || this.state.blocked || this.state.conflict || !this.state.book) {
-        return "failed";
-      }
-      const {book,revision} = this.state;
-      if (!book) return "failed";
+    const attempt = async (retry:boolean):Promise<T> => {
+      if (!lease || !await this.savePending(lease) || !this.state.book)
+        throw new Error(this.state.error || "The study workbook is not ready.");
+      const {book, revision} = this.state;
       const epoch = this.epoch, ledger = this.ledger;
-      const ready = () => this.ledger === ledger && this.ownsHead(lease,book,revision,epoch);
-      if (!ready()) return "failed";
+      const ready = () => this.ledger === ledger && this.ownsHead(lease, book, revision, epoch);
+      const check = () => {
+        if (!ready()) throw new Error("The study changed during the recorded edit.");
+      };
+      check();
       const scope = await lease.open(this.id).catch(reason => {
         if (ready()) this.update({error:String(reason)});
-        return null;
+        throw reason;
       });
-      if (!scope || !ready()) return "failed";
+      check();
       const intent = historyIntent(label);
-      this.update({saving:true,error:""});
+      this.update({saving:true, error:""});
       try {
-        if (!ready()) return "failed";
+        check();
         const plan = ledger.planSave(intent);
-        let saved:RecordedWorkbookCommit;
+        let result: T;
         try {
-          const res = await api.appendStudyTopicCommentRecorded(scope, revision, topicId, text, plan.historyGroupId, sourceCardId);
-          if (res.status === "duplicate" || !res.commit) {
-            ledger.adoptSave(intent,null);
-            return res.status === "duplicate" && ready() ? "duplicate" : "failed";
-          }
-          verifyCommit(res.commit,revision,"workbook");
-          saved = res.commit;
+          result = await dispatch(scope, revision, plan.historyGroupId);
+          if (result.commit !== null) verifyCommit(result.commit, revision, "workbook");
         } catch (reason) {
           if (!rejectedByCore(reason)) this.stop(reason);
           else {
-            ledger.adoptSave(intent,null);
+            ledger.adoptSave(intent, null);
+            // Already inside the session queue. Only a confirmed rejection is safe to replay.
+            if (reason.code === "revisionConflict" && ready() && !this.edits.pending) {
+              const remote = await api.getStudyWorkbook(this.id);
+              if (ready() && !this.edits.pending && remote.revision > revision) {
+                await this.adoptRead(remote);
+                if (retry && this.ownsHead(lease, remote.workbook, remote.revision, epoch + 1))
+                  return await attempt(false);
+              }
+            }
             if (ready()) this.update({error:reason.message});
           }
-          return "failed";
+          throw reason;
+        }
+        const saved = result.commit;
+        if (!saved) {
+          ledger.adoptSave(intent, null);
+          check();
+          return result;
         }
         try {
-          // A concurrent preview or remount must not be replaced by this receipt.
-          if (!ready()) throw new Error("The study changed while appending the definition.");
+          check();
           this.publish(saved);
-          if (ledger !== this.ledger || !this.ownsHead(lease,saved.workbook,saved.revision,epoch+1))
-            throw new Error("The definition was superseded during publication.");
-          ledger.adoptSave(intent,saved.history);
-          this.update({});
-          return "added";
+          if (ledger !== this.ledger || !this.ownsHead(lease, saved.workbook, saved.revision, epoch + 1))
+            throw new Error("The recorded edit was superseded during publication.");
+          ledger.adoptSave(intent, saved.history);
+          return result;
         } catch (reason) {
-          this.stop(reason,saved);
-          return "failed";
+          this.stop(reason, saved);
+          throw reason;
         }
       } finally {
-        this.update({ saving: false });
+        this.update({saving:false});
       }
-    });
-  };
+    };
+    return this.enqueue(() => attempt(true));
+  }
 
   private async savePending(lease:WorkbookHistoryLease|null):Promise<boolean> {
     if (this.state.blocked || this.state.conflict || this.dbPath !== useAexusStore.getState().dbPath) return false;

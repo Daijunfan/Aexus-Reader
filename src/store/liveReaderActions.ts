@@ -194,8 +194,12 @@ async function sourceJump(req: LiveRequest, navigate: Navigate, owner: Owner) {
   if (study) {
     const current = latest.studySets.find(set => set.id === study.id && !set.isTrashed);
     if (!current?.documentIDs.includes(documentID)) throw new Error("The source is not bound to its active study set.");
-    const mounted = await owner({...req,command:"study.prepare-source",studySetID:study.id,documentID,args:{studySetID:study.id,documentID}});
-    if (mounted.studySetID !== study.id || mounted.documentID !== documentID) throw new Error("The requested study reader did not mount.");
+    // Preparing a source activates its primary tab. Keep a visible reference excerpt in its own pane.
+    const reference = (args.excerptID || args.excerptId) && document.querySelector<HTMLElement>(".study-shell .study-reference .ar-reader");
+    if (!reference || reference.dataset.readerDocumentId !== documentID || !reference.querySelector<HTMLElement>(".ar-reader-scroll")?.offsetWidth) {
+      const mounted = await owner({...req,command:"study.prepare-source",studySetID:study.id,documentID,args:{studySetID:study.id,documentID}});
+      if (mounted.studySetID !== study.id || mounted.documentID !== documentID) throw new Error("The requested study reader did not mount.");
+    }
   } else if (route.kind !== "document" || route.documentId !== documentID) {
     guardLiveDeparture(req,route);
     route = {kind:"document",documentId:documentID};

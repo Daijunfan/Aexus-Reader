@@ -533,23 +533,24 @@ export function useReaderLiveControls(view:LiveReader) {
     activeWriter.current=operation;
     return operation;
   }
+  // An explicit document takes precedence over the owner of a displayed excerpt.
+  const matchesTarget=(req:Partial<LiveRequest>,excerptDocumentID?:string)=>{
+    const doc=req.documentID??req.args?.documentID??excerptDocumentID,study=req.studySetID??req.args?.studySetID;
+    return (doc?doc===view.doc.id:!view.reference) && (!study||study===view.study);
+  };
   useLiveCommands(req=>{
-    // Unscoped commands belong to the primary reader. A paired/reference pane
-    // accepts only an explicit matching document, including viewport queries.
-    if(view.reference && (req.documentID??req.args.documentID)!==view.doc.id)return undefined;
     const name=req.command.replace(/^reader\./,"");
     if(!actions.has(name))return undefined;
     const curr={...latest.current,port:latest.current.getPort()};
     const route=useAexusStore.getState().route;
     if(route.kind!=="document" && route.kind!=="study")return undefined;
     if(req.command!==name && !req.command.startsWith("reader."))return undefined;
-    const requestedDoc=req.documentID??req.args.documentID,requestedStudy=req.studySetID??req.args.studySetID;
-    if(requestedDoc && requestedDoc!==curr.doc.id || requestedStudy && requestedStudy!==curr.study)return undefined;
+    if(!matchesTarget(req))return undefined;
     if(name!=="status" && (!curr.port?.offsetWidth || !curr.port?.offsetHeight))return undefined;
     return perform(req,name);
   });
   const route=useAexusStore.getState().route,active=route.kind==="study"||route.kind==="document";
-  return {recordLocation:()=>{if(active&&!running.current&&latest.current.port&&readerPhysicalZoomReady(latest.current))remember(capture(latest.current));},
+  return {matchesTarget,recordLocation:()=>{if(active&&!running.current&&latest.current.port&&readerPhysicalZoomReady(latest.current))remember(capture(latest.current));},
     isNavigating:()=>running.current||trail.restoring,
     canGoBack:active&&Boolean(flags&1),canGoForward:active&&Boolean(flags&2),
     run:(command:"history"|"page"|"seek"|"zoom",value:string)=>{

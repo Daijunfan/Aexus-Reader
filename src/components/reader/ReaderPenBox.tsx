@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Dock, Ellipsis, EyeOff, FilePlus, Hand, Link2, Network, ScanText, SlidersHorizontal, Square, SquareDashed, Workflow } from "lucide-react";
-import type { AexusDocument, ReaderToolMode, StudySet } from "../../types/aexus";
+import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Dock, Ellipsis, EyeOff, FilePlus, Hand, Link2, Network, ScanText, SlidersHorizontal, Square, SquareDashed } from "lucide-react";
+import type { AexusDocument, ExcerptInsertionMode, ReaderToolMode, StudySet } from "../../types/aexus";
 import { useReaderOcr } from "./useReaderOcr";
 import { selectPenSettings } from "./readerSettings";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
+import { ExcerptInsertionModeControl } from "../study/ExcerptInsertionModeControl";
 import "./ReaderPenBox.css";
 
 type Panel = "brush" | "tools" | "lasso" | "rules" | "dock" | "overview" | "penWidth" | "highlighterWidth" | null;
@@ -26,11 +27,12 @@ interface Props {
   close: () => void; layers: ReactNode;
   doc: AexusDocument; page: number;
   studyRules?: StudySet; bindInk: boolean;
-  toggleRule: (key:"autoAddToMindMap"|"autoInsertAsChild"|"autoOcr")=>void;
+  toggleRule: (key:"autoAddToMindMap"|"autoOcr")=>void;
+  onChangeMode: (mode:ExcerptInsertionMode)=>void;
   canUndo: boolean; undo: () => void;
 }
 
-export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layers, studyRules, canUndo, undo, doc, page, bindInk, toggleRule }: Props) {
+export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layers, studyRules, canUndo, undo, doc, page, bindInk, toggleRule, onChangeMode }: Props) {
   const ocr=useReaderOcr(doc,page);
   const mac=useAexusStore(s=>s.platform==="macos");
   const t = useText(), settings = useAexusStore(selectPenSettings), save = useAexusStore(s => s.setSetting);
@@ -252,10 +254,10 @@ export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layer
         <div className="ar-pen-rules">
           {studyRules&&<>
             {rule(<Network/>,t("新摘录自动加入脑图","Add new excerpts to map"),studyRules.autoAddToMindMap,()=>toggleRule("autoAddToMindMap"))}
-            {rule(<Workflow/>,t("挂为焦点卡片的子节点","Add under focused card"),studyRules.autoInsertAsChild,()=>toggleRule("autoInsertAsChild"))}
+            <ExcerptInsertionModeControl value={studyRules.excerptInsertionMode} onChange={onChangeMode}/>
             {rule(<ScanText/>,t("框选自动执行离线 OCR","Recognize regions offline"),studyRules.autoOcr,()=>toggleRule("autoOcr"))}
           </>}
-          {toggle(<FilePlus/>,"excerpt.continuous",studyRules?"连续框选自动加入脑图":"连续框选保存摘录","Save regions continuously")}
+          {toggle(<FilePlus/>,"excerpt.continuous","连续框选保存摘录","Save regions continuously")}
           {toggle(<SquareDashed/>,"excerpt.auto-horizontal-expand","自动横向贴合版心行宽","Fit selection to line width")}
           {studyRules&&bindInk&&toggle(<Link2/>,"excerpt.bind-ink-to-card","手写笔迹绑定焦点卡片","Link ink to focused card")}
           {toggle(<EyeOff/>,"excerpt.recall-mask","遮挡文档上的荧光笔","Mask highlights for recall")}

@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "algorithm": "sha256",
   "inputs": {
-    "Cargo.lock": "f97267c52a0fcf7c46f1e7caa9ca80d3ba857c2d481f4b79e34b95c13562955c",
-    "Cargo.toml": "4921f95d153d7c6d1536286d0872b0884b3fe84c26cffdda1ae17a091853a821",
+    "Cargo.lock": "1cb4c247fc07ee87f2b5f587f9b02f059778355ade8529325f26e021b37fc28f",
+    "Cargo.toml": "3235d50a75b3e5cfe0364e379057e477d79826fbb9fb46f2bfcf670e849c1499",
     "crates/aexus-core/Cargo.toml": "599fdbe43a146d94c7dcf874643842c10bf727e13214e27d3ad996653dd3cc9e",
     "crates/aexus-core/examples/export_ui_contracts.rs": "d7a2b007092f5bd75c60c432c20dfedd37050b68ee6fca517c386d2e778d0869",
     "crates/aexus-core/src/models/theme.rs": "50f803f6597d7b97329fd00b074cc4dcca8f97f0f26187e461b1addda31aef7e",
     "crates/aexus-core/src/tokens.rs": "73f79d844af56712421af2d9bac7a0132ce913fe02a815d0808787e78fc99ab5",
     "crates/aexus-mind/Cargo.toml": "4b57adf57521901644af94da2fdc90883a25ee4677d0f59920c18ec44e99291d",
-    "crates/aexus-mind/src/model.rs": "99b83bb3042421e2550b086c26d2de33a292b39f0dc308d9948e18f72f4ca51a",
+    "crates/aexus-mind/src/model.rs": "f3569715f873fdf71d99f40dc5659c21474e45a39c5d73283f05cc224aea5083",
     "scripts/generate-ui-contracts.mjs": "15fc465be5196f41f4b1c0f0b3cf74323736e17ab21687788b751545dce2c381"
   },
   "outputs": {

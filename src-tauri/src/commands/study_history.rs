@@ -1,10 +1,11 @@
 use super::db_work;
 use crate::AppState;
 use aexus_core::db::{
-    HistoryDirection, RecordedTopicCommentCommit, RecordedWorkbookCommit, StudyHistoryEdit,
-    StudyHistoryError, StudyHistoryResult, StudyHistoryScope, StudyHistoryToken,
+    HistoryDirection, RecordedExcerptCommit, RecordedTopicCommentCommit, RecordedWorkbookCommit,
+    StudyHistoryEdit, StudyHistoryError, StudyHistoryResult, StudyHistoryScope, StudyHistoryToken,
 };
-use aexus_core::models::CommentBlockKind;
+use aexus_core::excerpt::{CreateExcerptInput, ExcerptPlacement};
+use aexus_core::models::{CommentBlockKind, ExcerptInsertionMode};
 use aexus_core::AexusDatabase;
 use serde::Serialize;
 use tauri::State;
@@ -110,4 +111,109 @@ pub async fn append_study_topic_comment_recorded(
         )
     })
     .await
+}
+
+#[tauri::command]
+pub async fn create_excerpt_recorded(
+    state: State<'_, AppState>,
+    scope: StudyHistoryScope,
+    expected_revision: i64,
+    history_group_id: String,
+    input: CreateExcerptInput,
+) -> HistoryCommandResult<RecordedExcerptCommit> {
+    history_work(state, move |db| {
+        aexus_core::excerpt::create_excerpt_recorded(
+            db, &scope, expected_revision, &history_group_id, input,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn attach_excerpt_to_map_recorded(
+    state: State<'_, AppState>,
+    scope: StudyHistoryScope,
+    expected_revision: i64,
+    history_group_id: String,
+    id: String,
+    expected_updated_at: f64,
+    sheet_index: usize,
+    parent_topic_id: Option<String>,
+    target_topic_id: Option<String>,
+    insertion_mode: Option<ExcerptInsertionMode>,
+) -> HistoryCommandResult<RecordedExcerptCommit> {
+    history_work(state, move |db| {
+        db.attach_existing_excerpt_recorded(
+            &scope, expected_revision, &history_group_id, &id, expected_updated_at,
+            ExcerptPlacement {
+                sheet_index,
+                target_id: target_topic_id.as_deref().or(parent_topic_id.as_deref()),
+                mode: insertion_mode,
+            },
+        )
+    })
+    .await
+}
+
+#[test]
+fn excerpt_ipc_resolves_both_target_names_and_keeps_sequential_peers() {
+    use aexus_core::models::{AexusDocument, DocumentFormat, Excerpt, StudySet};
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tauri::{ipc, test, webview::InvokeRequest};
+
+    let db = Arc::new(AexusDatabase::open_in_memory().unwrap());
+    let doc = AexusDocument::new("source", "source.pdf", DocumentFormat::Pdf, 1, 0);
+    db.upsert_document(&doc).unwrap();
+    let study = StudySet::new("study", vec![doc.id.clone()]);
+    db.upsert_study_set(&study).unwrap();
+    let (mut revision, _) = db.load_or_create_workbook(&study.id).unwrap();
+    let scope = db.open_study_history(&study.id).unwrap();
+    let app = crate::register_commands(test::mock_builder())
+        .manage(AppState { db: db.clone() })
+        .build(test::mock_context(test::noop_assets())).unwrap();
+    let mock = tauri::WebviewWindowBuilder::new(&app, "test", Default::default())
+        .visible(false).focused(false).build().unwrap();
+    let invoke = |cmd: &str, body| {
+        test::get_ipc_response(&mock, InvokeRequest {
+            cmd: cmd.into(), callback: ipc::CallbackFn(0), error: ipc::CallbackFn(1),
+            url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
+            body: ipc::InvokeBody::Json(body), headers: Default::default(),
+            invoke_key: test::INVOKE_KEY.into(),
+        }).unwrap().deserialize::<Value>().unwrap()
+    };
+
+    let mut target = Value::Null;
+    for index in 0..7 {
+        let result = invoke("create_excerpt_recorded", json!({
+            "scope": scope, "expectedRevision": revision, "historyGroupId": format!("step-{index}"),
+            "input": { "studySetId": study.id, "documentId": doc.id, "pageIndex": 0,
+                "text": format!("peer-{index}"), "rects": [], "colorIndex": 0,
+                "targetTopicId": target, "insertionMode": "sibling" }
+        }));
+        target = result["linkedTopicId"].clone();
+        assert!(target.is_string());
+        revision += 1;
+        assert_eq!(result["commit"]["revision"], revision);
+    }
+    let source = |text| db.capture_excerpt(
+        Excerpt::new(&study.id, &doc.id, 0, text, 0), Some(false), 0, None,
+    ).unwrap();
+    let peer = source("attached");
+    let result = invoke("attach_excerpt_to_map_recorded", json!({
+        "scope": scope, "expectedRevision": revision, "historyGroupId": "attach",
+        "id": peer.id, "expectedUpdatedAt": peer.updated_at, "sheetIndex": 0,
+        "targetTopicId": target, "insertionMode": "sibling"
+    }));
+    assert!(result["commit"]["history"]["token"].is_string());
+    let child = source("legacy");
+    invoke("attach_excerpt_to_map", json!({
+        "id": child.id, "expectedUpdatedAt": child.updated_at, "sheetIndex": 0, "parentTopicId": target
+    }));
+    let (_, book) = db.load_or_create_workbook(&study.id).unwrap();
+    let peers = &book.sheets[0].root.children;
+    assert_eq!(peers.len(), 8);
+    assert_eq!(peers[7].title, "attached");
+    assert_eq!(peers[6].children[0].title, "legacy");
 }

@@ -295,6 +295,7 @@ export async function dispatchLiveCommand(request: LiveRequest): Promise<LiveRes
     "app.list-controls":"list-controls", "app.controls":"list-controls", "app.click":"click", "app.cursor":"cursor",
     "tab-reorder":"reader.tabs-reorder","reader.tab-reorder":"reader.tabs-reorder",
     "app.highlight":"reader.highlight","app.recolor":"reader.excerpt-recolor","app.delete-highlight":"reader.excerpt-delete",
+    "reader.recolor":"reader.excerpt-recolor","excerpt-recolor":"reader.excerpt-recolor","excerpt-delete":"reader.excerpt-delete",
     "app.verify-linkage":"verify-linkage","app.undo-status":"undo-status","app.undo":"undo","app.redo":"redo",
   };
   let command = alias[cmd] ?? cmd;
@@ -302,6 +303,8 @@ export async function dispatchLiveCommand(request: LiveRequest): Promise<LiveRes
     command = "mind." + command;
   }
   const result = fromOwner({...request, command});
+  if (result === undefined && (command === "reader.excerpt-recolor" || command === "reader.excerpt-delete") &&
+      (route.kind === "study" || route.kind === "document")) throw new Error("Excerpt not found in the mounted document");
   if (result === undefined) throw new Error(`No mounted workspace handles '${cmd}' in this context`);
   return await result;
 }

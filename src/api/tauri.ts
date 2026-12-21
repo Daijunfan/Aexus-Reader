@@ -21,15 +21,17 @@ import type { StudyExcerptCatalog } from "../types/studyExcerptCatalog";
 import type { StudyWorkbookEnvelope } from "../types/studyWorkbook";
 import type {
   AexusDocument,
+  AttachExcerptInput,
   BackupManifest,
   BackupScheduleConfig,
   CategoryFolder,
   CodableRect,
+  CreateExcerptInput,
+  CreateExcerptOutput,
   Excerpt,
   Flashcard,
   LibraryStats,
   LibraryCategory,
-  MediaTimeRange,
   MindMapTemplateInfo,
   ImportedNotebookPackage,
   NotebookExportRequest,
@@ -324,23 +326,10 @@ export const api = {
     }),
   studyExcerptCatalog: (studySetId: string) =>
     invoke<StudyExcerptCatalog>("study_excerpt_catalog", { studySetId }),
-  createExcerpt: (input: {
-    studySetId: string;
-    documentId: string;
-    pageIndex: number;
-    text: string;
-    colorIndex: number;
-    rects: CodableRect[];
-    kind?: Excerpt["kind"];
-    textGeometryAnchor?: Excerpt["textGeometryAnchor"];
-    mediaRange?: MediaTimeRange | null;
-    imagePngBase64?: string | null;
-    autoAddToMindMap?: boolean;
-    targetParentTopicId?: string | null;
-    sheetIndex?: number;
-  }) => invoke<{ excerpt: Excerpt; linkedTopicId?: string | null }>("create_excerpt", { input }),
-  attachExcerptToMap: (id: string, expectedUpdatedAt: number, sheetIndex: number, parentTopicId?: string | null) =>
-    invoke<Excerpt>("attach_excerpt_to_map", { id, expectedUpdatedAt, sheetIndex, parentTopicId: parentTopicId ?? null }),
+  createExcerpt: (input: CreateExcerptInput) =>
+    invoke<CreateExcerptOutput>("create_excerpt", { input }),
+  attachExcerptToMap: (input: AttachExcerptInput) =>
+    invoke<Excerpt>("attach_excerpt_to_map", { ...input }),
   mergeExcerptIntoTopic: (
     excerptId: string,
     expectedUpdatedAt: number,

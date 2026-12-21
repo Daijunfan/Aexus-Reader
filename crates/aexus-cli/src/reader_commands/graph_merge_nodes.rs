@@ -50,10 +50,13 @@ fn clean(g: &mut Graph, removed: &HashSet<String>) {
         let mut stack = vec![&mut sheet.root];
         stack.extend(&mut sheet.floating);
         while let Some(t) = stack.pop() {
-            if let Some(v) = t.extras.get_mut(DETAILS) {
-                if let Some(ids) = v["linkedNodeIDs"].as_array_mut() {
-                    ids.retain(|id| !id.as_str().is_some_and(|s| removed.contains(s)));
-                }
+            if let Some(ids) = t
+                .extras
+                .get_mut(DETAILS)
+                .and_then(|details| details.get_mut("linkedNodeIDs"))
+                .and_then(Value::as_array_mut)
+            {
+                ids.retain(|id| !id.as_str().is_some_and(|s| removed.contains(s)));
             }
             if t.link
                 .as_deref()

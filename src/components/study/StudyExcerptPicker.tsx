@@ -1,16 +1,18 @@
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, FileText, Palette, Quote, Search, X } from "lucide-react";
 import { useText } from "../../store/i18n";
-import { HIGHLIGHT_PALETTE, type AexusDocument, type Excerpt } from "../../types/aexus";
+import { HIGHLIGHT_PALETTE, type AexusDocument, type Excerpt, type ExcerptInsertionMode, type StudySet } from "../../types/aexus";
 import { splitClozes } from "../common/clozeText";
 import { linkedExcerptIDs } from "../mindmap/StudyExcerptNavigation";
 import { studySession } from "../mindmap/WorkbookSession";
+import { ExcerptInsertionModeControl } from "./ExcerptInsertionModeControl";
 import { Popup } from "./StudyControls";
 import type { StudyExcerptPickerModel } from "./useStudyExcerptPicker";
 import "./StudyExcerptPicker.css";
 
 interface Props {
-  studyID: string;
+  study: StudySet;
+  onChangeMode: (mode: ExcerptInsertionMode) => Promise<void>;
   model: StudyExcerptPickerModel;
   documents: readonly AexusDocument[];
   anchor: DOMRect | null;
@@ -34,17 +36,18 @@ function sourcePosition(excerpt: Excerpt) {
   return startMs === endMs ? clock(startMs) : clock(startMs) + "–" + clock(endMs);
 }
 
-export function StudyExcerptPicker({ studyID, model, documents, anchor, trigger, close, onSelect, onInsert }: Props) {
+export function StudyExcerptPicker({ study, onChangeMode, model, documents, anchor, trigger, close, onSelect, onInsert }: Props) {
   const t = useText();
   const { criteria, change, matches, colors, exLoading, exError, loadExcerpts, ownsPicker } = model;
   const { query, documentID, colorIndex, active } = criteria;
+  const studyID = study.id;
   const session = studySession(studyID);
   const book = useSyncExternalStore(session.subscribe, () => session.snapshot().book);
   // Badges represent direct references. The map also resolves group and legacy matches on activation.
   const linked = useMemo(() => book ? linkedExcerptIDs(book) : null, [book]);
   const ready = model.excerptFilter?.studySetID === studyID;
   const search = useRef<HTMLInputElement>(null);
-  const inserting = useRef<typeof ownsPicker | null>(null);
+  const running = useRef<typeof ownsPicker | null>(null);
   const [operation, setOperation] = useState<{ owner: typeof ownsPicker; error: string } | null>(null);
   const insertError = operation?.owner === ownsPicker ? operation.error : "";
   const busy = operation?.owner === ownsPicker && !insertError;
@@ -55,15 +58,14 @@ export function StudyExcerptPicker({ studyID, model, documents, anchor, trigger,
   };
   const searchLabel = t("搜索摘录正文、批注或标签", "Search excerpt text, comments or tags");
   const empty = model.excerpts.length === 0;
-  const insert = async (excerpt: Excerpt) => {
-    if (inserting.current === ownsPicker || !ownsPicker() || excerpt.studySetID !== studyID ||
-        !book || session.snapshot().book !== book) return;
-    inserting.current = ownsPicker;
+  const run = async (action: () => Promise<void>) => {
+    if (running.current === ownsPicker || !ownsPicker()) return;
+    running.current = ownsPicker;
     setOperation({ owner: ownsPicker, error: "" });
     let message = "";
-    try { await onInsert(excerpt); }
+    try { await action(); }
     catch (error) { message = String(error) || t("无法添加或定位摘录", "Could not add or reveal the excerpt"); }
-    finally { if (inserting.current === ownsPicker) inserting.current = null; }
+    finally { if (running.current === ownsPicker) running.current = null; }
     if (ownsPicker() && search.current?.isConnected) setOperation(message ? { owner: ownsPicker, error: message } : null);
   };
 
@@ -106,6 +108,7 @@ export function StudyExcerptPicker({ studyID, model, documents, anchor, trigger,
         <ChevronDown size={9} strokeWidth={2.5} aria-hidden="true"/>
       </div>
     </div>
+    <ExcerptInsertionModeControl value={study.excerptInsertionMode} disabled={busy} onChange={mode => void run(() => onChangeMode(mode))}/>
     <div className="sep-filter">
       <label><input data-control-id="study.mindmap.filterTopics" type="checkbox" checked={active}
         disabled={!ready} onChange={event => change({ active: event.currentTarget.checked })}/>
@@ -129,13 +132,15 @@ export function StudyExcerptPicker({ studyID, model, documents, anchor, trigger,
         return <div className="sep-row" key={excerpt.id}>
           <i aria-hidden="true" style={{ backgroundColor: HIGHLIGHT_PALETTE[excerpt.colorIndex]?.base }}/>
           <button type="button" className="sep-source" disabled={busy} onClick={() => {
-            if (ownsPicker() && inserting.current !== ownsPicker && excerpt.studySetID === studyID) onSelect(excerpt);
+            if (ownsPicker() && running.current !== ownsPicker && excerpt.studySetID === studyID) onSelect(excerpt);
           }}>
             <span>{splitClozes(body).map(part => part.text).join("")}</span>
             <small>{source} · {sourcePosition(excerpt)}</small>
           </button>
           <button type="button" className="sep-action" disabled={busy || !book} data-linked={isLinked}
-            onClick={() => void insert(excerpt)}>
+            onClick={() => {
+              if (excerpt.studySetID === studyID && session.snapshot().book === book) void run(() => onInsert(excerpt));
+            }}>
             {isLinked === undefined ? t("等待脑图", "Waiting for map") : isLinked ? t("定位", "Reveal") : t("添加", "Add")}
           </button>
         </div>;

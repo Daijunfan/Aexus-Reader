@@ -519,3 +519,108 @@ fn save_book(
         }, revision, None,
     )
 }
+
+#[test]
+fn excerpt_attachment_and_prior_map_edit_undo_and_redo_independently() -> Result<()> {
+    use crate::models::ExcerptInsertionMode::Sibling;
+    use HistoryDirection::{Redo, Undo};
+    let f = layout::layout_fixture(false)?;
+    let db = &f.db;
+    let existing = db.capture_excerpt(
+        Excerpt::new(&f.study.id, &f.study.document_ids[0], 0, "existing", 1),
+        Some(false), 0, None,
+    )?;
+    let mut book = f.book.clone();
+    let mut branch = Topic::with_children("branch", vec![Topic::new("anchor")]);
+    let anchor = branch.children[0].id.clone();
+    branch.collapsed = true;
+    book.sheets[0].root.children.push(branch);
+    book.sheets[0].root.collapsed = true;
+    let prior = save_book(&f, &f.book, &book, f.revision, "prior")?;
+    let attach = |revision, target| db.attach_existing_excerpt_recorded(
+        &f.scope, revision, "attach", &existing.id, existing.updated_at,
+        ExcerptPlacement { sheet_index: 0, target_id: Some(target), mode: Some(Sibling) },
+    );
+    let before = rollback::persisted_state(db)?;
+    assert!(attach(prior.revision, "missing").unwrap_err().to_string().contains("选中的父主题已移除"));
+    assert_eq!(rollback::persisted_state(db)?, before);
+    assert_eq!(db.get_excerpt(&existing.id)?.as_ref(), Some(&existing));
+    let result = attach(prior.revision, &anchor)?;
+    let saved = result.commit.context("attach commit")?;
+    assert_eq!(saved.revision, prior.revision + 1);
+    let root = &saved.workbook.sheets[0].root;
+    assert!(!root.collapsed && !root.children[0].collapsed);
+    assert_eq!(Some(&root.children[0].children[1].id), result.linked_topic_id.as_ref());
+    let repeated = attach(saved.revision, &anchor)?;
+    assert!(repeated.commit.is_none());
+    assert_eq!(repeated.excerpt, result.excerpt);
+    let undo = db.restore_study_history(&f.scope, token(&saved)?, Undo, saved.revision)?;
+    assert_eq!(db.get_excerpt(&existing.id)?.as_ref(), Some(&existing));
+    assert_eq!(undo.workbook, prior.workbook);
+    let undo_prior = db.restore_study_history(&f.scope, token(&prior)?, Undo, undo.revision)?;
+    assert_eq!(undo_prior.workbook, f.book);
+    let redo_prior = db.restore_study_history(&f.scope, token(&undo_prior)?, Redo, undo_prior.revision)?;
+    let redo = db.restore_study_history(&f.scope, token(&undo)?, Redo, redo_prior.revision)?;
+    assert_eq!(redo.workbook, saved.workbook);
+    assert_eq!(db.get_excerpt(&existing.id)?, Some(result.excerpt));
+    Ok(())
+}
+
+#[test]
+fn recorded_excerpt_captures_virtual_members_and_rejects_foreign_studies() -> Result<()> {
+    let f = layout::layout_fixture(false)?;
+    let db = &f.db;
+    let docs = &f.study.document_ids;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO virtual_excerpt_pages VALUES (?1,?2,0,?3,0,'occurrence','[]')",
+            params![f.study.id, docs[0], docs[1]],
+        )?;
+        Ok(())
+    })?;
+    let capture = |study: &str| db.capture_excerpt_recorded(
+        &f.scope, f.revision, "capture", Excerpt::new(study, &docs[0], 0, "linked", 1),
+        ExcerptPlacement::default(),
+    );
+    assert!(matches!(capture("foreign"), Err(StudyHistoryError::ScopeMismatch)));
+    let members = || db.with_conn(|conn| query_strings(conn,
+        "SELECT excerpt_id || linked_node_id FROM virtual_excerpt_members ORDER BY excerpt_id",
+    ));
+    let saved = capture(&f.study.id)?.commit.context("capture commit")?;
+    let rows = members()?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(db.list_excerpts(Some(&f.study.id), None)?.len(), 2);
+    let undo = db.restore_study_history(&f.scope, token(&saved)?, HistoryDirection::Undo, saved.revision)?;
+    assert!(members()?.is_empty());
+    assert!(db.list_excerpts(Some(&f.study.id), None)?.is_empty());
+    db.restore_study_history(&f.scope, token(&undo)?, HistoryDirection::Redo, undo.revision)?;
+    assert_eq!(members()?, rows);
+    assert_eq!(db.list_excerpts(Some(&f.study.id), None)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn layout_history_accepts_a_migrated_excerpt_mode_on_disk() -> Result<()> {
+    use crate::models::{ExcerptInsertionMode, MindMapLayoutStyle};
+    let f = fixture()?;
+    f.db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE study_sets SET payload_json=json_set(json_remove(payload_json,'$.excerptInsertionMode'),
+             '$.autoInsertAsChild',json('false'),'$.future',42) WHERE id=?1", [&f.study.id],
+        )?;
+        Ok(())
+    })?;
+    let saved = layout::record_layout(&f, f.revision, MindMapLayoutStyle::TreeRight, MindMapLayoutStyle::Radial)?;
+    let study = saved.study.as_ref().context("study")?;
+    assert_eq!(study.excerpt_insertion_mode, ExcerptInsertionMode::Root);
+    f.db.upsert_study_set(study)?;
+    let raw: Value = serde_json::from_str(&layout::study_row(&f.db, &study.id)?.1)?;
+    assert_eq!(raw["excerptInsertionMode"], "root");
+    assert!(raw.get("autoInsertAsChild").is_none());
+    assert_eq!(raw["future"], 42);
+    let undo = f.db.restore_study_history(&f.scope, token(&saved)?, HistoryDirection::Undo, saved.revision)?;
+    assert_eq!(undo.study.as_ref().unwrap().excerpt_insertion_mode, ExcerptInsertionMode::Root);
+    let redo = f.db.restore_study_history(&f.scope, token(&undo)?, HistoryDirection::Redo, undo.revision)?;
+    assert_eq!(redo.study.unwrap().excerpt_insertion_mode, ExcerptInsertionMode::Root);
+    Ok(())
+}

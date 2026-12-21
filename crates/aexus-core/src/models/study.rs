@@ -54,6 +54,42 @@ pub struct AttachedPdfNotebook {
     pub page_offset: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ExcerptInsertionMode {
+    #[default]
+    Sibling,
+    Child,
+    Root,
+    Floating,
+}
+
+// Keep both wire keys local to this field, without duplicating the StudySet schema.
+mod insertion_mode {
+    use super::ExcerptInsertionMode;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Wire {
+        excerpt_insertion_mode: Option<ExcerptInsertionMode>,
+        auto_insert_as_child: Option<bool>,
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ExcerptInsertionMode, D::Error> {
+        let wire = Wire::deserialize(d)?;
+        Ok(wire.excerpt_insertion_mode.unwrap_or(match wire.auto_insert_as_child {
+            Some(true) => ExcerptInsertionMode::Child,
+            Some(false) => ExcerptInsertionMode::Root,
+            None => ExcerptInsertionMode::default(),
+        }))
+    }
+
+    pub fn serialize<S: Serializer>(mode: &ExcerptInsertionMode, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_map([("excerptInsertionMode", mode)])
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudySet {
@@ -73,8 +109,8 @@ pub struct StudySet {
     pub view_mode: StudyViewMode,
     #[serde(default = "default_true")]
     pub auto_add_to_mind_map: bool,
-    #[serde(default = "default_true")]
-    pub auto_insert_as_child: bool,
+    #[serde(flatten, with = "insertion_mode")]
+    pub excerpt_insertion_mode: ExcerptInsertionMode,
     #[serde(default, alias = "autoOCR")]
     pub auto_ocr: bool,
     #[serde(rename = "folderID", default)]
@@ -111,7 +147,7 @@ impl StudySet {
             split_ratio: 0.54,
             view_mode: StudyViewMode::SplitDocAndMindMap,
             auto_add_to_mind_map: true,
-            auto_insert_as_child: true,
+            excerpt_insertion_mode: ExcerptInsertionMode::default(),
             auto_ocr: false,
             folder_id: None,
             tags: Vec::new(),

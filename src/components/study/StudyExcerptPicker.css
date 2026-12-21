@@ -9,6 +9,8 @@
   gap: 8px;
 }
 .study-excerpt-picker > * { flex: none; min-width: 0; }
+.study-excerpt-picker .excerpt-placement { grid-template-columns:auto 1fr; align-items:center; gap:8px; }
+@media (max-width:370px) { .study-excerpt-picker .excerpt-placement { grid-template-columns:1fr; } }
 .study-excerpt-picker .sep-query,
 .study-excerpt-picker .sep-choice {
   display: flex;

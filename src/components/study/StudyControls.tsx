@@ -125,6 +125,10 @@ export function Popup({ anchor, close, children, label, trigger, centerOnToolbar
 
 // Read the latest persisted entity at the head of each queued partial update.
 const studies = new Map<string, Promise<unknown>>();
+export function pendingStudyUpdate(id: string) {
+  return studies.get(id);
+}
+
 export function updateStudy(id: string, patch: (latest: StudySet) => Partial<StudySet>) {
   const write = async () => {
     const latest = (await api.listStudySets()).find(s => s.id === id);

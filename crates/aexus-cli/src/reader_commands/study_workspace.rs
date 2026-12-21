@@ -69,6 +69,24 @@ pub(super) fn optional_live(
     }
 }
 
+pub(super) struct MindSelection {
+    pub sheet_index: usize,
+    pub topic_id: Option<String>,
+}
+
+/// An empty current selection takes precedence over a previously saved focus.
+pub(super) fn mind_selection(db: &AexusDatabase, study_id: &str) -> Option<MindSelection> {
+    let status = native_socket::request_control(db, "mind.status", json!({}), Duration::from_secs(2)).ok()?;
+    if status["studySetID"] != study_id {
+        return None;
+    }
+    Some(MindSelection {
+        sheet_index: usize::try_from(status["sheetIndex"].as_u64()?).ok()?,
+        topic_id: status["selectedNodeIDs"][0].as_str()
+            .or_else(|| status["focusedNodeID"].as_str()).map(str::to_owned),
+    })
+}
+
 fn theme_titles(theme: ThemePreset) -> (&'static str, &'static str) {
     match theme {
         ThemePreset::LightWhite => ("浅色白", "白色"),
@@ -261,16 +279,17 @@ fn state(db: &AexusDatabase, out: &Output, requested: Option<String>, offline: b
         .map(parse_theme)
         .transpose()?
         .unwrap_or(saved_theme(db)?);
-    let focused = if matching {
-        l["focusedNodeID"].as_str().map(str::to_owned)
-    } else {
-        None
+    let map = sid.filter(|_| matching && live.is_some()).and_then(|id| mind_selection(db, id));
+    let focused = match map {
+        Some(selection) => selection.topic_id,
+        None => matching.then(|| l["focusedNodeID"].as_str()).flatten()
+            .map(str::to_owned).or(setting("focused_node")?),
     };
     let info = json!({"activeRoute":l["activeRoute"],"activeReviewDeckID":deck,"isMindMapVisible":l["isMindMapVisible"],"openReaderDocumentIDs":l["openReaderDocumentIDs"],
     "activeStudySet":study,"workspaceMode":l["activeWorkspaceMode"].as_str().unwrap_or("unknown"),"theme":preset,"themeDisplayTitle":theme_titles(preset).0,
     "viewMode":study.as_ref().map(|s|s.view_mode),"splitOrientation":study.as_ref().map(|s|s.split_orientation),"splitRatio":study.as_ref().map(|s|s.split_ratio),
     "mindMapLayoutStyle":study.as_ref().map(|s|s.layout_style),"mountedDocuments":docs,"activeDocumentID":active,"activePageIndex":page,
-    "focusedNodeID":focused.or(setting("focused_node")?),"focusedBranchNodeID":setting("focused_branch")?,"activeChildMindMapOwnerID":setting("active_child_map")?,
+    "focusedNodeID":focused,"focusedBranchNodeID":setting("focused_branch")?,"activeChildMindMapOwnerID":setting("active_child_map")?,
     "counts":counts,"guiOnline":live.is_some(),"guiPID":l["pid"]});
     if out.quiet {
         return out.emit(&sid.unwrap_or(""), String::new);

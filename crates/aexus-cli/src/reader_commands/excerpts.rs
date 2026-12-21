@@ -1,4 +1,5 @@
 use super::*;
+use aexus_core::excerpt::ExcerptPlacement;
 
 #[cfg(target_os = "windows")]
 #[path = "excerpts/windows_clip.rs"]
@@ -11,6 +12,59 @@ pub(super) fn visible_owner(db: &AexusDatabase) -> Result<impl Fn(&Excerpt) -> b
         documents.contains(&e.document_id)
             && (e.study_set_id.is_empty() || studies.contains(&e.study_set_id))
     })
+}
+
+fn capture_selection(
+    db: &AexusDatabase,
+    study: &StudySet,
+    offline: bool,
+) -> Result<Option<study_workspace::MindSelection>> {
+    use ExcerptInsertionMode::{Child, Sibling};
+    if !offline {
+        if let Some(live) = study_workspace::mind_selection(db, &study.id) {
+            return Ok(Some(live));
+        }
+    }
+    if !matches!(study.excerpt_insertion_mode, Sibling | Child) {
+        return Ok(None);
+    }
+    let focus = db.get_kv(&format!("focused_node_{}", study.id))?;
+    let Some(id) = focus.filter(|id| !id.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let (_, book) = db.load_or_create_workbook(&study.id)?;
+    // A saved focus is an ID, never a title or prefix that could match another card.
+    Ok(excerpt_merge::locate(&book, &id, false)?.map(|(sheet_index, id)| {
+        study_workspace::MindSelection { sheet_index, topic_id: Some(id) }
+    }))
+}
+
+/// Only an explicit --parent has legacy Child semantics. Live and saved anchors
+/// follow the study mode and are valid only on their own sheet.
+pub(super) fn capture(
+    db: &AexusDatabase, study: Option<&StudySet>, excerpt: Excerpt, add: Option<bool>,
+    sheet: Option<usize>, parent: Option<&str>, offline: bool,
+) -> Result<Excerpt> {
+    let Some(study) = study else {
+        return db.capture_excerpt(excerpt, add, sheet.unwrap_or_default(), parent);
+    };
+    let selection = if parent.is_none() && add.unwrap_or(study.auto_add_to_mind_map) {
+        capture_selection(db, study, offline)?
+            .filter(|s| sheet.is_none_or(|index| index == s.sheet_index))
+    } else {
+        None
+    };
+    let anchor = selection.as_ref().and_then(|s| s.topic_id.as_deref());
+    let saved = db.capture_excerpt_with_mode(excerpt, add, ExcerptPlacement {
+        sheet_index: selection.as_ref().map_or(sheet.unwrap_or_default(), |s| s.sheet_index),
+        target_id: parent.or(anchor),
+        mode: anchor.map(|_| study.excerpt_insertion_mode),
+    })?;
+    // The write is committed. Never report it as failed if the editor closed or changed study.
+    let _ = study_workspace::optional_live(
+        db, offline, "study.reload-workspace", json!({"studySetID":study.id}),
+    );
+    Ok(saved)
 }
 
 pub(super) fn run(
@@ -29,7 +83,7 @@ pub(super) fn run(
             let result = excerpt_merge::run(db, args)?;
             output.emit(&result, || format!("Merged excerpts into {}", result["id"]))?;
         }
-        ExcerptAction::Pdf(action) => pdf_commands::excerpt(db, output, action)?,
+        ExcerptAction::Pdf(action) => pdf_commands::excerpt(db, output, action, offline)?,
         ExcerptAction::Cloze(args) => excerpt_text::cloze(db, output, args)?,
         ExcerptAction::Get { id } => {
             let ex = excerpt(db, &id)?;
@@ -73,17 +127,14 @@ pub(super) fn run(
                 "clip outside the media duration"
             );
             anyhow::ensure!((0..=15).contains(&color), "color must be 0..=15");
-            let owner = studyset
-                .map(|id| study_set(db, &id, false).map(|s| s.id))
-                .transpose()?
-                .unwrap_or_default();
+            let study = studyset.map(|id| study_set(db, &id, false)).transpose()?;
             let body = text
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| format!("{start_ms}–{end_ms} ms"));
-            let mut ex = Excerpt::new(owner, doc.id, 0, body, color);
+            let mut ex = Excerpt::new(study.as_ref().map_or("", |s| &s.id), doc.id, 0, body, color);
             ex.kind = ExcerptKind::MediaClip;
             ex.media_range = Some(MediaTimeRange { start_ms, end_ms });
-            let saved = db.capture_excerpt(ex, None, 0, None)?;
+            let saved = capture(db, study.as_ref(), ex, None, None, None, offline)?;
             output.emit(&saved, || format!("{}  {}", saved.id, saved.text))?;
         }
         ExcerptAction::ExportClip { id, out } => {
@@ -275,12 +326,12 @@ pub(super) fn run(
                 );
             } else {
                 anyhow::ensure!(
-                    add_to_map != Some(true) && parent.is_none() && sheet == 0,
+                    add_to_map != Some(true) && parent.is_none() && sheet.unwrap_or_default() == 0,
                     "a map target requires a study set"
                 );
             }
             let mut ex = Excerpt::new(
-                study.map(|s| s.id).unwrap_or_default(),
+                study.as_ref().map_or("", |s| &s.id),
                 doc.id,
                 page,
                 text,
@@ -306,7 +357,7 @@ pub(super) fn run(
                 };
                 ex.cloze_spans.push(span);
             }
-            let ex = db.capture_excerpt(ex, add_to_map, sheet, parent.as_deref())?;
+            let ex = capture(db, study.as_ref(), ex, add_to_map, sheet, parent.as_deref(), offline)?;
             output.emit(&ex, || format!("Created excerpt {}", ex.id))?;
         }
         ExcerptAction::Delete { id } => {

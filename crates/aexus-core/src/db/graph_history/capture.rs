@@ -11,7 +11,7 @@ mod scope;
 /// The complete workbook and layout domain write set. FTS is rebuilt separately.
 const TABLES: &[&str] = &[
     "study_sets", "study_mind_maps", "mindmap_nodes", "mindmap_frames", "cross_links",
-    "excerpts", "flashcards", "card_link_origins", "review_undo",
+    "excerpts", "virtual_excerpt_members", "flashcards", "card_link_origins", "review_undo",
 ];
 
 fn initialize(conn: &Connection) -> Result<()> {

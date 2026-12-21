@@ -6,18 +6,19 @@ import { dispatchLiveCommand, type LiveResult } from "../../store/liveCommands";
 import { canLeaveReader } from "../../store/useNotebookSession";
 import { useAexusFields } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
-import { HIGHLIGHT_PALETTE, type SplitOrientation } from "../../types/aexus";
+import { HIGHLIGHT_PALETTE, type SplitOrientation, type StudySet } from "../../types/aexus";
 import { THEME_OPTIONS } from "../../types/themePresets";
 import { CommonDialog } from "./CommonDialog";
+import { ExcerptInsertionModeControl } from "../study/ExcerptInsertionModeControl";
 import "./readingAppearance.css";
 
-export type StudyReadingOption = "autoAddToMindMap" | "autoInsertAsChild" | "autoOcr";
+export type StudyReadingOption = "autoAddToMindMap" | "excerptInsertionMode" | "autoOcr";
 export interface ReadingAppearanceBindings {
   documentId?: string | null;
   colorIndex?: number;
   onColor?: (index: number) => void | Promise<void>;
   onSplit?: (orientation: SplitOrientation) => void | Promise<void>;
-  onStudyOption?: (key: StudyReadingOption, enabled: boolean) => void | Promise<void>;
+  onStudyOption?: <K extends StudyReadingOption>(key: K, value: StudySet[K]) => void | Promise<void>;
   onMapLayout?: (style: string) => void | Promise<void>;
   continuousPdfSpread?: boolean;
   markdownPaging?: boolean;
@@ -25,7 +26,7 @@ export interface ReadingAppearanceBindings {
 const fonts = [["system","系统字体","System"],["serif","衬线字体","Serif"],["sans","无衬线字体","Sans serif"],["rounded","圆体","Rounded"],["monospaced","等宽字体","Monospace"]] as const;
 const splitModes = [["leftMapRightDoc","左脑图 · 右文档","Map left · Document right"],["leftDocRightMap","左文档 · 右脑图","Document left · Map right"],["topDocBottomMap","上文档 · 下脑图","Document above map"],["topMapBottomDoc","上脑图 · 下文档","Map above document"]] as const;
 const mapStyles = [["treeRight","经典树图","Classic tree"],["framework","框架","Framework"],["treeDown","向下均衡","Balanced tree"],["radial","放射","Radial"],["freeform","自由布局","Freeform"]] as const;
-const studyFlags = [["autoAddToMindMap","自动添加新摘录到脑图","Add new excerpts to the map"],["autoOcr","自动识别截图中的文字","Recognize text in captures"],["autoInsertAsChild","新摘录作为选中卡片的子节点","Insert excerpts under the selected card"]] as const;
+const studyFlags = [["autoAddToMindMap","自动添加新摘录到脑图","Add new excerpts to the map"],["autoOcr","自动识别截图中的文字","Recognize text in captures"]] as const;
 const swatches = ["Pale lemon","Pale mint","Sky blue","Cherry blossom","Lemon yellow","Bright green","Glacier cyan","Crimson","Amber","Teal","Royal blue","Carmine","White","Silver","Slate","Lilac"];
 const defaults: Record<string,string> = {"reader.epub-font":"system","reader.epub-font-size":"16","reader.epub-line-spacing":"1.5","reader.epub-paragraph-spacing":"0.6","reader.epub-margin":"52","reader.epub-justified":"true"};
 type View = {doc: string; mode: string; zoom: number};
@@ -185,6 +186,11 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
             <button disabled={!activeReader||zoom===undefined||zoom<=.25||doc?.format==="media"} aria-label={t("缩小文档","Zoom out")} onClick={()=>run(()=>owner("reader.zoom",String(Math.max(.25,Number(((zoom??1)-.15).toFixed(2))))))}><Minus size={14}/></button>
             <button disabled={!activeReader||zoom===undefined||doc?.format==="media"} aria-label={t("恢复文档缩放为 100%","Reset zoom to 100%")} onClick={()=>run(()=>owner("reader.zoom","1"))}>{zoom===undefined?"—":Math.round(zoom*100)+"%"}</button>
             <button disabled={!activeReader||zoom===undefined||zoom>=5||doc?.format==="media"} aria-label={t("放大文档","Zoom in")} onClick={()=>run(()=>owner("reader.zoom",String(Math.min(5,Number(((zoom??1)+.15).toFixed(2))))))}><Plus size={14}/></button></div></div>}
+        {study&&reading?.onStudyOption&&<div className="ax-read-section ax-reading-divider">
+          {studyFlags.map(([key,zh,en])=><SettingSwitch key={key} label={t(zh,en)} on={study[key]} disabled={busy} change={value=>run(()=>reading.onStudyOption?.(key,value))}/>)}
+          <ExcerptInsertionModeControl label={t("新摘录脑图位置","New excerpt placement")}
+            value={study.excerptInsertionMode} disabled={busy} onChange={mode=>run(()=>reading.onStudyOption?.("excerptInsertionMode",mode))}/>
+        </div>}
         <div className="ax-read-section ax-reading-divider">
           {toggleSetting("reader.shows-progress","显示滚动条","Show reading progress",true,!actual||immersive||doc?.format==="media",t("阅读进度与前后视图跳转","Reading progress and back/forward navigation"))}
           {toggleSetting("reader.shows-annotations","显示标注","Show annotations",true,!actual||doc?.format==="media",t("摘录与手写标注","Excerpts and handwritten annotations"))}
@@ -199,7 +205,6 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
           {toggleSetting("excerpt.recall-mask","回忆模式","Recall mode",false,false,t("遮挡荧光标记与重点挖空","Mask highlights and cloze prompts"))}
           {pdf&&<SettingSwitch label={t("智能裁边切除页边多余留白","Smart crop margins")} on={cropped} disabled={!activeReader}
             change={value=>run(async()=>{const result=await owner("reader.crop",String(value));setCropped(result.smartCropEnabled===true);})}/>}
-          {study&&reading?.onStudyOption&&studyFlags.map(([key,zh,en])=><SettingSwitch key={key} label={t(zh,en)} on={study[key]} disabled={busy} change={value=>run(()=>reading.onStudyOption?.(key,value))}/>)}
         </div>
         {study&&reading?.onSplit&&<div className="ax-read-section ax-reading-divider"><div className="ax-read-inline"><h3>{t("分屏与脑图","Split view and mind map")}</h3>
           <button className="ax-read-plain" disabled={busy||!document.querySelector(".study-shell .gs-canvas")?.getClientRects().length} onClick={()=>run(()=>owner("mind.fit"))}>{t("适应屏幕","Fit to screen")}</button></div>

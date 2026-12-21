@@ -159,6 +159,8 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::study_history::save_study_workbook_recorded,
             commands::study_history::restore_study_history,
             commands::study_history::append_study_topic_comment_recorded,
+            commands::study_history::create_excerpt_recorded,
+            commands::study_history::attach_excerpt_to_map_recorded,
             commands::mindmap::compute_mindmap_layout,
             commands::mindmap::get_skeleton_previews,
             commands::inspector_colors::inspector_automatic_colors,

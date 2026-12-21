@@ -4,7 +4,8 @@ use rusqlite::Connection;
 
 const KNOWN: &[&str] = &[
     "id", "title", "documentIDs", "activeDocumentID", "layoutStyle", "splitOrientation",
-    "splitRatio", "viewMode", "autoAddToMindMap", "autoInsertAsChild", "autoOcr", "autoOCR",
+    "splitRatio", "viewMode", "autoAddToMindMap", "autoInsertAsChild", "excerptInsertionMode",
+    "autoOcr", "autoOCR",
     "folderID", "tags", "isPinned", "isTrashed", "createdAt", "updatedAt",
     "inkLayersByDocument", "attachedNotebooks",
 ];
@@ -12,7 +13,7 @@ const KNOWN: &[&str] = &[
 pub(super) fn same_business(left: &str, a: &StudySet, right: &str, b: &StudySet) -> Result<bool> {
     let known = a.id == b.id && a.title == b.title && a.layout_style == b.layout_style
         && a.auto_add_to_mind_map == b.auto_add_to_mind_map
-        && a.auto_insert_as_child == b.auto_insert_as_child && a.auto_ocr == b.auto_ocr
+        && a.excerpt_insertion_mode == b.excerpt_insertion_mode && a.auto_ocr == b.auto_ocr
         && a.folder_id == b.folder_id && a.tags == b.tags && a.is_pinned == b.is_pinned
         && a.is_trashed == b.is_trashed && a.created_at.to_bits() == b.created_at.to_bits();
     Ok(known && super::raw::same_except(left, right, KNOWN)?)

@@ -1,4 +1,6 @@
 use super::*;
+use crate::excerpt::ExcerptPlacement;
+use aexus_mind::{Sheet, Topic};
 use base64::Engine as _;
 
 fn is_default_image_caption(text: &str) -> bool {
@@ -29,7 +31,93 @@ fn load_excerpt_image_payload(path: &str) -> Option<(String, f64, f64)> {
     Some((encoded, display_w, display_h))
 }
 
-pub(super) fn capture(conn: &Connection, mut excerpt: Excerpt, add_to_map: Option<bool>, sheet_index: usize, parent: Option<&str>) -> Result<Excerpt> {
+fn resolve_insertion_mode(
+    study: &StudySet, mode: Option<ExcerptInsertionMode>, target: Option<&str>,
+) -> ExcerptInsertionMode {
+    // Legacy callers (including CLI --parent) supply a parent without a mode.
+    match (mode, target) {
+        (Some(mode), _) => mode,
+        (None, Some(_)) => ExcerptInsertionMode::Child,
+        (None, None) => study.excerpt_insertion_mode,
+    }
+}
+
+fn insert_topic(
+    sheet: &mut Sheet, mode: ExcerptInsertionMode, target_id: Option<&str>, topic: Topic,
+) -> Result<()> {
+    use ExcerptInsertionMode::*;
+    match (mode, target_id) {
+        (Floating, _) => sheet.floating.push(topic),
+        (Root, _) | (_, None) => {
+            sheet.root.collapsed = false;
+            sheet.root.children.push(topic);
+        }
+        (Child, Some(id)) => anyhow::ensure!(sheet.add_child(id, topic), "选中的父主题已移除"),
+        (Sibling, Some(id)) => anyhow::ensure!(sheet.add_sibling(id, topic), "选中的父主题已移除"),
+    }
+    Ok(())
+}
+
+fn excerpt_topic(excerpt: &Excerpt, doc: &AexusDocument) -> Topic {
+    let text: String = excerpt.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let embedded_image = excerpt
+        .image_path
+        .as_deref()
+        .and_then(load_excerpt_image_payload);
+    let is_pure_graphic = embedded_image.is_some()
+        && matches!(excerpt.kind, ExcerptKind::RectImage | ExcerptKind::LassoImage)
+        && is_default_image_caption(&text);
+    let title = if is_pure_graphic {
+        String::new()
+    } else if text.is_empty() {
+        format!("{} · P.{}", doc.title, excerpt.page_index + 1)
+    } else {
+        text.chars().take(240).collect()
+    };
+    let mut topic = Topic::new(title);
+    let palette = crate::tokens::highlight_palette();
+    let color = &palette[excerpt.color_index.clamp(0, 15) as usize];
+    topic.notes = if is_pure_graphic {
+        excerpt.comment_text.clone().unwrap_or_default()
+    } else {
+        excerpt.text.clone()
+    };
+    topic.labels = excerpt.tags.clone();
+    topic.style.fill = Some(color.card_header.to_owned());
+    topic.style.border = Some(color.branch_wire.to_owned());
+    topic.style.text_color = Some("#101820".to_owned());
+    topic.set_source_metadata(Some(&excerpt.id), Some(&doc.id), Some(excerpt.page_index), Some(excerpt.color_index));
+    if let Some((encoded, display_w, display_h)) = embedded_image {
+        topic.native_fields.insert("image".into(), serde_json::Value::String(encoded));
+        topic.extras.insert(
+            "image".into(),
+            serde_json::json!({ "width": display_w, "height": display_h }),
+        );
+    }
+    if let Some(image_path) = &excerpt.image_path {
+        topic.extras.insert(
+            "aexus.margin.nodeDetails".into(),
+            serde_json::json!({
+                "excerptID": excerpt.id,
+                "documentID": doc.id,
+                "pageIndex": excerpt.page_index,
+                "highlightRect": excerpt.rects.first(),
+                "imagePath": image_path,
+                "colorIndex": excerpt.color_index,
+            }),
+        );
+    }
+    topic
+}
+
+pub(super) enum Map<'a> {
+    Ordinary(Option<bool>),
+    Recorded(&'a mut Workbook),
+}
+
+pub(super) fn capture_in_tx(
+    conn: &Connection, excerpt: &mut Excerpt, placement: ExcerptPlacement<'_>, map: Map<'_>,
+) -> Result<()> {
     let doc: String = conn.query_row(
         "SELECT payload_json FROM documents WHERE id = ?1 AND is_trashed = 0", [&excerpt.document_id], |r| r.get(0),
     ).optional()?.context("来源文档已移除")?;
@@ -38,79 +126,56 @@ pub(super) fn capture(conn: &Connection, mut excerpt: Excerpt, add_to_map: Optio
     if !excerpt.study_set_id.is_empty() {
         let study = read_study(conn, &excerpt.study_set_id)?.context("学习集已移除")?;
         anyhow::ensure!(!study.is_trashed && study.document_ids.contains(&doc.id), "文档不属于当前学习集");
-        if add_to_map.unwrap_or(study.auto_add_to_mind_map) {
-            let (revision, mut wb) = native::materialize_workbook(conn, &study)?;
-            let sheet = wb.sheets.get_mut(sheet_index).context("脑图工作表已移除")?;
-            let text: String = excerpt.text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let embedded_image = excerpt
-                .image_path
-                .as_deref()
-                .and_then(load_excerpt_image_payload);
-            let is_pure_graphic = embedded_image.is_some()
-                && matches!(excerpt.kind, ExcerptKind::RectImage | ExcerptKind::LassoImage)
-                && is_default_image_caption(&text);
-            let title = if is_pure_graphic {
-                String::new()
-            } else if text.is_empty() {
-                format!("{} · P.{}", doc.title, excerpt.page_index + 1)
-            } else {
-                text.chars().take(240).collect()
-            };
-            let mut topic = aexus_mind::Topic::new(title);
-            let palette = crate::tokens::highlight_palette();
-            let color = &palette[excerpt.color_index.clamp(0, 15) as usize];
-            topic.notes = if is_pure_graphic {
-                excerpt.comment_text.clone().unwrap_or_default()
-            } else {
-                excerpt.text.clone()
-            };
-            topic.labels = excerpt.tags.clone();
-            topic.style.fill = Some(color.card_header.to_owned());
-            topic.style.border = Some(color.branch_wire.to_owned());
-            topic.style.text_color = Some("#101820".to_owned());
-            topic.set_source_metadata(Some(&excerpt.id), Some(&doc.id), Some(excerpt.page_index), Some(excerpt.color_index));
-            if let Some((encoded, display_w, display_h)) = embedded_image {
-                topic.native_fields.insert("image".into(), serde_json::Value::String(encoded));
-                topic.extras.insert(
-                    "image".into(),
-                    serde_json::json!({ "width": display_w, "height": display_h }),
-                );
+        let mut insert = |book: &mut Workbook| -> Result<()> {
+            let sheet = book.sheets.get_mut(placement.sheet_index).context("脑图工作表已移除")?;
+            let mode = resolve_insertion_mode(&study, placement.mode, placement.target_id);
+            let topic = excerpt_topic(excerpt, &doc);
+            let id = topic.id.clone();
+            insert_topic(sheet, mode, placement.target_id, topic)?;
+            excerpt.linked_node_id = Some(id);
+            Ok(())
+        };
+        match map {
+            Map::Ordinary(add) if add.unwrap_or(study.auto_add_to_mind_map) => {
+                let (revision, mut book) = native::materialize_workbook(conn, &study)?;
+                insert(&mut book)?;
+                write_workbook(conn, &study.id, &book, Some(revision))?;
             }
-            if let Some(image_path) = &excerpt.image_path {
-                topic.extras.insert(
-                    "aexus.margin.nodeDetails".into(),
-                    serde_json::json!({
-                        "excerptID": excerpt.id,
-                        "documentID": doc.id,
-                        "pageIndex": excerpt.page_index,
-                        "highlightRect": excerpt.rects.first(),
-                        "imagePath": image_path,
-                        "colorIndex": excerpt.color_index,
-                    }),
-                );
-            }
-            let topic_id = topic.id.clone();
-            let parent_id = parent.map(str::to_owned).unwrap_or_else(|| sheet.root.id.clone());
-            anyhow::ensure!(sheet.add_child(&parent_id, topic), "选中的父主题已移除");
-            write_workbook(conn, &study.id, &wb, Some(revision))?;
-            excerpt.linked_node_id = Some(topic_id);
+            Map::Ordinary(_) => {}
+            Map::Recorded(book) => insert(book)?,
         }
     }
-    write_excerpt(conn, &excerpt)?;
+    write_excerpt(conn, excerpt)
+}
+
+pub(super) fn load_for_attachment(conn: &Connection, id: &str, expected_updated_at: f64) -> Result<Excerpt> {
+    let mut excerpt: Excerpt = single_payload(conn, "SELECT payload_json FROM excerpts WHERE id=?1", id)?
+        .context("摘录已移除")?;
+    anyhow::ensure!(!excerpt.study_set_id.is_empty(), "请在学习集中添加脑图卡片");
+    if excerpt.linked_node_id.is_none() {
+        anyhow::ensure!(excerpt.updated_at == expected_updated_at, "摘录已更新，请重新选择后重试");
+        excerpt.updated_at = now_millis().max(excerpt.updated_at + 1.);
+    }
     Ok(excerpt)
 }
 
 impl AexusDatabase {
     /// Attach a saved source without duplicating its excerpt or overwriting a concurrent edit.
     pub fn attach_existing_excerpt(&self, id: &str, expected_updated_at: f64, sheet_index: usize, parent: Option<&str>) -> Result<Excerpt> {
+        self.attach_existing_excerpt_with_mode(id, expected_updated_at, ExcerptPlacement {
+            sheet_index, target_id: parent, mode: None,
+        })
+    }
+
+    pub fn attach_existing_excerpt_with_mode(
+        &self, id: &str, expected_updated_at: f64, placement: ExcerptPlacement<'_>,
+    ) -> Result<Excerpt> {
         self.with_transaction(|conn| {
-            let mut excerpt: Excerpt = single_payload(conn, "SELECT payload_json FROM excerpts WHERE id=?1", id)?
-                .context("摘录已移除")?;
-            anyhow::ensure!(!excerpt.study_set_id.is_empty(), "请在学习集中添加脑图卡片");
-            if excerpt.linked_node_id.is_some() { return Ok(excerpt); }
-            anyhow::ensure!(excerpt.updated_at == expected_updated_at, "摘录已更新，请重新选择后重试");
-            excerpt.updated_at = now_millis().max(excerpt.updated_at + 1.);
-            capture(conn, excerpt, Some(true), sheet_index, parent)
+            let mut excerpt = load_for_attachment(conn, id, expected_updated_at)?;
+            if excerpt.linked_node_id.is_none() {
+                capture_in_tx(conn, &mut excerpt, placement, Map::Ordinary(Some(true)))?;
+            }
+            Ok(excerpt)
         })
     }
 }
@@ -118,6 +183,81 @@ impl AexusDatabase {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn placement_matrix_preserves_order_expands_paths_and_ignores_irrelevant_targets() -> Result<()> {
+        use ExcerptInsertionMode::*;
+        fn branch(id: &str) -> Topic {
+            let mut anchor = Topic::new("anchor");
+            anchor.id = id.into();
+            anchor.collapsed = true;
+            let mut parent = Topic::with_children("parent", vec![anchor, Topic::new("after")]);
+            parent.collapsed = true;
+            parent
+        }
+        let mut sheet = Sheet::new("sheet", branch("main"));
+        sheet.root.id = "root".into();
+        let mut floating = branch("nested");
+        floating.id = "float".into();
+        sheet.floating = vec![floating, Topic::new("later")];
+        for mode in [Sibling, Child, Root, Floating] {
+            for target in [None, Some("root"), Some("main"), Some("float"), Some("nested"), Some("stale")] {
+                let mut book = sheet.clone();
+                let new = Topic::new("new");
+                let id = new.id.clone();
+                let result = insert_topic(&mut book, mode, target, new);
+                if target == Some("stale") && matches!(mode, Sibling | Child) {
+                    assert_eq!(result.unwrap_err().to_string(), "选中的父主题已移除");
+                    assert_eq!(book, sheet);
+                    continue;
+                }
+                result?;
+                assert_eq!(book.topic_count(), sheet.topic_count() + 1);
+                let inserted = match (mode, target) {
+                    (Floating, _) => &book.floating[2],
+                    (Root, _) | (_, None | Some("root")) => {
+                        assert!(!book.root.collapsed);
+                        &book.root.children[2]
+                    }
+                    (Sibling, Some("float")) => &book.floating[1],
+                    (Sibling, Some(anchor)) => {
+                        let parent = if anchor == "main" { &book.root } else { &book.floating[0] };
+                        assert!(!parent.collapsed && parent.children[0].collapsed);
+                        &parent.children[1]
+                    }
+                    (Child, Some(anchor)) => {
+                        let parent = book.find(anchor).unwrap();
+                        assert!(!parent.collapsed);
+                        parent.children.last().unwrap()
+                    }
+                };
+                assert_eq!(inserted.id, id, "{mode:?} at {target:?}");
+                assert_eq!(inserted.position, None);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn saved_mode_applies_without_target_and_explicit_mode_overrides_legacy_parent() -> Result<()> {
+        let (db, mut study, before) = fixture()?;
+        study.excerpt_insertion_mode = ExcerptInsertionMode::Floating;
+        db.upsert_study_set(&study)?;
+        let new = || Excerpt::new(&study.id, &before.document_id, 0, "new", 1);
+        let first = db.capture_excerpt(new(), None, 0, None)?;
+        let anchor = first.linked_node_id.as_deref().context("floating anchor")?;
+        let child = db.capture_excerpt(new(), None, 0, Some(anchor))?;
+        let peer = db.attach_existing_excerpt_with_mode(&before.id, before.updated_at, ExcerptPlacement {
+            sheet_index: 0, target_id: Some(anchor), mode: Some(ExcerptInsertionMode::Sibling),
+        })?;
+        let (_, book) = db.get_study_workbook(&study.id)?.unwrap();
+        let floating = &book.sheets[0].floating;
+        assert_eq!(floating.len(), 2);
+        assert_eq!(floating[0].id, anchor);
+        assert_eq!(floating[0].children[0].id, child.linked_node_id.unwrap());
+        assert_eq!(floating[1].id, peer.linked_node_id.unwrap());
+        Ok(())
+    }
+
     fn fixture() -> Result<(AexusDatabase, StudySet, Excerpt)> {
         let db = AexusDatabase::open_in_memory()?;
         let doc = AexusDocument::new("source", "/test/source.pdf", DocumentFormat::Pdf, 2, 0);

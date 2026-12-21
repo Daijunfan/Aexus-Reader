@@ -203,6 +203,14 @@ pub(super) enum ExcerptCmd {
     OcrRect(OcrArgs),
 }
 impl ExcerptCmd {
+    pub(super) fn uses_host(&self) -> bool {
+        let capture = match self {
+            Self::CreateRect { capture, .. } => capture,
+            Self::Ocr(a) | Self::OcrRect(a) => &a.capture,
+        };
+        capture.studyset.is_some()
+    }
+
     pub(super) fn mutates_history(&self) -> bool {
         match self {
             Self::CreateRect { .. } => true,

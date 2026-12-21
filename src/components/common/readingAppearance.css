@@ -5,6 +5,7 @@
 .ax-reading-panel { display:flex; flex-direction:column; gap:12px; padding:14px; min-width:0; }
 .ax-reading-panel h3 { margin:0; font:500 12px/18px var(--font-sans); }
 .ax-reading-panel small { color:var(--secondary-text); font-size:11px; line-height:1.35; }
+.ax-reading-panel .excerpt-placement { gap:7px; margin-block:3px; }
 .ax-read-section { display:grid; gap:7px; min-width:0; }
 .ax-read-inline,.ax-read-switch,.ax-read-metric,.ax-read-zoom,.ax-read-more { display:flex; align-items:center; }
 .ax-read-inline,.ax-read-switch { justify-content:space-between; gap:10px; min-height:27px; }

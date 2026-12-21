@@ -8,7 +8,7 @@ import { useReaderInkHistory } from "./useReaderInkHistory";
 import { selectPaneSettings } from "./readerSettings";
 import { editHistoryOwner } from "../../store/menuContext";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
-import { hasInputFocus } from "../../store/desktopCommands";
+import { desktopCommand, hasInputFocus } from "../../store/desktopCommands";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ReaderComparisonContext } from "./readerComparison";
 import { CommonDialog } from "../common/CommonDialog";
@@ -23,7 +23,7 @@ import { finishPresentation } from "../../store/presentationAck";
 import { useText } from "../../store/i18n";
 import { leaveNotebookFor } from "../../store/useNotebookSession";
 import { adoptCommittedStudy, useAexusStore } from "../../store/useAexusStore";
-import type { AexusDocument, CodableRect, Excerpt, PageAnnotation, ParsedEpub, PdfExtendedNote, PdfReadingFold, ReaderToolMode, TocItem } from "../../types/aexus";
+import type { AexusDocument, CodableRect, Excerpt, ExcerptPlacement, PageAnnotation, ParsedEpub, PdfExtendedNote, PdfReadingFold, ReaderToolMode, TocItem } from "../../types/aexus";
 import { NotePaper, type PaperNote } from "./NotePaper";
 import type { ReaderOrganizerHost } from "./useReaderOrganizer";
 import { ReaderOrganizerContent } from "./ReaderOrganizerContent";
@@ -80,11 +80,13 @@ interface Props {
   committedExcerpts?:ReadonlyMap<string,Excerpt>;
   committedExcerptsReady?:boolean;
   onExcerptChanged?:()=>void | Promise<void>;
-  onExcerptCreated?:(item:Excerpt,linkedTopicId?:string|null,ownsSelection?:()=>boolean)=>void | Promise<void>;
+  onExcerptCreated?:(item:Excerpt,linkedTopicId?:string|null,ownsSelection?:()=>boolean,options?:{revealMap?:boolean;insertionMode:ExcerptPlacement["insertionMode"]})=>void | Promise<void>;
+  onCaptureExcerpt?:typeof api.createExcerpt;
+  onAttachExcerpt?:typeof api.attachExcerptToMap;
   onToolChange?:(tool:ReaderToolMode)=>void;
   onSelectColor?:(index:number)=>void; onDocumentUpdated?:(doc:AexusDocument)=>void;
   onPageCommitted?:(documentId:string,page:number)=>void;
-  targetParentTopicId?:string|null; sheetIndex?:number; headerCenter?:ReactNode;headerRightExtra?:ReactNode;
+  headerCenter?:ReactNode;headerRightExtra?:ReactNode;
   directToolbar?:(actions:DirectReaderActions)=>ReactNode;
   immersiveToolbar?:(actions:DirectReaderActions)=>ReactNode;
   headerToolbar?:(actions:DirectReaderActions)=>ReactNode;
@@ -93,7 +95,7 @@ interface Props {
   onNavigateTopic?:(nodeID:string,edit?:boolean,ownsSelection?:()=>boolean)=>void | Promise<void>;
   onImportTOC?:(request:StudyTocImportRequest,options:StudyTocImportOptions)=>Promise<StudyTocImportReceipt>;
   onRequestTocImportDialog?:()=>void;
-  getInsertionTarget?:()=>{sheetIndex:number;topicId:string|null};
+  getInsertionTarget?:()=>Promise<ExcerptPlacement>;
   getFocusedTopicId?:()=>string|null;
   autoAddToMindMap?:boolean;beforeCreateExcerpt?:()=>Promise<boolean>;
 }
@@ -299,12 +301,15 @@ function ReaderSession(props:Props){
   const textSize=Math.max(10,Math.min(40,Number(settings["reader.epub-font-size"]??settings["reader.epub_font_size"])||16));
   const leading=Math.max(1,Math.min(2.4,Number(settings["reader.epub-line-spacing"]??settings["reader.epub_line_spacing"])||1.5));
   const report=useCallback((reason:unknown)=>{if(alive.current)setError(reason instanceof Error?reason.message:String(reason));},[]);
+  // A reader can write into either history without moving keyboard focus.
+  const [historyOwner,setHistoryOwner]=useState<"ink"|"map">("ink");
+  useLayoutEffect(()=>setHistoryOwner("ink"),[ink]);
   const inkHistory=useReaderInkHistory(doc.id,study,rowsGeneration,ink,setInk,report);
   const speech=useExcerptSpeech(report);
   useEffect(() => {
     const action = (event: Event) => {
       const id = (event as CustomEvent<string>).detail;
-      if (!port.current?.offsetWidth || (id !== "edit.undo" && id !== "edit.redo") || editHistoryOwner() !== root.current || hasInputFocus()) return;
+      if (!port.current?.offsetWidth || (id !== "edit.undo" && id !== "edit.redo") || editHistoryOwner(id==="edit.undo"?"undo":"redo") !== root.current || hasInputFocus()) return;
       if (id === "edit.undo" ? inkHistory.canUndo : inkHistory.canRedo) void (id === "edit.undo" ? inkHistory.undo() : inkHistory.redo());
     };
     window.addEventListener("aexus-menu-action", action);
@@ -571,10 +576,9 @@ function ReaderSession(props:Props){
     if(anchor.current){port.current?.querySelector('[data-reader-sheet="'+page+'"] #'+CSS.escape("reader-anchor-"+anchor.current))?.scrollIntoView({block:"nearest"});anchor.current=undefined;}
   },[page,epub,source]);
   useEffect(()=>{
-    if(props.role==="reference")return;
     const handler=(e:Event)=>{
       const detail=(e as CustomEvent<{id?:string;surface:string;isPresented:boolean;documentID?:string;studySetID?:string}>).detail;
-      if(detail?.surface==="reader-pen-box" && (!detail.documentID||detail.documentID===doc.id) && (!detail.studySetID||detail.studySetID===study)){
+      if(detail?.surface==="reader-pen-box" && readerControls.matchesTarget(detail)){
         if(detail.isPresented && root.current?.dataset.organizerExpanded==="true"){
           if(detail.id)reportBox(detail.id,false,"Close the page organizer first");return;
         }
@@ -585,7 +589,7 @@ function ReaderSession(props:Props){
       }
     };
     window.addEventListener("aexus-presentation",handler);return()=>{window.removeEventListener("aexus-presentation",handler);if(pendingBox.current){reportBox(pendingBox.current.id,false,"Reader closed");pendingBox.current=null;}};
-  },[doc.id,study]);
+  },[doc.id,study,props.role]);
   useLayoutEffect(()=>{
     const request=pendingBox.current;if(!request)return;
     const element=root.current?.querySelector<HTMLElement>("[data-reader-pen-box]");
@@ -598,18 +602,20 @@ function ReaderSession(props:Props){
     const close=(e:PointerEvent)=>{if(!(e.target as Element).closest(".ar-reader-pop,.ar-menu-trigger"))setMenu(null);};
     window.addEventListener("pointerdown",close,true);return()=>window.removeEventListener("pointerdown",close,true);
   },[menu]);
-  const pendingContinuousRef=useRef<{draft:ExcerptDraft;swatch:number;token?:ReaderSelectionToken}|null>(null);
+  const pendingContinuous=useRef<Array<()=>Promise<void>>>([]);
+  function finishOperation(){
+    busyRef.current=false;
+    if(!alive.current)return;
+    const next=pendingContinuous.current.shift();
+    if(next)void exclusive(next);
+    else setBusy(false);
+  }
   async function exclusive(action:()=>Promise<void>){
     if(busyRef.current)return;
     busyRef.current=true;setBusy(true);
-    try{await action();}catch(e){if(!(e instanceof DOMException&&e.name==="AbortError"))report(e);}finally{
-      busyRef.current=false;if(alive.current)setBusy(false);
-      const next=pendingContinuousRef.current;
-      if(next&&alive.current){
-        pendingContinuousRef.current=null;
-        if(!next.token||selectionOwner.isCurrent(next.token))void commitDraft(next.draft,next.swatch,next.token);
-      }
-    }
+    try{await action();}
+    catch(e){if(!(e instanceof DOMException&&e.name==="AbortError"))report(e);}
+    finally{finishOperation();}
   }
   function requireCurrentSelection(token:ReaderSelectionToken) {
     if(!alive.current||!selectionOwner.isCurrent(token))throw new DOMException("Reader selection changed","AbortError");
@@ -618,23 +624,32 @@ function ReaderSession(props:Props){
     const owns=()=>alive.current&&selectionOwner.isCurrent(token);
     if(owns())await props.onNavigateTopic?.(node,edit,owns);
   }
-  async function createFromDraft(d:ExcerptDraft,swatch:number,options:{autoAdd?:boolean;signal?:AbortSignal;keepSelection?:boolean;selectionToken?:ReaderSelectionToken;focusCreated?:boolean;initialText?:string}={}){
+  async function getInsertionTarget(addToMap=true):Promise<ExcerptPlacement> {
+    if(addToMap&&props.getInsertionTarget)return props.getInsertionTarget();
+    return {sheetIndex:0,targetTopicId:null,insertionMode:"sibling"};
+  }
+  async function createFromDraft(d:ExcerptDraft,swatch:number,options:{autoAdd?:boolean;signal?:AbortSignal;keepSelection?:boolean;selectionToken?:ReaderSelectionToken;continuous?:boolean;focusCreated?:boolean;revealMap?:boolean;initialText?:string}={}){
       const {autoAdd=props.autoAddToMindMap??true,signal,keepSelection=false,selectionToken,focusCreated=true}=options;
       const origin=selectionToken??selectionOwner.capture();
-      const checkSelection=()=>{if(!selectionOwner.isScopeCurrent(origin)||selectionToken&&!selectionOwner.isCurrent(selectionToken))throw new DOMException("Reader selection changed","AbortError");};
+      // A newer gesture replaces the HUD selection, but already accepted regions still advance the map.
+      const ownsPlacement=()=>options.continuous?selectionOwner.isScopeCurrent(origin):selectionOwner.isCurrent(origin);
+      const checkSelection=()=>{
+        if(!selectionOwner.isScopeCurrent(origin)||selectionToken&&!ownsPlacement())throw new DOMException("Reader selection changed","AbortError");
+      };
       checkSelection();
       const body=(options.initialText??d.text).trim();
       if(!loaded || !body)throw new Error(t("摘录尚未就绪","Excerpt source is not ready"));
-      if(props.beforeCreateExcerpt && !await props.beforeCreateExcerpt())throw new Error(t("请先完成脑图编辑","Finish the pending map edit first"));
+      if(autoAdd && props.beforeCreateExcerpt && !await props.beforeCreateExcerpt())throw new Error(t("请先完成脑图编辑","Finish the pending map edit first"));
+      const target=await getInsertionTarget(autoAdd);
       if(!alive.current || signal?.aborted)throw new Error("Reader was closed or request expired");
       checkSelection();
-      const target=props.getInsertionTarget?.();
       const input={studySetId:study,documentId:doc.id,pageIndex:d.page,text:body,rects:d.rects,
         kind:d.kind,colorIndex:swatch,mediaRange:d.mediaRange??null,imagePngBase64:d.imagePngBase64,textGeometryAnchor:d.textGeometryAnchor,
-        autoAddToMindMap:!!study&&autoAdd,targetParentTopicId:target?target.topicId:props.targetParentTopicId??null,sheetIndex:target?.sheetIndex??props.sheetIndex??0};
-      const result=await api.createExcerpt(input);
+        autoAddToMindMap:!!study&&autoAdd,...target};
+      const result=await (props.onCaptureExcerpt??api.createExcerpt)(input);
       if(!selectionOwner.isScopeCurrent(origin))throw new DOMException("Reader source changed","AbortError");
       if(alive.current){
+        if(result.linkedTopicId)setHistoryOwner("map");
         setExcerpts(prev=>[...prev,result.excerpt]);
         const current=selectionRef.current,owns=selectionOwner.isCurrent(origin);
         if(owns&&current===d){
@@ -642,13 +657,32 @@ function ReaderSession(props:Props){
           clearReaderTextSelection(root.current);
         }
         if(owns&&(current===d||!current&&root.current?.dataset.committedPageIndex===String(d.page)))setActive(result.excerpt.id);
-        await props.onExcerptCreated?.(result.excerpt,result.linkedTopicId,focusCreated?()=>alive.current&&!signal?.aborted&&selectionOwner.isCurrent(origin):undefined);
+        const ownsSelection=()=>alive.current&&!signal?.aborted&&ownsPlacement();
+        await props.onExcerptCreated?.(result.excerpt,result.linkedTopicId,focusCreated?ownsSelection:undefined,{revealMap:options.revealMap,insertionMode:target.insertionMode});
       }
       return result.excerpt;
   }
-  async function commitDraft(d:ExcerptDraft,swatch:number,token?:ReaderSelectionToken){
-    if(busyRef.current){pendingContinuousRef.current={draft:d,swatch,token};return;}
-    await exclusive(async()=>{await createFromDraft(d,swatch,{selectionToken:token});});
+  function commitDraft(d:ExcerptDraft,swatch:number,token?:ReaderSelectionToken){
+    return exclusive(async()=>{await createFromDraft(d,swatch,{selectionToken:token});});
+  }
+  function acceptDraft(d:ExcerptDraft,token:ReaderSelectionToken){
+    if(!loaded||!selectionOwner.isCurrent(token))return false;
+    if(excerptPendingRef.current){
+      toast(t("请先保存或关闭当前摘录编辑","Save or discard the current excerpt edit first"));
+      return false;
+    }
+    const continuous=settings["excerpt.continuous"]==="true"&&["rectImage","lassoImage","ocrText"].includes(d.kind);
+    if(continuous&&pendingContinuous.current.length>=16){
+      toast(t("摘录保存队列已满，请稍后重新框选","Capture queue full. Please retry the selection shortly."));
+      return false;
+    }
+    setPick(null);setDraft(d);
+    if(continuous){
+      const save=async()=>{await createFromDraft(d,color,{selectionToken:token,continuous:true});};
+      if(busyRef.current)pendingContinuous.current.push(save);
+      else void exclusive(save);
+    }
+    return true;
   }
 
   function copySelectedExcerpt(){
@@ -674,7 +708,25 @@ function ReaderSession(props:Props){
     void navigator.clipboard.write([new ClipboardItem({"image/png":png})])
       .then(()=>copied(t("已复制截图","Image copied"))).catch(report);
   }
-  function addSelectedExcerpt(){
+  async function attachSelectedExcerpt(selected:Excerpt,token:ReaderSelectionToken,keepSelection=false) {
+    const target=await getInsertionTarget();
+    requireCurrentSelection(token);
+    const saved=await (props.onAttachExcerpt??api.attachExcerptToMap)({
+      id:selected.id,expectedUpdatedAt:selected.updatedAt,...target,
+    });
+    if(alive.current&&selectionOwner.isScopeCurrent(token)){
+      if(saved.linkedNodeID)setHistoryOwner("map");
+      setExcerpts(rows=>rows.map(row=>row.id===saved.id?saved:row));
+      const ownsSelection=()=>alive.current&&selectionOwner.isCurrent(token);
+      if(ownsSelection()){
+        setPick(keepSelection?saved:null);
+        if(!keepSelection)setActive(saved.id);
+      }
+      await props.onExcerptCreated?.(saved,saved.linkedNodeID,keepSelection?undefined:ownsSelection,{revealMap:!keepSelection,insertionMode:target.insertionMode});
+    }
+    return saved;
+  }
+  function addSelectedExcerpt(autoAdd?:boolean){
     if(excerptPendingRef.current){
       toast(t("请先保存或关闭当前摘录评论/识别编辑","Save or close the current excerpt comment or OCR draft first"));
       return;
@@ -682,8 +734,7 @@ function ReaderSession(props:Props){
     const token=selectionOwner.capture();
     if(draft){
       void exclusive(async()=>{
-        const saved=await createFromDraft(draft,color,{selectionToken:token,focusCreated:false});
-        if(saved.linkedNodeID)await navigateSelectedTopic(saved.linkedNodeID,token);
+        await createFromDraft(draft,color,{autoAdd,selectionToken:token,revealMap:true});
       });return;
     }
     if(!pick)return;
@@ -695,25 +746,14 @@ function ReaderSession(props:Props){
     const selected=pick;
     void exclusive(async()=>{
       if(props.beforeCreateExcerpt && !await props.beforeCreateExcerpt())throw new Error(t("请先完成脑图编辑","Finish the pending map edit first"));
-      requireCurrentSelection(token);
-      const target=props.getInsertionTarget?.();
-      const attached=await api.attachExcerptToMap(selected.id,selected.updatedAt,target?.sheetIndex??props.sheetIndex??0,target?target.topicId:props.targetParentTopicId);
-      if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
-      setExcerpts(rows=>rows.map(row=>row.id===attached.id?attached:row));
-      if(selectionOwner.isCurrent(token)){setPick(null);setActive(attached.id);}
-      if(props.onExcerptCreated)await props.onExcerptCreated(attached,attached.linkedNodeID);
-      else if(!await studySession(study).load())throw new Error(studySession(study).snapshot().error||t("未能刷新学习集脑图","Could not refresh the study mind map"));
-      if(attached.linkedNodeID)await navigateSelectedTopic(attached.linkedNodeID,token);
+      await attachSelectedExcerpt(selected,token);
     });
   }
 
-
-
   useLiveCommands(req=>{
-    if(props.role==="reference")return undefined;
     if(req.command!=="reader.crop" && req.command!=="reader.sidebar")return undefined;
     const route=useAexusStore.getState().route;
-    if(route.kind!=="study" && route.kind!=="document" || !port.current?.offsetWidth || (req.documentID && req.documentID!==doc.id) || (req.studySetID && req.studySetID!==study))return undefined;
+    if(route.kind!=="study" && route.kind!=="document" || !port.current?.offsetWidth || !readerControls.matchesTarget(req))return undefined;
     return (async()=>{
       const value=req.args.value??(req.command==="reader.crop"?"toggle":""),deadline=performance.now()+4250;
       const valid=()=>{if(!alive.current||req.signal?.aborted||performance.now()>deadline)throw new Error("Reader controls expired or changed");};
@@ -751,12 +791,11 @@ function ReaderSession(props:Props){
     })();
   });
   useLiveCommands(req=>{
-    if(props.role==="reference")return undefined;
     const route=useAexusStore.getState().route;
     const workspaceReload=req.command==="workspace.reload"&&route.kind==="document"&&route.documentId===doc.id;
     if(!workspaceReload&&req.command!=="reader.reload-data")return undefined;
     if(organizer?.expanded)return undefined;
-    if(route.kind!=="document"&&route.kind!=="study" || req.documentID&&req.documentID!==doc.id || req.studySetID&&req.studySetID!==study)return undefined;
+    if(route.kind!=="document"&&route.kind!=="study" || !readerControls.matchesTarget(req))return undefined;
     if(reloading.current||busyRef.current||inkHistory.pending||liveJump.current)throw new Error("Reader is applying another edit");
     return (async()=>{
       reloading.current=true;
@@ -812,7 +851,6 @@ function ReaderSession(props:Props){
     })();
   });
   useLiveCommands(req=>{
-    if(props.role==="reference")return undefined;
     if(!["reader.goto","reader.jump","reader.focus"].includes(req.command))return undefined;
     const args=req.args,documentID=req.documentID??args.documentID,studySetID=req.studySetID??args.studySetID;
     const route=useAexusStore.getState().route;
@@ -839,7 +877,7 @@ function ReaderSession(props:Props){
         check();
         const destination=resolveSourcePage(doc,requested,sourceID,excerpt,page);
         if(draft&&destination!==page)throw new Error("Save or dismiss the active excerpt draft before leaving its page");
-        const result=await dispatchLiveCommand({...req,command:"reader.page",args:{value:String(destination)}});
+        const result=await dispatchLiveCommand({...req,documentID:doc.id,command:"reader.page",args:{value:String(destination)}});
         if(!result.viewport)throw new Error("Source page did not render");check();
         const sheet=port.current?.querySelector<HTMLElement>('[data-reader-sheet="'+destination+'"]');
         const surface=sheet?.querySelector<HTMLElement>(".ar-reader-page");
@@ -862,7 +900,7 @@ function ReaderSession(props:Props){
           while(media.current.seeking || Math.abs(media.current.currentTime-range.startMs/1000)>.15){check();await readerFrame(req.signal,deadline);}
         }
         const pulse=await visibleSource(()=>port.current,destination,nonce,Boolean(rect),doc.format==="media",req.signal,deadline);
-        const measured=await dispatchLiveCommand({...req,command:"reader.viewport",args:{}});check();
+        const measured=await dispatchLiveCommand({...req,documentID:doc.id,command:"reader.viewport",args:{}});check();
         const viewport=measured.viewport as {documentID?:string;pageIndex?:number}|undefined;
         if(viewport?.documentID!==doc.id||viewport.pageIndex!==destination)throw new Error("Source document changed before the jump was presented");
         return {documentID:doc.id,studySetID:study||null,pageIndex:destination,excerptID:excerptID??null,nodeID,pulse,viewport,
@@ -872,15 +910,15 @@ function ReaderSession(props:Props){
   });
   const displayedRows=useRef(excerpts);useLayoutEffect(()=>{displayedRows.current=excerpts;},[excerpts]);
   useLiveCommands(req=>{
-    if(props.role==="reference")return undefined;
-    const aliases:Record<string,string>={"app.highlight":"create","reader.highlight":"create","highlight":"create","excerpt-create":"create",
-      "app.recolor":"recolor","reader.excerpt-recolor":"recolor","excerpt-recolor":"recolor",
-      "app.delete-highlight":"delete","reader.excerpt-delete":"delete","excerpt-delete":"delete"};
+    const aliases:Record<string,string>={"reader.highlight":"create","highlight":"create","excerpt-create":"create",
+      "reader.excerpt-recolor":"recolor","reader.excerpt-delete":"delete"};
     const cmd=aliases[req.command];
-    if(!cmd || !port.current?.offsetWidth || (req.documentID && req.documentID!==doc.id) || (req.studySetID && req.studySetID!==study))return undefined;
+    if(!cmd || !port.current?.offsetWidth)return undefined;
+    const saved=cmd==="create"?undefined:displayedRows.current.find(x=>x.id===req.args.excerptID);
+    if(cmd!=="create"&&!saved || !readerControls.matchesTarget(req,saved?.documentID))return undefined;
     const route=useAexusStore.getState().route;if(route.kind!=="document" && route.kind!=="study")return undefined;
     if(busyRef.current||!loaded)throw new Error("Reader is busy");
-    if((cmd==="delete"||cmd==="recolor")&&excerptPendingRef.current)throw new Error("Finish or discard the current excerpt edit first");
+    if(saved&&excerptPendingRef.current)throw new Error("Finish or discard the current excerpt edit first");
     return (async()=>{
       const token=selectionOwner.capture(),ownsScope=()=>alive.current&&selectionOwner.isScopeCurrent(token);
       busyRef.current=true;setBusy(true);
@@ -890,10 +928,10 @@ function ReaderSession(props:Props){
         const args=req.args,idx=args.color===undefined?color:Number(args.color);
         if(!Number.isInteger(idx)||idx<0||idx>15)throw new Error("Invalid highlight color");
         let changed:Excerpt;
-        if(cmd==="create"){
+        if(!saved){
           const quote=args.text?.trim(),p=args.page===undefined?page:Number(args.page);
           if(!quote || !Number.isInteger(p) || p<0||p>=count)throw new Error("Invalid highlight text or page index");
-          const viewport=await dispatchLiveCommand({...req,command:"reader.page",args:{value:String(p)}});
+          const viewport=await dispatchLiveCommand({...req,documentID:doc.id,command:"reader.page",args:{value:String(p)}});
           if(!viewport.viewport)throw new Error("Reader has not reached the requested page");
           check();
           let rects:CodableRect[];
@@ -914,8 +952,6 @@ function ReaderSession(props:Props){
           if(args.autoAdd!==undefined&&!["true","false"].includes(args.autoAdd))throw new Error("Invalid autoAdd value");
           changed=await createFromDraft({page:p,text:quote,rects,kind:"text"},idx,{autoAdd:args.autoAdd===undefined?undefined:args.autoAdd==="true",signal:req.signal});
         }else{
-          const saved=displayedRows.current.find(x=>x.id===args.excerptID);
-          if(!saved)throw new Error("Excerpt not found in the mounted document");
           if(cmd==="delete"){
             if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())throw new Error("Pending map edit prevented deletion");
             check();await api.deleteExcerpt(saved.id);changed=saved;
@@ -946,7 +982,7 @@ function ReaderSession(props:Props){
           await readerFrame(req.signal,deadline);
         }
         return {excerptID:changed.id,linkedNodeID:changed.linkedNodeID??null,documentID:doc.id,pageIndex:changed.pageIndex,deleted:cmd==="delete",colorIndex:changed.colorIndex};
-      }finally{busyRef.current=false;if(alive.current)setBusy(false);}
+      }finally{finishOperation();}
     })();
   });
   function openNote(p:number,y:number,x:number,mode?:"embedded"|"margin",sourceExcerptID:string|null=null){
@@ -1097,22 +1133,13 @@ function ReaderSession(props:Props){
     let promoted=false;
     if(!node){
       let saved="id" in selected?selected:await createFromDraft(selected,color,{autoAdd:true,keepSelection:true,selectionToken:token,focusCreated:false});
-      if(!saved.linkedNodeID) {
-        requireCurrentSelection(token);
-        const target=props.getInsertionTarget?.();
-        saved=await api.attachExcerptToMap(saved.id,saved.updatedAt,target?.sheetIndex??props.sheetIndex??0,target?.topicId??props.targetParentTopicId);
-        if(alive.current&&selectionOwner.isScopeCurrent(token)){
-          setExcerpts(rows=>rows.map(row=>row.id===saved.id?saved:row));
-          if(selectionOwner.isCurrent(token))setPick(saved);
-          if(props.onExcerptCreated)await props.onExcerptCreated(saved,saved.linkedNodeID);
-          else if(!await studySession(study).load())throw new Error(studySession(study).snapshot().error||t("未能刷新学习集脑图","Could not refresh the study mind map"));
-        }
-      }
+      if(!saved.linkedNodeID)saved=await attachSelectedExcerpt(saved,token,true);
       node=saved.linkedNodeID;promoted=true;
     }
     requireCurrentSelection(token);
     if(!node)throw new Error(t("未能关联脑图卡片","Could not link a mind map card"));
-    if(!await studySession(study).load())throw new Error(studySession(study).snapshot().error||t("脑图暂不可编辑","The mind map is not ready to edit"));
+    const session=studySession(study);
+    if(!session.hasActiveScope()&&!await session.load())throw new Error(session.snapshot().error||t("脑图暂不可编辑","The mind map is not ready to edit"));
     requireCurrentSelection(token);
     return {node,promoted,token};
   }
@@ -1310,7 +1337,7 @@ function ReaderSession(props:Props){
       onDeleteNote={deleteMarginNote}
       onDeleteExcerpt={removeExcerpt}
       onOpenCard={openLinkedCard}
-      onRatio={(_,w)=>{if(p===page)setPaperWidth(w);}} activeExcerpt={active} onPick={pickExisting} onDraft={(d,token)=>{if(!loaded||!selectionOwner.isCurrent(token))return false;if(excerptPendingRef.current){toast(t("请先保存或关闭当前摘录编辑","Save or discard the current excerpt edit first"));return false;}setPick(null);setDraft(d);if(settings["excerpt.continuous"]==="true"&&["rectImage","lassoImage","ocrText"].includes(d.kind))void commitDraft(d,color,token);return true;}} onTextbox={value=>{if(canOpenEditor())setTextbox(value);}} onInk={saveInk} onErase={erase}
+      onRatio={(_,w)=>{if(p===page)setPaperWidth(w);}} activeExcerpt={active} onPick={pickExisting} onDraft={acceptDraft} onTextbox={value=>{if(canOpenEditor())setTextbox(value);}} onInk={saveInk} onErase={erase}
       onNote={openNote} onError={report} imageUrl={doc.format==="image"?source:undefined}
       focus={focus?.page===p?focus:undefined} activePage={p===page} continuous={continuous}
       onExpand={id=>folds.preview(id,false)}>
@@ -1367,7 +1394,7 @@ function ReaderSession(props:Props){
   },[doc.id,props.role,props.immersive,requestNavigator]);
   const excerptKeyHandler=useRef<(event:KeyboardEvent)=>void>(()=>{});
   excerptKeyHandler.current=event=>{
-    if(props.role==="reference"||!port.current?.offsetWidth||busyRef.current||virtual||excerptPending||event.repeat||
+    if(!port.current?.offsetWidth||busyRef.current||virtual||excerptPending||event.repeat||
       event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||hasInputFocus(event.target))return;
     const route=useAexusStore.getState().route;
     if(route.kind==="study"&&event.target instanceof Element&&!root.current?.contains(event.target))return;
@@ -1376,10 +1403,7 @@ function ReaderSession(props:Props){
     const key=event.key.toLowerCase(),selected=selectionRef.current;
     if(!event.shiftKey&&key==="e"&&selected){
       event.preventDefault();event.stopPropagation();
-      if(draft)void exclusive(async()=>{
-        const token=selectionOwner.capture(),saved=await createFromDraft(draft,color,{autoAdd:true,selectionToken:token,focusCreated:false});
-        if(saved.linkedNodeID)await navigateSelectedTopic(saved.linkedNodeID,token);
-      });else addSelectedExcerpt();
+      addSelectedExcerpt(true);
     }else if(event.shiftKey&&key==="o"&&["pdf","image"].includes(doc.format)){
       if(!selected?.rects.length&&!props.onToolChange)return;
       event.preventDefault();event.stopPropagation();
@@ -1419,7 +1443,11 @@ function ReaderSession(props:Props){
     }
     if(mod) {
       const redo=e.key.toLowerCase()==="z"&&e.shiftKey || platform!=="macos"&&!e.shiftKey&&e.key.toLowerCase()==="y";
-      if(redo || (!e.shiftKey && e.key.toLowerCase()==="z")) {e.preventDefault();if(redo?inkHistory.canRedo:inkHistory.canUndo)void (redo?inkHistory.redo():inkHistory.undo());return;}
+      if(redo || (!e.shiftKey && e.key.toLowerCase()==="z")) {
+        e.preventDefault();
+        if(!e.repeat)void desktopCommand(redo?"edit.redo":"edit.undo");
+        return;
+      }
     }
     if(e.ctrlKey||e.metaKey)return;
     if(e.key==="Escape"){
@@ -1470,14 +1498,19 @@ function ReaderSession(props:Props){
     if(e.key==="ArrowRight" || e.key==="PageDown"){e.preventDefault();go(page+step);}
     if(e.key==="ArrowLeft" || e.key==="PageUp"){e.preventDefault();go(page-step);}
   };
+  function saveStudyRule(patch:Parameters<typeof updateStudy>[1]) {
+    void updateStudy(study,patch).then(saved=>{
+      if(!adoptCommittedStudy(saved,db))return useAexusStore.getState().refreshLibrary();
+    }).catch(report);
+  }
   const updateInkLayers = (mutateLayers: (prev: typeof activeInkLayers | null | undefined) => typeof activeInkLayers) => {
     if (study && currentStudy) {
-      void updateStudy(study, latest => ({
+      saveStudyRule(latest => ({
         inkLayersByDocument: {
           ...(latest.inkLayersByDocument ?? {}),
           [doc.id]: mutateLayers(latest.inkLayersByDocument?.[doc.id]),
         },
-      })).then(saved => { if (!adoptCommittedStudy(saved, db)) return useAexusStore.getState().refreshLibrary(); }).catch(report);
+      }));
       return;
     }
     void change(d => ({ ...d, inkLayers: mutateLayers(d.inkLayers) }));
@@ -1536,7 +1569,7 @@ function ReaderSession(props:Props){
         editNote={editNote} addFold={()=>openFoldEditor()}
         removeFold={removeFold}/>;
   return <EpubThumbnailSource value={epub}><section ref={root} data-organizer-expanded={surface.expanded} data-reader-format={doc.format} data-reader-role={props.role??"primary"} data-document-id={doc.id} data-reader-document-id={doc.id} data-reader-unsaved={unsavedReaderEdit||virtualDirty} data-reader-pending-edit={pendingOutsideVirtual||virtualDirty} data-reader-nonvirtual-pending={pendingOutsideVirtual}
-    data-undo-title={inkHistory.canUndo?t("撤销批注","Undo annotation"):""} data-redo-title={inkHistory.canRedo?t("重做批注","Redo annotation"):""}
+    data-history-owner={historyOwner} data-undo-title={inkHistory.canUndo?t("撤销批注","Undo annotation"):""} data-redo-title={inkHistory.canRedo?t("重做批注","Redo annotation"):""}
     data-text-margin={textMargin} data-page-margin={pageMargin} data-immersive={props.immersive} data-immersive-writing={props.immersive && settings["excerpt.recall-mask"]!=="true" && (menu==="pen" || ["pen","highlighter","eraser","shapeRect","shapeArrow"].includes(toolMode))} data-committed-page-index={page} data-navigator-enabled={nav} data-navigator-tab={["toc","bookmarks","excerpts","annotations","folds","thumbnails"][navTab]}
     data-reader-load-error={reloadError.current?.generation===reload?String(reloadError.current.reason):undefined}
     data-reader-load-error-generation={reloadError.current?.generation===reload?reload:undefined}
@@ -1580,7 +1613,8 @@ function ReaderSession(props:Props){
     {menu==="pen" && <ReaderPenBox doc={doc} page={page} canUndo={inkHistory.canUndo} undo={()=>void inkHistory.undo()}
       tool={toolMode} tools={supportedReaderTools(doc.format)} color={color} onTool={props.onToolChange} onColor={props.onSelectColor}
       close={()=>setMenu(null)} layers={layerControls} studyRules={currentStudy} bindInk={!!props.getFocusedTopicId}
-      toggleRule={key=>void updateStudy(study,latest=>({[key]:!latest[key]})).then(saved => { if (!adoptCommittedStudy(saved, db)) return useAexusStore.getState().refreshLibrary(); }).catch(report)}/>}
+      toggleRule={key=>saveStudyRule(latest=>({[key]:!latest[key]}))}
+      onChangeMode={excerptInsertionMode=>saveStudyRule(()=>({excerptInsertionMode}))}/>}
     {error && <div role="alert" className="ar-reader-error"><span>{error}</span><button onClick={()=>{setError("");setReload(n=>n+1);}}>{t("重试","Retry")}</button><button onClick={()=>setError("")} title={t("关闭","Close")}><X size={12}/></button></div>}
     {organizer?.tab && <ReaderOrganizerContent host={organizer} doc={doc} study={study} scope={tocScope}
       tab={organizer.tab} toc={toc} ink={ink} excerpts={excerpts} recalling={settings["excerpt.recall-mask"]==="true"}
@@ -1671,7 +1705,7 @@ function ReaderSession(props:Props){
           props.onSelectColor?.(index);
           if(draft)void commitDraft(draft,index);else void saveExcerptPatch({colorIndex:index});
         }}
-        onCopy={copySelectedExcerpt} onExcerpt={addSelectedExcerpt}
+        onCopy={copySelectedExcerpt} onExcerpt={()=>addSelectedExcerpt()}
         onExtend={extendSelectedExcerpt} onRemove={()=>{if(pick)removeExcerpt(pick);}} onSave={saveExcerptPatch} onClose={()=>{if(!guardExcerptPending())return;clearExcerptSelection();}} onPending={setExcerptPending}
         menu={{margin:pageMargin,setMargin:setPageMargin,merge:study?mergeSelectedExcerpt:undefined,title:titleFromSelectedExcerpt,
           fold:foldSelectedExcerpt,canFold:Boolean(selectedExcerpt?.rects.length),reorganize:reorganizeSelectedExcerpt,insertContents:insertExcerptContents,

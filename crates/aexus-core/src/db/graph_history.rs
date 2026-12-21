@@ -15,7 +15,8 @@ pub use types::{
 };
 
 use self::types::{EntryKind, LAYOUT_GROUP};
-use super::{history, read_workbook, rows::write_recorded_workbook, AexusDatabase};
+use super::{excerpt_capture, history, read_workbook, rows::write_recorded_workbook, AexusDatabase};
+use crate::{excerpt::ExcerptPlacement, models::Excerpt};
 use aexus_mind::Workbook;
 use anyhow::{Context, Result};
 use history::rows::{self, RowEncoding};
@@ -161,6 +162,55 @@ impl AexusDatabase {
         }).map_err(Into::into)
     }
 
+    pub fn capture_excerpt_recorded(
+        &self, scope: &StudyHistoryScope, expected_revision: i64, history_group_id: &str,
+        excerpt: Excerpt, placement: ExcerptPlacement<'_>,
+    ) -> StudyHistoryResult<RecordedExcerptCommit> {
+        self.record_excerpt(scope, expected_revision, history_group_id, placement, |_| Ok(excerpt))
+    }
+
+    pub fn attach_existing_excerpt_recorded(
+        &self, scope: &StudyHistoryScope, expected_revision: i64, history_group_id: &str,
+        id: &str, expected_updated_at: f64, placement: ExcerptPlacement<'_>,
+    ) -> StudyHistoryResult<RecordedExcerptCommit> {
+        self.record_excerpt(scope, expected_revision, history_group_id, placement, |conn| {
+            excerpt_capture::load_for_attachment(conn, id, expected_updated_at)
+        })
+    }
+
+    fn record_excerpt(
+        &self, scope: &StudyHistoryScope, expected_revision: i64, history_group_id: &str,
+        placement: ExcerptPlacement<'_>, load: impl FnOnce(&Connection) -> Result<Excerpt>,
+    ) -> StudyHistoryResult<RecordedExcerptCommit> {
+        self.with_transaction(|conn| {
+            let study = store::study(conn, scope)?;
+            let (revision, mut book) = current_workbook(conn, &study, Some(expected_revision))?;
+            anyhow::ensure!(!history_group_id.trim().is_empty(), StudyHistoryError::InvalidEdit {
+                message: "缺少图编辑历史分组".into(),
+            });
+            let mut excerpt = load(conn)?;
+            anyhow::ensure!(excerpt.study_set_id == study, StudyHistoryError::ScopeMismatch);
+            let commit = if excerpt.linked_node_id.is_some() {
+                // A repeated attachment must leave the undo and redo stacks untouched.
+                None
+            } else {
+                conn.execute_batch("SAVEPOINT excerpt_guard")?;
+                let group = json!(["workbook", history_group_id]).to_string();
+                let receipt = record(conn, scope, &study, &group, None, || {
+                    excerpt_capture::capture_in_tx(
+                        conn, &mut excerpt, placement, excerpt_capture::Map::Recorded(&mut book),
+                    )?;
+                    write_recorded_workbook(conn, &study, &book, revision)
+                })?;
+                conn.execute_batch("RELEASE SAVEPOINT excerpt_guard")?;
+                Some(receipt)
+            };
+            Ok(RecordedExcerptCommit {
+                linked_topic_id: excerpt.linked_node_id.clone(), excerpt, commit,
+            })
+        }).map_err(Into::into)
+    }
+
     /// Atomically append a dictionary/comment block to a study card, sync its primary linked excerpt
     /// and linked flashcards' backContent, AND publish a real undo/redo entry in `graph_history`.
     #[allow(clippy::too_many_arguments)]
@@ -225,5 +275,13 @@ impl AexusDatabase {
 #[serde(rename_all = "camelCase")]
 pub struct RecordedTopicCommentCommit {
     pub status: String,
+    pub commit: Option<RecordedWorkbookCommit>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedExcerptCommit {
+    pub excerpt: Excerpt,
+    pub linked_topic_id: Option<String>,
     pub commit: Option<RecordedWorkbookCommit>,
 }

@@ -53,6 +53,7 @@ impl Fixture {
             auto_add_to_mind_map: Some(true),
             image_png_base64: Some(image_png_base64),
             target_parent_topic_id: None,
+            insertion_mode: None,
             sheet_index: Some(0),
         }
     }
@@ -231,5 +232,88 @@ fn input_validation_precedes_image_publication() -> Result<()> {
     }
     assert!(fixture.db.list_excerpts(Some(&fixture.study.id), None)?.is_empty());
     assert_eq!(fixture.db.get_study_workbook(&fixture.study.id)?, before_workbook);
+    Ok(())
+}
+
+#[test]
+fn recorded_png_and_prior_map_edit_survive_undo_redo() -> Result<()> {
+    use crate::db::{HistoryDirection::*, StudyHistoryEdit};
+    let fixture = Fixture::new()?;
+    let db = &fixture.db;
+    let (revision, book) = db.load_or_create_workbook(&fixture.study.id)?;
+    let scope = db.open_study_history(&fixture.study.id)?;
+    let mut changed = book.clone();
+    let anchor = Topic::new("anchor");
+    let id = anchor.id.clone();
+    changed.sheets[0].root.children.push(anchor);
+    let prior = db.save_study_workbook_recorded(&scope, &StudyHistoryEdit::Workbook {
+        source: Box::new(book.clone()), workbook: Box::new(changed), history_group_id: "edit".into(),
+    }, revision, None)?;
+    let input = serde_json::from_value(serde_json::json!({
+        "studySetId": fixture.study.id, "documentId": fixture.document.id,
+        "pageIndex": 0, "colorIndex": 3, "text": "image", "kind": "rectImage",
+        "rects": [], "imagePngBase64": png_data_url()?,
+        "targetTopicId": id, "insertionMode": "sibling"
+    }))?;
+    let result = super::create_excerpt_recorded(db, &scope, prior.revision, "capture", input)?;
+    let wire = serde_json::to_value(&result)?;
+    assert_eq!(wire["linkedTopicId"], wire["excerpt"]["linkedNodeID"]);
+    assert!(wire["commit"]["history"]["token"].is_string());
+    let saved = result.commit.context("capture receipt")?;
+    let children = &saved.workbook.sheets[0].root.children;
+    assert_eq!(children[0].id, id);
+    assert_eq!(Some(&children[1].id), result.linked_topic_id.as_ref());
+    let image = PathBuf::from(result.excerpt.image_path.as_ref().unwrap());
+    let bytes = std::fs::read(&image)?;
+    let undo = db.restore_study_history(&scope, &saved.history.unwrap().token, Undo, saved.revision)?;
+    assert_eq!(undo.workbook, prior.workbook);
+    assert!(db.get_excerpt(&result.excerpt.id)?.is_none());
+    assert_eq!(std::fs::read(&image)?, bytes);
+    let old = db.restore_study_history(&scope, &prior.history.unwrap().token, Undo, undo.revision)?;
+    assert_eq!(old.workbook, book);
+    let edited = db.restore_study_history(&scope, &old.history.unwrap().token, Redo, old.revision)?;
+    let redo = db.restore_study_history(&scope, &undo.history.unwrap().token, Redo, edited.revision)?;
+    assert_eq!(redo.workbook, saved.workbook);
+    assert_eq!(db.get_excerpt(&result.excerpt.id)?.as_ref(), Some(&result.excerpt));
+    assert_eq!(std::fs::read(image)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn recorded_capture_rolls_back_staged_png_rows_index_and_history_on_failure() -> Result<()> {
+    use crate::db::StudyHistoryError;
+    use crate::models::ExcerptInsertionMode::*;
+    let f = Fixture::new()?;
+    let db = &f.db;
+    let scope = db.open_study_history(&f.study.id)?;
+    let before = db.load_or_create_workbook(&f.study.id)?;
+    let index = f.indexed_row_count()?;
+    let attempt = |mode, rev| -> Result<StudyHistoryError> {
+        let mut input = f.input(png_data_url()?);
+        input.target_parent_topic_id = Some("removed".into());
+        input.insertion_mode = Some(mode);
+        let error = super::create_excerpt_recorded(db, &scope, rev, "capture", input).unwrap_err();
+        assert!(f.media_paths()?.is_empty());
+        assert_eq!(db.get_study_workbook(&f.study.id)?.as_ref(), Some(&before));
+        assert!(db.list_excerpts(Some(&f.study.id), None)?.is_empty());
+        assert_eq!(f.indexed_row_count()?, index);
+        db.with_conn(|conn| {
+            assert_eq!(conn.query_row("SELECT count(*) FROM graph_history_entries", [], |r| r.get::<_, i64>(0))?, 0);
+            Ok(())
+        })?;
+        Ok(error)
+    };
+    for mode in [Sibling, Child] {
+        assert!(attempt(mode, before.0)?.to_string().contains("选中的父主题已移除"));
+    }
+    assert!(matches!(attempt(Root, before.0 + 1)?, StudyHistoryError::RevisionConflict { .. }));
+    db.with_conn(|conn| {
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER reject_history BEFORE INSERT ON graph_history_rows
+             BEGIN SELECT RAISE(ABORT, 'history rejected'); END;",
+        )?;
+        Ok(())
+    })?;
+    assert!(attempt(Floating, before.0)?.to_string().contains("history rejected"));
     Ok(())
 }

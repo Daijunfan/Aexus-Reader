@@ -363,16 +363,19 @@ fn run(cli: Cli) -> Result<()> {
         unreachable!();
     }
     native_socket::configure(cli.sock)?;
-    let layout_selects_host = matches!(
+    let selects_named_host = matches!(
         &cli.command,
         Commands::Study {
             action: StudyAction::Layout(_) | StudyAction::Workspace(_)
         } | Commands::Excerpt {
             action: ExcerptAction::JumpSource(_)
+                | ExcerptAction::Create { studyset: Some(_), .. }
+                | ExcerptAction::CreateClip { studyset: Some(_), .. }
         } | Commands::Library {
             action: LibraryAction::EmptyTrash
         }
-    ) || matches!(&cli.command, Commands::Review { action } if action.uses_host())
+    ) || matches!(&cli.command, Commands::Excerpt { action: ExcerptAction::Pdf(action) } if action.uses_host())
+        || matches!(&cli.command, Commands::Review { action } if action.uses_host())
         || matches!(
             &cli.command,
             Commands::Ui {
@@ -381,7 +384,7 @@ fn run(cli: Cli) -> Result<()> {
                 )
             }
         );
-    let layout_selects_host = layout_selects_host && !cli.offline && native_socket::is_explicit();
+    let selects_named_host = selects_named_host && !cli.offline && native_socket::is_explicit();
     if let Commands::Study {
         action: StudyAction::Layout(args),
     } = &cli.command
@@ -391,7 +394,7 @@ fn run(cli: Cli) -> Result<()> {
             "offline layout requires a study set"
         );
     }
-    if layout_selects_host {
+    if selects_named_host {
         if let Some(path) = &cli.db {
             anyhow::ensure!(
                 path.canonicalize()? == native_socket::database_path()?.canonicalize()?,
@@ -403,17 +406,7 @@ fn run(cli: Cli) -> Result<()> {
         && match &cli.command {
             Commands::Ui { .. } | Commands::Undo | Commands::Redo | Commands::UndoStatus => true,
             Commands::Reader(args) => args.uses_host(),
-            Commands::Excerpt {
-                action: ExcerptAction::JumpSource(_),
-            }
-            | Commands::Library {
-                action: LibraryAction::EmptyTrash,
-            } => layout_selects_host,
-            Commands::Review { action } => action.uses_host(),
-            Commands::Study {
-                action: StudyAction::Layout(_) | StudyAction::Workspace(_),
-            } => layout_selects_host,
-            _ => false,
+            _ => selects_named_host,
         };
     let db_path = match cli.db {
         Some(path) => path,

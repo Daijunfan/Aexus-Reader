@@ -182,7 +182,7 @@
         "BE494F4B-567C-4B06-87F8-6CAEFF41E28A"
       ],
       "createdAt": 1796740929833.5427,
-      "autoInsertAsChild": true,
+      "excerptInsertionMode": "sibling",
       "autoOCR": false,
       "isPinned": false,
       "viewMode": "splitDocAndMindMap",
@@ -206,7 +206,7 @@
         "67BD9D79-4B49-44E3-9376-63114179EF92"
       ],
       "createdAt": 1796740929836.688,
-      "autoInsertAsChild": true,
+      "excerptInsertionMode": "sibling",
       "autoOCR": false,
       "isPinned": false,
       "viewMode": "splitDocAndMindMap",
@@ -230,7 +230,7 @@
         "464D7F5E-2D20-430E-854D-8F4595EF6418"
       ],
       "createdAt": 1796740929836.691,
-      "autoInsertAsChild": true,
+      "excerptInsertionMode": "sibling",
       "autoOCR": false,
       "isPinned": false,
       "viewMode": "splitDocAndMindMap",

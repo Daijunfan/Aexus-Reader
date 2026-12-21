@@ -57,6 +57,7 @@ fn capture(
     reader: &ReaderPage,
     scope: Option<&StudySet>,
     args: &Capture,
+    offline: bool,
     region: CapturedRegion<'_>,
 ) -> Result<Excerpt> {
     let CapturedRegion { page, rect, path, text, ocr } = region;
@@ -103,11 +104,11 @@ fn capture(
     } else {
         None
     };
-    db.capture_excerpt(
-        e,
-        add,
-        parent.as_ref().map_or(0, |p| p.0),
+    crate::excerpts::capture(
+        db, scope, e, add,
+        parent.as_ref().map(|p| p.0),
         parent.as_ref().map(|p| p.1.as_str()),
+        offline,
     )
 }
 fn find_excerpt(db: &AexusDatabase, id: &str, scope: Option<&str>) -> Result<Option<Excerpt>> {
@@ -124,7 +125,7 @@ fn find_excerpt(db: &AexusDatabase, id: &str, scope: Option<&str>) -> Result<Opt
     Ok(first)
 }
 
-pub(crate) fn excerpt(db: &AexusDatabase, out: &Output, action: ExcerptCmd) -> Result<()> {
+pub(crate) fn excerpt(db: &AexusDatabase, out: &Output, action: ExcerptCmd, offline: bool) -> Result<()> {
     match action {
         ExcerptCmd::CreateRect {
             id,
@@ -171,6 +172,7 @@ pub(crate) fn excerpt(db: &AexusDatabase, out: &Output, action: ExcerptCmd) -> R
                 &reader,
                 study.as_ref(),
                 &args,
+                offline,
                 CapturedRegion {
                     page,
                     rect: tile.rect,
@@ -188,12 +190,12 @@ pub(crate) fn excerpt(db: &AexusDatabase, out: &Output, action: ExcerptCmd) -> R
                 format!("{} · P. {} · {}", e.id, page + 1, img.display()),
             )
         }
-        ExcerptCmd::Ocr(a) => excerpt_ocr(db, out, a, false),
-        ExcerptCmd::OcrRect(a) => excerpt_ocr(db, out, a, true),
+        ExcerptCmd::Ocr(a) => excerpt_ocr(db, out, a, false, offline),
+        ExcerptCmd::OcrRect(a) => excerpt_ocr(db, out, a, true, offline),
     }
 }
 
-fn excerpt_ocr(db: &AexusDatabase, out: &Output, a: OcrArgs, require_rect: bool) -> Result<()> {
+fn excerpt_ocr(db: &AexusDatabase, out: &Output, a: OcrArgs, require_rect: bool, offline: bool) -> Result<()> {
     let args = &a.capture;
     let scope = args
         .studyset
@@ -316,6 +318,7 @@ fn excerpt_ocr(db: &AexusDatabase, out: &Output, a: OcrArgs, require_rect: bool)
             &reader,
             scope.as_ref(),
             args,
+            offline,
             CapturedRegion {
                 page,
                 rect: tile.rect,

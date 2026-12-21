@@ -24,13 +24,22 @@
 .study-shell[data-organizer-expanded=false] .study-comparison.has-reference:has(.ar-study-header) {
   container-type:inline-size;
   padding-top:34px;
-  & > .study-primary, & > .study-primary > .ar-reader { overflow:visible; }
+  --reference-picker-width:min(236px,32cqw);
+  & > :is(.study-primary,.study-reference), & > * > .ar-reader { overflow:visible; }
   & > .study-primary .ar-study-header {
     position:absolute;
     bottom:100%;
     left:0;
     width:100cqw;
+    padding-right:calc(var(--reference-picker-width) + 12px);
     box-sizing:border-box;
+  }
+  & > .study-reference > .ar-reader > .ar-reader-header {
+    position:absolute;
+    bottom:calc(100% + 4px);
+    right:6px;
+    width:var(--reference-picker-width);
+    z-index:3;
   }
 }
 .study-reference-divider {
@@ -64,11 +73,8 @@
   cursor:pointer;
 }
 .study-reference > .ar-reader > .ar-reader-header {
-  position:absolute;
-  top:8px;
-  right:8px;
-  z-index:3;
-  max-width:calc(100% - 16px);
+  align-self:flex-end;
+  max-width:calc(100% - 12px);
   height:26px;
   gap:4px;
   padding-left:8px;

@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.15] - 2026-12-21
+
+- **Excerpt Insertion Mode Selector & Anti-Staircase Continuous Excerpting**:
+  - Replaced the legacy `autoInsertAsChild` boolean with a single source of truth `ExcerptInsertionMode` (`"sibling"` | `"child"` | `"root"` | `"floating"`, defaulting to **`"sibling"`**) with deterministic backward-compatible migration for existing study sets.
+  - Eliminated the unintended staircase nesting chain when taking consecutive excerpts: **`同级` (default)** inserts consecutive excerpts neatly side-by-side after the selected card; **`子级`** keeps focus anchored on the parent card so consecutive excerpts fan out cleanly beneath it; **`根分支`** always attaches directly to the central root; **`浮动`** creates non-overlapping independent floating topics.
+  - Unified 5 synchronized entry points via a shared controlled component (`ExcerptInsertionModeControl`): Mind Map toolbar quick pill (`同级 v` with Portal popup), Mind Map `摘录` picker segmented control, Study toolbar `自动摘录设置` menu, Reader PenBox (`摘录与阅读辅助`), and Reading Appearance panel (`新摘录脑图位置`).
+  - Added atomic `SAVEPOINT`-backed transactional excerpt recording (`create_excerpt_recorded` / `attach_excerpt_to_map_recorded`) and direction-aware undo/redo stack routing so single-step `⌘Z` / `Ctrl+Z` cleanly undoes mind-map excerpt additions without losing prior map history or ink annotation undo.
+  - Fixed floating-card right-edge title clipping, split-comparison reference pane header overlap, deep-node offline deletion (`IndexMut` null serialization), and 1440×900 reading appearance modal layout overflow.
+
 ## [1.0.14] - 2026-12-19
 
 - **One-Click PDF / EPUB / Markdown Table of Contents → Mind Map Framework**:

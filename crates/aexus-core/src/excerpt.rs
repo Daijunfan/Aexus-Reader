@@ -5,7 +5,10 @@ mod image_asset;
 #[cfg(test)]
 mod tests;
 
-use crate::models::{CodableRect, Excerpt, ExcerptKind, MediaTimeRange, ReaderTextGeometryAnchor};
+use crate::db::{RecordedExcerptCommit, StudyHistoryError, StudyHistoryResult, StudyHistoryScope};
+use crate::models::{
+    CodableRect, Excerpt, ExcerptInsertionMode, ExcerptKind, MediaTimeRange, ReaderTextGeometryAnchor,
+};
 use crate::AexusDatabase;
 use serde::{Deserialize, Serialize};
 
@@ -23,8 +26,28 @@ pub struct CreateExcerptInput {
     pub media_range: Option<MediaTimeRange>,
     pub auto_add_to_mind_map: Option<bool>,
     pub image_png_base64: Option<String>,
+    #[serde(default, alias = "targetTopicId")]
     pub target_parent_topic_id: Option<String>,
+    #[serde(default)]
+    pub insertion_mode: Option<ExcerptInsertionMode>,
     pub sheet_index: Option<usize>,
+}
+
+#[derive(Debug, Default)]
+pub struct ExcerptPlacement<'a> {
+    pub sheet_index: usize,
+    pub target_id: Option<&'a str>,
+    pub mode: Option<ExcerptInsertionMode>,
+}
+
+impl CreateExcerptInput {
+    fn placement(&self) -> ExcerptPlacement<'_> {
+        ExcerptPlacement {
+            sheet_index: self.sheet_index.unwrap_or_default(),
+            target_id: self.target_parent_topic_id.as_deref(),
+            mode: self.insertion_mode,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -65,8 +88,50 @@ pub enum CreateExcerptError {
 /// published image; existing media and source records are never modified here.
 pub fn create_excerpt(
     db: &AexusDatabase,
-    input: CreateExcerptInput,
+    mut input: CreateExcerptInput,
 ) -> Result<CreateExcerptOutput, CreateExcerptError> {
+    let (excerpt, image) = prepare(db, &mut input)?;
+    let excerpt = db.capture_excerpt_with_mode(excerpt, input.auto_add_to_mind_map, input.placement())?;
+    if let Some(image) = image {
+        image.retain();
+    }
+    Ok(CreateExcerptOutput {
+        linked_topic_id: excerpt.linked_node_id.clone(),
+        excerpt,
+    })
+}
+
+/// A recorded capture always adds a topic. Document-only captures use create_excerpt.
+pub fn create_excerpt_recorded(
+    db: &AexusDatabase,
+    scope: &StudyHistoryScope,
+    expected_revision: i64,
+    history_group_id: &str,
+    mut input: CreateExcerptInput,
+) -> StudyHistoryResult<RecordedExcerptCommit> {
+    if input.auto_add_to_mind_map == Some(false) {
+        return Err(StudyHistoryError::InvalidEdit { message: "记录摘录历史需要加入脑图".into() });
+    }
+    let (excerpt, image) = prepare(db, &mut input)
+        .map_err(|error| match error {
+            CreateExcerptError::Io(_) | CreateExcerptError::Persistence(_) => {
+                StudyHistoryError::Storage { message: error.to_string() }
+            }
+            _ => StudyHistoryError::InvalidEdit { message: error.to_string() },
+        })?;
+    let result = db.capture_excerpt_recorded(
+        scope, expected_revision, history_group_id, excerpt, input.placement(),
+    )?;
+    if let Some(image) = image {
+        image.retain();
+    }
+    Ok(result)
+}
+
+fn prepare(
+    db: &AexusDatabase,
+    input: &mut CreateExcerptInput,
+) -> Result<(Excerpt, Option<image_asset::PendingImage>), CreateExcerptError> {
     let valid_color = usize::try_from(input.color_index)
         .is_ok_and(|index| index < crate::tokens::highlight_palette().len());
     if !valid_color || input.page_index < 0 {
@@ -85,15 +150,16 @@ pub fn create_excerpt(
         &input.text,
         input.color_index,
     );
-    excerpt.rects = input.rects;
-    excerpt.text_geometry_anchor = input.text_geometry_anchor;
-    if let Some(kind) = input.kind {
+    excerpt.rects = std::mem::take(&mut input.rects);
+    excerpt.text_geometry_anchor = input.text_geometry_anchor.take();
+    if let Some(kind) = input.kind.take() {
         excerpt.kind = kind;
     }
-    excerpt.media_range = input.media_range;
+    excerpt.media_range = input.media_range.take();
 
     let image = input
         .image_png_base64
+        .take()
         .as_deref()
         .map(|encoded| image_asset::prepare(encoded, &db.media_dir()))
         .transpose()?;
@@ -101,18 +167,5 @@ pub fn create_excerpt(
         .as_ref()
         .map(|image| image.path().to_string_lossy().into_owned());
 
-    let excerpt = db.capture_excerpt(
-        excerpt,
-        input.auto_add_to_mind_map,
-        input.sheet_index.unwrap_or_default(),
-        input.target_parent_topic_id.as_deref(),
-    )?;
-    if let Some(image) = image {
-        image.retain();
-    }
-
-    Ok(CreateExcerptOutput {
-        linked_topic_id: excerpt.linked_node_id.clone(),
-        excerpt,
-    })
+    Ok((excerpt, image))
 }

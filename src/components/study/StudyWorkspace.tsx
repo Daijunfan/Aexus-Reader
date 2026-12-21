@@ -20,7 +20,7 @@ import { dispatchLiveCommand, useLiveCommands } from "../../store/liveCommands";
 import { guardLiveDeparture } from "../../store/liveReaderActions";
 import { hasInputFocus } from "../../store/desktopCommands";
 import { adoptCommittedStudy, useAexusStore, useAexusFields } from "../../store/useAexusStore";
-import type { AexusDocument, Excerpt, ReaderToolMode, SplitOrientation, StudySet, StudyViewMode, Topic } from "../../types/aexus";
+import type { AexusDocument, Excerpt, ExcerptInsertionMode, ReaderToolMode, SplitOrientation, StudySet, StudyViewMode, Topic } from "../../types/aexus";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { ThemePopover } from "../common/ThemePopover";
 import { MindMapWorkspace, type MindMapWorkspaceHandle } from "../mindmap/MindMapWorkspace";
@@ -31,7 +31,7 @@ import { DocumentPdfExport } from "../reader/DocumentPdfExport";
 import { DocumentReaderPane, supportedReaderTools } from "../reader/DocumentReaderPane";
 import { StudyResearchDrawer, runResearchBrowser } from "./StudyResearchDrawer";
 
-import { chooseStudyReference, StudyComparison } from "./StudyComparison";
+import { chooseStudyReference, StudyComparison, type ReaderMapBindings } from "./StudyComparison";
 import { reloadPersistedLayout } from "./studyLayoutReload";
 import { orderedTabs, useStudyControls } from "./studyLiveControls";
 import { useStudyQuickActions, type StudyQuickActionReceipt } from "./studyQuickActions";
@@ -39,12 +39,13 @@ import { useStudyReaderToc } from "./studyReaderToc";
 import { useStudyCardTitleEditing } from "./studyCardTitleEditing";
 import { useReaderOrganizer } from "../reader/useReaderOrganizer";
 import { useStudyExcerptPicker } from "./useStudyExcerptPicker";
+import { excerptInsertionModes } from "./excerptInsertionModes";
 import { StudyExcerptPicker } from "./StudyExcerptPicker";
 import { useRecordedStudyHost } from "./useRecordedStudyHost";
 import { useReaderResearchCommand } from "../reader/readerResearchCommand";
 import { StudyCards } from "./StudyCards";
 import { useStudyColorRevision } from "./useStudyColorRevision";
-import { Control, modes, orientations, Popup, readerMenuTools, toolsForReader, updateStudy } from "./StudyControls";
+import { Control, modes, orientations, pendingStudyUpdate, Popup, readerMenuTools, toolsForReader, updateStudy } from "./StudyControls";
 import { StudyReaderGlyph } from "./StudyReaderGlyph";
 import { StudySplitDivider, dividerThickness, type StudySplitDrag } from "./StudySplitDivider";
 import { indexStudySources, type SourceLocation } from "./studySourceLocations";
@@ -53,7 +54,7 @@ import type { StudyTocImportRequest } from "../mindmap/StudyTocImportPlan";
 import "./StudyWorkspace.css";
 
 interface Props { studySetId: string; initialDocId?: string; initialPage?: number; openTocImport?: boolean }
-type Menu = "link" | "layout" | "more" | "documents" | "attach" | "excerpts" | "study" | "auto" | "sources" | "lasso";
+type Menu = "link" | "layout" | "more" | "documents" | "attach" | "excerpts" | "placement" | "study" | "auto" | "sources" | "lasso";
 
 type LinkMode = "both" | "docToMap" | "mapToDoc" | "none";
 type UIRequest = { id?:string; surface:string; isPresented:boolean; studySetID?:string; documentID?:string; nodeID?:string; folderID?:string };
@@ -152,13 +153,12 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
   const link: LinkMode = storedLink === "documentToMap" ? "docToMap" : storedLink === "mapToDocument" ? "mapToDoc" : storedLink === "none" ? "none" : "both";
   const setLink = (mode: LinkMode) => setSetting("study.link-mode",mode === "docToMap" ? "documentToMap" : mode === "mapToDoc" ? "mapToDocument" : mode).catch(reason => showToast(String(reason)));
   const autoAdd = study.autoAddToMindMap;
-  const asChild = study.autoInsertAsChild;
+  const insertionMode = study.excerptInsertionMode;
   const [topicTitle,setTopicTitle] = useState("");
   const [minimumMapWidth, setMinimumMapWidth] = useState(0);
   const [hasSelectedTopic, setHasSelectedTopic] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedTopic, setSelectedTopic] = useState<Topic | null>(null);
-  const [sheetIndex, setSheetIndex] = useState(0);
   const [nav, showNav] = useState(settings["reader.library-visible"] === "true");
   const immersive = settings["reader.immersive"] === "true" && !!doc;
   const [researchRequest,setResearchRequest] = useState<{id:string;text:string}|null>(null);
@@ -366,7 +366,6 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
     setSelected(id);
     setSelectedTopic(topic);
     setTopicTitle(topic?.title ?? "");
-    setSheetIndex(mind.current?.selection().sheetIndex ?? 0);
     if (origin === "recorded" || origin === "projection") return;
     if (!locatingFromDoc.current && (link === "both" || link === "mapToDoc") && hasDoc && topic && id) {
       const src = sourcesFor(id,topic).find(item => validDocument(item.doc));
@@ -539,13 +538,7 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
   const navigateFromDoc = async (documentID:string,id:string,edit=false,ownsSelection?:()=>boolean) => {
     const ownsReader=()=>(ownsSelection?.()??true) && ownsStudy() && Array.from(stage.current?.querySelectorAll<HTMLElement>(".study-doc .ar-reader")??[])
       .some(reader=>reader.dataset.readerDocumentId===documentID && reader.getClientRects().length>0);
-    if (!ownsReader()) return;
-    if (immersive) {
-      if (!await setImmersive(false)) return;
-      if (!ownsReader()) return;
-    }
-    if (view==="docOnly" && !await setMode("splitDocAndMindMap",ownsReader)) return;
-    if (!ownsReader()) return;
+    if (!await revealExcerptMap(ownsReader)) return;
     if (!mind.current) throw new Error(t("学习集脑图尚未就绪","The study workbook is not ready"));
     focusFromDoc(id);
     if (edit) window.dispatchEvent(new CustomEvent("aexus-presentation",{detail:{surface:"card-editor",studySetID:study.id,nodeID:id,isPresented:true}}));
@@ -587,12 +580,54 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
     ));
     return receipt.createdCount;
   };
-  const readerMapBindings = {
+  async function committedInsertionMode() {
+    // Pen box, picker and toolbar writes share the same per-study queue.
+    await pendingStudyUpdate(study.id);
+    const current=useAexusStore.getState().studySets.find(row=>row.id===study.id);
+    if (!current || !ownsStudy()) throw new DOMException("Study changed","AbortError");
+    return current.excerptInsertionMode;
+  }
+  async function syncUnrecordedLink(linked?:string|null) {
+    if (!linked || !ownsStudy()) return;
+    const loaded=await (mind.current?.reload() ?? studySession(study.id).load());
+    if (!loaded) throw new Error(t("未能刷新学习集脑图","The study workbook could not be refreshed"));
+  }
+  const readerMapBindings:ReaderMapBindings = {
     onImportTOC:importReaderToc,autoAddToMindMap:autoAdd,
-    beforeCreateExcerpt:async()=>!mind.current && !autoAdd || await flush(),
-    getFocusedTopicId:()=>mind.current?.selection()?.topicId??null,
-    getInsertionTarget:()=>{const target=mind.current?.selection();return {sheetIndex:target?.sheetIndex??sheetIndex,topicId:asChild?target?.topicId??null:null};},
-    targetParentTopicId:asChild?selected:null,sheetIndex,
+    beforeCreateExcerpt:flush,
+    getFocusedTopicId:()=>mind.current?.selection().topicId??null,
+    getInsertionTarget:async()=>{
+      const session=studySession(study.id);
+      if (!session.hasActiveScope() && !await session.load())
+        throw new Error(session.snapshot().error || t("学习集脑图尚未就绪","The study workbook is not ready"));
+      const mode=await committedInsertionMode();
+      const target=mind.current?.selection();
+      return {sheetIndex:target?.sheetIndex??0,targetTopicId:target?.topicId??null,insertionMode:mode};
+    },
+    onCaptureExcerpt:async input=>{
+      if (!input.autoAddToMindMap) return api.createExcerpt(input);
+      const session=studySession(study.id);
+      if (session.hasActiveScope()) return session.captureExcerpt(input);
+      const result=await api.createExcerpt(input);
+      await syncUnrecordedLink(result.linkedTopicId);
+      return result;
+    },
+    onAttachExcerpt:async input=>{
+      const session=studySession(study.id);
+      if (session.hasActiveScope()) return session.attachExcerpt(input);
+      const result=await api.attachExcerptToMap(input);
+      await syncUnrecordedLink(result.linkedNodeID);
+      return result;
+    },
+    onExcerptCreated:async (ex,node,ownsSelection,options)=>{
+      const ownerStage=stage.current;
+      const owns=()=>!!ownerStage?.isConnected && ownerStage===stage.current && ownsStudy() && !!ownsSelection?.();
+      await loadExcerpts();
+      const linked=node??ex.linkedNodeID;
+      if (!linked || !owns()) return;
+      if (options?.revealMap && !await revealExcerptMap(owns)) return;
+      if (options?.insertionMode!=="child") focusFromDoc(linked);
+    },
   };
   const refreshReaderExcerpts = async () => {
     const [,,reloaded]=await Promise.all([loadExcerpts(),refreshLibrary(),mind.current?.reload()]);
@@ -622,11 +657,12 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
   useStudyControls({
     reloadLayout:(req,allowMissing)=>trackIntent(async()=>{
       if (organizer.expanded) throw new Error("Close the page organizer before reloading the workspace");
-      return reloadPersistedLayout(study.id,req,()=>stage.current,()=>mind.current,()=>drag.current!==null,next=>{
-      setOrientation(next.splitOrientation);setRatio(next.splitRatio);setView(next.viewMode);
-    },allowMissing,menu?.kind==="study" && titleDraft.current!==study.title);
+      const layout=await reloadPersistedLayout(study.id,req,()=>stage.current,()=>mind.current,()=>drag.current!==null,next=>{
+        setOrientation(next.splitOrientation);setRatio(next.splitRatio);setView(next.viewMode);
+      },allowMissing,menu?.kind==="study" && titleDraft.current!==study.title);
+      if (!layout.scopeUnavailable && !await loadExcerpts()) throw new Error("The study excerpts could not be reloaded");
+      return layout;
     }),
-    reloadExcerpts:loadExcerpts,
     prepareSource:(id,req)=>trackIntent(async()=>{
       if (organizer.expanded) throw new Error("Close the page organizer before navigating to a source");
       const currentStage = stage.current, owner = useAexusStore.getState().route;
@@ -706,7 +742,7 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
       const page=primary?.dataset.committedPageIndex;
       const pulse=manualPulse && (!jump || manualPulse.nonce>jump.nonce)?manualPulse:jump;
       const ex=pulse?.excerptId ? excerpts.find(x=>x.id===pulse.excerptId):null;
-      return {...map,studySetID:study.id,autoAddToMindMap:autoAdd,studyLinkMode:storedLink || "both",
+      return {...map,studySetID:study.id,autoAddToMindMap:autoAdd,excerptInsertionMode:insertionMode,studyLinkMode:storedLink || "both",
         activeDocumentID:doc?.id ?? null,activePageIndex:page!==undefined?Number(page):doc?.currentPage ?? null,
         excerptCount:excerpts.length,linkedExcerptCount:excerpts.filter(e=>e.linkedNodeID).length,
         lastPulseJumpDocumentID:pulse?.documentId ?? null,lastPulseJumpPageIndex:pulse?.pageIndex ?? null,
@@ -905,7 +941,9 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
   async function insertExcerpt(excerpt: Excerpt) {
     const owns = captureExcerptIntent();
     if (excerpt.studySetID!==study.id || !await revealExcerptMap(owns)) return;
-    const linked = await mind.current?.attachExcerpt(excerpt,owns);
+    const mode = await committedInsertionMode();
+    if (!owns()) return;
+    const linked = await mind.current?.attachExcerpt(excerpt,mode,owns);
     if (!owns()) return;
     if (!linked) throw new Error(t("无法添加或定位该摘录，请检查脑图中的提示", "Could not add or reveal this excerpt. Check the message in the map."));
     const loaded = await loadExcerpts();
@@ -1049,18 +1087,30 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
   }));
   const isOutlineActive = view === "outlineOnly" || view === "splitDocAndOutline";
   const recallMaskOn = settings["excerpt.recall-mask"] === "true";
+  const changeInsertionMode = (mode: ExcerptInsertionMode) => persist({ excerptInsertionMode: mode });
+  const placementSection: PopoverMenuSection = {
+    id: "placement", title: t("新摘录归位", "New excerpt placement"),
+    items: excerptInsertionModes.map(({ id, icon, title, subtitle }) => ({
+      id, icon, title: t(...title), subtitle: t(...subtitle), selected: insertionMode === id,
+      onClick: () => { if (id !== insertionMode) void changeInsertionMode(id).catch(report); },
+    })),
+  };
+  const autoAddItem = {
+    id: "auto-add", title: t("摘录自动加入脑图", "Add excerpts to the map"), selected: autoAdd, toggle: true,
+    onClick: () => action(() => persist(current => ({ autoAddToMindMap: !current.autoAddToMindMap }))),
+  };
   const autoSections: PopoverMenuSection[] = [{
     id: "auto",
     title: t("自动摘录设置", "Automatic Excerpt Settings"),
     items: [
-      { id: "auto-add", title: t("摘录自动加入脑图", "Add excerpts to the map"), selected: autoAdd, toggle: true, onClick: () => action(() => persist(current => ({ autoAddToMindMap: !current.autoAddToMindMap }))) },
+      autoAddItem,
       { id: "auto-ocr", title: t("截图摘录自动识别文字", "Auto-OCR image excerpts"), selected: study.autoOcr, toggle: true, onClick: () => action(() => persist(current => ({ autoOcr: !current.autoOcr }))) },
       { id: "continuous-excerpt", title: t("连续框选后直接保存摘录", "Save consecutive excerpts"), selected: settings["excerpt.continuous"]==="true", toggle:true,
         onClick:()=>action(()=>setSetting("excerpt.continuous",String(settings["excerpt.continuous"]!=="true"))) },
       { id: "expand-rect", title: t("矩形选区横向扩至版心", "Expand selection to text width"), selected: settings["excerpt.auto-horizontal-expand"]==="true", toggle:true,
         onClick:()=>action(()=>setSetting("excerpt.auto-horizontal-expand",String(settings["excerpt.auto-horizontal-expand"]!=="true"))) },
     ],
-  }];
+  }, placementSection];
   function activateTool(id:ReaderToolMode) {
     void setTool(id);
     if(!hasDoc)action(()=>setMode("splitDocAndMindMap"));
@@ -1108,7 +1158,7 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
         { id: "pen-box", title: t("笔盒", "Pen toolbox"), icon: "pen", onClick: () => window.dispatchEvent(new CustomEvent("aexus-presentation", { detail: { surface: "reader-pen-box", isPresented: true, studySetID: study.id, documentID: doc?.id } })) },
         { id: "tool-submenu", title: t("摘录与手写工具栏","Excerpt and ink tools"), icon:"pen", children:[readerTools,...autoSections] },
         { id: "recall-mask", title: recallMaskOn ? t("关闭回忆遮罩", "Disable recall mask") : t("开启回忆遮罩", "Enable recall mask"), icon: "recallMask", shortcut: shortcutKeyLabel("Mod+Shift+M", platform === "macos"), selected: recallMaskOn, toggle: true, onClick: () => action(toggleRecallMask) },
-        { id: "auto-map", title: autoAdd ? t("摘录自动加入脑图", "Auto-add excerpts to map") : t("摘录暂不加入脑图", "Manual add to map"), icon: "addChild", selected: autoAdd, toggle: true, onClick: () => action(() => persist(current => ({ autoAddToMindMap: !current.autoAddToMindMap }))) },
+        { ...autoAddItem, id: "auto-map", title: autoAdd ? t("摘录自动加入脑图", "Auto-add excerpts to map") : t("摘录暂不加入脑图", "Manual add to map"), icon: "addChild" },
         { id: "export", title: t("导出学习集", "Export study set"), icon: "copy", children: [{ id: "export-formats", title: t("导出格式", "Export format"), items: exportMenuItems }] },
       ],
     },
@@ -1272,7 +1322,9 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
       />}
       <div className="study-stage" ref={stage} data-study-mode={organizer.expanded?"docOnly":view} data-split-ratio={ratio} style={horizontal?{gridTemplateColumns:hasDoc && hasMap ? gridTrack : "minmax(0,1fr)",gridTemplateRows:"minmax(0,1fr)"}:{gridTemplateRows:hasDoc && hasMap ? gridTrack : "minmax(0,1fr)",gridTemplateColumns:"minmax(0,1fr)"}}>
         <div className="study-map" style={mapStyle}>
-          <MindMapWorkspace ref={mind} initialMode={view === "outlineOnly" || view === "splitDocAndOutline" ? "outline" : "map"} captureRecordedStudyHost={captureRecordedStudyHost} studyChangePending={studyChangePending} excerptFilter={excerptFilter} studySetId={study.id} onHistoryChanged={onHistoryChanged} onSidePanelRequiredWidthChanged={setMinimumMapWidth} onHasSelectedTopicChanged={setHasSelectedTopic} onPickExcerpt={trigger => openMenu("excerpts", trigger ?? null)} onOpenTocImport={tocEligibleDocs.length ? () => openTocImportDialog() : undefined} tocImportDocTitle={doc && doc.format !== "media" && doc.format !== "image" ? doc.title : tocEligibleDocs[0]?.title ?? null} onSwapPanes={hasDoc&&hasMap?swap:undefined} onJumpSource={onJump} onSelectionChange={onSelected}/>
+          <MindMapWorkspace ref={mind} initialMode={view === "outlineOnly" || view === "splitDocAndOutline" ? "outline" : "map"} captureRecordedStudyHost={captureRecordedStudyHost} studyChangePending={studyChangePending} excerptFilter={excerptFilter} studySetId={study.id} onHistoryChanged={onHistoryChanged} onSidePanelRequiredWidthChanged={setMinimumMapWidth} onHasSelectedTopicChanged={setHasSelectedTopic} onPickExcerpt={trigger => openMenu("excerpts", trigger ?? null)}
+            insertionMode={insertionMode} onPickPlacement={trigger => openMenu("placement", trigger)} placementOpen={menu?.kind==="placement"}
+            onOpenTocImport={tocEligibleDocs.length ? () => openTocImportDialog() : undefined} tocImportDocTitle={doc && doc.format !== "media" && doc.format !== "image" ? doc.title : tocEligibleDocs[0]?.title ?? null} onSwapPanes={hasDoc&&hasMap?swap:undefined} onJumpSource={onJump} onSelectionChange={onSelected}/>
         </div>
         {hasDoc && hasMap && <StudySplitDivider key={orientation} horizontal={horizontal} drag={drag} ratio={ratio} begin={noteIntent} save={saveRatio}/>}
         <div className="study-doc" style={docStyle}>
@@ -1288,19 +1340,6 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
               onShowNotebook={(source,notebook)=>{if (activate(source)) selectReference(notebook);}}/>} onSelectColor={setColor}
             jumpRequest={jump?.documentId===doc.id ? jump : null}
             onNavigateTopic={(nodeID,edit,ownsSelection)=>navigateFromDoc(doc.id,nodeID,edit,ownsSelection)}
-            onExcerptCreated={async (ex,node,ownsSelection) => {
-              const ownerStage=stage.current;
-              const linked=node ?? ex.linkedNodeID;
-              const [,reloaded]=await Promise.all([
-                loadExcerpts(),
-                linked && ownerStage?.isConnected && stage.current===ownerStage && ownsStudy()
-                  ? mind.current?.reload()
-                  : Promise.resolve(true),
-              ]);
-              if (!linked || !ownerStage?.isConnected || stage.current!==ownerStage || !ownsStudy()) return;
-              if (reloaded===false) throw new Error(t("未能刷新学习集脑图","The study workbook could not be refreshed"));
-              if (ownsSelection?.() && ownerStage.isConnected && stage.current===ownerStage && ownsStudy()) focusFromDoc(linked);
-            }}
             onExcerptChanged={refreshReaderExcerpts}
             onDocumentUpdated={() => { void refreshLibrary().catch(report); }}/>}
           </StudyComparison> : <><div className="study-docbar">{docTabs}{docExtras}</div><div className="study-empty"><ReaderGlyph kind="singleDocument" size={28}/><strong>{t("没有打开的文档","No open document")}</strong>{linkedDocs.length?trigger("documents",t("打开文档","Open document"),t("打开文档","Open document")):trigger("attach",t("关联文档","Attach document"),t("关联文档","Attach document"))}</div></>}
@@ -1379,20 +1418,21 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
           throw new Error(t("学习集脑图尚未就绪","The study workbook is not ready"));
         await owner.setStudyGraphLayout(style);
       },
-      onSplit:setSplit, onStudyOption:(key,enabled)=>persist({[key]:enabled})
+      onSplit:setSplit, onStudyOption:(key,value)=>persist({[key]:value})
     }}/>}
     {pageJump && doc && <StudyPageJump key={doc.id} document={doc} studyID={study.id} anchor={pageJump.anchor} trigger={pageJump.trigger}
       onClose={()=>setPageJump(null)} onNavigate={(documentId,pageIndex)=>setManualPulse({documentId,pageIndex,nonce:++seq.current})}/>}
     {menu?.kind === "documents" && <StudyDocumentList anchor={menu.anchor} trigger={menu.trigger} study={study} documents={linkedDocs} activeID={docId} closedIDs={hidden}
       onSelect={id=>{if(activate(id) && !hasDoc)void setMode(view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap").catch(report);}}
       onOpenAll={()=>setHidden([])} onReorder={moveTabs} onSettings={()=>setThemeOpen(true)} close={closeMenu}/>}
-    {menu?.kind==="excerpts" && <StudyExcerptPicker studyID={study.id} model={picker} documents={linkedDocs}
+    {menu?.kind==="excerpts" && <StudyExcerptPicker study={study} onChangeMode={changeInsertionMode} model={picker} documents={linkedDocs}
       anchor={menu.anchor} trigger={menu.trigger} close={closeMenu} onSelect={selectExcerpt}
       onInsert={insertExcerpt}/>}
     {menu && menu.kind !== "documents" && menu.kind !== "excerpts" && <Popup className={menu.kind === "layout" ? "sp-popover sp-split-popup" : "sp-popover"} centerOnToolbar={menu.kind === "study"} anchor={menu.anchor} trigger={menu.trigger} label={t("学习集选项","Study options")} close={closeMenu}>
       {menu.kind==="sources" && <div className="sp-sources"><strong>{t("选择原文位置","Choose a source")}</strong>{sourceChoices.map((src,index) => <button className="study-option" key={index} onClick={()=>{goTo(src.doc,src.page,src.ex,src);closeMenu();}}><span>{libraryDocs.get(src.doc)?.title ?? src.doc} · p.{src.page+1}<br/><small>{src.ex ? committedExcerpts.get(src.ex)?.text : null}</small></span></button>)}</div>}
       {menu.kind==="link" && <ReaderPopoverMenu sections={linkSections} onClose={closeMenu} minWidth={184}/>}
       {menu.kind==="lasso" && <ReaderPopoverMenu sections={lassoSections} onClose={closeMenu} minWidth={256}/>}
+      {menu.kind==="placement" && <ReaderPopoverMenu sections={[placementSection,{id:"auto",items:[autoAddItem]}]} onClose={closeMenu} minWidth={250}/>}
       {menu.kind==="auto" && <ReaderPopoverMenu sections={autoSections} onClose={closeMenu} minWidth={228}/>}
       {menu.kind==="layout" && <StudySplitLayoutPopover
         orientation={orientation}
@@ -1443,7 +1483,7 @@ function Study({ study, initialDocId, initialPage, openTocImport }: Props & { st
         onOpenStudy={id => action(() => routeAway({ kind: "study", studySetId: id }))}
         onOpenDoc={id => { if (activate(id) && !hasDoc) void setMode(view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap").catch(report); closeMenu(); }}
         onAttachDocs={() => setMenu({ ...menu, kind: "attach" })}
-        onToggleAutoAdd={() => action(() => persist(current => ({ autoAddToMindMap: !current.autoAddToMindMap })))}
+        onToggleAutoAdd={autoAddItem.onClick}
         onToggleAutoOCR={() => action(() => persist(current => ({ autoOcr: !current.autoOcr })))}
       />}
       {menu.kind==="more" && <ReaderPopoverMenu sections={moreSections} onClose={closeMenu} minWidth={256}/>}

@@ -3,6 +3,7 @@ use super::{
     query_payloads, read_study, read_workbook, single_payload, trash, write_annotation,
     write_excerpt, write_note, write_study, write_workbook, AexusDatabase,
 };
+use crate::excerpt::ExcerptPlacement;
 use crate::models::{now_millis, Excerpt, PageAnnotation, PdfExtendedNote, StudySet};
 use aexus_mind::Workbook;
 use anyhow::{anyhow, Context, Result};
@@ -71,7 +72,20 @@ impl AexusDatabase {
     pub fn capture_excerpt(
         &self, excerpt: Excerpt, add_to_map: Option<bool>, sheet_index: usize, parent: Option<&str>,
     ) -> Result<Excerpt> {
-        self.with_transaction(|conn| excerpt_capture::capture(conn, excerpt, add_to_map, sheet_index, parent))
+        self.capture_excerpt_with_mode(excerpt, add_to_map, ExcerptPlacement {
+            sheet_index, target_id: parent, mode: None,
+        })
+    }
+
+    pub fn capture_excerpt_with_mode(
+        &self, mut excerpt: Excerpt, add_to_map: Option<bool>, placement: ExcerptPlacement<'_>,
+    ) -> Result<Excerpt> {
+        self.with_transaction(|conn| {
+            excerpt_capture::capture_in_tx(
+                conn, &mut excerpt, placement, excerpt_capture::Map::Ordinary(add_to_map),
+            )?;
+            Ok(excerpt)
+        })
     }
 
     pub fn get_study_workbook(&self, study_set_id: &str) -> Result<Option<(i64, Workbook)>> {

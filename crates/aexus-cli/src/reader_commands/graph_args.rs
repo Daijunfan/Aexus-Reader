@@ -84,8 +84,8 @@ pub(super) enum ExcerptAction {
         add_to_map: Option<bool>,
         #[arg(long, conflicts_with = "add_to_map")]
         auto_node: bool,
-        #[arg(long, default_value_t = 0)]
-        sheet: usize,
+        #[arg(long)]
+        sheet: Option<usize>,
         #[arg(long)]
         parent: Option<String>,
         #[arg(long, default_value_t = 1)]

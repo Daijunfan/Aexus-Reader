@@ -12,7 +12,7 @@ pub use reader_index::IndexedReaderPage;
 mod study;
 mod graph_history;
 pub use graph_history::{
-    HistoryDirection, RecordedTopicCommentCommit, RecordedWorkbookCommit, StudyHistoryCommit,
+    HistoryDirection, RecordedExcerptCommit, RecordedTopicCommentCommit, RecordedWorkbookCommit, StudyHistoryCommit,
     StudyHistoryEdit, StudyHistoryError, StudyHistoryResult, StudyHistoryScope, StudyHistoryToken,
     StudyNativeTitleExpectation,
 };

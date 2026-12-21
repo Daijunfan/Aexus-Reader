@@ -47,22 +47,27 @@ export function targetStudyID(state=useAexusStore.getState()):string|null {
   return id && state.studySets.some(study=>study.id===id && !study.isTrashed) ? id : null;
 }
 
-export function editHistoryOwner(): HTMLElement | undefined {
-  const owners = Array.from(document.querySelectorAll<HTMLElement>(
+function historySurfaces() {
+  return Array.from(document.querySelectorAll<HTMLElement>(
     ".mm-workspace[data-undo-title], .mm-workspace[data-redo-title], .ar-reader[data-undo-title], .ar-reader[data-redo-title]",
   )).filter(visibleElement);
+}
+
+export function editHistoryOwner(direction: "undo" | "redo", owners = historySurfaces()) {
+  const title = direction === "undo" ? "undoTitle" : "redoTitle";
   const focused = owners.find(el => el.contains(document.activeElement));
-  if (focused) return focused;
-  const active = (el: HTMLElement) => Boolean(el.dataset.undoTitle || el.dataset.redoTitle);
-  return owners.find(el => el.classList.contains("mm-workspace") && active(el))
-    ?? owners.find(el => el.dataset.readerRole === "primary" && active(el))
-    ?? owners.find(el => el.classList.contains("mm-workspace"))
-    ?? owners.find(el => el.dataset.readerRole === "primary");
+  if (focused && focused.dataset.historyOwner !== "map" && focused.dataset[title]) return focused;
+  return owners.find(el => el.classList.contains("mm-workspace") && el.dataset[title])
+    ?? focused
+    ?? owners.find(el => el.dataset.readerRole === "primary" && el.dataset[title]);
 }
 
 export function editHistoryTitles() {
-  const owner = editHistoryOwner();
-  return {undoTitle:owner?.dataset.undoTitle || null,redoTitle:owner?.dataset.redoTitle || null};
+  const owners = historySurfaces();
+  return {
+    undoTitle: editHistoryOwner("undo", owners)?.dataset.undoTitle || null,
+    redoTitle: editHistoryOwner("redo", owners)?.dataset.redoTitle || null,
+  };
 }
 
 export function useNativeMenuContext(ready: boolean) {
@@ -159,7 +164,7 @@ export function useNativeMenuContext(ready: boolean) {
     });
     observer.observe(document.body, {
       subtree: true, childList: true, attributes: true,
-      attributeFilter: ["open", "role", "hidden", "inert", "aria-modal", "aria-hidden", "style", "class", "data-can-undo-rating", "data-split-orientation", "data-has-selected-topic", "data-menu-study-id", "data-study-set-id", "data-review-deck-id", "data-undo-title", "data-redo-title"],
+      attributeFilter: ["open", "role", "hidden", "inert", "aria-modal", "aria-hidden", "style", "class", "data-can-undo-rating", "data-split-orientation", "data-has-selected-topic", "data-menu-study-id", "data-study-set-id", "data-review-deck-id", "data-history-owner", "data-undo-title", "data-redo-title"],
     });
     document.addEventListener("focusin", schedule);
     document.addEventListener("focusout", schedule);

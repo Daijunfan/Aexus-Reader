@@ -32,7 +32,10 @@ pub use notes::{
     CommentBlock, CommentBlockKind, ExtendedNoteDisplayMode, PdfExtendedNote, PdfNoteInput,
     PdfNoteStroke,
 };
-pub use study::{AttachedPdfNotebook, MindMapLayoutStyle, SplitOrientation, StudySet, StudyViewMode};
+pub use study::{
+    AttachedPdfNotebook, ExcerptInsertionMode, MindMapLayoutStyle, SplitOrientation, StudySet,
+    StudyViewMode,
+};
 pub use theme::ThemePreset;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

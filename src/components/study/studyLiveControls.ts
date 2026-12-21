@@ -1,3 +1,4 @@
+import type { ExcerptInsertionMode } from "../../types/aexus";
 import { readMountedReaderStatus } from "../reader/readerControlStatus";
 import { useLayoutEffect, useRef } from "react";
 import { dispatchLiveCommand, useLiveCommands, type LiveRequest } from "../../store/liveCommands";
@@ -42,10 +43,9 @@ interface Controls {
   openResearch:(id:string,query:string)=>void;
   readResearch:()=>{id:string;text:string}|null;
   reloadLayout:(req:LiveRequest,allowMissing?:boolean)=>Promise<Record<string,unknown>>;
-  reloadExcerpts:()=>Promise<boolean>;
   prepareSource:(id:string,req:LiveRequest)=>Promise<void>;
   mountedReader:(id:string)=>boolean;
-  linkage:()=>Record<string,unknown>;
+  linkage:()=>Record<string,unknown> & { excerptInsertionMode:ExcerptInsertionMode };
 }
 
 function booleanValue(value:string|undefined,old:boolean) {
@@ -89,7 +89,6 @@ export function useStudyControls(controls: Controls) {
       if (id || (studyId && studyId!==controls.studyID)) throw new Error("Invalid study reload target");
       const layout=await controls.reloadLayout(req,true);
       if (layout.scopeUnavailable) return layout;
-      if (!await controls.reloadExcerpts()) throw new Error("The study excerpts could not be reloaded");
       const current=await committed(req,v=>v.studyID===controls.studyID);
       const reader=current.currentDoc ? await dispatchLiveCommand({...req,command:"reader.reload-data",studySetID:current.studyID,
         documentID:current.currentDoc,args:{}}) : null;

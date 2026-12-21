@@ -5,6 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import { api } from "../../api/tauri";
+import { ReaderGlyph } from "../common/ReaderGlyph";
+import { excerptInsertionModes } from "../study/excerptInsertionModes";
 import { MapToolbarGlyph } from "./MapToolbarGlyph";
 import { ReaderPopoverMenu, type PopoverMenuSection } from "../study/StudyPopoverPanels";
 import { hasInputFocus } from "../../store/desktopCommands";
@@ -15,7 +17,7 @@ import { isDarkTheme } from "../../types/themePresets";
 import { StandaloneOwnerContext } from "../../store/standaloneOwner";
 import { applyBranchClipboard, type BranchClipboard, type BranchOperation } from "./GraphSurfaceClipboard";
 import { getStandaloneFileStatus, useAexusStore } from "../../store/useAexusStore";
-import type { Excerpt, MindMapViewTab, Sheet, SheetLayout, SkeletonKey, Topic, Workbook } from "../../types/aexus";
+import type { Excerpt, ExcerptInsertionMode, MindMapViewTab, Sheet, SheetLayout, SkeletonKey, Topic, Workbook } from "../../types/aexus";
 import { useMapActionCommands } from "./MapActionCommands";
 import { prepareMapScene, readCurrentMapGeometry, type MapSceneOwner, type MapSceneView } from "./MapSceneControls";
 import { dispatchLiveCommand, useLiveCommands } from "../../store/liveCommands";
@@ -88,7 +90,7 @@ export interface MindMapWorkspaceHandle {
   beginCardTitleEdit(source:StudyCardTitleSource,options:StudyCardTitleOptions):Promise<StudyCardTitleSession>;
   inspect():MapTelemetry; flush():Promise<boolean>; reload(topicId?:string):Promise<boolean>; selectTopic(id:string):void;
   selection():{sheetIndex:number;topicId:string|null}; undo():Promise<void>; redo():Promise<void>;
-  setMode(mode:MindMapViewTab):Promise<boolean>; toggleInspector():void; fit():boolean; attachExcerpt(excerpt:Excerpt,stillCurrent?:()=>boolean):Promise<boolean>;
+  setMode(mode:MindMapViewTab):Promise<boolean>; toggleInspector():void; fit():boolean; attachExcerpt(excerpt:Excerpt,mode:ExcerptInsertionMode,stillCurrent?:()=>boolean):Promise<boolean>;
   revealExcerpt(excerpt:Excerpt,stillCurrent?:()=>boolean):Promise<boolean>;
   appendTopicNote(topicId:string,text:string,sourceCardId?:string|null):Promise<"added"|"duplicate"|"failed">;
 }
@@ -100,6 +102,7 @@ interface HostProps {
   onSidePanelRequiredWidthChanged?:(minimumPaneWidth:number)=>void;
   onHasSelectedTopicChanged?:(hasSelection:boolean)=>void;
   onHistoryChanged?:(canUndo:boolean,canRedo:boolean)=>void;
+  insertionMode?:ExcerptInsertionMode; onPickPlacement?:(trigger:HTMLElement)=>void; placementOpen?:boolean;
   onPickExcerpt?:(trigger?:HTMLElement|null)=>void; onSwapPanes?:()=>void;
   onOpenTocImport?:()=>void; tocImportDocTitle?:string|null;
   excerptFilter?:StudyExcerptFilterState;
@@ -672,14 +675,27 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     const lookup=new Map(entries(target).map(row=>[row.topic.id,row]));
     for(let parent=lookup.get(id)?.parent;parent;parent=lookup.get(parent.id)?.parent??null)parent.collapsed=false;
   }
+  function insertTopic(target:Sheet,topic:Topic,mode:ExcerptInsertionMode,anchorID?:string,before=false){
+    if(mode==="floating")target.floating.push(topic);
+    else if(mode==="root"||!anchorID||anchorID===target.root.id)target.root.children.push(topic);
+    else{
+      const anchor=entries(target).find(row=>row.topic.id===anchorID);
+      if(!anchor)return false;
+      if(mode==="child")anchor.topic.children.push(topic);
+      else{
+        const siblings=anchor.parent?.children??target.floating;
+        siblings.splice(siblings.indexOf(anchor.topic)+(before?0:1),0,topic);
+      }
+    }
+    revealAncestors(target,topic.id);
+    return true;
+  }
   function add(child:boolean,parentId?:string,before=false){
     if(!sheet||composing.current||camera.current?.commitEditor()===false)return;
     const original=book.current,selection=[...activeSelection.current.ids],topic=newTopic(child?t("子主题","Subtopic"):t("主题","Topic"));
-    const creation=edit(s=>{const anchor=entries(s).find(r=>r.topic.id===(parentId??activeSelection.current.ids[0]));
-      if(child||!anchor||anchor.topic===s.root){const p=anchor?.topic??s.root;p.collapsed=false;p.children.push(topic);}
-      else{const siblings=anchor.parent?.children??s.floating;siblings.splice(siblings.indexOf(anchor.topic)+(before?0:1),0,topic);}
-      revealAncestors(s,topic.id);
-    },child?["添加子主题","Add Subtopic"]:["添加主题","Add Topic"]);select([topic.id]);
+    const creation=edit(s=>insertTopic(s,topic,child?"child":"sibling",parentId??selection[0],before),
+      child?["添加子主题","Add Subtopic"]:["添加主题","Add Topic"]);
+    select([topic.id]);
     beginInitialTopicEdit(original,selection,topic.id,creation);
   }
   function createToolbarAnnotation(kind:"boundary"|"summary"|"callout"){
@@ -883,7 +899,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     select([s.root.id],s);setMenu(false);setAnnotations(null);
   }
   async function addSheet(){if(!await flushCode())return;const s=newSheet(t("工作表 ","Sheet ")+(book.current.sheets.length+1));mutate(b=>{b.sheets.push(s);b.metadata.activeSheetId=s.id;},["添加工作表","Add Sheet"]);setSheetId(s.id);select([s.root.id],s);setTab("map");}
-  async function navigateExcerpt(ex:Excerpt,insert:boolean,stillCurrent?:()=>boolean){
+  async function navigateExcerpt(ex:Excerpt,insertionMode:ExcerptInsertionMode|null,stillCurrent?:()=>boolean){
     pendingCenter.current=null;
     const request=++excerptRequest.current;
     if(!storage||!sheet||!ex.id||ex.studySetID!==props.studySetId)return false;
@@ -893,19 +909,19 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
       !composing.current&&!detailHasDraft()&&!camera.current?.hasPendingInput()&&!hasLiveCodeDraft(book.current,scopedOwner,storage)&&
       !host.current?.querySelector("[data-composing=true],.mm-tree-text input,.mm-sheetbar input,.mm-outline-notes,.mm-task-pop");
     try{
-      if(!owns()||(insert&&!await flush())||!ready())return false;
+      if(!owns()||(insertionMode&&!await flush())||!ready())return false;
       const before=book.current,epoch=generation.current;
       const unchanged=()=>ready()&&book.current===before&&generation.current===epoch&&storage.snapshot().book===before;
       const catalog=await api.studyExcerptCatalog(ex.studySetID);
       if(!unchanged())return false;
       const current=catalog.excerpts.find(row=>row.id===ex.id&&row.documentID===ex.documentID&&row.studySetID===ex.studySetID);
       if(catalog.studySetID!==ex.studySetID||!current){
-        if(insert)setError(t("摘录已更改或删除，请刷新列表。","The excerpt changed or was deleted. Refresh the list."));
+        if(insertionMode)setError(t("摘录已更改或删除，请刷新列表。","The excerpt changed or was deleted. Refresh the list."));
         return false;
       }
       const destination=excerptDestination(before,start.sheetId,current,catalog.virtualGroupByExcerptID);
       if(destination){revealTarget(destination,owns);return true;}
-      if(!insert)return false;
+      if(!insertionMode)return false;
       // A group key is not necessarily its surviving origin. Never bind a mirror as the original.
       if(Object.hasOwn(catalog.virtualGroupByExcerptID,current.id)){
         setError(t("无法确认虚拟摘录的原件，未插入卡片。","The original excerpt could not be verified. No card was added."));
@@ -914,24 +930,20 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
       const active=before.sheets.find(item=>item.id===start.sheetId);
       if(!active)return false;
       const next=structuredClone(active);
-      const parentID=start.ids[0]??active.root.id;
-      const parent=entries(next).find(row=>row.topic.id===parentID)?.topic;
-      if(!parent)return false;
       const node=excerptTopic(current);
       if(current.imagePath){
         const image=await api.readMediaBase64(current.imagePath).catch(()=>undefined);
         if(!unchanged())return false;
         if(image)node.image=image;
       }
-      parent.collapsed=false;
-      parent.children.push(node);
+      if(!insertTopic(next,node,insertionMode,start.ids[0]))return false;
       const after={...before,sheets:before.sheets.map(item=>item===active?next:item)};
       // Core maintains reverse links in this same recorded workbook transaction.
       const canApply=()=>lease()&&ownsWorkbookRoute()&&generation.current===epoch;
       const receipt=await applyLiveWorkbookResult(before,after,storage.snapshot().revision,canApply,
         {label:["插入摘录","Insert Excerpt"],preserveSelection:true,canDispatch:()=>owns()&&activeSelection.current===start});
       if(!receipt.committed||!receipt.adopted||!owns())return false;
-      if(ready()&&book.current===receipt.workbook){
+      if(insertionMode!=="child"&&ready()&&book.current===receipt.workbook){
         const added=topicDestination(receipt.workbook,node.id,false);
         if(added)revealTarget(added,owns);
       }
@@ -1452,8 +1464,8 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
       const element=canvas.current,handle=camera.current,box=element?.getBoundingClientRect();
       if(scopedOwner?.active()===false||!canvasVisible||!element?.isConnected||!box?.width||!box.height||!handle)return false;
       handle.fit();return true;
-    },attachExcerpt:(ex:Excerpt,owns?:()=>boolean)=>navigateExcerpt(ex,true,owns),
-    revealExcerpt:(ex:Excerpt,owns?:()=>boolean)=>navigateExcerpt(ex,false,owns),
+    },attachExcerpt:(ex,mode,owns)=>navigateExcerpt(ex,mode,owns),
+    revealExcerpt:(ex,owns)=>navigateExcerpt(ex,null,owns),
     appendTopicNote:async (topicId:string,text:string,sourceCardId?:string|null):Promise<"added"|"duplicate"|"failed">=>{
       if(!topicId||!text.trim())return "failed";
       if(props.studySetId){
@@ -1496,7 +1508,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     if(scopedOwner?.active()===false||applying.current||recordedBusy.current||refreshing.current||typeof id!=="string"||pitch||annotations||host.current?.querySelector("dialog[open]"))return;
     if(id==="edit.undo" || id==="edit.redo"){
       const rect=host.current?.getBoundingClientRect(),redo=id==="edit.redo";
-      if(editHistoryOwner()!==host.current || !rect?.width || !rect.height || composing.current || hasInputFocus() || detailHasDraft() || refreshing.current)return;
+      if(editHistoryOwner(redo?"redo":"undo")!==host.current || !rect?.width || !rect.height || composing.current || hasInputFocus() || detailHasDraft() || refreshing.current)return;
       if(redo?canRedo:canUndo)void undoRedo(redo).catch(reportHistoryError);
       return;
     }
@@ -1591,6 +1603,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     return redo?t("重做"+zh,"Redo "+en):t("撤销"+zh,"Undo "+en);
   }
   const platform = useAexusStore(s => s.platform);
+  const placement=excerptInsertionModes.find(item=>item.id===props.insertionMode);
   return <div ref={host} data-platform={platform} data-undo-title={historyTitle(false) ?? ""} data-redo-title={historyTitle(true) ?? ""} style={{"--mm-host-surface":props.studySetId ? "1" : "0"} as CSSProperties} data-map-mode={pitch?"pitch":zen?"zen":mode} data-theme={sceneAppearance?(sceneAppearance==="dark"?"darkBlack":"lightWhite"):undefined} className={"mm-workspace"+(zen?" mm-zen":"")} tabIndex={-1} onCompositionStartCapture={()=>{composing.current=true;}} onCompositionEndCapture={()=>{composing.current=false;}} onBlurCapture={()=>{composing.current=false;}} onKeyDown={keyDown}>
     <header className="mm-bar">
       <label className="mm-mode"><select aria-label={t("脑图模式","Map mode")} value={mode} onChange={e=>{const el=e.currentTarget;const next=el.value as MindMapViewTab;el.value=mode;void setMode(next);}}>{tabs.map(([key,zh,en])=><option value={key} key={key}>{t(zh,en)}</option>)}</select><ChevronDown size={9} aria-hidden="true" focusable="false"/></label>
@@ -1604,6 +1617,12 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
             <path fill="currentColor" fillRule="evenodd" d="M6 0a6 6 0 1 0 0 12A6 6 0 1 0 6 0ZM3.2 4l.8-.8 2 2 2-2 .8.8-2 2 2 2-.8.8-2-2-2 2-.8-.8 2-2Z"/>
           </svg>
+        </button>}
+        {props.studySetId&&placement&&props.onPickPlacement&&<button type="button" className="mm-excerpt-placement"
+          data-control-id="mindmap.toolbar.excerptPlacement" aria-haspopup="menu" aria-expanded={props.placementOpen}
+          data-active={props.placementOpen} title={t(...placement.title)} aria-label={t("新摘录归位，","New excerpt placement, ")+t(...placement.shortLabel)}
+          onClick={event=>props.onPickPlacement?.(event.currentTarget)}>
+          <ReaderGlyph kind={placement.icon} size={14}/><span>{t(...placement.shortLabel)}</span><ChevronDown size={10} aria-hidden="true"/>
         </button>}
       </div><i className="mm-toolbar-divider" aria-hidden="true"/></>}
       {props.onOpenTocImport&&<><button type="button" data-control-id="mindmap.toolbar.tocImport" title={t("从文档目录一键生成思维导图框架","Generate mind map framework from document contents")} aria-label={t("目录导图","TOC to Map")} onClick={props.onOpenTocImport}><ListTree size={14} aria-hidden="true" focusable="false"/><span>{t("目录导图","TOC→Map")}</span></button><i className="mm-toolbar-divider" aria-hidden="true"/></>}

@@ -35,7 +35,8 @@ pub const CONTROL_COMMANDS: &[&str] = &[
     "reader.epub-font-size", "reader.epub-line-height", "reader.epub-column", "reader.epub-theme",
     "reader.epub-font", "reader.epub-layout", "reader.epub-style", "reader.epub-chapter", "reader.epub-toc",
     "reader.highlight", "reader.excerpt-create", "reader.excerpt-recolor", "reader.excerpt-delete",
-    "mind.exec-snapshot", "mind.exec-apply", "mind.exec-apply-file", "mind.snapshot-file", "study.reload-layout",
+    "mind.exec-snapshot", "mind.exec-apply", "mind.exec-apply-file", "mind.snapshot-file",
+    "study.reload-layout", "study.reload-workspace",
     "mind.child", "mind.sibling", "mind.parent", "mind.rename", "mind.delete", "mind.sheet", "mind.sheet-add",
     "mind.callout", "mind.relationship", "mind.boundary", "mind.summary", "mind.skeleton", "mind.map-skeleton",
     "mind.branch-skeleton", "mind.theme", "mind.merge-sources", "mind.child-map", "mind.minimap", "mind.details",
@@ -127,8 +128,8 @@ impl ControlRequest {
                 ensure!(fields.is_empty(), "this canvas control takes no arguments");
                 return Ok(());
             }
-            "study.reload-layout" => {
-                ensure!(fields.len() == 1, "study.reload-layout requires only studySetID");
+            "study.reload-layout" | "study.reload-workspace" => {
+                ensure!(fields.len() == 1, "{} requires only studySetID", self.command);
                 let id = fields.get("studySetID").and_then(serde_json::Value::as_str).context("studySetID must be a string")?;
                 ensure!(!id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control), "invalid studySetID");
                 return Ok(());

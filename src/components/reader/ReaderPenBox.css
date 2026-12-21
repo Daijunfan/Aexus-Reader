@@ -63,6 +63,7 @@
 .ar-pen-panel[data-pen-panel=rules] header{font-size:13px}
 .ar-pen-panel[data-pen-panel=rules] header button{padding:2px}
 .ar-pen-rules,.ar-pen-rule-tools,.ar-pen-ocr{display:flex;flex-direction:column;gap:1px}
+.ar-pen-rules .excerpt-placement{margin:5px 4px 7px}
 .ar-pen-rule{display:flex;align-items:center;gap:8px;padding:0 4px;height:27px;font-size:12px;font-weight:500;cursor:pointer}
 .ar-pen-rule span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ar-pen-rule svg,.ar-pen-rule-tools svg{width:16px;height:14px;flex:none;color:var(--secondary-text)}
