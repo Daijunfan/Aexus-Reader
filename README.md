@@ -4,14 +4,15 @@
 
 <h1>Aexus Reader</h1>
 
-<p><strong>macOS &amp; Windows 跨平台深度精读 · 23 骨架 Canvas 2D 脑图 · Markdown/Mermaid 实时双向代码 · FSRS v5 科学复习</strong></p>
+<p><strong>v1.0.16 · 从一篇论文到一张脑图，再从每张卡片回到原文。</strong></p>
 
 <p>
   <a href="README.md"><strong>简体中文</strong></a> ·
   <a href="README.en.md">English</a> ·
   <a href="#一键下载与安装">下载与安装</a> ·
+  <a href="#动画演示">动画演示</a> ·
+  <a href="#产品画廊">产品画廊</a> ·
   <a href="#核心特性">核心特性</a> ·
-  <a href="#系统架构">系统架构</a> ·
   <a href="#cli-与-ai-agent-自动化">CLI &amp; Agent</a> ·
   <a href="#从源码构建">源码构建</a>
 </p>
@@ -20,7 +21,7 @@
   <a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest"><img src="https://img.shields.io/github/v/release/Daijunfan/Aexus-Reader?style=flat-square&color=5b5ce6&label=release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B_Apple_Silicon-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 14.0+ Apple Silicon" />
   <img src="https://img.shields.io/badge/Windows-10%2F11_x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
-  <img src="https://img.shields.io/badge/Rust-Tauri_v2_%2B_PDFium_%2B_Canvas_2D-f05138?style=flat-square&logo=rust&logoColor=white" alt="Rust + Tauri v2" />
+  <img src="https://img.shields.io/badge/Rust-Tauri_v2_%2B_PDFium_%2B_Canvas_2D-f05138?style=flat-square&logo=rust&logoColor=white" alt="Rust + Tauri v2 + PDFium + Canvas 2D" />
   <a href="https://github.com/Daijunfan/Aexus-Reader/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Daijunfan/Aexus-Reader/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0d9488?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -34,167 +35,198 @@
   </a>
 </p>
 
-<sub>100% 本地优先 · macOS 与 Windows 同一套 Rust 引擎 · SQLite、PDFium 与离线备份 · 内置 <code>aexus-reader</code> 与 <code>aexus-mind</code> 双 CLI</sub>
-
-<br /><br />
-
-<img src="Docs/images/hero-study-split.png" alt="Aexus Reader — 跨平台分屏深度精读与脑图工作台" width="100%" />
-
 </div>
 
----
+## 动画演示
+
+<table width="100%">
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/workflow_toc_to_mindmap.mp4"><img src="Docs/media/workflow_toc_to_mindmap.gif" width="100%" alt="目录一键成图 × 双向跳源 · 从 148 条目录选出两级，点节点回到第 8 页" /></a>
+      <br /><strong>目录一键成图 × 双向跳源</strong>
+      <br /><sub>从 148 条目录选出两级，点节点回到第 8 页</sub>
+      <br /><a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/workflow_toc_to_mindmap.mp4">▶ 观看 60fps 1080p 高清完整版 (MP4)</a>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/workflow_smart_excerpt_anchor.mp4"><img src="Docs/media/workflow_smart_excerpt_anchor.gif" width="100%" alt="并列摘录 × 拖动改归属 · 拖动一张卡片，下一条摘录跟随新位置" /></a>
+      <br /><strong>并列摘录 × 拖动改归属</strong>
+      <br /><sub>拖动一张卡片，下一条摘录跟随新位置</sub>
+      <br /><a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/workflow_smart_excerpt_anchor.mp4">▶ 观看 60fps 1080p 高清完整版 (MP4)</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/workflow_mixed_skeletons_livecode.mp4"><img src="Docs/media/workflow_mixed_skeletons_livecode.gif" width="100%" alt="六种骨架 × 实时代码 · 在 Markdown 中写下公式，看分支随之展开" /></a>
+      <br /><strong>六种骨架 × 实时代码</strong>
+      <br /><sub>在 Markdown 中写下公式，看分支随之展开</sub>
+      <br /><a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/workflow_mixed_skeletons_livecode.mp4">▶ 观看 60fps 1080p 高清完整版 (MP4)</a>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/workflow_fsrs_and_native_drag.mp4"><img src="Docs/media/workflow_fsrs_and_native_drag.gif" width="100%" alt="间隔复习 × 原生拖拽 · 揭晓答案，对照原文，再把论文拖给 AI" /></a>
+      <br /><strong>间隔复习 × 原生拖拽</strong>
+      <br /><sub>揭晓答案，对照原文，再把论文拖给 AI</sub>
+      <br /><a href="https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/workflow_fsrs_and_native_drag.mp4">▶ 观看 60fps 1080p 高清完整版 (MP4)</a>
+    </td>
+  </tr>
+</table>
+
+## 产品画廊
+
+<table width="100%">
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <a href="Docs/images/hero_manifesto.webp"><img src="Docs/images/hero_manifesto.webp" width="100%" alt="分屏精读 · 32 页 GPU 论文与 56 个节点" /></a>
+      <br /><strong>分屏精读</strong>
+      <br /><sub>32 页 GPU 论文与 56 个节点</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <a href="Docs/images/obsidian_keynote.webp"><img src="Docs/images/obsidian_keynote.webp" width="100%" alt="暗夜工作台 · 从三个视角读懂 Raft 共识" /></a>
+      <br /><strong>暗夜工作台</strong>
+      <br /><sub>从三个视角读懂 Raft 共识</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <a href="Docs/images/mindmap_skeletons.webp"><img src="Docs/images/mindmap_skeletons.webp" width="100%" alt="混合骨架 · 六种结构共用一张画布" /></a>
+      <br /><strong>混合骨架</strong>
+      <br /><sub>六种结构共用一张画布</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <a href="Docs/images/toc_to_mindmap.webp"><img src="Docs/images/toc_to_mindmap.webp" width="100%" alt="从目录到脑图 · 两级目录生成 47 个节点" /></a>
+      <br /><strong>从目录到脑图</strong>
+      <br /><sub>两级目录生成 47 个节点</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <a href="Docs/images/global_split_toggle.webp"><img src="Docs/images/global_split_toggle.webp" width="100%" alt="摘录归位 · 一键切换并列与子级" /></a>
+      <br /><strong>摘录归位</strong>
+      <br /><sub>一键切换并列与子级</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <a href="Docs/images/lasso_and_shapes.webp"><img src="Docs/images/lasso_and_shapes.webp" width="100%" alt="自由套索 · 沿分子轮廓摘录结构图" /></a>
+      <br /><strong>自由套索</strong>
+      <br /><sub>沿分子轮廓摘录结构图</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <a href="Docs/images/fsrs_v5_forgetting_curve.webp"><img src="Docs/images/fsrs_v5_forgetting_curve.webp" width="100%" alt="记忆曲线 · 回看一年，预览未来两周" /></a>
+      <br /><strong>记忆曲线</strong>
+      <br /><sub>回看一年，预览未来两周</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <a href="Docs/images/outbound_native_drag.webp"><img src="Docs/images/outbound_native_drag.webp" width="100%" alt="原生拖拽 · 从书库把 PDF 拖入对话框" /></a>
+      <br /><strong>原生拖拽</strong>
+      <br /><sub>从书库把 PDF 拖入对话框</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <a href="Docs/images/finale_collector.webp"><img src="Docs/images/finale_collector.webp" width="100%" alt="Aexus Reader · 在本地阅读、整理、复习" /></a>
+      <br /><strong>Aexus Reader</strong>
+      <br /><sub>在本地阅读、整理、复习</sub>
+    </td>
+  </tr>
+</table>
 
 ## 为什么选择 Aexus Reader？
 
-**Aexus Reader** 以 **Rust 核心 + Tauri v2 + TypeScript / React + 纯 Canvas 2D + PDFium** 打造真正跨 **macOS** 与 **Windows** 的本地优先知识工作台：重计算（PDFium 离屏瓦片渲染、23 骨架脑图确定性布局与编解码、SQLite WAL/FTS5 全文检索、FSRS v5 & SM-2 调度、SHA-256 版本库与整库备份）全部沉淀在原生 Rust 引擎层，前端使用纯 Canvas 2D 高帧率渲染，确保大体积文档与数千节点脑图在双端同样丝滑流畅、内存克制、安装包轻量。
+读一篇 GPU 推理论文时，先用目录搭起章节框架，再把 FlashAttention 的分块图和公式放到同一分支。几天后复习时，如果忘了公式的假设，点卡片就能回到论文里当时标出的那一段。
 
-- **阅读与脑图**：五套护眼主题覆盖纯白、暖纸、护眼绿、柔灰和暗黑；学习集支持四向分屏精读、16 色高亮、悬浮样式检查器、Markdown/Mermaid 实时双向代码与 FSRS v5 复习。
-- **数据主权与本地格式**：文库使用本地 SQLite WAL/FTS5；整库备份使用 `.aexusbackup`，学习集支持导出 `.opkg`，脑图完整读写 `.xmind`，复习卡可一键导出 Anki `.apkg`。
-- **零风险本地托管**：导入文档自动复制托管至 `ManagedDocuments/`，彻底删除仅清理托管副本，绝不误删磁盘原始文件。
-
----
+**Aexus Reader** 把阅读器、脑图、大纲和复习卡放在同一个学习集里。文档、批注和复习记录保存在本机，离线也能检索和复习。
 
 ## 一键下载与安装
 
-### macOS（Apple Silicon M1–M4，macOS 14.0+）
+### macOS 14.0+ · Apple Silicon
 
-1. 点击下载最新安装包：[**`Aexus-Reader-macOS-arm64.dmg`**](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-macOS-arm64.dmg)（也可在 [Releases 页面](https://github.com/Daijunfan/Aexus-Reader/releases/latest) 校验 `SHA256SUMS.txt`）。
-2. 双击打开 DMG，将 **`Aexus Reader.app`** 拖入 **`Applications`** 文件夹。
-3. **首次启动说明**：本安装包为社区免费开源自签构建（未经付费 Apple 公证）。若首次打开提示“无法验证开发者”或“已损坏”，在终端运行一行命令解除隔离即可立刻启动：
+下载 [macOS 安装包](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-macOS-arm64.dmg)，对照 [SHA-256 校验值](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/SHA256SUMS-macOS-arm64.txt) 核验文件。打开 DMG，把 **Aexus Reader.app** 拖入「应用程序」。
+
+若首次启动时系统提示无法验证开发者，请先确认下载来源并核对校验值。仅在信任该副本后，才可用以下命令清除应用的扩展属性（包括隔离标记）。
 
 ```bash
 xattr -cr "/Applications/Aexus Reader.app"
 ```
 
-> [!TIP]
-> **可选：启用全局双命令行工具（`aexus-reader` 与 `aexus-mind`）**
->
-> ```bash
-> mkdir -p ~/.local/bin
-> ln -sf "/Applications/Aexus Reader.app/Contents/MacOS/aexus-reader" ~/.local/bin/aexus-reader
-> ln -sf "/Applications/Aexus Reader.app/Contents/MacOS/aexus-mind" ~/.local/bin/aexus-mind
-> ```
+### Windows 10 / 11 · x64
 
-### Windows（Windows 10 / 11 x64）
-
-1. 点击下载最新安装包：[**`Aexus-Reader-Windows-x64-setup.exe`**](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-Windows-x64-setup.exe)（校验文件见 [Releases 页面](https://github.com/Daijunfan/Aexus-Reader/releases/latest) `SHA256SUMS-Windows-x64.txt`）。
-2. 双击运行 NSIS 安装程序即可（使用系统 Microsoft Edge WebView2 渲染）。
-3. 安装目录内置 `aexus-reader.exe`、`aexus-mind.exe` 与 `pdfium.dll`，可直接在目录中调用或将该目录加入 `PATH`。
-
----
+下载 [Windows 安装程序](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/Aexus-Reader-Windows-x64-setup.exe)，核对 [SHA-256 校验值](https://github.com/Daijunfan/Aexus-Reader/releases/latest/download/SHA256SUMS-Windows-x64.txt) 后运行。桌面端使用 Microsoft Edge WebView2，安装目录包含 PDFium 和两套命令行工具。
 
 ## 核心特性
 
-### 1. 深度精读与纸面批注
-- **全格式本地支持**：PDF（PDFium 高清离屏瓦片 + 文本选区层）、EPUB（独立字体/字号/行距排版引擎）、Markdown / TXT / HTML / Office（DOCX/PPTX/XLSX）、图片与本地音视频（MP4/MOV/MP3/M4A 毫秒级片段摘录）。
-- **五套全局护眼主题**：白色（Light）、暖纸（Parchment）、护眼绿（Eye-Care）、柔灰（Soft Gray）与暗黑（Dark），暗黑模式下柔和反转纸面与文字并智能保留彩色插图原色。
-- **16 色摘录与纸面增强**：16 色高亮摘录（自动按主题切换 `multiply` / `screen` 混合保证高对比度）、页边扩展笔记（支持 Markdown 与 KaTeX 公式）、书页折叠、跨文档虚拟书页重组、空白/点阵/方格/横线向量 PDF 笔记本生成、手写批注图层、以及系统原生离线 OCR（macOS Apple Vision / Windows WinRT OCR）。
+### 把目录变成可回查的阅读提纲
 
-### 2. 四向分屏学习集与 23 骨架 Canvas 2D 脑图
-- **四向磁吸分屏**：支持左图右文 / 左文右图 / 上图下文 / 上文下图自由切换，分割线拖拽支持黄金比例磁吸（38.2% / 50% / 61.8%）与双击重置。
-- **23 种结构骨架 + 混排子骨架**：思维导图（平衡/顺时针/逆时针/左/右）、逻辑图（右/左）、括号图（右/左）、组织架构图（下/上）、树状图（右/左）、时间轴（水平/上/下/垂直）、鱼骨图（左/右）、矩阵图（行/列）、树型表格（水平/垂直），任意子主题均可独立指定不同子骨架实现混排。
-- **悬浮样式检查器**：`样式 | 导图 | 结构` 三分页悬浮面板，提供快捷样式（紧急/重要/删除线/默认）、12 种节点几何形态、填充/边框/文字排版、彩虹分支、分组外框、概要括号与跨节点关系连线。
-- **实时双向 Live Code**：一键切入 Markdown / Mermaid 语法编辑器，精准行号、内置示例模板、左侧写代码毫秒级同步画布，右侧画布修改实时回写代码，支持一键复制高清 PNG 与导出 `.xmind` / `.svg` / `.md` / `.opml`。
+打开 PDF、EPUB 或 Markdown，在「目录导图」中选仅 1 级、前 2 级、前 3 级或全部层级。以 148 条目录为例，保留前两级会得到 46 个章节节点和 1 个书名根节点。点章节跳到原文，层级选多了可以撤销生成操作。
 
-### 3. FSRS v5 & SM-2 科学记忆复习
-- 内置 19 权重 **FSRS v5** 幂律遗忘曲线与经典 **SM-2** 双引擎调度器。
-- 支持渐进式挖空（`{{c1::关键词::提示}}`）与 KaTeX 数学公式、四档实时动态间隔预测按钮（`1 重来 / 2 困难 / 3 良好 / 4 简单`）、右侧**原文对照**精读预览、草稿纸手写演算、365 天年度复习热力图统计与一键导出标准 Anki `.apkg`。
+左右或上下分屏都能交换文档和脑图的位置。白色、暖纸、护眼绿、柔灰与暗黑五种主题适合不同光照。EPUB 可调字体和行距，PDF 使用 PDFium 分块渲染，并支持手写批注和离线 OCR。
 
-### 4. 数据主权、本地版本库与 `.aexusbackup` 整库备份
-- **SQLite WAL + FTS5 全文检索**：支持 `AND / OR / NOT / NEAR / file:` 结构化布尔查询与 `⌘K / Ctrl+K` 全局闪搜。
-- **笔记本级本地版本库**：SHA-256 内容寻址对象去重、随时手动留档、恢复前差异预览与自动保护快照、空间整理（VACUUM）。
-- **`.aexusbackup` 整库增量备份**：支持 `full / studyDocuments / notesAndHistory / notesOnly` 四种模式、全量 SHA-256 完整性校验、定时计划配置与独立资料库一键恢复。
+### 让摘录落在想要的位置
 
----
+- 用经典箭头指针（`MousePointer2`）划词，或用自由套索沿插图轮廓截取图形。16 色高亮会随主题调整，页边笔记支持 Markdown 和 KaTeX。
+- 点分体按钮主区切换 **全局并列 ↔ 全局子级**，点箭头可选全局根分支或全局浮动。并列模式下，连续摘录排在同一层。子级模式保留父节点焦点。
+- 把一张卡拖到另一分支，系统会记住它的新位置。下一条并列摘录就落在这张卡旁边。点其他节点可重新指定锚点。
+
+### 在画布和代码间切换
+
+同一张 Canvas 2D 脑图可按分支混排 **23 种骨架**，覆盖思维导图、逻辑图、括号图、组织架构、树状图、时间轴、鱼骨图、矩阵和树型表格。用外框归组，用概要括号归纳结论，用跨节点连线标出依赖。**Live Code** 支持 Markdown 和 Mermaid 双向同步，改代码会更新画布，拖动节点也会回写结构。
+
+### 在原文旁复习
+
+用 `{{c1::关键词::提示}}` 制作渐进式挖空卡。先在草稿纸演算，再揭晓答案并与原文并排核对。**FSRS v5** 或 **SM-2** 根据四档评分调整间隔。365 天热力图记录学习节奏，14 天预报显示待复习量。卡片可导出为 Anki `.apkg`。
+
+### 在本机管理文献
+
+- 可在系统中将 Aexus Reader 设为 PDF、EPUB 和 Markdown 的默认打开方式。直接从书库拖出文件，放进 Finder、邮件、QQ、微信或 Chrome 中支持附件的 AI 对话框。把文件交给外部应用前，请确认文档适合分享。
+- 按 `⌘K` 或 `Ctrl+K` 用 SQLite FTS5 搜索全文。SQLite WAL 支持本地读写，版本历史提供恢复预览，`.aexusbackup` 可备份整个资料库。
+- 在「设置 → 软件更新」检查新版本，一键下载签名包并静默安装，保留本地笔记、脑图与复习进度。
 
 ## 系统架构
 
 ```mermaid
-flowchart LR
-  subgraph UI["桌面前端与 CLI 入口"]
-    GUI["Aexus Reader Desktop (Tauri v2 + React + Canvas 2D)"]
-    CLI1["aexus-reader CLI"]
-    CLI2["aexus-mind CLI"]
-  end
-
-  subgraph Rust["纯 Rust 跨平台核心引擎"]
-    Core["aexus-core (SQLite WAL/FTS5 · PDFium · EPUB · Native OCR · Versions · .aexusbackup)"]
-    Mind["aexus-mind (23 Skeletons · Mixed Layout · Live Code MD/MMD · .xmind · SVG)"]
-    Review["aexus-review (FSRS v5 · SM-2 · Cloze · Heatmap · Anki .apkg)"]
-  end
-
-  GUI --> Core
-  CLI1 --> Core
-  CLI2 --> Mind
-  Core --> Mind
-  Core --> Review
+flowchart TD
+  Desktop["Tauri v2 · React · Canvas 2D"] --> Core["aexus-core · Rust"]
+  Reader["aexus-reader CLI"] --> Core
+  Core --> Library["SQLite WAL · FTS5 · .aexusbackup"]
+  Core --> Pages["PDFium · EPUB · OCR"]
+  Core --> Maps["aexus-mind · Live Code"]
+  Core --> Review["aexus-review · FSRS v5 · SM-2"]
+  Mind["aexus-mind CLI"] --> Maps
 ```
-
----
 
 ## CLI 与 AI Agent 自动化
 
-两个原生 Rust CLI 共享同一套核心引擎与数据库契约，均支持 `--json` 机器可读输出，开箱适配 macOS Terminal 与 Windows PowerShell：
+macOS 可把两个工具链接到已在 `PATH` 中的目录。Windows 可把安装目录加入 `PATH`。
 
 ```bash
-# 查看资料库统计、内置示例初始化与 FTS5 布尔检索
-aexus-reader library stats --json
-aexus-reader search 'FSRS AND (记忆 OR 遗忘)' --json
-
-# 导入文档、创建空白笔记本、创建学习集并追加脑图节点
-aexus-reader doc import ./paper.pdf --json
-aexus-reader doc notebook --title "公式推导本" --paper grid --pages 20 --json
-aexus-reader study create --title "深度精读" --docs <doc-id> --json
-aexus-reader mindmap add --studyset <study-id> --title "核心定理" --color 2 --json
-
-# FSRS v5 复习调度、导出 Anki / OPKG / SVG 与整库备份
-aexus-reader review sync --studyset <study-id> --json
-aexus-reader review due --json
-aexus-reader export opkg --studyset <study-id> --out study.opkg
-aexus-reader backup export --mode full --out ./library.aexusbackup
-aexus-reader backup inspect ./library.aexusbackup --json
-
-# aexus-mind 独立与学习集脑图 CLI
-aexus-mind skeletons
-aexus-mind study <study-id> status --json
-aexus-mind render outline.md --output map.svg --skeleton tree --dark
+mkdir -p ~/.local/bin
+ln -sf "/Applications/Aexus Reader.app/Contents/MacOS/aexus-reader" ~/.local/bin/aexus-reader
+ln -sf "/Applications/Aexus Reader.app/Contents/MacOS/aexus-mind" ~/.local/bin/aexus-mind
 ```
 
----
+让本地 Agent 先读取资料库统计和检索结果，再按到期卡片拟定复习计划。以下命令通过 `--json` 输出结构化数据，最后一条列出可用脑图骨架。
+
+```bash
+aexus-reader library stats --json
+aexus-reader search "GPU AND Cache" --json
+aexus-reader review due --json
+aexus-mind skeletons --details --json
+```
 
 ## 从源码构建
 
-### 环境要求
-- **Rust 1.85+**（`rustc` / `cargo`）
-- **Node.js 20+**（`npm`）
-- **macOS**：Xcode Command Line Tools（目标 macOS 14.0+）
-- **Windows**：Visual Studio 2022 Build Tools（C++ Desktop Workload）与系统 Edge WebView2
-
-### 本地编译、测试与打包
+CI 使用 Node.js 22 和 Rust 1.95.0。macOS 需安装 Xcode Command Line Tools，Windows 需安装 Visual Studio C++ 桌面开发工具和 WebView2。
 
 ```bash
-# 1. 安装前端依赖
-npm install
-
-# 2. 自动下载当前平台的 PDFium 动态库（macOS libpdfium.dylib / Windows pdfium.dll）
+npm ci
 npm run fetch-pdfium
-
-# 3. 运行全量 Rust 测试 + 契约检查 + 品牌合规检查
 npm run check:brand
 npm run check:contracts:full
+npm run build
 cargo test --workspace --locked
-
-# 4. 启动本地开发模式
-npx tauri dev
-
-# 5. 构建正式安装包
-# macOS (生成 .app 与 .dmg，内含双 CLI 与 PDFium)：
-npx tauri build --bundles dmg
-# Windows (生成 NSIS .exe)：
-npx tauri build --bundles nsis
 ```
 
----
+用 `npx tauri dev` 启动开发环境。按目标平台选择打包命令。
+
+```bash
+npx tauri build --bundles dmg    # macOS
+npx tauri build --bundles nsis   # Windows
+```
 
 ## 开源许可与独立非关联声明
 
