@@ -49,6 +49,12 @@ jobs:
       - name: Brand & path hygiene check
         run: npm run check:brand
 
+      - name: Engineering hygiene & pstack guardrail check
+        run: npm run check:eng
+
+      - name: Run frontend behavioral & structural tests
+        run: npm run test:js
+
       - name: Fetch platform PDFium binary
         env:
           GH_TOKEN: ${{ github.token }}

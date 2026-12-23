@@ -1,0 +1,178 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+
+const WORKSPACE_LINE_RATCHETS = new Map([
+  ["src/components/mindmap/MindMapWorkspace.tsx", 1940],
+  ["src/components/reader/DocumentReaderPane.tsx", 1765],
+  ["src/components/study/StudyWorkspace.tsx", 1585],
+  ["src/components/mindmap/GraphSurface.tsx", 1450],
+  ["src/components/library/LibraryWorkspace.tsx", 1360],
+  ["src/components/review/ReviewWorkspace.tsx", 1245],
+]);
+
+// Existing non-shell files above 800 lines are grandfathered at their exact ceiling;
+// any NEW .ts/.tsx file under src/ must stay <= 800 lines to enforce clean module decoupling.
+const DEFAULT_NEW_TS_MAX_LINES = 800;
+const GRANDFATHERED_TS_CEILINGS = new Map([
+  ["src/types/aexus.ts", 810],
+]);
+
+const RUST_ALLOW_BASELINE_MAX = 8;
+
+const violations = [];
+
+function walkFiles(dir, exts, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === "target" || entry.name === "dist" || entry.name === ".git") {
+      continue;
+    }
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(full, exts, out);
+    } else if (exts.has(path.extname(entry.name))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function relPath(full) {
+  return path.relative(ROOT, full).split(path.sep).join("/");
+}
+
+// 1. TypeScript discipline, console.log, boundary rules, and decoupling line ratchets
+const tsFiles = walkFiles(path.join(ROOT, "src"), new Set([".ts", ".tsx"]));
+const TS_FORBIDDEN = [
+  {
+    regex: /@ts-ignore\b/,
+    fix: "Remove @ts-ignore; fix the underlying type with a boundary parser or discriminated union (pstack: type-system-discipline).",
+  },
+  {
+    regex: /@ts-nocheck\b/,
+    fix: "Remove @ts-nocheck; all src/ files must type-check cleanly.",
+  },
+  {
+    regex: /@ts-expect-error\b/,
+    fix: "Remove @ts-expect-error in production src/; model the contract explicitly in types.",
+  },
+  {
+    regex: /\bas\s+any\b/,
+    fix: "Replace 'as any' with 'unknown' + boundary type guard or 'satisfies' (pstack: typescript-best-practices).",
+  },
+  {
+    regex: /:\s*any\b/,
+    fix: "Replace ': any' with a domain type or 'unknown' parsed at the boundary.",
+  },
+  {
+    regex: /\bconsole\.log\s*\(/,
+    fix: "Remove console.log from shipped src/ code; use structured diagnostics or delete debug output.",
+  },
+];
+
+for (const file of tsFiles) {
+  const rel = relPath(file);
+  const text = fs.readFileSync(file, "utf8");
+  const lines = text.split("\n");
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    for (const rule of TS_FORBIDDEN) {
+      if (rule.regex.test(line)) {
+        violations.push(`${rel}:${i + 1}: forbidden pattern ${rule.regex} -> ${rule.fix}`);
+      }
+    }
+    // DEV-01 boundary guardrail: forbid ad-hoc devicePixelRatio division on drag-drop payloads outside libraryDragDrop.ts
+    if (
+      rel !== "src/components/library/libraryDragDrop.ts" &&
+      /dragDrop|drag-drop|payload\.position/i.test(line) &&
+      /\/\s*(?:window\.)?devicePixelRatio\b|\/\s*dpr\b/.test(line)
+    ) {
+      violations.push(
+        `${rel}:${i + 1}: raw devicePixelRatio division on drag-drop coordinates (DEV-01) -> Use dragDropPositionToCss() from src/components/library/libraryDragDrop.ts.`
+      );
+    }
+  }
+
+  const maxLines =
+    WORKSPACE_LINE_RATCHETS.get(rel) ??
+    GRANDFATHERED_TS_CEILINGS.get(rel) ??
+    DEFAULT_NEW_TS_MAX_LINES;
+  if (lines.length > maxLines) {
+    violations.push(
+      `${rel}: ${lines.length} lines exceeds decoupling ratchet (${maxLines}) -> Extract pure domain/state/geometry logic into a dedicated module instead of growing this file (pstack: boundary-discipline, minimize-reader-load).`
+    );
+  }
+}
+
+// 2. Rust #[allow(dead_code)] / #[allow(clippy::...)] ratchet across crates/ and src-tauri/src/
+const rustFiles = [
+  ...walkFiles(path.join(ROOT, "crates"), new Set([".rs"])),
+  ...walkFiles(path.join(ROOT, "src-tauri", "src"), new Set([".rs"])),
+];
+const rustAllows = [];
+for (const file of rustFiles) {
+  const rel = relPath(file);
+  const lines = fs.readFileSync(file, "utf8").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].includes("allow(dead_code)") || lines[i].includes("allow(clippy::")) {
+      rustAllows.push(`${rel}:${i + 1}`);
+    }
+  }
+}
+if (rustAllows.length > RUST_ALLOW_BASELINE_MAX) {
+  violations.push(
+    `Rust lint suppressions increased to ${rustAllows.length} (ratchet max ${RUST_ALLOW_BASELINE_MAX}) -> Refactor or delete dead code instead of adding #[allow(dead_code)] / #[allow(clippy::...)] (pstack: comment-sicko, subtract-before-you-add). Found: ${rustAllows.join(", ")}`
+  );
+}
+
+// 3. Internal Development Mistake Ledger integrity check (Docs/DEV_MISTAKES.tsv)
+const ledgerPath = path.join(ROOT, "Docs", "DEV_MISTAKES.tsv");
+const EXPECTED_HEADER =
+  "id\tdate\tcategory\tmistake\troot_cause\tpstack_principle\tenforcement_level\tdeterministic_gate\tstatus";
+if (!fs.existsSync(ledgerPath)) {
+  violations.push("Docs/DEV_MISTAKES.tsv is missing -> Restore the internal development mistake ledger.");
+} else {
+  const rawLines = fs.readFileSync(ledgerPath, "utf8").trimEnd().split("\n");
+  if (rawLines[0] !== EXPECTED_HEADER) {
+    violations.push(
+      `Docs/DEV_MISTAKES.tsv header mismatch -> Expected exact 9-column header: ${EXPECTED_HEADER}`
+    );
+  }
+  const seenIds = new Set();
+  for (let i = 1; i < rawLines.length; i++) {
+    const cols = rawLines[i].split("\t");
+    if (cols.length !== 9) {
+      violations.push(
+        `Docs/DEV_MISTAKES.tsv:${i + 1}: expected 9 TSV columns, got ${cols.length} -> Keep cells single-line tab-separated.`
+      );
+      continue;
+    }
+    const [id, date, category, mistake, rootCause, principle, level, gate, status] = cols;
+    if (!/^DEV-\d{2,}$/.test(id)) {
+      violations.push(`Docs/DEV_MISTAKES.tsv:${i + 1}: invalid id '${id}' -> Use DEV-XX format.`);
+    } else if (seenIds.has(id)) {
+      violations.push(`Docs/DEV_MISTAKES.tsv:${i + 1}: duplicate id '${id}'.`);
+    }
+    seenIds.add(id);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      violations.push(`Docs/DEV_MISTAKES.tsv:${i + 1}: invalid ISO date '${date}'.`);
+    }
+    if (!category || !mistake || !rootCause || !principle || !level || !gate || !status) {
+      violations.push(`Docs/DEV_MISTAKES.tsv:${i + 1}: empty required cell in '${id}'.`);
+    }
+  }
+}
+
+if (violations.length > 0) {
+  console.error("Engineering hygiene gate FAILED:");
+  for (const v of violations) console.error("  - " + v);
+  process.exit(1);
+}
+
+console.log(
+  `Engineering hygiene gate passed (${tsFiles.length} TS/TSX files, ${rustFiles.length} Rust files, ${rustAllows.length}/${RUST_ALLOW_BASELINE_MAX} Rust allows, ledger valid).`
+);

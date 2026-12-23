@@ -11,7 +11,9 @@
     "tauri": "tauri",
     "fetch-pdfium": "node scripts/fetch-pdfium.mjs",
     "test:rust": "cargo test --workspace",
+    "test:js": "node --test tests/*.test.mjs",
     "check:brand": "node scripts/check-brand-hygiene.mjs",
+    "check:eng": "node scripts/check-engineering-hygiene.mjs",
     "contracts:generate": "node scripts/generate-ui-contracts.mjs --write",
     "check:contracts": "node scripts/generate-ui-contracts.mjs --check-sources",
     "check:contracts:full": "node scripts/generate-ui-contracts.mjs --check"
