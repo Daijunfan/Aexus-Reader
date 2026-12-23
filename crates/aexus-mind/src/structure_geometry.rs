@@ -218,6 +218,9 @@ fn bus(
         return;
     }
     let is_logic = matches!(n.resolved_skeleton, Skeleton::Logic | Skeleton::LogicLeft);
+    if is_logic || bracket {
+        nearest = nearest.min(crate::layout::band_gap(n.resolved_skeleton, compact));
+    }
     let rail = base + axis.sign * nearest * if is_logic || bracket { 0.58 } else { 0.5 };
     let curve = if bracket {
         let cap = (if compact { 7f64 } else { 10f64 }).min((nearest * 0.22).max(4.));
@@ -472,7 +475,7 @@ pub(super) fn compute_parts(
         scene.connections.push(Connection {
             parent: e.from_id.clone(),
             child: e.to_id.clone(),
-            kind: if e.kind == "bezier" {
+            kind: if e.kind == "bezier" && e.points.len() == 4 {
                 "cubic"
             } else {
                 "polyline"

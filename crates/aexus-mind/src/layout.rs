@@ -17,6 +17,7 @@ use annotations::add_annotations;
 use branch_routing::{edge, table_frame};
 use paint::{mix, render_node, rgb, PaintTarget};
 use solver::solve;
+pub(crate) use solver::band_gap;
 use topology::collect;
 
 pub(crate) use callout_text::{lines as callout_lines, LINE_HEIGHT as CALLOUT_LINE_HEIGHT};

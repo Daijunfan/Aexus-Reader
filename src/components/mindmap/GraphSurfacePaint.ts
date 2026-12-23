@@ -7,7 +7,7 @@ import { paintCallout } from "./GraphCalloutPaint";
 import { taskProgressPercent } from "./TaskProgressValue";
 import type { GraphAnnotationHit } from "./GraphAnnotationHit";
 import { annotationSummaryFill, paintAnnotationArrow as arrow, paintAnnotationSelection, paintAnnotationSummaryLabel, traceAnnotationBoundary as boundaryPath, traceAnnotationSummary } from "./GraphAnnotationSelection";
-import { paintDropCue, type GraphSurfaceTransient, type HoverProgress } from "./GraphSurfaceTransient";
+import { ghostOpacity, paintDropCue, type GraphSurfaceTransient, type HoverProgress } from "./GraphSurfaceTransient";
 import { imageCorners, placedImage, topicAttachment } from "./GraphSurfaceImages";
 import { collapseHandle, widthHandles, type PresentedNode, compareTopicLayers, quickAddRect, intersects, type buildIndex, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
 
@@ -25,12 +25,13 @@ export interface PaintOptions {
   imageHandles?:boolean;imagePreview?:{id:string;rect:Box}|null;
   images?:ReadonlyMap<string,HTMLImageElement>;
   width:number; height:number; camera:Camera; viewport:Box; paper:string; ink:string; accent:string; dark:boolean; grid:boolean;
-  selected:Set<string>; selectedAnnotation?:GraphAnnotationHit|null; editingAnnotation?:GraphAnnotationHit|null; hover:string|null; drop:string|null; editing:string|null; resize:boolean;
+  selected:Set<string>; selectedAnnotation?:GraphAnnotationHit|null; editingAnnotation?:GraphAnnotationHit|null; hover:string|null; drop:string|null; dropSide?:"child"|"before"|"after"|null; editing:string|null; resize:boolean;
   drag?:{id:string;at:Point;offset:Point}|null; marquee?:Box|null;
 }
 // Active CanvasTokens.Selection, expressed in CSS points before camera scaling.
 const selectionRing={outset:2.5,haloWidth:5.5,haloAlpha:.18,activeWidth:2,
   hoverWidth:1.4,hoverAlpha:.42,relationshipFillAlpha:.10};
+const noSelection=new Set<string>();
 function linePattern(value:string|undefined,width:number):number[] {
   if(value?.includes("dash")) return [width*3.5,width*2.3];
   if(value?.includes("dot")) return [.1,Math.max(width*2.4,2)];
@@ -328,12 +329,18 @@ function drawTopic(ctx:Context,n:PresentedNode,t:Topic|undefined,defaultFont:str
   const relationshipTarget=o.relationshipTarget===n.id,match=o.searchMatches?.has(n.id);
   if(o.editing!==n.id&&(selected||hovered||match||drop||relationshipTarget)){
     const pad=selectionRing.outset/scale,b={x:x-pad,y:y-pad,width:w+2*pad,height:h+2*pad};
-    const active=selected||drop||relationshipTarget;
-    topicPath(ctx,b,plain?"rounded":n.shape);ctx.strokeStyle=match?(o.dark?"#ff9f0a":"#ff9500"):o.accent;
-    if(relationshipTarget){ctx.globalAlpha=opacity*selectionRing.relationshipFillAlpha;ctx.fillStyle=o.accent;ctx.fill();}
-    if(active){ctx.globalAlpha=opacity*selectionRing.haloAlpha;ctx.lineWidth=selectionRing.haloWidth/scale;ctx.stroke();}
-    ctx.globalAlpha=opacity*(active||match?1:selectionRing.hoverAlpha*hovered);
-    ctx.lineWidth=(active?selectionRing.activeWidth:selectionRing.hoverWidth)/scale;ctx.stroke();ctx.globalAlpha=opacity;
+    const childDrop=drop&&o.dropSide==="child",siblingDrop=drop&&!childDrop;
+    const active=selected||childDrop||relationshipTarget;
+    topicPath(ctx,b,plain?"rounded":n.shape);ctx.strokeStyle=match&&!drop?(o.dark?"#ff9f0a":"#ff9500"):o.accent;
+    if(childDrop||relationshipTarget&&!siblingDrop){
+      ctx.globalAlpha=opacity*(childDrop ? .14:selectionRing.relationshipFillAlpha);ctx.fillStyle=o.accent;ctx.fill();
+    }
+    if(active&&!siblingDrop){
+      ctx.globalAlpha=opacity*(childDrop ? .24:selectionRing.haloAlpha);ctx.lineWidth=selectionRing.haloWidth/scale;ctx.stroke();
+    }
+    ctx.globalAlpha=opacity*(siblingDrop ? .65:active||match?1:selectionRing.hoverAlpha*hovered);
+    ctx.lineWidth=(siblingDrop?1.6:childDrop?2.4:active?selectionRing.activeWidth:selectionRing.hoverWidth)/scale;
+    ctx.stroke();ctx.globalAlpha=opacity;
     if(selected&&o.resize&&o.selected.size===1&&scale>.3){
       ctx.fillStyle=o.accent;
       for(const handle of widthHandles(n,scale)){
@@ -493,6 +500,29 @@ function drawTopic(ctx:Context,n:PresentedNode,t:Topic|undefined,defaultFont:str
   }
   ctx.restore();
 }
+function paintDragPreview(ctx:Context,sheet:Sheet,layout:SheetLayout,topics:Map<string,Topic>,o:PaintOptions) {
+  const {drag,camera:{scale}}=o;
+  if(!drag)return;
+  const n=o.index?.byId.get(drag.id)??layout.nodes.find(node=>node.id===drag.id);
+  if(!n)return;
+  // Translate from this frame's world origin, preserving the grab offset.
+  const dx=drag.at.x-drag.offset.x-n.x,dy=drag.at.y-drag.offset.y-n.y;
+  ctx.save();
+  ctx.globalAlpha=ghostOpacity(o.ghostAlpha??1,!!o.drop);
+  ctx.translate(dx+20/scale,dy+26/scale);
+  if(o.drop){
+    // Leave the destination title and insertion cue in the foreground.
+    topicPath(ctx,n,n.shape);
+    ctx.fillStyle=n.effectiveFill;ctx.fill();
+    ctx.strokeStyle=n.effectiveBorder;ctx.lineWidth=1/scale;ctx.stroke();
+  }else{
+    const ghost={...o,selected:noSelection,resize:false,hover:null,hoverProgress:undefined,searchMatches:null};
+    drawTopic(ctx,n,topics.get(n.id),sheet.globalFont??undefined,ghost);
+    drawTopicBadges(ctx,n,topics.get(n.id),ghost);
+  }
+  ctx.restore();
+}
+
 export function paintScene(ctx:Context,sheet:Sheet,layout:SheetLayout|null,topics:Map<string,Topic>,o:PaintOptions,branchViewport=o.viewport,screenClip?:Box) {
   if(!o.transparentBackground){
     // Replace the previous frame even when the workbook specifies translucent paper.
@@ -566,6 +596,7 @@ export function paintScene(ctx:Context,sheet:Sheet,layout:SheetLayout|null,topic
   const rank=o.index?.ranks;
   candidates.sort((a,b)=>phase(a)-phase(b)||(phase(a)===1?b.depth-a.depth:compareTopicLayers(a,b,o.selected,o.hover))
     ||(rank&&callouts.size?rank.get(a.id)!-rank.get(b.id)!:0));
+  if(o.drag&&o.drop)paintDragPreview(ctx,sheet,layout,topics,o);
   for(const node of candidates){
     const topic=topics.get(node.id);drawTopic(ctx,node,topic,sheet.globalFont??undefined,o);
     const callout=callouts.get(node.id);
@@ -576,21 +607,8 @@ export function paintScene(ctx:Context,sheet:Sheet,layout:SheetLayout|null,topic
       opacity:Math.min(frameOpacity(node),frameOpacity(callout))*(o.searchOpacity?.get(node.id)??1)});
     drawTopicBadges(ctx,node,topic,o);
   }
-  if(o.dropCue)paintDropCue(ctx,o.dropCue,scale,o.accent);
-  if(o.drag){
-    const n=o.index?.byId.get(o.drag.id)??layout.nodes.find(node=>node.id===o.drag?.id);
-    if(n){
-      // The painter uses world coordinates. Translate by the displacement
-      // from this frame's node origin, not by the absolute ghost origin.
-      const dx=o.drag.at.x-o.drag.offset.x-n.x,dy=o.drag.at.y-o.drag.offset.y-n.y;
-      ctx.save();
-      ctx.globalAlpha=o.ghostAlpha??.72;
-      ctx.translate(dx+20/scale,dy+26/scale);
-      drawTopic(ctx,n,topics.get(n.id),sheet.globalFont??undefined,o);
-      drawTopicBadges(ctx,n,topics.get(n.id),o);
-      ctx.restore();
-    }
-  }
+  if(o.drag&&!o.drop)paintDragPreview(ctx,sheet,layout,topics,o);
+  if(o.dropCue)paintDropCue(ctx,o.dropCue,scale,o.accent,o.paper);
   if(o.marquee){const b=o.marquee;ctx.fillStyle=o.accent;ctx.globalAlpha=.12;ctx.fillRect(b.x,b.y,b.width,b.height);
     ctx.globalAlpha=.8;ctx.lineWidth=1/scale;ctx.strokeStyle=o.accent;ctx.strokeRect(b.x,b.y,b.width,b.height);}
   ctx.restore();

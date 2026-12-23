@@ -15,7 +15,7 @@ export interface GraphSurfacePaintRecord extends CanvasPaintRecord {
 }
 
 type ScenePaint = Omit<PaintOptions,
-  "width" | "height" | "camera" | "viewport" | "searchOpacity" | "ghostAlpha" | "dropCue" | "drop" | "images"
+  "width" | "height" | "camera" | "viewport" | "searchOpacity" | "ghostAlpha" | "dropCue" | "drop" | "dropSide" | "images"
 > & { images: ReadonlyMap<string, HTMLImageElement> };
 
 export interface GraphSurfaceScene {
@@ -144,7 +144,11 @@ export function startGraphSurfaceRenderer(scene: GraphSurfaceScene, state: Graph
     const { drop, dimmed } = scene.feedback;
     const target = drop ? scene.index.byId.get(drop.target) : undefined;
     const dragged = paint.drag;
-    const cue = target && drop && dragged ? dropCue(target, drop, layout?.nodes[0], dragged.at, presentedCamera.scale) : null;
+    const children = target && drop?.side === "child"
+      ? topics.get(target.id)?.children.map(child => scene.index.byId.get(child.id)).filter((n): n is LayoutNode => !!n)
+      : undefined;
+    const cue = target && drop && dragged ? dropCue(target, drop, scene.index.byId.get(sheet.root.id),
+      dragged.at, presentedCamera.scale, children, scene.index) : null;
     const now=motion.now(),reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
     motion.feedback.targets(now, reduced, dimmed, dragged?.id ?? null, cue);
     const hoverProgress=motion.feedback.sampleHover(now,reduced,paint.hover,paint.hoverBadge);
@@ -172,7 +176,7 @@ export function startGraphSurfaceRenderer(scene: GraphSurfaceScene, state: Graph
         ...paint, width: logicalWidth, height: logicalHeight, camera, viewport,
         index: presentation?.nodes === layout?.nodes ? scene.index : undefined,
         searchOpacity, ghostAlpha, hoverProgress, dropCue: presentedCue,
-        drop: drop?.side === "child" ? drop.target : null,
+        drop: drop?.target ?? null, dropSide: drop?.side ?? null,
       }, branchViewport, screenClip);
       paintWidthPreview(ctx, scene, camera);
     }

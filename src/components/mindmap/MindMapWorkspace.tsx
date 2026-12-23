@@ -1,11 +1,11 @@
-import { forwardRef, lazy, Suspense, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { forwardRef, lazy, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeftRight, ChevronDown, CircleEllipsis, ListFilter, ListTree, PanelRight, Search, Sparkles, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import { api } from "../../api/tauri";
-import { ReaderGlyph } from "../common/ReaderGlyph";
+import type { DropMode } from "./GraphSurfaceTransient";
 import { excerptInsertionModes } from "../study/excerptInsertionModes";
 import { MapToolbarGlyph } from "./MapToolbarGlyph";
 import { ReaderPopoverMenu, type PopoverMenuSection } from "../study/StudyPopoverPanels";
@@ -103,7 +103,7 @@ interface HostProps {
   onHasSelectedTopicChanged?:(hasSelection:boolean)=>void;
   onHistoryChanged?:(canUndo:boolean,canRedo:boolean)=>void;
   getExcerptAnchor?:()=>string|null; onAnchorChange?:(id:string)=>void;
-  insertionMode?:ExcerptInsertionMode; onTogglePlacement?:()=>void; onPickPlacement?:(trigger:HTMLElement,anchor?:DOMRect)=>void; placementOpen?:boolean;
+  insertionMode?:ExcerptInsertionMode; onSelectPlacement?:(mode:DropMode)=>void; onTogglePlacement?:()=>void; onPickPlacement?:(trigger:HTMLElement,anchor?:DOMRect)=>void; placementOpen?:boolean;
   onPickExcerpt?:(trigger?:HTMLElement|null)=>void; onSwapPanes?:()=>void;
   onOpenTocImport?:()=>void; tocImportDocTitle?:string|null;
   excerptFilter?:StudyExcerptFilterState;
@@ -133,6 +133,17 @@ function initialSheet(workbook:Workbook) {
 }
 export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(function WorkbookEditor(props,ref){
   const t=useText(), theme=useAexusStore(s=>s.theme),scopedOwner=useContext(StandaloneOwnerContext);
+  const [lastBinaryDropMode,setLastBinaryDropMode]=useState<DropMode>("sibling");
+  const globalMode=props.studySetId ? props.insertionMode : undefined;
+  const binaryMode=globalMode==="sibling"||globalMode==="child" ? globalMode : undefined;
+  const dropMode=binaryMode??lastBinaryDropMode;
+  useEffect(()=>{if(binaryMode)setLastBinaryDropMode(binaryMode);},[binaryMode]);
+  function selectPlacementMode(mode:DropMode){
+    setLastBinaryDropMode(mode);
+    if(!props.studySetId)return;
+    if(props.onSelectPlacement)props.onSelectPlacement(mode);
+    else if(mode!==globalMode)props.onTogglePlacement?.();
+  }
   const [sceneAppearance,setSceneAppearance]=useState<"light"|"dark"|null>(null);
   const dark=sceneAppearance?sceneAppearance==="dark":isDarkTheme(theme);
   const adaptiveDarkCanvas=useAdaptiveDarkCanvas();
@@ -281,11 +292,12 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     editingTopic:()=>camera.current?.editingTopic()??null,selection:()=>activeSelection.current,
     select:(next,target)=>select(next,target,"projection"),
   });
-  const layoutSheet=display.sheet;
+  const [springExpanded,setSpringExpanded]=useState<ReadonlySet<string>|null>(null);
+  const clearSpringExpansion=useCallback(()=>setSpringExpanded(null),[]);
   const focusBranch=display.retained&&requestedFocus&&!display.retained.has(requestedFocus)?null:requestedFocus;
   useLayoutEffect(()=>{observedView.current={focusID:focusBranch,mode:pitch?"pitch":zen?"zen":mode};});
-  const {rows,byId,indexedTopics,layoutResources,selected,selectedTopics,matches,wordCount,visibleIds}=useMapWorkspaceProjection({
-    sheet,layoutSheet,resources:props.workbook.resources,selectedIds:ids,search,query,focusBranch,filterIds:display.retained,
+  const {rows,byId,layoutSheet,indexedTopics,layoutResources,selected,selectedTopics,matches,wordCount,visibleIds}=useMapWorkspaceProjection({
+    sheet,layoutSheet:display.sheet,springExpanded,resources:props.workbook.resources,selectedIds:ids,search,query,focusBranch,filterIds:display.retained,
   });
   useLayoutEffect(()=>{rendered.current={book:props.workbook,sheet,mode,measured:!!sheet&&layout?.sheetId===sheet.id&&measuredSheet.current===sheet&&measuredProjection.current===layoutSheet&&measuredAppearance.current===layoutAppearanceKey};});
   useLayoutEffect(()=>{
@@ -866,7 +878,11 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
   }
   function moveAndSelect(id:string,move:(s:Sheet)=>boolean,label:HistoryLabel){
     const before=book.current;
-    edit(move,label);
+    edit(s=>{
+      if(!move(s))return false;
+      revealAncestors(s,id);
+      return true;
+    },label);
     if(book.current!==before)selectMoved(id);
   }
   function moveFloating(id:string,position:{x:number;y:number}){
@@ -1641,10 +1657,12 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     return redo?t("重做"+zh,"Redo "+en):t("撤销"+zh,"Undo "+en);
   }
   const platform = useAexusStore(s => s.platform);
-  const placement=excerptInsertionModes.find(item=>item.id===props.insertionMode);
-  const placementTitle=placement&&t(
-    `当前：${placement.title[0]}（点击一键切换为${placement.id==="sibling"?"全局子级":"全局并列"}）`,
-    `Current: ${placement.title[1]} (click to switch to ${placement.id==="sibling"?"Global Child":"Global Sibling"})`);
+  const nonBinaryPlacement=globalMode==="root"||globalMode==="floating";
+  const override=nonBinaryPlacement&&excerptInsertionModes.find(item=>item.id===globalMode);
+  const placementMenuTitle=override
+    ? t(`摘录使用${override.title[0]}，拖放仍使用${dropMode==="child"?"子主题":"同级"}`,
+        `Excerpts use ${override.title[1]}. Drop mode remains ${dropMode==="child"?"Child":"Sibling"}.`)
+    : t("全局摘录归位选项","Global excerpt placement options");
   return <div ref={host} data-platform={platform} data-undo-title={historyTitle(false) ?? ""} data-redo-title={historyTitle(true) ?? ""} style={{"--mm-host-surface":props.studySetId ? "1" : "0"} as CSSProperties} data-map-mode={pitch?"pitch":zen?"zen":mode} data-theme={sceneAppearance?(sceneAppearance==="dark"?"darkBlack":"lightWhite"):undefined} className={"mm-workspace"+(zen?" mm-zen":"")} tabIndex={-1} onCompositionStartCapture={()=>{composing.current=true;}} onCompositionEndCapture={()=>{composing.current=false;}} onBlurCapture={()=>{composing.current=false;}} onKeyDown={keyDown}>
     <header className="mm-bar">
       <label className="mm-mode"><select aria-label={t("脑图模式","Map mode")} value={mode} onChange={e=>{const el=e.currentTarget;const next=el.value as MindMapViewTab;el.value=mode;void setMode(next);}}>{tabs.map(([key,zh,en])=><option value={key} key={key}>{t(zh,en)}</option>)}</select><ChevronDown size={9} aria-hidden="true" focusable="false"/></label>
@@ -1659,23 +1677,56 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
             <path fill="currentColor" fillRule="evenodd" d="M6 0a6 6 0 1 0 0 12A6 6 0 1 0 6 0ZM3.2 4l.8-.8 2 2 2-2 .8.8-2 2 2 2-.8.8-2-2-2 2-.8-.8 2-2Z"/>
           </svg>
         </button>}
-        {props.studySetId&&placement&&props.onTogglePlacement&&props.onPickPlacement&&
-          <div className="mm-excerpt-placement-split" data-placement-mode={placement.id}>
-            <button type="button" className="mm-excerpt-placement-main" data-control-id="mindmap.toolbar.excerptPlacement"
-              title={placementTitle} aria-label={t(...placement.title)} aria-pressed={placement.id==="child"} onClick={props.onTogglePlacement}>
-              <ReaderGlyph kind={placement.icon} size={14}/><span>{t(...placement.title)}</span>
-            </button>
-            <button type="button" className="mm-excerpt-placement-menu" data-control-id="mindmap.toolbar.excerptPlacementMenu"
-              title={t("全局摘录归位","Global excerpt placement")} aria-label={t("全局摘录归位","Global excerpt placement")}
-              aria-haspopup="menu" aria-expanded={props.placementOpen} data-active={props.placementOpen}
-              onClick={event=>props.onPickPlacement?.(event.currentTarget,event.currentTarget.parentElement?.getBoundingClientRect())}>
-              <ChevronDown size={10} aria-hidden="true"/>
-            </button>
-          </div>}
       </div><i className="mm-toolbar-divider" aria-hidden="true"/></>}
       {props.onOpenTocImport&&<><button type="button" data-control-id="mindmap.toolbar.tocImport" title={t("从文档目录一键生成思维导图框架","Generate mind map framework from document contents")} aria-label={t("目录导图","TOC to Map")} onClick={props.onOpenTocImport}><ListTree size={14} aria-hidden="true" focusable="false"/><span>{t("目录导图","TOC→Map")}</span></button><i className="mm-toolbar-divider" aria-hidden="true"/></>}
-      <button aria-label={t("同级","Topic")} onClick={()=>add(false)}><MapToolbarGlyph kind="topic"/><span>{t("同级","Topic")}</span></button>
-      <button aria-label={t("子主题","Subtopic")} onClick={()=>add(true)}><MapToolbarGlyph kind="subtopic"/><span>{t("子主题","Subtopic")}</span></button>
+      <div
+        className="mm-placement-segments"
+        role="group"
+        aria-label={t("节点归属与拖放模式", "Topic placement & drop mode")}
+        data-placement-mode={dropMode}
+        data-excerpt-insertion-mode={props.insertionMode ?? dropMode}
+      >
+        <button
+          type="button"
+          data-control-id="mindmap.toolbar.placementSibling"
+          data-placement-option="sibling"
+          aria-label={t("同级", "Sibling")}
+          title={t("同级模式：拖入节点时与目标节点齐平（并同步全局并列摘录）", "Sibling mode: drop onto a node as its sibling")}
+          aria-pressed={dropMode === "sibling"}
+          onClick={() => selectPlacementMode("sibling")}
+        >
+          <MapToolbarGlyph kind="topic" />
+          <span>{t("同级", "Sibling")}</span>
+        </button>
+        <button
+          type="button"
+          data-control-id="mindmap.toolbar.placementChild"
+          data-placement-option="child"
+          aria-label={t("子主题", "Child")}
+          title={t("子主题模式：拖入节点时成为目标节点的子节点（并同步全局子级摘录）", "Child mode: drop onto a node as its child")}
+          aria-pressed={dropMode === "child"}
+          onClick={() => selectPlacementMode("child")}
+        >
+          <MapToolbarGlyph kind="subtopic" />
+          <span>{t("子主题", "Child")}</span>
+        </button>
+        {props.studySetId && props.onPickPlacement && (
+          <button
+            type="button"
+            className="mm-placement-menu"
+            data-control-id="mindmap.toolbar.excerptPlacementMenu"
+            data-active={props.placementOpen || nonBinaryPlacement}
+            data-placement-override={nonBinaryPlacement ? props.insertionMode : undefined}
+            title={placementMenuTitle}
+            aria-label={t("全局摘录归位选项", "Global excerpt placement options")}
+            aria-haspopup="menu"
+            aria-expanded={props.placementOpen}
+            onClick={event => props.onPickPlacement?.(event.currentTarget, event.currentTarget.parentElement?.getBoundingClientRect())}
+          >
+            <ChevronDown size={10} aria-hidden="true" />
+          </button>
+        )}
+      </div>
       <div className="mm-toolbar-history"><i className="mm-toolbar-divider" aria-hidden="true"/><button aria-label={t("撤销","Undo")} title={historyTitle(false)??t("撤销","Undo")} disabled={!canUndo} onClick={()=>void undoRedo(false).catch(reportHistoryError)}><MapToolbarGlyph kind="undo"/></button><button aria-label={t("重做","Redo")} title={historyTitle(true)??t("重做","Redo")} disabled={!canRedo} onClick={()=>void undoRedo(true).catch(reportHistoryError)}><MapToolbarGlyph kind="redo"/></button></div>
       {mode==="map"&&<div className="mm-toolbar-annotations">
         <i className="mm-toolbar-divider" aria-hidden="true"/>
@@ -1800,8 +1851,10 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
             callout:()=>createToolbarAnnotation("callout"),notes:()=>setDetail("notes"),labels:()=>setDetail("details"),link:()=>setDetail("links"),task:()=>void topicDetails.open("task")}}
           onContextMenuOpen={cancelRelationship} onCancelTool={cancelRelationship} onRenameAnnotation={renameAnnotation} onDeleteAnnotation={deleteAnnotation} onRelationshipAction={changeRelationship} onRelationshipDrag={commitRelationshipDrag} onCalloutDrag={commitCalloutDrag} onResetCalloutPosition={resetCalloutPosition} onRenameTopic={renameTopic} editTopicID={initialTopicID} onTopicEditFinished={finishInitialTopicEdit}
           onToggleCollapse={id=>patch(id,n=>{n.collapsed=!n.collapsed;},["折叠／展开分支","Fold / Unfold Branch"])}
+          onSpringExpandTopic={id=>setSpringExpanded(ids=>new Set(ids).add(id))} onDragTopicEnd={clearSpringExpansion}
           onResizeTopic={(id,width)=>patch(id,n=>{n.style.fixedWidth=width;})} onMoveFloating={moveFloating} onResizeImage={resizeImage} onBranchClipboard={branchClipboard}
-          onReparentTopic={(id,parent)=>moveAndSelect(id,s=>moveTopic(s,id,parent),["移动主题","Move Topic"])} onReorderTopic={(id,anchor,placement)=>moveAndSelect(id,s=>reorderTopic(s,id,anchor,placement),["调整主题顺序","Reorder Topic"])} onJumpSource={props.onJumpSource?jump:undefined}
+          dropMode={dropMode} onReparentTopic={(id,parent)=>moveAndSelect(id,s=>moveTopic(s,id,parent),["移动主题","Move Topic"])}
+          onReorderTopic={(id,anchor,placement,position)=>moveAndSelect(id,s=>reorderTopic(s,id,anchor,placement,position),["调整主题顺序","Reorder Topic"])} onJumpSource={props.onJumpSource?jump:undefined}
           onToggleTask={(id,p)=>edit(s=>editTask(s,id,{progress:p}))}
           onAddChild={id=>add(true,id)} onAddSibling={()=>add(false)} onAddSiblingBefore={()=>add(false,undefined,true)} onAddParent={addParent} onToggleBold={toggleBold} onToggleDescendantCollapse={toggleDescendants} onDeleteTopic={deleteSelected}
           onAddBoundary={()=>createToolbarAnnotation("boundary")} onAddSummary={()=>createToolbarAnnotation("summary")} onAddRelationship={startToolbarRelationship}/>}

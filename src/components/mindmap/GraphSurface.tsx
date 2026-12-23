@@ -17,9 +17,9 @@ import { useGraphKeyboardNavigation } from "./GraphKeyboardNavigation";
 import { useGraphRelationshipDrag, type GraphRelationshipDragCommit } from "./useGraphRelationshipDrag";
 import { useGraphCalloutDrag, type GraphCalloutDragCommit } from "./useGraphCalloutDrag";
 import { createGraphFrame, startGraphSurfaceRenderer, type GraphSurfacePaintRecord } from "./GraphSurfaceRenderer";
-import type { DropTarget } from "./GraphSurfaceTransient";
+import { draggedSubtree, resolveDropTarget, type DropMode } from "./GraphSurfaceTransient";
 import type { LayoutNode, Sheet, SheetLayout, SkeletonDescriptor, Topic } from "../../types/aexus";
-import { between, buildIndex, clampZoom, collapseHandle, withBadgeCounts, widthHandles, resizedWidth, compareTopicLayers, contains, quickAddRect, filterLayout, fitCamera, intersects, sceneBounds, screen, stops, world, MAX_ZOOM, MIN_ZOOM, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
+import { between, buildIndex, clampZoom, collapseHandle, withBadgeCounts, widthHandles, resizedWidth, hitTopic, contains, quickAddRect, filterLayout, fitCamera, intersects, sceneBounds, screen, stops, world, MAX_ZOOM, MIN_ZOOM, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
 import { detailBadges, taskPoint, type HoverBadge } from "./GraphSurfacePaint";
 import { topicIndex } from "./MapLayoutResources";
 import { entries } from "./workbookEditing";
@@ -107,6 +107,8 @@ export interface GraphSurfaceProps {
   editTopicID?:string|null;
   onTopicEditFinished?:(id:string,save:boolean)=>void;
   onToggleCollapse:(id:string)=>void;
+  onSpringExpandTopic?:(id:string)=>void;
+  onDragTopicEnd?:()=>void;
   onContextMenuOpen?:()=>void;
   onCancelTool?:()=>boolean;
   onRenameAnnotation?:(annotation:GraphAnnotationHit,value:string,original?:string,sheetID?:string)=>void;
@@ -120,7 +122,8 @@ export interface GraphSurfaceProps {
   onResetCalloutPosition?:(id:string)=>void;
   onJumpSource?:(id:string,anchor?:DOMRect)=>void;
   onReparentTopic?:(id:string,parent:string)=>void;
-  onReorderTopic?:(id:string,anchorId:string,placement:"before"|"after")=>void;
+  dropMode?:DropMode;
+  onReorderTopic?:(id:string,anchorId:string,placement:"before"|"after",position?:Point)=>void;
   onMoveFloating?:(id:string,position:Point)=>void;
   onToggleTask?:(id:string,progress:number)=>void;
   onResizeTopic?:(id:string,width:number|null)=>void;
@@ -591,71 +594,24 @@ export function GraphSurface(props:GraphSurfaceProps) {
     finishEdit(true);setMenu(null);setDetail(null);setZoomMenu(false);annotations.begin(annotation);
   }
   function nodeAt(at:Point):LayoutNode|undefined {
-    const shown=presentedIndex();let found:LayoutNode|undefined;
-    for(const node of shown.near(at)){
-      if(!contains(node,at))continue;
-      const order=found?compareTopicLayers(node,found,selected,hoverRef.current.id):1;
-      if(!found||order>0||order===0&&(shown.ranks.get(node.id)??0)>=(shown.ranks.get(found.id)??0))found=node;
-    }
-    return found;
+    return hitTopic(presentedIndex(),at,selected,hoverRef.current.id);
   }
   const lastDrop=useRef<string|null>(null);
   // Build once per dragged subtree, even when a zoomed-out pointer radius
   // intersects thousands of descendants. Consult the unfiltered topology.
   const movingId=gesture?.mode==="topic"&&gesture.moved?gesture.id:null;
-  const forbidden=useMemo(()=>{
-    if(!movingId)return null;
-    const blocked=new Set<string>(),pending=[movingId];
-    while(pending.length){
-      const key=pending.pop()!;
-      if(blocked.has(key))continue;
-      blocked.add(key);
-      const topic=modelTopics.get(key);
-      if(topic)for(const child of topic.children)pending.push(child.id);
-    }
-    return blocked;
-  },[movingId,modelTopics]);
-  function validDrop(id:string,at:Point,scale=presentedCamera().scale,previous:string|null=null):DropTarget|null{
-    if(!props.onReparentTopic&&!props.onReorderTopic)return null;
-    const shown=presentedIndex(),radius=32/scale;
-    let best=Infinity,hit:LayoutNode|undefined,prior:LayoutNode|undefined,priorDistance=Infinity;
-    for(const n of shown.inRect({x:at.x-radius,y:at.y-radius,width:2*radius,height:2*radius})){
-      if(!index.byId.has(n.id))continue;
-      if(id===movingId&&forbidden){
-        if(forbidden.has(n.id))continue;
-      }else{
-        // Pointerup can beat the first coalesced move.
-        let parent:LayoutNode|undefined=n,remaining=index.byId.size;
-        while(parent&&parent.id!==id&&remaining-- > 0)parent=parent.parentId?index.byId.get(parent.parentId):undefined;
-        if(parent)continue;
-      }
-      const distance=Math.hypot(Math.max(0,n.x-at.x,at.x-n.x-n.width),Math.max(0,n.y-at.y,at.y-n.y-n.height));
-      const score=distance+.001*Math.hypot(n.x+n.width/2-at.x,n.y+n.height/2-at.y);
-      if(n.id===previous){prior=n;priorDistance=distance;}
-      if(score<best||(score===best&&hit&&n.id<hit.id)){best=score;hit=n;}
-    }
-    if(prior&&priorDistance<=radius&&priorDistance<=best+5/scale)hit=prior;
-    else if(best>radius)return null;
-    if(!hit)return null;
-    const parent=hit.parentId?index.byId.get(hit.parentId):undefined;
-    if(parent&&props.onReorderTopic){
-      const s=parent.resolvedSkeleton;
-      const horizontal=["organization","organizationUp","timelineHorizontal","timelineHorizontalUp","timelineHorizontalDown",
-        "fishboneLeft","fishboneRight","matrix","treeTableVertical"].includes(s);
-      const size=horizontal?hit.width:hit.height;
-      const delta=(horizontal?at.x-hit.x:at.y-hit.y)-size/2;
-      if(Math.abs(delta)>size*.36){
-        const reverse=s==="fishboneRight"||(s==="counterclockwise"?hit.side>0:
-          (s==="clockwise"||s==="mindmap"&&parent.id===sheet.root.id)&&hit.side<0);
-        const leading=delta<0;
-        return {target:hit.id,side:leading!==reverse?"before":"after",horizontal,leading};
-      }
-    }
-    return props.onReparentTopic?{target:hit.id,side:"child"}:null;
+  const forbidden=useMemo(()=>movingId?draggedSubtree(movingId,modelTopics):null,[movingId,modelTopics]);
+  function validDrop(id:string,at:Point,scale=presentedCamera().scale,previous:string|null=null){
+    return resolveDropTarget({
+      id,at,scale,previous,shown:presentedIndex(),index,sheet,topics:modelTopics,dropMode:props.dropMode??"sibling",
+      // Pointerup or a live command can precede the first coalesced move.
+      forbidden:id===movingId&&forbidden?forbidden:draggedSubtree(id,modelTopics),
+      capabilities:{reparent:!!props.onReparentTopic,reorder:!!props.onReorderTopic},
+    });
   }
   const dragged=gesture?.mode==="topic"&&gesture.moved&&gesture.id&&gesture.offset?
     {id:gesture.id,at:world(gesture.at,view),offset:gesture.offset}:null;
-  const drop=dragged?validDrop(dragged.id,dragged.at,view.scale,lastDrop.current):null;
+  const drop=dragged?validDrop(dragged.id,dragged.at,view.scale,lastDrop.current).drop:null;
   useLayoutEffect(()=>{lastDrop.current=drop?.target??null;},[drop?.target]);
   const collapsedDrop=drop?.side==="child"?index.byId.get(drop.target):undefined;
   useGraphDragMotion({
@@ -676,7 +632,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
       changeCamera(next);
     },
     collapsedTarget:collapsedDrop?.collapsed&&collapsedDrop.childCount>0?collapsedDrop.id:null,
-    expand(id){const topic=topics.get(id);if(topic?.collapsed&&topic.children.length)props.onToggleCollapse(id);},
+    expand(id){const topic=topics.get(id);if(topic?.collapsed&&topic.children.length)props.onSpringExpandTopic?.(id);},
   });
   function badgeAt(node:LayoutNode,p:Point){
     return detailBadges(node,topics.get(node.id)).find(b=>Math.abs(p.x-b.x)<=8 && Math.abs(p.y-b.y)<=9);
@@ -917,6 +873,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
   }
   function updateDrag(next:Gesture|null){
     if(!next){moves.cancel();lastDrop.current=null;}
+    if(drag.current?.mode==="topic"&&next?.mode!=="topic")props.onDragTopicEnd?.();
     drag.current=next;setGesture(next);
   }
   // Coalesce native samples, not the gesture's final commit. Use the latest
@@ -924,8 +881,9 @@ export function GraphSurface(props:GraphSurfaceProps) {
   const moveHandler=useRef(applyMove);
   useLayoutEffect(()=>{moveHandler.current=applyMove;});
   useLayoutEffect(()=>()=>{
+    if(drag.current?.mode==="topic")props.onDragTopicEnd?.();
     moves.cancel();pointers.current.clear();pinch.current=null;drag.current=null;lastDrop.current=null;
-  },[moves,sheet.id]);
+  },[moves,sheet.id,props.onDragTopicEnd]);
   function down(e:PointerEvent<HTMLCanvasElement>){
     if(!canInteract()||composing.current||e.button>2)return;
     moves.cancel();lastDrop.current=null;
@@ -1102,10 +1060,10 @@ export function GraphSurface(props:GraphSurfaceProps) {
       if(Math.abs(rect.width-d.image.rect.width)>.01||Math.abs(rect.height-d.image.rect.height)>.01)props.onResizeImage?.(d.id,rect.width,rect.height);
     }
     if(d.mode==="topic"&&d.id){
-      const target=validDrop(d.id,p,presentedCamera().scale,previous);
+      const {drop:target,inTargetHalo}=validDrop(d.id,p,presentedCamera().scale,previous);
       if(target?.side==="child")props.onReparentTopic?.(d.id,target.target);
-      else if(target)props.onReorderTopic?.(d.id,target.target,target.side);
-      else if(!nodeAt(p) && (sheet.options.freePosition||sheet.floating.some(t=>t.id===d.id))){
+      else if(target)props.onReorderTopic?.(d.id,target.target,target.side,target.floatingPosition);
+      else if(!inTargetHalo && !nodeAt(p) && (sheet.options.freePosition||sheet.floating.some(t=>t.id===d.id))){
         const node=index.byId.get(d.id);if(node){const start=world(d.start,d.camera);props.onMoveFloating?.(d.id,{x:node.x+node.width/2+p.x-start.x,y:node.y+node.height/2+p.y-start.y});}
       }
     }
@@ -1328,9 +1286,19 @@ export function GraphSurface(props:GraphSurfaceProps) {
           const expected=worldAt(p);
           return ()=>{const pos=rendered.current.sheet.floating.find(t=>t.id===id)?.position;return !!pos&&Math.abs(pos.x-expected.x)<1&&Math.abs(pos.y-expected.y)<1;};
         }
-        const drop=validDrop(id,worldAt(p));
-        if(!drop||drop.target!==target||drop.side!=="child")throw new Error("Invalid or unsupported drop target");
-        return ()=>rendered.current.topics.get(target)?.children.some(t=>t.id===id)===true;
+        const {drop}=validDrop(id,worldAt(p));
+        if(!drop||drop.target!==target)throw new Error("Invalid or unsupported drop target");
+        if(drop.side==="child")return ()=>rendered.current.topics.get(target)?.children.some(t=>t.id===id)===true;
+        return ()=>{
+          const current=rendered.current.sheet;
+          const anchor=entries(current).find(row=>row.topic.id===target);
+          if(!anchor)return false;
+          const siblings=anchor.parent?.children??current.floating;
+          const moving=siblings[siblings.indexOf(anchor.topic)+(drop.side==="before"?-1:1)];
+          if(moving?.id!==id)return false;
+          const expected=drop.floatingPosition,pos=moving.position;
+          return expected ? !anchor.parent && !!pos && Math.hypot(pos.x-expected.x,pos.y-expected.y)<1 : !!anchor.parent;
+        };
       },
       checkDouble(p){
         const point=worldAt(p),callout=calloutAt(point),node=callout?null:nodeAt(point);

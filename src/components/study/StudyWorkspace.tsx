@@ -1404,10 +1404,9 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
         <div className="study-map" style={mapStyle}>
           <MindMapWorkspace ref={mind} initialMode={view === "outlineOnly" || view === "splitDocAndOutline" ? "outline" : "map"} captureRecordedStudyHost={captureRecordedStudyHost} studyChangePending={studyChangePending} excerptFilter={excerptFilter} studySetId={study.id} onHistoryChanged={onHistoryChanged} onSidePanelRequiredWidthChanged={setMinimumMapWidth} onHasSelectedTopicChanged={setHasSelectedTopic} onPickExcerpt={trigger => openMenu("excerpts", trigger ?? null)}
             getExcerptAnchor={()=>excerptAnchorRef.current} onAnchorChange={updateExcerptAnchor}
-            insertionMode={insertionMode} onTogglePlacement={()=>{
+            insertionMode={insertionMode} onSelectPlacement={mode=>{
               closeMenu();
-              const mode=resolveGlobalInsertionMode(useAexusStore.getState().settings);
-              void changeGlobalInsertionMode(mode==="sibling"?"child":"sibling").catch(report);
+              if(mode!==insertionMode)void changeGlobalInsertionMode(mode).catch(report);
             }} onPickPlacement={(trigger, anchor) => openMenu("placement", trigger, anchor)} placementOpen={menu?.kind==="placement"}
             onOpenTocImport={tocEligibleDocs.length ? () => openTocImportDialog() : undefined} tocImportDocTitle={doc && doc.format !== "media" && doc.format !== "image" ? doc.title : tocEligibleDocs[0]?.title ?? null} onSwapPanes={hasDoc&&hasMap?swap:undefined} onJumpSource={onJump} onSelectionChange={onSelected}/>
         </div>

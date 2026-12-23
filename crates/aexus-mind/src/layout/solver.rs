@@ -6,6 +6,19 @@ use super::topology::Node;
 use crate::model::{Point2D, Sheet, Skeleton};
 use std::collections::HashMap;
 
+fn level_gap(compact: bool) -> f64 {
+    if compact { 32.0 } else { 54.0 }
+}
+
+pub(crate) fn band_gap(mode: Skeleton, compact: bool) -> f64 {
+    let level = level_gap(compact);
+    match mode {
+        Skeleton::Bracket | Skeleton::BracketLeft => level * 0.90,
+        Skeleton::Logic | Skeleton::LogicLeft => level * 1.45,
+        _ => level,
+    }
+}
+
 fn band(
     nodes: &mut [Node<'_>],
     ids: &[usize],
@@ -271,11 +284,8 @@ fn table(
 
 pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
     use Skeleton::*;
-    let (gap, level): (f64, f64) = if sheet.options.compact {
-        (13.0, 32.0)
-    } else {
-        (24.0, 54.0)
-    };
+    let gap: f64 = if sheet.options.compact { 13.0 } else { 24.0 };
+    let level = level_gap(sheet.options.compact);
     let mut reserves: HashMap<&str, (f64, f64)> = HashMap::new();
     for b in &sheet.boundaries {
         if b.fixed_rect().is_some() {
@@ -349,13 +359,7 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
             Right | Left | Logic | LogicLeft | Bracket | BracketLeft => {
                 let bracket = matches!(mode, Bracket | BracketLeft);
                 let logic = matches!(mode, Logic | LogicLeft);
-                let d = if bracket {
-                    level * 0.90
-                } else if logic {
-                    level * 1.45
-                } else {
-                    level
-                };
+                let d = band_gap(mode, sheet.options.compact);
                 let g = if bracket {
                     gap * 0.55
                 } else if logic {

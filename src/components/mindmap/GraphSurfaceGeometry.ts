@@ -134,14 +134,14 @@ export function compareTopicLayers(a:LayoutNode,b:LayoutNode,selected:ReadonlySe
   return priority(a)-priority(b)||a.depth-b.depth;
 }
 
-// Padded buckets cover both the topic outline and its external disclosure button.
+// Include the disclosure badge, quick-add handle and its hit padding.
 export function buildIndex(nodes:LayoutNode[]) {
   const cellSize=200,buckets=new Map<string,LayoutNode[]>(),large:LayoutNode[]=[];
   const byId=new Map<string,LayoutNode>(),ranks=new Map<string,number>();let rank=0;
   for(const node of nodes) {
     byId.set(node.id,node);ranks.set(node.id,rank++);
-    const x1=Math.floor((node.x-32)/cellSize),x2=Math.floor((node.x+node.width+32)/cellSize);
-    const y1=Math.floor((node.y-32)/cellSize),y2=Math.floor((node.y+node.height+32)/cellSize);
+    const x1=Math.floor((node.x-64)/cellSize),x2=Math.floor((node.x+node.width+64)/cellSize);
+    const y1=Math.floor((node.y-64)/cellSize),y2=Math.floor((node.y+node.height+64)/cellSize);
     if (![x1,x2,y1,y2].every(Number.isSafeInteger) || (x2-x1+1)*(y2-y1+1)>100) {large.push(node);continue;}
     for(let y=y1;y<=y2;y++) for(let x=x1;x<=x2;x++) {
       const key=x+","+y, group=buckets.get(key);
@@ -165,6 +165,18 @@ export function buildIndex(nodes:LayoutNode[]) {
     // Restore document order before stable layer sorting or marquee selection.
     return Array.from(hits).sort((a,b)=>ranks.get(a.id)!-ranks.get(b.id)!);
   }
-  return {byId,ranks,inRect,near(p:Point) { const group=buckets.get(Math.floor(p.x/cellSize)+","+Math.floor(p.y/cellSize))??[];
+  return {byId,ranks,inRect,near(p:Point) {
+    if(!Number.isFinite(p.x)||!Number.isFinite(p.y))return [];
+    const group=buckets.get(Math.floor(p.x/cellSize)+","+Math.floor(p.y/cellSize))??[];
     return large.length ? [...large,...group] : group; }};
+}
+
+export function hitTopic(shown:ReturnType<typeof buildIndex>, at:Point, selected:ReadonlySet<string>, hover:string|null){
+  let found:LayoutNode|undefined;
+  for(const node of shown.near(at)){
+    if(!contains(node,at))continue;
+    const order=found?compareTopicLayers(node,found,selected,hover):1;
+    if(!found||order>0||order===0&&(shown.ranks.get(node.id)??0)>=(shown.ranks.get(found.id)??0))found=node;
+  }
+  return found;
 }

@@ -143,7 +143,7 @@ export function moveTopic(sheet:Sheet, id:string, target:string) {
   return true;
 }
 
-export function reorderTopic(sheet:Sheet,id:string,anchor:string,placement:"before"|"after") {
+export function reorderTopic(sheet:Sheet,id:string,anchor:string,placement:"before"|"after",floatingPosition?:{x:number;y:number}):boolean {
   const all=entries(sheet),lookup=new Map(all.map(r=>[r.topic.id,r]));
   const moving=lookup.get(id), target=lookup.get(anchor);
   if(!moving||!target||id===sheet.root.id||id===anchor||anchor===sheet.root.id)return false;
@@ -151,10 +151,14 @@ export function reorderTopic(sheet:Sheet,id:string,anchor:string,placement:"befo
   const from=moving.parent?.children??sheet.floating;
   const dest=target.parent?.children??sheet.floating;
   const at=from.indexOf(moving.topic), anchorAt=dest.indexOf(target.topic);
-  if(at<0||anchorAt<0||from===dest&&at===anchorAt+(placement==="before"?-1:1))return false;
+  const positioned=Number.isFinite(floatingPosition?.x)&&Number.isFinite(floatingPosition?.y);
+  if(at<0||anchorAt<0)return false;
+  if((target.parent||!positioned)&&from===dest&&at===anchorAt+(placement==="before"?-1:1))return false;
   from.splice(at,1);
   dest.splice(dest.indexOf(target.topic)+(placement==="after"?1:0),0,moving.topic);
-  if(target.parent)moving.topic.position=null;
+  const pos=target.topic.position;
+  moving.topic.position=target.parent ? null : positioned ? floatingPosition! :
+    pos&&Number.isFinite(pos.x)&&Number.isFinite(pos.y) ? {x:pos.x,y:pos.y+(placement==="before"?-64:64)} : null;
   reconcileTaskRollups(sheet);
   return true;
 }

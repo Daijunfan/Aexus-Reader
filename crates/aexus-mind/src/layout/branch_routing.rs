@@ -1,6 +1,6 @@
 //! Parent-child connectors and table outlines share the same resolved geometry.
 
-use super::geometry::Rect;
+use super::geometry::{curve_point, Rect};
 use super::topology::Node;
 use super::{LayoutEdge, LayoutNode};
 use crate::model::{Point2D, Sheet, Skeleton};
@@ -16,12 +16,53 @@ fn frame_points(cell: Rect) -> Vec<Point2D> {
     ]
 }
 
+fn horizontal(
+    mode: Skeleton,
+    child: &Node<'_>,
+    a: Rect,
+    b: Rect,
+    compact: bool,
+) -> (&'static str, Vec<Point2D>) {
+    use Skeleton::*;
+    let right = child.side >= 0;
+    let dir = if right { 1. } else { -1. };
+    let p = Point2D::new(if right { a.right } else { a.left }, a.mid_y());
+    let q = Point2D::new(if right { b.left } else { b.right }, b.mid_y());
+    let env = child.envelope.offset(child.center);
+    let near = if right { env.left } else { env.right };
+    let mut gap = (near - p.x) * dir;
+    let kind = match mode {
+        Bracket | BracketLeft => "brace",
+        Logic | LogicLeft => "ortho",
+        _ => "bezier",
+    };
+    // Aligned siblings share the clearance of the widest overhang in their band.
+    if matches!(mode, Logic | LogicLeft | Bracket | BracketLeft) {
+        gap = gap.min(super::band_gap(mode, compact));
+    }
+    let bend = gap > 0. && (q.x - p.x) * dir > gap + 1.;
+    let end = if bend { p.x + dir * gap } else { q.x };
+    let m = (p.x + end) * 0.5;
+    let c1 = Point2D::new(m, p.y);
+    let c2 = Point2D::new(m, q.y);
+    if !bend || kind == "ortho" || p.y == q.y {
+        return (kind, vec![p, c1, c2, q]);
+    }
+    // A single cubic ending at q would still turn inside the subtree. Sample
+    // the turn at the canvas taper resolution, then enter on a flat tangent.
+    let curve = [p, c1, c2, Point2D::new(end, q.y)];
+    const STEPS: usize = 24;
+    let mut points = Vec::with_capacity(STEPS + 2);
+    points.extend((0..=STEPS).map(|i| curve_point(&curve, i as f64 / STEPS as f64)));
+    points.push(q);
+    (kind, points)
+}
+
 pub(super) fn edge(parent: &Node<'_>, child: &Node<'_>, paint: &LayoutNode, sheet: &Sheet) -> LayoutEdge {
     use Skeleton::*;
     let a = parent.frame.offset(parent.center);
     let b = child.frame.offset(child.center);
     let mode = parent.mode;
-    let right = child.side >= 0;
     let point = Point2D::new;
     let (kind, points) = match mode {
         Matrix | MatrixColumn | TreeTable | TreeTableVertical => {
@@ -98,17 +139,7 @@ pub(super) fn edge(parent: &Node<'_>, child: &Node<'_>, paint: &LayoutNode, shee
                 ],
             )
         }
-        _ => {
-            let p = point(if right { a.right } else { a.left }, a.mid_y());
-            let q = point(if right { b.left } else { b.right }, b.mid_y());
-            let m = (p.x + q.x) * 0.5;
-            let kind = match mode {
-                Bracket | BracketLeft => "brace",
-                Logic | LogicLeft => "ortho",
-                _ => "bezier",
-            };
-            (kind, vec![p, point(m, p.y), point(m, q.y), q])
-        }
+        _ => horizontal(mode, child, a, b, sheet.options.compact),
     };
     let style = &child.topic.style;
     LayoutEdge {
@@ -145,4 +176,86 @@ pub(super) fn table_frame(
         dash: "solid".into(),
         tapered: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{compute_sheet_layout, structure_geometry, Topic};
+
+    fn branch(mode: Skeleton) -> Topic {
+        let mut first = Topic::new("Data");
+        if matches!(mode, Skeleton::Organization | Skeleton::OrganizationUp) {
+            for title in ["Review", "Notes", "Books", "Library", "Office", "North", "Region"] {
+                first = Topic::with_children(title, vec![first]);
+            }
+            first.skeleton = Some(Skeleton::Tree);
+        }
+        let mut head = Topic::with_children("Team", vec![first, Topic::new("Models"), Topic::new("Metrics")]);
+        head.skeleton = Some(mode);
+        head
+    }
+
+    fn assert_clear(sheet: &Sheet) {
+        let layout = compute_sheet_layout(sheet, false);
+        let scene = structure_geometry::compute(&layout, sheet.options.compact);
+        let mut obstacles: Vec<_> = layout.nodes.iter().filter(|n| n.depth >= 2)
+            .map(|n| Rect { left: n.x, top: n.y, right: n.x + n.width, bottom: n.y + n.height })
+            .collect();
+        obstacles.extend(scene.decorations.iter().filter(|d| d.kind == "matrixCell")
+            .filter_map(|d| d.rect.map(Rect::from)));
+
+        let check = |path: &[Point2D]| {
+            for pair in path.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                for r in &obstacles {
+                    assert!(a.x.max(b.x) < r.left || a.x.min(b.x) > r.right
+                        || a.y.max(b.y) < r.top || a.y.min(b.y) > r.bottom,
+                        "{:?} -> {}: {a:?}..{b:?} crosses {r:?}", sheet.skeleton, sheet.title);
+                }
+            }
+        };
+        for edge in layout.edges.iter().filter(|e| e.from_id == sheet.root.id) {
+            match edge.points.as_slice() {
+                [a, b, c, d] if edge.kind != "ortho" => {
+                    let curve: [_; 97] = std::array::from_fn(|i|
+                        curve_point(&[*a, *b, *c, *d], i as f64 / 96.));
+                    check(&curve);
+                }
+                points => check(points),
+            }
+        }
+        for d in scene.decorations.iter().filter(|d| d.owner == sheet.root.id) {
+            check(&d.points);
+        }
+        for e in scene.connections.iter().filter(|e| e.parent == sheet.root.id && e.is_structural) {
+            check(&e.points);
+        }
+    }
+
+    #[test]
+    fn horizontal_branches_clear_nested_labels_and_cells() {
+        use Skeleton::*;
+        for mode in [Mindmap, Clockwise, Counterclockwise, Right, Left, Logic, LogicLeft, Bracket, BracketLeft] {
+            for nested in [Organization, OrganizationUp, Matrix, TreeTableVertical] {
+                let children = (0..4).map(|_| branch(nested)).collect();
+                let mut sheet = Sheet::new(nested.as_key(), Topic::with_children("Central Topic", children));
+                sheet.skeleton = mode;
+                for compact in [false, true] {
+                    sheet.options.compact = compact;
+                    assert_clear(&sheet);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_radial_branches_turn_before_entering_their_subtrees() {
+        use Skeleton::*;
+        let children = [Organization, FishboneRight, TimelineHorizontal, Matrix]
+            .into_iter().map(branch).collect();
+        let mut sheet = Sheet::new("Mixed", Topic::with_children("Central Topic", children));
+        sheet.options.auto_balance = false;
+        assert_clear(&sheet);
+    }
 }
