@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState, type ReactNode, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type MouseEvent } from "react";
 import { ChevronDown, ChevronRight, HardDrive, Hash, History, MoreHorizontal, Plus, Settings, Trash2 } from "lucide-react";
 import { LibraryGlyph } from "./LibraryGlyph";
 import { useText } from "../../store/i18n";
 import { useAexusFields, useAexusStore, type AppRoute } from "../../store/useAexusStore";
 import type { CategoryFolder, LibraryCategory } from "../../types/aexus";
 export type LibSection = Extract<AppRoute,{kind:"library"}>["section"];
+const documentType = "application/x-aexus-document";
 
 export function libraryCategories(categories:LibraryCategory[],counts:Record<string,number>) {
   const names = new Set([...Object.keys(counts),...categories.map(category=>category.name)]);
@@ -85,14 +86,58 @@ export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle
     return groups;
   }, [folders]);
   const { counts, tags, children } = categories;
+  const hover = useRef<HTMLElement | null>(null);
+  const clearHover = useCallback(() => {
+    hover.current?.classList.remove("al-drop-target");
+    hover.current = null;
+  }, []);
+  useEffect(() => {
+    // dragend fires on the source card, outside the sidebar, including on Escape.
+    window.addEventListener("dragend", clearHover, true);
+    return () => window.removeEventListener("dragend", clearHover, true);
+  }, [clearHover]);
+  function dropTarget(accept: (id: string) => void): HTMLAttributes<HTMLElement> {
+    return {
+      onDragOver(e) {
+        if (!e.dataTransfer.types.includes(documentType)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (hover.current === e.currentTarget) return;
+        clearHover();
+        hover.current = e.currentTarget;
+        e.currentTarget.classList.add("al-drop-target");
+      },
+      onDragLeave(e) {
+        if (!hover.current) return;
+        e.stopPropagation();
+        if (hover.current !== e.currentTarget) return;
+        const next = e.relatedTarget;
+        const selector = e.currentTarget.hasAttribute("data-library-folder") ? "[data-library-folder]" : ".al-nav-row";
+        if (!(next instanceof Element) || next.closest(selector) !== e.currentTarget) clearHover();
+      },
+      onDrop(e) {
+        clearHover();
+        const id = e.dataTransfer.getData(documentType);
+        if (!id) return;
+        e.preventDefault();
+        e.stopPropagation();
+        accept(id);
+      },
+    };
+  }
+  const rootDrop = dropTarget(id => onMove(id, null));
+  const rowDrops: Record<string, HTMLAttributes<HTMLElement> | undefined> = {
+    "reader.sidebar.row.studysets": rootDrop,
+    "reader.sidebar.row.documents": rootDrop,
+    "reader.sidebar.row.trash": onTrash && dropTarget(onTrash),
+  };
   const row = (title:string, icon:ReactNode, action:()=>void, active=false, depth=0, count?:number, controlId?:string, context?:(event:MouseEvent<HTMLElement>)=>void, indent=depth ? 32+(depth-1)*14 : 20, recentID?:string) =>
-    <button type="button" key={recentID ? "recent:" + recentID : controlId ?? "tag:" + title} data-recent-study={recentID} data-control-id={controlId} className={"al-nav-row" + (active ? " al-active" : "")} aria-current={active ? "page" : undefined} style={{paddingLeft:indent}} onClick={action} onContextMenu={context}><span>{icon}</span><b>{title}</b>{count !== undefined && <small>{count}</small>}</button>;
+    <button type="button" key={recentID ? "recent:" + recentID : controlId ?? "tag:" + title} data-recent-study={recentID} data-control-id={controlId} {...rowDrops[controlId ?? ""]} className={"al-nav-row" + (active ? " al-active" : "")} aria-current={active ? "page" : undefined} style={{paddingLeft:indent}} onClick={action} onContextMenu={context}><span>{icon}</span><b>{title}</b>{count !== undefined && <small>{count}</small>}</button>;
   function folderRows(parent: string | null, ancestors: Set<string>): ReactNode {
     return (byParent.get(parent) ?? []).filter(f => !ancestors.has(f.id)).map(f => {
       const hasChildren = byParent.has(f.id);
       const expanded = !closed.includes(f.id);
-      return <div key={f.id} data-library-folder={f.id} onDragOver={e => { if (e.dataTransfer.types.includes("application/x-aexus-document")) e.preventDefault(); }}
-        onDrop={e => { const id=e.dataTransfer.getData("application/x-aexus-document"); if(id){e.preventDefault(); e.stopPropagation(); onMove(id,f.id);} }}
+      return <div key={f.id} data-library-folder={f.id} {...dropTarget(id => onMove(id, f.id))}
         onContextMenu={e => { e.preventDefault(); e.stopPropagation(); folderMenu(f.id,new DOMRect(e.clientX,e.clientY,0,0)); }}>
         <div className="al-folder-row" style={{paddingLeft:14 + ancestors.size*14}}>{hasChildren && <button className="al-icon" aria-label={f.name} aria-expanded={expanded} onClick={() => setClosed(expanded ? [...closed,f.id] : closed.filter(id => id !== f.id))}>{expanded ? <ChevronDown/> : <ChevronRight/>}</button>}
         <button className={"al-nav-row" + (section === folderSection && !activeTag && activeFolderId === f.id ? " al-active" : "")} onClick={() => nav(folderSection,f.id)}><span><LibraryGlyph name="folder" size={15}/></span><b>{f.name}</b></button></div>
@@ -115,17 +160,13 @@ export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle
     {platform === "macos" && <div className="al-safe" data-tauri-drag-region/>}
     <div className="al-nav-head" data-tauri-drag-region><button className="al-icon" data-control-id="reader.sidebar.toggle" aria-controls="library-sidebar" aria-expanded={true} aria-label={t("收起边栏","Hide sidebar")} onClick={toggle}><LibraryGlyph name="sidebar" size={19}/></button><button className="al-icon" data-control-id="reader.sidebar.libraryMenu" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={t("书库菜单","Library menu")} onClick={e => showMenu(e.currentTarget.getBoundingClientRect(), e.currentTarget)}><LibraryGlyph name="menu" size={18}/></button></div>
     <nav aria-label={t("资料库","Library")}><h2>{t("学习集","Study sets")}</h2>
-      <div onDragOver={e=>{if(e.dataTransfer.types.includes("application/x-aexus-document"))e.preventDefault();}} onDrop={e=>{const id=e.dataTransfer.getData("application/x-aexus-document");if(id){e.preventDefault();onMove(id,null);}}}>
-        {row(t("学习集库","Study set library"),<LibraryGlyph name="study"/>,() => nav("studySets"),section === "studySets" && rootActive,0,undefined,"reader.sidebar.row.studysets")}
-      </div>
+      {row(t("学习集库","Study set library"),<LibraryGlyph name="study"/>,() => nav("studySets"),section === "studySets" && rootActive,0,undefined,"reader.sidebar.row.studysets")}
       {recent.length > 0 && <><div className={"al-nav-section al-recent-head" + (recentSelected ? " al-active" : "")}>
         <button className="al-icon" aria-label={t("展开或收起最近","Toggle recent")} aria-expanded={!fold.recent} onClick={() => setFold({...fold, recent: !fold.recent})}>{fold.recent ? <ChevronRight size={13}/> : <ChevronDown size={13}/>}</button>
         <button className="al-disclosure al-recent-link" aria-current={recentSelected ? "page" : undefined} data-control-id="reader.sidebar.row.recent" onClick={onSelectRecent}>{t("最近","Recent")}</button>
       </div>{!fold.recent && recent.map(s => row(s.title,<LibraryGlyph name="study" size={15}/>,() => onOpenStudy ? onOpenStudy(s.id) : setRoute({kind:"study",studySetId:s.id}),false,1,undefined,undefined,undefined,32,s.id))}</>}
       <h2>{t("文档","Documents")}</h2>
-      <div onDragOver={e=>{if(e.dataTransfer.types.includes("application/x-aexus-document"))e.preventDefault();}} onDrop={e=>{const id=e.dataTransfer.getData("application/x-aexus-document");if(id){e.preventDefault();onMove(id,null);}}}>
-        {row(t("分类","Categories"),<LibraryGlyph name="document"/>,() => nav("documents"),section === "documents" && rootActive,0,undefined,"reader.sidebar.row.documents")}
-      </div>
+      {row(t("分类","Categories"),<LibraryGlyph name="document"/>,() => nav("documents"),section === "documents" && rootActive,0,undefined,"reader.sidebar.row.documents")}
       <div className="al-nav-section al-folder-head">{disclosure("folders",t("文件夹","Folders"))}
         <button className="al-icon" data-control-id="reader.sidebar.folder.createButton" aria-label={t("新建文件夹","New folder")} onClick={()=>{expandFolders();newFolder();}}><Plus size={14}/></button>
         <button className="al-icon" aria-label={t("文件夹操作","Folder actions")} aria-haspopup="menu" onClick={e=>folderActions(e.currentTarget.getBoundingClientRect(), expandFolders, e.currentTarget)}><MoreHorizontal size={14}/></button>
@@ -142,9 +183,7 @@ export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle
         event.preventDefault();categoryMenu(name,new DOMRect(event.clientX,event.clientY,0,0));
       },20+Math.min(depth,12)*12))}</>}
     </nav>
-    <div className="al-sidebar-footer"
-      onDragOver={e=>{if(e.dataTransfer.types.includes("application/x-aexus-document"))e.preventDefault();}}
-      onDrop={e=>{const id=e.dataTransfer.getData("application/x-aexus-document");if(id && onTrash){e.preventDefault();onTrash(id);}}}>
+    <div className="al-sidebar-footer">
       {(trash > 0 || section === "trash") && row(t("回收站","Trash"),<Trash2/>,() => nav("trash"),section === "trash",0,trash,"reader.sidebar.row.trash")}
       {onOpenSettings && <button type="button" data-control-id="reader.sidebar.settings" className={"al-nav-row al-sidebar-settings-btn" + (settingsOpen ? " al-active" : "")} aria-haspopup="dialog" aria-expanded={!!settingsOpen} style={{paddingLeft:20}} onClick={onOpenSettings}><span><Settings size={16}/></span><b>{t("设置","Settings")}</b></button>}
     </div>
