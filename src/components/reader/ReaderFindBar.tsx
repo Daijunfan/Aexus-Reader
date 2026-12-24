@@ -254,8 +254,12 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
     const schedule=()=>{if(!frame&&paintStateRef.current.query)frame=requestAnimationFrame(paint);};
     repaintRef.current=paint;
     const changes=new MutationObserver(records=>{
-      let dirty=false;
+      let dirty=false,layout=false;
       for(const record of records) {
+        if(record.type==="attributes"){
+          if(record.target instanceof Element&&record.target.matches(".ar-reader-article"))layout=true;
+          continue;
+        }
         if(record.type!=="characterData" && Array.from([...record.addedNodes,...record.removedNodes]).every(node=>node instanceof Element&&node.classList.contains("ar-find-highlights"))) continue;
         dirty=true;
         const host=record.target instanceof Element ? record.target : record.target.parentElement;
@@ -266,9 +270,10 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
           for(const child of host?.querySelectorAll<HTMLElement>(".ar-pdf-text,.ar-reader-article")??[]) textCacheRef.current.delete(child);
         }
       }
-      if(dirty) schedule();
+      if(layout&&paintStateRef.current.query){cancelAnimationFrame(frame);paint();}
+      else if(dirty) schedule();
     });
-    changes.observe(viewport,{childList:true,subtree:true,characterData:true});
+    changes.observe(viewport,{childList:true,subtree:true,characterData:true,attributeFilter:["style"]});
     const resize=new ResizeObserver(schedule);resize.observe(viewport);
     viewport.addEventListener("load",schedule,true);paint();
     return()=>{repaintRef.current=()=>{};changes.disconnect();resize.disconnect();viewport.removeEventListener("load",schedule,true);cancelAnimationFrame(frame);clear();};

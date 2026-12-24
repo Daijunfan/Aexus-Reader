@@ -1,10 +1,16 @@
 import { flushSync } from "react-dom";
 import { useAexusStore } from "../../store/useAexusStore";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
+import { hasInputFocus } from "../../store/desktopCommands";
+import { graphHasFocus } from "../../store/menuContext";
+import { captureReflowAnchor, restoreReflowAnchor } from "./readerReflowAnchor";
 import { beginZoomHold } from "./readerContinuousViewport";
 import { readReaderFoldViewport, type ReaderFoldRect } from "./readerFoldViewport";
 
 interface WheelHost {
+  mode: "raster" | "reflow";
+  primary: boolean;
+  page(): number;
   available(): boolean;
   scale(): number | null;
   clamp(value: number): number;
@@ -19,13 +25,22 @@ const SETTLE_MS = 100;
 const LOG_SCALE_PER_PIXEL = .0045;
 const PIXELS_PER_LINE = 6;
 const controls = 'input,textarea,select,[role="textbox"],[contenteditable]:not([contenteditable=false])';
-const covers = 'dialog[open],[aria-modal=true],[role=menu],.ar-reader-pop:not(.ar-pen-box),.ar-pen-panel,.study-popup,.study-card-popover';
+const covers = 'dialog[open],[aria-modal=true],[role=menu],.ar-reader-pop:not(.ar-pen-box,.ar-excerpt-hud),.ar-pen-panel,.study-popup,.study-card-popover';
 const contains = (rect: ReaderFoldRect,x: number,y: number) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 
-function capture(port: HTMLElement, x: number, y: number, center: boolean) {
+function capture(port: HTMLElement, owner: WheelHost, x: number, y: number, center: boolean) {
+  if (owner.mode === "reflow") {
+    const spread = !!port.querySelector(".ar-epub-spread");
+    const anchor = captureReflowAnchor(port, owner.page(), center ? { spread } : { clientX:x, clientY:y, spread });
+    if (!anchor) return;
+    const node = anchor.marker instanceof Range ? anchor.marker.startContainer : anchor.marker;
+    return { mode: owner.mode, valid: () => port.contains(node) && spread === !!port.querySelector(".ar-epub-spread"),
+      correct: () => restoreReflowAnchor(port, anchor) };
+  }
   const view = readReaderFoldViewport(port);
   if (!center && view.blocked.some(rect => contains(rect,x,y))) return;
-  const source = view.windows.find(window => contains(window.visible,x,y)) ??
+  const image = port.closest('[data-reader-format="image"]') && port.querySelector<HTMLElement>(".ar-reader-page");
+  const source = image ? { element:image, full:image.getBoundingClientRect(), pageIndex:owner.page() } : view.windows.find(window => contains(window.visible,x,y)) ??
     (center ? view.windows.find(window => window.visible.top <= y && y <= window.visible.bottom) ?? view.windows[0] : undefined);
   const paper = source?.element, stack = paper?.closest<HTMLElement>(".ar-page-stack");
   const sheet = paper?.closest<HTMLElement>("[data-reader-sheet]");
@@ -35,7 +50,7 @@ function capture(port: HTMLElement, x: number, y: number, center: boolean) {
   if (!(width > 0)) return;
   const u = (x-source.full.left)/source.full.width, v = (y-source.full.top)/source.full.height;
   return {
-    stack, width,
+    mode: owner.mode, stack, width,
     valid: () => paper.isConnected && port.contains(stack) && stack.contains(sheet) && sheet.contains(paper) &&
       stack.className === layout && sheet.dataset.readerSourceCrop === crop && paper.dataset.pageIndex === String(page) &&
       !paper.dataset.tileError && !port.dataset.pdfTransition && paper.getClientRects().length > 0,
@@ -62,7 +77,7 @@ export function installReaderWheelZoom(port: HTMLElement, owner: WheelHost) {
   let disposed = false, composing = false, generation = 0;
   function visible() {
     return !disposed && port.isConnected && port.clientWidth > 0 && port.clientHeight > 0 &&
-      !document.hidden && !port.closest('[inert],[hidden],[data-reader-pending-edit=true]') && owner.available();
+      !document.hidden && !port.closest('[inert],[hidden],[data-reader-unsaved=true]') && owner.available();
   }
   function clear(restore = false) {
     const entry = preview;
@@ -70,7 +85,7 @@ export function installReaderWheelZoom(port: HTMLElement, owner: WheelHost) {
     cancelAnimationFrame(frame); frame = 0;
     clearTimeout(timer); timer = 0;
     if (!entry) return;
-    entry.anchor.stack.style.removeProperty("--ar-wheel-width");
+    if (entry.anchor.mode === "raster") entry.anchor.stack.style.removeProperty("--ar-wheel-width");
     delete port.dataset.readerWheelZoom;
     port.dispatchEvent(new Event("aexus-zoom-settled"));
     if (restore && !disposed && entry.anchor.valid()) entry.anchor.correct();
@@ -83,7 +98,7 @@ export function installReaderWheelZoom(port: HTMLElement, owner: WheelHost) {
   function begin(x: number, y: number, center=false) {
     if (preview && !preview.anchor.valid()) cancel();
     if (!preview) {
-      const anchor = capture(port,x,y,center), initial = owner.scale();
+      const anchor = capture(port,owner,x,y,center), initial = owner.scale();
       if (!anchor || initial === null || !Number.isFinite(initial) || initial <= 0) return;
       preview = {anchor, initial, requested:initial, release:beginZoomHold(port)};
       port.dataset.readerWheelZoom = "preview";
@@ -103,7 +118,8 @@ export function installReaderWheelZoom(port: HTMLElement, owner: WheelHost) {
       frame = requestAnimationFrame(draw);
     }
     const {anchor, requested, initial} = preview;
-    anchor.stack.style.setProperty("--ar-wheel-width", anchor.width*requested/initial+"px");
+    if (anchor.mode === "reflow") flushSync(() => owner.apply(requested));
+    else anchor.stack.style.setProperty("--ar-wheel-width", anchor.width*requested/initial+"px");
     anchor.correct();
   }
   function settle() {
@@ -113,9 +129,9 @@ export function installReaderWheelZoom(port: HTMLElement, owner: WheelHost) {
     const requested = animation?.target ?? preview.requested;
     const owns = () => generation === token && visible();
     // Remove the preview width before deriving the new fit multiplier from the committed layout.
-    anchor.stack.style.removeProperty("--ar-wheel-width");
+    if (anchor.mode === "raster") anchor.stack.style.removeProperty("--ar-wheel-width");
     try {
-      flushSync(() => owner.apply(requested, animation?.fit));
+      if (anchor.mode === "raster" || owner.scale() !== requested) flushSync(() => owner.apply(requested, animation?.fit));
       if (!owns() || !anchor.valid()) return;
       anchor.correct();
       if (animation?.fit) return;
@@ -154,18 +170,17 @@ export function installReaderWheelZoom(port: HTMLElement, owner: WheelHost) {
   function key(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || event.altKey ||
         !hasPrimaryModifier(event, useAexusStore.getState().platform) || !visible()) return;
-    const target = event.target;
-    if (!(target instanceof Element) || target.closest(controls) || document.activeElement?.closest(controls) ||
-        target.closest('dialog[open],[role="dialog"],[aria-modal="true"]')) return;
-    const isFit = (event.key === "0" || event.code === "Digit0") && event.shiftKey;
-    const isZoomKey = ["+", "=", "-", "_", "9"].includes(event.key) || isFit;
-    if (!isZoomKey) return;
+    const reset = event.key === "0" || event.code === "Digit0";
+    if (!reset && !["+", "=", "-", "_", "9"].includes(event.key)) return;
+    const target = event.target instanceof Element ? event.target : document.activeElement;
+    if (graphHasFocus(target) || hasInputFocus(target) || hasInputFocus() || target?.closest('[role="dialog"]')) return;
+    const isFit = reset && event.shiftKey && !!port.closest('[data-reader-format="pdf"]');
     const bounds = port.getBoundingClientRect();
     const entry = begin(bounds.left+port.clientWidth/2, bounds.top+port.clientHeight/2, true);
     if (!entry) return;
     event.preventDefault();
     const base = entry.animation?.target ?? entry.requested;
-    const targetScale = isFit ? entry.initial/owner.multiplier() : event.key === "9" ? 1 :
+    const targetScale = isFit ? entry.initial/owner.multiplier() : reset || event.key === "9" ? 1 :
       owner.clamp(event.key === "+" || event.key === "=" ? base*1.2 : base/1.2);
     entry.animation = { start: performance.now(), from: entry.requested, target: targetScale, fit: isFit };
     clearTimeout(timer);
@@ -176,8 +191,7 @@ export function installReaderWheelZoom(port: HTMLElement, owner: WheelHost) {
   function endComposition() { composing = false; }
   function onVisibility() { if (document.hidden) cancel(); }
   function interrupt() { if (preview) settle(); }
-  const keyScope = port.closest<HTMLElement>(".ar-reader") ?? port;
-  keyScope.addEventListener("keydown",key);
+  if (owner.primary) window.addEventListener("keydown",key);
   port.addEventListener("wheel",wheel,{passive:false});
   port.addEventListener("pointerdown",interrupt,true);
   document.addEventListener("compositionstart",startComposition,true);
@@ -190,7 +204,7 @@ export function installReaderWheelZoom(port: HTMLElement, owner: WheelHost) {
     dispose() {
       disposed = true;
       cancel();
-      keyScope.removeEventListener("keydown",key);
+      if (owner.primary) window.removeEventListener("keydown",key);
       port.removeEventListener("wheel",wheel);
       port.removeEventListener("pointerdown",interrupt,true);
       document.removeEventListener("compositionstart",startComposition,true);

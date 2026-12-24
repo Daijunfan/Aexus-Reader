@@ -24,6 +24,13 @@ function visible(selector: string): boolean {
   return Array.from(document.querySelectorAll<HTMLElement>(selector)).some(visibleElement);
 }
 
+const graph = ".gs-surface,[data-graph-surface]";
+export function graphHasFocus(target?: Element | null) {
+  return Boolean(target?.closest(graph) || document.activeElement?.closest(graph));
+}
+export function hasZoomableDocument() {
+  return visible('.ar-reader:not([data-reader-format="media"],[data-reader-role="reference"]) .ar-reader-body');
+}
 export function menuFocusContext() {
   const surfaces = Array.from(document.querySelectorAll<HTMLElement>(modal)).filter(visibleElement);
   const state = useAexusStore.getState();
@@ -80,7 +87,7 @@ export function useNativeMenuContext(ready: boolean) {
     let retry: number | undefined;
     let busy = false;
     let dirty = false;
-    const tracked = ".mm-workspace,.ar-reader,.ar-reader-body,.study-shell,.rv-workspace,.al-library,"+modal;
+    const tracked = ".mm-workspace,.ar-reader,.ar-reader-body,.study-shell,.rv-workspace,.al-library,"+graph+","+modal;
     let contextNodes:Element[] = [];
 
     async function update() {
@@ -90,11 +97,15 @@ export function useNativeMenuContext(ready: boolean) {
       const state = useAexusStore.getState();
       const study = state.route.kind === "study" ? document.querySelector<HTMLElement>(".study-shell") : null;
       const split = study?.dataset.splitOrientation as SplitOrientation | undefined;
+      const hasGraphSurface = visible(graph);
       const context: MenuContext = {
         route: state.route.kind,
         theme: state.theme,
         preserveImageColors: state.settings["reader.preserve-image-colors"] !== "false",
         hasMap: (state.route.kind === "study" || state.route.kind === "workbook") && visible(".mm-workspace"),
+        hasGraphSurface,
+        hasZoomableDocument: hasZoomableDocument(),
+        mapFocused: hasGraphSurface && (graphHasFocus() || state.route.kind === "workbook" || study?.dataset.studyView === "mindMapOnly"),
         hasDocument: visible(".ar-reader-body"),
         ...menuFocusContext(),
         hasSelectedTopic: study?.dataset.hasSelectedTopic === "true",
@@ -164,7 +175,7 @@ export function useNativeMenuContext(ready: boolean) {
     });
     observer.observe(document.body, {
       subtree: true, childList: true, attributes: true,
-      attributeFilter: ["open", "role", "hidden", "inert", "aria-modal", "aria-hidden", "style", "class", "data-can-undo-rating", "data-split-orientation", "data-has-selected-topic", "data-menu-study-id", "data-study-set-id", "data-review-deck-id", "data-history-owner", "data-undo-title", "data-redo-title"],
+      attributeFilter: ["open", "role", "hidden", "inert", "aria-modal", "aria-hidden", "style", "class", "data-can-undo-rating", "data-split-orientation", "data-study-view", "data-reader-format", "data-reader-role", "data-has-selected-topic", "data-menu-study-id", "data-study-set-id", "data-review-deck-id", "data-history-owner", "data-undo-title", "data-redo-title"],
     });
     document.addEventListener("focusin", schedule);
     document.addEventListener("focusout", schedule);

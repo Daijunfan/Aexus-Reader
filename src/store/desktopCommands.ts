@@ -187,6 +187,7 @@ export async function desktopCommand(id: string) {
 // macOS Cmd+/ uses WK editor handling followed by the native menu fallback.
 const sharedAccelerators = new Set([
   "theme.cycle", "file.new_study", "file.new_folder", "file.import_docs", "file.import_pkg",
+  "view.zoom_in", "view.zoom_out", "view.zoom_reset",
   "view.toggle_sidebar", "search.omni", "search.advanced",
   "study.toggle_card_inspector", "review.sync_current", "review.undo_rating", "edit.undo", "edit.redo",
 ]);

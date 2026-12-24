@@ -17,8 +17,8 @@ import { splitClozes } from "../common/clozeText";
 import { cardBodyMarkup, CardImage } from "../study/StudyCardSources";
 import { ReaderThumbnailSlot } from "./ReaderThumbnailImage";
 
-export function ReaderNavigator({doc,toc,tocBusy,tocScope,tocEditing,tocChapters,tocImport,onOpenTocDialog,foldControls,page,tab,setTab,excerpts,ink,inkLayers,notes,go,pick,removeExcerpt,openCard,toggleBookmark,locateInk,reorganize,layers,editNote,removeFold,addFold,onExpandOrganizer,onDirtyChange,onDirtyBookmarkPage,standalone=false}:
-{doc:AexusDocument;tab:number;setTab:(n:number)=>void;toc:ReaderTocState;tocBusy:boolean;tocScope:string;tocEditing:ReaderTocEditing;tocChapters:ReaderTocChapterActions;tocImport?:ReaderTocImport;onOpenTocDialog?:()=>void;foldControls?:ReactNode;page:number;excerpts:Excerpt[];ink:PageAnnotation[];inkLayers?:ReaderInkLayerState|null;notes:PdfExtendedNote[];
+export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditing,tocChapters,tocImport,onOpenTocDialog,foldControls,page,tab,setTab,excerpts,ink,inkLayers,notes,go,pick,removeExcerpt,openCard,toggleBookmark,locateInk,reorganize,layers,editNote,removeFold,addFold,onExpandOrganizer,onDirtyChange,onDirtyBookmarkPage,standalone=false}:
+{doc:AexusDocument;tab:number;setTab:(n:number)=>void;toc:ReaderTocState;tocBusy:boolean;tocScope:string;collapseScope:string;tocEditing:ReaderTocEditing;tocChapters:ReaderTocChapterActions;tocImport?:ReaderTocImport;onOpenTocDialog?:()=>void;foldControls?:ReactNode;page:number;excerpts:Excerpt[];ink:PageAnnotation[];inkLayers?:ReaderInkLayerState|null;notes:PdfExtendedNote[];
  go:(page:number)=>void;pick:(ex:Excerpt)=>void;removeExcerpt:(ex:Excerpt)=>void;openCard:(ex:Excerpt)=>void;toggleBookmark:(page?:number)=>void;locateInk:(annotation:PageAnnotation)=>void;reorganize:(page:number)=>void;layers:ReactNode;standalone?:boolean;onExpandOrganizer?:()=>void;onDirtyChange?:(dirty:boolean)=>void;onDirtyBookmarkPage?:(page:number|null)=>void;
  editNote:(n:PdfExtendedNote)=>void;removeFold:(id:string)=>void;addFold:()=>void}){
   const t=useText(),identity=useId(),[query,setQuery]=useState(""),[colorFilter,setColorFilter]=useState<number|null>(null);
@@ -71,7 +71,7 @@ export function ReaderNavigator({doc,toc,tocBusy,tocScope,tocEditing,tocChapters
         title={t("展开页面查找器并多选重组","Expand page finder to organize multiple pages")} aria-label={t("展开页面查找器并多选重组","Expand page finder to organize multiple pages")}
         onClick={onExpandOrganizer}><Maximize2 size={12} strokeWidth={2.25} style={{transform:"scaleX(-1)"}}/></button>}
     </div>
-    {tab===0?<ReaderTocEditor key={tocScope} scopeKey={tocScope} panelID={panelID} labelledBy={labelledBy} doc={doc} toc={toc} page={page} excerpts={excerpts}
+    {tab===0?<ReaderTocEditor key={collapseScope} scopeKey={tocScope} collapseScope={collapseScope} panelID={panelID} labelledBy={labelledBy} doc={doc} toc={toc} page={page} excerpts={excerpts}
       standalone={standalone} busy={tocBusy} error={tocEditing.error} go={go} showFolds={()=>chooseTab(4)} foldControls={foldControls}
       onInsert={tocEditing.insert} onReset={tocEditing.reset} onApply={tocEditing.apply}
       onReorganizeChapter={tocChapters.reorganize} onToggleChapterFold={tocChapters.toggleFold}

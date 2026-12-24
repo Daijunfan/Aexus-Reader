@@ -1,3 +1,4 @@
+import { releaseContinuousAnchor } from "./readerContinuousViewport";
 import { installReaderWheelZoom } from "./readerWheelZoom";
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { persistSetting, useAexusStore } from "../../store/useAexusStore";
@@ -93,9 +94,11 @@ export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: re
       && useAexusStore.getState().dbPath === dbPath && useAexusStore.getState().route === route;
     function align() {
       if (!valid() || target === null) return;
-      const latest = current.current, actual = latest.doc.format === "pdf" ? pdfScale({ ...latest, port: host }) : latest.zoom;
+      const latest = current.current;
+      if (doc.format !== "pdf" && target === latest.zoom) return;
+      const actual = doc.format === "pdf" ? pdfScale({ ...latest, port: host }) : latest.zoom;
       if (actual === null || !(actual > 0)) return;
-      const multiplier = latest.zoom * target / actual, desired = target;
+      const multiplier = doc.format === "pdf" ? latest.zoom * target / actual : target, desired = target;
       if (!Number.isFinite(multiplier) || multiplier <= 0) return;
       setState(previous => {
         if (!valid()) return previous;
@@ -117,9 +120,12 @@ export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: re
       frame = requestAnimationFrame(() => { frame = 0; sync(); });
     }
     const owned: Controller = { owner, sync, cancelWheel: () => wheel?.cancel(), apply: requested => { target = requested; align(); } };
-    if (doc.format === "pdf") wheel = installReaderWheelZoom(host, {
+    if (doc.format !== "media") wheel = installReaderWheelZoom(host, {
+      mode: doc.format === "pdf" || doc.format === "image" ? "raster" : "reflow",
+      primary: requestedPrimary,
+      page: () => current.current.page,
       available: () => valid() && current.current.allowWheel(),
-      scale: () => pdfScale({ ...current.current, port: host }),
+      scale: () => doc.format === "pdf" ? pdfScale({ ...current.current, port: host }) : current.current.zoom,
       clamp: clampReaderZoom,
       multiplier: () => current.current.zoom,
       apply: (scale,fit) => {
@@ -133,6 +139,10 @@ export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: re
       report: error => useAexusStore.getState().showToast(error instanceof Error ? error.message : String(error)),
     });
     controller.current = owned;
+    if (doc.format !== "pdf") return () => {
+      live = false; wheel?.dispose();
+      if (controller.current === owned) controller.current = null;
+    };
     const ignoredOverlay = ".ar-ink, .ar-ink-textboxes, .ar-find-highlights, .ar-excerpt-fills, .ar-jump-marker";
     const resize = new ResizeObserver(schedule), changes = new MutationObserver(records => {
       const relevant = records.some(record => {
@@ -167,6 +177,7 @@ export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: re
     if (!owned || !valid()) throw new DOMException("Reader zoom owner changed", "AbortError");
     if (doc.format === "media") throw new Error("Zoom is not supported for media");
     owned.cancelWheel();
+    if (doc.format === "epub" && port.current) releaseContinuousAnchor(port.current);
     if (doc.format === "pdf" && pdfScale({ ...current.current, port: port.current }) === null)
       throw new Error("The PDF source geometry is not ready for zoom");
     if (!primary) { owned.apply(scale); return; }

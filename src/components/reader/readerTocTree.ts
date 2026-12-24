@@ -1,3 +1,4 @@
+import { buildActiveTocIndex, lookupActiveTocID } from "./readerTocVirtualizer";
 import type { Excerpt, TocItem } from "../../types/aexus";
 
 export type ReaderTocEdit =
@@ -155,20 +156,5 @@ export function readerTocExcerptCounts(rows: ReaderTocRow[], excerpts: Excerpt[]
 
 /** On a chapter's first page, keep its first visible heading; collapsed descendants select their visible ancestor. */
 export function activeReaderTocID(items: TocItem[], currentPage: number, visibleIDs: ReadonlySet<string>): string | undefined {
-  let bestID: string | undefined, bestPage = -Infinity;
-  const pending: { item: TocItem; visibleAncestorID?: string }[] = items.map(item => ({ item })).reverse();
-  while (pending.length) {
-    const entry = pending.pop();
-    if (!entry) break;
-    const { item } = entry, visibleID = visibleIDs.has(item.id) ? item.id : entry.visibleAncestorID;
-    if (item.pageIndex <= currentPage) {
-      const closer = item.pageIndex > bestPage;
-      const samePrecedingPage = item.pageIndex === bestPage && bestPage < currentPage;
-      const firstVisibleOnSamePage = item.pageIndex === bestPage && bestID === undefined && visibleID !== undefined;
-      if (closer || samePrecedingPage || firstVisibleOnSamePage) { bestPage = item.pageIndex; bestID = visibleID; }
-    }
-    const children = item.children ?? [];
-    for (let index = children.length - 1; index >= 0; index--) pending.push({ item: children[index], visibleAncestorID: visibleID });
-  }
-  return bestID;
+  return lookupActiveTocID(buildActiveTocIndex(items, visibleIDs), currentPage);
 }

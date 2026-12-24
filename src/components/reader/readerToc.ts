@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { flattenReaderToc } from "./readerTocTree";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api/tauri";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument, TocItem } from "../../types/aexus";
@@ -14,8 +15,12 @@ export interface ReaderTocState {
   accept: (edit: TocEditResult) => void;
 }
 
-type Result = Omit<ReaderTocState, "retry" | "accept"> & { key: string };
+type Result = Omit<ReaderTocState, "retry" | "accept"> & { key: string; scope: string };
 const empty: TocItem[] = [];
+
+function tocKey(db: string, doc: AexusDocument, generation: number, attempt: number) {
+  return JSON.stringify([db, doc.id, doc.filePath, doc.fileSize, doc.virtualPDF?.pages ?? null, doc.customToc ?? null, generation, attempt]);
+}
 
 /** The core resolver owns source, custom and virtual precedence, including an explicit empty tree. */
 export function useReaderToc(document: AexusDocument, generation: number, enabled: boolean): ReaderTocState {
@@ -23,25 +28,46 @@ export function useReaderToc(document: AexusDocument, generation: number, enable
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
   const request = useRef(0);
-  const key = JSON.stringify([db, document.id, document.updatedAt, generation, attempt]);
+  const scope = JSON.stringify([db, document.id]);
+  const key = useMemo(() => tocKey(db, document, generation, attempt),
+    [db, document.id, document.filePath, document.fileSize, document.virtualPDF?.pages, document.customToc, generation, attempt]);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
   const accept = useCallback((edit: TocEditResult) => {
     if (edit.document.id !== document.id) return;
     request.current++;
-    setResult({ key: JSON.stringify([db, document.id, edit.document.updatedAt, generation, attempt]), status: "ready", items: edit.items, error: null });
-  }, [db, document.id, generation, attempt]);
+    setResult({ scope, key: tocKey(db, edit.document, generation, attempt), status: "ready", items: edit.items, error: null });
+  }, [scope, db, document.id, generation, attempt]);
   useEffect(() => {
     if (!enabled || result?.key === key && result.status === "ready") return;
     let current = true;
     const id = ++request.current;
-    setResult({ key, status: "loading", items: empty, error: null });
     void api.getEffectiveToc(document.id).then(items => {
-      if (current && request.current === id) setResult({ key, status: "ready", items, error: null });
+      if (!current || request.current !== id) return;
+      const unchanged = result?.scope === scope && JSON.stringify(result.items) === JSON.stringify(items);
+      setResult({ scope, key, status: "ready", items: unchanged ? result.items : items, error: null });
     }).catch(error => {
-      if (current && request.current === id) setResult({ key, status: "error", items: empty, error: error instanceof Error ? error.message : String(error) });
+      if (current && request.current === id) setResult({ scope, key, status: "error", items: empty, error: error instanceof Error ? error.message : String(error) });
     });
     return () => { current = false; };
-  }, [key, document.id, enabled]);
-  const current = result?.key === key ? result : null;
+  }, [key, scope, document.id, enabled]);
+  const current = result?.scope === scope && (result.key === key || result.status === "ready") ? result : null;
   return { status: current?.status ?? (enabled ? "loading" : "idle"), items: current?.items ?? empty, error: current?.error ?? null, retry, accept };
+}
+
+export function jumpToMarkdownHeading(port:HTMLElement|null,items:TocItem[],destination:TocItem|string,beforeJump:()=>void) {
+  const rows=flattenReaderToc(items);
+  const headings=Array.from(port?.querySelectorAll<HTMLElement>(".ar-reader-article :is(h1,h2,h3,h4,h5,h6)")??[]);
+  let target:HTMLElement|undefined|null;
+  if(typeof destination==="string"){
+    target=port?.querySelector<HTMLElement>(".ar-reader-article #"+CSS.escape("reader-anchor-"+destination));
+  }else{
+    const index=rows.findIndex(row=>row.item.id===destination.id);
+    const matches=(h:HTMLElement)=>h.textContent?.trim()===destination.title;
+    target=headings[index];
+    if(!target||!matches(target))target=headings.find(matches)??target;
+  }
+  if(!target)return null;
+  beforeJump();
+  target.scrollIntoView({block:"start"});
+  return typeof destination==="string"?rows[headings.indexOf(target)]?.item.id:destination.id;
 }

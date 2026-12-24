@@ -3,7 +3,12 @@ import { api } from "../../api/tauri";
 import { acquirePdfTileUrl, usePdfTileUrl } from "../../api/pdfRaster";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument, PdfRenderedTile, PdfTextSpan, ThemePreset } from "../../types/aexus";
+import { cachePdfTile, clearPdfCache, findFallbackCachedTile, getCachedPdfTile, pdfSourceKey } from "./pdfTileCache";
 import { pdfPageSource } from "./pdfSelectionLines";
+
+useAexusStore.subscribe((state, previous) => {
+  if (state.dbPath !== previous.dbPath) clearPdfCache();
+});
 
 function rasterScale(width:number,dpr:number,points:number) {
   return Math.max(1, Math.min(3.5, Math.ceil(width*dpr/points*2)/2));
@@ -29,7 +34,7 @@ function intersectsPort(paper:HTMLElement,port:HTMLElement) {
   const sheet=(paper.closest(".ar-page-slice")??paper).getBoundingClientRect(),view=port.getBoundingClientRect();
   return Math.min(sheet.right,view.right)>Math.max(sheet.left,view.left) && Math.min(sheet.bottom,view.bottom)>Math.max(sheet.top,view.top);
 }
-type RasterResult={source:string;paint:string;tile:PdfRenderedTile|null;error:string};
+type RasterResult={physical:string;paint:string;tile:PdfRenderedTile|null;error:string};
 type TextResult={source:string;spans:PdfTextSpan[];error:string};
 const emptySpans:PdfTextSpan[]=[];
 
@@ -39,25 +44,37 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
   const db=useAexusStore(s=>s.dbPath),preserve=useAexusStore(s=>s.settings["reader.preserve-image-colors"]!=="false");
   const {sourceId,sourcePage}=pdfPageSource(doc,index);
   const pdf=doc.format==="pdf";
-  const source=JSON.stringify([db,doc.id,doc.filePath,doc.fileSize,doc.virtualPDF?.pages[index]?.id,sourceId,sourcePage,generation,retry]);
-  const [rendered,setRendered]=useState<RasterResult|null>(null);
+  const physical=pdfSourceKey(db,doc,index,{sourceId,sourcePage});
+  const source=JSON.stringify([physical,generation,retry]);
+  const [rendered,setRendered]=useState<RasterResult|null>(()=>{
+    const initial=pdf && findFallbackCachedTile(source,theme,preserve);
+    return initial?{physical,paint:initial.paint,tile:initial.tile,error:""}:null;
+  });
   const [text,setText]=useState<TextResult|null>(null);
-  const lastPaint=useRef("");
+  const lastPaint=useRef(rendered?.paint??"");
   const handlers=useRef({onTile,onError});
   useLayoutEffect(()=>{handlers.current={onTile,onError};},[onTile,onError]);
   // Only use a preview from this exact source. Upgrade small-format pages after PDFium
   // reports their width, without issuing a second request just to downsample a larger page.
-  const displayed=rendered?.source===source?rendered:null;
+  const displayed=rendered?.physical===physical?rendered:null;
   const tile=displayed?.tile??null;
   const tileUrl=usePdfTileUrl(tile);
+  useLayoutEffect(()=>{if(tile)handlers.current.onTile(tile);},[tile,active]);
   const scale=width>0?rasterScale(width,dpr,Math.min(612,tile?.pageWidthPt||612)):0;
+  const paintKey=scale>0?JSON.stringify([source,theme,scale,preserve]):"";
   useLayoutEffect(()=>{
     const el=paper.current;
     if(!pdf||!el)return;
     const port=el.closest<HTMLElement>(".ar-reader-scroll");
     if(!scale)return; // Wait for the measured width, including a newly revealed pane.
-    const paint=JSON.stringify([source,theme,scale,preserve]);
+    const paint=paintKey;
     if(lastPaint.current===paint)return;
+    const cached=getCachedPdfTile(paint);
+    if(cached){
+      lastPaint.current=paint;
+      setRendered({physical,paint,tile:cached.tile,error:""});
+      return;
+    }
     let current=true,started=false,foreground=false,complete=false;
     let timer:number|undefined;
     let observer:IntersectionObserver|undefined;
@@ -81,14 +98,14 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
         complete=true;
         observer?.disconnect();
         lastPaint.current=paint;
-        setRendered({source,paint,tile,error:""});
-        handlers.current.onTile(tile);
+        cachePdfTile({source,theme,preserve,paint,tile},acquirePdfTileUrl(tile));
+        setRendered({physical,paint,tile,error:""});
       }catch(error){
         if(!owns())return;
         // Background admission may fail under load. Only a visible page gets one promotion.
         if(background){promote();return;}
         lastPaint.current="";
-        setRendered(old=>({source,paint,tile:old?.source===source?old.tile:null,error:String(error)}));
+        setRendered(old=>({physical,paint,tile:old?.physical===physical?old.tile:null,error:String(error)}));
       }
     }
     function promote(){
@@ -125,9 +142,8 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
       port?.removeEventListener("scroll",promote);window.removeEventListener("resize",promote);
       port?.removeEventListener("aexus-primary-raster",prefetch);
     };
-  },[pdf,source,theme,scale,preserve,active,sourceId,sourcePage,paper]);
+  },[pdf,source,physical,paintKey,theme,scale,preserve,active,sourceId,sourcePage,paper]);
 
-  const paintKey=scale>0?JSON.stringify([source,theme,scale,preserve]):"";
   const raster=paintKey && rendered?.paint===paintKey ? rendered : null;
   useEffect(()=>{
     if(!active||!pdf||!raster)return;

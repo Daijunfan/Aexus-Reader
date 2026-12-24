@@ -1,5 +1,6 @@
 import { useLayoutEffect, type RefObject } from "react";
 import { useAexusStore } from "../../store/useAexusStore";
+import { isContinuousJumpPending } from "./readerContinuousViewport";
 import { excerptPage, excerptRegion, type ExcerptSelection } from "./ReaderExcerptMenuActions";
 
 /** Anchor the bar to the whole selection, including wrapped lines and folded slices. */
@@ -8,27 +9,44 @@ export function useExcerptToolbar(root:RefObject<HTMLElement|null>,hud:RefObject
     const host=root.current,bar=hud.current,port=host?.querySelector<HTMLElement>(".ar-reader-scroll");
     if(!host||!bar||!port||!selection)return;
     const motion=!useAexusStore.getState().headlessHost&&!matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if(!selection.rects.length){
+      delete bar.dataset.hudWaiting;
+      delete bar.dataset.anchored;
+      bar.style.removeProperty("left");
+      bar.style.removeProperty("top");
+      return;
+    }
+    const saved="id" in selection;
+    const selector=saved?'[data-excerpt-id="'+CSS.escape(selection.id)+'"]':"[data-draft-selection]";
+    const page='[data-reader-sheet="'+excerptPage(selection)+'"]';
     let flip:Animation|undefined;
+    const wait=()=>{
+      flip?.cancel();
+      bar.dataset.hudWaiting="true";
+      delete bar.dataset.anchored;
+    };
     const place=()=>{
+      if(isContinuousJumpPending(port)||port.dataset.pdfTransition)return wait();
+      const sheet=port.querySelector<HTMLElement>(page);
+      if(!sheet)return wait();
       const base=host.getBoundingClientRect(),view=port.getBoundingClientRect();
-      const hits="id" in selection?Array.from(port.querySelectorAll<HTMLElement>('[data-excerpt-id="'+CSS.escape(selection.id)+'"]'))
-        .map(el=>el.getBoundingClientRect()).filter(r=>r.bottom>view.top&&r.top<view.bottom&&r.right>view.left&&r.left<view.right)
-        :Array.from(port.querySelectorAll<Element>('[data-reader-sheet="'+excerptPage(selection)+'"] [data-draft-selection]'))
-          .map(el=>{
-            const r=el.getBoundingClientRect(),clip=el.closest(".ar-page-slice")?.getBoundingClientRect();
-            if(!r.width||!r.height)return null;
-            if(!clip)return r;
-            const left=Math.max(r.left,clip.left),top=Math.max(r.top,clip.top),right=Math.min(r.right,clip.right),bottom=Math.min(r.bottom,clip.bottom);
-            return right>left&&bottom>top?new DOMRect(left,top,right-left,bottom-top):null;
-          }).filter((r):r is DOMRect=>Boolean(r&&r.bottom>view.top&&r.top<view.bottom&&r.right>view.left&&r.left<view.right));
-      if(!hits.length){
-        const paper=port.querySelector<HTMLElement>('[data-reader-sheet="'+excerptPage(selection)+'"] .ar-reader-page');
+      const hits:DOMRect[]=[];
+      function include(r:DOMRect,clip?:DOMRect){
+        const left=Math.max(r.left,clip?.left??r.left),right=Math.min(r.right,clip?.right??r.right);
+        const top=Math.max(r.top,clip?.top??r.top),bottom=Math.min(r.bottom,clip?.bottom??r.bottom);
+        if(right>left&&bottom>top&&right>view.left&&left<view.right&&bottom>view.top&&top<view.bottom)
+          hits.push(new DOMRect(left,top,right-left,bottom-top));
+      }
+      for(const el of sheet.querySelectorAll(selector)){
+        include(el.getBoundingClientRect(),el.closest(".ar-page-slice")?.getBoundingClientRect());
+      }
+      if(!saved&&!hits.length){
+        const paper=sheet.querySelector(".ar-reader-page");
         const p=paper?.getBoundingClientRect(),rect=excerptRegion(selection,port);
-        if(p&&rect)hits.push(new DOMRect(p.left+rect.x*p.width,p.top+rect.y*p.height,rect.width*p.width,rect.height*p.height));
+        if(p&&rect)include(new DOMRect(p.left+rect.x*p.width,p.top+rect.y*p.height,rect.width*p.width,rect.height*p.height),
+          paper?.closest(".ar-page-slice")?.getBoundingClientRect());
       }
-      if(!hits.length){
-        bar.style.removeProperty("left");bar.style.removeProperty("top");delete bar.dataset.anchored;return;
-      }
+      if(!hits.length)return wait();
       const center=(Math.min(...hits.map(r=>r.left))+Math.max(...hits.map(r=>r.right)))/2;
       const first=Math.min(...hits.map(r=>r.top)),last=Math.max(...hits.map(r=>r.bottom));
       bar.style.setProperty("--excerpt-room",Math.max(0,view.width-16)+"px");
@@ -45,11 +63,22 @@ export function useExcerptToolbar(root:RefObject<HTMLElement|null>,hud:RefObject
       }
       bar.dataset.above=String(above);bar.style.setProperty("--excerpt-arrow",(center-x)+"px");
       bar.dataset.anchored="true";bar.style.left=(x-base.left)+"px";bar.style.top=y+"px";
+      delete bar.dataset.hudWaiting;
     };
     place();
-    if(motion)bar.animate([{opacity:0,scale:".96"},{opacity:1,scale:"1"}],{duration:140,easing:"ease-out"});
-    const observer=new ResizeObserver(place);observer.observe(bar);observer.observe(port);
-    port.addEventListener("scroll",place,{passive:true});
-    return()=>{flip?.cancel();observer.disconnect();port.removeEventListener("scroll",place);};
+    if(motion&&bar.dataset.anchored)bar.animate([{opacity:0},{opacity:1}],{duration:140,easing:"ease-out"});
+    const size=new ResizeObserver(place);
+    size.observe(bar);size.observe(port);
+    const stack=port.querySelector(".ar-page-stack");
+    if(stack)size.observe(stack);
+    const changes=new MutationObserver(place);
+    changes.observe(port,{subtree:true,childList:true,attributes:true,
+      attributeFilter:["data-pdf-transition","data-reader-focus","data-excerpt-id","data-draft-selection"]});
+    const events=["scroll","aexus-pdf-painted","aexus-reader-jump"];
+    for(const event of events)port.addEventListener(event,place,{passive:true});
+    return()=>{
+      flip?.cancel();size.disconnect();changes.disconnect();
+      for(const event of events)port.removeEventListener(event,place);
+    };
   },[root,hud,selection]);
 }

@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import type { CSSProperties, PointerEvent as Pointer, ReactNode, RefCallback } from "react";
 import "./EpubPagination.css";
 import "./ReaderPane.css";
-import { useEpubInkGeometry } from "./epubInkGeometry";
+import { projectEpubGeometry, projectEpubRegion, useEpubInkGeometry } from "./epubInkGeometry";
 import { useEpubColumns } from "./epubPagination";
 import type { ExcerptPageMargin } from "./ReaderExcerptMenu";
 import type { ReaderSelectionOwner, ReaderSelectionToken } from "./readerSelection";
@@ -37,6 +37,7 @@ interface PageProps {
   selectionOwner:ReaderSelectionOwner;
   estimatedPdfAspect?:number;
   activePdfPage?:boolean;
+  zoom?:number; layoutSig?:string;
   epubSpread?:boolean;textMargin?:boolean;pageMargin?:ExcerptPageMargin;contentGeneration?:number; doc: AexusDocument; index: number; study: string; tool: ReaderToolMode; color: number; penWidth: number;
   annotations: PageAnnotation[]; excerpts: Excerpt[]; draft?: ExcerptDraft | null; activeExcerpt?: string; layerId?: string; referenceLayerId?: string | null; bindsTextboxes?: boolean;
   notes: PdfExtendedNote[]; onEditNote:(note:PdfExtendedNote)=>void;
@@ -111,7 +112,7 @@ export function ReaderPage(props: PageProps) {
   useEffect(()=>{const reset=(event:Event)=>{if((event as CustomEvent<{documentID:string}>).detail?.documentID===doc.id)setRevealed(new Set());};window.addEventListener("aexus-reader-recall-reset",reset);return()=>window.removeEventListener("aexus-reader-recall-reset",reset);},[doc.id]);
   const annotationsVisible=useAexusStore(s=>(s.settings["reader.shows-annotations"]??s.settings["reader.shows_annotations"])!=="false");
   const paper = useRef<HTMLDivElement>(null), image = useRef<HTMLImageElement>(null);
-  const flow=useEpubColumns(paper,Boolean(props.epubSpread),props.pageMargin??(props.textMargin?"right":"none"));
+  const flow=useEpubColumns(paper,Boolean(props.epubSpread),props.pageMargin??(props.textMargin?"right":"none"),props.layoutSig);
   const press=useRef<PointerEvent|null>(null);
   const gesture = useRef<Gesture | null>(null), draftToken = useRef<ReaderSelectionToken | null>(null);
   const draftSink=useRef(props.onDraft);
@@ -119,8 +120,7 @@ export function ReaderPage(props: PageProps) {
   const liveRectRef = useRef<SVGRectElement>(null);
   const livePathRef = useRef<SVGPathElement>(null);
   const generation=props.contentGeneration??0;
-  const geometry=useEpubInkGeometry(paper,doc.format==="epub",index,generation);
-  const projectedInk=useMemo(()=>props.annotations.map(geometry.project).filter((mark):mark is PageAnnotation=>!!mark),[props.annotations,geometry.revision,doc.format,index]);
+  const geometry=useEpubInkGeometry(paper,doc.format==="epub",index,generation,props.annotations,props.layoutSig);
   function writeMark(value:PageAnnotation,text=false){try{const mark=geometry.capture(value);if(text)props.onTextbox(mark);else props.onInk(mark);}catch(e){onError(e instanceof Error&&e.message.startsWith("EPUB ")?t("此处尚无可定位的章节文字，请在正文排版完成后重试",e.message):e);}}
   const [decodeError,setDecodeError]=useState<{src:string|null;retry:number;message:string}|null>(null);
   const [retry,setRetry]=useState(0);
@@ -129,7 +129,7 @@ export function ReaderPage(props: PageProps) {
   const {sourceId,sourcePage}=pdfPageSource(doc,index);
   const isPdf = doc.format === "pdf", raster = isPdf || doc.format === "image";
   function measurePaper(){
-    const el=paper.current;if(!el||el.closest("[data-reader-wheel-zoom]"))return;
+    const el=paper.current;if(!el||raster&&el.closest("[data-reader-wheel-zoom]"))return;
     const w=el.clientWidth,h=el.clientHeight,dpr=window.devicePixelRatio||1;
     setSize(s=>s.w===w&&s.h===h&&s.dpr===dpr?s:{w,h,dpr});
   }
@@ -158,11 +158,24 @@ export function ReaderPage(props: PageProps) {
   useLayoutEffect(()=>{if(!isPdf && size.w>0 && size.h>0)props.onRatio?.(size.h/size.w,size.w,size.h);},[isPdf,size.w,size.h]);
   const displayToPage=tileAffine(tile);
   const w=tile?.pageWidthPt || size.w || 1, h=tile?.pageHeightPt || size.h || 1;
+  const pageScale=isPdf&&size.w&&tile?size.w/w:!raster?props.zoom??1:1;
+  const projectedInk=geometry.ink;
   const [quotes,setQuotes]=useState<Map<string,CodableRect[]>>(new Map());
+  const [draftGeometry,setDraftGeometry]=useState<ReturnType<typeof projectEpubGeometry>>(null);
   useLayoutEffect(()=>{
-    if(!raster && paper.current)setQuotes(projectQuotes(paper.current,props.excerpts.filter(e=>e.kind==="text" && e.rects.length>0)));
-  },[size.w,size.h,props.excerpts,raster,index,geometry.revision]);
-  // Stored text coordinates drift when line wrapping, fonts or the split ratio change.
+    if(raster||!paper.current)return;
+    const projected=projectQuotes(paper.current,props.excerpts.filter(e=>e.kind==="text"&&e.rects.length>0));
+    const surface=paper.current;
+    if(doc.format==="epub")for(const ex of props.excerpts){
+      if(projected.has(ex.id)||!ex.rects.length)continue;
+      projected.set(ex.id,ex.rects.map(rect=>projectEpubRegion(surface,rect,ex.textGeometryAnchor)));
+    }
+    setQuotes(previous=>previous.size||projected.size?projected:previous);
+    const current=props.draft;
+    setDraftGeometry(current?.page===index&&current.textGeometryAnchor&&current.kind!=="text"
+      ?projectEpubGeometry(paper.current,current.textGeometryAnchor):null);
+  },[size.w,size.h,props.excerpts,props.draft,raster,index,geometry.revision,props.layoutSig,flow,doc.format]);
+  const draft=props.draft&&draftGeometry?{...props.draft,rects:[draftGeometry.rect],outline:draftGeometry.points}:props.draft;
   const jumpRect=props.jumpInkId&&doc.format==="epub"
     ? projectedInk.find(mark=>mark.id===props.jumpInkId)?.rect
     : (props.jumpQuoteId?quotes.get(props.jumpQuoteId)?.[0]:undefined)??props.jumpRect;
@@ -391,6 +404,7 @@ export function ReaderPage(props: PageProps) {
         const isLasso = g.tool === "lassoExcerpt";
         const label = isLasso ? t("套索摘录","Lasso excerpt") : t("区域摘录","Region excerpt");
         const outline = isLasso ? points : undefined;
+        const textGeometryAnchor=geometry.tryCapture(rect,outline);
         const imagePngBase64 = image.current
           ? cropPage(image.current, rect, outline)
           : await cropDomPage(paper.current!, rect, outline);
@@ -401,7 +415,7 @@ export function ReaderPage(props: PageProps) {
           if(!owns())return;
           if(result?.text.trim()) text=result.text.trim();
         }
-        accepted = Boolean(draftSink.current({kind:isLasso?"lassoImage":"rectImage",rects:[rect],outline,text,page:index,imagePngBase64},g.selection));
+        accepted = Boolean(draftSink.current({kind:isLasso?"lassoImage":"rectImage",rects:[rect],outline,text,page:index,imagePngBase64,textGeometryAnchor},g.selection));
       }
     }catch(error){if(owns())onError(error);}
     finally{if(!accepted && !gesture.current && draftToken.current===g.selection)updateLivePreview([]);}
@@ -546,8 +560,8 @@ export function ReaderPage(props: PageProps) {
     onContextMenu={handlePageContextMenu}
     onPointerDown={start} onPointerMove={move} onPointerUp={end}
     onPointerCancel={cancelSelection} onLostPointerCapture={()=>{if(gesture.current)cancelSelection();}} onKeyUp={e=>{if(e.shiftKey)pickText();}}>
-    {src && <img key={isPdf?doc.id+":"+index+":"+generation+":"+retry:retry} data-pdf-paint-key={isPdf?paintKey:undefined} ref={image} crossOrigin={doc.format==="image"?"anonymous":undefined} draggable={false} src={src} onLoad={measurePaper} alt={doc.title+" · "+(index+1)} onError={()=>setDecodeError({src,retry,message:t("无法解码此页图像","This image could not be decoded")})} />}
-    {isPdf && !src && !loadError && <div role="status" className="ar-reader-message">{t("正在读取第 ","Loading page ")}{index+1}{t(" 页…","…")}</div>}
+    {src && <img key={isPdf?doc.id+":"+index:retry} decoding="sync" data-pdf-paint-key={isPdf?paintKey:undefined} ref={image} crossOrigin={doc.format==="image"?"anonymous":undefined} draggable={false} src={src} onLoad={measurePaper} alt={doc.title+" · "+(index+1)} onError={()=>setDecodeError({src,retry,message:t("无法解码此页图像","This image could not be decoded")})} />}
+    {isPdf && !src && !loadError && <div role="status" className="ar-reader-message ar-reader-message-delayed">{t("正在读取第 ","Loading page ")}{index+1}{t(" 页…","…")}</div>}
     {loadError && <div role="alert" className="ar-reader-message">{loadError}<button onClick={()=>setRetry(v=>v+1)}>{t("重新读取","Retry")}</button></div>}
     {props.children}
     {props.epubSpread && flow.width>0 && Array.from({length:Math.ceil(flow.leaves/2)*2},(_,i)=><span aria-hidden="true" key={i} className="ar-epub-leaf"
@@ -599,12 +613,12 @@ export function ReaderPage(props: PageProps) {
       }}
       onClick={()=>props.onEditNote(note)}>✎</button>)}
     <svg className="ar-ink" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
-      {annotationsVisible && projectedInk.map(a=>a.kind==="textbox"?null:<g key={a.id} data-ink-id={a.id} data-ink-reference={!isEditableAnnotation(a)||undefined} opacity={isEditableAnnotation(a)?undefined:0.35}><Ink a={a} w={w} h={h} matrix={displayToPage} scale={isPdf&&size.w&&tile?size.w/w:1} theme={theme}/></g>)}
-      {props.draft && props.draft.page === index && (
-        props.draft.kind === "lassoImage" && hasUsableOutline(props.draft.outline) ? (
-          <path data-draft-selection="lasso" className="ar-region ar-draft-lasso" d={smoothInkPath(props.draft.outline, true)} vectorEffect="non-scaling-stroke"/>
-        ) : ["rectImage", "lassoImage", "ocrText"].includes(props.draft.kind) ? (
-          props.draft.rects.map((r, i) => {
+      {annotationsVisible && projectedInk.map(a=>a.kind==="textbox"?null:<g key={a.id} data-ink-id={a.id} data-ink-reference={!isEditableAnnotation(a)||undefined} opacity={isEditableAnnotation(a)?undefined:0.35}><Ink a={a} w={w} h={h} matrix={displayToPage} scale={pageScale} theme={theme}/></g>)}
+      {draft && draft.page === index && (
+        draft.kind === "lassoImage" && hasUsableOutline(draft.outline) ? (
+          <path data-draft-selection="lasso" className="ar-region ar-draft-lasso" d={smoothInkPath(draft.outline, true)} vectorEffect="non-scaling-stroke"/>
+        ) : ["rectImage", "lassoImage", "ocrText"].includes(draft.kind) ? (
+          draft.rects.map((r, i) => {
             const box = svgRect(pageRect(r, w, h, displayToPage));
             return <rect key={i} data-draft-selection="rect" className="ar-region" x={box.x} y={box.y} width={box.width} height={box.height}/>;
           })
@@ -617,9 +631,8 @@ export function ReaderPage(props: PageProps) {
       {projectedInk.filter(a=>a.kind==="textbox").map(a=>{
         const r=pageRect(a.rect,w,h,displayToPage);
         const editable=isEditableAnnotation(a);
-        const pageScale=isPdf&&size.w&&tile?size.w/w:1;
         return <div key={a.id} className="ar-ink-textbox" data-ink-id={a.id} data-ink-reference={!editable||undefined}
-          style={{...position(r),fontSize:Math.max(8,13*pageScale)+"px",color:palette(a.colorIndex).cardHeader,opacity:editable?a.opacity:0.35}}>{a.textContent}</div>;
+          style={{...position(r),fontSize:(raster?Math.max(8,13*pageScale):13*pageScale)+"px",color:palette(a.colorIndex).cardHeader,opacity:editable?a.opacity:0.35}}>{a.textContent}</div>;
       })}
     </div>}
   </div>;

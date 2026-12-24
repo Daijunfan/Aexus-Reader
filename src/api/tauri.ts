@@ -141,6 +141,9 @@ export interface MenuContext {
   preserveImageColors?: boolean;
   route: "library" | "document" | "study" | "review" | "workbook";
   hasMap: boolean;
+  hasGraphSurface: boolean;
+  hasZoomableDocument: boolean;
+  mapFocused: boolean;
   hasDocument: boolean;
   editing: boolean;
   modal: boolean;

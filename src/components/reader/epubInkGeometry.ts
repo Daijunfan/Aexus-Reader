@@ -1,12 +1,9 @@
 import { useLayoutEffect,useRef,useState,type RefObject } from "react";
-import type { CodablePoint,CodableRect,PageAnnotation } from "../../types/aexus";
+import type { CodablePoint,CodableRect,PageAnnotation,ReaderTextAnchorPoint,ReaderTextGeometryAnchor } from "../../types/aexus";
 import { bounds } from "./pageGeometry";
 import { sources, type Span, type TextIndex } from "./epubTextAnchor";
 
 type P=CodablePoint;
-interface AnchorPoint {utf16Offset:number;dxInLineHeights:number;dyInLineHeights:number}
-interface TextGeometry {schemaVersion:number;sectionIndex:number;utf16Length:number;sourceTextDigest:string;points:AnchorPoint[];rectCorners:AnchorPoint[][]}
-type Mark=PageAnnotation&{textGeometryAnchor?:TextGeometry|null};
 const blockTags=new Set(["P","LI","H1","H2","H3","H4","H5","H6","TR","DIV","BLOCKQUOTE","PRE","FIGCAPTION","BR"]);
 function indexText(article:HTMLElement,blocks:boolean){
   const parts:string[]=[],spans:Span[]=[];let length=0,endsLine=true;
@@ -106,10 +103,9 @@ function nearest(index:TextIndex,client:P){
 function corners(r:CodableRect){return [{x:r.x,y:r.y},{x:r.x+r.width,y:r.y},{x:r.x+r.width,y:r.y+r.height},{x:r.x,y:r.y+r.height}];}
 function surfaceRect(paper:HTMLElement|null){if(!paper)return null;const b=paper.getBoundingClientRect();return b.width&&b.height?b:null;}
 
-export function epubOffset(article:HTMLElement,marker:Range|undefined,point:P) {
+export function epubOffset(article:HTMLElement,marker:Range) {
   const source=sources.get(article);
   if(!source)return;
-  if(!marker)return nearest(source,point)?.offset;
   const span=source.spans.find(s=>s.node===marker.startContainer&&s.from<=marker.startOffset&&marker.startOffset<s.from+s.end-s.start);
   return span?span.start+marker.startOffset-span.from:undefined;
 }
@@ -118,7 +114,7 @@ export function epubGlyph(article:HTMLElement,offset:number){
   return span&&glyph(span,Math.max(span.start,offset));
 }
 
-export function useEpubInkGeometry(ref:RefObject<HTMLDivElement|null>,enabled:boolean,section:number,generation:number){
+export function useEpubInkGeometry(ref:RefObject<HTMLDivElement|null>,enabled:boolean,section:number,generation:number,annotations:PageAnnotation[],layoutSig?:string){
   const indexes=useRef<TextIndex[]>([]),[revision,setRevision]=useState(0);
   useLayoutEffect(()=>{
     const paper=ref.current,article=paper?.querySelector<HTMLElement>(".ar-reader-article");
@@ -144,29 +140,72 @@ export function useEpubInkGeometry(ref:RefObject<HTMLDivElement|null>,enabled:bo
     article.addEventListener("load",invalidate,true);void document.fonts.ready.then(invalidate);
     return()=>{alive=false;indexes.current=[];resize.disconnect();changes.disconnect();article.removeEventListener("load",invalidate,true);};
   },[ref,enabled,section,generation]);
-  function capture(mark:PageAnnotation):Mark{
-    if(!enabled)return mark;
+  function tryCapture(rect:CodableRect,points:P[]=corners(rect)):ReaderTextGeometryAnchor|undefined {
+    if(!enabled)return;
     const source=indexes.current[0],box=surfaceRect(ref.current);
-    if(!source?.spans.length||!box)throw new Error("EPUB text geometry is not ready");
-    const point=mark.points[0]??{x:mark.rect.x,y:mark.rect.y};
+    if(!source?.spans.length||!box)return;
+    const point=points[0]??rect;
     const client=(p:P)=>({x:box.left+p.x*box.width,y:box.top+p.y*box.height});
-    const base=nearest(source,client(point));if(!base)throw new Error("EPUB selection has no rendered text anchor");
+    const base=nearest(source,client(point));if(!base)return;
     const anchor=(p:P)=>{const v=client(p);return {utf16Offset:base.offset,dxInLineHeights:(v.x-base.x)/base.unit,dyInLineHeights:(v.y-base.y)/base.unit};};
-    return {...mark,textGeometryAnchor:{schemaVersion:1,sectionIndex:section,utf16Length:source.text.length,sourceTextDigest:source.digest,points:mark.points.map(anchor),rectCorners:[corners(mark.rect).map(anchor)]}};
+    return {schemaVersion:1,sectionIndex:section,utf16Length:source.text.length,sourceTextDigest:source.digest,
+      points:points.map(anchor),rectCorners:[corners(rect).map(anchor)]};
   }
-  function project(mark:Mark):PageAnnotation|null{
-    const a=mark.textGeometryAnchor;if(!enabled||!a)return mark;
-    const source=indexes.current.find(v=>v.digest===a.sourceTextDigest&&v.text.length===a.utf16Length),box=surfaceRect(ref.current);
-    if(a.schemaVersion!==1||a.sectionIndex!==section||!source||!box||!Array.isArray(a.points)||!Array.isArray(a.rectCorners))return null;
-    const cache=new Map<number,ReturnType<typeof glyph>>();
-    function unroll(p:AnchorPoint):P|null{
-      if(!source||!box||!Number.isSafeInteger(p?.utf16Offset)||!Number.isFinite(p.dxInLineHeights)||!Number.isFinite(p.dyInLineHeights))return null;
-      if(!cache.has(p.utf16Offset)){const span=source.spans.find(s=>p.utf16Offset>=s.start&&p.utf16Offset<s.end);cache.set(p.utf16Offset,span?glyph(span,p.utf16Offset):null);}
-      const g=cache.get(p.utf16Offset);return g?{x:(g.x+p.dxInLineHeights*g.unit-box.left)/box.width,y:(g.y+p.dyInLineHeights*g.unit-box.top)/box.height}:null;
-    }
-    const points=a.points.map(unroll),rects=a.rectCorners.flat().map(unroll);
-    if(points.some(p=>!p)||rects.some(p=>!p)||!points.length&&!rects.length)return null;
-    return {...mark,rect:bounds((rects.length?rects:points) as P[]),points:points as P[]};
+  function capture(mark:PageAnnotation):PageAnnotation {
+    if(!enabled)return mark;
+    const textGeometryAnchor=tryCapture(mark.rect,mark.points);
+    if(!textGeometryAnchor)throw new Error("EPUB text geometry is not ready");
+    return {...mark,textGeometryAnchor};
   }
-  return {capture,project,revision};
+  const [ink,setInk]=useState<PageAnnotation[]>([]);
+  useLayoutEffect(()=>{
+    if(!enabled||!annotations.length)return;
+    setInk(annotations.flatMap(mark=>{
+      if(!mark.textGeometryAnchor)return [mark];
+      const projected=projectEpubGeometry(ref.current,mark.textGeometryAnchor,indexes.current);
+      return projected?[{...mark,...projected}]:[];
+    }));
+  },[enabled,annotations,revision,layoutSig,ref]);
+  return {capture,tryCapture,ink:enabled&&annotations.length?ink:annotations,revision};
+}
+
+function spreadLeaf(paper:HTMLElement,box:DOMRect,index:number){
+  const leaf=paper.querySelector('[data-epub-leaf="'+index+'"]')?.getBoundingClientRect();
+  if(!leaf)return;
+  return {x:(leaf.left-box.left)/box.width,y:(leaf.top-box.top)/box.height,width:leaf.width/box.width,height:leaf.height/box.height};
+}
+
+export function projectEpubRegion(paper:HTMLElement,rect:CodableRect,anchor?:ReaderTextGeometryAnchor|null){
+  const hit=anchor&&projectEpubGeometry(paper,anchor);
+  if(hit)return hit.rect;
+  const leaves=Number(paper.dataset.epubLeaves);
+  if(!leaves||rect.isNormalized===false)return rect;
+  const index=Math.min(leaves-1,Math.max(0,Math.floor(rect.y*leaves)));
+  const leaf=spreadLeaf(paper,paper.getBoundingClientRect(),index);
+  if(!leaf)return rect;
+  const height=Math.min(1,rect.height),y=Math.min(1-height,rect.y*leaves-index);
+  return {x:leaf.x+rect.x*leaf.width,y:leaf.y+y*leaf.height,width:Math.min(1-rect.x,rect.width)*leaf.width,height:height*leaf.height,isNormalized:true};
+}
+
+export function projectEpubGeometry(paper:HTMLElement|null,a:ReaderTextGeometryAnchor,indexes?:TextIndex[]) {
+  if(!paper||a.schemaVersion!==1||a.sectionIndex!==Number(paper.dataset.pageIndex)||!Array.isArray(a.points)||!Array.isArray(a.rectCorners))return null;
+  const article=paper.querySelector<HTMLElement>(".ar-epub-article");
+  const matches=(v:TextIndex)=>v.digest===a.sourceTextDigest&&v.text.length===a.utf16Length;
+  const source=indexes?indexes.find(matches):article&&sources.get(article),box=surfaceRect(paper);
+  if(!source||!matches(source)||!box)return null;
+  const cache=new Map<number,ReturnType<typeof glyph>>();
+  function unroll(p:ReaderTextAnchorPoint):P|null{
+    if(!source||!box||!Number.isSafeInteger(p?.utf16Offset)||!Number.isFinite(p.dxInLineHeights)||!Number.isFinite(p.dyInLineHeights))return null;
+    if(!cache.has(p.utf16Offset)){const span=source.spans.find(s=>p.utf16Offset>=s.start&&p.utf16Offset<s.end);cache.set(p.utf16Offset,span?glyph(span,p.utf16Offset):null);}
+    const g=cache.get(p.utf16Offset);return g?{x:(g.x+p.dxInLineHeights*g.unit-box.left)/box.width,y:(g.y+p.dyInLineHeights*g.unit-box.top)/box.height}:null;
+  }
+  const points=a.points.map(unroll),rects=a.rectCorners.flat().map(unroll);
+  if(points.some(p=>!p)||rects.some(p=>!p)||!points.length&&!rects.length)return null;
+  const anchor=cache.values().next().value;
+  if(anchor&&paper.dataset.epubStride){
+    const index=Math.floor((anchor.x-box.left)*2/Number(paper.dataset.epubStride));
+    const leaf=spreadLeaf(paper,box,index);
+    if(leaf)for(const p of [...points,...rects])if(p)p.x=Math.max(leaf.x,Math.min(leaf.x+leaf.width,p.x));
+  }
+  return {rect:bounds((rects.length?rects:points) as P[]),points:points as P[]};
 }

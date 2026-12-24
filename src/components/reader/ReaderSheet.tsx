@@ -6,11 +6,12 @@ import { NotePaper,NoteMargin } from "./NotePaper";
 import { useAexusStore } from "../../store/useAexusStore";
 import { readerFrame } from "./readerFrame";
 import { epubViewport,scrollEpubView } from "./epubPagination";
-import { destinationReady, observeContinuousStack, releaseContinuousAnchor } from "./readerContinuousViewport";
+import { sourceWindowReady, destinationReady, observeContinuousStack, releaseContinuousAnchor } from "./readerContinuousViewport";
 import { ReaderPage, tileAffine } from "./ReaderPage";
 import { api } from "../../api/tauri";
 import { pdfPageSource, usePdfSelectionLines } from "./pdfSelectionLines";
-import type { CodableRect } from "../../types/aexus";
+import { pdfGeometryCache, pdfSourceKey, sheetAspectCache } from "./pdfTileCache";
+import type { AexusDocument, CodableRect, PdfExtendedNote } from "../../types/aexus";
 import { fullPage,smartCrop } from "./smartCrop";
 import { pageRect,unit } from "./pageGeometry";
 
@@ -24,29 +25,71 @@ function spacer(index:number,ratio=1.4142){
   return <div key={index} data-reader-sheet={index} className="ar-reader-sheet" style={{aspectRatio:"1/"+ratio}}/>;
 }
 
-export function useContinuousSheets(port:RefObject<HTMLElement|null>,count:number,onView:(page:number)=>void) {
+type Range = { first: number; end: number };
+
+export function useContinuousSheets(port:RefObject<HTMLElement|null>, count:number, onView:(page:number)=>void,
+  doc:AexusDocument, pageMargin:string, previewed:ReadonlySet<string>, notes:ReadonlyMap<number,PdfExtendedNote[]>, spread:boolean) {
   const focus=useEffectEvent(onView);
-  const blanks=useMemo(()=>Array.from({length:count},(_,i)=>spacer(i)),[count]);
-  const [range,setRange]=useState({first:0,end:0,pages:blanks});
+  const db=useAexusStore(s=>s.dbPath);
+  const noteMode=useAexusStore(s=>s.settings["reader.extended-note-mode"]??s.settings["reader.extended_note_mode"]);
+  const noteWidth=useAexusStore(s=>s.settings["reader.extended-note-margin-width"]??s.settings["reader.extended_note_margin_width"]);
+  const keys=useMemo(()=>{
+    if(!count||doc.format!=="pdf")return [];
+    const bands=new Map<number,string[]>();
+    for(const fold of doc.pdfReadingFolds??[]){
+      if(previewed.has(fold.id))continue;
+      for(const {pageIndex,from,to} of fold.bands){
+        const row=bands.get(pageIndex)??[];
+        row.push(from+":"+to);
+        bands.set(pageIndex,row);
+      }
+    }
+    return Array.from({length:count},(_,i)=>{
+      const source=pdfSourceKey(db,doc,i,pdfPageSource(doc,i));
+      const noteKey=notes.get(i)?.map(n=>[n.id,n.revision,n.displayMode]);
+      return JSON.stringify([source,doc.smartCropEnabled,bands.get(i),pageMargin,[noteMode,noteWidth,noteKey]]);
+    });
+  },[count,db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF,doc.smartCropEnabled,doc.pdfReadingFolds,
+    previewed,pageMargin,notes,noteMode,noteWidth]);
+  const blanks=useMemo(()=>Array.from({length:count},(_,i)=>spacer(i,keys[i]?sheetAspectCache.get(keys[i]):undefined)),[count,keys]);
+  const [range,setRange]=useState<Range>({first:0,end:0});
+  const [destination,setDestination]=useState<Range|null>(null);
+  const record=useEffectEvent((index:number,el:Element)=>{
+    if(keys[index]&&(!destinationReady(el)||el.querySelector("[data-tile-error]")))return;
+    const {width,height}=el.getBoundingClientRect();
+    if(!width||!height)return;
+    const ratio=height/width;
+    if(keys[index])sheetAspectCache.set(keys[index],ratio);
+    blanks[index]=spacer(index,ratio);
+  });
   useLayoutEffect(()=>{
     const host=port.current,stack=host?.querySelector<HTMLElement>(".ar-page-stack");
     if(!count||!host||!stack)return;
-    let start=0,limit=0,pages=blanks;
-    return observeContinuousStack(host,stack,{focus,range(first,end){
-      const next=pages.slice();
+    let start=0,limit=0;
+    return observeContinuousStack(host,stack,{focus,prepare:setDestination,record,range(first,end){
       for(let i=start;i<limit;i++){
-        if(i>=first&&i<end)continue;
-        const rect=stack.children[i]?.getBoundingClientRect();
-        if(rect?.width && rect.height)next[i]=spacer(i,rect.height/rect.width);
+        if((i<first||i>=end)&&stack.children[i])record(i,stack.children[i]);
       }
-      start=first;limit=end;pages=next;
-      setRange({first,end,pages});
+      start=first;limit=end;
+      setRange({first,end});
     }});
-  },[port,count,blanks]);
-  return (active:number,render:(index:number)=>ReactElement)=>{
-    const pages=(range.pages.length===count?range.pages:blanks).slice();
+  },[port,count]);
+  return (active:number,render:(index:number,priority?:boolean)=>ReactElement)=>{
+    const pages=blanks.slice();
     for(let i=range.first;i<Math.min(count,range.end);i++)pages[i]=render(i);
-    if(active>=0&&active<count&&(active<range.first||active>=range.end))pages[active]=render(active);
+    let nearby=destination;
+    if(active>=0&&active<count&&(active<range.first||active>=range.end)&&(!nearby||active<nearby.first||active>=nearby.end)){
+      const cols=spread?2:1, row=active-active%cols, first=Math.max(0,row-cols);
+      const width=(port.current?.clientWidth||612)/cols;
+      let end=row, remaining=(port.current?.clientHeight??0)*1.2;
+      const aspect=(i:number)=>keys[i]?sheetAspectCache.get(keys[i])??1.4142:1.4142;
+      while(end<count&&(remaining>0||end<row+2*cols)){
+        remaining-=width*(spread?Math.max(aspect(end),aspect(end+1)):aspect(end));
+        end+=cols;
+      }
+      nearby={first,end};
+    }
+    if(nearby)for(let i=nearby.first;i<Math.min(count,nearby.end);i++)pages[i]=render(i,true);
     return pages;
   };
 }
@@ -63,14 +106,21 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
   const root=useRef<HTMLDivElement>(null);
   const generation=props.contentGeneration??0;
   const selectionLines=usePdfSelectionLines(props.doc,props.index,props.study,props.excerpts,generation,rowsGeneration===generation,props.onError);
-  const [ratio,setRatio]=useState(1.4142), t=useText();
+  const t=useText();
   const {sourceId,sourcePage}=pdfPageSource(props.doc,props.index);
   const db=useAexusStore(state=>state.dbPath);
-  const cropKey=JSON.stringify([db,props.doc.id,props.doc.filePath,props.doc.fileSize,props.doc.virtualPDF?.pages[props.index]?.id,sourceId,sourcePage,generation]);
-  const [storedMetrics,setMetrics]=useState<SheetMetrics|null>(null),metrics=storedMetrics?.key===cropKey?storedMetrics:null;
+  const sourceKey=pdfSourceKey(db,props.doc,props.index,{sourceId,sourcePage});
+  const cropKey=JSON.stringify([sourceKey,generation]);
+  const [storedMetrics,setMetrics]=useState<SheetMetrics|null>(()=>{
+    const value=props.doc.format==="pdf"&&pdfGeometryCache.get(sourceKey);
+    return value?{key:cropKey,...value}:null;
+  });
+  const metrics=storedMetrics?.key===cropKey?storedMetrics:null;
+  const ratio=metrics?metrics.h/metrics.w:1.4142;
   const geometryRequest=useRef<{key:string;result:Promise<Omit<SheetMetrics,"key">>;reported:boolean}|null>(null);
   function measured(aspect:number,w:number,h:number,matrix?:readonly number[]){
-    props.onRatio?.(aspect,w,h,matrix);setRatio(aspect);
+    props.onRatio?.(aspect,w,h,matrix);
+    if(props.doc.format==="pdf")pdfGeometryCache.set(sourceKey,{w,h,matrix});
     setMetrics(prev=>prev?.key===cropKey && prev.w===w && prev.h===h && prev.matrix?.join(",")===matrix?.join(",")?prev:{key:cropKey,w,h,matrix});
   }
   const [cropResult,setCrop]=useState<{key:string;rect:CodableRect;error?:string}>();
@@ -131,12 +181,12 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
     const pending=new AbortController();
     void readerFrame(pending.signal).then(async()=>{
       const sheet=root.current;if(!sheet)return;
-      const continuousPdf=continuous && props.doc.format==="pdf";
-      if(continuousPdf){
+      const port=sheet.closest<HTMLElement>(".ar-reader-scroll");
+      if(continuous){
         // Wait for every exposed slice before centering an excerpt. A queued
         // page-top alignment must not run later and move the excerpt away.
         const deadline=performance.now()+8000;
-        while(!destinationReady(sheet))await readerFrame(pending.signal,deadline);
+        while(!destinationReady(sheet)||(port&&!sourceWindowReady(port,props.index)))await readerFrame(pending.signal,deadline);
       }
       if(focus?.inkId&&props.doc.format==="epub"){
         // A newly mounted chapter resolves anchored ink after its text digest is ready.
@@ -149,7 +199,6 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
         const r=el.getBoundingClientRect(),clip=el.closest(".ar-page-slice")?.getBoundingClientRect();
         return r.width>0 && r.height>0 && (!clip || (r.top<clip.bottom && r.bottom>clip.top));
       });
-      const port=sheet.closest<HTMLElement>(".ar-reader-scroll");
       if(hit){
         if(port&&props.epubSpread){
           const view=epubViewport(port);
@@ -160,12 +209,17 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
         consumed.current={pulse,id:focusId};
         if(target)pulse.begin();
         sheet.dataset.readerFocus=String(nonce);
-      }else if(!focus?.rects.length){
-        if(port&&continuousPdf)releaseContinuousAnchor(port,props.index);
+      }else if(!focus?.rects.length || continuous){
+        if(port&&continuous)releaseContinuousAnchor(port,props.index);
         sheet.scrollIntoView({block:"start",inline:"nearest"});
         consumed.current={pulse,id:focusId};
       }
-    }).catch(()=>{});
+    }).catch(error=>{
+      if(pending.signal.aborted)return;
+      const port=root.current?.closest<HTMLElement>(".ar-reader-scroll");
+      if(port&&continuous)releaseContinuousAnchor(port,props.index);
+      props.onError(error);
+    });
     return()=>pending.abort();
   },[focusId,pulse,metrics,target?.y,props.activeExcerpt,props.excerpts.length,continuous,props.epubSpread,props.doc.format,props.index]);
   const pdf=props.doc.format==="pdf",paperWidth=Math.max(1,(metrics?.w??612)*region.width);

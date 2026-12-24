@@ -1,10 +1,16 @@
-type ViewportOwner = { range: (first:number,end:number)=>void; focus: (index:number)=>void };
-type Jump = { index:number; edge:"start"|"end"|"sheet"; interrupted:boolean; local?:boolean };
+type ViewportOwner = {
+  range: (first:number,end:number)=>void;
+  focus: (index:number)=>void;
+  prepare: (range:{first:number;end:number}|null)=>void;
+  record: (index:number,el:Element)=>void;
+};
+type Jump = { index:number; edge:"start"|"end"|"sheet"|"source"; interrupted:boolean; local?:boolean; fragment?:string };
 
 // Keep the current sheet under the viewport while React mounts the destination.
 // The active sheet loads in the foreground even before scrolling. An error or a
 // completely folded page is real content too and must remain reachable.
 export function destinationReady(sheet:Element) {
+  if(sheet.closest('[data-reader-format="epub"]'))return !!sheet.querySelector(".ar-reader-article");
   if(sheet.querySelector("[data-tile-error]"))return true;
   if(sheet.getAttribute("data-crop-state")==="loading")return false;
   const surfaces=sheet.querySelectorAll(".ar-reader-page");
@@ -21,6 +27,10 @@ export function destinationReady(sheet:Element) {
 function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner) {
   let start=0, limit=0, focused:number|null=null, scheduled=false, disposed=false;
   let target:Jump|null=null, settling=false;
+  function setTarget(next:Jump|null) {
+    target=next;
+    port.dispatchEvent(new Event("aexus-reader-jump"));
+  }
   let centered:{page:number;top:number}|undefined;
   let zoomHold:symbol|undefined;
   let anchor:{index:number;fraction:number;scrollTop:number}|undefined;
@@ -35,11 +45,40 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
     }
     return low;
   }
+  let prepared:{first:number;end:number}|null=null;
+  function clearPrepared(){
+    if(!prepared)return;
+    for(let i=prepared.first;i<prepared.end;i++)owner.record(i,stack.children[i]);
+    prepared=null;owner.prepare(null);
+  }
+  function destination(jump:Jump){
+    const sheet=stack.children.item(jump.index),h=port.clientHeight;
+    if(!sheet||!h||!port.clientWidth)return null;
+    const cols=columnCount(),row=jump.index-jump.index%cols;
+    const top=port.getBoundingClientRect().top+port.clientTop,max=maxScroll();
+    const fragment=jump.fragment&&sheet.querySelector("#"+CSS.escape("reader-anchor-"+jump.fragment));
+    const y=jump.edge==="end"?max:jump.edge==="start"?0:Math.max(0,Math.min(max,port.scrollTop+(fragment||sheet).getBoundingClientRect().top-top));
+    const start=top+y-port.scrollTop;
+    const source=jump.edge==="source";
+    const low=source?start-h/2:start;
+    const high=source?Math.max(start+h,sheet.getBoundingClientRect().bottom+h/2):start+h;
+    const first=Math.max(0,Math.min(row-cols,rowAt(low-h,cols)*cols));
+    const end=Math.min(stack.children.length,Math.max(row+2*cols,(rowAt(high+.2*h,cols)+1)*cols));
+    if(!prepared||first<prepared.first||end>prepared.end){
+      prepared={first:Math.min(first,prepared?.first??first),end:Math.max(end,prepared?.end??end)};
+      owner.prepare(prepared);
+    }
+    for(let i=first;i<end;i++){
+      const item=stack.children[i],rect=item.getBoundingClientRect();
+      if((i<=jump.index || rect.top<high)&&!destinationReady(item))return null;
+    }
+    return y;
+  }
   function align(jump:Jump) {
-    const sheet=stack.children.item(jump.index);
-    if(!sheet||!port.clientHeight||!destinationReady(sheet))return false;
-    const max=maxScroll(), top=port.getBoundingClientRect().top+port.clientTop;
-    const y=jump.edge==="end"?max:jump.edge==="start"?0:Math.max(0,Math.min(max,port.scrollTop+sheet.getBoundingClientRect().top-top));
+    const y=destination(jump);
+    if(y===null)return false;
+    if(jump.edge==="source"&&!stack.children[jump.index].querySelector("[data-tile-error]"))return false;
+    if(columnCount()===2)revealSpreadPage(port,jump.index);
     if(Math.abs(y-port.scrollTop)>.5)port.scrollTo({top:y,behavior:"instant"});
     return true;
   }
@@ -77,18 +116,13 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
     const rect=stack.children[current].getBoundingClientRect();
     anchor=rect.height?{index:current,fraction:(top-rect.top)/rect.height,scrollTop:port.scrollTop}:undefined;
     if(current!==focused){focused=current;owner.focus(current);}
-    // A neighbor can finish decoding after the requested page. Keep its resize from displacing the anchor.
     if(settling){
-      for(let i=first;i<end;i++){
-        const sheet=stack.children[i],paper=sheet.querySelector<HTMLElement>(".ar-reader-page");
-        if(paper?!paper.dataset.paperWidth&&!paper.dataset.tileError:!sheet.querySelector(".ar-fold-band"))return;
-      }
-      target=null;settling=false;tileChanges.disconnect();
+      setTarget(null);settling=false;destinationChanges.disconnect();clearPrepared();
     }
   }
   function schedule() {if(!scheduled){scheduled=true;queueMicrotask(refresh);}}
-  const tileChanges=new MutationObserver(schedule);
-  function interrupt() {if(target){target.interrupted=true;target=null;settling=false;tileChanges.disconnect();focused=null;schedule();}}
+  const destinationChanges=new MutationObserver(schedule);
+  function interrupt() {if(target){target.interrupted=true;setTarget(null);settling=false;destinationChanges.disconnect();clearPrepared();focused=null;schedule();}}
   function wheel(e:WheelEvent){
     // A modified wheel only interrupts navigation when the zoom owner accepts it.
     if(!e.defaultPrevented && !e.metaKey && !e.ctrlKey)interrupt();
@@ -110,7 +144,8 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
   return {
     dispose(){
       disposed=true;
-      resize.disconnect();tileChanges.disconnect();
+      if(prepared)owner.prepare(null);
+      resize.disconnect();destinationChanges.disconnect();
       port.removeEventListener("scroll",schedule);
       port.removeEventListener("wheel",wheel);port.removeEventListener("touchstart",interrupt);
       port.removeEventListener("pointerdown",interrupt);port.removeEventListener("keydown",key);
@@ -118,6 +153,7 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
       viewports.delete(port);
     },
     interrupt,
+    get jumpPending(){return target!==null;},
     holdZoom(){
       const owner=Symbol();
       centered=undefined;anchor=undefined;
@@ -134,27 +170,31 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
       if(centered){anchor=undefined;schedule();}
       if((page===undefined || target?.index===page) && (settling||target?.local))interrupt();
     },
-    deferPdfScroll(index:number){
-      if(target?.index===index){align(target);return true;}
-      const sheet=stack.children.item(index);
-      if(!sheet||destinationReady(sheet)||!port.closest('[data-reader-format="pdf"]'))return false;
-      if(target)interrupt();
-      target={index,edge:"sheet",interrupted:false,local:true};
-      tileChanges.observe(stack,{subtree:true,childList:true,attributes:true,
+    sourceReady(index:number){
+      return target?.edge!=="source" || (target.index===index&&destination(target)!==null);
+    },
+    deferContinuousScroll(index:number,edge:"sheet"|"source",fragment?:string){
+      if(!stack.children.item(index))return false;
+      if(!target||target.local||target.index!==index){
+        interrupt();
+        setTarget({index,edge,interrupted:false,local:true,fragment});
+      }
+      destinationChanges.observe(stack,{subtree:true,childList:true,attributes:true,
         attributeFilter:["data-pdf-decoded","data-pdf-paint-ready","data-tile-error","data-crop-state"]});
+      schedule();
       return true;
     },
     begin(index:number,edge:Jump["edge"]){
-      settling=false;tileChanges.disconnect();
+      settling=false;destinationChanges.disconnect();clearPrepared();
       if(target)target.interrupted=true;
       const jump:Jump={index,edge,interrupted:false};
-      target=jump;
+      setTarget(jump);
       return {align(){if(jump.interrupted)throw new Error("Reader navigation was interrupted");align(jump);},
         finish(success:boolean){
           if(target!==jump)return;
           settling=success;
-          if(success)tileChanges.observe(stack,{subtree:true,childList:true,attributes:true,attributeFilter:["data-paper-width","data-tile-error"]});
-          else target=null;
+          if(success)destinationChanges.observe(stack,{subtree:true,childList:true,attributes:true,attributeFilter:["data-paper-width","data-tile-error"]});
+          else {setTarget(null);clearPrepared();}
           schedule();
         }};
     }
@@ -167,6 +207,9 @@ export function observeContinuousStack(port:HTMLElement,stack:HTMLElement,owner:
   const viewport=createViewport(port,stack,owner);
   viewports.set(port,viewport);
   return viewport.dispose;
+}
+export function isContinuousJumpPending(port:HTMLElement){
+  return viewports.get(port)?.jumpPending??false;
 }
 export function beginContinuousJump(port:HTMLElement,index:number,edge:Jump["edge"]){
   return viewports.get(port)?.begin(index,edge);
@@ -185,10 +228,13 @@ export function revealSpreadPage(port:HTMLElement,index:number){
   // Fit as much of the requested leaf as possible, starting at its reading edge.
   port.scrollLeft+=Math.min(delta,Math.max(0,delta+page.width-port.clientWidth));
 }
-export function scrollToReaderSheet(port:HTMLElement,index:number){
+export function sourceWindowReady(port:HTMLElement,index:number){
+  return viewports.get(port)?.sourceReady(index)??true;
+}
+export function scrollToReaderSheet(port:HTMLElement,index:number,edge:"sheet"|"source"="sheet",fragment?:string){
   releaseContinuousAnchor(port);
+  if(viewports.get(port)?.deferContinuousScroll(index,edge,fragment))return;
   if(port.querySelector(".ar-pdf-continuous-spread"))revealSpreadPage(port,index);
-  if(viewports.get(port)?.deferPdfScroll(index))return;
   const sheet=port.querySelector<HTMLElement>('[data-reader-sheet="'+index+'"]');
   if(sheet)port.scrollTo({top:port.scrollTop+sheet.getBoundingClientRect().top-port.getBoundingClientRect().top-port.clientTop,behavior:"instant"});
 }

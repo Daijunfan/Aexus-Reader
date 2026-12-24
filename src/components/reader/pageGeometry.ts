@@ -571,10 +571,9 @@ function rangeGeometry(surface:HTMLElement,range:Range){
   return rects;
 }
 
-// Remember the matched text offset while this excerpt is mounted. A later reflow
-// can place another occurrence closer to its original coordinates.
-const quoteOffsets=new WeakMap<object,number>();
-export function projectQuotes(surface:HTMLElement, quotes:Pick<Excerpt,"id"|"text"|"rects"|"textGeometryAnchor">[]){
+const flowOffsets=new WeakMap<object,number>(),spreadOffsets=new WeakMap<object,number>();
+export function projectQuotes(surface:HTMLElement, quotes:Pick<Excerpt,"id"|"text"|"rects"|"textGeometryAnchor">[],onMatch?:(range:Range)=>void){
+  const spread=surface.classList.contains("ar-epub-flow");
   const article=surface.querySelector<HTMLElement>("article,.ar-pdf-text");
   const result=new Map<string,CodableRect[]>();
   if(!article || !quotes.length)return result;
@@ -596,7 +595,7 @@ export function projectQuotes(surface:HTMLElement, quotes:Pick<Excerpt,"id"|"tex
     const marker=quoteStart(article,quote.textGeometryAnchor);
     const segment=marker&&segments.find(s=>s.node===marker.node);
     const character=marker&&segment?segment.offsets.indexOf(marker.offset):-1;
-    const known=segment&&character>=0?segment.start+character:quoteOffsets.get(quote);
+    const known=segment&&character>=0?segment.start+character:flowOffsets.get(quote)??(spread?spreadOffsets.get(quote):undefined);
     const pinned=known!==undefined&&text.startsWith(needle,known)?known:undefined;
     const saved=quote.rects[0];
     let closest=Infinity,best:Range|undefined;
@@ -606,12 +605,15 @@ export function projectQuotes(surface:HTMLElement, quotes:Pick<Excerpt,"id"|"tex
       if(!first||!last)continue;
       const range=document.createRange();range.setStart(first.node,first.offsets[i-first.start]);range.setEnd(last.node,last.offsets[end-last.start]+1);
       const rect=range.getClientRects()[0];if(!rect)continue;
-      // Facing pages share baselines. Compare both axes before committing a match.
-      const distance=saved?Math.hypot(rect.left-box.left-saved.x*box.width,rect.top-box.top-saved.y*box.height):0;
-      if(distance<closest){closest=distance;best=range;quoteOffsets.set(quote,i);}
+      const distance=!saved?0:spread?Math.abs(rect.left-box.left-saved.y*box.width):
+        Math.hypot(rect.left-box.left-saved.x*box.width,rect.top-box.top-saved.y*box.height);
+      if(distance<closest){closest=distance;best=range;(spread?spreadOffsets:flowOffsets).set(quote,i);}
       if(pinned!==undefined||distance<.5)break;
     }
-    if(best){const rects=rangeGeometry(surface,best);if(rects.length)result.set(quote.id,rects);}
+    if(best){
+      const rects=rangeGeometry(surface,best);
+      if(rects.length){result.set(quote.id,rects);onMatch?.(best);}
+    }
   }
   return result;
 }

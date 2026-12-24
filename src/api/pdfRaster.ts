@@ -87,5 +87,7 @@ export function usePdfTileUrl(tile: PdfRenderedTile | null | undefined): string 
     setSource({ tile, url: lease.url });
     return lease.release;
   }, [tile]);
-  return source?.tile === tile ? source?.url : undefined;
+  if (!tile) return undefined;
+  if (source?.tile === tile) return source.url;
+  return (tile.pngBlob && urls.get(tile.pngBlob)?.url) ?? source?.url;
 }

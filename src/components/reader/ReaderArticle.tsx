@@ -1,3 +1,4 @@
+import { scaleArticleImages } from "./epubPagination";
 import type { CSSProperties } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { marked } from "marked";
@@ -144,9 +145,10 @@ function anchorID(fragment?:string){
   if(!fragment)return undefined;
   try{return decodeURIComponent(fragment);}catch{return fragment;}
 }
-export function ReaderArticle({source,markdown,documentId,plainText=false,smartCrop=false,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,chapters,index,onNavigate}:{source:string;markdown:boolean;documentId?:string;plainText?:boolean;smartCrop?:boolean;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void}){
+export function ReaderArticle({source,markdown,documentId,plainText=false,smartCrop=false,zoom=1,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,chapters,index,onNavigate}:{source:string;markdown:boolean;documentId?:string;plainText?:boolean;smartCrop?:boolean;zoom?:number;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void}){
   const article=useRef<HTMLElement>(null);
   const html=useMemo(()=>plainText?"":articleHTML(source,markdown),[source,markdown,plainText]);
+  const markup=useMemo(()=>({__html:html}),[html]);
   useEffect(()=>{
     if(markdown||plainText||!documentId||!article.current)return;
     let alive=true;
@@ -231,7 +233,7 @@ export function ReaderArticle({source,markdown,documentId,plainText=false,smartC
   const inset=Math.max(16,Math.min(smartCrop?26:100,margin??52));
   // TextKit's default 16 pt system font has an 18 pt line fragment before its
   // user line-spacing multiplier. Keep that baseline separate from CSS font size.
-  const style={fontSize,lineHeight:markdown?lineHeight:lineHeight*epubLineHeight,fontFamily:epubFaces[family]??epubFaces.system,padding:markdown?(margin===undefined?undefined:inset):undefined,textAlign:justified?"justify":"start",
+  const style={"--ar-zoom":zoom,fontSize,lineHeight:markdown?lineHeight:lineHeight*epubLineHeight,fontFamily:epubFaces[family]??epubFaces.system,textAlign:justified?"var(--epub-align,justify)":"start",
     "--ar-text-size":fontSize+"px","--ar-inline-inset":inset+"px","--ar-block-inset":Math.max(24,Math.min(56,inset*.8))+"px","--ar-paragraph-spacing":Math.max(0,Math.min(2,paragraphSpacing))+"em","--ar-paragraph-space-px":fontSize*Math.max(0,Math.min(2,paragraphSpacing))+"px"} as CSSProperties;
   useLayoutEffect(()=>{
     if(markdown)return;
@@ -239,7 +241,17 @@ export function ReaderArticle({source,markdown,documentId,plainText=false,smartC
     const align=()=>{if(alive&&article.current)alignEpubBaselines(article.current,fontSize,lineHeight,family);};
     align();void document.fonts.ready.then(align);return()=>{alive=false;};
   },[html,markdown,fontSize,lineHeight,family]);
-  if(plainText)return <article className="ar-reader-article" style={{...style,whiteSpace:"pre-wrap",textAlign:"start",tabSize:4}}>{source}</article>;
+  useLayoutEffect(()=>{
+    const el=article.current;
+    if(!el||!el.querySelector("img"))return;
+    const fit=()=>scaleArticleImages(el,zoom);
+    fit();
+    el.addEventListener("load",fit,true);
+    const sizes=new ResizeObserver(fit);
+    sizes.observe(el);
+    return()=>{sizes.disconnect();el.removeEventListener("load",fit,true);};
+  },[html,zoom]);
+  if(plainText)return <article ref={article} className="ar-reader-article" style={{...style,whiteSpace:"pre-wrap",textAlign:"start",tabSize:4}}>{source}</article>;
   return <article ref={article} className={"ar-reader-article"+(markdown?"":" ar-epub-article")} style={style} onClick={e=>{
     const link=(e.target as Element).closest<HTMLElement>("[data-reader-href]");
     if(!link)return;e.preventDefault();
@@ -257,5 +269,5 @@ export function ReaderArticle({source,markdown,documentId,plainText=false,smartC
       if(match){onNavigate(index,match.id.slice("reader-anchor-".length));return;}
     }
     if(next>=0)onNavigate(next,anchor);
-  }} dangerouslySetInnerHTML={{__html:html}}/>;
+  }} dangerouslySetInnerHTML={markup}/>;
 }

@@ -797,7 +797,7 @@ pub(crate) fn viewport_size(path:&Path,index:i32)->Result<(f64,f64)>{
 
 /// PDFium maps cropped and rotated page points into the same upper-left device space as the bitmap.
 pub fn extract_pdf_page_spans(path: &Path, page_index: i32) -> Result<Vec<PdfTextSpan>> {
-    extract_page_text_boxes(path, page_index, false)
+    render_cache::page_spans(path, page_index, || extract_page_text_boxes(path, page_index, false))
 }
 
 /// Visible glyphs in PDFium text order, with tight normalized upper-left bounds.

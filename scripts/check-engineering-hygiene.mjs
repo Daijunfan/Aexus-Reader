@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -40,8 +41,8 @@ function walkFiles(dir, exts, out = []) {
   return out;
 }
 
-function relPath(full) {
-  return path.relative(ROOT, full).split(path.sep).join("/");
+function relPath(full, base = ROOT) {
+  return path.relative(base, full).split(path.sep).join("/");
 }
 
 // 1. TypeScript discipline, console.log, boundary rules, and decoupling line ratchets
@@ -76,7 +77,7 @@ const TS_FORBIDDEN = [
 for (const file of tsFiles) {
   const rel = relPath(file);
   const text = fs.readFileSync(file, "utf8");
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -116,7 +117,7 @@ const rustFiles = [
 const rustAllows = [];
 for (const file of rustFiles) {
   const rel = relPath(file);
-  const lines = fs.readFileSync(file, "utf8").split("\n");
+  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].includes("allow(dead_code)") || lines[i].includes("allow(clippy::")) {
       rustAllows.push(`${rel}:${i + 1}`);
@@ -136,7 +137,7 @@ const EXPECTED_HEADER =
 if (!fs.existsSync(ledgerPath)) {
   violations.push("Docs/DEV_MISTAKES.tsv is missing -> Restore the internal development mistake ledger.");
 } else {
-  const rawLines = fs.readFileSync(ledgerPath, "utf8").trimEnd().split("\n");
+  const rawLines = fs.readFileSync(ledgerPath, "utf8").trimEnd().split(/\r?\n/);
   if (rawLines[0] !== EXPECTED_HEADER) {
     violations.push(
       `Docs/DEV_MISTAKES.tsv header mismatch -> Expected exact 9-column header: ${EXPECTED_HEADER}`
@@ -163,6 +164,22 @@ if (!fs.existsSync(ledgerPath)) {
     }
     if (!category || !mistake || !rootCause || !principle || !level || !gate || !status) {
       violations.push(`Docs/DEV_MISTAKES.tsv:${i + 1}: empty required cell in '${id}'.`);
+    }
+  }
+}
+
+const testsDir = path.join(ROOT, "tests");
+const indexPath = path.join(testsDir, "index.js");
+if (!fs.existsSync(indexPath)) {
+  violations.push("tests/index.js is missing -> Restore the entry point for node --test tests/.");
+} else {
+  const index = ts.createSourceFile(indexPath, fs.readFileSync(indexPath, "utf8"), ts.ScriptTarget.Latest);
+  const imports = new Set(index.statements.filter(ts.isImportDeclaration).map(node => node.moduleSpecifier.text));
+  for (const file of walkFiles(testsDir, new Set([".mjs"]))) {
+    if (!file.endsWith(".test.mjs")) continue;
+    const specifier = "./" + relPath(file, testsDir);
+    if (!imports.has(specifier)) {
+      violations.push(relPath(file) + " is unregistered -> Add import " + JSON.stringify(specifier) + " to tests/index.js.");
     }
   }
 }

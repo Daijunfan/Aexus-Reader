@@ -1,3 +1,4 @@
+import { graphHasFocus } from "../../store/menuContext";
 import { canLeaveReader, leaveNotebookFor, useNotebookSession } from "../../store/useNotebookSession";
 import { flushReaderPositions } from "../reader/readerPersistence";
 import { pendingStudyCard } from "./StudyCardModel";
@@ -907,17 +908,17 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       const mod=platform==="macos" ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       const shiftOnly=event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
       const key=event.key.toLowerCase();
-      const mapOwnsFocus=!!(el?.closest(".study-map") || document.activeElement?.closest(".study-map"));
+      const mapOwnsFocus=graphHasFocus(el);
       const consume=()=>{event.preventDefault();event.stopImmediatePropagation();};
       if(event.key==="Escape" && immersive && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
         consume();action(()=>setImmersive(false));return;
       }
-      if(mod && !event.shiftKey && !event.altKey && (key==="0" || event.code==="Digit0")) {
-        if (!immersive && view==="mindMapOnly") {
+      if(mod && !event.shiftKey && (key==="0" || event.code==="Digit0")) {
+        if (!event.altKey && !immersive && view==="mindMapOnly") {
           if (mind.current?.fit()) {consume();showToast(t("已缩放适应全图","Fit the mind map to the workspace"));}
           return;
         }
-        if (mapOwnsFocus || !doc) return;
+        if (!event.altKey || mapOwnsFocus || !doc) return;
         consume();action(requestNavigator);return;
       }
       if (!mapOwnsFocus && ((shiftOnly && (key==="s" || event.code==="KeyS")) ||
@@ -1247,7 +1248,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       title: t("检视与导航", "Inspection & Navigation"),
       items: [
         { id: "nav-sidebar", title: nav ? t("收起学习集导航侧栏", "Hide study navigator") : t("显示学习集导航侧栏", "Show study navigator"), icon: "sidebar", onClick: () => showNav(!nav) },
-        { id: "page-finder", title: t("书页查找与目录", "Page finder & contents"), icon: "contents", shortcut: shortcutKeyLabel("Mod+0", platform === "macos"), disabled: !doc, onClick: () => action(requestNavigator) },
+        { id: "page-finder", title: t("书页查找与目录", "Page finder & contents"), icon: "contents", shortcut: shortcutKeyLabel("Mod+Alt+0", platform === "macos"), disabled: !doc, onClick: () => action(requestNavigator) },
         { id: "research", title: t("研究与智能词典侧栏", "Research & dictionary"), icon: "pageFinder", shortcut: shortcutKeyLabel("Mod+Shift+D", platform === "macos"), selected: research, onClick: () => action(toggleResearch) },
         ...(doc ? [{ id: "immersive", title: t("沉浸阅读", "Immersive reading"), icon: "immersive" as const, shortcut: shortcutKeyLabel(platform === "macos" ? "Ctrl+Mod+T" : "Mod+Alt+T", platform === "macos"), onClick: () => action(() => setImmersive(true)) }] : []),
         ...(doc && doc.format !== "media" ? [{ id: "page-jump", title: doc.format === "epub" ? t("跳转到指定章节…", "Go to chapter…") : t("跳转到指定页码…", "Go to page number…"), icon: "jumpSource" as const, shortcut: shortcutKeyLabel("Mod+G", platform === "macos"), onClick: () => setPageJump({ anchor: menu?.anchor ?? null, trigger: menu?.trigger ?? null }) }] : []),
@@ -1294,7 +1295,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     ],
   }];
   const otherStudies = useMemo(() => studySets.filter(s => !s.isTrashed && s.id !== study.id), [studySets, study.id]);
-  return <section className="study-shell" data-organizer-expanded={organizer.expanded} data-study-set-id={study.id} data-active-document-id={doc?.id} data-reference-document-id={referenceID??undefined} data-has-selected-topic={hasMap && hasSelectedTopic} data-split-orientation={orientation} data-research-enabled={research}>
+  return <section className="study-shell" data-study-view={view} data-organizer-expanded={organizer.expanded} data-study-set-id={study.id} data-active-document-id={doc?.id} data-reference-document-id={referenceID??undefined} data-has-selected-topic={hasMap && hasSelectedTopic} data-split-orientation={orientation} data-research-enabled={research}>
     {platform === "macos" && <div className="study-title-rail" data-tauri-drag-region/>}
     {immersive && <div className="study-immersive-pill" role="toolbar" aria-label={t("沉浸阅读悬浮栏","Immersive study controls")}>
       <button type="button" title={t("返回文库","Library")} onClick={() => action(() => routeAway({kind:"library",section:"studySets"}))}><ReaderGlyph kind="home" size={16}/></button>
@@ -1332,7 +1333,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
         void showNativeContextMenu([
           { kind: "item", id: "nav", label: nav ? t("收起学习集导航", "Hide Study Navigator") : t("显示学习集导航", "Show Study Navigator") },
           { kind: "separator" },
-          { kind: "item", id: "finder", label: t("书页查找与目录", "Page Finder & Contents") + " (" + shortcutKeyLabel("Mod+0", platform === "macos") + ")" },
+          { kind: "item", id: "finder", label: t("书页查找与目录", "Page Finder & Contents") + " (" + shortcutKeyLabel("Mod+Alt+0", platform === "macos") + ")" },
         ], null).then(res => {
           if (!res.handled || !res.selectedId) return;
           if (res.selectedId === "nav") showNav(!nav);

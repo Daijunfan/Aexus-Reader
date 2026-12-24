@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent, MutableRefObject, PointerEvent } from "react";
 import { GraphCanvasControls } from "./GraphCanvasControls";
 import { GraphContextMenu } from "./GraphContextMenu";
@@ -28,7 +28,8 @@ import { resolveCanvasPaint } from "./GraphSurfacePalette";
 import { imageCorners, placedImage, resizedImage } from "./GraphSurfaceImages";
 import { applyCanvasWheel, benchmarkCanvasFrames, inspectCanvasGeometry, performCanvasLive, type CanvasBenchmark, type CanvasBenchmarkOptions, type CanvasKeys, type CanvasLiveAction, type CanvasLiveState, type CanvasSceneGeometry } from "./MapCanvasLive";
 import { StandaloneOwnerContext } from "../../store/standaloneOwner";
-import { hasInputFocus, hasModalFocus } from "../../store/desktopCommands";
+import { graphHasFocus, hasZoomableDocument } from "../../store/menuContext";
+import { hasInputFocus } from "../../store/desktopCommands";
 import { useAexusStore } from "../../store/useAexusStore";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import { frameOpacity, frameTransition, GraphSurfaceMotion } from "./GraphSurfaceMotion";
@@ -1156,19 +1157,18 @@ export function GraphSurface(props:GraphSurfaceProps) {
     if(!canInteract()||e.defaultPrevented||e.nativeEvent.keyCode===229)return;
     if(!e.nativeEvent.isComposing&&performKey(e,"dom")){e.preventDefault();e.stopPropagation();}
   }
-  const selectAllTopicsRef = useRef<() => void>(() => {});
-  selectAllTopicsRef.current = () => {
-    if (readOnly || !canInteract() || hasModalFocus() || hasInputFocus()) return;
-    if (!canvas.current?.offsetWidth) return;
-    const active = presentedIndex();
-    const node = selectedTopicId ? active.byId.get(selectedTopicId) : undefined;
-    choose(Array.from(active.byId.keys()), node?.id);
-  };
+  const handleMenu = useEffectEvent((id:string) => {
+    if (!canInteract() || !canvas.current?.offsetWidth || hasInputFocus()) return;
+    if (id === "edit.select_all" && !readOnly) {
+      const active = presentedIndex();
+      choose(Array.from(active.byId.keys()), selectedTopicId ? active.byId.get(selectedTopicId)?.id : undefined);
+    } else if (id.startsWith("view.zoom_") && (graphHasFocus() || !hasZoomableDocument())) {
+      if (id === "view.zoom_reset") zoomTo(1,commandAnchor());
+      else if (id === "view.zoom_in" || id === "view.zoom_out") step(id === "view.zoom_in" ? 1 : -1);
+    }
+  });
   useEffect(() => {
-    const onMenu = (event: Event) => {
-      if ((event as CustomEvent<string>).detail !== "edit.select_all") return;
-      selectAllTopicsRef.current();
-    };
+    const onMenu = (event: Event) => handleMenu((event as CustomEvent<string>).detail);
     window.addEventListener("aexus-menu-action", onMenu);
     return () => window.removeEventListener("aexus-menu-action", onMenu);
   }, []);

@@ -30,7 +30,6 @@
 .ar-reader-page {position:relative;isolation:isolate;background:var(--reader-paper-bg);color:var(--reader-paper-ink);width:100%;overflow:hidden;line-height:1}
 .ar-reader-page>img{width:100%;height:auto;display:block;pointer-events:none;user-select:none}
 .ar-pdf-transition { position:absolute; inset:0; width:100%; height:100%; z-index:1; pointer-events:none; user-select:none; }
-.ar-pdf-transition[hidden] { display:none; }
 .ar-reader-scroll[data-pdf-transition] .ar-page-stack { pointer-events:none; user-select:none; }
 .ar-tool-hand{cursor:grab;touch-action:none}.ar-tool-hand:active{cursor:grabbing}
 .ar-reader-page:not(.ar-tool-selectText),.ar-reader-page:not(.ar-tool-selectText) .ar-reader-article{user-select:none;-webkit-user-select:none;touch-action:none}
@@ -60,11 +59,15 @@
 .ar-reader-message{padding:34px 20px;min-height:70px;line-height:1.5;display:flex;align-items:center;justify-content:center;gap:10px;color:var(--secondary-text);overflow-wrap:anywhere}
 .ar-reader-error{background:var(--card-bg);border-left:3px solid var(--status-danger);padding:5px 8px;font-size:12px;display:flex;align-items:center;gap:5px}
 .ar-reader-error>span{flex:1;overflow-wrap:anywhere}
-.ar-reader-article {color:var(--reader-paper-ink);font-family:var(--font-serif);max-width:75ch;margin:auto;min-height:50vh;padding:clamp(18px,7%,62px);overflow-wrap:anywhere;box-sizing:border-box}
-.ar-reader-article pre{white-space:pre-wrap;background:var(--subtle-surface);padding:12px}
-.ar-reader-article img,.ar-reader-article table {max-width:100%}
-.ar-reader-article blockquote{margin-inline:0;padding-inline-start:1em;border-left:3px solid var(--accent)}
-.ar-reader-article td,.ar-reader-article th {border:1px solid var(--divider);padding:.3em}
+.ar-reader-article {color:var(--reader-paper-ink);font-family:var(--font-serif);max-width:min(100%,75ch);margin:auto;min-height:50vh;padding:var(--ar-block-inset,2em) min(var(--ar-inline-inset,52px),8%);overflow-wrap:anywhere;box-sizing:border-box}
+.ar-reader-article :is(table,td,th,pre,code){overflow-wrap:break-word;word-break:normal;text-align:start}
+.ar-reader-article pre{white-space:pre;background:var(--subtle-surface);padding:.75em}
+.ar-reader-article :is(img,pre,figure,table,svg,.katex-display){overscroll-behavior:contain;box-sizing:border-box;max-width:100%}
+.ar-reader-article :is(pre,.katex-display){overflow-x:auto;overflow-y:hidden}
+.ar-reader-article figure{margin-inline:0}
+.ar-reader-article table{display:block;width:fit-content;overflow-x:auto}
+.ar-reader-article blockquote{margin-inline:0;padding-inline-start:1em;border-left:calc(3px * var(--ar-zoom,1)) solid var(--accent)}
+.ar-reader-article :is(td,th){white-space:normal;border:1px solid var(--divider);padding:.3em}
 .ar-reader-article a{color:var(--accent);text-decoration:underline}
 .ar-reader-footer {
   --rail-badge: rgb(110 114 122 / 95%);
@@ -450,18 +453,19 @@
 .ar-reader .ar-nav-search button[aria-pressed=true] svg{color:var(--accent)}
 .ar-reader .ar-nav-search input[type="search"]{width:100%;min-width:0;padding:0;border:0;background:transparent;border-radius:0;font-size:11.5px;font-weight:500;line-height:16px;outline-offset:2px}
 .ar-nav-search input::placeholder{color:var(--muted-text);opacity:1}
-.ar-toc-editor>.ar-nav-list{gap:0}
-.ar-toc-row{position:relative;display:flex;align-items:center;gap:4px;flex:none;min-height:28px;margin:1px 6px;padding-right:8px;border-radius:5px}
+.ar-toc-editor>.ar-nav-list{gap:0;scrollbar-gutter:stable;overflow-anchor:none}
+.ar-toc-spacer{flex:none}
+.ar-reader .ar-toc-editor .ar-toc-search-line button{width:24px;height:24px;flex:none;padding:0}
+.ar-toc-row{font-weight:500;position:relative;display:flex;align-items:center;gap:4px;flex:none;min-height:28px;margin:1px 6px;padding-right:8px;border-radius:5px}
 .ar-toc-row:not([data-active="true"])::after{content:"";position:absolute;bottom:-1px;left:8px;right:8px;height:.5px;background:color-mix(in srgb,var(--divider) 55%,transparent)}
 .ar-toc-row:hover{background:var(--hover-fill)}
-.ar-toc-row[data-active="true"]{background:var(--selection-fill);color:var(--primary-text);font-weight:600}
-.ar-reader .ar-toc-disclosure{display:inline-flex;align-items:center;justify-content:center;flex:none;width:13px;height:28px;padding:0;color:var(--muted-text)}
-.ar-reader .ar-toc-target{flex:1;gap:18px;min-height:28px;padding:6px 0;border-radius:0;font-size:12px;line-height:16px;font-weight:500}
+.ar-toc-row[data-active="true"]{background:var(--selection-fill);color:var(--primary-text);box-shadow:inset 2.5px 0 0 var(--accent)}
+.ar-reader .ar-toc-disclosure{display:inline-flex;align-items:center;justify-content:center;flex:none;width:26px;align-self:stretch;min-height:28px;padding:0;color:var(--muted-text);transition:none}
+.ar-reader .ar-toc-target{transition:none;flex:1;gap:18px;min-height:28px;padding:6px 0;border-radius:0;font-size:12px;line-height:16px;font-weight:500}
 .ar-reader .ar-toc-target:hover{background:transparent}
 .ar-nav-list .ar-toc-target>span{flex:1;text-overflow:clip;overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .ar-toc-target em{display:block;margin-top:2px;font-size:11px;line-height:14px;font-weight:400;font-style:normal;color:var(--muted-text)}
 .ar-toc-target small{align-self:flex-start;font-size:11px;line-height:16px;font-weight:500;font-variant-numeric:tabular-nums}
-.ar-toc-target[aria-current="location"]{font-weight:600}
 .ar-toc-target[aria-current="location"] small{color:var(--accent)}
 .ar-nav-empty{margin:auto;text-align:center;color:var(--muted-text)}
 .ar-nav-footer{height:34px;flex:none;display:flex;align-items:center;gap:6px;padding-inline:12px;border-top:.5px solid color-mix(in srgb,var(--divider) 65%,transparent);background:var(--toolbar-bg);font-size:11px;color:var(--muted-text)}
@@ -471,3 +475,6 @@
 .ar-toc-reset-confirm>span{margin-right:auto}
 .ar-reader .ar-toc-reset-action{color:var(--danger-text)}
 .ax-dialog .ar-lookup-definition { padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+
+@keyframes ar-delay-reveal { from { opacity: 0 } to { opacity: 1 } }
+.ar-reader-message-delayed { animation: ar-delay-reveal 120ms 180ms both; }

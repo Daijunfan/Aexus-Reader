@@ -28,6 +28,12 @@ struct Context {
     preserve_image_colors: Option<bool>,
     has_map: bool,
     has_document: bool,
+    #[serde(default)]
+    pub has_zoomable_document: bool,
+    #[serde(default)]
+    pub has_graph_surface: bool,
+    #[serde(default)]
+    pub map_focused: bool,
     editing: bool,
     modal: bool,
     #[serde(default)]
@@ -63,6 +69,9 @@ fn shortcut(id: &str) -> Option<&'static str> {
         "file.import_docs" => "CmdOrCtrl+O",
         "file.import_pkg" => "CmdOrCtrl+Shift+I",
         "theme.cycle" => "CmdOrCtrl+Shift+T",
+        "view.zoom_in" => "CmdOrCtrl+=",
+        "view.zoom_out" => "CmdOrCtrl+-",
+        "view.zoom_reset" => "CmdOrCtrl+0",
         "view.toggle_sidebar" => "CmdOrCtrl+\\",
         "study.toggle_card_inspector" => "CmdOrCtrl+Alt+I",
         "review.undo_rating" | "edit.undo" => "CmdOrCtrl+Z",
@@ -115,6 +124,10 @@ impl Context {
             && matches!(id, "app.quit" | "review.sync_current" | "help.shortcuts" | "edit.select_all")
         {
             true // Disabled AppKit items retain their key-equivalent hint; Select All always stays active.
+        } else if id == "view.zoom_reset" {
+            enabled && self.has_zoomable_document && !self.map_focused
+        } else if matches!(id, "view.zoom_in" | "view.zoom_out") {
+            enabled
         } else if self.global_hud && global_hud_command(id) {
             enabled && !(cfg!(target_os = "windows") && self.route == Route::Study && id == "search.omni")
         } else if id == "review.sync_current" {
@@ -141,6 +154,9 @@ impl Context {
         match id {
             "file.new_folder" => self.route == Route::Library,
             "file.export_document_pdf" => self.route == Route::Document && self.has_document,
+            "view.zoom_in" | "view.zoom_out" | "view.zoom_reset" => {
+                !self.editing && (self.has_zoomable_document || self.has_graph_surface)
+            }
             "study.toggle_card_inspector" => self.route == Route::Study && self.has_selected_topic,
             "review.undo_rating" => self.route == Route::Review && !self.editing && self.can_undo_rating,
             "review.redo_disabled" => false,
@@ -211,9 +227,10 @@ impl Context {
     fn apply_items<R: Runtime>(
         &self,
         items: Vec<MenuItemKind<R>>,
+        parent: Option<&Submenu<R>>,
         #[cfg(target_os = "macos")] keys: &mut macos::ShiftKeys,
     ) -> tauri::Result<()> {
-        for entry in items.into_iter().rev() {
+        for (position, entry) in items.into_iter().enumerate().rev() {
             match entry {
                 MenuItemKind::Submenu(sub) => {
                     let id: &str = sub.id().as_ref();
@@ -223,6 +240,7 @@ impl Context {
                     keys.enter(sub.text()?);
                     self.apply_items(
                         sub.items()?,
+                        Some(&sub),
                         #[cfg(target_os = "macos")]
                         keys,
                     )?;
@@ -238,6 +256,14 @@ impl Context {
                         #[cfg(target_os = "macos")]
                         if keys.collect(&item, binding, active)? { continue; }
                         apply_shortcut(&item, binding, active)?;
+                        // Muda 0.22 clears its stored accelerator but leaves the live AppKit
+                        // key equivalent intact. Reattach the enabled item to release Cmd+0.
+                        if cfg!(target_os = "macos") && id == "view.zoom_reset" && enabled && !active {
+                            if let Some(sub) = parent {
+                                sub.remove(&item)?;
+                                sub.insert(&item, position)?;
+                            }
+                        }
                     }
                 }
                 MenuItemKind::Check(item) => {
@@ -260,6 +286,7 @@ fn update<R: Runtime>(menu: &Menu<R>, installing: bool) -> tauri::Result<()> {
     let mut keys = macos::ShiftKeys::new(installing);
     context.apply_items(
         menu.items()?,
+        None,
         #[cfg(target_os = "macos")]
         &mut keys,
     )?;
@@ -305,6 +332,57 @@ pub fn set_menu_context<R: Runtime>(
 mod tests {
     use super::*;
     use aexus_core::models::ThemePreset;
+
+    fn assert_zoom(context: &Context, enabled: bool, reset_shortcut: bool) {
+        for (id, binding, active) in [
+            ("view.zoom_in", "CmdOrCtrl+=", enabled),
+            ("view.zoom_out", "CmdOrCtrl+-", enabled),
+            ("view.zoom_reset", "CmdOrCtrl+0", reset_shortcut),
+        ] {
+            assert_eq!(shortcut(id), Some(binding));
+            assert_eq!(context.enabled(id), enabled, "{id}");
+            assert_eq!(context.shortcut_enabled(id, enabled), active, "{binding}");
+        }
+    }
+
+    #[test]
+    fn reader_zoom_requires_a_zoomable_document_outside_editors_and_modals() {
+        let mut context = Context { route: Route::Document, has_document: true, ..Context::default() };
+        assert_zoom(&context, false, false);
+        context.has_zoomable_document = true;
+        assert_zoom(&context, true, true);
+        context.editing = true;
+        assert_zoom(&context, false, false);
+        context.editing = false;
+        context.modal = true;
+        context.global_hud = true;
+        assert_zoom(&context, false, false);
+    }
+
+    #[test]
+    fn graph_focus_releases_reset_to_fit_without_disabling_actual_size() {
+        let mut context: Context = serde_json::from_value(serde_json::json!({
+            "route": "study", "hasMap": true, "hasDocument": true, "editing": false,
+            "modal": false, "hasZoomableDocument": true, "hasGraphSurface": true, "mapFocused": true
+        })).unwrap();
+        assert_zoom(&context, true, false);
+        context.map_focused = false;
+        assert_zoom(&context, true, true);
+        context.has_zoomable_document = false;
+        context.map_focused = true;
+        assert_zoom(&context, true, false);
+    }
+
+    #[test]
+    fn outline_keeps_map_commands_but_leaves_zoom_to_the_reader() {
+        let mut context: Context = serde_json::from_value(serde_json::json!({
+            "route": "study", "hasMap": true, "hasDocument": true, "editing": false, "modal": false
+        })).unwrap();
+        assert!(context.enabled("mind.mode_map"));
+        assert_zoom(&context, false, false);
+        context.has_zoomable_document = true;
+        assert_zoom(&context, true, true);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

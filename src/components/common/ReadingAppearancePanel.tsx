@@ -162,6 +162,10 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
     <section className="ax-reading-panel" data-appearance-expanded={expanded} aria-busy={busy}>
       <Metric label={t("文档亮度","Document brightness")} value={numeric("reader.brightness",1)} min={.25} max={1} step={.01}
         format={v=>Math.round(v*100)+"%"} disabled={!activeReader} commit={v=>writeMetric("reader.brightness",v)} reset={1}/>
+      {doc&&doc.format!=="media"&&<div className="ax-read-inline"><span>{t("缩放","Zoom")}</span><div className="ax-read-zoom">
+            <button disabled={!activeReader||zoom===undefined||zoom<=.25} aria-label={t("缩小文档","Zoom out")} onClick={()=>run(()=>owner("reader.zoom",String(Math.max(.25,Number(((zoom??1)-.15).toFixed(2))))))}><Minus size={14}/></button>
+            <button disabled={!activeReader||zoom===undefined} aria-label={t("恢复文档缩放为 100%","Reset zoom to 100%")} onClick={()=>run(()=>owner("reader.zoom","1"))}>{zoom===undefined?"—":Math.round(zoom*100)+"%"}</button>
+            <button disabled={!activeReader||zoom===undefined||zoom>=5} aria-label={t("放大文档","Zoom in")} onClick={()=>run(()=>owner("reader.zoom",String(Math.min(5,Number(((zoom??1)+.15).toFixed(2))))))}><Plus size={14}/></button></div></div>}
       <div className="ax-read-section"><h3>{t("翻页模式","Reading direction")}</h3>
         <div className="ax-read-segments" role="group" aria-label={t("翻页模式","Reading direction")}>{[["singlePage","翻页阅读","Paged"],["continuous","竖向阅读","Vertical"]] .map(([key,zh,en])=>
           <button type="button" key={key} disabled={!canPage} aria-pressed={key==="continuous"?mode==="continuous":mode==="singlePage"||mode==="twoPage"}
@@ -179,14 +183,10 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
       <button type="button" data-ax-control="appearance-more" aria-expanded={expanded} aria-controls="ax-reading-more" className="ax-read-more"
         onClick={()=>setExpanded(v=>!v)}>{expanded?t("收起设置","Fewer settings"):t("更多设置","More settings")}<ChevronDown size={11}/></button>
       {expanded&&<div id="ax-reading-more" className={"ax-reading-more-content"+(epub?" is-epub":"")}>
-        {epub?<div className="ax-read-section">{metric("reader.epub-margin","页边距","Page margin",16,100,2,0)}
+        {epub&&<div className="ax-read-section">{metric("reader.epub-margin","页边距","Page margin",16,100,2,0)}
           {metric("reader.epub-paragraph-spacing","段间距","Paragraph spacing",0,2,.1,1)}
           {toggleSetting("reader.epub-justified","两端对齐","Justify text",true)}
-          <button className="ax-read-plain" disabled={busy} onClick={()=>run(async()=>{for(const [key,value] of Object.entries(defaults)){const ok=await setSetting(key,value);if(ok===false)throw new Error(t("恢复默认排版失败","Could not restore default typography"));}})}>{t("恢复默认排版","Restore default typography")}</button></div>:
-          <div className="ax-read-inline"><span>{t("缩放","Zoom")}</span><div className="ax-read-zoom">
-            <button disabled={!activeReader||zoom===undefined||zoom<=.25||doc?.format==="media"} aria-label={t("缩小文档","Zoom out")} onClick={()=>run(()=>owner("reader.zoom",String(Math.max(.25,Number(((zoom??1)-.15).toFixed(2))))))}><Minus size={14}/></button>
-            <button disabled={!activeReader||zoom===undefined||doc?.format==="media"} aria-label={t("恢复文档缩放为 100%","Reset zoom to 100%")} onClick={()=>run(()=>owner("reader.zoom","1"))}>{zoom===undefined?"—":Math.round(zoom*100)+"%"}</button>
-            <button disabled={!activeReader||zoom===undefined||zoom>=5||doc?.format==="media"} aria-label={t("放大文档","Zoom in")} onClick={()=>run(()=>owner("reader.zoom",String(Math.min(5,Number(((zoom??1)+.15).toFixed(2))))))}><Plus size={14}/></button></div></div>}
+          <button className="ax-read-plain" disabled={busy} onClick={()=>run(async()=>{for(const [key,value] of Object.entries(defaults)){const ok=await setSetting(key,value);if(ok===false)throw new Error(t("恢复默认排版失败","Could not restore default typography"));}})}>{t("恢复默认排版","Restore default typography")}</button></div>}
         {study&&reading?.onStudyOption&&<div className="ax-read-section ax-reading-divider">
           {studyFlags.map(([key,zh,en])=><SettingSwitch key={key} label={t(zh,en)} on={study[key]} disabled={busy} change={value=>run(()=>reading.onStudyOption?.(key,value))}/>)}
           <ExcerptInsertionModeControl label={t("全局摘录归位","Global excerpt placement")}

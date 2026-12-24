@@ -1,10 +1,13 @@
 import { Component, createRef, type CSSProperties, type ReactNode } from "react";
-import { epubAnchor, restoreEpubPosition } from "./epubPagination";
+import { captureReflowAnchor, restoreReflowAnchor, type ReflowAnchor } from "./readerReflowAnchor";
+import type { ReaderDisplay } from "./readerDisplay";
 import { afterPdfPaint } from "./pdfPresentation";
 
 interface PdfTransitionProps {
   enabled:boolean;
+  mode:ReaderDisplay;
   epubLayout?:string;
+  reflowLayout?:string;
   scope:object;
   layoutKey:string;
   target:string;
@@ -48,12 +51,14 @@ export class PdfPageTransition extends Component<PdfTransitionProps> {
     document.removeEventListener("visibilitychange",this.onFrame);
     this.clear();
   }
-  getSnapshotBeforeUpdate(previous:PdfTransitionProps):HTMLCanvasElement|number|null {
-    // Capture before React changes the text metrics or replaces the continuous stack.
-    if(this.port&&this.props.epubLayout&&previous.epubLayout!==this.props.epubLayout&&previous.pages[0]===this.props.pages[0]){
-      return epubAnchor(this.port,previous.pages[0])?.offset??0;
+  getSnapshotBeforeUpdate(previous:PdfTransitionProps):HTMLCanvasElement|ReflowAnchor|null {
+    const {mode,epubLayout,reflowLayout,pages,scope}=this.props;
+    if(this.port&&previous.scope===scope&&previous.mode===mode&&this.port.dataset.readerWheelZoom!=="preview"&&
+       previous.pages[0]===pages[0]&&((epubLayout&&epubLayout!==previous.epubLayout)||(reflowLayout&&reflowLayout!==previous.reflowLayout))){
+      return captureReflowAnchor(this.port,pages[0],{spread:mode==="spread"});
     }
-    if(!previous.enabled||!this.props.enabled||previous.scope!==this.props.scope||previous.target===this.props.target||this.canvas)return null;
+    if(!previous.enabled||!this.props.enabled||previous.scope!==this.props.scope||previous.target===this.props.target)return null;
+    if(this.canvas)return this.canvas;
     // The same sheet is already displaying this locally previewed width. A real page turn still snapshots.
     if(this.port?.dataset.readerWheelZoom==="preview" && previous.layoutKey===this.props.layoutKey &&
       previous.className===this.props.className)return null;
@@ -86,15 +91,15 @@ export class PdfPageTransition extends Component<PdfTransitionProps> {
     canvas.style.filter=getComputedStyle(port).filter;
     return canvas;
   }
-  componentDidUpdate(previous:PdfTransitionProps,_state:unknown,snapshot:HTMLCanvasElement|number|null){
-    if(typeof snapshot==="number"){
-      if(this.port)restoreEpubPosition(this.port,this.props.pages[0],snapshot);
+  componentDidUpdate(previous:PdfTransitionProps,_state:unknown,snapshot:HTMLCanvasElement|ReflowAnchor|null){
+    if(snapshot&&!(snapshot instanceof HTMLCanvasElement)){
+      if(this.port)restoreReflowAnchor(this.port,snapshot);
       return;
     }
     if(!this.props.enabled||previous.scope!==this.props.scope){this.clear();return;}
     if(previous.target!==this.props.target){
       this.pending?.abort();this.pending=null;
-      if(snapshot){this.canvas=snapshot;this.port?.parentElement?.append(snapshot);}
+      if(snapshot&&snapshot!==this.canvas){this.canvas=snapshot;this.port?.parentElement?.append(snapshot);}
       if(this.canvas)this.hold();
     }
     this.onFrame();
@@ -149,7 +154,6 @@ export class PdfPageTransition extends Component<PdfTransitionProps> {
     if(!before)return;
     const canvas=this.canvas,port=this.port,controller=new AbortController();
     this.pending=controller;
-    canvas.hidden=true;canvas.dataset.pdfTransition="revealing";port.dataset.pdfTransition="revealing";
     void afterPdfPaint(port,controller.signal,performance.now()+8000).then(()=>{
       if(controller.signal.aborted||this.canvas!==canvas)return;
       const after=this.receipts();
@@ -164,7 +168,7 @@ export class PdfPageTransition extends Component<PdfTransitionProps> {
   };
   render(){
     const {style,className,children}=this.props;
-    const width=typeof style.width==="number" ? "var(--ar-wheel-width, "+style.width+"px)" : style.width;
+    const width="var(--ar-wheel-width, "+(typeof style.width==="number"?style.width+"px":style.width??"100%")+")";
     return <div ref={this.host} className={className} style={{...style,width}}>{children}</div>;
   }
 }

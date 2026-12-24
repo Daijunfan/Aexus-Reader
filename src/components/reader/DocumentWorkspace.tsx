@@ -332,7 +332,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
         return;
       }
       if (surface || pageJumpOwner || organizer.expanded) return;
-      if (mod && !ev.shiftKey && !ev.altKey && (key==="0" || ev.code==="Digit0")) {
+      if (mod && !ev.shiftKey && ev.altKey && (key==="0" || ev.code==="Digit0")) {
         consume();void requestNavigator();return;
       }
       if ((shiftOnly && (key==="s" || ev.code==="KeyS")) ||

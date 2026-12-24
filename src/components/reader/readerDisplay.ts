@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect } from "react";
 import type { RefObject } from "react";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument } from "../../types/aexus";
@@ -28,7 +28,10 @@ export function useTextPageWheel(port:RefObject<HTMLDivElement|null>,paged:boole
     let previous=0,lastTurn=0,travel=0,turned=false;
     function wheel(event:WheelEvent) {
       if(event.ctrlKey||event.metaKey||event.altKey||event.defaultPrevented)return;
-      const delta=Math.abs(event.deltaX)>Math.abs(event.deltaY)?event.deltaX:event.deltaY;
+      const block=event.target instanceof Element&&event.target.closest(".ar-reader-article :is(table,pre,figure,.katex-display)");
+      const horizontal=Math.abs(event.deltaX)>Math.abs(event.deltaY);
+      if(block&&(horizontal||event.shiftKey?block.scrollWidth>block.clientWidth:block.scrollHeight>block.clientHeight))return;
+      const delta=horizontal?event.deltaX:event.deltaY;
       if(!Number.isFinite(delta)||Math.abs(delta)<.01)return;
       event.preventDefault();
       const now=event.timeStamp;
@@ -57,29 +60,28 @@ export function moveTextViewport(port:HTMLElement,direction:number) {
   void scrollEpubView(port,Math.max(0,Math.min(view.views-1,view.step+direction)));
 }
 
-// Move only the drawer, even when it is embedded in a split or an immersive overlay.
+export function readerStackWidth(doc:AexusDocument,viewportWidth:number,mode:ReaderDisplay,
+  continuousSpread:boolean,paperWidth:number,zoom:number) {
+  if(doc.format==="pdf" && viewportWidth){
+    const available=viewportWidth-(viewportWidth>=980?32:0);
+    return Math.min(available,mode!=="spread"&&!continuousSpread&&paperWidth>=420?paperWidth*1.32:Infinity)*zoom;
+  }
+  if(doc.format==="epub" && mode!=="spread" && viewportWidth>0){
+    if(doc.smartCropEnabled||viewportWidth<=420)return viewportWidth;
+    const available=Math.max(0,viewportWidth-(viewportWidth>=640?36:20));
+    return Math.min(available,Math.max(240,820*Math.max(.25,Math.min(1.85,zoom))));
+  }
+  if(doc.format==="image"&&viewportWidth>0)return viewportWidth*zoom;
+  return ((doc.format==="epub"||doc.format==="markdown"?1:zoom)*100)+"%";
+}
+
 export function useActiveReaderRow(list:RefObject<HTMLElement|null>,active:string|number|null,tab:number) {
-  const previous=useRef<number|null>(null);
   useLayoutEffect(()=>{
     const host=list.current;
     const row=host?.querySelector<HTMLElement>('[aria-current="location"],[data-current-page="true"]');
     if(!host||!row||active===null)return;
-    const initial=previous.current!==tab;
-    previous.current=tab;
-    const item=row.getBoundingClientRect(),start=host.scrollTop;
-    const y=start+item.top-host.getBoundingClientRect().top-(tab===3?0:(host.clientHeight-item.height)/2);
-    const end=Math.max(0,Math.min(host.scrollHeight-host.clientHeight,y));
-    if(initial || matchMedia("(prefers-reduced-motion: reduce)").matches){host.scrollTop=end;return;}
-    if(Math.abs(end-start)<1)return;
-    const began=performance.now();
-    const tick=(now:number)=>{
-      const t=Math.max(0,Math.min(1,(now-began)/160));
-      host.scrollTop=start+(end-start)*t*t*(3-2*t);
-      if(t<1)frame=requestAnimationFrame(tick);
-    };
-    let frame=requestAnimationFrame(tick);
-    const stop=()=>cancelAnimationFrame(frame);
-    host.addEventListener("wheel",stop,{passive:true});
-    return()=>{stop();host.removeEventListener("wheel",stop);};
+    const item=row.getBoundingClientRect(),view=host.getBoundingClientRect();
+    if(item.top<view.top)host.scrollTop+=item.top-view.top;
+    else if(item.bottom>view.bottom)host.scrollTop+=item.bottom-view.bottom;
   },[list,active,tab]);
 }

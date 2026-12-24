@@ -202,7 +202,7 @@ export function StudyDocumentStrip({ document, study, tabs, extra, actions, refe
                   id: "toggle-nav",
                   title: actions.navigatorOpen ? t("隐藏页面查找器", "Hide page finder") : t("显示页面查找器", "Show page finder"),
                   icon: "sidebar",
-                  shortcut: shortcutKeyLabel("Mod+0", useAexusStore.getState().platform === "macos"),
+                  shortcut: shortcutKeyLabel("Mod+Alt+0", useAexusStore.getState().platform === "macos"),
                   onClick: actions.toggleNavigator,
                 },
                 {

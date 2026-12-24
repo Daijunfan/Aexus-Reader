@@ -15,16 +15,24 @@
 /* TextKit paragraph spacing is additive, including the gap before a quote.
    Padding avoids HTML's adjacent-margin collapse and preserves column breaks. */
 .ar-reader-article.ar-epub-article p{position:relative;margin:0;padding-bottom:var(--ar-paragraph-space-px,9.6px)}
-.ar-reader-article.ar-epub-article blockquote{position:relative;isolation:isolate;font-size:.95em;color:var(--secondary-text);margin:0;padding:10px 14px calc(var(--ar-paragraph-space-px,9.6px) + 8px) 24px;border:0;background:transparent}
-.ar-epub-article blockquote::before{content:"";position:absolute;z-index:-1;left:8px;right:8px;top:3px;bottom:calc(var(--ar-paragraph-space-px,9.6px) + 1px);border-radius:6px;background:color-mix(in srgb,var(--subtle-surface) 58%,transparent)}
+.ar-reader-article.ar-epub-article blockquote{position:relative;isolation:isolate;font-size:.95em;color:var(--secondary-text);margin:0;padding:.66em .92em calc(var(--ar-paragraph-space-px,9.6px) + .53em) min(1.58em,20%);border:0;background:transparent}
+.ar-epub-article blockquote::before{content:"";position:absolute;z-index:-1;left:.53em;right:.53em;top:.2em;bottom:calc(var(--ar-paragraph-space-px,9.6px) + 1px);border-radius:6px;background:color-mix(in srgb,var(--subtle-surface) 58%,transparent)}
 :is([data-theme="darkBlack"],[data-theme="softGray"]) .ar-epub-article blockquote::before{background:color-mix(in srgb,var(--subtle-surface) 52%,transparent)}
-.ar-epub-article blockquote::after{content:"";position:absolute;left:8px;top:3px;bottom:calc(var(--ar-paragraph-space-px,9.6px) + 1px);width:3px;border-radius:1.5px;background:color-mix(in srgb,var(--accent) 78%,transparent)}
+.ar-epub-article blockquote::after{content:"";position:absolute;left:.53em;top:.2em;bottom:calc(var(--ar-paragraph-space-px,9.6px) + 1px);width:.2em;border-radius:.1em;background:color-mix(in srgb,var(--accent) 78%,transparent)}
 .ar-reader-article.ar-epub-article blockquote>p{padding:0}
 .ar-page-stack.ar-epub-spread{display:block;width:100%;min-height:100%}
 .ar-page-stack.ar-epub-spread>.ar-reader-sheet{width:100%;overflow:visible}
 .ar-epub-spread .ar-reader-page.ar-epub-flow{width:var(--epub-flow-width,100%);height:var(--epub-port-height,100%);overflow:visible;background:transparent}
+.ar-epub-flow[data-narrow-columns]{--epub-align:start}
 .ar-epub-flow>.ar-reader-article.ar-epub-article{position:relative;width:var(--epub-article-width);height:var(--epub-content-height);max-width:none;min-height:0;margin:0 0 0 var(--epub-text-left);top:var(--epub-text-top);padding:0;column-count:2;column-gap:var(--epub-column-gap);column-fill:auto;overflow:visible}
-.ar-epub-flow .ar-reader-article :is(img,table,figure,pre){break-inside:avoid;max-height:var(--epub-content-height);object-fit:contain}
+.ar-epub-flow .ar-reader-article :is(img,svg){break-inside:avoid;max-height:var(--epub-content-height);object-fit:contain}
+.ar-epub-flow .ar-reader-article :is(table,figure,pre,.katex-display){break-inside:avoid;overflow:visible}
+.ar-epub-flow .ar-reader-article :is(pre,code){white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;max-width:100%}
+.ar-epub-flow .ar-reader-article pre{font-size:min(1em,calc(var(--epub-column-width) / 9.5))}
+.ar-epub-flow .ar-reader-article table{display:table;width:100%;table-layout:auto;zoom:var(--epub-table-fit,1)}
+.ar-epub-flow[data-narrow-columns] .ar-reader-article table{font-size:.84em}
+.ar-epub-flow[data-narrow-columns] .ar-reader-article :is(td,th){padding:.2em .25em}
+.ar-epub-flow .ar-reader-article img{vertical-align:top}
 /* EPUBSpreadCanvas shades the inner edge of each page independently of the text. */
 .ar-epub-flow{--epub-spine:#00000017;--epub-seam:color-mix(in srgb,var(--divider) 45%,transparent);--epub-paper-border:color-mix(in srgb,var(--divider) 72%,transparent);--epub-paper-shadow:0 1.5px 6px #0000001a}
 :is([data-theme="darkBlack"],[data-theme="softGray"]) .ar-epub-flow{--epub-spine:#00000047;--epub-seam:color-mix(in srgb,var(--divider) 55%,transparent);--epub-paper-border:color-mix(in srgb,var(--divider) 65%,transparent);--epub-paper-shadow:0 1.5px 8px #00000057}

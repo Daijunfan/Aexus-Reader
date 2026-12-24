@@ -83,3 +83,97 @@ fn promoted_prefetch_survives_speculative_churn_until_idle_purge() -> Result<()>
     assert!(cache.entries.is_empty());
     Ok(())
 }
+
+fn span_entry(source: &SourceStamp, page_index: i32) -> SpanEntry {
+    SpanEntry { source: source.clone(), page_index, spans: Arc::new(Vec::new()) }
+}
+
+#[test]
+fn revisiting_a_page_reuses_its_spans_without_reopening_the_pdf() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let path = file.path();
+    let mut first = page_spans(path, 0, || Ok(vec![PdfTextSpan {
+        text: "Chapter".into(), line_bounds: None, writing_direction: None,
+        x: 0.1, y: 0.2, width: 0.3, height: 0.4,
+    }]))?;
+    first[0].text.clear();
+    let hit = crate::pdf_engine::extract_pdf_page_spans(path, 0)?;
+    assert_eq!(hit[0].text, "Chapter");
+    assert_eq!(hit[0].width, 0.3);
+    assert!(page_spans(path, 1, || Ok(Vec::new()))?.is_empty());
+    assert!(crate::pdf_engine::extract_pdf_page_spans(path, 1)?.is_empty());
+    file.close()?;
+    Ok(())
+}
+
+#[test]
+fn changed_sources_invalidate_both_page_caches() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let original = SourceStamp::read(file.path()).context("missing stamp")?;
+    let mut cache = RenderCache::default();
+    let tile = entry(&original, 0, false);
+    let style = tile.style;
+    cache.insert(tile);
+    cache.insert_spans(span_entry(&original, 1));
+    file.as_file().set_len(1)?;
+    let updated = SourceStamp::read(file.path()).context("missing updated stamp")?;
+    assert!(cache.get_spans(&updated, 1).is_none());
+    cache.insert_spans(span_entry(&updated, 1));
+    assert!(cache.get_spans(&original, 1).is_none());
+    assert!(cache.get(&original, 0, 1.0, style, true).is_none());
+    assert_eq!(cache.bytes, 0);
+    file.as_file().set_len(2)?;
+    let latest = SourceStamp::read(file.path()).context("missing latest stamp")?;
+    cache.insert(entry(&latest, 0, false));
+    assert!(cache.get_spans(&updated, 1).is_none());
+    Ok(())
+}
+
+#[test]
+fn text_extraction_rejects_a_source_change_before_publication() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let result = page_spans(file.path(), 0, || {
+        file.as_file().set_len(8)?;
+        Ok(Vec::new())
+    });
+    assert!(result.unwrap_err().to_string().contains("source changed"));
+    Ok(())
+}
+
+#[test]
+fn span_lru_promotes_hits_and_evicts_the_least_recent_page() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let source = SourceStamp::read(file.path()).context("missing stamp")?;
+    let mut cache = RenderCache::default();
+    for page in 0..128 {
+        cache.insert_spans(span_entry(&source, page));
+    }
+    let first = cache.get_spans(&source, 0).context("evicted too early")?;
+    cache.insert_spans(span_entry(&source, 128));
+    assert!(cache.get_spans(&source, 1).is_none());
+    assert!(Arc::ptr_eq(&first, &cache.get_spans(&source, 0).unwrap()));
+    assert!(cache.get_spans(&source, 128).is_some());
+    Ok(())
+}
+
+#[test]
+fn span_only_idle_trim_and_purge_keep_the_worker_on_schedule() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let source = SourceStamp::read(file.path()).context("missing stamp")?;
+    let mut cache = RenderCache::default();
+    assert!(cache.insert_spans(span_entry(&source, 0)));
+    for page in 1..=WARM_SPANS {
+        cache.insert_spans(span_entry(&source, page as i32));
+    }
+    let at = cache.last_access.unwrap();
+    let tier = Duration::from_secs(30);
+    assert_eq!(cache.idle_wait(at), Some(tier));
+    assert_eq!(cache.idle_wait(at + tier), Some(tier));
+    assert!(cache.get_spans(&source, 0).is_none());
+    assert!(cache.get_spans(&source, 1).is_some());
+    let last = cache.last_access.unwrap();
+    assert_eq!(cache.idle_wait(last + tier * 2), None);
+    assert!(cache.get_spans(&source, 1).is_none());
+    assert!(cache.insert_spans(span_entry(&source, 0)));
+    Ok(())
+}
