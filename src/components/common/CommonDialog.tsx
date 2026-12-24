@@ -6,13 +6,16 @@ interface DialogProps {
   variant: "search" | "shortcuts" | "theme-left" | "theme-right" | "reader-translation" | "updater";
   appearanceExpanded?: boolean;
   position?: {left:number;top:number;maxHeight?:number};
+  restoreFocus?: boolean;
   onDismiss: () => void;
   onKeyDown?: (event: KeyboardEvent<HTMLDialogElement>) => void;
   children: ReactNode;
 }
 
-export function CommonDialog({ title, variant, appearanceExpanded, position, onDismiss, onKeyDown, children }: DialogProps) {
+export function CommonDialog({ title, variant, appearanceExpanded, position, restoreFocus=true, onDismiss, onKeyDown, children }: DialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const restore = useRef(restoreFocus);
+  restore.current = restoreFocus;
   const pointerOutside = useRef(false);
   useEffect(() => {
     const element = dialog.current;
@@ -21,7 +24,7 @@ export function CommonDialog({ title, variant, appearanceExpanded, position, onD
     element.showModal();
     return () => {
       element.close();
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+      if (restore.current && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, []);
   const isOutside = (clientX: number, clientY: number) => {

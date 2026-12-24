@@ -1,6 +1,7 @@
 import { graphHasFocus } from "../../store/menuContext";
 import { canLeaveReader, leaveNotebookFor, useNotebookSession } from "../../store/useNotebookSession";
 import { flushReaderPositions } from "../reader/readerPersistence";
+import { focusReaderViewport } from "../reader/readerPaging";
 import { pendingStudyCard } from "./StudyCardModel";
 import { StudyDocumentList } from "./StudyDocumentList";
 import { StudyNavigatorSidebar } from "./StudyNavigatorSidebar";
@@ -911,6 +912,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       const mapOwnsFocus=graphHasFocus(el);
       const consume=()=>{event.preventDefault();event.stopImmediatePropagation();};
       if(event.key==="Escape" && immersive && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        if(stage.current?.querySelector(".ar-find-bar,.ar-immersive-finder,.ar-excerpt-hud,[data-reader-pen-box],.ar-note-editor,.ar-reader-pop")||window.getSelection()?.toString())return;
         consume();action(()=>setImmersive(false));return;
       }
       if(mod && !event.shiftKey && (key==="0" || event.code==="Digit0")) {
@@ -1136,7 +1138,11 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
         onDragStart={nativeTabDrag ? e => e.preventDefault() : e=>{e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("application/x-aexus-study-tab",d.id);}}
         onDragOver={e=>{if(!organizer.over(e,d.id)&&e.dataTransfer.types.includes("application/x-aexus-study-tab"))e.preventDefault();}}
         onDrop={e=>{if(organizer.drop(e,d.id))return;const id=e.dataTransfer.getData("application/x-aexus-study-tab");if(id && id!==d.id){e.preventDefault();const ids=tabs.map(item=>item.id);const from=ids.indexOf(id),to=ids.indexOf(d.id);action(()=>moveTabs(orderedTabs(ids,id,from>=0&&to>=0&&from<to?{after:d.id}:{before:d.id})));}}}
-        data-tab-document={d.id} aria-selected={doc?.id===d.id} onClick={() => { if (wasNativeDragClickSuppressed()) return; activate(d.id); }} title={d.title}><DocumentTabPreview document={d}/><span>{d.title}</span>{referenceID === d.id && <span className="study-tab-ref-badge" title={t("双文对照文档", "Comparison document")}><ReaderGlyph kind="compare" size={12}/></span>}</button>
+        data-tab-document={d.id} aria-selected={doc?.id===d.id} onClick={e => {
+          if (wasNativeDragClickSuppressed()) return;
+          e.currentTarget.blur();
+          if (!activate(d.id) || d.id === docId) focusReaderViewport(stage.current);
+        }} title={d.title}><DocumentTabPreview document={d}/><span>{d.title}</span>{referenceID === d.id && <span className="study-tab-ref-badge" title={t("双文对照文档", "Comparison document")}><ReaderGlyph kind="compare" size={12}/></span>}</button>
       <button className="study-tab-close" aria-label={t("关闭标签","Close tab")+" "+d.title} onClick={() => closeDoc(d.id)}><ReaderGlyph kind="close" size={14}/></button>
     </div>;
   })}</div>;

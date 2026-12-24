@@ -74,9 +74,57 @@ const TS_FORBIDDEN = [
   },
 ];
 
+function checkRangeCapture(file, text) {
+  if (!text.includes("setPointerCapture") || !text.includes("range")) return;
+  const options = { jsx: ts.JsxEmit.Preserve, noResolve: true, noLib: true, types: [] };
+  const program = ts.createProgram([file], options);
+  const source = program.getSourceFile(file);
+  const checker = program.getTypeChecker();
+  const refs = new Set(), handlers = new Set(), calls = [];
+  const declaration = id => checker.getSymbolAtLocation(id)?.valueDeclaration;
+  function collect(node) {
+    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText() === "input") {
+      const props = node.attributes.properties.filter(ts.isJsxAttribute);
+      const type = props.find(p => p.name.getText() === "type")?.initializer;
+      const value = type && ts.isJsxExpression(type) ? type.expression : type;
+      if (value && ts.isStringLiteralLike(value) && value.text === "range") {
+        for (const prop of props) {
+          if (!prop.initializer || !ts.isJsxExpression(prop.initializer)) continue;
+          const expr = prop.initializer.expression;
+          if (!expr) continue;
+          const key = prop.name.getText();
+          if (key === "ref" && ts.isIdentifier(expr)) {
+            const ref = declaration(expr);
+            if (ref) refs.add(ref);
+          }
+          if (!/^on[A-Z]/.test(key)) continue;
+          const handler = ts.isIdentifier(expr) ? declaration(expr) : expr;
+          const fn = handler && ts.isVariableDeclaration(handler) ? handler.initializer : handler;
+          if (fn) handlers.add(fn);
+        }
+      }
+    }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+        && node.expression.name.text === "setPointerCapture") calls.push(node);
+    ts.forEachChild(node, collect);
+  }
+  collect(source);
+  for (const call of calls) {
+    const receiver = call.expression.expression;
+    const ref = ts.isPropertyAccessExpression(receiver) && receiver.name.text === "current" && ts.isIdentifier(receiver.expression)
+      && refs.has(declaration(receiver.expression));
+    let fn = call.parent;
+    while (fn && !ts.isFunctionLike(fn)) fn = fn.parent;
+    if (!ref && !handlers.has(fn)) continue;
+    const line = source.getLineAndCharacterOfPosition(call.getStart()).line + 1;
+    violations.push(`${relPath(file)}:${line}: forbidden setPointerCapture on <input type="range"> (breaks macOS WKWebView Shadow DOM thumb/track dragging) -> Remove setPointerCapture from range inputs and use window pointerup/pointercancel/blur listeners instead.`);
+  }
+}
+
 for (const file of tsFiles) {
   const rel = relPath(file);
   const text = fs.readFileSync(file, "utf8");
+  checkRangeCapture(file, text);
   const lines = text.split(/\r?\n/);
 
   for (let i = 0; i < lines.length; i++) {

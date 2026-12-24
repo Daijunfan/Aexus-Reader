@@ -28,6 +28,7 @@ const FRAME_PREFIX: usize = std::mem::size_of::<u32>();
 const FRAME_LIMIT_ERROR: &str = "live message exceeds the 1 MiB encoded frame limit; for workbooks use file exec or study exec";
 pub const CONTROL_COMMANDS: &[&str] = &[
     "app.ping", "app.status", "app.viewport", "app.inspect", "app.list-controls", "app.click",
+    "app.drag", "app.wheel", "app.key",
     "app.reader-tabs", "app.select-reader-doc", "app.close-reader-doc", "app.reload", "app.set-theme",
     "app.search", "app.library-select", "app.snapshot-prepare", "reader.jump", "reader.goto", "reader.focus",
     "app.cursor", "app.open", "reader.viewport", "reader.status", "mind.source-locations", "reader.page", "reader.seek", "reader.scroll",

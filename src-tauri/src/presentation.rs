@@ -110,6 +110,19 @@ pub(crate) fn install<R: Runtime>(app: &tauri::App<R>, endpoint: Option<&str>) -
                     current.emit_to(target,"aexus://control",serde_json::json!({"id":r.id,"command":r.command,"args":r.args,
                         "timeoutMs":timeout.as_millis().saturating_sub(1000) as u64}))?;
                 }
+                DesktopRequest::Control(r) if matches!(r.command.as_str(), "app.drag" | "app.wheel" | "app.key") => {
+                    anyhow::ensure!(app_handle.try_state::<HostWindowMode>().is_some_and(|mode| mode.headless),
+                        "native input requires a headless host");
+                    #[cfg(target_os = "macos")]
+                    {
+                        crate::headless::verify_hidden(&app_handle)?;
+                        crate::research::headless_input(&current, r)?;
+                        crate::headless::verify_hidden(&app_handle)?;
+                        return Ok(Some(serde_json::json!({"ok": true, "command": r.command})));
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    anyhow::bail!("native headless input requires macOS");
+                }
                 DesktopRequest::Control(r) if r.command == "app.screenshot" => {
                     let path = r.args["outputPath"]
                         .as_str()

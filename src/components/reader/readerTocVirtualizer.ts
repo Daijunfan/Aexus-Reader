@@ -15,6 +15,11 @@ export function collapsedChapters(scope: string): ReadonlySet<string> {
   return ids;
 }
 
+export function resolveVisibleTocID(rows: ReadonlyMap<string, ReaderTocRow>, visible: ReadonlySet<string>, id: string | undefined) {
+  while (id !== undefined && !visible.has(id)) id = rows.get(id)?.parentID ?? undefined;
+  return id;
+}
+
 export interface TocActiveEntry {
   pageIndex: number;
   id: string | undefined;
@@ -58,14 +63,18 @@ export interface TocVirtualWindow {
 }
 
 export function tocIndent(depth: number, width: number, editing: boolean) {
-  return Math.min(6 + Math.min(12, depth) * 13, Math.max(6, width - (editing ? 155 : 128)));
+  const step = width < 240 ? 10 : 14;
+  return Math.min(6 + Math.min(12, depth) * step, Math.max(26, width - 96 - 80 - (editing ? 27 : 0)));
 }
 
 const margins = 2;
-export function estimateTocRowHeight(row: ReaderTocRow, width: number, hasCards: boolean, editing: boolean) {
-  const textWidth = width - tocIndent(row.depth, width, editing) - 68 - (editing ? 27 : 0)
+export function estimateTocRowHeight(row: ReaderTocRow, width: number, hasCards: boolean, editing: boolean, hasTree = true) {
+  const disclosure = hasTree ? 18 : 0;
+  const textWidth = width - tocIndent(row.depth, width, editing) - 32 - disclosure - (editing ? 27 : 0)
     - String(row.item.pageIndex + 1).length * 7;
-  const lines = Math.max(1, Math.ceil(row.item.title.length * 6.8 / Math.max(32, textWidth)));
+  let pixels = 0;
+  for (const glyph of row.item.title) pixels += /[⺀-鿿가-힯豈-﫿！-｠]/u.test(glyph) ? 12 : 6.8;
+  const lines = Math.max(1, Math.ceil(pixels / Math.max(32, textWidth)));
   return margins + 12 + 16 * (lines + Number(hasCards));
 }
 

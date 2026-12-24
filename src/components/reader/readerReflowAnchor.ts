@@ -1,3 +1,6 @@
+import type { AexusDocument } from "../../types/aexus";
+import type { ReaderDisplay } from "./readerDisplay";
+
 type Marker = Range | Element;
 type Spread = { stride: number; views: number; starts: Marker[]; anchor?: { scrollLeft: number; marker: Marker } };
 export type ReflowAnchor =
@@ -5,7 +8,7 @@ export type ReflowAnchor =
   | { kind: "line"; page: number; marker: Marker; targetY: number; pointer?: boolean };
 
 const spreads = new WeakMap<HTMLElement, Spread>();
-const lines = new WeakMap<HTMLElement, ReflowAnchor>();
+const lines = new WeakMap<HTMLElement, {width: number; anchor?: ReflowAnchor}>();
 const blocks = "p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,table,figure,img,hr,.katex-display";
 const connected = (root: HTMLElement, marker: Marker) => root.contains(marker instanceof Range ? marker.startContainer : marker);
 
@@ -81,7 +84,7 @@ function articleAt(port: HTMLElement, page: number) {
   return port.querySelector<HTMLElement>('[data-reader-sheet="' + page + '"] .ar-reader-article');
 }
 
-function nearestMarker(article: HTMLElement, view: DOMRect, x: number, y: number): Marker | null {
+function nearestMarker(article: HTMLElement, view: DOMRect, x: number, y: number, pointer: boolean): Marker | null {
   const distance = (r: DOMRect) => !r.width || !r.height || r.bottom <= view.top || r.top >= view.bottom ||
     r.right <= view.left || r.left >= view.right ? Infinity :
     Math.max(0, x - r.right, r.left - x) ** 2 + Math.max(0, y - r.bottom, r.top - y) ** 2;
@@ -90,7 +93,8 @@ function nearestMarker(article: HTMLElement, view: DOMRect, x: number, y: number
   const text = caret?.offsetNode ?? range?.startContainer;
   if (text instanceof Text && article.contains(text) && text.length) {
     const hit = glyph(text, Math.min(text.length - 1, caret?.offset ?? range!.startOffset));
-    if (distance(hit.getBoundingClientRect()) < 16) return hit;
+    const rect = hit.getBoundingClientRect();
+    if (distance(rect) < 16 || !pointer && rect.height && rect.bottom > view.top && rect.top < view.bottom) return hit;
   }
   let best = Infinity, winner: Text | null = null;
   const walk = document.createTreeWalker(article, NodeFilter.SHOW_TEXT), probe = document.createRange();
@@ -125,7 +129,8 @@ function nearestMarker(article: HTMLElement, view: DOMRect, x: number, y: number
 }
 
 export function captureReflowAnchor(port: HTMLElement, page: number,
-  { clientX, clientY, spread }: { clientX?: number; clientY?: number; spread?: boolean } = {}): ReflowAnchor | null {
+  { clientX, clientY, spread, resized }: { clientX?: number; clientY?: number; spread?: boolean; resized?: boolean } = {}): ReflowAnchor | null {
+  if (resized && !spread) return lines.get(port)?.anchor ?? null;
   if (spread) {
     const article = articleAt(port, page), columns = article && spreads.get(article);
     if (!article || !columns) return null;
@@ -151,7 +156,7 @@ export function captureReflowAnchor(port: HTMLElement, page: number,
   const view = port.getBoundingClientRect();
   const pointer = clientX !== undefined && clientY !== undefined && clientX >= view.left && clientX < view.right &&
     clientY >= view.top && clientY < view.bottom;
-  const last = lines.get(port);
+  const last = lines.get(port)?.anchor;
   if (!pointer && last?.kind === "line" && !last.pointer && connected(port, last.marker) &&
     Math.abs(last.marker.getBoundingClientRect().top - view.top - last.targetY) < 1) return last;
   const y = pointer ? clientY : view.top + 8;
@@ -160,7 +165,7 @@ export function captureReflowAnchor(port: HTMLElement, page: number,
     const bounds = article.getBoundingClientRect();
     if (bounds.bottom <= view.top || bounds.top >= view.bottom) continue;
     const x = pointer ? clientX : bounds.left + parseFloat(getComputedStyle(article).paddingLeft) + 2;
-    const marker = nearestMarker(article, view, x, y);
+    const marker = nearestMarker(article, view, x, y, pointer);
     if (!marker) continue;
     const rect = marker.getBoundingClientRect(), d = Math.max(0, y - rect.bottom, rect.top - y);
     if (d >= best) continue;
@@ -174,7 +179,7 @@ export function captureReflowAnchor(port: HTMLElement, page: number,
 export function restoreReflowAnchor(port: HTMLElement, anchor: ReflowAnchor) {
   const article = articleAt(port, anchor.page);
   if (!article || !connected(article, anchor.marker)) return;
-  if (anchor.kind === "spread") {
+  if (article.closest(".ar-epub-flow")) {
     const rect = firstVisibleRect(anchor.marker);
     if (!rect) return;
     const columns = spreads.get(article);
@@ -184,7 +189,42 @@ export function restoreReflowAnchor(port: HTMLElement, anchor: ReflowAnchor) {
     port.scrollLeft = step * columns.stride;
     columns.anchor = { scrollLeft: port.scrollLeft, marker: anchor.marker };
   } else {
-    port.scrollBy({ top: anchor.marker.getBoundingClientRect().top - port.getBoundingClientRect().top - anchor.targetY, behavior: "instant" });
-    lines.set(port, anchor);
+    port.scrollLeft = 0;
+    const targetY = anchor.kind === "line" ? anchor.targetY : 0;
+    port.scrollBy({ top: anchor.marker.getBoundingClientRect().top - port.getBoundingClientRect().top - targetY, behavior: "instant" });
+    lines.set(port, { width: port.clientWidth, anchor: anchor.kind === "line" ? anchor : { kind: "line", page: anchor.page, marker: anchor.marker, targetY } });
   }
+}
+
+export function settleReflowLine(port: HTMLElement) {
+  const saved = lines.get(port);
+  if (!saved || saved.width !== port.clientWidth || port.dataset.readerWheelZoom === "preview") return;
+  saved.anchor = captureReflowAnchor(port, 0) ?? undefined;
+}
+
+export function observeReaderWidth(port: HTMLElement, format: AexusDocument["format"], mode: ReaderDisplay, setWidth: (width: number) => void) {
+  const reflow = format === "markdown" || format === "epub" && mode !== "spread";
+  let width = 0;
+  const settle = () => settleReflowLine(port);
+  function measure() {
+    const next = format === "pdf" ? port.getBoundingClientRect().width : port.clientWidth;
+    if (!next || width === next) return;
+    const saved = lines.get(port);
+    if (reflow && saved?.width === width && saved.anchor) restoreReflowAnchor(port, saved.anchor);
+    width = next;
+    if (reflow) {
+      lines.set(port, { width, anchor: saved?.anchor });
+      settle();
+    }
+    setWidth(next);
+  }
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(port);
+  if (reflow) port.addEventListener("scroll", settle, { passive: true });
+  return () => {
+    observer.disconnect();
+    port.removeEventListener("scroll", settle);
+    lines.delete(port);
+  };
 }

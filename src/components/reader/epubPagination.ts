@@ -83,6 +83,10 @@ export function useEpubColumns(ref:RefObject<HTMLDivElement|null>,enabled:boolea
   },[enabled,ref,pageMargin,layoutSig]);
   return layout;
 }
+export function textPageAt(top:number, maximum:number, stride:number) {
+  return top>=maximum-.5?Math.ceil(maximum/stride):Math.max(0,Math.floor(top/stride+.001));
+}
+
 export function epubViewport(port:HTMLElement){
   const spread=port.querySelector<HTMLElement>(".ar-epub-flow[data-epub-leaves]");
   if(spread){
@@ -91,7 +95,7 @@ export function epubViewport(port:HTMLElement){
     return {axis:"x" as const,pages,index:index*2,views,step:index,stride,maximum:Math.max(0,(views-1)*stride),fraction:views>1?index/(views-1):0};
   }
   const height=Math.max(1,port.clientHeight),maximum=Math.max(0,port.scrollHeight-height),stride=Math.max(1,height-Math.min(32,height*.08));
-  const pages=Math.ceil(maximum/stride)+1,index=port.scrollTop>=maximum-.5?pages-1:Math.max(0,Math.floor(port.scrollTop/stride+.001));
+  const pages=Math.ceil(maximum/stride)+1,index=textPageAt(port.scrollTop,maximum,stride);
   return {axis:"y" as const,pages,index,views:pages,step:index,stride,maximum,fraction:maximum?Math.max(0,Math.min(1,port.scrollTop/maximum)):0};
 }
 function chapterArticle(port:HTMLElement,page:number) {

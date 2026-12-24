@@ -112,7 +112,7 @@ test('real navigator virtualizes wrapped headings, preserves manual scroll, coll
     assert.deepEqual(await metrics(),before);
     await page.evaluate(()=>show({page:0}));
     const box=await disclosure.boundingBox();
-    assert.ok(box.width>=24 && box.height===before[1][1]);
+    assert.ok(box.width===18 && box.height===before[1][1]);
     const toggle=await page.locator('.ar-toc-toggle').boundingBox();
     assert.equal(toggle.width,24);
     assert.equal(toggle.height,24);

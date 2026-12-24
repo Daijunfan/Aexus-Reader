@@ -151,8 +151,8 @@ fn read_book(path: &Path, mode: ReadMode) -> Result<(ParsedEpub, Option<Vec<u8>>
             inline_image_cache: &mut inline_image_cache,
         });
         let mut rendered = render_chapter(&source, &item.path, html)?;
-        if let Some(t) = toc.iter().find(|t| t.page_index == idx) {
-            rendered.2 = t.title.clone();
+        if let Some(title) = find_toc_title(&toc, idx) {
+            rendered.2 = title.to_owned();
         }
         if rendered.2.is_empty() {
             rendered.2 = item
@@ -280,7 +280,7 @@ fn resolve_html_entity(name: &str) -> Option<&'static str> {
         "sect" => Some("\u{00A7}"),
         "para" => Some("\u{00B6}"),
         "shy" => Some("\u{00AD}"),
-        _ => None,
+        _ => quick_xml::escape::resolve_xml_entity(name),
     }
 }
 
@@ -402,15 +402,34 @@ fn parse_package(xml: &str, path: &str) -> Result<Package> {
     }
     Ok(out)
 }
+
+fn find_toc_title(items: &[TocItem], page_index: i32) -> Option<&str> {
+    items.iter().find_map(|item| {
+        if item.page_index == page_index {
+            Some(item.title.as_str())
+        } else {
+            find_toc_title(&item.children, page_index)
+        }
+    })
+}
+
+fn normalize_levels(items: &mut [TocItem], depth: i32) {
+    for item in items {
+        item.level = depth;
+        normalize_levels(&mut item.children, depth + 1);
+    }
+}
+
 fn navigation(
     xml: &str,
     path: &str,
     spine: &HashMap<String, i32>,
     ncx: bool,
 ) -> Result<Vec<TocItem>> {
+    const MAX_DEPTH: usize = 256;
     #[derive(Default)]
     struct Link {
-        target: String,
+        target: Option<String>,
         label: String,
         depth: i32,
     }
@@ -418,7 +437,7 @@ fn navigation(
     let mut levels = Vec::new();
     let mut capture = None;
     let mut in_nav = ncx;
-    let mut depth = 0i32;
+    let mut linked_items = Vec::new();
     let mut reader = Reader::from_str(xml);
     if !ncx {
         // Real-world EPUB3 HTML5 nav documents frequently omit XML self-closing slashes on <link>/<meta>.
@@ -431,8 +450,12 @@ fn navigation(
                     in_nav = attr(&e, b"epub:type")?
                         .is_some_and(|s| s.split_whitespace().any(|p| p == "toc"))
                 }
-                b"ol" if in_nav => depth += 1,
+                b"ol" if in_nav && !ncx => {
+                    ensure!(linked_items.len() <= MAX_DEPTH, "EPUB outline is nested too deeply");
+                    linked_items.push(false);
+                }
                 b"navPoint" if ncx => {
+                    ensure!(levels.len() <= MAX_DEPTH, "EPUB outline is nested too deeply");
                     levels.push(links.len());
                     links.push(Link {
                         depth: levels.len() as i32 - 1,
@@ -441,23 +464,26 @@ fn navigation(
                 }
                 b"text" if ncx => capture = levels.last().copied(),
                 b"a" if in_nav && !ncx => {
+                    if let Some(linked) = linked_items.last_mut() {
+                        *linked = true;
+                    }
                     capture = Some(links.len());
                     links.push(Link {
-                        target: attr(&e, b"href")?.unwrap_or_default(),
-                        depth: (depth - 1).max(0),
+                        target: attr(&e, b"href")?,
+                        depth: linked_items.iter().rev().skip(1).filter(|&&linked| linked).count() as i32,
                         ..Link::default()
                     });
                 }
                 b"content" if ncx => {
                     if let Some(&idx) = levels.last() {
-                        links[idx].target = attr(&e, b"src")?.unwrap_or_default();
+                        links[idx].target = attr(&e, b"src")?;
                     }
                 }
                 _ => {}
             },
             Event::Empty(e) if ncx && e.local_name().as_ref() == b"content" => {
                 if let Some(&idx) = levels.last() {
-                    links[idx].target = attr(&e, b"src")?.unwrap_or_default();
+                    links[idx].target = attr(&e, b"src")?;
                 }
             }
             Event::Text(t) => {
@@ -472,28 +498,54 @@ fn navigation(
                     levels.pop();
                 }
                 b"nav" if !ncx => in_nav = false,
-                b"ol" if in_nav => depth -= 1,
+                b"li" if in_nav && !ncx => {
+                    if let Some(linked) = linked_items.last_mut() {
+                        *linked = false;
+                    }
+                }
+                b"ol" if in_nav && !ncx => {
+                    linked_items.pop();
+                }
                 _ => {}
             },
             Event::Eof => break,
             _ => {}
         }
     }
-    Ok(links
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, l)| {
-            let idx = *spine.get(&resolve(path, &l.target).ok()?)?;
-            let title = l.label.trim().to_owned();
-            (!title.is_empty()).then_some(TocItem {
-                id: format!("epub-nav-{i}"),
-                title,
-                page_index: idx,
-                level: l.depth,
-                children: vec![],
-            })
-        })
-        .collect())
+
+    fn tree_from_flat(
+        links: &mut std::iter::Peekable<impl Iterator<Item = (usize, Link)>>,
+        parent_depth: i32,
+        path: &str,
+        spine: &HashMap<String, i32>,
+    ) -> Vec<TocItem> {
+        let mut items = Vec::new();
+        while let Some((i, link)) = links.next_if(|(_, link)| link.depth > parent_depth) {
+            let children = tree_from_flat(links, link.depth, path, spine);
+            let title = link.label.split_whitespace().collect::<Vec<_>>().join(" ");
+            let page = link.target
+                .filter(|target| !target.is_empty() && !title.is_empty())
+                .and_then(|target| resolve(path, &target).ok())
+                .and_then(|href| spine.get(&href));
+            if let Some(&page_index) = page {
+                items.push(TocItem {
+                    id: format!("epub-nav-{i}"),
+                    title,
+                    page_index,
+                    level: link.depth,
+                    children,
+                });
+            } else {
+                items.extend(children);
+            }
+        }
+        items
+    }
+
+    let mut links = links.into_iter().enumerate().peekable();
+    let mut items = tree_from_flat(&mut links, -1, path, spine);
+    normalize_levels(&mut items, 0);
+    Ok(items)
 }
 
 fn escape(s: &str) -> String {
@@ -797,8 +849,92 @@ fn render_chapter(
 }
 
 #[cfg(test)]
-mod html5_compat_tests {
+mod tests {
     use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn epub3_and_ncx_decode_predefined_and_numeric_references_once() -> Result<()> {
+        let label = "&amp; &lt; &gt; &quot; &apos; &#38; &#x26; &amp;lt;";
+        let nav = format!(r#"<nav epub:type="toc"><ol><li><a href="page.xhtml">{label}</a></li></ol></nav>"#);
+        let ncx = format!(r#"<navMap><navPoint><navLabel><text>{label}</text></navLabel>
+            <content src="page.xhtml"/></navPoint></navMap>"#);
+        let spine = HashMap::from([("page.xhtml".into(), 0)]);
+        for (xml, path, legacy) in [(nav, "nav.xhtml", false), (ncx, "toc.ncx", true)] {
+            let items = navigation(&xml, path, &spine, legacy)?;
+            assert_eq!(items[0].title, "& < > \" ' & & &lt;", "{path}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn epub3_chapters_use_nested_titles_in_navigation_order() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let mut zip = zip::ZipWriter::new(file.as_file());
+        let package = r#"<package><manifest>
+            <item id="nav" href="nav.xhtml" properties="nav"/>
+            <item id="one" href="one.xhtml"/><item id="two" href="two.xhtml"/>
+            </manifest><spine><itemref idref="one"/><itemref idref="two"/></spine></package>"#;
+        let nav = r#"<nav epub:type="toc"><ol>
+            <li><a href="one.xhtml">第一章   总览</a><ol>
+                <li><a href="missing.xhtml">Missing</a><ol>
+                    <li><a href="two.xhtml#start">  分节
+                        <em>深入</em>&nbsp; 阅读 </a></li>
+                </ol></li>
+            </ol></li>
+            <li><span>Appendices</span><ol>
+                <li><a href="two.xhtml#end">Later heading</a></li>
+            </ol></li>
+        </ol></nav>"#;
+        for (name, content) in [
+            ("book.opf", package),
+            ("nav.xhtml", nav),
+            ("one.xhtml", "<body><h1>One</h1></body>"),
+            ("two.xhtml", "<body><h1>Two</h1></body>"),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default())?;
+            zip.write_all(content.as_bytes())?;
+        }
+        zip.finish()?;
+        let book = parse_epub(file.path())?;
+        assert_eq!(book.toc.len(), 2);
+        let parent = &book.toc[0];
+        assert_eq!(parent.title, "第一章 总览");
+        assert_eq!(parent.level, 0);
+        assert_eq!(parent.children.len(), 1);
+        let section = &parent.children[0];
+        assert_eq!(section.id, "epub-nav-2");
+        assert_eq!((section.level, section.page_index), (1, 1));
+        assert_eq!(section.title, "分节 深入 阅读");
+        assert_eq!(book.chapters[1].title, section.title);
+        assert_eq!(book.toc[1].title, "Later heading");
+        assert_eq!(book.toc[1].level, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn ncx_promotes_children_of_unlinked_parents_and_preserves_siblings() -> Result<()> {
+        let xml = "<navMap>
+            <navPoint><navLabel><text>Start</text></navLabel><content src='a'/></navPoint>
+            <navPoint><navLabel><text>Group</text></navLabel>
+                <navPoint><navLabel><text>Part\r\n  Two</text></navLabel><content src='b'/>
+                    <navPoint><navLabel><text>Case\t Study</text></navLabel><content src='c'/></navPoint>
+                </navPoint>
+                <navPoint><navLabel><text>End</text></navLabel><content src='d'/></navPoint>
+            </navPoint>
+        </navMap>";
+        let spine = HashMap::from([("a".into(), 0), ("b".into(), 1), ("c".into(), 2), ("d".into(), 3)]);
+        let items = navigation(xml, "toc.ncx", &spine, true)?;
+        assert_eq!(items.len(), 3);
+        assert!(items[0].children.is_empty());
+        assert_eq!((items[1].title.as_str(), items[1].level), ("Part Two", 0));
+        assert_eq!(items[1].children.len(), 1);
+        let child = &items[1].children[0];
+        assert_eq!((child.title.as_str(), child.level, child.page_index), ("Case Study", 1, 2));
+        assert_eq!((items[2].title.as_str(), items[2].level), ("End", 0));
+        Ok(())
+    }
 
     #[test]
     fn html5_void_tags_and_entities_parse_in_epub_chapters_and_nav() {

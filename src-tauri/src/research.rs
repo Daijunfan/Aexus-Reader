@@ -1,4 +1,5 @@
 #[cfg(target_os = "macos")] mod mac;
+#[cfg(target_os = "macos")] pub(crate) use mac::headless_input;
 #[cfg(target_os = "macos")] mod macos_chrome;
 #[cfg(target_os = "windows")] mod windows;
 #[cfg(target_os = "macos")] use mac as platform;

@@ -16,10 +16,10 @@ fn local_ids(items: &mut [TocItem], parent: &str) {
 }
 
 fn item(title: String, page_index: i32, level: i32, ordinal: usize) -> TocItem {
-    let title = title.trim();
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     TocItem {
         id: String::new(),
-        title: if title.is_empty() { format!("章节 {}", ordinal + 1) } else { title.to_owned() },
+        title: if title.is_empty() { format!("章节 {}", ordinal + 1) } else { title },
         page_index, level, children: Vec::new(),
     }
 }
@@ -242,6 +242,18 @@ mod tests {
         assert_eq!((items[0].children[0].page_index, items[0].children[0].level), (0, 1));
         assert_eq!(items[0].children[0].id, "toc-0.0");
         assert_eq!((items[1].title.as_str(), items[1].page_index), ("章节 2", 0));
+        Ok(())
+    }
+
+    #[test]
+    fn outline_collapses_multiline_titles_and_numbers_blank_bookmarks() -> Result<()> {
+        let (mut document, parent) = fixture();
+        document.get_object_mut(parent)?.as_dict_mut()?.set(
+            "Title", Object::string_literal("  Part\r\n  II\t  Methods  "),
+        );
+        let items = lopdf_outline(&document)?;
+        assert_eq!(items[0].title, "Part II Methods");
+        assert_eq!(items[1].title, "章节 2");
         Ok(())
     }
 

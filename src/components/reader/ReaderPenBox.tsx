@@ -1,3 +1,4 @@
+import { useCoalescedRange } from "./readerRangeDrag";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Dock, Ellipsis, EyeOff, FilePlus, Hand, Link2, Network, ScanText, SlidersHorizontal, Square, SquareDashed } from "lucide-react";
 import type { AexusDocument, ReaderToolMode, StudySet } from "../../types/aexus";
@@ -31,6 +32,13 @@ interface Props {
   studyRules?: StudySet; bindInk: boolean;
   toggleRule: (key:"autoAddToMindMap"|"autoOcr")=>void;
   canUndo: boolean; undo: () => void;
+}
+
+function PenRange({setting,fallback,min,max,step}:{setting:string;fallback:number;min:number;max:number;step:number}) {
+  const value=useAexusStore(s=>Number(s.settings[setting]??fallback));
+  const save=useAexusStore(s=>s.setSetting);
+  const {draft,change}=useCoalescedRange(value,n=>save(setting,String(n)));
+  return <input type="range" min={min} max={max} step={step} value={draft} onChange={e=>void change(e.currentTarget.valueAsNumber)}/>;
 }
 
 export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layers, studyRules, canUndo, undo, doc, page, bindInk, toggleRule }: Props) {
@@ -237,10 +245,9 @@ export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layer
       {panel==="brush"&&<><strong>{t("标注颜色","Annotation color")}</strong><div className="ar-swatches">{HIGHLIGHT_PALETTE.map(sw=><button key={sw.index} type="button" title={t(sw.name,"Color "+(sw.index+1))}
         aria-pressed={sw.index===color} style={{background:sw.base}} onClick={()=>onColor?.(sw.index)}/>)}</div>
         <strong>{t("填充样式","Fill style")}</strong><div className="ar-fill-styles">{(["borderAndFill","fillOnly","borderOnly"] as const).map((k,i)=><button type="button" key={k} aria-pressed={(settings["excerpt.fill-style"]??"borderAndFill")===k} onClick={()=>change("excerpt.fill-style",k)}>{t(["边框与填充","仅填充","仅边框"][i],["Border and fill","Fill","Border"][i])}</button>)}</div>
-        <label>{t("钢笔线宽","Pen width")}<input type="range" min="1" max="12" step=".5" value={Number(settings["reader.pen-width"])||2.6} onChange={e=>change("reader.pen-width",e.target.value)}/></label>
-        <label>{t("荧光笔宽","Highlighter width")}<input type="range" min="8" max="28" step="1" value={Number(settings["reader.highlighter-width"])||14} onChange={e=>change("reader.highlighter-width",e.target.value)}/></label>
-        <label>{t("笔迹不透明度","Ink opacity")}<input type="range" min=".25" max="1" step=".05" value={Number(settings["reader.stroke-opacity"]??.92)}
-          onChange={e=>change("reader.stroke-opacity",e.target.value)}/></label></>}
+        <label>{t("钢笔线宽","Pen width")}<PenRange setting="reader.pen-width" fallback={2.6} min={1} max={12} step={.5}/></label>
+        <label>{t("荧光笔宽","Highlighter width")}<PenRange setting="reader.highlighter-width" fallback={14} min={8} max={28} step={1}/></label>
+        <label>{t("笔迹不透明度","Ink opacity")}<PenRange setting="reader.stroke-opacity" fallback={.92} min={.25} max={1} step={.05}/></label></>}
       {(panel==="penWidth"||panel==="highlighterWidth")&&<div className="ar-pen-presets">{presets.map((w,i)=>
         <button type="button" key={w} title={w+" pt"} aria-pressed={i===nearest&&Math.abs(w-widthValue)<=(panel==="highlighterWidth"?2.8:.9)} onClick={()=>{change(widthKey,String(w));setPanel(null);}}><span style={{height:dots[i],width:dots[i]}}/>{t((panel==="highlighterWidth"?["细荧光","中荧光","粗荧光"]:["细笔","中笔","粗笔"])[i],["Fine","Medium","Bold"][i])}</button>)}</div>}
       {panel==="lasso"&&<>

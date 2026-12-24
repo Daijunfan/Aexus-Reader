@@ -1,3 +1,4 @@
+import { stepReaderPage } from "./readerPaging";
 import { readerFrame } from "./readerFrame";
 import { afterPdfPaint } from "./pdfPresentation";
 import { readMountedReaderStatus } from "./readerControlStatus";
@@ -16,7 +17,7 @@ export type ReaderDisplay = "single"|"spread"|"continuous";
 export interface LiveReader {
   reference?:boolean;
   port:HTMLElement|null;getPort:()=>HTMLElement|null; doc:AexusDocument; study:string; page:number; count:number;
-  zoom:number; zoomPreference:number; paperWidth:number; display:ReaderDisplay; tool:ReaderToolMode; supported:ReaderToolMode[];
+  zoom:number; zoomPreference:number; paperWidth:number; display:ReaderDisplay; continuousSpread?:boolean; tool:ReaderToolMode; supported:ReaderToolMode[];
   epub:ParsedEpub|null; go:(index:number)=>void; setZoom:(scale:number,ownsSource?:()=>boolean)=>Promise<void>; setDisplay:(mode:ReaderDisplay)=>Promise<void>;
   setTool?: (tool:ReaderToolMode)=>void;
   cancelWheelZoom?:()=>void;
@@ -363,8 +364,8 @@ export function useReaderLiveControls(view:LiveReader) {
       if((v.doc.format==="epub"||v.doc.format==="markdown") && !paged && ((d>0 && p.scrollTop<max-1)||(d<0 && p.scrollTop>1))){
         p.scrollBy({top:d*p.clientHeight,behavior:"instant"});await frame();await frame();return;
       }
-      const index=Math.max(0,Math.min(v.count-1,v.page+d));
-      if(index!==v.page){const next=await go(index);if(d<0 && v.doc.format==="epub"){if(paged)await scrollEpubView(next.port!,epubViewport(next.port!).views-1);else next.port!.scrollTop=next.port!.scrollHeight;}}
+      const index=stepReaderPage({format:v.doc.format,mode:v.display,continuousSpread:!!v.continuousSpread,page:v.page,count:v.count},d>0);
+      if(index!==null){const next=await go(index);if(d<0 && v.doc.format==="epub"){if(paged)await scrollEpubView(next.port!,epubViewport(next.port!).views-1);else next.port!.scrollTop=next.port!.scrollHeight;}}
     }
     async function seek(fraction:number){
       const v=check();

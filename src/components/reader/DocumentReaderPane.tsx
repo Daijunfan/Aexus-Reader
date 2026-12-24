@@ -1,3 +1,4 @@
+import { useReaderPopover } from "../common/useReaderPopover";
 import { ReaderExcerptActions, type ReaderExcerptActionsHandle } from "./ReaderExcerptActions";
 import type { ExcerptPageMargin } from "./ReaderExcerptMenu";
 import { excerptContent, excerptPage, excerptRegion, excerptDefinition, excerptMergeTarget, excerptCardExists, setExcerptCardTitle, useExcerptSpeech, type ExcerptEdit } from "./ReaderExcerptMenuActions";
@@ -37,7 +38,7 @@ import { captureQuoteStart } from "./epubTextAnchor";
 import { pageRect, projectQuotes } from "./pageGeometry";
 import { readerFrame } from "./readerFrame";
 import { useReaderLiveControls } from "./readerLiveControls";
-import { readerStackWidth, displayForFormat, moveTextViewport, persistReaderDisplay, useTextPageWheel, type ReaderDisplay as Display } from "./readerDisplay";
+import { readerStackWidth, displayForFormat, moveTextViewport, persistReaderDisplay, type ReaderDisplay as Display } from "./readerDisplay";
 import { cancelEpubSpreadTurn,readEpubPosition,restoreEpubPosition } from "./epubPagination";
 import { ReaderSheet, useContinuousSheets } from "./ReaderSheet";
 import { PdfPageTransition } from "./PdfPageTransition";
@@ -47,9 +48,12 @@ import { resolveGlobalInsertionMode } from "../study/excerptInsertionModes";
 import { useReaderInkLayerControls } from "./ReaderInkLayerControls";
 import { useExcerptToolbar } from "./excerptToolbar";
 import { ReaderPenBox } from "./ReaderPenBox";
+import { stepReaderPage, usePagedWheel, usePagingFocus, useReadingProgress, useSpacePanTurn } from "./readerPaging";
+import { ReaderEdgeTurns } from "./ReaderEdgeTurns";
 import { ReaderProgressRail } from "./ReaderProgressRail";
 import { ReaderNavigator } from "./ReaderNavigator";
 import { EpubThumbnailSource } from "./ReaderThumbnailImage";
+import { observeReaderWidth } from "./readerReflowAnchor";
 import { jumpToMarkdownHeading, useReaderToc, type ReaderTocState } from "./readerToc";
 import { useReaderTocEditing } from "./readerTocEditing";
 import { useReaderTocChapterActions } from "./readerTocChapterActions";
@@ -69,6 +73,7 @@ import "./ReaderPane.css";
 import "./ReaderImmersiveChrome.css";
 
 export interface DirectReaderActions {
+  focusViewport:()=>void;
   navigatorOpen:boolean; navigatorTab:number; penOpen:boolean; displayOpen:boolean; findOpen:boolean;
   canUndoInk:boolean; canRedoInk:boolean; undoInk:()=>void; redoInk:()=>void; resetRecall:()=>void; setPenOpen:(open:boolean)=>void;
   toggleNavigator:()=>void; selectNavigatorTab:(index:number)=>void;
@@ -142,16 +147,10 @@ function ReaderSession(props:Props){
   const pendingBox=useRef<{id:string;open:boolean}|null>(null);
   const [boxVersion,refreshBox]=useState(0);
   const [menu,setMenu]=useState<Menu>(null),[nav,setNav]=useState(false);
+  useReaderPopover(menu!==null,()=>setMenu(null));
   const [error,setError]=useState(""),[reload,setReload]=useState(0),[contentReady,setContentReady]=useState(doc.format==="pdf");
   const [navTab,setNavTab]=useState(0);
   const [findOpen,setFindOpen]=useState(false);
-  const [spacePan,setSpacePan]=useState(false);
-  useEffect(()=>{
-    if(!spacePan)return;
-    const stop=()=>setSpacePan(false);
-    window.addEventListener("blur",stop);
-    return()=>window.removeEventListener("blur",stop);
-  },[spacePan]);
   const immersiveNavigation=useRef({active:Boolean(props.immersive),visible:false});
   useLayoutEffect(()=>{
     const previous=immersiveNavigation.current,next=Boolean(props.immersive);
@@ -234,18 +233,29 @@ function ReaderSession(props:Props){
   const mode=displayForFormat(doc.format,settings["reader.display-mode"]??settings["reader.display_mode"]);
   const theme=useAexusStore(s=>s.theme),db=useAexusStore(s=>s.dbPath);
   const contents=useReaderToc(doc,reload,doc.format!=="media"&&(organizer?.tab==="toc"||nav&&navTab===0||menu==="jump"||!props.immersive&&(settings["reader.shows-progress"]??settings["reader.shows_progress"])!=="false"));
+  const continuousSpread=doc.format==="pdf" && mode==="continuous" && (settings["reader.two-page-continuous"]??settings["reader.two_page_continuous"])==="true";
+  const count=doc.format==="epub"&&epub?epub.chapters.length:doc.format==="markdown"||doc.format==="image"||doc.format==="media"?1:doc.virtualPDF?.pages.length??doc.pageCount;
+  const textSize=Math.max(10,Math.min(40,Number(settings["reader.epub-font-size"]??settings["reader.epub_font_size"])||16));
+  const leading=Math.max(1,Math.min(2.4,Number(settings["reader.epub-line-spacing"]??settings["reader.epub_line_spacing"])||1.5));
+  const family=settings["reader.epub-font"]??settings["reader.epub_font"]??"system";
+  const margin=Number(settings["reader.epub-margin"]??settings["reader.epub_margin"]??52);
+  const paragraphSpacing=Number(settings["reader.epub-paragraph-spacing"]??settings["reader.epub_paragraph_spacing"]??.6);
+  const justified=(settings["reader.epub-justified"]??settings["reader.epub_justified"])!=="false";
+  const tocScope=useMemo(()=>JSON.stringify([db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF?.pages??null,reload]),
+    [db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF?.pages,reload]);
+  const selectionOwner=useReaderSelection(tocScope);
+  const {zoom,preference:zoomPreference,setZoom,cancelWheelZoom}=useReaderZoom({document:doc,studySetID:study,scopeKey:tocScope,primary:props.role!=="reference",port,page,paperWidth,
+    allowWheel:():boolean=>loaded&&!organizer?.expanded&&!liveJump.current&&!busyRef.current&&!reloading.current&&!readerControls.isNavigating()});
+  const layoutSig=doc.format==="epub"||doc.format==="markdown"?[mode,viewportWidth,zoom,textSize,leading,pageMargin,family,margin,paragraphSpacing,justified].join("|"):undefined;
+  const paging={format:doc.format,mode,continuousSpread,page,count};
+  const progress=useReadingProgress(port,paging,doc.format==="markdown"?contents.items:undefined,doc.format==="markdown"?layoutSig:undefined);
   const [heading,setHeading]=useState<{id:string;top:number}>();
   function jumpToHeading(destination:TocItem|string){
     const id=jumpToMarkdownHeading(port.current,contents.items,destination,readerControls.recordLocation);
     if(id===null)toast(t("未找到文档中的对应标题","The heading could not be found"));
     else setHeading(id?{id,top:port.current!.scrollTop}:undefined);
   }
-  const toc:ReaderTocState=doc.format==="markdown"?{...contents,headingID:heading?.id,jumpToHeading}:contents;
-  const tocScope=useMemo(()=>JSON.stringify([db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF?.pages??null,reload]),
-    [db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF?.pages,reload]);
-  const selectionOwner=useReaderSelection(tocScope);
-  const {zoom,preference:zoomPreference,setZoom,cancelWheelZoom}=useReaderZoom({document:doc,studySetID:study,scopeKey:tocScope,primary:props.role!=="reference",port,page,paperWidth,
-    allowWheel:():boolean=>loaded&&!organizer?.expanded&&!liveJump.current&&!busyRef.current&&!reloading.current&&!readerControls.isNavigating()});
+  const toc:ReaderTocState=doc.format==="markdown"?{...contents,headingID:heading?.id??progress.headingID,headingPages:progress.headingPages,jumpToHeading}:contents;
   const foldScope=useMemo(()=>JSON.stringify([db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.pageCount,doc.virtualPDF?.pages??null]),
     [db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.pageCount,doc.virtualPDF?.pages]);
   const foldExport=useReaderFoldExport({document:doc,studySetID:study||null,scopeKey:foldScope,host:root,canStart:()=>!busyRef.current});
@@ -253,7 +263,6 @@ function ReaderSession(props:Props){
     foldRequest.current++;setFold(null);
     return()=>{foldRequest.current++;};
   },[foldScope]);
-  const continuousSpread=doc.format==="pdf" && mode==="continuous" && (settings["reader.two-page-continuous"]??settings["reader.two_page_continuous"])==="true";
   // Auto-fit and a stored manual zoom can differ. A plus click must always enlarge the page.
   const [menuZoom,setMenuZoom]=useState(1);
   useLayoutEffect(()=>{
@@ -285,9 +294,6 @@ function ReaderSession(props:Props){
     return()=>window.removeEventListener("pointerdown",onOutsidePointerDown,true);
   },[hudOpen,excerptPending]);
   const toast=useAexusStore(s=>s.showToast);
-  const count=doc.format==="epub"&&epub?epub.chapters.length:doc.format==="markdown"||doc.format==="image"||doc.format==="media"?1:doc.virtualPDF?.pages.length??doc.pageCount;
-  const textSize=Math.max(10,Math.min(40,Number(settings["reader.epub-font-size"]??settings["reader.epub_font_size"])||16));
-  const leading=Math.max(1,Math.min(2.4,Number(settings["reader.epub-line-spacing"]??settings["reader.epub_line_spacing"])||1.5));
   const report=useCallback((reason:unknown)=>{if(alive.current)setError(reason instanceof Error?reason.message:String(reason));},[]);
   // A reader can write into either history without moving keyboard focus.
   const [historyOwner,setHistoryOwner]=useState<"ink"|"map">("ink");
@@ -312,10 +318,8 @@ function ReaderSession(props:Props){
   }, []);
   useLayoutEffect(()=>{
     const el=port.current;if(!el)return;
-    const measure=()=>{const width=doc.format==="pdf"?el.getBoundingClientRect().width:el.clientWidth;if(width>0)setViewportWidth(width);};
-    measure();
-    const observer=new ResizeObserver(measure);observer.observe(el);return()=>observer.disconnect();
-  },[doc.format]);
+    return observeReaderWidth(el,doc.format,mode,setViewportWidth);
+  },[doc.format,mode,contentReady]);
   const continuous=mode==="continuous" && (doc.format==="pdf"||doc.format==="epub");
   const epubOpened=useRef(false);
   const markdownOpened=useRef(false);
@@ -430,7 +434,7 @@ function ReaderSession(props:Props){
     const viewport=port.current;
     if(!viewport || !contentReady || (doc.format!=="pdf"&&doc.format!=="epub")) return;
     if(doc.format==="epub"){
-      if(epubOpened.current)return;
+      if(epubOpened.current){if(mode!=="spread")viewport.scrollLeft=0;return;}
       epubOpened.current=true;
       if(page===doc.currentPage&&!props.jumpRequest&&doc.epubCharacterOffset){
         restoreEpubPosition(viewport,page,doc.epubCharacterOffset);
@@ -515,19 +519,17 @@ function ReaderSession(props:Props){
   useLayoutEffect(()=>{
     if(pairedPage!==undefined && pairedPage!==page)go(pairedPage,true,false);
   },[pairedPage,page,count]);
-  const readerControls=useReaderLiveControls({reference:props.role==="reference",port:port.current,getPort:()=>port.current,doc,study,page,count,zoom,zoomPreference,paperWidth,display:mode,tool:toolMode,
+  const readerControls=useReaderLiveControls({reference:props.role==="reference",port:port.current,getPort:()=>port.current,doc,study,page,count,zoom,zoomPreference,paperWidth,display:mode,continuousSpread,tool:toolMode,
     supported:supportedReaderTools(doc.format),epub,go,setZoom,cancelWheelZoom,setDisplay:persistReaderDisplay,setTool:props.onToolChange});
-  function turnText(forward:boolean) {
+  function turn(forward:boolean) {
     if(doc.format==="epub")void readerControls.run("page",forward?"next":"prev").catch(report);
-    else if(port.current)moveTextViewport(port.current,forward?1:-1);
+    else if(doc.format==="markdown"&&port.current)moveTextViewport(port.current,forward?1:-1);
+    else {const target=stepReaderPage(paging,forward);if(target!==null)go(target);}
   }
+  const {spacePan,keyUp,pageKey,cancel}=useSpacePanTurn(paging,turn,go);
+  usePagingFocus(port,props.role!=="reference",doc.id,mode,continuousSpread,!!props.immersive);
+  usePagedWheel(port,mode!=="continuous"&&doc.format!=="media",{respectOverflow:doc.format==="pdf"||doc.format==="image",turn});
   const epubSpread = doc.format==="epub"&&mode==="spread";
-  const family=settings["reader.epub-font"]??settings["reader.epub_font"]??"system";
-  const margin=Number(settings["reader.epub-margin"]??settings["reader.epub_margin"]??52);
-  const paragraphSpacing=Number(settings["reader.epub-paragraph-spacing"]??settings["reader.epub_paragraph_spacing"]??.6);
-  const justified=(settings["reader.epub-justified"]??settings["reader.epub_justified"])!=="false";
-  const layoutSig=doc.format==="epub"||doc.format==="markdown"?[mode,viewportWidth,zoom,textSize,leading,pageMargin,family,margin,paragraphSpacing,justified].join("|"):undefined;
-  useTextPageWheel(port,mode!=="continuous"&&(doc.format==="epub"||doc.format==="markdown"),turnText);
   useLayoutEffect(()=>{
     const viewport=port.current;
     if(epubSpread&&viewport)return ()=>cancelEpubSpreadTurn(viewport);
@@ -1421,6 +1423,11 @@ function ReaderSession(props:Props){
     window.addEventListener("keydown",key,true);
     return()=>window.removeEventListener("keydown",key,true);
   },[]);
+  function focusViewport(){port.current?.focus({preventScroll:true});}
+  function closeDisplay(){
+    setMenu(null);
+    focusViewport();
+  }
   const keyDown=(e:React.KeyboardEvent)=>{
     if(e.nativeEvent.isComposing || e.nativeEvent.keyCode===229 || e.altKey||e.defaultPrevented)return;
     if(surface.expanded){
@@ -1467,37 +1474,18 @@ function ReaderSession(props:Props){
       const ownsMenu=(surface:Element)=>menu==="display"&&surface.matches("div.ar-reader-settings")||
         menu==="pen"&&surface.matches("[data-reader-pen-box]")||menu==="jump"&&surface.matches(".ar-jump");
       if(surfaces.some(surface=>surface&&!surface.matches(".ar-excerpt-hud")&&!ownsMenu(surface)))return;
-      if(menu&&!surfaces.some(surface=>surface?.matches(".ar-excerpt-hud"))){e.preventDefault();e.stopPropagation();setMenu(null);return;}
+      if(menu&&!surfaces.some(surface=>surface?.matches(".ar-excerpt-hud"))){e.preventDefault();e.stopPropagation();if(menu==="display")closeDisplay();else setMenu(null);return;}
       if(moreExcerpt||fullPalette){e.preventDefault();e.stopPropagation();setMoreExcerpt(false);setFullPalette(false);return;}
       if(note){e.preventDefault();e.stopPropagation();closeMarginNote();return;}
       // Editors and nested dialogs retain their own dismissal and draft lifecycle.
       if(excerptPending||textbox||virtual||fold?.scope===foldScope)return;
-      // A plain Escape belongs to the workspace's immersive exit command.
+      if(findOpen||props.immersive&&nav){e.preventDefault();e.stopPropagation();if(findOpen)findActions.current.close();else requestNavigator(false);return;}
       if(props.immersive&&!busyRef.current&&!pick&&!draft&&clipStart===null&&!window.getSelection()?.toString())return;
       e.preventDefault();e.stopPropagation();foldRequest.current++;
       if(busyRef.current)selectionOwner.cancel();else clearExcerptSelection();
       return;
     }
-    if((e.target as Element).closest("input,textarea,button,select,video,audio,[contenteditable=true],[role=dialog],[role=menu]"))return;
-    if(doc.format==="media")return;
-    if(doc.format==="markdown"||doc.format==="epub"){
-      const selected=Boolean(window.getSelection()?.toString());
-      if(mode==="continuous" && !e.shiftKey && !selected && (e.key==="ArrowDown"||e.key==="ArrowUp")){
-        e.preventDefault();port.current?.scrollBy({top:e.key==="ArrowDown"?56:-56,behavior:"instant"});return;
-      }
-      const forward=!e.shiftKey && (e.key==="PageDown" || !selected&&(e.key===" " || mode!=="continuous"&&e.key==="ArrowRight"));
-      const backward=!e.shiftKey && e.key==="PageUp" || !selected&&(e.key===" "&&e.shiftKey || mode!=="continuous"&&e.key==="ArrowLeft"&&!e.shiftKey);
-      if(forward||backward){e.preventDefault();turnText(forward);}
-      return;
-    }
-    const step=mode==="spread"||continuousSpread?2:1;
-    if(doc.format==="pdf" && e.target===port.current && !e.shiftKey){
-      if(e.key===" "){e.preventDefault();if(!e.repeat)setSpacePan(true);return;}
-      if(e.key==="Home"||e.key==="End"){e.preventDefault();go(e.key==="Home"?0:count-1);return;}
-      if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();go(page+(e.key==="ArrowDown"?step:-step));return;}
-    }
-    if(e.key==="ArrowRight" || e.key==="PageDown"){e.preventDefault();go(page+step);}
-    if(e.key==="ArrowLeft" || e.key==="PageUp"){e.preventDefault();go(page-step);}
+    pageKey(e);
   };
   const {layerControls,saveStudyRule}=useReaderInkLayerControls(doc.id,study,activeInkLayers,change,report);
   const editedNote=note && ((note.revision===0 && Boolean(note.strokes?.length||note.blocks.some(b=>b.content.trim()||b.imagePath||b.drawingStrokes?.length))) ||
@@ -1511,9 +1499,10 @@ function ReaderSession(props:Props){
   function editNote(value:PaperNote){if(openSavedNote(value))go(value.pageIndex);}
   const directDocument=useAexusStore(s=>s.route.kind==="document" && s.route.documentId===doc.id) && props.role!=="reference";
   const progressRail=(props.immersive || ((settings["reader.shows-progress"]??settings["reader.shows_progress"])!=="false" || menu==="jump")) && doc.format!=="media" && count>0 &&
-      <ReaderProgressRail immersive={props.immersive} doc={doc} epub={epub} toc={toc} page={page} count={count} display={mode} continuousSpread={continuousSpread} port={port} controls={readerControls}
+      <ReaderProgressRail immersive={props.immersive} doc={doc} epub={epub} toc={toc} page={page} count={count} display={mode} continuousSpread={continuousSpread} port={port} controls={readerControls} progress={progress} turn={turn} reference={props.role==="reference"}
         open={menu==="jump"} setOpen={yes=>setMenu(yes?"jump":null)} onError={report}/>;
   const toolbarActions: DirectReaderActions = {
+    focusViewport,
     navigatorOpen:nav,navigatorTab:navTab,penOpen:menu==="pen",displayOpen:menu==="display",findOpen,
     canUndoInk:inkHistory.canUndo,canRedoInk:inkHistory.canRedo,undoInk:()=>void inkHistory.undo(),redoInk:()=>void inkHistory.redo(),
     resetRecall:()=>window.dispatchEvent(new CustomEvent("aexus-reader-recall-reset",{detail:{documentID:doc.id}})),setPenOpen:open=>setMenu(open?"pen":null),
@@ -1542,7 +1531,7 @@ function ReaderSession(props:Props){
     data-reader-load-error={reloadError.current?.generation===reload?String(reloadError.current.reason):undefined}
     data-reader-load-error-generation={reloadError.current?.generation===reload?reload:undefined}
     data-content-generation={contentGeneration} data-rows-generation={rowsGeneration} data-reader-excerpt-count={excerpts.length}
-    data-reader-annotation-count={ink.length} data-reader-note-count={notes.length} className={"ar-reader"+(props.role==="reference"?" ar-reader-reference":"")} tabIndex={0} onKeyDown={keyDown} aria-label={t("文档阅读器","Document reader")}>
+    data-reader-annotation-count={ink.length} data-reader-note-count={notes.length} className={"ar-reader"+(props.role==="reference"?" ar-reader-reference":"")} tabIndex={0} onKeyDown={keyDown} onKeyUp={keyUp} onBlur={cancel} aria-label={t("文档阅读器","Document reader")}>
     {!props.immersive && (!props.directToolbar||props.headerCenter) && <header className={"ar-reader-header"+(props.headerToolbar?" ar-study-header":"")}>
       {props.headerToolbar ? props.headerToolbar(toolbarActions) : <>
         {!props.directToolbar && <><button type="button" title={t("文档导航","Document navigator")} aria-expanded={nav} onClick={()=>requestNavigator(value=>!value)}><List size={16}/></button>
@@ -1558,7 +1547,8 @@ function ReaderSession(props:Props){
       <div className="ar-pop-head"><strong>{t("阅读显示","Reader display")}</strong><button onClick={()=>setMenu(null)} title={t("关闭","Close")}><X size={14}/></button></div>
       {props.directMoreItems?.(()=>setMenu(null))}
         {(doc.format==="pdf" || doc.format==="epub" || doc.format==="markdown") && <label>{t("翻页方式","Page layout")}<select value={mode} onChange={e=>{
-          const next=e.target.value as Display;void persistReaderDisplay(next).then(()=>setMenu(null)).catch(report);
+          const popup=e.currentTarget.closest(".ar-reader-settings");
+          void persistReaderDisplay(e.currentTarget.value as Display).then(()=>{if(popup?.isConnected)closeDisplay();}).catch(report);
         }}>
           <option value="single">{t("单页","Single page")}</option>{doc.format!=="markdown"&&<option value="spread">{t("对开","Facing pages")}</option>}<option value="continuous">{t("连续","Continuous")}</option>
         </select></label>}
@@ -1594,8 +1584,10 @@ function ReaderSession(props:Props){
       {nav && (props.immersive ? <div className="ar-immersive-finder" role="dialog" aria-label={t("书页查找", "Page finder")} onKeyDown={e=>{if(e.key==="Escape"&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229){e.preventDefault();e.stopPropagation();requestNavigator(false);}}}><button type="button" aria-label={t("关闭书页查找", "Close page finder")} onClick={()=>requestNavigator(false)}><X size={12}/></button>{finder}</div> : finder)}
       <div className="ar-reader-viewport-column" data-pdf-viewport={doc.format==="pdf"}>
       <div className="ar-reader-surface">
+      {mode!=="continuous"&&!surface.expanded&&contentReady&&count>0&&doc.format!=="media"&&
+        <ReaderEdgeTurns progress={progress} turn={turn} reference={props.role==="reference"} tool={toolMode}/>}
       <div className="ar-reader-scroll" ref={port} tabIndex={0} onScroll={epub&&!pairedReference?()=>remember(page):doc.format==="markdown"&&!pairedReference?rememberMarkdownScroll:undefined} data-space-pan={spacePan||undefined}
-        onKeyUp={e=>{if(e.key===" ")setSpacePan(false);}} onBlur={()=>setSpacePan(false)} style={{filter:Number(settings["reader.brightness"]??1)<1?"brightness("+Math.max(.25,Number(settings["reader.brightness"]))+")":undefined}}>
+        style={{filter:Number(settings["reader.brightness"]??1)<1?"brightness("+Math.max(.25,Number(settings["reader.brightness"]))+")":undefined}}>
         {!contentReady && !error && <div className="ar-reader-message" role="status">{t("正在打开文档…","Opening document…")}</div>}
         {contentReady && count===0 && <div className="ar-reader-message">{t("这份文档没有可阅读的页面","This document contains no pages")}</div>}
         {contentReady && doc.format==="media" && <div className="ar-reader-media">

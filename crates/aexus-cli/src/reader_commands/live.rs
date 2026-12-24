@@ -120,6 +120,48 @@ pub(super) enum UiCommands {
         #[arg(long, requires = "x", allow_hyphen_values = true)]
         y: Option<f64>,
     },
+    /// Drag in a headless macOS webview. As with ui click, use logical points from the bottom left.
+    Drag {
+        #[arg(long)]
+        from_x: f64,
+        #[arg(long)]
+        from_y: f64,
+        #[arg(long)]
+        to_x: f64,
+        #[arg(long)]
+        to_y: f64,
+        #[arg(long, default_value_t = 12)]
+        steps: u16,
+        #[arg(long, default_value_t = 240)]
+        duration_ms: u64,
+    },
+    /// Scroll a headless macOS webview. Positive deltas go right/down. Points start at bottom left.
+    Wheel {
+        #[arg(long, allow_negative_numbers = true)]
+        dx: f64,
+        #[arg(long, allow_negative_numbers = true)]
+        dy: f64,
+        #[arg(long, requires = "y")]
+        x: Option<f64>,
+        #[arg(long, requires = "x")]
+        y: Option<f64>,
+        /// Use pixels (true) or wheel notches (false). The default target is the view center.
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        precise: bool,
+    },
+    /// Press a key in a headless macOS webview, e.g. ArrowRight, PageDown, Space, Escape or f.
+    Key {
+        #[arg(long, allow_hyphen_values = true)]
+        key: String,
+        #[arg(long)]
+        shift: bool,
+        #[arg(long)]
+        meta: bool,
+        #[arg(long)]
+        ctrl: bool,
+        #[arg(long)]
+        alt: bool,
+    },
     Screenshot {
         output: PathBuf,
     },
@@ -292,6 +334,22 @@ pub(super) fn ui(db: &AexusDatabase, action: UiCommands) -> Result<Value> {
                 args.insert("y".into(), y.to_string());
             }
             "app.click"
+        }
+        UiCommands::Drag { from_x, from_y, to_x, to_y, steps, duration_ms } => {
+            return send(db, "app.drag", serde_json::json!({
+                "fromX": from_x, "fromY": from_y, "toX": to_x, "toY": to_y,
+                "steps": steps, "durationMs": duration_ms
+            }));
+        }
+        UiCommands::Wheel { dx, dy, x, y, precise } => {
+            return send(db, "app.wheel", serde_json::json!({
+                "dx": dx, "dy": dy, "x": x, "y": y, "precise": precise
+            }));
+        }
+        UiCommands::Key { key, shift, meta, ctrl, alt } => {
+            return send(db, "app.key", serde_json::json!({
+                "key": key, "shift": shift, "meta": meta, "ctrl": ctrl, "alt": alt
+            }));
         }
         UiCommands::Screenshot { output } => {
             let path = absolute(&output)?;
@@ -741,12 +799,11 @@ fn request(db: &AexusDatabase, name: &str, args: Arguments, target: Target) -> R
         ensure!(!id.trim().is_empty(), "empty study ID");
         payload.insert("studySetID".into(), id.into());
     }
-    super::native_socket::request_control(
-        db,
-        name,
-        Value::Object(payload),
-        std::time::Duration::from_secs(12),
-    )
+    send(db, name, Value::Object(payload))
+}
+
+fn send(db: &AexusDatabase, name: &str, payload: Value) -> Result<Value> {
+    super::native_socket::request_control(db, name, payload, std::time::Duration::from_secs(12))
 }
 
 pub(super) fn browser_alias(

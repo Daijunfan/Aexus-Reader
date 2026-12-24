@@ -1,3 +1,4 @@
+import { settleReflowLine } from "./readerReflowAnchor";
 import { flattenReaderToc } from "./readerTocTree";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api/tauri";
@@ -10,6 +11,7 @@ export interface ReaderTocState {
   items: TocItem[];
   jumpToHeading?: (item: TocItem) => void;
   headingID?: string;
+  headingPages?: ReadonlyMap<string, number>;
   error: string | null;
   retry: () => void;
   accept: (edit: TocEditResult) => void;
@@ -54,9 +56,17 @@ export function useReaderToc(document: AexusDocument, generation: number, enable
   return { status: current?.status ?? (enabled ? "loading" : "idle"), items: current?.items ?? empty, error: current?.error ?? null, retry, accept };
 }
 
+export function tocPageNumber(toc: ReaderTocState, item: TocItem) {
+  return toc.headingPages?.get(item.id) ?? item.pageIndex + 1;
+}
+
+export function markdownHeadings(port: HTMLElement | null) {
+  return Array.from(port?.querySelectorAll<HTMLElement>(".ar-reader-article :is(h1,h2,h3,h4,h5,h6)") ?? []);
+}
+
 export function jumpToMarkdownHeading(port:HTMLElement|null,items:TocItem[],destination:TocItem|string,beforeJump:()=>void) {
   const rows=flattenReaderToc(items);
-  const headings=Array.from(port?.querySelectorAll<HTMLElement>(".ar-reader-article :is(h1,h2,h3,h4,h5,h6)")??[]);
+  const headings=markdownHeadings(port);
   let target:HTMLElement|undefined|null;
   if(typeof destination==="string"){
     target=port?.querySelector<HTMLElement>(".ar-reader-article #"+CSS.escape("reader-anchor-"+destination));
@@ -69,5 +79,6 @@ export function jumpToMarkdownHeading(port:HTMLElement|null,items:TocItem[],dest
   if(!target)return null;
   beforeJump();
   target.scrollIntoView({block:"start"});
+  if(port)settleReflowLine(port);
   return typeof destination==="string"?rows[headings.indexOf(target)]?.item.id:destination.id;
 }

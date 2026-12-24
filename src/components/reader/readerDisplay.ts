@@ -1,4 +1,5 @@
-import { useEffect, useEffectEvent, useLayoutEffect } from "react";
+import { usePagedWheel } from "./readerPaging";
+import { useLayoutEffect } from "react";
 import type { RefObject } from "react";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument } from "../../types/aexus";
@@ -19,40 +20,8 @@ export async function persistReaderDisplay(mode:ReaderDisplay) {
   if(useAexusStore.getState().settings["reader.display-mode"]!==value)throw new Error("The reading direction could not be saved");
 }
 
-/** One trackpad gesture turns one measured text viewport, even if momentum continues. */
 export function useTextPageWheel(port:RefObject<HTMLDivElement|null>,paged:boolean,turn:(forward:boolean)=>void) {
-  const turnPage = useEffectEvent(turn);
-  useEffect(()=>{
-    const host=port.current;
-    if(!paged||!host)return;
-    let previous=0,lastTurn=0,travel=0,turned=false;
-    function wheel(event:WheelEvent) {
-      if(event.ctrlKey||event.metaKey||event.altKey||event.defaultPrevented)return;
-      const block=event.target instanceof Element&&event.target.closest(".ar-reader-article :is(table,pre,figure,.katex-display)");
-      const horizontal=Math.abs(event.deltaX)>Math.abs(event.deltaY);
-      if(block&&(horizontal||event.shiftKey?block.scrollWidth>block.clientWidth:block.scrollHeight>block.clientHeight))return;
-      const delta=horizontal?event.deltaX:event.deltaY;
-      if(!Number.isFinite(delta)||Math.abs(delta)<.01)return;
-      event.preventDefault();
-      const now=event.timeStamp;
-      const isMac=useAexusStore.getState().platform==="macos";
-      const discreteNotch = event.deltaMode!==WheelEvent.DOM_DELTA_PIXEL
-        || (!isMac && event.deltaX===0 && Math.abs(event.deltaY)>=48 && now-previous>=60);
-      if(discreteNotch){
-        previous=now;
-        if(now-lastTurn>=140){turned=true;lastTurn=now;turnPage(delta>0);}
-        return;
-      }
-      if(now-previous>250){travel=0;turned=false;}
-      previous=now;
-      if(turned)return;
-      if(travel*delta<0)travel=0;
-      travel+=delta;
-      if(Math.abs(travel)>=24){turned=true;lastTurn=now;turnPage(travel>0);}
-    }
-    host.addEventListener("wheel",wheel,{passive:false});
-    return ()=>host.removeEventListener("wheel",wheel);
-  },[port,paged]);
+  usePagedWheel(port,paged,{respectOverflow:false,turn});
 }
 
 export function moveTextViewport(port:HTMLElement,direction:number) {

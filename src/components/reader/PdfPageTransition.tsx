@@ -52,10 +52,10 @@ export class PdfPageTransition extends Component<PdfTransitionProps> {
     this.clear();
   }
   getSnapshotBeforeUpdate(previous:PdfTransitionProps):HTMLCanvasElement|ReflowAnchor|null {
-    const {mode,epubLayout,reflowLayout,pages,scope}=this.props;
-    if(this.port&&previous.scope===scope&&previous.mode===mode&&this.port.dataset.readerWheelZoom!=="preview"&&
+    const {epubLayout,reflowLayout,pages,scope}=this.props;
+    if(this.port&&previous.scope===scope&&this.port.dataset.readerWheelZoom!=="preview"&&
        previous.pages[0]===pages[0]&&((epubLayout&&epubLayout!==previous.epubLayout)||(reflowLayout&&reflowLayout!==previous.reflowLayout))){
-      return captureReflowAnchor(this.port,pages[0],{spread:mode==="spread"});
+      return captureReflowAnchor(this.port,pages[0],{spread:previous.mode==="spread",resized:previous.mode===this.props.mode&&previous.layoutKey!==this.props.layoutKey});
     }
     if(!previous.enabled||!this.props.enabled||previous.scope!==this.props.scope||previous.target===this.props.target)return null;
     if(this.canvas)return this.canvas;

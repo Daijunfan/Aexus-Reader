@@ -4,3 +4,5 @@ import './library_drag_drop.test.mjs';
 import './reader_toc_perf.test.mjs';
 import './reader_jump_stability.test.mjs';
 import './reader_epub_zoom.test.mjs';
+import './reader_paging_and_sliders.test.mjs';
+import './reader_toc_disorder.test.mjs';

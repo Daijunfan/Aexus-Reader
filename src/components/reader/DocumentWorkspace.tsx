@@ -1,5 +1,6 @@
 import { canLeaveReader, leaveNotebookFor, useNotebookSession } from "../../store/useNotebookSession";
 import { flushReaderPositions } from "./readerPersistence";
+import { focusReaderViewport } from "./readerPaging";
 import { ReaderImmersiveChrome } from "./ReaderImmersiveChrome";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
@@ -79,6 +80,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   const pendingAppearance = useRef<PresentationRequest | null>(null);
   const mountedDocument = useRef<string | null>(documentId);
   const tabs = useRef<HTMLDivElement>(null);
+  const keyboardTab = useRef<string | null>(null);
   const [tabOrderDrag, setTabOrderDrag] = useState<string | null>(null);
   const pageNonce = useRef(0);
 
@@ -118,6 +120,8 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   useLayoutEffect(()=>{
     const strip=tabs.current;
     if (!strip || !tabCount) return;
+    if (keyboardTab.current === documentId) strip.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus({preventScroll:true});
+    keyboardTab.current = null;
     function fit() {
       if (!strip) return;
       const width=strip.clientWidth;
@@ -567,14 +571,17 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
           next.splice(visibleIds.indexOf(id), 0, tabOrderDrag);
           setOpenIds(next); setTabOrderDrag(null);
         }}>
-        <button role="tab" data-document-id={id} aria-selected={id === documentId} title={tab.title} onClick={() => { if (wasNativeDragClickSuppressed()) return; openDoc(id); }}
+        <button role="tab" data-document-id={id} aria-selected={id === documentId} title={tab.title} onClick={e => {
+          if (wasNativeDragClickSuppressed()) return;
+          e.currentTarget.blur();
+          if (!openDoc(id)) focusReaderViewport(root.current);
+        }}
           onKeyDown={e => {
             if (e.key === "Delete") { e.preventDefault(); closeTab(id); return; }
             if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
             e.preventDefault(); e.stopPropagation();
             const next = (visibleIds.indexOf(id) + (e.key === "ArrowLeft" ? -1 : 1) + visibleIds.length) % visibleIds.length;
-            openDoc(visibleIds[next]);
-            tabs.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+            if (openDoc(visibleIds[next])) keyboardTab.current = visibleIds[next];
           }}><DocumentTabContent document={tab} active={id === documentId}/></button>
         <button className="doc-tab-close" aria-label={t("关闭", "Close") + " " + tab.title} onClick={() => closeTab(id)}><span><DocumentTabCloseGlyph/></span></button>
       </div>;

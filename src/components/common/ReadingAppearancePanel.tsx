@@ -1,3 +1,5 @@
+import { useReaderPopover } from "./useReaderPopover";
+import { useCoalescedRange } from "../reader/readerRangeDrag";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Minus, Plus } from "lucide-react";
 import { ReaderGlyph } from "./ReaderGlyph";
@@ -46,23 +48,7 @@ function SettingSwitch({label, hint, on, disabled, change}:{label:string;hint?:s
     <input type="checkbox" role="switch" aria-label={label} checked={on} disabled={disabled} onChange={e=>change(e.currentTarget.checked)}/></label>;
 }
 function Metric({label,value,min,max,step,format,disabled,commit,reset}:{label:string;value:number;min:number;max:number;step:number;format:(n:number)=>string;disabled?:boolean;commit:(n:number)=>Promise<void>;reset?:number}) {
-  const [draft,setDraft]=useState(value);
-  const pending=useRef<number|null>(null),writing=useRef(false),mounted=useRef(true),persisted=useRef(value);
-  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
-  useEffect(()=>{persisted.current=value;if(!writing.current)setDraft(value);},[value]);
-  async function change(next:number) {
-    setDraft(next);pending.current=next;
-    if(writing.current)return;
-    writing.current=true;
-    try {
-      // Coalesce drag events while the previous native preference write is awaiting its acknowledgement.
-      while(pending.current!==null) {
-        const current=pending.current;pending.current=null;
-        try { await commit(current);persisted.current=current; }
-        catch { if(mounted.current && pending.current===null)setDraft(persisted.current); }
-      }
-    } finally { writing.current=false; }
-  }
+  const {draft,change}=useCoalescedRange(value,commit);
   return <div className="ax-read-metric"><span>{label}</span><input aria-label={label} type="range" min={min} max={max} step={step}
     value={draft} aria-valuetext={format(draft)} disabled={disabled} onChange={e=>void change(e.currentTarget.valueAsNumber)}/>
     {reset!==undefined?<button disabled={disabled} type="button" title={label+" 100%"} onClick={()=>void change(reset)}>{format(draft)}</button>:<output>{format(draft)}</output>}</div>;
@@ -74,6 +60,12 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
   const study=route.kind==="study"?studySets.find(item=>item.id===route.studySetId&&!item.isTrashed):undefined;
   const id=reading?.documentId ?? (route.kind==="document"?route.documentId:study?.activeDocumentID ?? study?.documentIDs[0]);
   const doc=documents.find(item=>item.id===id&&!item.isTrashed);
+  const [layoutChanged,setLayoutChanged]=useState(false);
+  function dismiss(){
+    onClose();
+    if(layoutChanged)queueMicrotask(()=>currentReader(id)?.querySelector<HTMLElement>(".ar-reader-scroll")?.focus({preventScroll:true}));
+  }
+  useReaderPopover(true,dismiss);
   const actual=doc?currentReader(doc.id):undefined;
   const [expanded,setExpanded]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const [view,setView]=useState<View|null>(null),[nav,setNav]=useState(false),[research,setResearch]=useState(false);
@@ -133,6 +125,7 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
     if(signal?.aborted) throw new Error(t("阅读器已关闭","The reader has closed"));
     const report=await dispatchLiveCommand({id:crypto.randomUUID(),command,args:value===undefined?{}:{value},documentID:command==="mind.fit"?null:id,studySetID:studyID,signal});
     if(!signal?.aborted && id && report.viewport){const next=readView(report,id);if(next)setView(next);}
+    if(command==="reader.mode")setLayoutChanged(true);
     return report;
   }
   async function writeMetric(key:string,value:number) {
@@ -148,6 +141,7 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
   const save=(key:string,value:string)=>run(async()=>{
     const ok=await setSetting(key,value);
     if(!ok)throw new Error(t("设置保存失败","Could not save the setting"));
+    if(key==="reader.two-page-continuous")setLayoutChanged(true);
   });
   const activeReader=!!actual&&!busy,canPage=activeReader&&paged&&mode!=null;
   const metric=(key:string,zh:string,en:string,min:number,max:number,step:number,digits:number)=> <Metric key={key} label={t(zh,en)}
@@ -158,7 +152,7 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
       if(key==="reader.immersive" && !canLeaveReader())return;
       save(key,String(v));
     }}/>;
-  return <CommonDialog title={study?t("学习集阅读设置","Study reading settings"):t("文档阅读设置","Document reading settings")} variant="theme-right" position={position} appearanceExpanded={expanded} onDismiss={onClose}>
+  return <CommonDialog title={study?t("学习集阅读设置","Study reading settings"):t("文档阅读设置","Document reading settings")} variant="theme-right" position={position} appearanceExpanded={expanded} onDismiss={dismiss} restoreFocus={!layoutChanged}>
     <section className="ax-reading-panel" data-appearance-expanded={expanded} aria-busy={busy}>
       <Metric label={t("文档亮度","Document brightness")} value={numeric("reader.brightness",1)} min={.25} max={1} step={.01}
         format={v=>Math.round(v*100)+"%"} disabled={!activeReader} commit={v=>writeMetric("reader.brightness",v)} reset={1}/>

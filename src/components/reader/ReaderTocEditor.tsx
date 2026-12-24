@@ -1,6 +1,6 @@
 import {
   buildActiveTocIndex, collapsedChapters, estimateTocRowHeight, lookupActiveTocID,
-  rememberCollapsed, shouldRevealActiveTocRow, tocIndent, TocHeightIndex,
+  rememberCollapsed, resolveVisibleTocID, shouldRevealActiveTocRow, tocIndent, TocHeightIndex,
 } from "./readerTocVirtualizer";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
@@ -10,7 +10,7 @@ import type { AexusDocument, Excerpt, TocItem } from "../../types/aexus";
 import { useText } from "../../store/i18n";
 import { ActionMenu, type ActionItem } from "../common/ActionMenu";
 import { ReaderGlyph } from "../common/ReaderGlyph";
-import type { ReaderTocState } from "./readerToc";
+import { tocPageNumber, type ReaderTocState } from "./readerToc";
 import { flattenReaderToc, readerTocExcerptCounts, selectedReaderTocRoots, toggleReaderTocSelection, type ReaderTocEdit, type ReaderTocRow } from "./readerTocTree";
 import "./ReaderTocEditor.css";
 
@@ -42,18 +42,30 @@ function SelectionCircle({ selected }: { selected: boolean }) {
   </svg>;
 }
 
-function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing: boolean, active?: string) {
+function rowKey(row: ReaderTocRow) {
+  return JSON.stringify([row.item.id, row.parentID, row.siblingIndex]);
+}
+
+function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing: boolean, hasTree: boolean, active?: string) {
   const list = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, width: 230, height: 640 });
   const measured = useMemo(() => new Map<string, number>(), [view.width, editing, counts]);
-  const heights = useMemo(() => new TocHeightIndex(rows.map(row => measured.get(row.item.id)
-    ?? estimateTocRowHeight(row, view.width, (counts.get(row.item.id) ?? 0) > 0, editing))), [rows, measured, counts, view.width, editing]);
-  const indices = useMemo(() => new Map(rows.map((row, index) => [row.item.id, index])), [rows]);
+  const heights = useMemo(() => new TocHeightIndex(rows.map(row => measured.get(rowKey(row))
+    ?? estimateTocRowHeight(row, view.width, (counts.get(row.item.id) ?? 0) > 0, editing, hasTree))), [rows, measured, counts, view.width, editing, hasTree]);
+  const { indices, first } = useMemo(() => {
+    const indices = new Map<string, number>(), first = new Map<string, number>();
+    rows.forEach((row, i) => {
+      indices.set(rowKey(row), i);
+      if (!first.has(row.item.id)) first.set(row.item.id, i);
+    });
+    return { indices, first };
+  }, [rows]);
   const range = heights.window(view.top, view.height);
   const suppressedUntil = useRef(0), programmatic = useRef<number | null>(null), focusIndex = useRef<number | null>(null);
   const pendingReveal = useRef<number | null>(null);
+  const lastActive = useRef<number | undefined>(undefined);
   const suppress = () => { suppressedUntil.current = performance.now() + 450; pendingReveal.current = null; };
-  const resumeReveal = () => { suppressedUntil.current = 0; };
+  const resumeReveal = () => { suppressedUntil.current = 0; lastActive.current = undefined; };
   const scrollTo = useCallback((top: number) => {
     const host = list.current!;
     host.scrollTop = top;
@@ -74,28 +86,36 @@ function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing
     for (const entry of entries) {
       if (entry.target === host) {
         const { width, height } = entry.contentRect;
-        if (width && height) setView(old => old.width === width && old.height === height + 8 ? old : { ...old, width, height: height + 8 });
+        if (width && height) {
+          setView(old => old.width === width && old.height === height + 8 ? old : { ...old, width, height: height + 8 });
+          if (width !== view.width) return;
+        }
       } else if (entry.target instanceof HTMLElement && entry.target.isConnected) {
-        const i = Number(entry.target.dataset.rowIndex);
-        const height = entry.borderBoxSize[0].blockSize;
+        const i = indices.get(entry.target.dataset.rowKey ?? "");
+        if (i === undefined || !rows[i]) continue;
+        const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height;
         if (height) changes.set(i, height);
       }
     }
     const { delta, changed } = heights.measure(changes, heights.indexAtOffset(host.scrollTop));
-    for (const i of changes.keys()) measured.set(rows[i].item.id, heights.rowHeight(i));
+    for (const i of changes.keys()) measured.set(rowKey(rows[i]), heights.rowHeight(i));
     let top = host.scrollTop + delta;
     const requested = pendingReveal.current;
-    if (requested !== null && changes.has(requested)) {
-      pendingReveal.current = null;
+    if (requested !== null && rows[requested] && changes.size > 0) {
+      if (!changed) pendingReveal.current = null;
       top = shouldRevealActiveTocRow(heights, requested, top, host.clientHeight, false).targetScrollTop;
     }
     if (top !== host.scrollTop) scrollTo(top);
     else if (changed) setView(old => ({ ...old }));
-  }), [heights, rows, measured, scrollTo]);
+  }), [heights, rows, indices, measured, scrollTo, view.width]);
   useLayoutEffect(() => {
-    observer.observe(list.current!);
+    const host = list.current!;
+    if (host.scrollTop !== view.top && host.scrollTop !== programmatic.current) suppress();
+    const top = Math.min(host.scrollTop, Math.max(0, heights.rowTop(rows.length) + 8 - host.clientHeight));
+    if (top !== view.top) scrollTo(top);
+    observer.observe(host);
     return () => observer.disconnect();
-  }, [observer]);
+  }, [observer, heights, rows, scrollTo]);
   const observeRow = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
     observer.observe(el);
@@ -107,10 +127,13 @@ function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing
     const next = shouldRevealActiveTocRow(heights, i, top, view.height, suppressed);
     if (next.shouldScroll || top !== view.top) scrollTo(next.shouldScroll ? next.targetScrollTop : top);
   }
-  const activeIndex = active ? indices.get(active) : undefined;
+  const activeIndex = active ? first.get(active) : undefined;
   useLayoutEffect(() => {
-    if (activeIndex !== undefined) reveal(activeIndex, performance.now() < suppressedUntil.current);
-  }, [activeIndex, heights, view.height]);
+    if (lastActive.current === activeIndex) return;
+    lastActive.current = activeIndex;
+    if (activeIndex === undefined) pendingReveal.current = null;
+    else reveal(activeIndex, performance.now() < suppressedUntil.current);
+  });
   useLayoutEffect(() => {
     if (focusIndex.current === null) return;
     const button = list.current?.querySelector<HTMLButtonElement>('[data-toc-index="' + focusIndex.current + '"]');
@@ -123,7 +146,7 @@ function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing
     else focusIndex.current = i;
     reveal(i, false);
   }
-  return { list, onScroll, suppress, resumeReveal, focus, indices, observeRow, width: view.width, ...range,
+  return { list, onScroll, suppress, resumeReveal, focus, first, observeRow, width: view.width, ...range,
     bottom: range.totalHeight - heights.rowTop(range.end) };
 }
 
@@ -141,8 +164,9 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
     setDraft(null); setMenu(null); setResetConfirmation(false); setPending(false); setFailure("");
     return () => { alive.current = false; operation.current++; };
   }, [scopeKey]);
+  useLayoutEffect(() => setCollapsed(collapsedChapters(collapseScope)), [scopeKey, collapseScope]);
   const rows = useMemo(() => flattenReaderToc(toc.items), [toc.items]);
-  const rowIDs = useMemo(() => new Set(rows.map(row => row.item.id)), [rows]);
+  const rowsByID = useMemo(() => new Map(rows.map(row => [row.item.id, row])), [rows]);
   const excerptCounts = useMemo(() => readerTocExcerptCounts(rows, excerpts, doc.id, doc.pageCount), [rows, excerpts, doc.id, doc.pageCount]);
   const signature = useMemo(() => JSON.stringify(toc.items), [toc.items]);
   const base = useMemo<Base>(() => ({ items: toc.items, signature }), [toc.items, signature]);
@@ -150,7 +174,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
   const activeBase = draft?.kind === "rename" ? draft.base : selectionBase;
   const changed = ready && !!activeBase && activeBase.signature !== signature;
   const roots = useMemo(() => selected.size ? selectedReaderTocRoots(toc.items, selected) : [], [toc.items, selected]);
-  const selectedMissing = selected.size > 0 && [...selected].some(id => !rowIDs.has(id));
+  const selectedMissing = selected.size > 0 && [...selected].some(id => !rowsByID.has(id));
   const allSelected = rows.length > 0 && selected.size === rows.length && !selectedMissing;
   const parents = useMemo(() => rows.filter(row => row.item.children?.length).map(row => row.item.id), [rows]);
   const allCollapsed = useMemo(() => parents.length > 0 && parents.every(id => collapsed.has(id)), [parents, collapsed]);
@@ -164,9 +188,10 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
       return true;
     });
   }, [rows, needle, collapsed]);
-  const activeIndex = useMemo(() => buildActiveTocIndex(toc.items, new Set(visible.map(row => row.item.id))), [toc.items, visible]);
-  const active = toc.jumpToHeading ? toc.headingID ?? rows[0]?.item.id : lookupActiveTocID(activeIndex, page);
-  const windowed = useTocWindow(visible, excerptCounts, editing, editing || draft ? undefined : active);
+  const visibleIDs = useMemo(() => new Set(visible.map(row => row.item.id)), [visible]);
+  const activeIndex = useMemo(() => toc.jumpToHeading ? [] : buildActiveTocIndex(toc.items, visibleIDs), [toc.items, visibleIDs, toc.jumpToHeading]);
+  const active = toc.jumpToHeading ? resolveVisibleTocID(rowsByID, visibleIDs, toc.headingID ?? rows[0]?.item.id) : lookupActiveTocID(activeIndex, page);
+  const windowed = useTocWindow(visible, excerptCounts, editing, parents.length > 0, editing || draft ? undefined : active);
   const { list, suppress } = windowed;
   const lastNavigated = useRef<string | null>(null);
   function collapse(ids: Set<string>) {
@@ -209,7 +234,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
     if (event.key === "ArrowUp" || event.key === "ArrowDown") windowed.focus(index + (event.key === "ArrowUp" ? -1 : 1));
     else if (event.key === "ArrowLeft") {
       if (!needle && item.children?.length && !collapsed.has(item.id)) toggleCollapse(item.id);
-      else if (parentID) windowed.focus(windowed.indices.get(parentID) ?? index);
+      else if (parentID) windowed.focus(windowed.first.get(parentID) ?? index);
     } else if (!needle && item.children?.length) {
       if (collapsed.has(item.id)) toggleCollapse(item.id);
       else windowed.focus(index + 1);
@@ -273,11 +298,11 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
   function reviewLatest() {
     if (!ready || blocked) return;
     if (draft?.kind === "rename") {
-      if (!rowIDs.has(draft.id)) { setFailure(t("此目录项已移除，标题输入已保留。请取消后选择另一项。", "This chapter was removed. Your title is preserved; cancel and choose another chapter.")); return; }
+      if (!rowsByID.has(draft.id)) { setFailure(t("此目录项已移除，标题输入已保留。请取消后选择另一项。", "This chapter was removed. Your title is preserved; cancel and choose another chapter.")); return; }
       setDraft({ ...draft, base });
     }
     if (selectionBase) {
-      const existing = new Set([...selected].filter(id => rowIDs.has(id)));
+      const existing = new Set([...selected].filter(id => rowsByID.has(id)));
       let next = new Set<string>();
       for (const root of selectedReaderTocRoots(toc.items, existing)) next = toggleReaderTocSelection(toc.items, next, root.item.id);
       setSelected(next); setSelectionBase(next.size ? base : null);
@@ -296,7 +321,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
     { title: t("重新读取文档目录", "Reload document contents"), separatorBefore: true, disabled: blocked || toc.status === "loading", run: toc.retry },
     ...(doc.format === "pdf" ? [{ title: t("还原原始目录…", "Restore original contents…"), destructive: true, disabled: !writable, run: () => setResetConfirmation(true) }] : []),
   ] : menu?.kind === "row" ? [
-    { title: t("跳转到第 " + (menu.row.item.pageIndex + 1) + (doc.format === "epub" ? " 章" : " 页"), "Go to " + (doc.format === "epub" ? "chapter " : "page ") + (menu.row.item.pageIndex + 1)), run: () => navigate(menu.row.item) },
+    { title: t("跳转到第 " + tocPageNumber(toc, menu.row.item) + (doc.format === "epub" ? " 章" : " 页"), "Go to " + (doc.format === "epub" ? "chapter " : "page ") + tocPageNumber(toc, menu.row.item)), run: () => navigate(menu.row.item) },
     ...(doc.format === "pdf" ? [
       ...(onReorganizeChapter ? [{ title: t("加入重组清单", "Add chapter to reorganization"), separatorBefore: true,
         disabled: !writable || menu.base.signature !== signature, run: () => chapterAction(onReorganizeChapter, menu.row, menu.base) }] : []),
@@ -320,7 +345,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
     });
   };
   const canBatch = writable && !changed && !selectedMissing && roots.length > 0;
-  return <div id={panelID} className="ar-toc-editor" onPointerDownCapture={suppress} onWheelCapture={suppress} onTouchStartCapture={suppress} onKeyDownCapture={suppress} role="tabpanel" data-nav-tab="0" aria-labelledby={labelledBy} aria-label={labelledBy ? undefined : t("目录", "Contents")} data-toc-editing={editing} data-toc-menu-open={menu ? "" : undefined} data-standalone={standalone} aria-busy={pending}>
+  return <div id={panelID} className="ar-toc-editor" data-has-tree={parents.length > 0} onPointerDownCapture={suppress} onWheelCapture={suppress} onTouchStartCapture={suppress} onKeyDownCapture={suppress} role="tabpanel" data-nav-tab="0" aria-labelledby={labelledBy} aria-label={labelledBy ? undefined : t("目录", "Contents")} data-toc-editing={editing} data-toc-menu-open={menu ? "" : undefined} data-standalone={standalone} aria-busy={pending}>
     <div className="ar-nav-search">
       <div className="ar-toc-search-line"><label><ReaderGlyph kind="search" size={12}/><input type="search" disabled={!ready} aria-label={t("搜索章节标题", "Search chapter titles")} placeholder={t("搜索章节标题", "Search chapter titles")} value={query} onChange={event => setQuery(event.target.value)}/></label>
         <button type="button" className="ar-toc-toggle" data-control-id="reader.drawer.toc.toggleAll" disabled={!ready || !parents.length}
@@ -355,15 +380,16 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
         const index = windowed.start + offset;
         const { item, depth } = row;
         const count = excerptCounts.get(item.id) ?? 0;
-        return <div key={item.id} ref={windowed.observeRow} data-row-index={index} data-has-cards={count > 0 || undefined}
+        const key = rowKey(row);
+        return <div key={key} ref={windowed.observeRow} data-row-key={key} data-has-cards={count > 0 || undefined}
           onKeyDown={event => arrow(event, row, index)} className="ar-toc-row" data-active={active === item.id} style={{ paddingLeft: tocIndent(depth, windowed.width, editing) }} onContextMenu={event => {
           event.preventDefault(); event.currentTarget.querySelector<HTMLButtonElement>(".ar-toc-target")?.focus({ preventScroll: true }); openRowMenu(row, new DOMRect(event.clientX, event.clientY, 0, 0));
         }}>
           {editing && <button type="button" className="ar-toc-select" disabled={!writable || changed} aria-label={t("选择 " + item.title + " 及子目录", "Select " + item.title + " and descendants")} aria-pressed={selected.has(item.id)} data-control-id={"reader.drawer.toc.select." + item.id} onClick={() => toggle(item.id)}><SelectionCircle selected={selected.has(item.id)}/></button>}
           {item.children?.length && !query.trim() ? <button className="ar-toc-disclosure" type="button" aria-label={(collapsed.has(item.id) ? t("展开 ", "Expand ") : t("收起 ", "Collapse ")) + item.title} aria-expanded={!collapsed.has(item.id)} onClick={e => { e.stopPropagation(); toggleCollapse(item.id); }}>{collapsed.has(item.id) ? <ChevronRight size={13}/> : <ChevronDown size={13}/>}</button> : <span className="ar-toc-disclosure"/>}
-          <button className="ar-toc-target" type="button" disabled={editing && (!writable || changed)} aria-current={active === item.id ? "location" : undefined} aria-pressed={editing ? selected.has(item.id) : undefined} aria-label={item.title + "，" + t("第 ", "page ") + (item.pageIndex + 1) + (doc.format === "epub" ? t(" 章", "") : t(" 页", ""))} title={item.title} data-toc-index={index} data-control-id={"reader.drawer.toc.item." + item.id} onClick={event => onTargetClick(item, event.detail)} onKeyDown={event => {
+          <button className="ar-toc-target" type="button" disabled={editing && (!writable || changed)} aria-current={active === item.id ? "location" : undefined} aria-pressed={editing ? selected.has(item.id) : undefined} aria-label={item.title + "，" + t("第 ", "page ") + tocPageNumber(toc, item) + (doc.format === "epub" ? t(" 章", "") : t(" 页", ""))} title={item.title} data-toc-index={index} data-control-id={"reader.drawer.toc.item." + item.id} onClick={event => onTargetClick(item, event.detail)} onKeyDown={event => {
             if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") { event.preventDefault(); event.stopPropagation(); openRowMenu(row, event.currentTarget.getBoundingClientRect()); }
-          }}><span>{item.title}{count > 0 && <em>{count}{t(" 张卡片", " cards")}</em>}</span><small>{item.pageIndex + 1}</small></button>
+          }}><span>{item.title}{count > 0 && <em>{count}{t(" 张卡片", " cards")}</em>}</span><small>{tocPageNumber(toc, item)}</small></button>
         </div>;
       })}
       {ready && <div className="ar-toc-spacer" style={{ height: windowed.bottom }}/> }

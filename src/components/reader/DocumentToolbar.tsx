@@ -1,5 +1,6 @@
+import { useReaderPopover } from "../common/useReaderPopover";
 import { ArrowUpDown, BookOpen, ChevronDown } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ActionMenu } from "../common/ActionMenu";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
 import { Popup, toolsForReader, readerMenuTools } from "../study/StudyControls";
@@ -23,6 +24,15 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
   const [pop,setPop]=useState<{kind:"tools"|"mode"|"finder"|"lasso";anchor:DOMRect;trigger:HTMLElement}|null>(null);
   const closeSearchMenu=useCallback(()=>setSearchMenu(null),[]);
   const closePop=useCallback(()=>setPop(null),[]);
+  const restoreTrigger=useRef(true);
+  useLayoutEffect(()=>{
+    if(!pop && !restoreTrigger.current){
+      restoreTrigger.current=true;
+      actions.focusViewport();
+    }
+  },[pop,actions]);
+  useReaderPopover(!!pop,closePop);
+  useReaderPopover(!!searchMenu,closeSearchMenu);
   const openPop=(kind:"tools"|"mode"|"finder"|"lasso",el:HTMLElement)=>setPop(p=>p?.kind===kind?null:{kind,anchor:el.getBoundingClientRect(),trigger:el});
   const { settings, setSetting, setShowOmniSearch, showToast } = useAexusFields("settings", "setSetting", "setShowOmniSearch", "showToast");
   const supported=supportedReaderTools(format);
@@ -32,6 +42,8 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
   const modeName=mode==="continuous"?t("竖向阅读","Continuous"):mode==="spread"?t("双页阅读","Facing pages"):t("翻页阅读","Paged");
   const hasLayout=format==="pdf"||format==="epub"||format==="markdown";
   function selectMode(value:string) {
+    restoreTrigger.current=false;
+    closePop();
     const save=value==="spread" && mode==="continuous" && format==="pdf"
       ? setSetting("reader.two-page-continuous",String(!paired))
       : persistReaderDisplay(value==="spread"?(mode==="spread"?"single":"spread"):value==="continuous"?"continuous":"single");
@@ -66,7 +78,7 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
     </div>
     <button className="doc-icon doc-research-button" title={t("研究","Research")} aria-label={t("研究","Research")} aria-pressed={research} onPointerDown={captureSelection} onClick={onResearch}><ReaderGlyph kind="research" size={18}/></button>
     <button className="doc-icon ar-menu-trigger" title={t("文档更多设置","More document settings")} aria-label={t("阅读显示","Reader display")} aria-expanded={actions.displayOpen} onClick={actions.toggleDisplay}><ReaderGlyph kind="ellipsis" size={18}/></button>
-    {pop && <Popup className="sp-popover" anchor={pop.anchor} trigger={pop.trigger} close={closePop} label={pop.kind==="tools"?t("阅读工具","Reading tools"):pop.kind==="mode"?t("阅读模式","Reading mode"):pop.kind==="lasso"?t("套索摘录模式","Lasso excerpt mode"):t("书页查找","Page finder")}>
+    {pop && <Popup className="sp-popover" anchor={pop.anchor} trigger={pop.trigger} restoreFocus={restoreTrigger} close={closePop} label={pop.kind==="tools"?t("阅读工具","Reading tools"):pop.kind==="mode"?t("阅读模式","Reading mode"):pop.kind==="lasso"?t("套索摘录模式","Lasso excerpt mode"):t("书页查找","Page finder")}>
       {pop.kind==="lasso" && <ReaderPopoverMenu minWidth={256} onClose={closePop} sections={[{
         id: "lasso-mode",
         title: t("套索摘录模式", "Lasso Excerpt Mode"),
@@ -105,7 +117,7 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
         items: [
           { id: "continuous", title: t("竖向阅读", "Vertical Scroll"), selected: mode === "continuous", onClick: () => selectMode("continuous") },
           { id: "single", title: t("翻页阅读", "Single Page"), selected: mode === "single", onClick: () => selectMode("single") },
-          ...(format !== "markdown" ? [{ id: "spread", title: t("双页模式", "Facing Pages"), selected: mode === "spread" || (format === "pdf" && mode === "continuous" && paired), toggle: true, onClick: () => selectMode("spread") }] : []),
+          ...(format !== "markdown" ? [{ id: "spread", title: t("双页模式", "Facing Pages"), selected: mode === "spread" || (format === "pdf" && mode === "continuous" && paired), toggle: format === "pdf" && mode === "continuous", onClick: () => selectMode("spread") }] : []),
         ],
       }]}/>}
       {pop.kind==="finder" && <ReaderPopoverMenu minWidth={172} onClose={()=>setPop(null)} sections={[{

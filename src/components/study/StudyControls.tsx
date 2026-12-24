@@ -40,13 +40,14 @@ export function Control({ label, active, disabled, readerTool, controlId, onClic
   return <button type="button" data-control-id={controlId} className={readerTool ? "study-control study-reader-tool" : "study-control"} title={label} aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick}>{children}</button>;
 }
 
-export function Popup({ anchor, close, children, label, trigger, centerOnToolbar, className = "" }: {
+export function Popup({ anchor, close, children, label, trigger, centerOnToolbar, restoreFocus = true, className = "" }: {
   anchor: DOMRect | null; close: () => void; children: ReactNode; label: string; trigger?:HTMLElement|null; centerOnToolbar?: boolean; className?:string;
+  restoreFocus?: boolean | React.RefObject<boolean>;
 }) {
   const el = useRef<HTMLDivElement>(null);
   const dismiss=useRef(close);
   dismiss.current=close;
-  const restoreFocus=useRef(true);
+  const dismissedOutside=useRef(false);
   const opener=useRef<HTMLElement|null>(null);
   const [pos, setPos] = useState({left: 8, top: 64});
   useLayoutEffect(() => {
@@ -72,12 +73,12 @@ export function Popup({ anchor, close, children, label, trigger, centerOnToolbar
     const surface=el.current;
     const opened=(event:Event)=>{
       if((event as CustomEvent<HTMLElement>).detail===surface)return;
-      restoreFocus.current=false;
+      dismissedOutside.current=true;
       dismiss.current();
     };
     document.addEventListener("aexus-study-popup-opened",opened);
     document.dispatchEvent(new CustomEvent("aexus-study-popup-opened",{detail:surface}));
-    restoreFocus.current=true;
+    dismissedOutside.current=false;
     opener.current=trigger ?? (previousFocus instanceof HTMLElement && previousFocus.matches(".study-menu-trigger") ? previousFocus : null);
     (el.current?.querySelector<HTMLElement>("[autofocus], [data-autofocus]") ?? el.current?.querySelector<HTMLElement>("input, select") ?? el.current?.querySelector<HTMLElement>("button") ?? el.current)?.focus();
     return () => {
@@ -85,17 +86,18 @@ export function Popup({ anchor, close, children, label, trigger, centerOnToolbar
       document.removeEventListener("aexus-study-popup-opened",opened);
       window.removeEventListener("resize",place);
       const active=document.activeElement, target=trigger??previousFocus;
-      if(restoreFocus.current && (active===document.body || !active || surface?.contains(active)) && target instanceof HTMLElement && target.isConnected)
+      const restore=typeof restoreFocus==="boolean"?restoreFocus:restoreFocus.current;
+      if(restore && !dismissedOutside.current && (active===document.body || !active || surface?.contains(active)) && target instanceof HTMLElement && target.isConnected && target.getClientRects().length>0)
         target.focus({preventScroll:true});
     };
-  }, [anchor,trigger,centerOnToolbar]);
+  }, [anchor,trigger,centerOnToolbar,restoreFocus]);
   useEffect(() => {
     let seenOutsidePointerDown = false;
     const onPointerDown = (event: Event) => {
       const target=event.target;
       if(!(target instanceof Node) || el.current?.contains(target) || opener.current?.contains(target))return;
       seenOutsidePointerDown = true;
-      restoreFocus.current=false;
+      dismissedOutside.current=true;
       close();
     };
     const onClick = (event: Event) => {
@@ -103,7 +105,7 @@ export function Popup({ anchor, close, children, label, trigger, centerOnToolbar
       if(!seenOutsidePointerDown && event instanceof MouseEvent && event.detail > 0)return;
       const target=event.target;
       if(!(target instanceof Node) || el.current?.contains(target) || opener.current?.contains(target))return;
-      restoreFocus.current=false;
+      dismissedOutside.current=true;
       close();
     };
     const esc = (e: KeyboardEvent) => {
