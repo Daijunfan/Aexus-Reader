@@ -6,6 +6,7 @@ import { useText } from "../../store/i18n";
 import type { AexusDocument, ParsedEpub } from "../../types/aexus";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { pdfPageSource } from "./pdfSelectionLines";
+import { isContinuousJumpPending, releaseContinuousAnchor } from "./readerContinuousViewport";
 import { countLiteralMatches, domText, foldedText, literalMatchesFromFolded, matchRange, type FoldedText, type TextMatch } from "./readerFindText";
 import { markdownVisibleText } from "./ReaderArticle";
 import "./ReaderFindBar.css";
@@ -33,7 +34,7 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
   const cache=useRef(new Map<string,string>()),cacheChars=useRef(0),worker=useRef(Promise.resolve());
   const identity=useMemo(()=>JSON.stringify([doc.id,doc.filePath,doc.fileSize,doc.virtualPDF,generation]),
     [doc.id,doc.filePath,doc.fileSize,doc.virtualPDF,generation]);
-  useLayoutEffect(()=>{input.current?.focus();},[]);
+  useLayoutEffect(()=>{input.current?.focus();input.current?.select();},[]);
   useEffect(()=>{cache.current.clear();cacheChars.current=0;},[identity]);
   useEffect(()=>{
     const pending=new AbortController(),term=query.trim();
@@ -193,11 +194,15 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
   const textCacheRef=useRef(new WeakMap<HTMLElement,{dom:ReturnType<typeof domText>;folded:FoldedText;query:string;limit:number;matches:TextMatch[]}>());
   useLayoutEffect(()=>{
     const viewport=port.current;if(!viewport)return;
-    let frame=0;
+    let frame=0,timer=0;
     const overlays:HTMLElement[]=[];
+    function cancelScheduled(){
+      if(frame){cancelAnimationFrame(frame);frame=0;}
+      if(timer){window.clearTimeout(timer);timer=0;}
+    }
     function clear(){for(const overlay of overlays)overlay.remove();overlays.length=0;}
     function paint(){
-      frame=0;clear();
+      cancelScheduled();clear();
       const {query:activeQuery,hit:activeHit,navigation:activeNav}=paintStateRef.current;
       if(!activeQuery)return;
       const textCache=textCacheRef.current;
@@ -205,6 +210,7 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
         resize.observe(paper);
         const page=Number(paper.dataset.pageIndex),textRoot=paper.querySelector<HTMLElement>(".ar-pdf-text,.ar-reader-article");
         if(!textRoot)continue;
+        if(doc.format==="pdf"&&paper.dataset.textStatus!=="ready")continue;
         const neededLimit=Math.max(129,activeHit?.page===page?activeHit.occurrence+1:0);
         let cached=textCache.get(textRoot);
         if(!cached) {
@@ -238,26 +244,44 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
         }
         if(overlay.childElementCount){paper.append(overlay);overlays.push(overlay);}
         if(active&&activeNav>0&&consumedNavigation.current!==activeNav) {
+          const epubFlow=doc.format==="epub"&&paper.classList.contains("ar-epub-flow");
+          if(epubFlow && !(Number(paper.dataset.epubStride)>0))continue;
+          if(!epubFlow && isContinuousJumpPending(viewport!))continue;
           const rect=viewport!.getBoundingClientRect();
-          if(doc.format==="epub"&&paper.classList.contains("ar-epub-flow")) {
+          if(epubFlow) {
             const stride=Number(paper.dataset.epubStride)||rect.width;
             const left=viewport!.scrollLeft+active.left-rect.left;
             viewport!.scrollTo({left:Math.max(0,Math.floor(left/stride)*stride),behavior:"instant"});
           } else {
             const leftDelta=active.left<rect.left?active.left-rect.left-24:active.right>rect.right?active.right-rect.right+24:0;
             viewport!.scrollBy({top:active.top-rect.top-rect.height/2,left:leftDelta,behavior:"instant"});
+            releaseContinuousAnchor(viewport!,page,true);
           }
           consumedNavigation.current=activeNav;
         }
       }
     }
-    const schedule=()=>{if(!frame&&paintStateRef.current.query)frame=requestAnimationFrame(paint);};
+    const schedule=()=>{
+      if(!paintStateRef.current.query)return;
+      if(!frame)frame=requestAnimationFrame(paint);
+      if(!timer)timer=window.setTimeout(paint,40);
+    };
     repaintRef.current=paint;
     const changes=new MutationObserver(records=>{
       let dirty=false,layout=false;
       for(const record of records) {
         if(record.type==="attributes"){
-          if(record.target instanceof Element&&record.target.matches(".ar-reader-article"))layout=true;
+          if(record.target instanceof Element){
+            if(record.target.matches(".ar-reader-article")||record.attributeName==="data-epub-stride"||record.attributeName==="data-epub-leaves"){
+              layout=true;
+            }else if(record.attributeName==="data-text-status"){
+              const root=record.target.querySelector<HTMLElement>(".ar-pdf-text,.ar-reader-article");
+              if(root)textCacheRef.current.delete(root);
+              dirty=true;
+            }else if(record.attributeName==="data-pdf-paint-ready"||record.target.closest(".ar-pdf-text")){
+              dirty=true;
+            }
+          }
           continue;
         }
         if(record.type!=="characterData" && Array.from([...record.addedNodes,...record.removedNodes]).every(node=>node instanceof Element&&node.classList.contains("ar-find-highlights"))) continue;
@@ -270,13 +294,13 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
           for(const child of host?.querySelectorAll<HTMLElement>(".ar-pdf-text,.ar-reader-article")??[]) textCacheRef.current.delete(child);
         }
       }
-      if(layout&&paintStateRef.current.query){cancelAnimationFrame(frame);paint();}
+      if(layout&&paintStateRef.current.query){cancelScheduled();paint();}
       else if(dirty) schedule();
     });
-    changes.observe(viewport,{childList:true,subtree:true,characterData:true,attributeFilter:["style"]});
+    changes.observe(viewport,{childList:true,subtree:true,characterData:true,attributeFilter:["style","data-text-status","data-pdf-paint-ready","data-epub-stride","data-epub-leaves"]});
     const resize=new ResizeObserver(schedule);resize.observe(viewport);
-    viewport.addEventListener("load",schedule,true);paint();
-    return()=>{repaintRef.current=()=>{};changes.disconnect();resize.disconnect();viewport.removeEventListener("load",schedule,true);cancelAnimationFrame(frame);clear();};
+    viewport.addEventListener("load",schedule,true);viewport.addEventListener("aexus-reader-jump",schedule);paint();
+    return()=>{repaintRef.current=()=>{};changes.disconnect();resize.disconnect();viewport.removeEventListener("load",schedule,true);viewport.removeEventListener("aexus-reader-jump",schedule);cancelScheduled();clear();};
   },[doc.format,port]);
   useLayoutEffect(()=>{
     repaintRef.current();

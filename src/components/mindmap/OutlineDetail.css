@@ -22,3 +22,12 @@
 .mm-task-detail [data-edge=due] { inset-inline-end: 0; }
 .mm-task-pop { z-index: 17; max-height: calc(100% - 16px); overflow-y: auto; }
 .mm-task-pop > div { flex-wrap: wrap; }
+.mm-pop button.mm-primary {
+  background: var(--primary-btn-bg);
+  color: var(--primary-btn-fg);
+  border-color: transparent;
+  font-weight: 600;
+}
+.mm-pop button.mm-primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+}

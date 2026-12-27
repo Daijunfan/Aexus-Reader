@@ -47,7 +47,7 @@ pub(super) fn load(
     let path = input_path(storage_root, &document.file_path)?;
     let mut items = match document.format {
         DocumentFormat::Pdf => crate::pdf_engine::source_pdf_toc(&path, include_heuristic)?,
-        DocumentFormat::Epub => crate::epub_engine::parse_epub(&path)?.toc,
+        DocumentFormat::Epub => crate::epub_engine::parse_epub_toc(&path)?,
         DocumentFormat::Markdown => {
             let extension = path.extension().and_then(|value| value.to_str())
                 .unwrap_or("md").to_ascii_lowercase();

@@ -16,6 +16,7 @@
   display: flex;
   flex-direction: column;
   background: var(--card-elevated, var(--card-bg));
+  background-clip: padding-box;
   color: var(--primary-text);
   border: 1px solid var(--divider);
   border-radius: 12px;
@@ -347,10 +348,12 @@
   cursor: pointer;
 }
 
+.toc-map-target-toggle button[aria-pressed="true"],
 .toc-map-target-toggle button.active {
-  background: var(--card-elevated, var(--card-bg));
+  background: var(--segmented-thumb);
   color: var(--primary-text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  font-weight: 600;
+  box-shadow: var(--shadow-card), inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 .toc-map-state {
@@ -376,7 +379,7 @@
 }
 
 .toc-map-state-error {
-  color: var(--status-danger, #e5484d);
+  color: var(--danger-text);
 }
 
 .toc-map-empty-search {
@@ -389,9 +392,9 @@
 .toc-map-error {
   padding: 8px 18px;
   font-size: 12px;
-  color: var(--status-danger, #e5484d);
-  background: color-mix(in srgb, var(--status-danger, #e5484d) 10%, transparent);
-  border-top: 1px solid color-mix(in srgb, var(--status-danger, #e5484d) 25%, transparent);
+  color: var(--danger-text);
+  background: color-mix(in srgb, var(--danger-btn-bg) 14%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--danger-btn-bg) 28%, transparent);
 }
 
 .toc-map-footer {
@@ -433,28 +436,29 @@
   background: var(--subtle-surface);
 }
 
-.toc-map-primary-btn {
+.toc-map-dialog .toc-map-primary-btn {
   height: 32px;
   padding: 0 14px;
   border-radius: 7px;
   border: none;
-  background: var(--accent);
-  color: #ffffff;
+  background: var(--primary-btn-bg);
+  color: var(--primary-btn-fg);
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   cursor: pointer;
 }
 
-.toc-map-primary-btn:disabled {
+.toc-map-dialog .toc-map-primary-btn:disabled {
   opacity: 0.48;
   cursor: not-allowed;
 }
 
-.toc-map-primary-btn:not(:disabled):hover {
-  filter: brightness(1.06);
+.toc-map-dialog .toc-map-primary-btn:not(:disabled):hover {
+  background: var(--primary-btn-bg);
+  filter: brightness(1.07);
 }
 
 /* Sleek empty-map quick-start CTA pill inside MindMapWorkspace */
@@ -471,6 +475,7 @@
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--divider));
   background: var(--card-elevated, var(--card-bg));
+  background-clip: padding-box;
   color: var(--primary-text);
   font-size: 12.5px;
   font-weight: 500;

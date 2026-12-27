@@ -351,19 +351,13 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
         consume();void requestPageJump();
       }
     }
-    function outside(ev: PointerEvent) {
-      if (ev.target instanceof Element && ev.target.closest("[data-doc-popover-toggle]")) return;
-      if (surface === "appearance" && ev.target instanceof Node && !menu.current?.contains(ev.target)) setSurface(null);
-    }
     window.addEventListener("aexus-menu-action", nativeAction);
     window.addEventListener("aexus-presentation", presentation);
     window.addEventListener("keydown", key);
-    window.addEventListener("pointerdown", outside);
     return () => {
       window.removeEventListener("aexus-menu-action", nativeAction);
       window.removeEventListener("aexus-presentation", presentation);
       window.removeEventListener("keydown", key);
-      window.removeEventListener("pointerdown", outside);
     };
   }, [doc, documentId, surface, immersive, organizer.expanded, sidebar, research, platform, pageJumpOwner, importFiles, requestPageJump, requestNavigator, toggleRecallMask, setSetting, showToast, t]);
 
@@ -590,9 +584,9 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   const browserProps = { docs, folders, current: documentId, openIds: visibleIds, importing, onOpen: openDoc, onCloseTab: closeTab, onImport: importFiles, translate: t };
   return <section ref={root} data-organizer-expanded={organizer.expanded} data-immersive={immersive} data-immersive-dock={immersiveDockVisible} data-research-enabled={research} data-active-document={documentId} data-open-reader-tabs={JSON.stringify(visibleIds)} className="doc-ws" aria-label={t("文档阅读器", "Document reader")}>
     {!immersive && <header className={"doc-ws-title" + (platform === "macos" ? " mac" : "")} data-tauri-drag-region>
-      <div><button className="doc-icon" aria-pressed={sidebar} title={t("文档侧栏", "Document sidebar")} aria-label={t("文档侧栏", "Document sidebar")} onClick={() => setSidebar(!sidebar)}><ReaderGlyph kind="sidebar" size={18}/></button>
+      <div data-tauri-drag-region><button className="doc-icon" aria-pressed={sidebar} title={t("文档侧栏", "Document sidebar")} aria-label={t("文档侧栏", "Document sidebar")} onClick={() => setSidebar(!sidebar)}><ReaderGlyph kind="sidebar" size={18}/></button>
         <button className="doc-icon" aria-label={t("返回文档库", "Back to library")} title={t("返回文档库", "Back to library")} onClick={goHome}><ReaderGlyph kind="home" size={18}/></button>
-        <span className="doc-mode">{t("文档", "Document")}</span></div>
+        <span className="doc-mode" data-tauri-drag-region>{t("文档", "Document")}</span></div>
       <strong data-tauri-drag-region title={doc.title}>{doc.title}</strong>
       <button className="doc-text-btn" onClick={() => setSurface("attach")}><Network size={14} />{t("加入学习集", "Add to study set")}</button>
     </header>}

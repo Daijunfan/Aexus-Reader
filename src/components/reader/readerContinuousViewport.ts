@@ -27,6 +27,7 @@ export function destinationReady(sheet:Element) {
 function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner) {
   let start=0, limit=0, focused:number|null=null, scheduled=false, disposed=false;
   let target:Jump|null=null, settling=false;
+  let settledFragment:{index:number;frag:string;top:number}|null=null;
   function setTarget(next:Jump|null) {
     target=next;
     port.dispatchEvent(new Event("aexus-reader-jump"));
@@ -56,13 +57,15 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
     if(!sheet||!h||!port.clientWidth)return null;
     const cols=columnCount(),row=jump.index-jump.index%cols;
     const top=port.getBoundingClientRect().top+port.clientTop,max=maxScroll();
-    const fragment=jump.fragment&&sheet.querySelector("#"+CSS.escape("reader-anchor-"+jump.fragment));
+    let frag=jump.fragment;
+    if(frag){try{frag=decodeURIComponent(frag);}catch{}frag=frag.replace(/^#/,"");}
+    const fragment=frag&&sheet.querySelector("#"+CSS.escape("reader-anchor-"+frag));
     const y=jump.edge==="end"?max:jump.edge==="start"?0:Math.max(0,Math.min(max,port.scrollTop+(fragment||sheet).getBoundingClientRect().top-top));
     const start=top+y-port.scrollTop;
     const source=jump.edge==="source";
     const low=source?start-h/2:start;
     const high=source?Math.max(start+h,sheet.getBoundingClientRect().bottom+h/2):start+h;
-    const first=Math.max(0,Math.min(row-cols,rowAt(low-h,cols)*cols));
+    const first=Math.max(0,Math.min(jump.fragment?row:row-cols,rowAt(low-h,cols)*cols));
     const end=Math.min(stack.children.length,Math.max(row+2*cols,(rowAt(high+.2*h,cols)+1)*cols));
     if(!prepared||first<prepared.first||end>prepared.end){
       prepared={first:Math.min(first,prepared?.first??first),end:Math.max(end,prepared?.end??end)};
@@ -92,7 +95,22 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
     // PDF decodes. Keep the same point on the current sheet through reflow.
     // A real scroll, interactive zoom or explicit jump owns its own position.
     if(centered&&Math.abs(port.scrollTop-Math.min(maxScroll(),centered.top))>1)centered=undefined;
-    if(anchor&&!target&&!zoomHold&&Math.abs(port.scrollTop-Math.min(maxScroll(),anchor.scrollTop))<1){
+    let fragmentHeld=false;
+    if(settledFragment&&!target&&!zoomHold){
+      if(Math.abs(port.scrollTop-Math.min(maxScroll(),settledFragment.top))>1){
+        settledFragment=null;
+      }else{
+        const sheet=stack.children.item(settledFragment.index);
+        const el=sheet?.querySelector("#"+CSS.escape("reader-anchor-"+settledFragment.frag));
+        if(el){
+          fragmentHeld=true;
+          const delta=el.getBoundingClientRect().top-top;
+          if(Math.abs(delta)>1)port.scrollTo({top:Math.max(0,Math.min(maxScroll(),port.scrollTop+delta)),behavior:"instant"});
+          settledFragment.top=port.scrollTop;
+        }
+      }
+    }
+    if(!fragmentHeld&&anchor&&!target&&!zoomHold&&Math.abs(port.scrollTop-Math.min(maxScroll(),anchor.scrollTop))<1){
       const rect=stack.children.item(anchor.index)?.getBoundingClientRect();
       if(rect?.height){
         const delta=rect.top-top+rect.height*anchor.fraction;
@@ -100,7 +118,8 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
       }
     }
     const first=rowAt(top-h,cols)*cols, end=Math.min(stack.children.length,(rowAt(top+2*h,cols)+1)*cols);
-    if(first!==start||end!==limit){
+    const rangeChanged=first!==start||end!==limit;
+    if(rangeChanged){
       start=first;limit=end;
       owner.range(first,end);
     }
@@ -117,12 +136,15 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
     anchor=rect.height?{index:current,fraction:(top-rect.top)/rect.height,scrollTop:port.scrollTop}:undefined;
     if(current!==focused){focused=current;owner.focus(current);}
     if(settling){
+      let frag=target?.fragment;
+      if(frag){try{frag=decodeURIComponent(frag);}catch{}frag=frag.replace(/^#/,"");}
+      settledFragment=frag&&target?{index:target.index,frag,top:port.scrollTop}:null;
       setTarget(null);settling=false;destinationChanges.disconnect();clearPrepared();
     }
   }
   function schedule() {if(!scheduled){scheduled=true;queueMicrotask(refresh);}}
   const destinationChanges=new MutationObserver(schedule);
-  function interrupt() {if(target){target.interrupted=true;setTarget(null);settling=false;destinationChanges.disconnect();clearPrepared();focused=null;schedule();}}
+  function interrupt() {settledFragment=null;if(target){target.interrupted=true;setTarget(null);settling=false;destinationChanges.disconnect();clearPrepared();focused=null;schedule();}}
   function wheel(e:WheelEvent){
     // A modified wheel only interrupts navigation when the zoom owner accepts it.
     if(!e.defaultPrevented && !e.metaKey && !e.ctrlKey)interrupt();
@@ -156,7 +178,7 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
     get jumpPending(){return target!==null;},
     holdZoom(){
       const owner=Symbol();
-      centered=undefined;anchor=undefined;
+      centered=undefined;anchor=undefined;settledFragment=null;
       zoomHold=owner;
       interrupt();
       return ()=>{
@@ -166,6 +188,7 @@ function createViewport(port:HTMLElement, stack:HTMLElement, owner:ViewportOwner
       };
     },
     releaseSettling(page?:number,center=false){
+      settledFragment=null;
       centered=center&&page!==undefined?{page,top:port.scrollTop}:undefined;
       if(centered){anchor=undefined;schedule();}
       if((page===undefined || target?.index===page) && (settling||target?.local))interrupt();
@@ -235,6 +258,9 @@ export function scrollToReaderSheet(port:HTMLElement,index:number,edge:"sheet"|"
   releaseContinuousAnchor(port);
   if(viewports.get(port)?.deferContinuousScroll(index,edge,fragment))return;
   if(port.querySelector(".ar-pdf-continuous-spread"))revealSpreadPage(port,index);
+  let frag=fragment;
+  if(frag){try{frag=decodeURIComponent(frag);}catch{}frag=frag.replace(/^#/,"");}
   const sheet=port.querySelector<HTMLElement>('[data-reader-sheet="'+index+'"]');
-  if(sheet)port.scrollTo({top:port.scrollTop+sheet.getBoundingClientRect().top-port.getBoundingClientRect().top-port.clientTop,behavior:"instant"});
+  const target=(frag&&sheet?.querySelector("#"+CSS.escape("reader-anchor-"+frag)))||sheet;
+  if(target)port.scrollTo({top:port.scrollTop+target.getBoundingClientRect().top-port.getBoundingClientRect().top-port.clientTop,behavior:"instant"});
 }

@@ -1,0 +1,100 @@
+.ax-ctx-menu {
+  box-sizing: border-box;
+  position: fixed;
+  z-index: 2600;
+  display: flex;
+  flex-direction: column;
+  min-width: 184px;
+  max-width: min(292px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  padding: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--card-elevated);
+  background-clip: padding-box;
+  color: var(--primary-text);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-popover);
+  font: 12.5px/1.35 var(--font-sans);
+  outline: none;
+  user-select: none;
+}
+
+.ax-ctx-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--primary-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 90ms ease, color 90ms ease;
+}
+
+.ax-ctx-menu > button:not(:disabled):hover,
+.ax-ctx-menu > button.is-submenu-open {
+  background: var(--hover-fill);
+}
+
+.ax-ctx-menu > button:not(:disabled):focus-visible {
+  outline: none;
+  background: var(--selection-fill);
+}
+
+.ax-ctx-menu > button.is-danger {
+  color: var(--danger-text);
+}
+
+.ax-ctx-menu > button.is-danger:not(:disabled):hover {
+  background: color-mix(in srgb, var(--danger-text) 10%, transparent);
+}
+
+.ax-ctx-menu > button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.ax-ctx-menu > hr {
+  height: 1px;
+  flex: none;
+  border: 0;
+  margin: 4px 6px;
+  background: var(--divider);
+}
+
+.ax-ctx-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex: none;
+  color: var(--accent);
+}
+
+.ax-ctx-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ax-ctx-chevron {
+  flex: none;
+  margin-left: auto;
+  color: var(--secondary-text);
+}
+
+.ax-ctx-accel {
+  flex: none;
+  margin-left: 12px;
+  color: var(--secondary-text);
+  font: 500 11px var(--font-sans);
+}

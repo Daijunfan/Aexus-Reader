@@ -3,9 +3,9 @@
 .doc-ws button, .doc-attach button, .doc-browser button { font:inherit; color:inherit; cursor:pointer; }
 .doc-ws button:disabled { opacity:.45; cursor:default; }
 .doc-ws button:focus-visible, .doc-ws input:focus-visible, .doc-ws select:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
-.doc-ws-title { height:32px; flex:none; padding:0 10px; display:grid; grid-template-columns:1fr minmax(0,auto) 1fr; align-items:center; gap:8px; background:var(--toolbar-bg); border-bottom:.5px solid var(--divider); }
+.doc-ws-title { height:32px; flex:none; padding:0 10px; display:grid; grid-template-columns:1fr minmax(0,auto) 1fr; align-items:center; gap:8px; background:var(--toolbar-bg); border-bottom:.5px solid var(--divider); user-select:none; }
 .doc-ws-title.mac > div:first-child { padding-left:68px; }
-.doc-ws-title > div:first-child { display:flex; gap:8px; align-items:center; }
+.doc-ws-title > div:first-child { display:flex; gap:8px; align-items:center; align-self:stretch; }
 .doc-ws-title > strong { max-width:42vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:600; }
 .doc-ws-title > button { justify-self:end; }
 .doc-mode { color:var(--primary-text); background:var(--selection-fill); box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--accent) 42%,transparent); font-size:12px; border-radius:5px; font-weight:600; padding:3px 10px; white-space:nowrap; }

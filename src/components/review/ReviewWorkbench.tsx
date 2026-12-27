@@ -3,7 +3,9 @@ import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/native
 import { HIGHLIGHT_PALETTE, type AexusDocument, type Flashcard, type ReviewLog } from "../../types/aexus";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { ReviewRows, reviewStateNames } from "./ReviewQueue";
-import { RichText, splitClozes, type Translate } from "./ReviewContent";
+import { CardExcerpt } from "../study/StudyCardSources";
+import { RichMarkdown, splitClozes, type Translate } from "./ReviewContent";
+import { headingDuplicates } from "./ReviewPrompt";
 import { deckDisplayLabel, deckFilterFromName, questionModes } from "./ReviewQueueState";
 import { Stats } from "./ReviewPanels";
 import { ReviewDeckHome, type DeckHomeControls } from "./ReviewDeckHome";
@@ -137,11 +139,20 @@ export function ReviewWorkbench({opt,patch,onSelectDeck,cards,all,card,studyId,s
         <button data-review-edit-card={card.id} aria-haspopup="dialog" disabled={deckControls.busy} onClick={()=>onEdit(card)}><Pencil size={11.5}/>{t("编辑","Edit")}</button>
       </header>
       <div className="rv-browser-paper">
-        <small>{t("正面","Front")}</small><strong>{card.frontTitle||card.frontPrompt}</strong>
-        {card.clozeMarkup && <code>{card.clozeMarkup}</code>}
+        <small>{t("正面","Front")}</small>
+        {(() => {
+          const frontTitle = (card.frontTitle || card.frontPrompt || "").trim();
+          const clozeBody = card.clozeMarkup?.trim() ?? "";
+          const plainCloze = clozeBody ? splitClozes(clozeBody).map(p => p.text).join("").trim() : "";
+          const showHeading = Boolean(frontTitle) && (!clozeBody || !headingDuplicates(splitClozes(frontTitle).map(p => p.text).join(""), plainCloze));
+          return <>
+            {showHeading && (clozeBody ? <strong>{frontTitle}</strong> : <RichMarkdown text={frontTitle}/>)}
+            {clozeBody && <CardExcerpt text={clozeBody}/>}
+          </>;
+        })()}
         {image && <img src={image} alt={t("当前复习卡片的图片","Review card image")}/>}
         <hr/><small>{t("背面","Back")}</small>
-        <div><RichText text={splitClozes(card.backContent).map(p=>p.text).join("")}/></div>
+        <RichMarkdown text={splitClozes(card.backContent).map(p=>p.text).join("")}/>
       </div>
       <div className="rv-browser-detail-actions">
         {onReviewNow&&<button onClick={()=>onReviewNow(card)}><Play size={11}/>{t("进入复习","Review")}</button>}

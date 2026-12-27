@@ -343,7 +343,7 @@ mod tests {
         let mut document = AexusDocument::new("Selection", "not-opened.pdf", DocumentFormat::Pdf, 3, 0);
         document.custom_toc = Some(vec![TocItem {
             id: "payload".into(), title: "Payload".into(), page_index: 0,
-            level: 0, children: Vec::new(),
+            level: 0, anchor: None, children: Vec::new(),
         }]);
         let legacy = json!([{
             "id": "legacy", "title": "Legacy", "pageIndex": 0, "level": 0, "children": [],

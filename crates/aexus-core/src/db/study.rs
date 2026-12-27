@@ -111,6 +111,15 @@ impl AexusDatabase {
         })
     }
 
+    pub fn snapshot_study_workbook_by_id(&self, study_set_id: &str) -> Result<Option<Workbook>> {
+        self.with_conn(|conn| {
+            let Some(study) = read_study(conn, study_set_id)? else {
+                return Ok(None);
+            };
+            Ok(Some(native::snapshot_study_workbook(conn, &study)?))
+        })
+    }
+
     pub fn resolve_card_owner(
         &self,
         candidates: &[String],

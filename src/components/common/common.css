@@ -6,10 +6,11 @@
   margin: auto;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
-  border: .5px solid var(--card-border);
+  border: 1px solid color-mix(in srgb, var(--card-border) 78%, transparent);
   border-radius: 12px;
   color: var(--primary-text);
   background: var(--card-elevated);
+  background-clip: padding-box;
   box-shadow: var(--shadow-popover);
   overflow: hidden;
   font-size: 13px;
@@ -24,10 +25,12 @@
 .ax-search { width: 580px; height: min(520px, calc(90vh - 16px)); inset: max(16px,10vh) 0 auto; margin: 0 auto; }
 .ax-theme-right {
   inset: 66px 16px auto auto;
+  z-index: 1200;
   width: 312px;
   max-height: calc(100vh - 80px);
   margin: 0;
   border-radius: 10px;
+  background-clip: padding-box;
   overflow-y: auto;
 }
 .ax-dialog.ax-theme-right::backdrop { background: transparent; }
@@ -162,8 +165,8 @@
 .ax-library-algorithms{display:flex;gap:4px;padding:2px;border-radius:7px;background:var(--segmented-track)}
 .ax-dialog .ax-library-algorithms button{flex:1;min-width:0;min-height:24px;height:24px;padding:0 6px;background:transparent;font-size:11.5px;line-height:16px;font-weight:400;white-space:nowrap;color:var(--secondary-text);border-radius:5px}
 .ax-dialog .ax-library-algorithms button[aria-pressed="true"]{background:var(--segmented-thumb);color:var(--primary-text);font-weight:600;box-shadow:var(--shadow-card)}
-.ax-settings-update-card{padding:10px 12px;border-radius:9px;background:var(--subtle-surface);border:.5px solid var(--divider)}
-.ax-dialog .ax-updater-check-btn{justify-content:center;background:var(--card-elevated);border:.5px solid var(--card-border);font-weight:500;color:var(--primary-text);min-height:32px;border-radius:7px}
+.ax-settings-update-card{padding:10px 12px;border-radius:9px;background:var(--subtle-surface);background-clip:padding-box;border:1px solid color-mix(in srgb,var(--divider) 85%,transparent)}
+.ax-dialog .ax-updater-check-btn{justify-content:center;background:var(--card-elevated);background-clip:padding-box;border:1px solid color-mix(in srgb,var(--card-border) 78%,transparent);font-weight:500;color:var(--primary-text);min-height:32px;border-radius:7px}
 .ax-dialog .ax-updater-check-btn>span{flex:0 1 auto}
 .ax-dialog .ax-updater-check-btn:hover:not(:disabled){background:var(--selection-fill);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
 
@@ -180,7 +183,7 @@
 .ax-updater-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--secondary-text); }
 .ax-updater-ok { color: var(--status-success); font-weight: 500; }
 .ax-updater-latest { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.ax-updater-card { display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; border-radius: 7px; background: var(--subtle-surface); border: .5px solid var(--divider); }
+.ax-updater-card { display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; border-radius: 7px; background: var(--subtle-surface); background-clip: padding-box; border: 1px solid color-mix(in srgb, var(--divider) 85%, transparent); }
 .ax-updater-card-title { font-size: 12.5px; color: var(--primary-text); }
 .ax-updater-note { font-size: 11.5px; line-height: 1.45; color: var(--secondary-text); }
 .ax-updater-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

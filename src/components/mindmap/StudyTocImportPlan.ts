@@ -296,6 +296,44 @@ function appendRoots(sheet: Sheet, parent: Topic | null, roots: Topic[], expand:
     : { ...sheet, floating: sheet.floating.map(topic => topic.id === changed.id ? changed : topic) };
 }
 
+function topicVerticalBounds(topic: Topic): { top: number; bottom: number } | null {
+  const detail = rawDetail(topic);
+  const height = finite(detail.height) && detail.height > 0 ? detail.height : geometry.allHeight;
+  let top = Infinity;
+  let bottom = -Infinity;
+  if (finite(detail.y)) {
+    top = Math.min(top, detail.y);
+    bottom = Math.max(bottom, detail.y + height);
+  }
+  const pos = topic.position;
+  if (pos && finite(pos.y)) {
+    top = Math.min(top, pos.y - height / 2);
+    bottom = Math.max(bottom, pos.y + height / 2, pos.y + height);
+  }
+  return Number.isFinite(top) && Number.isFinite(bottom) ? { top, bottom } : null;
+}
+
+function nextImportStartY(sheet: Sheet, anchor: Topic | null, baseY: number): number {
+  let maxBottom: number | null = null;
+  let existingCount = 0;
+  for (const { topic } of entries(sheet)) {
+    if (topic === sheet.root || topic === anchor) continue;
+    existingCount++;
+    const bounds = topicVerticalBounds(topic);
+    if (bounds) {
+      maxBottom = maxBottom === null ? bounds.bottom : Math.max(maxBottom, bounds.bottom);
+    }
+  }
+  if (existingCount === 0) return baseY;
+  const fallbackBottom = baseY + existingCount * geometry.allStepY;
+  const occupiedBottom = Math.max(maxBottom ?? fallbackBottom, baseY);
+  return occupiedBottom + (geometry.allStepY - geometry.allHeight + 24);
+}
+
+function hasPinnedPosition(topic: Topic): boolean {
+  return !!topic.position && finite(topic.position.x) && finite(topic.position.y);
+}
+
 /** Plan one production TOC import without changing the supplied graph or storing anything. */
 export function planStudyTocImport(book: Workbook, target: StudyTocImportTarget, request: StudyTocImportRequest): StudyTocImportPlan {
   const source = sourceRows(request), current = book.sheets.find(sheet => sheet.id === target.sheetID);
@@ -319,14 +357,26 @@ export function planStudyTocImport(book: Workbook, target: StudyTocImportTarget,
     : null;
   const wrapTitle = request.mode === "all" && text(request.wrapTitle) ? request.wrapTitle.trim() : null;
   const baseParentDepth = destination.parent ? entries(destination.sheet).find(row => row.topic.id === destination.parent?.id)?.depth ?? 0 : -1;
+  const hasExisting = destination.sheet.root.children.length > 0 || destination.sheet.floating.length > 0;
+  const startY = request.mode === "all" ? nextImportStartY(destination.sheet, destination.parent, base.y) : base.y;
+  const itemHeight = request.mode === "single" ? geometry.singleHeight : (cleanFramework ? 52 : geometry.allHeight);
+  const blockHeight = Math.max(54, (source.length - 1) * geometry.allStepY + itemHeight);
+  const hasPinnedBranchOrFloating =
+    destination.sheet.floating.some(hasPinnedPosition) ||
+    destination.siblings.some(hasPinnedPosition);
 
   let wrapperTopic: Topic | null = null;
   if (wrapTitle) {
     wrapperTopic = newTopic(wrapTitle);
     allocUniqueId(wrapperTopic);
-    const wrapPoint = { x: base.x + geometry.allStepX, y: base.y };
+    const wrapPoint = {
+      x: base.x + geometry.allStepX,
+      y: hasExisting ? startY + Math.round((blockHeight - 54) / 2) : base.y,
+    };
     wrapperTopic.extras = { aexusDocumentID: request.documentID, aexusPageIndex: source[0]?.pageIndex ?? 0 };
-    if (destination.sheet.options.freePosition) wrapperTopic.position = wrapPoint;
+    if (destination.parent === null || (destination.sheet.options.freePosition && hasPinnedBranchOrFloating)) {
+      wrapperTopic.position = wrapPoint;
+    }
     writeDetails({ topic: wrapperTopic, parent: destination.parent, sheet: destination.sheet, depth: baseParentDepth + 1 },
       request.studySetID, { body: "", color: 2 });
     wrapperTopic.extras["aexus.margin.nodeDetails"] = {
@@ -356,9 +406,12 @@ export function planStudyTocImport(book: Workbook, target: StudyTocImportTarget,
     const chapterGroup = item.parent === null ? topChapterCounter++ : topChapterIndices[item.parent];
     topChapterIndices.push(chapterGroup);
     const xStep = item.depth + (wrapperTopic ? 2 : 1);
-    const point = single ?? { x: base.x + xStep * geometry.allStepX, y: base.y + index * geometry.allStepY };
+    const point = single ?? { x: base.x + xStep * geometry.allStepX, y: startY + index * geometry.allStepY };
     topic.extras = { aexusDocumentID: request.documentID, aexusPageIndex: item.pageIndex };
-    if (destination.sheet.options.freePosition) topic.position = point;
+    // Attached hierarchy children must stay unpinned so solver.rs lays them out cleanly under their skeleton.
+    if (parent === null && destination.sheet.options.freePosition) {
+      topic.position = point;
+    }
     const color = request.mode === "single"
       ? request.colorIndex
       : cleanFramework
@@ -374,7 +427,7 @@ export function planStudyTocImport(book: Workbook, target: StudyTocImportTarget,
     topic.extras["aexus.margin.nodeDetails"] = { ...rawDetail(topic),
       parentID: item.parent === null ? topNativeParent : nodeKey(topics[item.parent]),
       x: point.x, y: point.y, width: geometry.width,
-      height: request.mode === "single" ? geometry.singleHeight : (cleanFramework ? 52 : geometry.allHeight),
+      height: itemHeight,
       sortOrder: request.mode === "single" ? destination.siblings.length : (item.parent === null && !wrapperTopic ? destination.siblings.length + item.order : item.order) };
     topics.push(topic);
     if (item.parent === null) chapterRoots.push(topic); else topics[item.parent].children.push(topic);

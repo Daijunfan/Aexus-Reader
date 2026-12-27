@@ -4,6 +4,7 @@ import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Ci
   Grid2X2, Layers, LayoutGrid, ListTree, MoreHorizontal, Network, Pencil, Plus, SquarePlus, Workflow, X, type LucideIcon } from "lucide-react";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
+import { useReaderPopover } from "../common/useReaderPopover";
 import type { Sheet, Workbook } from "../../types/aexus";
 import { childSheetPlan } from "./MapChildSheet";
 import { collapseStudyBranches, createStudyCard, graphOwners, mainGraphSheet, restoreStudyBranch,
@@ -50,6 +51,7 @@ export function StudyGraphOptions(props:Props) {
   const [rowChoice,setRowChoice]=useState<string|null>(null);
   const [error,setError]=useState(""),[busy,setBusy]=useState(false);
   const inFlight=useRef(false),mounted=useRef(false);
+  useReaderPopover(true,()=>latest.current.onClose());
   const recall=useAexusStore(s=>s.settings["excerpt.recall-mask"]==="true");
   const owners=useMemo(()=>graphOwners(workbook),[workbook]);
   const main=useMemo(()=>mainGraphSheet(workbook,sheet,owners),[workbook,sheet,owners]);
@@ -93,8 +95,14 @@ export function StudyGraphOptions(props:Props) {
       if(!el?.getClientRects().length||!(e.target instanceof Element)||el.contains(e.target)||e.target.closest("[data-study-graph-trigger]")||inFlight.current)return;
       latest.current.onClose();
     };
+    const onEsc=(e:KeyboardEvent)=>{
+      if(e.key!=="Escape"||e.defaultPrevented||e.isComposing||e.keyCode===229||inFlight.current)return;
+      if(document.activeElement instanceof Element&&document.activeElement.closest("dialog[open]"))return;
+      e.preventDefault();e.stopPropagation();latest.current.onClose();
+    };
     document.addEventListener("pointerdown",dismiss,true);
-    return()=>document.removeEventListener("pointerdown",dismiss,true);
+    window.addEventListener("keydown",onEsc,true);
+    return()=>{document.removeEventListener("pointerdown",dismiss,true);window.removeEventListener("keydown",onEsc,true);};
   },[panel]);
 
   async function run(fn:()=>Effect) {

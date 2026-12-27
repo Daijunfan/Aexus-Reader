@@ -21,6 +21,8 @@ mod native_menu;
 mod native_context_menu;
 mod native_file_drag;
 mod open_file;
+#[cfg(any(target_os = "windows", test))]
+mod single_instance;
 mod updater;
 
 use aexus_core::showcase::seed_demo_workspace_if_empty;
@@ -243,6 +245,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::settings::list_settings,
             commands::reader::read_media_bytes,
             commands::reader::read_media_base64,
+            commands::reader::save_note_image,
         ]);
     builder.manage(mode).manage(menu_context::MenuContext::default())
         .manage(native_context_menu::NativeContextMenuState::default())
@@ -349,6 +352,19 @@ pub(crate) fn apply_window_theme<R: tauri::Runtime>(
 
 fn run_desktop() -> anyhow::Result<i32> {
     let mut launch = headless::Launch::read()?;
+    #[cfg(target_os = "windows")]
+    let _single_instance = if single_instance::should_enforce(
+        launch.hidden,
+        launch.headless,
+        launch.endpoint.as_deref(),
+    ) {
+        match single_instance::acquire_or_forward(&launch.database, &launch.open_files)? {
+            single_instance::Acquisition::Primary(guard) => Some(guard),
+            single_instance::Acquisition::Forwarded => return Ok(0),
+        }
+    } else {
+        None
+    };
     let _ = std::thread::Builder::new()
         .name("aexus-drop-cleanup".into())
         .spawn(cleanup_stale_drop_stages);
@@ -377,6 +393,10 @@ fn run_desktop() -> anyhow::Result<i32> {
         builder
     };
     let app = builder.build(context)?;
+    #[cfg(target_os = "windows")]
+    if let Some(guard) = &_single_instance {
+        guard.attach(app.handle().clone());
+    }
     #[cfg(target_os = "macos")]
     let app = {
         let mut app = app;

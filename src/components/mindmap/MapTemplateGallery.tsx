@@ -3,6 +3,7 @@ import { ChevronRight, Eye, Grid2x2, Layers, Maximize, PanelRight, Search, Star,
 import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import type { MindMapTemplateInfo, Workbook } from "../../types/aexus";
 import { entries, newSheet } from "./workbookEditing";
@@ -170,9 +171,12 @@ export function MapTemplateGallery({variant,documentHome=false,onClose,onChoose}
     if (busy.current) return;
     if (preview) setPreview(false); else onClose();
   }
+  const ime = useDialogImeGuard(close);
+  const imeRef = useRef(ime);
+  imeRef.current = ime;
   useEffect(() => {
     const onWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+      if (e.key !== "Escape" || imeRef.current.isImeActive(e) || e.defaultPrevented) return;
       e.preventDefault();
       e.stopPropagation();
       if (busy.current) return;
@@ -189,8 +193,10 @@ export function MapTemplateGallery({variant,documentHome=false,onClose,onChoose}
     onClick={()=>changeSection(id)}><span>{label}</span><small>{count}</small></button>;
   return <section ref={host} role="dialog" aria-modal="true" aria-label={t("模板库","Template library")} tabIndex={-1}
     className="mtg-gallery" data-map-detail={variant} data-gallery-state={loading?"loading":loadError?"error":"ready"}
+    onCompositionStartCapture={ime.onCompositionStart}
+    onCompositionEndCapture={ime.onCompositionEnd}
     onKeyDown={e=>{
-      if (e.nativeEvent.isComposing) return;
+      if (ime.isImeActive(e)) return;
       e.stopPropagation();
       if (e.key === "Tab") {
         const scope = preview ? host.current?.querySelector(".mtg-preview") : host.current;

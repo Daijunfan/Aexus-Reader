@@ -4,6 +4,7 @@ import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import type { AexusDocument } from "../../types/aexus";
 import {
   currentPDF, droppedPages, dropOccurrences, existingOccurrences, orderedOccurrences, pdfPageDragType,
@@ -248,8 +249,9 @@ export function VirtualPages(props:Props) {
     }
   }
   const heading=mode==="create"?t("重组为新文档","Create a reorganized document"):mode==="append"?t("追加书页","Append pages"):t("重组书页","Organize pages");
-  return <dialog ref={dialog} className="ar-reader-pop ar-virtual-pages" aria-modal="true" aria-label={heading} data-target-document={target?.id} onCancel={e=>{e.preventDefault();if(!lock.current)close();}} data-mode={mode} onDrop={acceptSource} onDragOver={e=>{if(!frozen&&e.dataTransfer.types.includes(pdfPageDragType))e.preventDefault();}}
-    onKeyDown={e=>{if(e.nativeEvent.isComposing||e.keyCode===229)return;
+  const ime=useDialogImeGuard(()=>{if(!lock.current)close();});
+  return <dialog ref={dialog} className="ar-reader-pop ar-virtual-pages" aria-modal="true" aria-label={heading} data-target-document={target?.id} onCompositionStartCapture={ime.onCompositionStart} onCompositionEndCapture={ime.onCompositionEnd} onCancel={ime.onCancel} data-mode={mode} onDrop={acceptSource} onDragOver={e=>{if(!frozen&&e.dataTransfer.types.includes(pdfPageDragType))e.preventDefault();}}
+    onKeyDown={e=>{if(ime.isImeActive(e))return;
       if(e.key==="Escape"){e.stopPropagation();e.preventDefault();if(!lock.current)close();return;}
       if(e.key==="Tab"){
         const controls=Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],[tabindex]')).filter(el=>!el.matches(':disabled,[type="hidden"],[tabindex="-1"]')&&el.getClientRects().length>0);

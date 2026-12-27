@@ -50,7 +50,9 @@ export function ReaderExcerptMenu({ id, anchor, existing, beforeMargin, afterMar
       const anchorTop = Math.min(rect.top, hudRect.top);
       const anchorBottom = Math.max(rect.bottom, hudRect.bottom);
       const padding = 8;
-      const topSafe = Math.max(padding, (view?.getBoundingClientRect().top ?? 0) + 6);
+      const viewRect = view?.getBoundingClientRect();
+      const topSafe = Math.max(padding, (viewRect?.top ?? 0) + 6);
+      const bottomSafe = Math.min(window.innerHeight - padding, (viewRect?.bottom ?? window.innerHeight) - 6);
       const width = Math.min(244, window.innerWidth - padding * 2);
       const scroller = element.querySelector<HTMLElement>(".ar-excerpt-menu-scroll");
       let measured = 0;
@@ -63,15 +65,17 @@ export function ReaderExcerptMenu({ id, anchor, existing, beforeMargin, afterMar
         scroller.style.height = prevScrollHeight;
         element.style.height = prevHostHeight;
       }
-      const natural = measured > 2 ? measured : (existing ? 480 : 420);
-      const preferred = Math.min(Math.max(120, window.innerHeight - topSafe - padding - 16), natural);
+      const natural = measured > 2 ? measured : (existing ? 360 : 320);
+      const preferred = Math.min(Math.max(120, bottomSafe - topSafe), natural);
       const above = Math.max(0, anchorTop - topSafe - 6);
-      const below = Math.max(0, window.innerHeight - anchorBottom - padding - 6);
+      const below = Math.max(0, bottomSafe - anchorBottom - 6);
       const opensBelow = below >= preferred || (above < preferred && below >= above);
       const height = Math.min(preferred, Math.max(0, opensBelow ? below : above));
       const left = Math.max(padding, Math.min(window.innerWidth - width - padding, rect.left + rect.width / 2 - width / 2));
-      setPosition({ left, top: opensBelow ? anchorBottom + 6 : Math.max(topSafe, anchorTop - height - 6),
-        height, arrow: Math.max(12, Math.min(width - 12, rect.left + rect.width / 2 - left)), below: opensBelow });
+      const top = opensBelow
+        ? Math.max(topSafe, Math.min(bottomSafe - height, anchorBottom + 6))
+        : Math.max(topSafe, Math.min(bottomSafe - height, anchorTop - height - 6));
+      setPosition({ left, top, height, arrow: Math.max(12, Math.min(width - 12, rect.left + rect.width / 2 - left)), below: opensBelow });
     }
     place();
     const raf = requestAnimationFrame(place);

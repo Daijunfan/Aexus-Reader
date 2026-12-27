@@ -394,7 +394,6 @@ fn sync_excerpt_links(conn: &Connection, study: &str, before: Option<&Workbook>,
     let mut lookup = conn.prepare("SELECT json_extract(payload_json,'$.linkedNodeID') FROM excerpts WHERE id=?1 AND study_set_id=?2")?;
     let mut save = conn.prepare("UPDATE excerpts SET payload_json=json_set(payload_json,'$.linkedNodeID',?1,'$.updatedAt',
         max(COALESCE(json_extract(payload_json,'$.updatedAt'),0)+1,?4)) WHERE id=?2 AND study_set_id=?3")?;
-    let mut remove = conn.prepare("DELETE FROM excerpts WHERE id=?1 AND study_set_id=?2")?;
     for id in ids {
         if old.get(id) == new.get(id) { continue; }
         let Some(current) = lookup.query_row(params![id, study], |r| r.get::<_, Option<String>>(0)).optional()? else { continue; };
@@ -403,8 +402,12 @@ fn sync_excerpt_links(conn: &Connection, study: &str, before: Option<&Workbook>,
             // Bidirectional sync: deleting the last mind map node owning this excerpt
             // removes the excerpt from the study document too. Because `excerpts` is in
             // `graph_history::capture::TABLES`, Undo/Redo cleanly restores/re-deletes both.
-            remove.execute(params![id, study])?;
-            clear_excerpt(conn, id)?;
+            let siblings = super::excerpt_ops::virtual_excerpt_group_members(conn, id, Some(study))?;
+            if siblings.iter().any(|sib| sib != id && new.contains_key(sib)) {
+                super::excerpt_ops::delete_single_excerpt_row(conn, id, Some(study))?;
+            } else {
+                super::excerpt_ops::delete_excerpt_rows(conn, id, Some(study))?;
+            }
             continue;
         }
         // Copies can still carry foreign source IDs. Prefer the live owner when it survives.

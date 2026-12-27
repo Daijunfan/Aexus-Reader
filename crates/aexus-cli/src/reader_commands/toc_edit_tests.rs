@@ -19,6 +19,7 @@ fn fixture() -> Result<(AexusDatabase, AexusDocument)> {
         title: "Payload".into(),
         page_index: 0,
         level: 0,
+        anchor: None,
         children: Vec::new(),
     }]);
     db.upsert_document(&doc)?;

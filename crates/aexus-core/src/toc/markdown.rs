@@ -55,7 +55,7 @@ pub(super) fn headings(content: &str) -> Vec<TocItem> {
         if !title.is_empty() {
             flat.push(TocItem {
                 id: String::new(), title: title.to_owned(), page_index: 0,
-                level: hashes as i32 - 1, children: Vec::new(),
+                level: hashes as i32 - 1, anchor: None, children: Vec::new(),
             });
         }
     }

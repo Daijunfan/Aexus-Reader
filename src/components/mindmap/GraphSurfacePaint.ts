@@ -13,6 +13,7 @@ import { collapseHandle, widthHandles, type PresentedNode, compareTopicLayers, q
 
 type Context = CanvasRenderingContext2D;
 import { boundaryLabelRect, labelFont, labelRect, relationshipAnchor, systemFont } from "./GraphSurfaceLabels";
+import { wrapCanvasText } from "./GraphSurfaceTextWrap";
 export { relationshipAnchor } from "./GraphSurfaceLabels";
 
 export interface PaintOptions {
@@ -210,23 +211,7 @@ function relationship(ctx:Context,r:LayoutRelationship,o:PaintOptions,lineShape?
   if(r.title&&!(o.editingAnnotation?.kind==="relationship"&&o.editingAnnotation.id===r.id)){const rect=relationshipAnchor(ctx,r,straight);label(ctx,r.title,rect.x+rect.width/2,rect.y+rect.height/2,o.paper,o.ink,r.lineColor,rect,500,o.dark ? .30 : .09,.42,Math.max(.75/o.camera.scale,1));}
 }
 function wrap(ctx:Context,value:string,maxWidth:number,rows:number) {
-  const result:string[]=[];
-  function push(line:string){result.push(line);}
-  outer:for(const paragraph of value.split(/\r?\n/)){
-    // Shape the whole run first. Summing isolated glyph advances loses kerning
-    // and can push the last CJK glyph onto a second line in a mixed-script title.
-    if(ctx.measureText(paragraph).width<=maxWidth+Math.max(1,maxWidth*.025)){
-      push(paragraph);if(result.length>=rows)break;continue;
-    }
-    let line="";
-    for(const ch of paragraph) {
-      const candidate=line+ch;
-      if(line && ctx.measureText(candidate).width>maxWidth+1){push(line);line="";if(result.length>=rows)break outer;}
-      line+=ch;
-    }
-    push(line);if(result.length>=rows)break;
-  }
-  return result;
+  return wrapCanvasText(text => ctx.measureText(text).width, value, maxWidth, rows);
 }
 export type HoverBadge=BadgeKind|"collapse"|"quickAdd"|"resize"|"task";
 export type BadgeKind = "notes"|"link"|"topicLink"|"attachment";

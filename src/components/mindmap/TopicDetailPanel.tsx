@@ -8,6 +8,7 @@ import { drawMapMarker } from "./GraphSurfaceMarkers";
 import { topicAttachment } from "./GraphSurfaceImages";
 import { imageResourceName } from "./MapLayoutResources";
 import { taskProgressPercent } from "./TaskProgressValue";
+import { externalTopicUrl, openTopicExternalLink } from "./topicExternalLink";
 import "./TopicDetailPanel.css";
 
 const tabs = {
@@ -338,7 +339,7 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
         <label>{t("链接地址","Link address")}<input type="text" value={view.link??""} placeholder="https://… / xmind:#…" onChange={e=>stage({link:e.currentTarget.value||null})}/></label>
         {linkTargets?.length ? <label>{t("目标主题","Destination topic")}<select value={target?target.id:""} onChange={e=>stage({link:e.currentTarget.value?"xmind:#"+e.currentTarget.value:null})}>
           <option value="">{t("选择主题","Choose a topic")}</option>{linkTargets.filter(item=>item.id!==topic.id).map(item=><option key={item.id} value={item.id}>{item.title||item.id}</option>)}</select></label>:null}
-        <div className="td-buttons">{/^https?:\/\/|^mailto:/i.test(link)&&<a href={link} target="_blank" rel="noreferrer">{t("打开链接","Open link")}</a>}
+        <div className="td-buttons">{(()=>{const externalHref=externalTopicUrl(link);return externalHref?<a href={externalHref} onClick={e=>{e.preventDefault();void openTopicExternalLink(externalHref).catch(err=>setIssue(err instanceof Error?err.message:String(err)));}}>{t("打开链接","Open link")}</a>:null;})()}
           {internal&&onFollowTopic&&<button disabled={!!linkTargets&&!target} onClick={()=>{if(commit())onFollowTopic(target?target.id:internal);}}>{t("应用并跳转","Apply and follow")}</button>}
           <button disabled={!link} onClick={()=>stage({link:null})}>{t("移除链接","Remove link")}</button></div>
       </>}

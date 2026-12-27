@@ -3,6 +3,7 @@ import { ReaderGlyph } from "./ReaderGlyph";
 import { useAexusStore, useAexusFields } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
 import { CommonDialog } from "./CommonDialog";
+import { isImeKeyEvent } from "./useDialogImeGuard";
 import { SHORTCUT_GROUPS, shortcutKeyLabel } from "./ShortcutCatalog";
 import "./ShortcutsModal.css";
 
@@ -34,7 +35,8 @@ function ShortcutPanel() {
 
   return <CommonDialog variant="shortcuts" title={t("快捷键指南", "Keyboard shortcuts")} onDismiss={close}
     onKeyDown={event => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || isImeKeyEvent(event)) return;
+      if (event.key === "Escape") { event.preventDefault(); close(); return; }
       const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       const key = event.key.toLowerCase();
       if (!modifier || event.altKey || !(!event.shiftKey && (key === "/" || key === "k") || event.shiftKey && key === "f")) return;

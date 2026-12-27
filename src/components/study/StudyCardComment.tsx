@@ -5,6 +5,7 @@ import { NoteResource } from "../reader/NoteResource";
 import { snippets } from "./StudyCardActions";
 import { StudyCardGlyph } from "./StudyCardGlyph";
 import { StudyCardProse } from "./StudyCardProse";
+import { hasRichMarkdownMarkup } from "../review/ReviewContent";
 import { CardExcerpt } from "./StudyCardSources";
 
 interface Props {
@@ -52,7 +53,7 @@ export function StudyCardComment({block,text,editing,busy,recall,menuOpen,drawin
     {textKind&&(editing||!text.trim()?<>
       <textarea className="study-card-comment-input" aria-label={t("编辑批注","Edit comment")} disabled={busy}
         value={text} onChange={event=>change(event.target.value)}/>
-      {/\$|\\|\{\{c/.test(text)&&<div className="study-card-comment-preview"><CardExcerpt text={text}/></div>}
+      {hasRichMarkdownMarkup(text)&&<div className="study-card-comment-preview"><CardExcerpt text={text}/></div>}
     </>:<StudyCardProse label={t("编辑批注","Edit comment")} disabled={busy} edit={edit} recall={recall}><CardExcerpt text={text} recall={recall}/></StudyCardProse>)}
     {block.kind==="latex"&&<div className="study-card-comment-formula">
       {(editing||!text.trim())&&<>

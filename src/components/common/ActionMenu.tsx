@@ -1,6 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { canUseNativeContextMenu, showNativeContextMenu, type NativeMenuSpec } from "../../api/nativeContextMenu";
 import "./ActionMenu.css";
 
 export type ActionItem = {
@@ -21,35 +20,6 @@ export type ActionItem = {
 const VIEWPORT_INSET = 6;
 const ANCHOR_GAP = 3;
 
-function toNativeSpecs(items: ActionItem[], handlers: Map<string, () => void>, prefix = "a"): NativeMenuSpec[] {
-  const out: NativeMenuSpec[] = [];
-  items.forEach((item, index) => {
-    if (item.separatorBefore && out.length > 0) {
-      out.push({ kind: "separator" });
-    }
-    const id = `${prefix}_${index}`;
-    if (item.children) {
-      out.push({
-        kind: "submenu",
-        label: item.title,
-        enabled: !item.disabled,
-        items: toNativeSpecs(item.children, handlers, id),
-      });
-    } else {
-      handlers.set(id, item.run);
-      out.push({
-        kind: "item",
-        id,
-        label: item.title,
-        enabled: !item.disabled,
-        checked: item.checked,
-        accelerator: item.accelerator,
-      });
-    }
-  });
-  return out;
-}
-
 export function ActionMenu({ anchor, items, surface, trigger, container, close }: {
   anchor: DOMRect;
   surface?: string;
@@ -69,39 +39,11 @@ export function ActionMenu({ anchor, items, surface, trigger, container, close }
     triggerRef.current = trigger;
     itemsRef.current = items;
   }, [close, trigger, items]);
-  const isPointerAnchor = anchor.width === 0 && anchor.height === 0;
   const popover = surface === "library-creation" || surface === "library-review-options";
-  // Genuine OS native menu (NSMenu / TrackPopupMenu) is used for right-click context menus (0x0 pointer anchor);
-  // toolbar dropdowns (non-zero button rect) render as themed in-app popovers matching Swift ReaderCustomPopoverButton.
-  const [useDomFallback, setUseDomFallback] = useState(() => !isPointerAnchor || !canUseNativeContextMenu());
   const [submenuPath, setSubmenuPath] = useState<number[]>([]);
   const [position, setPosition] = useState({ top: VIEWPORT_INSET, left: VIEWPORT_INSET });
 
-  useEffect(() => {
-    if (useDomFallback) return;
-    let cancelled = false;
-    // One OS popup per opening. A StrictMode cleanup can cancel before the native call.
-    queueMicrotask(() => {
-      if (cancelled) return;
-      const handlers = new Map<string, () => void>();
-      const specs = toNativeSpecs(itemsRef.current, handlers);
-      void showNativeContextMenu(specs, null).then(result => {
-        if (cancelled) return;
-        if (!result.handled) {
-          setUseDomFallback(true);
-          return;
-        }
-        dismissMenu.current();
-        if (result.selectedId) handlers.get(result.selectedId)?.();
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [anchor.left, anchor.top, surface, useDomFallback]);
-
   useLayoutEffect(() => {
-    if (!useDomFallback) return;
     const element = menu.current;
     if (!element) return;
     const place = () => {
@@ -119,14 +61,13 @@ export function ActionMenu({ anchor, items, surface, trigger, container, close }
     const observer = new ResizeObserver(place);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [anchor.left, anchor.top, anchor.bottom, anchor.width, popover, submenuPath, useDomFallback]);
+  }, [anchor.left, anchor.top, anchor.bottom, anchor.width, popover, submenuPath]);
 
   useLayoutEffect(() => {
-    if (useDomFallback && !menu.current?.contains(document.activeElement)) restoreFocus.current = document.activeElement;
-  }, [useDomFallback]);
+    if (!menu.current?.contains(document.activeElement)) restoreFocus.current = document.activeElement;
+  }, []);
 
   useEffect(() => {
-    if (!useDomFallback) return;
     const previous = restoreFocus.current;
     const element = menu.current;
     function dismiss(event: PointerEvent) {
@@ -147,11 +88,11 @@ export function ActionMenu({ anchor, items, surface, trigger, container, close }
         previous.focus({ preventScroll: true });
       }
     };
-  }, [useDomFallback]);
+  }, []);
 
   useLayoutEffect(() => {
     const element = menu.current;
-    if (!useDomFallback || !element) return;
+    if (!element) return;
     const oldPath = previousPath.current;
     previousPath.current = submenuPath;
     const active = document.activeElement;
@@ -164,11 +105,7 @@ export function ActionMenu({ anchor, items, surface, trigger, container, close }
       ?? element.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? element;
     target.focus({ preventScroll: true });
     if (target !== element) target.scrollIntoView({ block: "nearest" });
-  }, [items, submenuPath, useDomFallback]);
-
-  if (!useDomFallback) {
-    return null;
-  }
+  }, [items, submenuPath]);
 
   let currentItems = items;
   let currentHeader: string | null = null;

@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { PdfReadingFold } from "../../types/aexus";
 import { useText } from "../../store/i18n";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import "./ReaderPDFFoldEditor.css";
 
 export interface ReaderPDFFoldEditorProps {
@@ -79,6 +80,7 @@ export function ReaderPDFFoldEditor({ scopeKey, pageCount, page, initial, newFol
     setDraft(previous => ({ ...previous, [field]: value })); setFailure("");
   }
   function close() { if (!locked && !saving.current && owner.current) onClose(); }
+  const ime = useDialogImeGuard(close);
   async function submit(event: FormEvent) {
     event.preventDefault();
     const token = owner.current;
@@ -109,7 +111,7 @@ export function ReaderPDFFoldEditor({ scopeKey, pageCount, page, initial, newFol
   }
   function keyboard(event: KeyboardEvent<HTMLDialogElement>) {
     event.stopPropagation();
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+    if (ime.isImeActive(event)) {
       if (event.key === "Enter" || event.key === "Escape") event.preventDefault();
       return;
     }
@@ -127,9 +129,11 @@ export function ReaderPDFFoldEditor({ scopeKey, pageCount, page, initial, newFol
     inputMode="numeric" value={draft[key]} readOnly={locked} aria-label={label} aria-invalid={invalid}
     onChange={event => change(key, event.target.value)}/>;
   return <dialog ref={dialog} className="ar-pdf-fold-editor" tabIndex={-1} aria-modal="true"
-    aria-labelledby={identity + "-title"} onCancel={event => { event.preventDefault(); if (!composing.current) close(); }} onKeyDown={keyboard}>
-    <form onSubmit={event => { void submit(event); }} data-control-id="reader.pdfFold.editor" aria-busy={locked}
-      onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}>
+    aria-labelledby={identity + "-title"}
+    onCompositionStartCapture={() => { composing.current = true; ime.onCompositionStart(); }}
+    onCompositionEndCapture={() => { composing.current = false; ime.onCompositionEnd(); }}
+    onCancel={ime.onCancel} onKeyDown={keyboard}>
+    <form onSubmit={event => { void submit(event); }} data-control-id="reader.pdfFold.editor" aria-busy={locked}>
       <h2 id={identity + "-title"}>{t("书页折叠范围", "Page fold range")}</h2>
       <input className="ar-pdf-fold-name" aria-label={t("名称（可选）", "Name (optional)")} placeholder={t("名称（可选）", "Name (optional)")}
         value={draft.title} readOnly={locked} onChange={event => change("title", event.target.value)}/>

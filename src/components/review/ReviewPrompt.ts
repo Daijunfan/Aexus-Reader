@@ -42,7 +42,8 @@ export function frontPrompt(card: Flashcard): string {
 export function clozeHeading(card: Flashcard, parts: ClozePart[], revealed: boolean): string {
   const body = parts.map(part => part.text).join("");
   const masked = parts.map(part => part.group === undefined ? part.text : "[…]").join("");
-  if (!card.frontTitle || headingDuplicates(card.frontTitle, body) || headingDuplicates(card.frontTitle, masked)) return "";
+  const plainTitle = plain(card.frontTitle);
+  if (!card.frontTitle || headingDuplicates(card.frontTitle, body) || headingDuplicates(plainTitle, body) || headingDuplicates(card.frontTitle, masked)) return "";
   if (!revealed) {
     const titleLower = card.frontTitle.toLocaleLowerCase();
     const maskedLower = masked.toLocaleLowerCase();
@@ -63,13 +64,54 @@ export function suppressFrontOnBack(prompt: string, answer: string, cloze: boole
   return revealed && !cloze && headingDuplicates(prompt, answer) && headingKey(answer).length > headingKey(prompt).length;
 }
 
+function normalizeBlock(text: string): string {
+  return plain(text).replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim();
+}
+
 /** Remove whole repeated paragraphs only. A shared prefix or math delimiter is part of the answer. */
 export function answerText(body: string, heading: string, cloze: string, comments: string[]) {
-  const omit = new Set(comments.map(text=>text.trim()));
-  const hasMath = /\$|\\(?:[([\]]|frac|sum|int|begin\{|end\{)/.test(body);
-  if (cloze && !hasMath) for (const line of cloze.split("\n")) omit.add(line.trim());
+  let source = body.replace(/\r\n?/g, "\n");
+  if (cloze) {
+    const normBody = normalizeBlock(source);
+    const normCloze = normalizeBlock(cloze);
+    if (!normBody || (normCloze && (normBody === normCloze || normCloze.includes(normBody)))) return "";
+    if (normCloze && normBody.startsWith(normCloze)) {
+      source = normBody.slice(normCloze.length).trim();
+    }
+  }
+  const omit = new Set(comments.map(text => text.trim()).filter(Boolean));
+  const hasMath = /\$|\\(?:[([\]]|frac|sum|int|begin\{|end\{)/.test(source);
+  if (cloze && !hasMath) {
+    for (const line of plain(cloze).replace(/\r\n?/g, "\n").split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed) omit.add(trimmed);
+    }
+  }
   const title = headingKey(heading);
-  return body.split("\n").map(line=>line.trim()).filter(line =>
-    line && !omit.has(line) && (!title || headingKey(line)!==title)
-  ).join(hasMath ? "\n" : "\n\n");
+  const lines = source.split("\n");
+  const kept: string[] = [];
+  let fence: { char: string; len: number } | null = null;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const fenceMatch = rawLine.match(/^\s*(`{3,}|~{3,})/);
+    if (fence) {
+      kept.push(rawLine);
+      if (fenceMatch && fenceMatch[1][0] === fence.char && fenceMatch[1].length >= fence.len && trimmed === fenceMatch[1]) {
+        fence = null;
+      }
+      continue;
+    }
+    if (fenceMatch) {
+      fence = { char: fenceMatch[1][0], len: fenceMatch[1].length };
+      kept.push(rawLine);
+      continue;
+    }
+    if (!trimmed) {
+      kept.push("");
+      continue;
+    }
+    if (omit.has(trimmed) || (title && headingKey(trimmed) === title)) continue;
+    kept.push(rawLine);
+  }
+  return kept.join("\n").replace(/^\n+|\n+$/g, "").replace(/\n{3,}/g, "\n\n");
 }

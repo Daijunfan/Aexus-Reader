@@ -145,6 +145,7 @@ mod tests {
             title: "Chapter".into(),
             page_index: 1,
             level: 0,
+            anchor: None,
             children: Vec::new(),
         }]);
         db.upsert_document(&doc)?;

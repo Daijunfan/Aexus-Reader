@@ -37,6 +37,19 @@ fn argument(
     Ok(value)
 }
 
+fn normalize_open_files(paths: Vec<PathBuf>, cwd: Option<&Path>) -> Vec<PathBuf> {
+    paths
+        .into_iter()
+        .map(|path| {
+            if path.is_absolute() {
+                path
+            } else {
+                cwd.map_or_else(|| path.clone(), |base| base.join(&path))
+            }
+        })
+        .collect()
+}
+
 impl Launch {
     pub fn read() -> Result<Self> {
         let mut args = std::env::args_os().skip(1);
@@ -160,6 +173,12 @@ impl Launch {
                     .map_err(|_| anyhow::anyhow!("endpoint name is not valid UTF-8"))
             })
             .transpose()?;
+        let open_files = if headless {
+            Vec::new()
+        } else {
+            let cwd = std::env::current_dir().ok();
+            normalize_open_files(open_files, cwd.as_deref())
+        };
         Ok(Self {
             hidden,
             headless,
@@ -167,7 +186,7 @@ impl Launch {
             endpoint,
             explicit_database,
             mind_workbook_path,
-            open_files: if headless { Vec::new() } else { open_files },
+            open_files,
             exit_on_eof,
             stop,
         })
@@ -412,4 +431,35 @@ pub(super) fn verify_hidden<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Res
         "hidden main window became visible or focused"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_open_files_resolves_relative_paths_against_cwd_and_preserves_absolute() {
+        let base = std::env::temp_dir().join("aexus_launch_cwd");
+        let abs = base.join("already").join("absolute.epub");
+        let resolved = normalize_open_files(
+            vec![
+                PathBuf::from("notes/paper.pdf"),
+                abs.clone(),
+                PathBuf::from("readme.md"),
+            ],
+            Some(&base),
+        );
+        assert_eq!(
+            resolved,
+            vec![
+                base.join("notes/paper.pdf"),
+                abs.clone(),
+                base.join("readme.md"),
+            ]
+        );
+        assert!(resolved.iter().all(|path| path.is_absolute()));
+
+        let fallback = normalize_open_files(vec![PathBuf::from("relative.pdf"), abs.clone()], None);
+        assert_eq!(fallback, vec![PathBuf::from("relative.pdf"), abs]);
+    }
 }

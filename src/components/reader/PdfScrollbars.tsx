@@ -11,19 +11,7 @@ export function PdfScrollbars({port,documentId}:{port:{current:HTMLDivElement|nu
     if(!page||!x||!y||!xs||!ys)return;
     const main=page,barX=x,barY=y,spaceX=xs,spaceY=ys;
     let classic=false,thickness=0,writtenX=0,writtenY=0,stack:Element|null=null;
-    function mirror(){
-      if(!classic)return;
-      if(!barX.hidden && barX.scrollLeft!==main.scrollLeft){barX.scrollLeft=main.scrollLeft;writtenX=barX.scrollLeft;}
-      if(!barY.hidden && barY.scrollTop!==main.scrollTop){barY.scrollTop=main.scrollTop;writtenY=barY.scrollTop;}
-    }
-    function metrics(){
-      if(!main.isConnected||!main.offsetWidth||!main.offsetHeight)return;
-      if(!classic){
-        // The port has no CSS borders. Overlay scrollbars report zero loss on both axes.
-        thickness=Math.max(main.offsetWidth-main.clientWidth,main.offsetHeight-main.clientHeight);
-        if(thickness<=0)return;
-        classic=true;main.classList.add("ar-pdf-overlay-host");
-      }
+    function syncTracks(){
       const maxY=Math.max(0,main.scrollHeight-main.clientHeight),maxX=Math.max(0,main.scrollWidth-main.clientWidth);
       barY.hidden=maxY<1;barX.hidden=maxX<1;
       if(!barY.hidden){
@@ -36,6 +24,22 @@ export function PdfScrollbars({port,documentId}:{port:{current:HTMLDivElement|nu
         barX.style.insetInlineEnd=(!barY.hidden?thickness:0)+"px";
         spaceX.style.width=barX.clientWidth+maxX+"px";
       }
+    }
+    function mirror(){
+      if(!classic)return;
+      syncTracks();
+      if(!barX.hidden && barX.scrollLeft!==main.scrollLeft){barX.scrollLeft=main.scrollLeft;writtenX=barX.scrollLeft;}
+      if(!barY.hidden && barY.scrollTop!==main.scrollTop){barY.scrollTop=main.scrollTop;writtenY=barY.scrollTop;}
+    }
+    function metrics(){
+      if(!main.isConnected||!main.offsetWidth||!main.offsetHeight)return;
+      if(!classic){
+        // The port has no CSS borders. Overlay scrollbars report zero loss on both axes.
+        thickness=Math.max(main.offsetWidth-main.clientWidth,main.offsetHeight-main.clientHeight);
+        if(thickness<=0)return;
+        classic=true;main.classList.add("ar-pdf-overlay-host");
+      }
+      syncTracks();
       mirror();
       // Scroll events produced by changing a spacer (including browser clamping) belong to the mirror.
       writtenX=barX.scrollLeft;writtenY=barY.scrollTop;

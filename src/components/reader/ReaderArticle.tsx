@@ -2,71 +2,13 @@ import { scaleArticleImages } from "./epubPagination";
 import type { CSSProperties } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { marked } from "marked";
-import katex from "katex";
-import "katex/dist/katex.min.css";
+import { appendProtectedMathNodes, protectMarkdownMath, restoreProtectedMathRaw, type ProtectedMarkdownMath } from "./markdownMath";
 import { acquireEpubAssetUrl } from "../../api/epubAssetCache";
 import { useAexusStore } from "../../store/useAexusStore";
 import { alignEpubBaselines, epubFaces, epubLineHeight } from "./epubTextMetrics";
 import type { ParsedEpub } from "../../types/aexus";
 
 const MAX_EPUB_CONCURRENT_FETCH = 6;
-
-/** Delimiter-aware inline/display math splitter that rejects ordinary currency spans like "$10 and $20". */
-function appendTextWithMath(value: string, to: Node) {
-  if (!value.includes("$")) { to.appendChild(document.createTextNode(value)); return; }
-  let i = 0, plain = "";
-  const flushPlain = () => { if (plain) { to.appendChild(document.createTextNode(plain)); plain = ""; } };
-  const isWordChar = (ch: string | undefined) => !!ch && /[A-Za-z0-9]/.test(ch);
-  while (i < value.length) {
-    if (value[i] === "\\" && value[i + 1] === "$") {
-      plain += "$"; i += 2; continue;
-    }
-    if (value[i] !== "$") { plain += value[i++]; continue; }
-    // Display math: $$...$$
-    if (value[i + 1] === "$") {
-      const close = value.indexOf("$$", i + 2);
-      if (close > i + 2) {
-        const body = value.slice(i + 2, close);
-        flushPlain();
-        const math = document.createElement("span");
-        math.dataset.readerMathSource = value.slice(i, close + 2);
-        katex.render(body, math, { displayMode: true, throwOnError: false, trust: false });
-        to.appendChild(math);
-        i = close + 2;
-        continue;
-      }
-      plain += "$$"; i += 2; continue;
-    }
-    // Inline math: $...$
-    const prev = i > 0 ? value[i - 1] : undefined;
-    const next = value[i + 1];
-    if (!next || /\s/.test(next) || isWordChar(prev)) {
-      plain += value[i++]; continue;
-    }
-    let close = -1;
-    for (let j = i + 1; j < value.length; j++) {
-      if (value[j] === "\n") break;
-      if (value[j] === "\\" && j + 1 < value.length) { j++; continue; }
-      if (value[j] === "$") { close = j; break; }
-    }
-    if (close > i + 1) {
-      const body = value.slice(i + 1, close);
-      const after = value[close + 1];
-      const looksLikeCurrency = /^\d[\d,.]*\s/.test(body) && !/[\\^_=+\-*/<>(){}[\]]/.test(body);
-      if (!/\s/.test(body[body.length - 1]) && !/\d/.test(after ?? "") && !looksLikeCurrency) {
-        flushPlain();
-        const math = document.createElement("span");
-        math.dataset.readerMathSource = value.slice(i, close + 1);
-        katex.render(body, math, { displayMode: false, throwOnError: false, trust: false });
-        to.appendChild(math);
-        i = close + 1;
-        continue;
-      }
-    }
-    plain += value[i++];
-  }
-  flushPlain();
-}
 
 let lastMarkdownSource = "";
 let lastMarkdownVisible = "";
@@ -87,15 +29,23 @@ export function markdownVisibleText(source: string, plainText = false): string {
 
 const allowed = new Set("p div span article section header footer main aside blockquote h1 h2 h3 h4 h5 h6 br hr strong b em i s del ins sup sub small u pre code ol ul li dl dt dd table thead tbody tfoot tr th td caption figure figcaption img a ruby rt kbd mark".split(" "));
 function articleHTML(source: string, markdown: boolean) {
-  const html=markdown?marked.parse(source,{async:false}):source;
+  let protectedMath: ProtectedMarkdownMath | undefined;
+  let html: string;
+  if (markdown) {
+    protectedMath = protectMarkdownMath(source);
+    const parsed = marked.parse(protectedMath.text, { async: false });
+    html = typeof parsed === "string" ? parsed : "";
+  } else {
+    html = source;
+  }
   // Imported books can contain active content. Build a new tree using only reading elements.
   const inert=document.createElement("template"); inert.innerHTML=html;
   const root=document.createElement("div");
   function copy(from:Node,to:Node) {
     if(from.nodeType===Node.TEXT_NODE){
       const value=from.textContent||"";
-      if((to as Element).closest?.("pre,code")){to.appendChild(document.createTextNode(value));return;}
-      appendTextWithMath(value,to);return;
+      if((to as Element).closest?.("pre,code")){to.appendChild(document.createTextNode(restoreProtectedMathRaw(value,protectedMath)));return;}
+      appendProtectedMathNodes(value,to,protectedMath);return;
     }
     if(!(from instanceof Element))return;
     const tag=from.localName.toLowerCase();
@@ -108,7 +58,7 @@ function articleHTML(source: string, markdown: boolean) {
         if(/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(src))out.setAttribute("src",src);
         const epubAsset=from.getAttribute("data-aexus-epub-asset");
         if(epubAsset)out.setAttribute("data-aexus-epub-asset",epubAsset);
-        out.setAttribute("alt",from.getAttribute("alt")||"");
+        out.setAttribute("alt",restoreProtectedMathRaw(from.getAttribute("alt")||"",protectedMath));
       }
       if(tag==="a"&&!markdown){const chapter=from.getAttribute("data-aexus-chapter");if(chapter&&/^\d+$/.test(chapter)){out.dataset.readerChapter=chapter;const fragment=from.getAttribute("data-aexus-fragment");if(fragment)out.dataset.readerFragment=fragment;}}
       if(tag==="a"){const href=from.getAttribute("href");if(href && !/^[a-z][a-z0-9+.-]*:|^\/\//i.test(href)){out.setAttribute("href","#");out.dataset.readerHref=href;}}

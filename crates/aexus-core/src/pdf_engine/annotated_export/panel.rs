@@ -2,6 +2,7 @@ use super::page::*;
 use super::*;
 use crate::theme_palette;
 use lopdf::{dictionary, Object, Stream};
+use rusqlite::Connection;
 use std::path::Component;
 mod math;
 mod paper;
@@ -50,11 +51,17 @@ impl Placement {
         })
     }
 }
-pub(super) fn notes(db: &AexusDatabase, sid: &str, did: &str) -> Result<Vec<Paper>> {
-    db.with_conn(|c|{
-        let mut s=c.prepare("SELECT payload_json FROM pdf_extended_notes WHERE coalesce(study_set_id,'')=? AND document_id=? AND payload_json IS NOT NULL ORDER BY page_index,rowid")?;
-        let mut out=vec![];for r in s.query_map([sid,did],|r|r.get::<_,String>(0))?{out.push(serde_json::from_str(&r?)?);}Ok(out)
-    })
+pub(super) fn notes_in(conn: &Connection, sid: &str, did: &str) -> Result<Vec<Paper>> {
+    let mut s = conn.prepare(
+        "SELECT payload_json FROM pdf_extended_notes
+         WHERE coalesce(study_set_id,'')=? AND document_id=? AND payload_json IS NOT NULL
+         ORDER BY page_index,rowid",
+    )?;
+    let mut out = vec![];
+    for r in s.query_map([sid, did], |r| r.get::<_, String>(0))? {
+        out.push(serde_json::from_str(&r?)?);
+    }
+    Ok(out)
 }
 pub(super) fn media_path(storage: &Path, value: &str) -> Result<PathBuf> {
     let p = Path::new(value);

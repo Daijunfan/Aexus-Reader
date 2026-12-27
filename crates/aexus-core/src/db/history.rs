@@ -15,8 +15,8 @@ mod tests;
 mod row_helper_tests;
 
 const TABLES: &[&str] = &["folders","documents","document_pages","study_sets","study_mind_maps","excerpts",
-    "virtual_excerpt_pages","virtual_excerpt_members","page_annotations","pdf_extended_notes","mindmap_nodes",
-    "mindmap_frames","cross_links","flashcards","card_link_origins","review_logs","review_undo"];
+    "virtual_excerpt_pages","virtual_excerpt_members","page_annotations","pdf_extended_notes","native_geometry",
+    "mindmap_nodes","mindmap_frames","cross_links","flashcards","card_link_origins","review_logs","review_undo"];
 
 fn schema(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS cli_history_entries(

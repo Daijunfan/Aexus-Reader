@@ -51,8 +51,10 @@ fn refresh_topic(topic:&mut Topic,native:&Value,base:Option<Value>,refresh_color
         detail["comments"].as_array().into_iter().flatten()
             .filter_map(|c| Some((c["content"].as_str()?, c["kind"] == "latex"))));
     if let Some(i)=color.filter(|i|refresh_color && (0..16).contains(i)){
+        let palette = &crate::tokens::highlight_palette()[i as usize];
         topic.extras.insert("aexusColorIndex".into(),json!(i));
-        topic.style.fill=Some(crate::tokens::highlight_palette()[i as usize].card_header.to_owned());
+        topic.style.fill=Some(palette.card_header.to_owned());
+        topic.style.border=Some(palette.branch_wire.to_owned());
     }
     if let Some(base)=base{topic.extras.insert(BASE.into(),base);}else{topic.extras.remove(BASE);}
     Ok(())
@@ -137,12 +139,19 @@ impl SourceColors {
 
     fn apply(self, conn: &Connection, study: &str) -> Result<()> {
         if self.nodes.is_empty() { return Ok(()); }
+        let mut expanded = self.excerpts;
+        let seeds: Vec<(String, i64)> = expanded.iter().map(|(id, color)| (id.clone(), *color)).collect();
+        for (id, color) in seeds {
+            for member in crate::db::excerpt_ops::virtual_excerpt_group_members(conn, &id, Some(study))? {
+                expanded.entry(member).or_insert(color);
+            }
+        }
         let time = now_millis();
         let mut update = conn.prepare("UPDATE excerpts SET color_index=?3,
             payload_json=json_set(payload_json,'$.colorIndex',?3,'$.updatedAt',
                 max(coalesce(json_extract(payload_json,'$.updatedAt'),0)+1,?4))
             WHERE study_set_id=?1 AND id=?2 AND (color_index IS NOT ?3 OR json_extract(payload_json,'$.colorIndex') IS NOT ?3)")?;
-        for (id, color) in &self.excerpts {
+        for (id, color) in &expanded {
             update.execute(params![study,id,color,time])?;
         }
         let mut q = conn.prepare("SELECT id,json_extract(payload_json,'$.sourceNodeID'),
@@ -154,7 +163,7 @@ impl SourceColors {
         for row in rows {
             let (id,node,excerpt,old) = row?;
             let next = node.as_ref().and_then(|id|self.nodes.get(id))
-                .or_else(|| excerpt.as_ref().and_then(|id|self.excerpts.get(id))).copied();
+                .or_else(|| excerpt.as_ref().and_then(|id|expanded.get(id))).copied();
             if let Some(color) = next.filter(|c| Some(*c) != old) { changed.push((id,color)); }
         }
         drop(q);
@@ -373,6 +382,9 @@ mod tests {
         assert_eq!(read_revision,first);
         assert_eq!(original.sheets[0].root.extras[BASE][READ_REVISION],json!(first));
         assert_eq!(value(&original.sheets[0].root,"colorIndex"),json!(2));
+        let hydrated_palette = &crate::tokens::highlight_palette()[2];
+        assert_eq!(original.sheets[0].root.style.fill.as_deref(), Some(hydrated_palette.card_header));
+        assert_eq!(original.sheets[0].root.style.border.as_deref(), Some(hydrated_palette.branch_wire));
         assert!(!original.sheets[0].root.children[0].extras.contains_key(BASE));
         let mut painted = original.clone();
         set_color(&mut painted.sheets[0].root,8);
@@ -419,6 +431,80 @@ mod tests {
         assert_eq!(revision,fourth);
         assert_eq!(value(&unchanged.sheets[0].root,"colorIndex"),12);
         assert_eq!(db.get_flashcard(&cards[0])?.unwrap().color_index,8);
+        Ok(())
+    }
+
+    #[test]
+    fn workbook_recolor_propagates_to_virtual_excerpt_mirrors_and_flashcards() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let mut root = Topic::new("Virtual source");
+        root.set_source_metadata(Some("origin_ex"), Some("doc1"), Some(0), Some(2));
+        root.extras.insert(
+            DETAILS.into(),
+            json!({
+                "title": "Virtual source",
+                "bodyText": "shared",
+                "colorIndex": 2,
+                "comments": [],
+                "tags": [],
+                "excerptID": "origin_ex"
+            }),
+        );
+        let root_id = root.id.clone();
+        let seed = Workbook::new(vec![Sheet::new("Reader", root)]);
+        let rev = db.save_study_workbook("study", &seed, Some(0))?;
+
+        let mut origin = Excerpt::new("study", "doc1", 0, "shared", 2);
+        origin.id = "origin_ex".into();
+        origin.linked_node_id = Some(root_id.clone());
+        let mut mirror = Excerpt::new("study", "doc2", 0, "shared", 2);
+        mirror.id = "mirror_ex".into();
+        db.upsert_excerpt(&origin)?;
+        db.upsert_excerpt(&mirror)?;
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO virtual_excerpt_members VALUES ('origin_ex','vgrp','study','doc1',0,1,?1)",
+                [&root_id],
+            )?;
+            conn.execute(
+                "INSERT INTO virtual_excerpt_members VALUES ('mirror_ex','vgrp','study','doc2',0,0,'')",
+                [],
+            )?;
+            Ok(())
+        })?;
+
+        let mut mirror_card = Flashcard::new("study", "Deck", "Mirror", "Q", "A");
+        mirror_card.source_excerpt_id = Some("mirror_ex".into());
+        mirror_card.color_index = 2;
+        db.upsert_flashcard(&mirror_card)?;
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO review_undo(log_id,card_id,before_json,after_json)
+                 VALUES ('u_mirror',?1,'{\"colorIndex\":2}','{\"colorIndex\":2}')",
+                [&mirror_card.id],
+            )?;
+            Ok(())
+        })?;
+
+        let (_, mut recolored) = db.get_study_workbook("study")?.context("missing workbook")?;
+        set_color(&mut recolored.sheets[0].root, 6);
+        db.save_study_workbook("study", &recolored, Some(rev))?;
+
+        for id in ["origin_ex", "mirror_ex"] {
+            let ex = db.get_excerpt(id)?.context("missing excerpt")?;
+            assert_eq!(ex.color_index, 6);
+        }
+        assert_eq!(db.get_flashcard(&mirror_card.id)?.context("missing card")?.color_index, 6);
+        db.with_conn(|conn| {
+            let (before, after): (i32, i32) = conn.query_row(
+                "SELECT json_extract(before_json,'$.colorIndex'), json_extract(after_json,'$.colorIndex')
+                 FROM review_undo WHERE log_id='u_mirror'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!((before, after), (6, 6));
+            Ok(())
+        })?;
         Ok(())
     }
 }

@@ -23,6 +23,7 @@ import { LibrarySidebar, categoryDescendants, libraryCategories, type LibSection
 import { ShelfItem, DocumentShelfItem, FolderCover, formatName, invalidateDocumentCovers } from "./ShelfItem";
 import { DeckCover, StudyShelfItem, StudyPreviewBatch } from "./ShelfPreviews";
 import { LibrarySheet, trashSelection, type Entry, type SheetRequest } from "./LibrarySheet";
+import { moveEntriesToTrash } from "./libraryTrashAction";
 import { BackupLibrary } from "./LibraryUtilities";
 import { VersionLibrary } from "./VersionLibrary";
 import { waitForReaderWrites } from "../reader/readerPersistence";
@@ -93,6 +94,7 @@ export function LibraryWorkspace() {
   const closeMenu = useCallback(() => setMenu(null),[]);
   const [sheet,setSheet] = useState<SheetRequest | null>(null);
   const [appearance,setAppearance] = useState(false);
+  useEffect(() => { if (sheet || appearance) setMenu(null); }, [sheet, appearance]);
   const [packageOwner, setPackageOwner] = useState<PackageOwner | null>(null);
   const [pdfOwner, setPdfOwner] = useState<PackageOwner | null>(null);
   const [coverRevision, setCoverRevision] = useState(0);
@@ -302,6 +304,7 @@ export function LibraryWorkspace() {
     }).finally(() => { backupConfirmingRef.current = false; });
   }
   function navigate(to:LibSection,id:string|null=null,tag?:string,nextScope:Scope="all") {
+    setMenu(null);
     const commit = () => {
       if(tag) setActiveTag(tag); else setActiveFolderId(id);
       setMenu(null); setRoute({kind:"library",section:to}); setQuery(""); setFind(false); setScope(nextScope); setReadStatus("all"); setFormat("all"); selectOne([]); setSelect(false); setError("");
@@ -534,7 +537,8 @@ export function LibraryWorkspace() {
   }
   function rect(e:MouseEvent<HTMLElement>){return e.type==="contextmenu"?new DOMRect(e.clientX,e.clientY,0,0):e.currentTarget.getBoundingClientRect();}
   function triggerOf(e:MouseEvent<HTMLElement>){return e.type==="contextmenu"?null:e.currentTarget;}
-  function newStudy(ids:string[]=[]){setSheet({type:"study",documents:ids,parent:activeFolderId});}
+  function newStudy(ids:string[]=[]){setMenu(null);setSheet({type:"study",documents:ids,parent:activeFolderId});}
+  const trashEntries=(entries:readonly Entry[])=>void perform(()=>moveEntriesToTrash(entries,{refreshLibrary,clearSelection:()=>{setSelect(false);selectOne([]);},showToast,t}));
   function sortItems():LibraryAction[] {
     const docs = section === "documents";
     const names = {
@@ -733,7 +737,7 @@ export function LibraryWorkspace() {
         show(anchor, choices);
       }));
     }
-    actions.push({title:entry.kind==="folder"?t("删除文件夹…","Delete folder…"):t("移到回收站…","Move to trash…"),controlId:entry.kind==="document"?"reader.library.doc.trash":entry.kind==="study"?"reader.library.studySet.trash":undefined,destructive:true,run:()=>setSheet({type:entry.kind==="folder"?"purge":"trash",entries:[entry]})});
+    actions.push({title:entry.kind==="folder"?t("删除文件夹…","Delete folder…"):t("移到回收站","Move to trash"),controlId:entry.kind==="document"?"reader.library.doc.trash":entry.kind==="study"?"reader.library.studySet.trash":undefined,destructive:true,run:()=>entry.kind==="folder"?setSheet({type:"purge",entries:[entry]}):trashEntries([entry])});
     show(anchor,actions,undefined,trigger);
   }
   const windowEventsRef = useRef<{ nativeMenu: (event: Event) => void; surface: (event: CustomEvent<PresentationRequest>) => void }>({
@@ -1036,7 +1040,7 @@ export function LibraryWorkspace() {
       setSheet({type:"info",entry});
     } else if ((plain || mod) && section !== "review" && (key === "delete" || key === "backspace")) {
       event.preventDefault();
-      setSheet({type:"trash",entries:selectedEntries});
+      trashEntries(selectedEntries);
     }
   };
   useEffect(() => {
@@ -1228,20 +1232,20 @@ export function LibraryWorkspace() {
     <main className="al-main">
       {platform==="macos" && <div className="al-safe" data-tauri-drag-region/>}
       {!utility && <header className="al-header" data-tauri-drag-region>
-        <div>{!sidebar && <><button className="al-icon" data-control-id="reader.library.expandSidebarButton" aria-controls="library-sidebar" aria-expanded={false} aria-label={t("展开侧栏","Show sidebar")} onClick={()=>setSidebarVisible(true)}><LibraryGlyph name="sidebar" size={18.5}/></button>
+        <div data-tauri-drag-region>{!sidebar && <><button className="al-icon" data-control-id="reader.library.expandSidebarButton" aria-controls="library-sidebar" aria-expanded={false} aria-label={t("展开侧栏","Show sidebar")} onClick={()=>setSidebarVisible(true)}><LibraryGlyph name="sidebar" size={18.5}/></button>
           <button className="al-icon" data-control-id="reader.library.headerSettingsButton" aria-haspopup="dialog" aria-expanded={appearance} aria-label={t("设置","Settings")} title={t("设置","Settings")} onClick={()=>setAppearance(true)}><Settings size={17}/></button></>}
         </div>
-        {folder && (section==="documents" || section==="studySets") ? <nav className="al-path" aria-label={t("文件夹路径","Folder path")}>
+        {folder && (section==="documents" || section==="studySets") ? <nav className="al-path" data-tauri-drag-region aria-label={t("文件夹路径","Folder path")}>
           <button className="al-icon" aria-label={t("返回上一级","Parent folder")} onClick={()=>setActiveFolderId(folder.parentID ?? null)}><ChevronLeft size={13.5}/></button>
-          <div>
+          <div data-tauri-drag-region>
             <button data-library-root {...folderTarget(null)} onClick={()=>setActiveFolderId(null)}>{title}</button>
             {path.reverse().map(f=><span key={f.id}><ChevronRight size={12.5}/>
               <button data-library-folder={f.id} {...folderTarget(f.id)} aria-current={f===folder?"page":undefined}
                 onClick={()=>setActiveFolderId(f.id)}>{f.name}</button></span>)}
           </div>
-          {itemCount>0 && <small>{itemCount}</small>}
+          {itemCount>0 && <small data-tauri-drag-region>{itemCount}</small>}
         </nav> : <h1 data-tauri-drag-region title={t(`${title}，${itemCount} 项`,`${title}, ${itemCount} items`)}>{title}</h1>}
-        <div><button className="al-icon" data-control-id="reader.library.displayOptions" ref={headMenu} aria-haspopup="menu" aria-expanded={menu?.surface === "library-display" || menu?.surface === "library-sort"} aria-label={t("显示与操作","Display and actions")} onClick={e=>toggleMenu("library-display",rect(e),viewItems(),e.currentTarget)}><LibraryGlyph name="more" size={18.5}/></button>
+        <div data-tauri-drag-region><button className="al-icon" data-control-id="reader.library.displayOptions" ref={headMenu} aria-haspopup="menu" aria-expanded={menu?.surface === "library-display" || menu?.surface === "library-sort"} aria-label={t("显示与操作","Display and actions")} onClick={e=>toggleMenu("library-display",rect(e),viewItems(),e.currentTarget)}><LibraryGlyph name="more" size={18.5}/></button>
           <button className="al-icon" data-control-id="reader.library.help" aria-label={t("快捷键帮助","Keyboard shortcuts")} onClick={()=>setShowShortcuts(true)}><LibraryGlyph name="help" size={18.5}/></button></div>
       </header>}
       {!utility && <div className="al-actions">
@@ -1258,7 +1262,8 @@ export function LibraryWorkspace() {
             onKeyDown={e=>{
               if (e.key!=="Escape" || composingSearch.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode===229) return;
               e.preventDefault();
-              e.currentTarget.blur();
+              if (query) { e.currentTarget.value=""; setQuery(""); }
+              else { setFind(false); e.currentTarget.blur(); }
             }}/>
             {find && <button className="al-icon al-search-clear" aria-label={query?t("清空搜索","Clear search"):t("收起搜索","Close search")}
               onMouseDown={e=>e.preventDefault()} onClick={()=>{
@@ -1312,7 +1317,7 @@ export function LibraryWorkspace() {
         <button disabled={!chosen.length} onClick={()=>setSheet({type:"move",entries:selectedEntries})}><ReaderGlyph kind="folder" size={14}/>{t("移动","Move")}</button>
         <button disabled={!chosen.length} onClick={()=>editShelf(chosen,{isPinned:!allSelectedPinned})}><Star size={13} strokeWidth={1.6}/>{allSelectedPinned ? t("取消收藏","Unpin") : t("收藏","Pin")}</button>
         <button disabled={!chosen.length} onClick={()=>setSheet({type:"batchTags",entries:selectedEntries})}><Tag size={13} strokeWidth={1.6}/>{t("标签","Tags")}</button>
-        <button disabled={!chosen.length} onClick={()=>setSheet({type:"trash",entries:selectedEntries})}><ReaderGlyph kind="trash" size={14}/>{t("移入回收站","Trash")}</button>
+        <button disabled={!chosen.length} onClick={()=>trashEntries(selectedEntries)}><ReaderGlyph kind="trash" size={14}/>{t("移入回收站","Trash")}</button>
         <button className="al-danger" disabled={!chosen.length} onClick={()=>setSheet({type:"purge",entries:selectedEntries})}>{t("直接删除…","Delete…")}</button>
         </>}
       </div>}

@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, List, NotebookPen, X } from "lucide-react";
 import { entries } from "./workbookEditing";
 import type { Sheet, Topic } from "../../types/aexus";
 import { useText } from "../../store/i18n";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import "./PresentationView.css";
 
 interface Props { sheet: Sheet; initialId?: string | null; initialNotes?: boolean; onExit: () => void }
@@ -32,6 +33,7 @@ export function PresentationView({sheet,initialId,initialNotes = false,onExit}:P
     else if (overview) {setOverview(false); focusSlides();}
     else onExit();
   };
+  const ime = useDialogImeGuard(dismiss);
   useEffect(()=>{
     const modal = dialog.current;
     const previous = document.activeElement;
@@ -51,9 +53,11 @@ export function PresentationView({sheet,initialId,initialNotes = false,onExit}:P
   });
   const platform = useAexusStore(s => s.platform);
   return <dialog ref={dialog} role="dialog" aria-modal="true" tabIndex={-1} className="mp-stage" data-platform={platform} data-palette={palette} aria-label={t("脑图演讲","Map presentation")}
-    onCancel={e=>{e.preventDefault();dismiss();}}
+    onCompositionStartCapture={ime.onCompositionStart}
+    onCompositionEndCapture={ime.onCompositionEnd}
+    onCancel={ime.onCancel}
     onKeyDown={e=>{
-      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+      if (ime.isImeActive(e)) return;
       e.stopPropagation();
       if (e.key === "Escape") { e.preventDefault(); dismiss(); return; }
       if (e.metaKey || e.ctrlKey || e.altKey || (e.target instanceof HTMLElement && e.target.closest("input,select,textarea,[contenteditable=true]"))) return;

@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState }
 import { readerSourcePulse } from "./readerSourcePulse";
 import type { ComponentProps, RefObject, ReactElement } from "react";
 import { useText } from "../../store/i18n";
-import { NotePaper,NoteMargin } from "./NotePaper";
+import { NotePaper, NoteMargin, type InlineNoteEditorProps } from "./NotePaper";
 import { useAexusStore } from "../../store/useAexusStore";
 import { readerFrame } from "./readerFrame";
 import { epubViewport,scrollEpubView } from "./epubPagination";
@@ -26,15 +26,16 @@ function spacer(index:number,ratio=1.4142){
 }
 
 type Range = { first: number; end: number };
+const EMPTY_SHEET_KEYS: readonly string[] = [];
 
 export function useContinuousSheets(port:RefObject<HTMLElement|null>, count:number, onView:(page:number)=>void,
-  doc:AexusDocument, pageMargin:string, previewed:ReadonlySet<string>, notes:ReadonlyMap<number,PdfExtendedNote[]>, spread:boolean) {
+  doc:AexusDocument, pageMargin:string, previewed:ReadonlySet<string>, notes:ReadonlyMap<number,PdfExtendedNote[]>, spread:boolean, epubLayoutKey?:string) {
   const focus=useEffectEvent(onView);
   const db=useAexusStore(s=>s.dbPath);
   const noteMode=useAexusStore(s=>s.settings["reader.extended-note-mode"]??s.settings["reader.extended_note_mode"]);
   const noteWidth=useAexusStore(s=>s.settings["reader.extended-note-margin-width"]??s.settings["reader.extended_note_margin_width"]);
   const keys=useMemo(()=>{
-    if(!count||doc.format!=="pdf")return [];
+    if(!count||doc.format!=="pdf")return EMPTY_SHEET_KEYS;
     const bands=new Map<number,string[]>();
     for(const fold of doc.pdfReadingFolds??[]){
       if(previewed.has(fold.id))continue;
@@ -51,11 +52,18 @@ export function useContinuousSheets(port:RefObject<HTMLElement|null>, count:numb
     });
   },[count,db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF,doc.smartCropEnabled,doc.pdfReadingFolds,
     previewed,pageMargin,notes,noteMode,noteWidth]);
-  const blanks=useMemo(()=>Array.from({length:count},(_,i)=>spacer(i,keys[i]?sheetAspectCache.get(keys[i]):undefined)),[count,keys]);
+  const blanks=useMemo(()=>Array.from({length:count},(_,i)=>spacer(i,keys[i]?sheetAspectCache.get(keys[i]):undefined)),[count,keys,epubLayoutKey]);
   const [range,setRange]=useState<Range>({first:0,end:0});
   const [destination,setDestination]=useState<Range|null>(null);
+  const pinStack=useEffectEvent(()=>{
+    const stack=port.current?.querySelector<HTMLElement>(".ar-page-stack");
+    if(!stack)return;
+    const height=stack.getBoundingClientRect().height;
+    if(height>0)stack.style.minHeight=height+"px";
+  });
+  const prepare=useEffectEvent((next:Range|null)=>{pinStack();setDestination(next);});
   const record=useEffectEvent((index:number,el:Element)=>{
-    if(keys[index]&&(!destinationReady(el)||el.querySelector("[data-tile-error]")))return;
+    if(!destinationReady(el)||el.querySelector("[data-tile-error]"))return;
     const {width,height}=el.getBoundingClientRect();
     if(!width||!height)return;
     const ratio=height/width;
@@ -63,14 +71,17 @@ export function useContinuousSheets(port:RefObject<HTMLElement|null>, count:numb
     blanks[index]=spacer(index,ratio);
   });
   useLayoutEffect(()=>{
+    const stack=port.current?.querySelector<HTMLElement>(".ar-page-stack");
+    if(stack?.style.minHeight)stack.style.minHeight="";
+  },[port,range,destination,count,epubLayoutKey]);
+  useLayoutEffect(()=>{
     const host=port.current,stack=host?.querySelector<HTMLElement>(".ar-page-stack");
     if(!count||!host||!stack)return;
-    let start=0,limit=0;
-    return observeContinuousStack(host,stack,{focus,prepare:setDestination,record,range(first,end){
-      for(let i=start;i<limit;i++){
-        if((i<first||i>=end)&&stack.children[i])record(i,stack.children[i]);
+    return observeContinuousStack(host,stack,{focus,prepare,record,range(first,end){
+      for(let i=0;i<stack.children.length;i++){
+        if(i<first||i>=end)record(i,stack.children[i]);
       }
-      start=first;limit=end;
+      pinStack();
       setRange({first,end});
     }});
   },[port,count]);
@@ -94,9 +105,11 @@ export function useContinuousSheets(port:RefObject<HTMLElement|null>, count:numb
   };
 }
 
-export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration,previewedFolds,...props}:Omit<ComponentProps<typeof ReaderPage>,"selectionLines">&{
+export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration,previewedFolds,activeNote,noteEditor,...props}:Omit<ComponentProps<typeof ReaderPage>,"selectionLines">&{
   rowsGeneration:number;
   previewedFolds?:ReadonlySet<string>;
+  activeNote?:PdfExtendedNote|null;
+  noteEditor?:InlineNoteEditorProps;
   focus?:{rects:CodableRect[];nonce:number;colorIndex?:number;pulseOwner?:object;quoteId?:string;inkId?:string};
   continuous:boolean;activePage:boolean;onExpand:(id:string)=>void
 }){
@@ -223,8 +236,14 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
     return()=>pending.abort();
   },[focusId,pulse,metrics,target?.y,props.activeExcerpt,props.excerpts.length,continuous,props.epubSpread,props.doc.format,props.index]);
   const pdf=props.doc.format==="pdf",paperWidth=Math.max(1,(metrics?.w??612)*region.width);
-  const visibleNotes=(pdf?props.notes:[]).filter(n=>n.anchorY>=region.y && n.anchorY<=region.y+region.height && !folds.some(f=>n.anchorY>f.from && n.anchorY<f.to))
-    .map(n=>opensMargin&&n.displayMode==="collapsed"?{...n,displayMode:"margin" as const}:n).sort((a,b)=>a.anchorY-b.anchorY);
+  const pageNotes=useMemo(()=>{
+    if(!pdf)return [] as PdfExtendedNote[];
+    if(!activeNote || activeNote.pageIndex!==props.index)return props.notes;
+    const exists=props.notes.some(n=>n.id===activeNote.id);
+    return exists?props.notes.map(n=>n.id===activeNote.id?activeNote:n):[...props.notes,activeNote];
+  },[pdf,props.notes,activeNote,props.index]);
+  const visibleNotes=pageNotes.filter(n=>(n.id===activeNote?.id || (n.anchorY>=region.y && n.anchorY<=region.y+region.height && !folds.some(f=>n.anchorY>f.from && n.anchorY<f.to))))
+    .map(n=>opensMargin&&n.displayMode==="collapsed"&&n.id!==activeNote?.id?{...n,displayMode:"margin" as const}:n).sort((a,b)=>a.anchorY-b.anchorY);
   const openPaper=(n:typeof props.notes[number])=>props.onEditNote(props.notes.find(original=>original.id===n.id)??n);
   const margins=visibleNotes.filter(n=>n.displayMode==="margin"),gutter=pdf && (opensMargin||margins.length>0);
   const gutterWidth=preferredMargin>0?preferredMargin:Math.min(320,Math.max(180,paperWidth*.45));
@@ -236,7 +255,7 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
     ...folds.map((b,i)=>({y:Math.max(region.y,unit(b.from)),end:Math.min(region.y+region.height,unit(b.to)),key:b.fold.id+"-"+i,
       content:<button type="button" className="ar-fold-band" title={t("展开折叠区域","Expand folded region")} onClick={()=>onExpand(b.fold.id)}>⋯ {b.fold.title} ⋯</button>})),
     ...visibleNotes.map(note=>({y:note.anchorY,end:note.anchorY,key:note.id,content:note.displayMode==="margin"?<div data-margin-anchor={note.id}/>:
-      <NotePaper note={note} widthPt={paperWidth} onOpen={()=>openPaper(note)}/>}))
+      <NotePaper note={note} widthPt={paperWidth} editor={activeNote?.id===note.id?noteEditor:undefined} onOpen={()=>openPaper(note)}/>}))
   ].sort((a,b)=>a.y-b.y || a.end-b.end);
   let start=region.y;
   const source=!rows.length && region===fullPage?<ReaderPage {...pageProps}/>:<>
@@ -248,7 +267,7 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
   </>;
   const content=gutter?<div className="ar-extended-page" style={{gridTemplateColumns:paperWidth+"fr "+gutterWidth+"fr"}}>
     <div ref={body} className="ar-extended-source">{source}</div>
-    <NoteMargin notes={margins} widthPt={gutterWidth} source={body} onOpen={openPaper}/>
+    <NoteMargin notes={margins} widthPt={gutterWidth} source={body} activeNoteId={activeNote?.id} editor={noteEditor} onOpen={openPaper}/>
   </div>:source;
   const expanded=(pdf||props.doc.format==="image")&&props.pageMargin&&props.pageMargin!=="none";
   // Match PageMarginExpansion in the native reader, in source-page points.

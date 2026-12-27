@@ -36,7 +36,8 @@ import { WorkbookSheetsBar } from "./WorkbookSheetsBar";
 import { studySession, type WorkbookSession, type WorkbookCanonicalPublication, type WorkbookReplacementReceipt } from "./WorkbookSession";
 import { performRecordedCommand, type RecordedCommand } from "./RecordedStudyCommand";
 import type { ReplacementOptions } from "./WorkbookRecordedEdits";
-import { canRemoveBranches, entries, moveTopic, reorderTopic, resolveExcerptTarget, resolveSurvivingAnchor, newSheet, newTopic, reconcileTaskRollups, removeBranches, topicReferences } from "./workbookEditing";
+import { canRemoveBranches, clearHierarchyPositions, entries, moveTopic, reorderTopic, resolveExcerptTarget, resolveSurvivingAnchor, newSheet, newTopic, reconcileTaskRollups, removeBranches, topicReferences } from "./workbookEditing";
+import { useReaderPopover } from "../common/useReaderPopover";
 import { MindMapCanvas } from "./MindMapCanvas";
 import { pngMap, saveOutput } from "./LiveCodeExport";
 import { colorStudyMapSelection } from "./StudyMapAppearance";
@@ -138,12 +139,12 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
   const binaryMode=globalMode==="sibling"||globalMode==="child" ? globalMode : undefined;
   const dropMode=binaryMode??lastBinaryDropMode;
   useEffect(()=>{if(binaryMode)setLastBinaryDropMode(binaryMode);},[binaryMode]);
-  function selectPlacementMode(mode:DropMode){
-    setLastBinaryDropMode(mode);
-    if(!props.studySetId)return;
-    if(props.onSelectPlacement)props.onSelectPlacement(mode);
-    else if(mode!==globalMode)props.onTogglePlacement?.();
+  function selectPlacementMode(next:DropMode,restoreFocus=false){
+    setLastBinaryDropMode(next);
+    if(props.studySetId){if(props.onSelectPlacement)props.onSelectPlacement(next);else if(next!==globalMode)props.onTogglePlacement?.();}
+    if(restoreFocus&&mode==="map")canvas.current?.focus({preventScroll:true});
   }
+  const clickCanvas=(fn:()=>void)=>(e?:{detail?:number;currentTarget?:Element|null})=>{const btn=e?.currentTarget;fn();if(mode!=="map")return;if(e?.detail)canvas.current?.focus({preventScroll:true});window.setTimeout(()=>{if(e?.detail||!btn?.isConnected||document.activeElement===document.body)canvas.current?.focus({preventScroll:true});},0);};
   const [sceneAppearance,setSceneAppearance]=useState<"light"|"dark"|null>(null);
   const dark=sceneAppearance?sceneAppearance==="dark":isDarkTheme(theme);
   const adaptiveDarkCanvas=useAdaptiveDarkCanvas();
@@ -159,23 +160,15 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
   const pendingCenter=useRef<{sheetID:string;topicID:string;isCurrent:()=>boolean}|null>(null),excerptRequest=useRef(0);
   const [mode,setTab]=useState<MindMapViewTab>(props.initialMode??"map"),[panel,setPanel]=useState(false),[menu,setMenu]=useState(false);
   const moreButton=useRef<HTMLButtonElement>(null),moreMenu=useRef<HTMLDivElement>(null);
-  useLayoutEffect(()=>{
-    if(menu&&props.studySetId&&moreButton.current?.matches(":focus-visible"))
-      moreMenu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
-  },[menu,props.studySetId]);
+  useReaderPopover(menu,()=>setMenu(false));
+  useLayoutEffect(()=>{if(menu&&props.studySetId&&moreButton.current?.matches(":focus-visible"))moreMenu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();},[menu,props.studySetId]);
   useEffect(()=>{
     if(!menu)return;
     const onKey=(e:KeyboardEvent)=>{
-      if(scopedOwner?.active()===false||!host.current?.getClientRects().length)return;
-      if(e.key!=="Escape"||e.defaultPrevented||e.isComposing||e.keyCode===229)return;
-      if(document.querySelector('dialog[open],[aria-modal="true"]'))return;
-      e.preventDefault();
-      e.stopPropagation();
-      setMenu(false);
-      moreButton.current?.focus({preventScroll:true});
+      if(scopedOwner?.active()===false||!host.current?.getClientRects().length||e.key!=="Escape"||e.defaultPrevented||e.isComposing||e.keyCode===229||document.querySelector('dialog[open],[aria-modal="true"]'))return;
+      e.preventDefault();e.stopPropagation();setMenu(false);moreButton.current?.focus({preventScroll:true});
     };
-    window.addEventListener("keydown",onKey,true);
-    return ()=>window.removeEventListener("keydown",onKey,true);
+    window.addEventListener("keydown",onKey,true);return ()=>window.removeEventListener("keydown",onKey,true);
   },[menu,scopedOwner]);
   const [filterOpen,setFilterOpen]=useState(false),[requestedFocus,setFocusBranch]=useState<string|null>(null);
   const observedView=useRef({focusID:requestedFocus,mode:"map" as MapDisplayMode});
@@ -272,6 +265,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
   const hasSheet=!!sheet;
   const canvasVisible=hasSheet && !pitch && detail!=="welcome" && detail!=="gallery" && (mode==="map" || mode==="code");
   const showInspector=panel && canvasVisible;
+  useReaderPopover(showInspector,()=>setPanel(false));
   const floatingInspector=useInspectorPlacement(host,showInspector,canvasVisible && mode==="code",props.onSidePanelRequiredWidthChanged);
   useLayoutEffect(()=>{
     const element=host.current;
@@ -330,15 +324,15 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     const onOutside = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (menu && !moreMenu.current?.contains(target) && !moreButton.current?.contains(target)) {
+      if (menu && !target.closest('.mm-more-menu,[data-control-id="mindmap.toolbar.more"]') && !moreMenu.current?.contains(target) && !moreButton.current?.contains(target)) {
         setMenu(false);
       }
       if (detail === "insert" && !target.closest(".mm-insert,[data-mm-insert-trigger]")) {
         setDetail(null);
       }
     };
-    document.addEventListener("pointerdown", onOutside, true);
-    return () => document.removeEventListener("pointerdown", onOutside, true);
+    window.addEventListener("pointerdown", onOutside, true);
+    return () => window.removeEventListener("pointerdown", onOutside, true);
   }, [menu, detail]);
   useEffect(()=>{
     let valid=true;setLayoutError("");
@@ -457,8 +451,8 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     if(branch){
       const changed=new Set(selectedTopics.filter(n=>n.id!==sheet.root.id && (n.skeleton??null)!==value).map(n=>n.id));
       if(changed.size)edit(s=>{for(const {topic} of entries(s))if(changed.has(topic.id))topic.skeleton=value;});
-    }else if(value && (sheet.skeleton!==value || sheet.root.skeleton)){
-      edit(s=>{s.skeleton=value;s.root.skeleton=null;});
+    }else if(value && (sheet.skeleton!==value || sheet.root.skeleton || sheet.options.freePosition)){
+      edit(s=>{s.skeleton=value;s.root.skeleton=null;s.options.freePosition=false;clearHierarchyPositions(s);});
     }
   }
   function revealTarget(target:Destination,excerptOwner?:()=>boolean){
@@ -1639,6 +1633,10 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
       if(performRelationshipShortcut("r","dom"))e.preventDefault();
       return;
     }
+    const isUndo=mod&&!e.altKey&&!e.shiftKey&&(key==="z"||e.code==="KeyZ"),isRedo=mod&&!e.altKey&&((e.shiftKey&&(key==="z"||e.code==="KeyZ"))||(!isMacPlatform&&!e.shiftKey&&(key==="y"||e.code==="KeyY")));
+    if((isUndo||isRedo)&&!e.repeat&&!composing.current&&!detailHasDraft()&&!hasInputFocus()&&!annotations&&!host.current?.querySelector("dialog[open]")){
+      e.preventDefault();e.stopPropagation();if(isRedo?canRedo:canUndo)void undoRedo(isRedo).catch(reportHistoryError);return;
+    }
     if(el.closest("button")||mode==="tasks"||mode==="outline")return;
     if(mod&&!e.shiftKey&&!e.altKey&&key==="enter"){e.preventDefault();addParent();return;}
     if(mod&&!e.altKey&&((key==="l"&&!e.shiftKey)||(key==="r"&&e.shiftKey))){if(performRelationshipShortcut(key==="l"?"l":"r","dom"))e.preventDefault();}
@@ -1693,7 +1691,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
           aria-label={t("同级", "Sibling")}
           title={t("同级模式：拖入节点时与目标节点齐平（并同步全局并列摘录）", "Sibling mode: drop onto a node as its sibling")}
           aria-pressed={dropMode === "sibling"}
-          onClick={() => selectPlacementMode("sibling")}
+          onClick={e => selectPlacementMode("sibling", Boolean(e?.detail))}
         >
           <MapToolbarGlyph kind="topic" />
           <span>{t("同级", "Sibling")}</span>
@@ -1705,7 +1703,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
           aria-label={t("子主题", "Child")}
           title={t("子主题模式：拖入节点时成为目标节点的子节点（并同步全局子级摘录）", "Child mode: drop onto a node as its child")}
           aria-pressed={dropMode === "child"}
-          onClick={() => selectPlacementMode("child")}
+          onClick={e => selectPlacementMode("child", Boolean(e?.detail))}
         >
           <MapToolbarGlyph kind="subtopic" />
           <span>{t("子主题", "Child")}</span>
@@ -1727,34 +1725,34 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
           </button>
         )}
       </div>
-      <div className="mm-toolbar-history"><i className="mm-toolbar-divider" aria-hidden="true"/><button aria-label={t("撤销","Undo")} title={historyTitle(false)??t("撤销","Undo")} disabled={!canUndo} onClick={()=>void undoRedo(false).catch(reportHistoryError)}><MapToolbarGlyph kind="undo"/></button><button aria-label={t("重做","Redo")} title={historyTitle(true)??t("重做","Redo")} disabled={!canRedo} onClick={()=>void undoRedo(true).catch(reportHistoryError)}><MapToolbarGlyph kind="redo"/></button></div>
+      <div className="mm-toolbar-history"><i className="mm-toolbar-divider" aria-hidden="true"/><button aria-label={t("撤销","Undo")} title={historyTitle(false)??t("撤销","Undo")} disabled={!canUndo} onClick={clickCanvas(()=>void undoRedo(false).catch(reportHistoryError))}><MapToolbarGlyph kind="undo"/></button><button aria-label={t("重做","Redo")} title={historyTitle(true)??t("重做","Redo")} disabled={!canRedo} onClick={clickCanvas(()=>void undoRedo(true).catch(reportHistoryError))}><MapToolbarGlyph kind="redo"/></button></div>
       {mode==="map"&&<div className="mm-toolbar-annotations">
         <i className="mm-toolbar-divider" aria-hidden="true"/>
         <button aria-label={t("联系","Relationship")} title={t("联系","Relationship")} aria-pressed={!!pendingRelationship} disabled={!selected&&!pendingRelationship} onClick={startToolbarRelationship}><MapToolbarGlyph kind="relationship"/></button>
-        <button aria-label={t("概要","Summary")} title={t("概要","Summary")} disabled={!selected} onClick={()=>createToolbarAnnotation("summary")}><MapToolbarGlyph kind="summary"/></button>
-        <button aria-label={t("外框","Boundary")} title={t("外框","Boundary")} disabled={!selected} onClick={()=>createToolbarAnnotation("boundary")}><MapToolbarGlyph kind="boundary"/></button>
-        <button aria-label={t("标注","Callout")} title={t("标注","Callout")} disabled={!selected} onClick={()=>createToolbarAnnotation("callout")}><MapToolbarGlyph kind="callout"/></button>
+        <button aria-label={t("概要","Summary")} title={t("概要","Summary")} disabled={!selected} onClick={clickCanvas(()=>createToolbarAnnotation("summary"))}><MapToolbarGlyph kind="summary"/></button>
+        <button aria-label={t("外框","Boundary")} title={t("外框","Boundary")} disabled={!selected} onClick={clickCanvas(()=>createToolbarAnnotation("boundary"))}><MapToolbarGlyph kind="boundary"/></button>
+        <button aria-label={t("标注","Callout")} title={t("标注","Callout")} disabled={!selected} onClick={clickCanvas(()=>createToolbarAnnotation("callout"))}><MapToolbarGlyph kind="callout"/></button>
         <button data-mm-insert-trigger="true" aria-label={t("插入","Insert")} title={t("插入","Insert")} aria-expanded={detail==="insert"} onClick={()=>setDetail(detail==="insert"?null:"insert")}><MapToolbarGlyph kind="insert"/></button>
       </div>}<i className="mm-spacer"/>
-      {props.onSwapPanes&&<button aria-label={t("交换分栏","Swap panes")} onClick={props.onSwapPanes}><ArrowLeftRight size={15}/></button>}
-      {focusBranch&&<button onClick={()=>setFocusBranch(null)}>{t("退出聚焦","Exit focus")}</button>}
-      {zen&&<button onClick={()=>setZen(false)}>{t("退出禅模式","Exit Zen")}</button>}
-      <button ref={moreButton} data-study-graph-trigger={props.studySetId?"more":undefined} aria-label={t("更多","More")} aria-expanded={menu||!!studyPanel} onClick={()=>{
+      {props.onSwapPanes&&<button aria-label={t("交换分栏","Swap panes")} onClick={clickCanvas(()=>props.onSwapPanes?.())}><ArrowLeftRight size={15}/></button>}
+      {focusBranch&&<button onClick={clickCanvas(()=>setFocusBranch(null))}>{t("退出聚焦","Exit focus")}</button>}
+      {zen&&<button onClick={clickCanvas(()=>setZen(false))}>{t("退出禅模式","Exit Zen")}</button>}
+      <button ref={moreButton} data-control-id="mindmap.toolbar.more" data-study-graph-trigger={props.studySetId?"more":undefined} aria-label={t("更多","More")} aria-expanded={menu||!!studyPanel} onClick={()=>{
         if(studyPanel&&document.querySelector('[data-study-graph-panel][aria-busy="true"]'))return;
         setStudyPanel(null);setMenu(!menu);
       }}><CircleEllipsis size={15}/></button>
       <button aria-label={t("查找主题","Find topics")} onClick={()=>{if(search)closeSearch();else setSearch(true);}}><Search size={15}/></button>
       {(mode==="map"||mode==="code")&&<div className="mm-toolbar-markers"><button aria-label={t("图标与贴纸","Icons and stickers")} title={t("图标与贴纸","Icons and stickers")} aria-expanded={detail==="marker"} onClick={()=>setDetail(detail==="marker"?null:"marker")}><MapToolbarGlyph kind="sticker"/></button></div>}
-      <button aria-label={t("格式检查器","Format inspector")} aria-pressed={showInspector} onClick={()=>{
+      <button aria-label={t("格式检查器","Format inspector")} aria-pressed={showInspector} onClick={clickCanvas(()=>{
         if (!showInspector && (mode === "outline" || mode === "tasks")) {
           void setMode("map").then(ok => { if (ok) setPanel(true); });
           return;
         }
         setPanel(!showInspector);
-      }}><PanelRight size={15}/></button>
+      })}><PanelRight size={15}/></button>
     </header>
     <div className="mm-workspace-rule" aria-hidden="true"/>
-    {menu&&<><div className="mm-dismiss" onClick={()=>setMenu(false)}/><div ref={moreMenu} className="mm-menu mm-more-menu sp-popover">
+    {menu&&<div ref={moreMenu} className="mm-menu mm-more-menu sp-popover">
       <ReaderPopoverMenu
         minWidth={220}
         onClose={()=>setMenu(false)}
@@ -1830,7 +1828,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
           },
         ] as PopoverMenuSection[]}
       />
-    </div></>}
+    </div>}
     {search&&<div className="mm-searchbox"><div><Search size={14}/><input autoFocus placeholder={t("查找主题、笔记、标签","Find topics, notes, tags")} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(!e.nativeEvent.isComposing&&e.key==="Escape")closeSearch();}}/><button aria-label={t("关闭","Close")} onClick={closeSearch}><X size={14}/></button></div><section>{matches.map(r=><button key={r.topic.id} onClick={()=>{locate(r.topic.id);closeSearch();}}>{r.topic.title}</button>)}{!matches.length&&t("没有匹配主题","No matches")}</section></div>}
     {error&&<div className="mm-error" role="alert">{error}<button onClick={()=>setError("")}>{t("关闭","Dismiss")}</button></div>}
     <div className="mm-body">

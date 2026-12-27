@@ -1,0 +1,279 @@
+import "./AppContextMenu.css";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Check, ChevronRight } from "lucide-react";
+import type { NativeMenuSpec } from "../../api/nativeContextMenu";
+
+interface MenuRequest {
+  items: NativeMenuSpec[];
+  x: number;
+  y: number;
+  resolve: (result: { handled: true; selectedId: string | null }) => void;
+}
+
+const VIEWPORT_PAD = 8;
+
+let activeListener: ((req: MenuRequest | null) => void) | null = null;
+let currentRequest: MenuRequest | null = null;
+let lastPointer = { x: 24, y: 24 };
+let pointerTrackingInstalled = false;
+
+function ensurePointerTracking() {
+  if (pointerTrackingInstalled || typeof window === "undefined") return;
+  pointerTrackingInstalled = true;
+  const record = (event: MouseEvent | PointerEvent) => {
+    if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+      lastPointer = { x: event.clientX, y: event.clientY };
+    }
+  };
+  window.addEventListener("contextmenu", record, true);
+  window.addEventListener("pointerdown", record, true);
+  window.addEventListener("mousedown", record, true);
+}
+
+ensurePointerTracking();
+
+export function isAppContextMenuReady(): boolean {
+  return typeof document !== "undefined" && Boolean(activeListener);
+}
+
+export function openAppContextMenu(
+  items: NativeMenuSpec[],
+  at?: { x: number; y: number } | null,
+): Promise<{ handled: true; selectedId: string | null } | { handled: false }> {
+  if (!items.length || !activeListener) {
+    return Promise.resolve({ handled: false });
+  }
+  if (currentRequest) {
+    currentRequest.resolve({ handled: true, selectedId: null });
+    currentRequest = null;
+  }
+  return new Promise(resolve => {
+    const req: MenuRequest = {
+      items,
+      x: at && Number.isFinite(at.x) ? at.x : lastPointer.x,
+      y: at && Number.isFinite(at.y) ? at.y : lastPointer.y,
+      resolve,
+    };
+    currentRequest = req;
+    activeListener?.(req);
+  });
+}
+
+function clampMenuPosition(x: number, y: number, width: number, height: number) {
+  const maxLeft = Math.max(VIEWPORT_PAD, window.innerWidth - width - VIEWPORT_PAD);
+  const maxTop = Math.max(VIEWPORT_PAD, window.innerHeight - height - VIEWPORT_PAD);
+  const left = x + width <= window.innerWidth - VIEWPORT_PAD ? Math.max(VIEWPORT_PAD, x) : Math.max(VIEWPORT_PAD, Math.min(x - width, maxLeft));
+  const top = y + height <= window.innerHeight - VIEWPORT_PAD ? Math.max(VIEWPORT_PAD, y) : Math.max(VIEWPORT_PAD, Math.min(y - height, maxTop));
+  return { left, top };
+}
+
+function SubmenuPanel({
+  items,
+  anchorRect,
+  onSelect,
+}: {
+  items: NativeMenuSpec[];
+  anchorRect: DOMRect;
+  onSelect: (id: string) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: anchorRect.right + 2, top: anchorRect.top - 4 });
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const { width, height } = el.getBoundingClientRect();
+    const openRight = anchorRect.right + 2 + width <= window.innerWidth - VIEWPORT_PAD;
+    const left = openRight
+      ? anchorRect.right + 2
+      : Math.max(VIEWPORT_PAD, anchorRect.left - width - 2);
+    const top = Math.max(
+      VIEWPORT_PAD,
+      Math.min(anchorRect.top - 4, window.innerHeight - height - VIEWPORT_PAD),
+    );
+    setPos({ left, top });
+  }, [anchorRect, items]);
+
+  return (
+    <div
+      ref={ref}
+      className="ax-ctx-menu ax-ctx-submenu"
+      role="menu"
+      style={{ left: pos.left, top: pos.top }}
+      onPointerDown={e => e.stopPropagation()}
+    >
+      {items.map((entry, index) => {
+        if (entry.kind === "separator") return <hr key={`sep-${index}`} />;
+        if (entry.kind === "submenu") return null;
+        const enabled = entry.enabled !== false;
+        return (
+          <button
+            key={entry.id}
+            type="button"
+            role="menuitem"
+            disabled={!enabled}
+            className={entry.checked ? "is-checked" : undefined}
+            onClick={() => onSelect(entry.id)}
+          >
+            <span className="ax-ctx-check" aria-hidden="true">
+              {entry.checked ? <Check size={13} strokeWidth={2.3} /> : null}
+            </span>
+            <span className="ax-ctx-label">{entry.label}</span>
+            {entry.accelerator ? <kbd className="ax-ctx-accel">{entry.accelerator}</kbd> : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function AppContextMenuHost() {
+  const [request, setRequest] = useState<MenuRequest | null>(null);
+  const [pos, setPos] = useState({ left: VIEWPORT_PAD, top: VIEWPORT_PAD });
+  const [openSub, setOpenSub] = useState<{ index: number; rect: DOMRect } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    ensurePointerTracking();
+    activeListener = next => {
+      setOpenSub(null);
+      setRequest(next);
+    };
+    return () => {
+      if (activeListener) activeListener = null;
+      if (currentRequest) {
+        currentRequest.resolve({ handled: true, selectedId: null });
+        currentRequest = null;
+      }
+    };
+  }, []);
+
+  const finish = (selectedId: string | null) => {
+    const pending = currentRequest;
+    currentRequest = null;
+    setOpenSub(null);
+    setRequest(null);
+    pending?.resolve({ handled: true, selectedId });
+  };
+
+  useLayoutEffect(() => {
+    if (!request || !menuRef.current) return;
+    const { width, height } = menuRef.current.getBoundingClientRect();
+    setPos(clampMenuPosition(request.x, request.y, width, height));
+    menuRef.current.focus({ preventScroll: true });
+  }, [request]);
+
+  useEffect(() => {
+    if (!request) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && (menuRef.current?.contains(target) || (target instanceof Element && target.closest(".ax-ctx-submenu")))) {
+        return;
+      }
+      finish(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(null);
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)') ?? []);
+        if (!buttons.length) return;
+        event.preventDefault();
+        const currentIdx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        const nextIdx = currentIdx < 0 ? (delta > 0 ? 0 : buttons.length - 1) : (currentIdx + delta + buttons.length) % buttons.length;
+        buttons[nextIdx]?.focus();
+      }
+    };
+    const onDismiss = () => finish(null);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onDismiss);
+    window.addEventListener("resize", onDismiss);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onDismiss);
+      window.removeEventListener("resize", onDismiss);
+    };
+  }, [request]);
+
+  if (!request) return null;
+
+  const hasAnyCheck = request.items.some(item => item.kind === "item" && item.checked);
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className="ax-ctx-menu"
+      data-unified-context-menu="true"
+      role="menu"
+      tabIndex={-1}
+      style={{ left: pos.left, top: pos.top }}
+      onContextMenu={e => e.preventDefault()}
+    >
+      {request.items.map((entry, index) => {
+        if (entry.kind === "separator") return <hr key={`sep-${index}`} />;
+        if (entry.kind === "submenu") {
+          const enabled = entry.enabled !== false && entry.items.length > 0;
+          const isOpen = openSub?.index === index;
+          return (
+            <button
+              key={`sub-${index}-${entry.label}`}
+              type="button"
+              role="menuitem"
+              aria-haspopup="menu"
+              aria-expanded={isOpen}
+              disabled={!enabled}
+              className={isOpen ? "is-submenu-open" : undefined}
+              onMouseEnter={e => {
+                if (enabled) setOpenSub({ index, rect: e.currentTarget.getBoundingClientRect() });
+              }}
+              onClick={e => {
+                if (enabled) setOpenSub({ index, rect: e.currentTarget.getBoundingClientRect() });
+              }}
+            >
+              {hasAnyCheck ? <span className="ax-ctx-check" aria-hidden="true" /> : null}
+              <span className="ax-ctx-label">{entry.label}</span>
+              <ChevronRight size={13} className="ax-ctx-chevron" aria-hidden="true" />
+            </button>
+          );
+        }
+        const enabled = entry.enabled !== false;
+        const isDanger = /删除|移除|清空|delete|remove|trash/i.test(entry.label);
+        return (
+          <button
+            key={entry.id}
+            type="button"
+            role="menuitem"
+            disabled={!enabled}
+            className={(isDanger ? "is-danger " : "") + (entry.checked ? "is-checked" : "")}
+            onMouseEnter={() => setOpenSub(null)}
+            onClick={() => finish(entry.id)}
+          >
+            {hasAnyCheck ? (
+              <span className="ax-ctx-check" aria-hidden="true">
+                {entry.checked ? <Check size={13} strokeWidth={2.3} /> : null}
+              </span>
+            ) : null}
+            <span className="ax-ctx-label">{entry.label}</span>
+            {entry.accelerator ? <kbd className="ax-ctx-accel">{entry.accelerator}</kbd> : null}
+          </button>
+        );
+      })}
+      {openSub && request.items[openSub.index]?.kind === "submenu" ? (
+        <SubmenuPanel
+          items={(request.items[openSub.index] as Extract<NativeMenuSpec, { kind: "submenu" }>).items}
+          anchorRect={openSub.rect}
+          onSelect={id => finish(id)}
+        />
+      ) : null}
+    </div>,
+    document.body,
+  );
+}

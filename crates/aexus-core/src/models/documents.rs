@@ -49,6 +49,8 @@ pub struct TocItem {
     pub page_index: i32,
     #[serde(default)]
     pub level: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
     #[serde(default)]
     pub children: Vec<TocItem>,
 }

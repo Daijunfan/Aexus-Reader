@@ -14,7 +14,7 @@
 .ar-page-stack {min-height:100%;margin-inline:auto;overflow-anchor:none}
 .ar-mode-spread {display:flex;align-items:flex-start;gap:1px}
 .ar-mode-spread>.ar-reader-sheet{width:calc(50% - .5px)}
-.ar-reader-sheet {position:relative;margin-inline:auto;min-width:0;overflow:hidden}
+.ar-reader-sheet {position:relative;margin-inline:auto;min-width:0;overflow:hidden;background-clip:padding-box}
 .ar-mode-continuous>.ar-reader-sheet + .ar-reader-sheet{margin-top:6px}
 .ar-reader[data-reader-format="pdf"] .ar-reader-sheet:has(.ar-reader-page){box-shadow:var(--shadow-paper)}
 .ar-reader-scroll[data-space-pan] .ar-reader-page .ar-highlight{pointer-events:none!important}
@@ -27,7 +27,7 @@
 }
 .ar-pdf-continuous-spread>.ar-reader-sheet{width:100%;margin:0}
 .ar-pdf-continuous-spread>.ar-reader-sheet + .ar-reader-sheet{margin-top:0}
-.ar-reader-page {position:relative;isolation:isolate;background:var(--reader-paper-bg);color:var(--reader-paper-ink);width:100%;overflow:hidden;line-height:1}
+.ar-reader-page {position:relative;isolation:isolate;background:var(--reader-paper-bg);background-clip:padding-box;color:var(--reader-paper-ink);width:100%;overflow:hidden;line-height:1}
 .ar-reader-page>img{width:100%;height:auto;display:block;pointer-events:none;user-select:none}
 .ar-pdf-transition { position:absolute; inset:0; width:100%; height:100%; z-index:1; pointer-events:none; user-select:none; }
 .ar-reader-scroll[data-pdf-transition] .ar-page-stack { pointer-events:none; user-select:none; }
@@ -180,7 +180,7 @@
 .ar-nav-list small{margin-left:auto;color:var(--muted-text)}.ar-nav-list p{padding:4px;font-size:12px;color:var(--secondary-text)}
 .ar-nav-line,.ar-setting-row,.ar-pop-head,.ar-excerpt-actions,.ar-reader-pop form{display:flex;align-items:center;gap:6px}
 .ar-nav-line>:first-child,.ar-setting-row>span,.ar-pop-head>strong,.ar-reader-pop form input{flex:1;min-width:0}
-.ar-reader-pop {position:absolute;z-index:10;background:var(--floating-bar-bg);color:var(--primary-text);border:.5px solid var(--divider);box-shadow:var(--shadow-popover);border-radius:10px;display:flex;flex-direction:column;gap:7px;padding:10px;min-width:0;max-height:calc(100% - 48px);overflow:auto;box-sizing:border-box}
+.ar-reader-pop {position:absolute;z-index:10;background:var(--card-elevated);background-clip:padding-box;color:var(--primary-text);border:1px solid var(--card-border);box-shadow:var(--shadow-popover);border-radius:10px;display:flex;flex-direction:column;gap:7px;padding:10px;min-width:0;max-height:calc(100% - 48px);overflow:auto;box-sizing:border-box}
 .ar-reader-pop label{display:flex;align-items:center;gap:8px;justify-content:space-between}
 .ar-reader-pop label.ar-setting-check{justify-content:flex-start;cursor:pointer;padding:4px 6px;border-radius:5px}
 .ar-reader-pop label.ar-setting-check:hover{background:var(--hover-fill)}
@@ -284,9 +284,10 @@
   min-width: 0;
   overflow: hidden;
   box-sizing: border-box;
-  border: .5px solid var(--divider);
+  border: 1px solid color-mix(in srgb, var(--divider) 85%, transparent);
   border-radius: 3px;
   background: var(--reader-paper-bg);
+  background-clip: padding-box;
   color: var(--muted-text);
 }
 .ar-reader-footer .ar-thumb-image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
@@ -338,9 +339,10 @@
   padding: 8px;
   transform: translate(-50%, -50%);
   pointer-events: none;
-  border: .5px solid var(--divider);
+  border: 1px solid color-mix(in srgb, var(--divider) 85%, transparent);
   border-radius: 7px;
   background: var(--card-elevated);
+  background-clip: padding-box;
   box-shadow: 0 2px 6px rgb(0 0 0 / 16%);
   text-align: center;
 }
@@ -483,7 +485,7 @@
 .ar-reader .ar-edge-turn {
   display:grid;place-items:center;
   position:absolute;top:50%;transform:translateY(-50%);z-index:5;width:26px;height:44px;
-  padding:0;border-radius:12px;color:var(--secondary-text);background:var(--card-bg);
+  padding:0;border-radius:12px;color:var(--secondary-text);background:var(--card-bg);background-clip:padding-box;
   box-shadow:0 1px 5px #0002;opacity:.25;transition:opacity .16s;
 }
 .ar-edge-turn-prev{left:16px}

@@ -49,11 +49,20 @@ pub fn is_supported_open_file(path: &Path) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "pdf" | "epub" | "md" | "markdown" | "png" | "jpg" | "jpeg" | "webp" | "mp3" | "mp4" | "m4a" | "wav" | "mov" | "webm"
+        "pdf" | "epub" | "md" | "markdown" | "txt" | "png" | "jpg" | "jpeg" | "webp" | "mp3" | "mp4" | "m4a" | "wav" | "mov" | "webm"
     )
 }
 
-#[cfg_attr(not(any(target_os = "macos", target_os = "ios", target_os = "android")), allow(dead_code))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "ios", target_os = "android"))]
+pub fn focus_main_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "ios", target_os = "android"))]
 pub fn enqueue_and_emit<R: Runtime>(app: &AppHandle<R>, paths: Vec<PathBuf>) {
     let Some(queue) = app.try_state::<OpenFileQueue>() else {
         return;
@@ -62,11 +71,7 @@ pub fn enqueue_and_emit<R: Runtime>(app: &AppHandle<R>, paths: Vec<PathBuf>) {
         return;
     }
     let _ = app.emit("aexus://open-external-files", ());
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    focus_main_window(app);
 }
 
 fn find_or_import_external_document(db: &AexusDatabase, path: &Path) -> anyhow::Result<AexusDocument> {
@@ -124,6 +129,8 @@ mod tests {
         assert!(is_supported_open_file(Path::new("/tmp/book.epub")));
         assert!(is_supported_open_file(Path::new("/tmp/paper.PDF")));
         assert!(is_supported_open_file(Path::new("/tmp/notes.md")));
+        assert!(is_supported_open_file(Path::new("/tmp/readme.txt")));
+        assert!(is_supported_open_file(Path::new("/tmp/README.TXT")));
         assert!(!is_supported_open_file(Path::new("/tmp/archive.zip")));
         assert!(!is_supported_open_file(Path::new(
             "/tmp/aexus-reader-drag/session/book.pdf"
@@ -139,6 +146,20 @@ mod tests {
 
         let first = find_or_import_external_document(&db, &md_path).unwrap();
         let second = find_or_import_external_document(&db, &md_path).unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(db.list_documents(false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn find_or_import_external_document_imports_and_deduplicates_txt() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = AexusDatabase::open(temp.path().join("reader.sqlite")).unwrap();
+        let txt_path = temp.path().join("PlainNotes.txt");
+        std::fs::write(&txt_path, "Plain text line 1\nLine 2.").unwrap();
+
+        let first = find_or_import_external_document(&db, &txt_path).unwrap();
+        assert_eq!(first.format, aexus_core::models::DocumentFormat::Markdown);
+        let second = find_or_import_external_document(&db, &txt_path).unwrap();
         assert_eq!(first.id, second.id);
         assert_eq!(db.list_documents(false).unwrap().len(), 1);
     }

@@ -337,8 +337,8 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
     <header data-tauri-drag-region>
       {sidebarCollapsed && onExpandSidebar && <button className="ab-icon" data-control-id="reader.library.expandSidebarButton" aria-controls="library-sidebar" aria-expanded={false} aria-label={t("展开侧栏","Show sidebar")} disabled={busy||needsReload} onClick={onExpandSidebar}><LibraryGlyph name="sidebar" size={18.5}/></button>}
       <button className="ab-icon" title={t("返回资料库","Back to library")} disabled={busy||needsReload} onClick={goBack}><ChevronLeft size={16}/></button>
-      <strong>{t("备份与恢复","Backup and restore")}</strong>
-      <span>·</span><span title={dbPath}>{t("当前文库 · ","Current library · ")+library}</span>
+      <strong data-tauri-drag-region>{t("备份与恢复","Backup and restore")}</strong>
+      <span data-tauri-drag-region>·</span><span data-tauri-drag-region title={dbPath}>{t("当前文库 · ","Current library · ")+library}</span>
       <button className="ab-icon" title={t("显示当前文库位置","Show library in file manager")} disabled={busy||needsReload} onClick={()=>void run(backup.reveal)}><Folder size={13}/></button>
       {busy && <progress aria-label={t("处理中","Working")}/>}
     </header>

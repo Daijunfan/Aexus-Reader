@@ -202,6 +202,23 @@ export function useSpacePanTurn(input: PagingStepInput, turn: Turn, go: (page:nu
   return { spacePan, keyUp, pageKey, cancel };
 }
 
+function decodeTocFragment(raw?: string) {
+  if (!raw) return undefined;
+  let decoded = raw;
+  try { decoded = decodeURIComponent(raw); } catch { decoded = raw; }
+  decoded = decoded.replace(/^#/, "");
+  return decoded || undefined;
+}
+
+export function findEpubTocItem(outline: TocItem[], page: number, fragment?: string): string | undefined {
+  const want = decodeTocFragment(fragment);
+  if (!want) return undefined;
+  for (const row of flattenReaderToc(outline)) {
+    if (row.item.pageIndex === page && decodeTocFragment(row.item.anchor) === want) return row.item.id;
+  }
+  return undefined;
+}
+
 export function useReadingProgress(port: Port, input: PagingStepInput, outline?: TocItem[], layout?: string) {
   const {mode, format, page} = input;
   const reflow = format === "epub" || format === "markdown";
@@ -223,7 +240,7 @@ export function useReadingProgress(port: Port, input: PagingStepInput, outline?:
         if (sheet) size.observe(sheet);
       }
       const view = epubViewport(host);
-      if (outline?.length) {
+      if (outline?.length && format === "markdown") {
         if (!event) {
           const rows = flattenReaderToc(outline);
           const origin = host.getBoundingClientRect().top - host.scrollTop;
@@ -239,6 +256,48 @@ export function useReadingProgress(port: Port, input: PagingStepInput, outline?:
           else high = mid;
         }
         setHeadingID(headings[low - 1]?.id);
+      } else if (outline?.length && format === "epub") {
+        const pageRows = flattenReaderToc(outline).filter(row => row.item.pageIndex === page);
+        if (!pageRows.some(row => Boolean(row.item.anchor))) {
+          setHeadingID(undefined);
+        } else {
+          const rootItem = pageRows.find(row => !row.item.anchor)?.item ?? pageRows[0]?.item;
+          const article = active?.querySelector<HTMLElement>(".ar-reader-article");
+          let resolved = rootItem?.id;
+          if (article) {
+            const hostRect = host.getBoundingClientRect();
+            const sheetRect = active?.getBoundingClientRect();
+            if (view.axis === "x") {
+              if (host.scrollLeft > 1 && view.stride > 0) {
+                for (const row of pageRows) {
+                  const frag = decodeTocFragment(row.item.anchor);
+                  if (!frag) continue;
+                  const el = article.querySelector<HTMLElement>("#" + CSS.escape("reader-anchor-" + frag));
+                  if (!el) continue;
+                  const x = el.getBoundingClientRect().left - hostRect.left + host.scrollLeft;
+                  if (Math.floor(x / view.stride) <= view.step) resolved = row.item.id;
+                }
+              }
+            } else {
+              const continuous = mode === "continuous" && sheetRect;
+              const offset = continuous ? hostRect.top - sheetRect.top : host.scrollTop;
+              if (offset > 1) {
+                const edge = offset + 2;
+                for (const row of pageRows) {
+                  const frag = decodeTocFragment(row.item.anchor);
+                  if (!frag) continue;
+                  const el = article.querySelector<HTMLElement>("#" + CSS.escape("reader-anchor-" + frag));
+                  if (!el) continue;
+                  const top = continuous
+                    ? el.getBoundingClientRect().top - sheetRect.top
+                    : el.getBoundingClientRect().top - hostRect.top + host.scrollTop;
+                  if (top <= edge) resolved = row.item.id;
+                }
+              }
+            }
+          }
+          setHeadingID(resolved);
+        }
       }
       const continuous = format === "epub" && mode === "continuous" && active;
       const top = continuous ? host.getBoundingClientRect().top - continuous.getBoundingClientRect().top : host.scrollTop;
@@ -254,7 +313,7 @@ export function useReadingProgress(port: Port, input: PagingStepInput, outline?:
     measure();
     size.observe(host);
     const changes = new MutationObserver(() => measure());
-    changes.observe(host,{childList:true,subtree:true,attributes:true,attributeFilter:["data-epub-leaves"]});
+    changes.observe(host,{childList:true,subtree:true,attributes:true,attributeFilter:["data-epub-leaves","data-epub-stride"]});
     host.addEventListener("scroll",measure,{passive:true});
     return () => { size.disconnect(); changes.disconnect(); host.removeEventListener("scroll",measure); };
   },[port,mode,page,format,reflow,outline,layout]);

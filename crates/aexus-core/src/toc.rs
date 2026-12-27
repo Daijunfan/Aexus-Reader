@@ -53,6 +53,8 @@ struct StoredTocItem {
     title: String,
     page_index: i32,
     level: i32,
+    #[serde(default)]
+    anchor: Option<String>,
     children: Vec<StoredTocItem>,
 }
 
@@ -60,6 +62,7 @@ impl StoredTocItem {
     fn into_item(self) -> TocItem {
         TocItem {
             id: self.id, title: self.title, page_index: self.page_index, level: self.level,
+            anchor: self.anchor,
             children: self.children.into_iter().map(Self::into_item).collect(),
         }
     }

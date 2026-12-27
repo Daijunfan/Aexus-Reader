@@ -1,11 +1,12 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { ChevronRight, FileText, LocateFixed, MoreHorizontal, Plus, Search } from "lucide-react";
+import { ChevronRight, FileText, Image as ImageIcon, LocateFixed, MoreHorizontal, Plus, Search } from "lucide-react";
 import { confirmAction } from "../../api/confirmAction";
 import { HIGHLIGHT_PALETTE, type Sheet, type Topic, type TaskInfo } from "../../types/aexus";
 import { useNativeClipboardActions, type NativeClipboardCommand, type NativeClipboardOwner } from "./useNativeClipboardActions";
 import { useAexusStore } from "../../store/useAexusStore";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import { rawDetail, detailKey } from "../study/StudyCardModel";
+import { isGraphicExcerptFallback, topicDisplayLabel } from "./topicDisplayLabel";
 import { OutlinePanelButton, OutlineStudyPanels, useOutlineStudy, type OutlineEntry } from "./OutlineStudyPanels";
 import { StandaloneOwnerContext } from "../../store/standaloneOwner";
 import { hasInputFocus, hasModalFocus } from "../../store/desktopCommands";
@@ -65,7 +66,8 @@ function treeAction(sheet:Sheet,id:string,action:OutlineAction,title:string):str
 
 export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwner,deleteRef,onSelect,onRename,onAddChild,onToggleCollapse,onEdit,onShowMap,onJumpSource,studySetId,allSheets,focusId,onEditAll,onSelectMany,onNavigateSheet,displaySheet,onHiddenEdit}:OutlineProps) {
   const scope=useContext(StandaloneOwnerContext);
-  const platform=useAexusStore(s=>s.platform);
+  const platform=useAexusStore(s=>s.platform), documents=useAexusStore(s=>s.documents);
+  const docTitles=useMemo(()=>new Map(documents.map(d=>[d.id,d.title])),[documents]);
   const t=useText(), rows=useMemo(()=>entries(sheet),[sheet]);
   const [query,setQuery]=useState(""), [editing,setEditing]=useState(""), [initialTitle,setInitialTitle]=useState("");
   const [details,setDetails]=useState<string|null>(null), [notes,setNotes]=useState(""), [labels,setLabels]=useState("");
@@ -195,6 +197,8 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
     }});
   };
   const showText=(value:string)=>recall?value.replace(/\{\{c\d+::([^}]+)\}\}/gi,(_whole,inside:string)=>"["+((inside.split("::")[1])||"…")+"]"):value;
+  const isGraphicFallback=isGraphicExcerptFallback;
+  const topicLabel=(topic:Topic)=>topicDisplayLabel(topic,docTitles,t,showText);
   const selectionVisible=filtered.some(item=>item.topic.id===selectedTopicId);
   const menuRow = rows.find(row=>row.topic.id===menu?.id);
   function showRow(id:string,origin?:"recorded"|"projection"|"move") {
@@ -532,7 +536,8 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
               run(topic.id,e.shiftKey?"outdent":"indent");
             }else run(topic.id,"after");
           }}/>:<div className="mm-tree-line">
-            <strong>{showText(topic.title)||t("未命名","Untitled")}</strong>
+            {isGraphicFallback(topic)&&<ImageIcon size={13} aria-hidden="true" style={{color:"var(--secondary-text)",flexShrink:0}}/>}
+            <strong>{topicLabel(topic)}</strong>
             {term&&!row.ancestorOnly&&<Search size={13}/>}
             {topic.notes&&<button aria-label={t("展开或收起内联笔记","Toggle inline notes")} aria-expanded={expandedNote===topic.id} onClick={()=>setExpandedNote(id=>id===topic.id?null:topic.id)}><FileText size={13}/></button>}
             {topic.labels.map((label,i)=><span key={i}>{label}</span>)}
@@ -544,7 +549,7 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
       </div>;})}
       {projected.filter(row=>row.sheetId!==sheet.id).map(row=><button key={row.key} type="button" className="os-external" role="treeitem" aria-level={row.depth+1}
         aria-selected={markedSet.has(row.key)} data-sheet-id={row.sheetId} data-topic-id={row.topic.id} style={{paddingInlineStart:8+Math.min(row.depth,20)*19}}
-        onClick={e=>pickRow(e,row)}>{showText(row.topic.title)}<small>{allSheets?.find(s=>s.id===row.sheetId)?.title}</small></button>)}
+        onClick={e=>pickRow(e,row)}>{isGraphicFallback(row.topic)&&<ImageIcon size={13} aria-hidden="true" style={{color:"var(--secondary-text)",flexShrink:0}}/>}{topicLabel(row.topic)}<small>{allSheets?.find(s=>s.id===row.sheetId)?.title}</small></button>)}
       {!projected.length&&<p className="mm-empty">{t("未找到匹配的主题","No matching topics")}</p>}
     </div><footer className="mm-foot">{term&&<span>{projected.filter(r=>!r.ancestorOnly).length} {t("项匹配","matches")}</span>}
       <span>{platform==="macos"
@@ -569,7 +574,7 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
       e.preventDefault();const restore=details;onEdit(s=>{const item=entries(s).find(row=>row.topic.id===details);if(item){item.topic.notes=notes;item.topic.labels=[...new Set(labels.split(/[,，、\n]/).map(x=>x.trim()).filter(Boolean))];}});setDetails(null);focused.current.get(restore)?.focus({preventScroll:true});
     }}><label>{t("备注","Notes")}<textarea autoFocus rows={6} value={notes} onChange={e=>setNotes(e.target.value)}/></label>
       <label>{t("标签","Labels")}<input value={labels} onChange={e=>setLabels(e.target.value)}/></label>
-      <div><button type="button" onClick={()=>{const restore=details;setDetails(null);if(restore)focused.current.get(restore)?.focus({preventScroll:true});}}>{t("取消","Cancel")}</button><button type="submit">{t("保存","Save")}</button></div></form>}
+      <div><button type="button" onClick={()=>{const restore=details;setDetails(null);if(restore)focused.current.get(restore)?.focus({preventScroll:true});}}>{t("取消","Cancel")}</button><button type="submit" className="mm-primary">{t("保存","Save")}</button></div></form>}
   </div>;
 }
 
@@ -749,7 +754,7 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
         requestAnimationFrame(()=>onShowMap(targetId));
       }}>{t("在图中显示","Show on map")}</button>}
         {onEdit&&rows.some(r=>r.topic.id===editId&&r.topic.task)&&<button type="button" onClick={()=>{apply(editId,null);closeTaskPop();}}>{t("移除任务","Remove task")}</button>}
-        <button type="button" onClick={closeTaskPop}>{t("取消","Cancel")}</button><button type="submit">{t("保存","Save")}</button></div>
+        <button type="button" onClick={closeTaskPop}>{t("取消","Cancel")}</button><button type="submit" className="mm-primary">{t("保存","Save")}</button></div>
     </form>;})()}
   </div>;
 }

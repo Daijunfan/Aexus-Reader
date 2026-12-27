@@ -18,7 +18,7 @@ import { finishPresentation } from "../../store/presentationAck";
 import type { PresentationRequest } from "../../types/presentation";
 import { HIGHLIGHT_PALETTE, type Flashcard, type ReviewLog } from "../../types/aexus";
 import { isDarkTheme } from "../../types/themePresets";
-import { RichText, splitClozes, cardClozes, useResource, type ClozePart } from "./ReviewContent";
+import { RichMarkdown, RichText, splitClozes, cardClozes, useResource, type ClozePart } from "./ReviewContent";
 import { ReviewRetentionSelect } from "../common/ReviewRetentionSelect";
 import { answerText, clozeHeading, frontPrompt, suppressFrontOnBack } from "./ReviewPrompt";
 import { averageRecall, Editor, Panel, Scratch, Stats } from "./ReviewPanels";
@@ -1013,7 +1013,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       stage.current?.focus({preventScroll:true});
   }} data-review-unsaved={hasUnsavedForm ? "true" : undefined} data-headless={useAexusStore.getState().headlessHost ? "true" : undefined} data-can-undo-rating={!alternative && !cram && undo.length > 0 && !working && !pane && !scratchOpen && !addingNote} data-review-deck-id={studyId??""} data-review-read={stamp} data-review-state={JSON.stringify(actualReview)}>
     <header className="rv-chrome" tabIndex={-1}><div className="rv-titlebar" data-tauri-drag-region>{alternative?t("复习工作区","Review workspace"):opt.rating!==0&&logsLoading?t("正在读取复习日志…","Loading review history…"):emptyFilter?t("没有符合筛选的卡片","No matching cards"):completed?completedTitleCount:t("复习","Review")+" · "+currentIndex+" / "+sessionTotal}</div>
-      <div className="rv-tools" data-tauri-drag-region><div><button className="rv-back" title={t("返回复习主库","Back to review library")} onClick={leaveToLibrary}><ReviewToolbarGlyph kind="back"/>{t("复习","Review")}</button>
+      <div className="rv-tools" data-tauri-drag-region><div data-tauri-drag-region><button className="rv-back" title={t("返回复习主库","Back to review library")} onClick={leaveToLibrary}><ReviewToolbarGlyph kind="back"/>{t("复习","Review")}</button>
       {alternative?<button onClick={()=>guardUnsaved(()=>{patch({tab:"dueStage"});setPane(null);})}>{t("继续复习","Continue review")}</button>:<button className="rv-queue-trigger" title={t("复习队列","Review queue")} aria-pressed={queueOpen} onClick={() => { if (!queueOpen) setContextOpen(false); setQueueOpen(!queueOpen); }}><ReviewToolbarGlyph kind="queue"/></button>}
       {branch && <button type="button" className="rv-branch" title={branch.title} disabled={working}
         aria-label={t("取消分支筛选","Clear branch filter")} onClick={()=>changeBranch(null)}>
@@ -1021,7 +1021,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       </button>}
       </div>
       <button className="rv-deck" disabled={working} aria-haspopup="dialog" aria-expanded={pane==="deck"} onClick={() => togglePane("deck")}><MiddleEllipsis text={title}/><StudyCardGlyph kind="chevronDown" size={9} lineWidth={1.45}/></button>
-      <div className="rv-actions">
+      <div className="rv-actions" data-tauri-drag-region>
         {!alternative && !cram && undo.length > 0 && <button disabled={working} title={t("撤销评分","Undo rating") + (platform === "macos" ? " (⌘Z)" : " (Ctrl+Z)")} onClick={undoRating}><ReviewToolbarGlyph kind="undo"/></button>}
         {!alternative && <>
         {speech.supported && <span className="rv-speech" role="group" aria-label={t("朗读控制","Speech controls")}>
@@ -1135,7 +1135,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
           style={hasCloze ? clozeColors(card.colorIndex, dark) : undefined}>{hasCloze ?
           <ReviewClozeFlow tokens={tokens} activeGroup={activeGroup} groupOnly={revealMode==="group"}
             shown={shown} nextIndex={nextBlank?.index} working={working} t={t} toggle={toggleBlank}/>
-          : <RichText text={prompt}/>}</div>}
+          : <RichMarkdown text={prompt}/>}</div>}
         {(() => {
           if (!image) return null;
           // Match Swift ReviewStudioCardStage.swift:1200 & ReviewStudioView.swift:496:
@@ -1148,9 +1148,9 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
             {!revealed && <button type="button" className="rv-image-reveal-pill" onClick={e => { e.stopPropagation(); setRevealedImage(card.id); }}><ReaderGlyph kind="recallMask" size={13}/>{t("点击显示图片摘录","Reveal image")}</button>}
           </div>;
         })()}
-        {flipped && answer && <div className={"rv-answer"+(hideFront?" rv-answer-only":"")}><RichText text={answer}/></div>}
+        {flipped && answer && <div className={"rv-answer"+(hideFront?" rv-answer-only":"")}><RichMarkdown text={answer}/></div>}
         {flipped && sourceComments?.data?.map(c=><div key={c.id} className="rv-node-comment">
-          <RichText text={c.kind==="latex"?"$"+c.content+"$":c.content}/>
+          <RichMarkdown text={c.kind==="latex"?"$$"+c.content+"$$":c.content}/>
         </div>)}
         {flipped && notes[card.id]?.length > 0 && <section className="rv-comments">
           <header><ReaderGlyph kind="comment" size={12}/>{t("本轮批注","Session comments")}

@@ -188,3 +188,27 @@ export async function scrollEpubView(port:HTMLElement,index:number,animate=false
     if (spreadTurns.get(port)?.outgoing === outgoing) cancelEpubSpreadTurn(port);
   }
 }
+
+export function scrollToEpubAnchor(port: HTMLElement, page: number, frag: string, spread: boolean, onDone: () => void) {
+  const tryScroll = () => {
+    const article = port.querySelector<HTMLElement>('[data-reader-sheet="' + page + '"] .ar-reader-article');
+    if (!article) return false;
+    const target = article.querySelector<HTMLElement>("#" + CSS.escape("reader-anchor-" + frag));
+    if (!target) { onDone(); return true; }
+    if (spread) {
+      const flow = article.closest<HTMLElement>(".ar-epub-flow");
+      if (!flow || !(Number(flow.dataset.epubLeaves) > 0) || !(Number(flow.dataset.epubStride) > 0)) return false;
+      const view = epubViewport(port);
+      const x = target.getBoundingClientRect().left - port.getBoundingClientRect().left + port.scrollLeft;
+      void scrollEpubView(port, Math.max(0, Math.floor(x / Math.max(1, view.stride))));
+    } else {
+      target.scrollIntoView({ block: "start", inline: "nearest" });
+    }
+    onDone();
+    return true;
+  };
+  if (tryScroll()) return;
+  const observer = new MutationObserver(() => { if (tryScroll()) observer.disconnect(); });
+  observer.observe(port, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-epub-leaves", "data-epub-stride"] });
+  return () => observer.disconnect();
+}

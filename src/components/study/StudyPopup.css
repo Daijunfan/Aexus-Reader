@@ -8,7 +8,8 @@
   overflow: auto;
   color: var(--primary-text);
   background: var(--card-elevated);
-  border: .5px solid var(--card-border);
+  background-clip: padding-box;
+  border: 1px solid color-mix(in srgb, var(--card-border) 75%, transparent);
   border-radius: 10px;
   box-shadow: var(--shadow-popover);
   padding: 6px;

@@ -4,6 +4,9 @@ import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
 import type { AexusDocument, Sheet, TocItem } from "../../types/aexus";
 import { ReaderGlyph } from "../common/ReaderGlyph";
+import { entries } from "../mindmap/workbookEditing";
+import { topicDisplayLabel } from "../mindmap/topicDisplayLabel";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import {
   collectImportedTocKeys,
   normalizeTocTree,
@@ -142,15 +145,31 @@ export function TocToMindMapDialog({
   });
   const [autoCollapseDeep, setAutoCollapseDeep] = useState<boolean>(true);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const ime = useDialogImeGuard(() => { if (!submitting) onClose(); });
 
   const importedKeys = useMemo(
     () => (doc ? collectImportedTocKeys(activeSheet, doc.id) : new Set<string>()),
-    [activeSheet, doc],
+    [activeSheet, doc?.id],
   );
+  const loadContextRef = useRef({
+    doc,
+    importedKeys,
+    eligibleCount: eligibleDocs.length,
+    sheetHasContent,
+    studyTitle,
+  });
+  loadContextRef.current = {
+    doc,
+    importedKeys,
+    eligibleCount: eligibleDocs.length,
+    sheetHasContent,
+    studyTitle,
+  };
 
-  // Load effective TOC whenever the chosen document changes.
+  // Load effective TOC strictly when the chosen document ID changes so background activeSheet updates never reset selections.
   useEffect(() => {
-    if (!doc) {
+    const currentDoc = loadContextRef.current.doc;
+    if (!currentDoc) {
       setRawTree([]);
       return;
     }
@@ -159,13 +178,14 @@ export function TocToMindMapDialog({
     setLoadError("");
     setSubmitError("");
     void api
-      .getEffectiveToc(doc.id)
+      .getEffectiveToc(currentDoc.id)
       .then(items => {
         if (!alive) return;
+        const ctx = loadContextRef.current;
         const normalized = normalizeTocTree(items);
         const metrics = measureTree(normalized);
         const initialLimit = metrics.total > 60 && metrics.maxDepth >= 1 ? 1 : null;
-        const flat = flattenTree(normalized, importedKeys, initialLimit);
+        const flat = flattenTree(normalized, ctx.importedKeys, initialLimit);
         const freshIds = new Set(flat.filter(n => !n.alreadyImported).map(n => n.item.id));
         // If everything was already imported, keep nothing pre-checked so user explicitly chooses.
         setRawTree(normalized);
@@ -174,9 +194,9 @@ export function TocToMindMapDialog({
         setCollapsed(new Set(flat.filter(n => n.depth >= 1 && n.descendantIds.length > 0).map(n => n.item.id)));
         setAutoCollapseDeep(freshIds.size > 24);
         setWrapWithBookTitle(
-          eligibleDocs.length > 1 ||
-            sheetHasContent ||
-            doc.title.trim().toLowerCase() !== studyTitle.trim().toLowerCase(),
+          ctx.eligibleCount > 1 ||
+            ctx.sheetHasContent ||
+            currentDoc.title.trim().toLowerCase() !== ctx.studyTitle.trim().toLowerCase(),
         );
       })
       .catch(err => {
@@ -190,7 +210,7 @@ export function TocToMindMapDialog({
     return () => {
       alive = false;
     };
-  }, [doc, eligibleDocs.length, importedKeys, sheetHasContent, studyTitle]);
+  }, [doc?.id]);
 
   const metrics = useMemo(() => measureTree(rawTree), [rawTree]);
   const flatNodes = useMemo(
@@ -308,21 +328,53 @@ export function TocToMindMapDialog({
     }
   };
 
+  const keyActionsRef = useRef({ onClose, handleSubmit, submitting, selectedCount, ime });
+  keyActionsRef.current = { onClose, handleSubmit, submitting, selectedCount, ime };
+
   useEffect(() => {
+    const host = dialogRef.current;
+    const opener = document.activeElement;
+    host?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !submitting) {
+      const state = keyActionsRef.current;
+      if (state.ime.isImeActive(event)) return;
+      if (event.key === "Escape") {
+        if (!state.submitting) {
+          event.preventDefault();
+          event.stopPropagation();
+          state.onClose();
+        }
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !state.submitting && state.selectedCount > 0) {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
-      } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !submitting && selectedCount > 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        void handleSubmit();
+        void state.handleSubmit();
+        return;
+      }
+      if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey && host) {
+        const controls = Array.from(host.querySelectorAll<HTMLElement>(
+          'button,input,select,textarea,a[href],[tabindex]',
+        )).filter(el => !el.matches(':disabled,[type="hidden"],[tabindex="-1"]') && el.getClientRects().length > 0);
+        const first = controls[0];
+        const last = controls.at(-1);
+        const active = document.activeElement;
+        if (!controls.length) {
+          event.preventDefault();
+          return;
+        }
+        if (first && last && (!host.contains(active) || (event.shiftKey && active === first) || (!event.shiftKey && active === last))) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, []);
 
   const allExpanded = collapsed.size === 0;
   const toggleExpandAll = () => {
@@ -343,11 +395,14 @@ export function TocToMindMapDialog({
     >
       <div
         ref={dialogRef}
+        tabIndex={-1}
         className="toc-map-dialog"
         role="dialog"
         aria-modal="true"
         aria-label={t("目录一键生成思维导图", "Generate Mind Map from Table of Contents")}
         data-control-id="study.tocToMindMap.dialog"
+        onCompositionStartCapture={ime.onCompositionStart}
+        onCompositionEndCapture={ime.onCompositionEnd}
       >
         <header className="toc-map-header">
           <div className="toc-map-title-group">
@@ -559,28 +614,36 @@ export function TocToMindMapDialog({
                   <span>{t("折叠 1 级以下子章节（画布更清爽）", "Auto-fold subchapters for a clean map")}</span>
                 </label>
               )}
-              {hasNonRootSelected && selectedTopic && (
+              {hasNonRootSelected && selectedTopic && (() => {
+                const fullTopic = activeSheet ? entries(activeSheet).find(r => r.topic.id === selectedTopic.id)?.topic ?? null : null;
+                const selectedLabel = fullTopic
+                  ? topicDisplayLabel(fullTopic, documents, t)
+                  : selectedTopic.title.trim() || t("当前选中主题", "Selected topic");
+                return (
                 <div className="toc-map-target-toggle" role="group" aria-label={t("挂载位置", "Insert location")}>
                   <button
                     type="button"
                     className={targetRoot === "selected" ? "active" : ""}
+                    aria-pressed={targetRoot === "selected"}
                     onClick={() => setTargetRoot("selected")}
-                    title={selectedTopic.title}
+                    title={selectedLabel}
                   >
                     {t("挂到「", "Under “")}
-                    {selectedTopic.title.slice(0, 10)}
-                    {selectedTopic.title.length > 10 ? "…" : ""}
+                    {selectedLabel.slice(0, 10)}
+                    {selectedLabel.length > 10 ? "…" : ""}
                     {t("」下", "”")}
                   </button>
                   <button
                     type="button"
                     className={targetRoot === "sheetRoot" ? "active" : ""}
+                    aria-pressed={targetRoot === "sheetRoot"}
                     onClick={() => setTargetRoot("sheetRoot")}
                   >
                     {t("挂到画布根节点", "Under map root")}
                   </button>
                 </div>
-              )}
+                );
+              })()}
             </div>
           </>
         )}

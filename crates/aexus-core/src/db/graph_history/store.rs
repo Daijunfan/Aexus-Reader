@@ -136,22 +136,37 @@ pub(super) fn restored(
 }
 
 /// Rebase only an exactly matching stored workbook endpoint, including its view and revision.
-pub(super) fn rebase_workbook(
-    conn: &Connection, scope: &StudyHistoryScope, key: &str, old: &str, actual: &str,
+pub(super) fn rebase_row(
+    conn: &Connection, scope: &StudyHistoryScope, table: &str, key: &str, old: &str, actual: &str,
 ) -> Result<()> {
+    ensure!(
+        table == super::WORKBOOK_TABLE || table == "pdf_extended_notes",
+        StudyHistoryError::ScopeMismatch
+    );
     let owner = study(conn, scope)?;
-    let identity: serde_json::Value = serde_json::from_str(key)?;
-    ensure!(identity["study_set_id"].as_str() == Some(owner.as_str()), StudyHistoryError::ScopeMismatch);
+    if table == super::WORKBOOK_TABLE {
+        let identity: serde_json::Value = serde_json::from_str(key)?;
+        ensure!(identity["study_set_id"].as_str() == Some(owner.as_str()), StudyHistoryError::ScopeMismatch);
+    } else {
+        let row: serde_json::Value = serde_json::from_str(actual)?;
+        ensure!(row["study_set_id"].as_str() == Some(owner.as_str()), StudyHistoryError::ScopeMismatch);
+    }
     if old == actual { return Ok(()); }
     for side in ["before_row", "after_row"] {
         conn.execute(
             &format!("UPDATE graph_history_rows SET {side}=?1
-                WHERE table_name='study_mind_maps' AND row_key=?2 AND {side}=?3
-                AND entry_id IN (SELECT entry_id FROM graph_history_entries WHERE scope_id=?4)"),
-            params![actual, key, old, scope.as_str()],
+                WHERE table_name=?2 AND row_key=?3 AND {side}=?4
+                AND entry_id IN (SELECT entry_id FROM graph_history_entries WHERE scope_id=?5)"),
+            params![actual, table, key, old, scope.as_str()],
         )?;
     }
     Ok(())
+}
+
+pub(super) fn rebase_workbook(
+    conn: &Connection, scope: &StudyHistoryScope, key: &str, old: &str, actual: &str,
+) -> Result<()> {
+    rebase_row(conn, scope, super::WORKBOOK_TABLE, key, old, actual)
 }
 
 /// A Study replay snapshots its legal live state for the next inverse operation.

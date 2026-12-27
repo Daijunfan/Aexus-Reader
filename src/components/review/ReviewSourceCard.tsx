@@ -5,7 +5,7 @@ import { MiddleEllipsis } from "../common/MiddleEllipsis";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { LibraryGlyph } from "../library/LibraryGlyph";
 import { bodyOf, colorOf, commentsOf } from "../study/StudyCardModel";
-import { RichText, splitClozes, type Translate, useResource } from "./ReviewContent";
+import { RichMarkdown, splitClozes, type Translate, useResource } from "./ReviewContent";
 import type { ReviewSourceContext } from "./reviewSourceContext";
 import "./ReviewSourceCard.css";
 
@@ -46,7 +46,7 @@ function stageComparison(card: Flashcard, back: boolean) {
 }
 
 function SourceText({ text }: { text: string }) {
-  return <div className="rv-sc-text"><RichText text={plain(text)} /></div>;
+  return <div className="rv-sc-text"><RichMarkdown text={plain(text)} /></div>;
 }
 
 function Tags({ tags }: { tags: string[] }) {

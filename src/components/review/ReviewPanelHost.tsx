@@ -49,27 +49,31 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
       const left = Math.max(0, -bounds.left) + inset, top = Math.max(0, -bounds.top) + inset;
       const right = Math.min(bounds.width, innerWidth - bounds.left) - inset;
       const bottom = Math.min(bounds.height, innerHeight - bounds.top) - inset;
+      const chrome = workspace?.querySelector<HTMLElement>(":scope > .rv-chrome");
+      const bodyScoped = anchor.edge === "leading" || Boolean(target && workspace?.querySelector(":scope > .rv-body")?.contains(target));
+      const chromeBottom = bodyScoped && chrome ? chrome.getBoundingClientRect().bottom - bounds.top + 4 : 0;
+      const safeTop = Math.max(top, chromeBottom);
       panel.style.maxWidth = Math.max(0, right - left) + "px";
-      panel.style.maxHeight = Math.max(0, bottom - top) + "px";
+      panel.style.maxHeight = Math.max(0, bottom - safeTop) + "px";
       const fail = () => {
         const message = latest.current.t("当前弹出窗口的入口已不可见，请关闭后重新打开。", "This popover's anchor is no longer available. Close it and try again.");
         panel.dataset.reviewPlacementError = message;
         panel.dataset.reviewPlacement = layer.dataset.reviewPlacement = "error";
         panel.style.left = clamp((left + right - panel.offsetWidth) / 2, left, right - panel.offsetWidth) + "px";
-        panel.style.top = top + "px";
+        panel.style.top = safeTop + "px";
         setPlacementError(message);
       };
-      if (!visible(target) || !workspace?.contains(target) || right <= left || bottom <= top) { fail(); return; }
+      if (!visible(target) || !workspace?.contains(target) || right <= left || bottom <= safeTop) { fail(); return; }
       const r = target.getBoundingClientRect();
       const x1 = r.left - bounds.left, x2 = r.right - bounds.left, y1 = r.top - bounds.top, y2 = r.bottom - bounds.top;
-      if (x2 <= left || x1 >= right || y2 <= top || y1 >= bottom) { fail(); return; }
+      if (x2 <= left || x1 >= right || y2 <= safeTop || y1 >= bottom) { fail(); return; }
       const width = panel.offsetWidth, height = panel.offsetHeight;
-      const spaces = { above: y1 - top - gap, below: bottom - y2 - gap, left: x1 - left - gap, right: right - x2 - gap };
+      const spaces = { above: y1 - safeTop - gap, below: bottom - y2 - gap, left: x1 - left - gap, right: right - x2 - gap };
       let x: number, y: number, side: "above" | "below" | "left" | "right";
       if (anchor.edge === "leading" && Math.max(spaces.right, spaces.left) >= width) {
         side = spaces.right >= width ? "right" : "left";
         x = side === "right" ? x2 + gap : x1 - gap - width;
-        y = clamp((y1 + y2 - height) / 2, top, bottom - height);
+        y = clamp((y1 + y2 - height) / 2, safeTop, bottom - height);
       } else {
         const preferred = anchor.edge === "bottom" ? "above" : "below";
         const other = preferred === "above" ? "below" : "above";
@@ -77,7 +81,7 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
         panel.style.maxHeight = Math.max(0, spaces[side]) + "px";
         const actualHeight = panel.offsetHeight;
         x = clamp((x1 + x2 - width) / 2, left, right - width);
-        y = clamp(side === "below" ? y2 + gap : y1 - gap - actualHeight, top, bottom - actualHeight);
+        y = clamp(side === "below" ? y2 + gap : y1 - gap - actualHeight, safeTop, bottom - actualHeight);
       }
       panel.style.left = x + "px"; panel.style.top = y + "px";
       panel.dataset.reviewPlacement = layer.dataset.reviewPlacement = "ready";

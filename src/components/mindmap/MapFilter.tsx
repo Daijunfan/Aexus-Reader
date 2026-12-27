@@ -190,7 +190,7 @@ export function MapFilter({filter:f,onClose,studyScene=false}:{filter:Filter;onC
     </button>;
   }
   return <div ref={ref} id="map-filter-panel" data-map-study-scene={studyScene?"mindmap-filter-panel":undefined} aria-busy={f.loading} role="dialog" tabIndex={-1} aria-label={tr("筛选","Filters")} className="gs-filter"
-    onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();onClose();}}}>
+    onKeyDown={e=>{if(e.key==="Escape"&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229){e.preventDefault();e.stopPropagation();onClose();}}}>
     <header><strong>{tr("筛选","Filters")}</strong><button type="button" onClick={f.reset} disabled={!f.hasCriteria}>{tr("重置","Reset")}</button></header>
     <div className="gs-filter-body">
       {studyScene&&f.hasCriteria&&row(tr("仅显示匹配摘录的主题","Show only topics matching excerpts"),f.enabled,()=>f.setEnabled(!f.enabled))}

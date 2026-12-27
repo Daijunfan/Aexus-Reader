@@ -101,7 +101,7 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
   const life=useRef<AbortController|null>(null),locked=useRef(false);
   const setting=(key:string,fallback:string)=>settings[key]??fallback;
   const numeric=(key:string,fallback:number)=>{const n=Number(settings[key]);return Number.isFinite(n)?n:fallback;};
-  const pdf=doc?.format==="pdf",epub=doc?.format==="epub",paged=pdf||epub||doc?.format==="markdown"&&reading?.markdownPaging===true;
+  const pdf=doc?.format==="pdf",epub=doc?.format==="epub",reflowable=epub||doc?.format==="markdown",paged=pdf||reflowable&&reading?.markdownPaging===true;
   const mode=view&&view.doc===id?view.mode:null,zoom=view?.doc===id?view?.zoom:undefined;
   const immersive=settings["reader.immersive"]==="true",studyID=study?.id;
   useLayoutEffect(()=>{
@@ -170,14 +170,14 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
         {doc?.format==="image"&&<small>{t("图片可缩放与拖动查看","Zoom or drag to view the image")}</small>}</div>
       <div className="ax-read-section"><h3>{t("主题","Theme")}</h3><div className="ax-read-segments" role="group" aria-label={t("主题","Theme")}>
         {THEME_OPTIONS.map(({preset,label,englishLabel})=><button type="button" disabled={busy} key={preset} aria-pressed={theme===preset} onClick={()=>run(async()=>{const ok=await setTheme(preset);if(ok===false)throw new Error(t("主题保存失败","Could not save theme"));})}>{t(label,englishLabel)}</button>)}</div></div>
-      {epub&&<div className="ax-read-section ax-type-settings">
-        <label className="ax-read-inline"><strong>{t("字体","Font")}</strong><select aria-label={t("EPUB 字体","EPUB font")} disabled={busy}
+      {reflowable&&<div className="ax-read-section ax-type-settings">
+        <label className="ax-read-inline"><strong>{t("字体","Font")}</strong><select aria-label={t("排版字体","Typography font")} disabled={busy}
           value={setting("reader.epub-font","system")} onChange={e=>save("reader.epub-font",e.currentTarget.value)}>{fonts.map(([key,zh,en])=><option key={key} value={key}>{t(zh,en)}</option>)}</select></label>
         {metric("reader.epub-font-size","字号","Type size",10,40,1,0)}{metric("reader.epub-line-spacing","行距","Line spacing",1,2.4,.05,2)}</div>}
       <button type="button" data-ax-control="appearance-more" aria-expanded={expanded} aria-controls="ax-reading-more" className="ax-read-more"
         onClick={()=>setExpanded(v=>!v)}>{expanded?t("收起设置","Fewer settings"):t("更多设置","More settings")}<ChevronDown size={11}/></button>
-      {expanded&&<div id="ax-reading-more" className={"ax-reading-more-content"+(epub?" is-epub":"")}>
-        {epub&&<div className="ax-read-section">{metric("reader.epub-margin","页边距","Page margin",16,100,2,0)}
+      {expanded&&<div id="ax-reading-more" className={"ax-reading-more-content"+(reflowable?" is-epub":"")}>
+        {reflowable&&<div className="ax-read-section">{metric("reader.epub-margin","页边距","Page margin",16,100,2,0)}
           {metric("reader.epub-paragraph-spacing","段间距","Paragraph spacing",0,2,.1,1)}
           {toggleSetting("reader.epub-justified","两端对齐","Justify text",true)}
           <button className="ax-read-plain" disabled={busy} onClick={()=>run(async()=>{for(const [key,value] of Object.entries(defaults)){const ok=await setSetting(key,value);if(ok===false)throw new Error(t("恢复默认排版失败","Could not restore default typography"));}})}>{t("恢复默认排版","Restore default typography")}</button></div>}
