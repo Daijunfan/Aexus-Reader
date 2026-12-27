@@ -114,7 +114,7 @@ export function StudyWorkspace(props: Props) {
 function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Props & { study: StudySet; dbPath: string }) {
   const t = useText();
   const route = useAexusStore(state => state.route);
-  const { documents, studySets, folders, settings, setSetting, refreshLibrary, platform, setShowOmniSearch, showToast, setShowShortcuts, theme } = useAexusFields("documents", "studySets", "folders", "settings", "setSetting", "refreshLibrary", "platform", "setShowOmniSearch", "showToast", "setShowShortcuts", "theme");
+  const { documents, studySets, folders, settings, setSetting, refreshLibrary, platform, setShowOmniSearch, showToast, theme } = useAexusFields("documents", "studySets", "folders", "settings", "setSetting", "refreshLibrary", "platform", "setShowOmniSearch", "showToast", "theme");
   const mind = useRef<MindMapWorkspaceHandle>(null);
   const moreTrigger=useRef<HTMLButtonElement>(null);
   const [historyState,setHistoryState]=useState({canUndo:false,canRedo:false});
@@ -1171,7 +1171,6 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     onClick:()=>{ action(()=>exportStudy(format)); },
   }));
   const isOutlineActive = view === "outlineOnly" || view === "splitDocAndOutline";
-  const recallMaskOn = settings["excerpt.recall-mask"] === "true";
   const changeGlobalInsertionMode = async (mode: ExcerptInsertionMode) => {
     if (!await setSetting(GLOBAL_EXCERPT_INSERTION_MODE_KEY, mode)) throw new Error(t("设置保存失败","Could not save the setting"));
   };
@@ -1202,63 +1201,27 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     void setTool(id);
     if(!hasDoc)action(()=>setMode("splitDocAndMindMap"));
   }
-  const handNote=(settings["reader.hand-double-click-note"]??settings["reader.hand_double_click_note"])==="true";
-  const readerTools:PopoverMenuSection={
-    id:"sub-tools",title:t("阅读工具","Reading tools"),
-    items:readerMenuTools.filter(([id])=>allowedTools.includes(id)).map(([id,,zh,en])=>({
-      id,title:t(zh,en),selected:currentTool===id,onClick:()=>activateTool(id),
-    })),
-  };
-  if(doc?.format==="pdf")readerTools.items.push({
-    id:"hand-double-click-note",title:t("手形双击插入扩展笔记","Double-click with the hand tool to insert a note"),
-    selected:handNote,toggle:true,onClick:()=>action(()=>setSetting("reader.hand-double-click-note",String(!handNote))),
-  });
   const moreSections: PopoverMenuSection[] = [
     {
       id: "view",
-      title: t("视图与外观", "View & Appearance"),
+      title: t("外观与阅读", "Appearance & Reading"),
       items: [
-        { id: "doc-tabs", title: t("显示文档标签页", "Show document tabs"), icon: "singleDocument", selected: showTabs, toggle: true, onClick: () => setShowTabs(!showTabs) },
-        { id: "history", title: t("历史版本…", "Version history…"), icon: "undo", onClick: () => action(() => routeAway({ kind: "library", section: "versions" })) },
-        { id: "save-version", title: t("保存当前版本", "Save version"), icon: "bookmark", onClick: () => action(async () => { if (await flush()) { await api.saveVersion(study.id, t("学习集工作区", "Study workspace")); showToast(t("版本已保存", "Version saved")); } }) },
-        { id: "split", title: t("分屏布局与文档对照…", "Split layout & comparison…"), icon: splitGlyphFor(orientation), keepOpen: true, onClick: () => setMenu(m => m ? { ...m, kind: "layout" } : null) },
-        { id: "outline", title: isOutlineActive ? t("切换到脑图", "Switch to Mind Map") : t("切换到大纲", "Switch to Outline"), icon: "outline", onClick: () => action(() => setMode(view === "outlineOnly" ? "mindMapOnly" : view === "splitDocAndOutline" ? "splitDocAndMindMap" : view === "mindMapOnly" ? "outlineOnly" : "splitDocAndOutline")) },
         { id: "theme", title: t("主题与阅读外观…", "Theme & Appearance…"), icon: "appearance", onClick: () => setThemeOpen(true) },
-        { id: "search", title: t("搜索学习集…", "Search workspace…"), icon: "search", shortcut: shortcutKeyLabel("Mod+K", platform === "macos"), onClick: () => setShowOmniSearch(true) },
+        { id: "pen-box", title: t("笔盒", "Pen toolbox"), icon: "pen", onClick: () => window.dispatchEvent(new CustomEvent("aexus-presentation", { detail: { surface: "reader-pen-box", isPresented: true, studySetID: study.id, documentID: doc?.id } })) },
+        ...(doc ? [{ id: "immersive", title: t("沉浸阅读", "Immersive reading"), icon: "immersive" as const, shortcut: shortcutKeyLabel(platform === "macos" ? "Ctrl+Mod+T" : "Mod+Alt+T", platform === "macos"), onClick: () => action(() => setImmersive(true)) }] : []),
+        ...(doc && doc.format !== "media" ? [{ id: "page-jump", title: doc.format === "epub" ? t("跳转到指定章节…", "Go to chapter…") : t("跳转到指定页码…", "Go to page number…"), icon: "jumpSource" as const, shortcut: shortcutKeyLabel("Mod+G", platform === "macos"), onClick: () => setPageJump({ anchor: menu?.anchor ?? null, trigger: menu?.trigger ?? null }) }] : []),
+        { id: "doc-tabs", title: t("显示文档标签页", "Show document tabs"), icon: "singleDocument", selected: showTabs, toggle: true, onClick: () => setShowTabs(!showTabs) },
       ],
     },
     {
       id: "study-docs",
-      title: t("学习集与文档", "Study Set & Documents"),
+      title: t("学习集与版本", "Study Set & Versions"),
       items: [
-        { id: "rename", title: t("重命名学习集…", "Rename study set…"), icon: "pen", keepOpen: true, onClick: () => { titleDraft.current = study.title; setMenu(m => m ? { ...m, kind: "study" } : null); } },
-        { id: "attach", title: t("关联文档到学习集…", "Attach documents…"), icon: "plus", keepOpen: true, onClick: () => setMenu(m => m ? { ...m, kind: "attach" } : null) },
         ...(tocEligibleDocs.length > 0 ? [{ id: "toc-to-map", title: t("从目录一键生成脑图框架…", "Generate mind map from contents…"), icon: "mindMapTree" as const, onClick: () => openTocImportDialog() }] : []),
-        ...(doc ? [{ id: "compare", title: referenceID ? t("关闭双文对照", "Close comparison") : t("开启双文对照", "Compare documents"), icon: "compare" as const, shortcut: shortcutKeyLabel("Mod+Alt+S", platform === "macos"), selected: !!referenceID, onClick: () => action(toggleComparison) }] : []),
         { id: "excerpts", title: t("摘录列表…", "Excerpts…"), icon: "highlighter", keepOpen: true, onClick: () => { setMenu(m => m ? { ...m, kind: "excerpts" } : null); } },
-      ],
-    },
-    {
-      id: "tools",
-      title: t("阅读与摘录工具", "Reading & Excerpt Tools"),
-      items: [
-        { id: "pen-box", title: t("笔盒", "Pen toolbox"), icon: "pen", onClick: () => window.dispatchEvent(new CustomEvent("aexus-presentation", { detail: { surface: "reader-pen-box", isPresented: true, studySetID: study.id, documentID: doc?.id } })) },
-        { id: "tool-submenu", title: t("摘录与手写工具栏","Excerpt and ink tools"), icon:"pen", children:[readerTools,...autoSections] },
-        { id: "recall-mask", title: recallMaskOn ? t("关闭回忆遮罩", "Disable recall mask") : t("开启回忆遮罩", "Enable recall mask"), icon: "recallMask", shortcut: shortcutKeyLabel("Mod+Shift+M", platform === "macos"), selected: recallMaskOn, toggle: true, onClick: () => action(toggleRecallMask) },
-        { ...autoAddItem, id: "auto-map", title: autoAdd ? t("摘录自动加入脑图", "Auto-add excerpts to map") : t("摘录暂不加入脑图", "Manual add to map"), icon: "addChild" },
+        { id: "save-version", title: t("保存当前版本", "Save version"), icon: "bookmark", onClick: () => action(async () => { if (await flush()) { await api.saveVersion(study.id, t("学习集工作区", "Study workspace")); showToast(t("版本已保存", "Version saved")); } }) },
+        { id: "history", title: t("历史版本…", "Version history…"), icon: "undo", onClick: () => action(() => routeAway({ kind: "library", section: "versions" })) },
         { id: "export", title: t("导出学习集", "Export study set"), icon: "copy", children: [{ id: "export-formats", title: t("导出格式", "Export format"), items: exportMenuItems }] },
-      ],
-    },
-    {
-      id: "nav",
-      title: t("检视与导航", "Inspection & Navigation"),
-      items: [
-        { id: "nav-sidebar", title: nav ? t("收起学习集导航侧栏", "Hide study navigator") : t("显示学习集导航侧栏", "Show study navigator"), icon: "sidebar", onClick: () => showNav(!nav) },
-        { id: "page-finder", title: t("书页查找与目录", "Page finder & contents"), icon: "contents", shortcut: shortcutKeyLabel("Mod+Alt+0", platform === "macos"), disabled: !doc, onClick: () => action(requestNavigator) },
-        { id: "research", title: t("研究与智能词典侧栏", "Research & dictionary"), icon: "pageFinder", shortcut: shortcutKeyLabel("Mod+Shift+D", platform === "macos"), selected: research, onClick: () => action(toggleResearch) },
-        ...(doc ? [{ id: "immersive", title: t("沉浸阅读", "Immersive reading"), icon: "immersive" as const, shortcut: shortcutKeyLabel(platform === "macos" ? "Ctrl+Mod+T" : "Mod+Alt+T", platform === "macos"), onClick: () => action(() => setImmersive(true)) }] : []),
-        ...(doc && doc.format !== "media" ? [{ id: "page-jump", title: doc.format === "epub" ? t("跳转到指定章节…", "Go to chapter…") : t("跳转到指定页码…", "Go to page number…"), icon: "jumpSource" as const, shortcut: shortcutKeyLabel("Mod+G", platform === "macos"), onClick: () => setPageJump({ anchor: menu?.anchor ?? null, trigger: menu?.trigger ?? null }) }] : []),
-        { id: "shortcuts", title: t("快捷键指南", "Keyboard shortcuts"), icon: "gear", shortcut: shortcutKeyLabel("Mod+/", platform === "macos"), onClick: () => setShowShortcuts(true) },
       ],
     },
   ];
@@ -1346,9 +1309,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
           else if (res.selectedId === "finder") action(requestNavigator);
         });
       }}><Control label={t("导航","Navigator")} active={nav} onClick={() => showNav(!nav)}><ReaderGlyph kind="sidebar"/></Control></span>
-      <Control label={t("文库","Library")} onClick={() => action(() => routeAway({kind:"library",section:"studySets"}))}><ReaderGlyph kind="home"/></Control>
-      <Control label={t("撤销","Undo")} disabled={!historyState.canUndo} onClick={() => action(() => mind.current?.undo())}><ReaderGlyph kind="undo" size={18}/></Control>
-      <Control label={t("重做","Redo")} disabled={!historyState.canRedo} onClick={() => action(() => mind.current?.redo())}><ReaderGlyph kind="redo" size={18}/></Control><i/>
+      <Control label={t("文库","Library")} onClick={() => action(() => routeAway({kind:"library",section:"studySets"}))}><ReaderGlyph kind="home"/></Control><i/>
       <Control controlId="study.view.document" label={t("显示文档","Show document")} active={hasDoc} onClick={() => action(() => setMode(hasDoc ? ((view === "splitDocAndOutline" || (view === "docOnly" && prefersOutline.current)) ? "outlineOnly":"mindMapOnly") : (view === "outlineOnly" ? "splitDocAndOutline":"splitDocAndMindMap")))}>{t("文档","Doc")}</Control>
       <Control controlId="study.view.map" label={t("显示脑图","Show mind map")} active={hasMap} onClick={() => action(() => setMode(hasMap ? "docOnly" : prefersOutline.current ? "splitDocAndOutline" : "splitDocAndMindMap"))}>{t("脑图","Map")}</Control>
       {trigger("link",t("双向联动","Source linking"),<StudyReaderGlyph kind="crossLink"/>,link !== "none" ? "is-active":"")}
@@ -1529,7 +1490,6 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
         orientation={orientation}
         viewMode={view}
         ratio={ratio}
-        linkMode={link}
         documents={linkedDocs}
         activeDocId={doc?.id ?? null}
         referenceID={referenceID}
@@ -1546,7 +1506,6 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
             await persist({ splitRatio: nextRatio });
           });
         }}
-        onSelectLinkMode={next => setLink(next)}
         onSelectViewMode={next => action(() => setMode(next))}
         onSelectReference={refId => {
           action(async () => {
@@ -1574,8 +1533,6 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
         onOpenStudy={id => action(() => routeAway({ kind: "study", studySetId: id }))}
         onOpenDoc={id => { if (activate(id) && !hasDoc) void setMode(view === "outlineOnly" ? "splitDocAndOutline" : "splitDocAndMindMap").catch(report); closeMenu(); }}
         onAttachDocs={() => setMenu({ ...menu, kind: "attach" })}
-        onToggleAutoAdd={autoAddItem.onClick}
-        onToggleAutoOCR={() => action(() => persist(current => ({ autoOcr: !current.autoOcr })))}
       />}
       {menu.kind==="more" && <ReaderPopoverMenu sections={moreSections} onClose={closeMenu} minWidth={256}/>}
     </Popup>}

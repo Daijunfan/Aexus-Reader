@@ -6,3 +6,5 @@ import './reader_jump_stability.test.mjs';
 import './reader_epub_zoom.test.mjs';
 import './reader_paging_and_sliders.test.mjs';
 import './reader_toc_disorder.test.mjs';
+import './markdown_typography.test.mjs';
+import './markdown_math.test.mjs';

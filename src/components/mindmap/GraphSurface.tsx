@@ -1284,7 +1284,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
         if(target==="floating"){
           if(!props.onMoveFloating||!(sheet.options.freePosition||sheet.floating.some(t=>t.id===id)))throw new Error("Free positioning is not enabled for this topic");
           const expected=worldAt(p);
-          return ()=>{const pos=rendered.current.sheet.floating.find(t=>t.id===id)?.position;return !!pos&&Math.abs(pos.x-expected.x)<1&&Math.abs(pos.y-expected.y)<1;};
+          return ()=>{const pos=rendered.current.topics.get(id)?.position;return !!pos&&Math.abs(pos.x-expected.x)<1&&Math.abs(pos.y-expected.y)<1;};
         }
         const {drop}=validDrop(id,worldAt(p));
         if(!drop||drop.target!==target)throw new Error("Invalid or unsupported drop target");

@@ -9,7 +9,7 @@
 .ar-note-paper{box-sizing:border-box;position:absolute;top:0;left:0;transform-origin:top left;
   background:var(--reader-paper-bg);color:var(--reader-paper-ink);box-shadow:inset 2px 0 0 var(--accent);font:13px/1.4 var(--font-sans);text-align:start;
   padding:7px 14px 9px;overflow:hidden;isolation:isolate}
-.ar-note-paper>small{display:block;color:var(--accent);font-weight:650;font-size:10px;height:18px;letter-spacing:0}
+.ar-note-paper>small{display:block;color:var(--accent);font-weight:650;font-size:11.5px;line-height:18px;height:18px;letter-spacing:0}
 .ar-note-blocks{display:grid;gap:7px;min-width:0;-webkit-user-select:text;user-select:text}
 .ar-note-blocks *{ -webkit-user-select:text; user-select:text }
 .ar-note-blocks>p,.ar-note-blocks p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}

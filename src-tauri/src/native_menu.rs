@@ -22,6 +22,8 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
     #[cfg(target_os = "macos")]
     let app_submenu = SubmenuBuilder::new(app, "Aexus Reader")
         .about(None)
+        .separator()
+        .text("app.preferences", label("偏好设置…", "Settings…"))
         .text("help.check_updates", label("检查更新…", "Check for Updates…"))
         .separator()
         .services()
@@ -45,7 +47,7 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
         .text("export.opkg", label("导出开放学习包 (.opkg)…", "Open Study Package (.opkg)…"))
         .build()?;
 
-    let file_submenu = SubmenuBuilder::new(app, label("文件", "File"))
+    let file_builder = SubmenuBuilder::new(app, label("文件", "File"))
         .text("file.new_study", label("新建脑图笔记本…", "New Study Set…"))
         .text("file.new_folder", label("新建文件夹…", "New Folder…"))
         .text("file.open_mindmap", label("打开独立脑图…", "Open Mind Map…"))
@@ -55,7 +57,12 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
         .text("file.import_pkg", label("导入学习包 (.xmind / .opkg / .marginpkg)…", "Import Study Package…"))
         .separator()
         .item(&export_submenu)
-        .text("file.export_document_pdf", label("导出文档批注 PDF…", "Export Annotated Document PDF…"))
+        .text("file.export_document_pdf", label("导出文档批注 PDF…", "Export Annotated Document PDF…"));
+    #[cfg(not(target_os = "macos"))]
+    let file_builder = file_builder
+        .separator()
+        .text("app.preferences", label("首选项设置…", "Preferences…"));
+    let file_submenu = file_builder
         .separator()
         .close_window()
         .build()?;

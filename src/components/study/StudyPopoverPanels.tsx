@@ -137,58 +137,16 @@ export function ReaderPopoverMenu({
   );
 }
 
-type LinkChoice = "both" | "docToMap" | "mapToDoc" | "none";
-
-function StudyLinkModeMenu({ value, onSelect }: { value: LinkChoice; onSelect: (mode: LinkChoice) => void }) {
-  const t = useText();
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const choices: [LinkChoice,string][] = [
-    ["both", t("双向联动","Bidirectional")],
-    ["docToMap", t("从文档定位到脑图","Document to map")],
-    ["mapToDoc", t("从脑图定位到文档","Map to document")],
-    ["none", t("联动关闭","Off")],
-  ];
-  const title = choices.find(([mode]) => mode === value)?.[1];
-  function dismiss() {
-    setOpen(false);
-    trigger.current?.focus({ preventScroll: true });
-  }
-  return <div className="sp-link-menu"
-    onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
-    onKeyDown={e => {
-      if (open && e.key === "Escape" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
-        e.preventDefault();
-        e.stopPropagation();
-        dismiss();
-      }
-    }}>
-    <button type="button" className="sp-link-trigger" ref={trigger} aria-expanded={open}
-      aria-label={t("文档与脑图联动","Source linking") + " · " + title}
-      data-enabled={value !== "none"} onClick={e => { e.currentTarget.focus(); setOpen(!open); }}>
-      <StudyReaderGlyph kind="crossLink"/>{title}
-    </button>
-    {open && <div className="sp-link-options" onMouseDown={e => e.preventDefault()}>
-      <ReaderPopoverMenu minWidth={176} onClose={dismiss} sections={[{id:"link", items: choices.map(([mode,label]) => ({
-        id:mode, title:label, selected:mode===value, icon:<StudyReaderGlyph kind="crossLink" size={15}/>,
-        onClick:()=>onSelect(mode),
-      }))}]}/>
-    </div>}
-  </div>;
-}
-
 /** 1:1 port of Swift WorkspaceSplitLayoutPopoverView (StudyTopToolbarView.swift:1492-1727). */
 export function StudySplitLayoutPopover({
   orientation,
   viewMode,
   ratio,
-  linkMode,
   documents,
   activeDocId,
   referenceID,
   onSelectOrientation,
   onSelectRatio,
-  onSelectLinkMode,
   onSelectViewMode,
   onSelectReference,
   onClose,
@@ -196,13 +154,11 @@ export function StudySplitLayoutPopover({
   orientation: SplitOrientation;
   viewMode: StudyViewMode;
   ratio: number;
-  linkMode: "both" | "docToMap" | "mapToDoc" | "none";
   documents: AexusDocument[];
   activeDocId: string | null;
   referenceID: string | null;
   onSelectOrientation: (orientation: SplitOrientation, defaultRatio: number) => void;
   onSelectRatio: (ratio: number) => void;
-  onSelectLinkMode: (mode: "both" | "docToMap" | "mapToDoc" | "none") => void;
   onSelectViewMode: (mode: StudyViewMode) => void;
   onSelectReference: (docId: string | null) => void;
   onClose: () => void;
@@ -306,11 +262,6 @@ export function StudySplitLayoutPopover({
         </div>
       </div>
       <div className="sp-divider" />
-      <div className="sp-split-row">
-        <span className="sp-split-caption">{t("视图联动", "Source Linking")}</span>
-        <StudyLinkModeMenu value={linkMode} onSelect={onSelectLinkMode}/>
-      </div>
-      <div className="sp-divider" />
       <div className="sp-focus-section">
         <span className="sp-split-caption">{t("单栏专注视图", "Focus Modes")}</span>
         <div className="sp-focus-pills">
@@ -379,8 +330,6 @@ export function StudyQuickManagePopover({
   onOpenStudy,
   onOpenDoc,
   onAttachDocs,
-  onToggleAutoAdd,
-  onToggleAutoOCR,
 }: {
   study: StudySet;
   otherStudies: StudySet[];
@@ -392,8 +341,6 @@ export function StudyQuickManagePopover({
   onOpenStudy: (id: string) => void;
   onOpenDoc: (id: string) => void;
   onAttachDocs: () => void;
-  onToggleAutoAdd: () => void;
-  onToggleAutoOCR: () => void;
 }) {
   const t = useText();
   const [titleDraft, setTitleDraft] = useState(initialTitle);
@@ -485,16 +432,6 @@ export function StudyQuickManagePopover({
           </div>
         )}
       </div>
-
-      <div className="sp-divider" />
-      <label className="sp-quick-switch">
-        <span>{t("摘录自动加入脑图", "Auto-add excerpts to mind map")}</span>
-        <input type="checkbox" checked={study.autoAddToMindMap} onChange={onToggleAutoAdd} />
-      </label>
-      <label className="sp-quick-switch">
-        <span>{t("框选截图自动离线 OCR", "Auto-OCR image excerpts")}</span>
-        <input type="checkbox" checked={study.autoOcr} onChange={onToggleAutoOCR} />
-      </label>
     </div>
   );
 }

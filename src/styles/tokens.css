@@ -290,6 +290,7 @@ textarea:focus-visible {
 
 button, input, textarea, select { font-family: inherit; }
 button { padding: 0; }
+html, body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 ::selection { background: var(--selection-fill); }
 .aexus-shell { width: 100%; height: 100%; position: relative; isolation: isolate; }
@@ -298,7 +299,7 @@ button { padding: 0; }
 .aexus-startup p { margin: 0; max-width: min(72vw, 560px); color: var(--secondary-text); text-align: center; overflow-wrap: anywhere; user-select: text; }
 .aexus-startup progress { width: 132px; height: 5px; accent-color: var(--accent); }
 .aexus-startup .drag-rail { position: absolute; inset: 0 0 auto; height: 32px; }
-.aexus-toast { position: fixed; inset: auto auto 24px 50%; margin: 0; border: 0; transform: translateX(-50%); max-width: min(90vw, 650px); padding: 8px 16px; border-radius: 10px; background: #333333FA; color: white; font-size: 12.5px; box-shadow: var(--shadow-hud); pointer-events: none; z-index: 2000; overflow-wrap: anywhere; }
+.aexus-toast { position: fixed; inset: auto auto 24px 50%; margin: 0; border: .5px solid rgb(255 255 255 / 14%); transform: translateX(-50%); max-width: min(90vw, 650px); padding: 8px 18px; border-radius: 999px; background: rgb(32 33 36 / 88%); -webkit-backdrop-filter: blur(16px) saturate(1.2); backdrop-filter: blur(16px) saturate(1.2); color: white; font-size: 12.5px; font-weight: 500; box-shadow: 0 8px 24px rgb(0 0 0 / 24%); pointer-events: none; z-index: 2000; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }

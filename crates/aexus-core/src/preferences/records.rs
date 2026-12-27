@@ -24,7 +24,7 @@ fn scalar(rule: &Rule, value: &str) -> Result<Value> {
         Rule::Bool => json!(value.parse::<bool>()?),
         Rule::Integer(..) => json!(value.parse::<i64>()?),
         Rule::Number(..) => json!(value.parse::<f64>()?),
-        Rule::Choice(_) | Rule::UrlTemplate => json!(value),
+        Rule::Choice(_) | Rule::FontName | Rule::UrlTemplate => json!(value),
     })
 }
 
@@ -93,7 +93,7 @@ impl PreferenceCatalog {
             Rule::Integer(..) => ("integer", &[][..]),
             Rule::Number(..) => ("number", &[][..]),
             Rule::Choice(list) => ("choice", *list),
-            Rule::UrlTemplate => ("text", &[][..]),
+            Rule::FontName | Rule::UrlTemplate => ("text", &[][..]),
         };
         let mut out = json!({"key":def.key,"storageKey":storage,"category":def.category,"type":kind,"value":value,"defaultValue":default,"choices":choices,"source":source});
         match rule {

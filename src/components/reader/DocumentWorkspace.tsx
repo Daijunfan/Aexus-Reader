@@ -4,7 +4,7 @@ import { focusReaderViewport } from "./readerPaging";
 import { ReaderImmersiveChrome } from "./ReaderImmersiveChrome";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { BookOpen, FileDown, Globe, History, Maximize2, Network, Plus } from "lucide-react";
+import { BookOpen, FileDown, History, Network, Plus } from "lucide-react";
 import { open as openFiles } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api/tauri";
 import { handleNativeDocumentPointerDown, wasNativeDragClickSuppressed } from "../../store/nativeFileDrag";
@@ -625,8 +625,6 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
             <button data-control-id="document.history" onClick={()=>{dismiss();void leave("versions");}}><History size={14}/>{t("历史版本…","Version history…")}</button>
             {!showTabs&&<button onClick={()=>{dismiss();setSurface("picker");}}><Plus size={14}/>{t("打开文档","Open document")}</button>}
             <label className="ar-setting-check"><input type="checkbox" checked={tabsPreference} onChange={e=>changeVisibility("reader.shows-tabs",e.target.checked)}/><span>{t("显示文档标签栏","Show document tabs")}</span></label>
-            <button onClick={()=>{dismiss();enterImmersive();}}><Maximize2 size={14}/>{t("沉浸阅读","Immersive reading")}</button>
-            <button onPointerDown={captureSelection} onClick={()=>{dismiss();toggleResearch();}}><Globe size={14}/>{t("研究","Research")}</button>
             {doc.format!=="media" && <button onClick={()=>{dismiss();void requestPageJump();}}>{t("跳转到页","Go to page")}</button>}
             {doc.format==="pdf" && <button onClick={()=>{dismiss();setSurface("pdf-export");}}><FileDown size={14}/>{t("导出 PDF","Export PDF")}</button>}
           </>}

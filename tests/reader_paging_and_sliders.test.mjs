@@ -52,6 +52,10 @@ test('wheel momentum, external mouse notches and zoomed pan boundaries are indep
   c.reset();
   assert.deepEqual([0,75,150].map(t=>input(t,100,true)),Array(3).fill('turn-forward'));
   assert.equal(input(165,100,true),'ignore');
+  // Rapid Windows mouse wheel ticks must keep turning once cooldown elapses instead of locking up.
+  assert.equal(input(215,100,true),'turn-forward');
+  assert.equal(input(255,100,true),'ignore');
+  assert.equal(input(295,100,true),'turn-forward');
 });
 
 const executablePath=process.env.CHROME_PATH || (process.platform==='darwin'
@@ -72,6 +76,7 @@ const harness=bundle(`
   import {canRestoreReaderViewportFocus} from './readerPaging';
   import {api} from '../../api/tauri';
   import {useAexusStore} from '../../store/useAexusStore';
+  import {deliverRouteAction} from '../../store/workspaceNavigation';
   const root=createRoot(document.querySelector('main'));
   const canvas=document.createElement('canvas');
   canvas.width=400;canvas.height=160;
@@ -86,6 +91,7 @@ const harness=bundle(`
   api.getEpubContent=async()=>({chapters:[{index:0,title:"Reading",href:"chapter.xhtml",
     html:'<p>Reading text from a chapter. This passage spans many pages.</p>'.repeat(180),plainText:'Reading'.repeat(180)}]});
   window.writes=[];
+  window.setLayout=mode=>useAexusStore.getState().setSetting('reader.display-mode',mode==='spread'?'twoPage':mode==='continuous'?'continuous':'singlePage');
   useAexusStore.setState({setSetting:async(key,value)=>{
     await new Promise(resolve=>setTimeout(resolve,80));
     writes.push([key,value]);
@@ -102,7 +108,7 @@ const harness=bundle(`
         directToolbar={toolbar?actions=><DocumentToolbar format={doc.format} actions={actions} tool="selectText" onTool={noop}
           appearance={appearance} onAppearance={()=>setAppearance(!appearance)} onImmersive={noop} research={false}
           captureSelection={noop} onResearch={noop}/>:undefined}/>
-      {appearance&&<ReadingAppearancePanel onClose={()=>setAppearance(false)}/>}
+      {appearance&&<ReadingAppearancePanel reading={{documentId:doc.id,continuousPdfSpread:true,markdownPaging:true}} onClose={()=>setAppearance(false)}/>}
     </>;
   }
   function Workspace(){
@@ -122,6 +128,7 @@ const harness=bundle(`
     const set={id:'study',title:'Study',documentIDs:documents.map(d=>d.id),viewMode:'splitDocAndMindMap',tags:[]};
     const route=study?{kind:'study',studySetId:set.id}:{kind:'document',documentId:doc.id};
     useAexusStore.setState({ready:true,route,platform:'macos',documents,studySets:study?[set]:[],settings:{'reader.display-mode':layout}});
+    deliverRouteAction(route,null);
     if(study){
       api.getExcerptAnchor=async()=>null;
       api.openStudyHistory=async()=>'session';
@@ -168,9 +175,7 @@ async function openDisplay(page){
   await page.locator('.ar-reader-header .ar-menu-trigger:has(svg.lucide-book-open)').click();
 }
 async function changeLayout(page,mode){
-  await openDisplay(page);
-  await page.locator('.ar-reader-settings select').first().selectOption(mode);
-  await page.waitForSelector('.ar-reader-settings',{state:'detached'});
+  await page.evaluate(next=>window.setLayout(next),mode);
 }
 test('PDF viewport, toolbar mode changes, paired edges and focus exclusions',options,async t=>{
   const page=await mount(t);
@@ -200,7 +205,8 @@ test('PDF viewport, toolbar mode changes, paired edges and focus exclusions',opt
     await pageAt(page,n);
   }
   await openDisplay(page);
-  await page.locator('.ar-reader-settings select').first().press('Escape');
+  assert.equal(await page.locator('.ar-reader-settings select').count(),0,'reader actions menu must not duplicate page layout selector');
+  await page.locator('.ar-reader-settings button').first().press('Escape');
   assert.ok(await page.locator(port).evaluate(e=>e===document.activeElement));
   await openDisplay(page);
   await page.locator('#field').click();
@@ -460,22 +466,18 @@ test('Markdown Study Split follows Chapter 6 through outline dismissal and live 
   await page.locator('.ar-toc-target[aria-current=location]').filter({hasText:'Chapter 8'}).waitFor();
 });
 
-test('reselecting Continuous gives Space and Shift+Space to the PDF instead of the mode button',options,async t=>{
+test('appearance panel is the single layout entry and restores focus to the viewport',options,async t=>{
   const page=await mount(t,{toolbar:true,layout:'continuous',count:30});
-  const mode=page.locator('.doc-reading-mode'),viewport=page.locator(port);
+  const toggle=page.locator('[data-doc-popover-toggle]'),viewport=page.locator(port);
   await page.waitForSelector('.ar-mode-continuous .ar-reader-page>img');
-  await mode.click();
-  await page.locator('.study-popup [data-selected=true]').click();
-  await page.locator('.study-popup').waitFor({state:'detached'});
-  assert.ok(await viewport.evaluate(el=>el===document.activeElement));
-  await page.keyboard.press('Space');
-  assert.ok(await viewport.evaluate(el=>el.scrollTop>0));
-  assert.equal(await mode.getAttribute('aria-expanded'),'false');
-  await page.keyboard.press('Shift+Space');
-  assert.equal(await viewport.evaluate(el=>el.scrollTop),0);
-  await mode.click();
+  assert.equal(await page.locator('.doc-reading-mode').count(),0,'toolbar must not duplicate reading mode dropdown');
+  await toggle.click();
+  await page.locator('dialog[open]').waitFor();
+  await page.getByRole('button',{name:/翻页阅读|Paged/}).click();
+  await page.waitForSelector('.ar-mode-single');
   await page.keyboard.press('Escape');
-  await page.locator('.doc-reading-mode:focus').waitFor();
+  await page.locator('dialog[open]').waitFor({state:'detached'});
+  await page.locator(port+':focus').waitFor();
 });
 
 for(const study of [false,true]){
@@ -505,28 +507,22 @@ for(const study of [false,true]){
   });
 }
 
-test('Facing Pages closes the mode menu and appearance, jump and toolbar exclude each other',options,async t=>{
+test('Facing Pages in appearance panel and jump/appearance exclude each other',options,async t=>{
   const page=await mount(t,{toolbar:true});
   await pageAt(page,0);
-  const mode=page.locator('.doc-reading-mode'),counter=page.locator('.ar-page-counter');
-  const facing=page.locator('.sp-menu-row').filter({hasText:/双页模式|Facing Pages/});
-  await mode.click();
-  await facing.click();
+  const toggle=page.locator('[data-doc-popover-toggle]'),counter=page.locator('.ar-page-counter');
+  await toggle.click();
+  await page.locator('dialog[open]').waitFor();
+  await page.getByRole('switch',{name:/双页模式|Two-page spread/}).click();
   await page.waitForFunction(()=>writes.some(([key,value])=>key==='reader.display-mode'&&value==='twoPage'));
-  assert.equal(await mode.getAttribute('aria-expanded'),'false');
-  assert.equal(await facing.count(),0);
+  await page.keyboard.press('Escape');
+  await page.locator('dialog[open]').waitFor({state:'detached'});
   await counter.click();
   await page.locator('.ar-jump').waitFor();
-  await page.locator('[data-doc-popover-toggle]').click();
+  await toggle.click();
   await page.locator('dialog[open]').waitFor();
   assert.equal(await page.locator('.ar-jump').count(),0);
   await counter.evaluate(el=>el.click());
   await page.locator('.ar-jump').waitFor();
-  assert.equal(await page.locator('dialog[open]').count(),0);
-  await mode.evaluate(el=>el.click());
-  await facing.waitFor();
-  assert.equal(await page.locator('.ar-jump').count(),0);
-  await counter.evaluate(el=>el.click());
-  await page.locator('.ar-jump').waitFor();
-  assert.equal(await facing.count(),0);
+  await page.locator('dialog[open]').waitFor({state:'detached'});
 });

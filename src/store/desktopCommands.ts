@@ -153,6 +153,7 @@ export async function desktopCommand(id: string) {
   if (id === "search.omni" || id === "search.advanced") { state.setShowOmniSearch(id === "search.advanced" || !state.showOmniSearch); return; }
   if (id === "help.shortcuts") { state.setShowShortcuts(!state.showShortcuts); return; }
   if (id === "help.check_updates") { state.setShowUpdater(true); return; }
+  if (id === "app.preferences") { state.setShowPreferences(!state.showPreferences); return; }
   if (id === "review.start_all") { state.setRoute({kind: "review", studySetId: null}); return; }
   if (id === "reader.preserve_image_colors") {
     const key = "reader.preserve-image-colors";
@@ -186,13 +187,13 @@ export async function desktopCommand(id: string) {
 
 // macOS Cmd+/ uses WK editor handling followed by the native menu fallback.
 const sharedAccelerators = new Set([
-  "theme.cycle", "file.new_study", "file.new_folder", "file.import_docs", "file.import_pkg",
+  "app.preferences", "theme.cycle", "file.new_study", "file.new_folder", "file.import_docs", "file.import_pkg",
   "view.zoom_in", "view.zoom_out", "view.zoom_reset",
   "view.toggle_sidebar", "search.omni", "search.advanced",
   "study.toggle_card_inspector", "review.sync_current", "review.undo_rating", "edit.undo", "edit.redo",
 ]);
 
-const globalHudCommands = new Set(["search.omni", "search.advanced", "help.shortcuts"]);
+const globalHudCommands = new Set(["search.omni", "search.advanced", "help.shortcuts", "app.preferences"]);
 
 export function nativeMenuCommandAllowed(id: string) {
   if (id === "edit.select_all") return true;
@@ -207,6 +208,7 @@ export function nativeAccelerator(id: string) {
     if (focus.editing && !focus.modal) return false;
   }
   if (state.platform === "windows") {
+    if (id === "edit.undo" || id === "edit.redo" || id === "review.undo_rating") return false;
     const focus = menuFocusContext();
     if (id === "review.sync_current" && focus.editing) return false;
     if (id === "search.omni" && state.route.kind === "study" && focus.globalHud) return false;
@@ -265,11 +267,12 @@ export function keyCommand(event: KeyboardEvent): string | undefined {
   }
   if (key === "z" && route.kind === "review" && document.querySelector('.rv-workspace[data-can-undo-rating="true"]')) return "review.undo_rating";
   if (key === "z" && editHistoryTitles().undoTitle) return "edit.undo";
+  if (!mac && key === "y" && editHistoryTitles().redoTitle) return "edit.redo";
   // Within a Windows study editor, Ctrl+1…6 selects the active workspace mode.
   if (!mac && route.kind === "study" && /^[1-6]$/.test(key)) return;
   return ({
     "1": "nav.documents", "2": "nav.study_sets", "3": "nav.review", "4": "nav.versions",
-    "5": "nav.backup", k: "search.omni", "/": "help.shortcuts", o: "file.import_docs",
+    "5": "nav.backup", ",": "app.preferences", k: "search.omni", "/": "help.shortcuts", o: "file.import_docs",
     n: "file.new_study", "\\": "view.toggle_sidebar",
   } as Record<string, string>)[key];
 }

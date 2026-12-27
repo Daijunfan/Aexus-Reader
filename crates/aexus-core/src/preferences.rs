@@ -20,6 +20,7 @@ enum Rule {
     Integer(i64, i64),
     Number(f64, f64),
     Choice(&'static [&'static str]),
+    FontName,
     UrlTemplate,
 }
 macro_rules! catalog {
@@ -59,6 +60,13 @@ catalog! {
     ("reader.epub-paragraph-spacing", "reader.epub_paragraph_spacing", "reader", "0.6", "EPUB paragraph spacing (0-2.0)", Rule::Number(0.000, 2.000)),
     ("reader.epub-margin", "reader.epub_margin", "reader", "52.0", "EPUB page margin (16-100)", Rule::Number(16.000, 100.000)),
     ("reader.epub-justified", "reader.epub_justified", "reader", "true", "EPUB justified text alignment", Rule::Bool),
+    ("reader.markdown-latin-font", "reader.markdown_latin_font", "reader", "auto", "Markdown Latin font preset or family name", Rule::FontName),
+    ("reader.markdown-cjk-font", "reader.markdown_cjk_font", "reader", "auto", "Markdown CJK font preset or family name", Rule::FontName),
+    ("reader.markdown-code-font", "reader.markdown_code_font", "reader", "auto", "Markdown code font preset or family name", Rule::FontName),
+    ("reader.markdown-font-fallback", "reader.markdown_font_fallback", "reader", "sans", "Markdown font fallback stack", Rule::Choice(&["sans", "serif", "mono"])),
+    ("reader.markdown-width", "reader.markdown_width", "reader", "75", "Markdown reading width in ch (55-160, 165 = full width)", Rule::Integer(55, 165)),
+    ("ui.latin-font", "ui.latin_font", "ui", "auto", "UI Latin font preset or family name", Rule::FontName),
+    ("ui.cjk-font", "ui.cjk_font", "ui", "auto", "UI CJK font preset or family name", Rule::FontName),
     ("reader.navigator-visible", "reader.navigator_visible", "reader", "true", "Reader navigator drawer visibility", Rule::Bool),
     ("reader.navigator-tab", "reader.navigator_tab", "reader", "toc", "Active reader navigator tab", Rule::Choice(&["toc", "thumbnails", "bookmarks", "annotations", "excerpts"])),
     ("reader.inspector-visible", "reader.inspector_visible", "reader", "false", "Mind map format inspector visibility", Rule::Bool),
@@ -192,6 +200,19 @@ impl PreferenceCatalog {
                 .find(|opt| opt.eq_ignore_ascii_case(value))
                 .map(|s| s.to_string())
                 .with_context(|| format!("{key} expects one of {}", options.join(", "))),
+            Rule::FontName => {
+                if value.is_empty() || value.eq_ignore_ascii_case("auto") {
+                    return Ok("auto".into());
+                }
+                ensure!(
+                    value.len() <= 120
+                        && !value
+                            .chars()
+                            .any(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '<' | '>' | '"' | '\'' | '\\')),
+                    "{key} contains unsupported font name characters"
+                );
+                Ok(value.to_string())
+            }
             Rule::UrlTemplate => {
                 let lower = value.to_ascii_lowercase();
                 ensure!(

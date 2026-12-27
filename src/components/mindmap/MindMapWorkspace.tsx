@@ -889,7 +889,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     moveAndSelect(id,s=>{
       const row=entries(s).find(item=>item.topic.id===id);
       if(!row||row.topic===s.root)return false;
-      if(row.parent){if(!s.options.freePosition)return false;row.parent.children=row.parent.children.filter(child=>child.id!==id);s.floating.push(row.topic);reconcileTaskRollups(s);}
+      if(row.parent&&!s.options.freePosition)return false;
       row.topic.position=position;
       return true;
     },["移动主题","Move Topic"]);
@@ -1759,14 +1759,6 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
         minWidth={220}
         onClose={()=>setMenu(false)}
         sections={[
-          {
-            id: "history",
-            title: t("编辑历史", "History"),
-            items: [
-              { id: "undo", title: t("撤销", "Undo"), icon: "undo", shortcut: platform === "macos" ? "⌘Z" : "Ctrl+Z", disabled: !canUndo, onClick: () => { void undoRedo(false).catch(reportHistoryError); } },
-              { id: "redo", title: t("重做", "Redo"), icon: "redo", shortcut: platform === "macos" ? "⇧⌘Z" : "Ctrl+Shift+Z", disabled: !canRedo, onClick: () => { void undoRedo(true).catch(reportHistoryError); } },
-            ],
-          },
           ...(props.studySetId && mode === "map" ? [{
             id: "study-map",
             title: t("学习集脑图", "Study Mind Map"),

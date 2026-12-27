@@ -24,6 +24,9 @@ export const selectPaneSettings=selectSettings(
   "reader.epub-font","reader.epub_font","reader.epub-font-size","reader.epub_font_size",
   "reader.epub-line-spacing","reader.epub_line_spacing","reader.epub-margin","reader.epub_margin",
   "reader.epub-paragraph-spacing","reader.epub_paragraph_spacing","reader.epub-justified","reader.epub_justified",
+  "reader.markdown-latin-font","reader.markdown_latin_font","reader.markdown-cjk-font","reader.markdown_cjk_font",
+  "reader.markdown-code-font","reader.markdown_code_font",
+  "reader.markdown-font-fallback","reader.markdown_font_fallback","reader.markdown-width","reader.markdown_width",
 );
 
 export const selectPenSettings=selectSettings(

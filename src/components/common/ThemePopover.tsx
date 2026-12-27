@@ -1,8 +1,28 @@
-import { useState } from "react";
-import { BookText, Check, Globe, HardDrive, Settings, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { BookText, Check, Globe, HardDrive, Settings, Type, X } from "lucide-react";
 import { useAexusStore, useAexusFields } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
 import { THEME_OPTIONS } from "../../types/aexus";
+import { listSystemFonts } from "../../api/systemFonts";
+import {
+  CJK_FONT_PRESETS,
+  CODE_FONT_PRESETS,
+  FALLBACK_FONT_PRESETS,
+  isCjkPreset,
+  isCodePreset,
+  isLatinPreset,
+  LATIN_FONT_PRESETS,
+  MARKDOWN_CJK_FONT_KEY,
+  MARKDOWN_CODE_FONT_KEY,
+  MARKDOWN_FALLBACK_FONT_KEY,
+  MARKDOWN_LATIN_FONT_KEY,
+  readMarkdownTypography,
+  readUiTypography,
+  sanitizeFontName,
+  UI_CJK_FONT_KEY,
+  UI_LATIN_FONT_KEY,
+  type FontPresetOption,
+} from "../reader/markdownTypography";
 import { CommonDialog } from "./CommonDialog";
 import { AppUpdateControl } from "./AppUpdatePanel";
 import { ReadingAppearancePanel, type ReadingAppearanceBindings } from "./ReadingAppearancePanel";
@@ -26,16 +46,113 @@ export function ThemePopover(props: Props) {
   return <LibrarySettings {...props}/>;
 }
 
+export function PreferencesModal() {
+  const { showPreferences, setShowPreferences } = useAexusFields("showPreferences", "setShowPreferences");
+  if (!showPreferences) return null;
+  return <LibrarySettings anchor="left" onClose={() => setShowPreferences(false)} />;
+}
+
+function FontSelectorRow({
+  id,
+  label,
+  value,
+  presets,
+  systemFonts,
+  isPreset,
+  placeholder,
+  disabled,
+  onCommit,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  presets: readonly FontPresetOption[];
+  systemFonts: readonly string[];
+  isPreset: (v: string) => boolean;
+  placeholder: string;
+  disabled: boolean;
+  onCommit: (next: string) => void;
+}) {
+  const t = useText();
+  const inKnownList = isPreset(value) || systemFonts.includes(value);
+  const [customMode, setCustomMode] = useState(!inKnownList);
+  const [draft, setDraft] = useState(!inKnownList ? value : "");
+  useEffect(() => {
+    const known = isPreset(value) || systemFonts.includes(value);
+    setCustomMode(!known);
+    setDraft(!known ? value : "");
+  }, [value, isPreset, systemFonts]);
+  const selectValue = customMode ? "__custom__" : value;
+  const commitCustom = () => {
+    const cleaned = sanitizeFontName(draft);
+    onCommit(cleaned);
+  };
+  return <div className="ax-font-row">
+    <div className="ax-settings-inline-row">
+      <label className="ax-settings-inline-label" htmlFor={id}>{label}</label>
+      <select
+        id={id}
+        className="ax-font-select"
+        aria-label={label}
+        disabled={disabled}
+        value={selectValue}
+        onChange={e => {
+          const next = e.currentTarget.value;
+          if (next === "__custom__") {
+            setCustomMode(true);
+            return;
+          }
+          setCustomMode(false);
+          setDraft("");
+          onCommit(next);
+        }}
+      >
+        <optgroup label={t("推荐预设", "Presets")}>
+          {presets.map(option => <option key={option.id} value={option.id}>{t(option.zh, option.en)}</option>)}
+        </optgroup>
+        {systemFonts.length > 0 && <optgroup label={t(`系统已安装字体 (${systemFonts.length})`, `System fonts (${systemFonts.length})`)}>
+          {systemFonts.map(font => <option key={font} value={font}>{font}</option>)}
+        </optgroup>}
+        <option value="__custom__">{t("手动输入字体名…", "Enter font name…")}</option>
+      </select>
+    </div>
+    {customMode && <div className="ax-font-custom">
+      <input
+        type="text"
+        value={draft}
+        disabled={disabled}
+        placeholder={placeholder}
+        aria-label={label}
+        onChange={e => setDraft(e.currentTarget.value)}
+        onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); commitCustom(); } }}
+        onBlur={commitCustom}
+      />
+      <button type="button" disabled={disabled} onClick={commitCustom}>{t("应用", "Apply")}</button>
+    </div>}
+  </div>;
+}
+
 function LibrarySettings({ onClose, anchor = "left", libraryOptions }: Props) {
   const { theme, settings, setTheme, setSetting, setShowShortcuts, platform } = useAexusFields("theme", "settings", "setTheme", "setSetting", "setShowShortcuts", "platform");
   const t = useText();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [systemFonts, setSystemFonts] = useState<string[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    void listSystemFonts().then(fonts => {
+      if (alive) setSystemFonts(fonts);
+    });
+    return () => { alive = false; };
+  }, []);
 
   const preserve = settings["reader.preserve-image-colors"] !== "false";
   const algorithm = settings["review.algorithm"] || "fsrs";
   const isEnglish = /^en(?:[-_]|$)/i.test(settings.language ?? settings["ui.language"] ?? "");
+  const uiTypography = readUiTypography(settings);
+  const mdTypography = readMarkdownTypography(settings);
   const locked = pending || installing;
   const dismiss = () => { if (!installing) onClose(); };
 
@@ -91,6 +208,89 @@ function LibrarySettings({ onClose, anchor = "left", libraryOptions }: Props) {
           <span>{t("侧栏显示标签栏", "Show tags in sidebar")}</span>
           <svg width="16.5" height="16.5" viewBox="0 0 16.5 16.5" aria-hidden="true" className="ax-setting-check"><circle cx="8.25" cy="8.25" r="7" fill={libraryOptions.showTags ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.1" />{libraryOptions.showTags && <path d="m4.4 8.1 2.5 2.6 5.1-5.2" fill="none" stroke="var(--on-accent)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />}</svg>
         </button>}
+      </section>
+
+      <hr />
+
+      <section className="ax-settings-section">
+        <h2>{t("界面字体", "Interface typography")}</h2>
+        <FontSelectorRow
+          id="ax-ui-latin-font"
+          label={t("界面英文字体", "UI Latin font")}
+          value={uiTypography.latinFont}
+          presets={LATIN_FONT_PRESETS}
+          systemFonts={systemFonts}
+          isPreset={isLatinPreset}
+          placeholder={t("输入系统英文字体名，如 Segoe UI", "Installed Latin font, e.g. Segoe UI")}
+          disabled={locked}
+          onCommit={next => void save(() => setSetting(UI_LATIN_FONT_KEY, next))}
+        />
+        <FontSelectorRow
+          id="ax-ui-cjk-font"
+          label={t("界面中文字体", "UI CJK font")}
+          value={uiTypography.cjkFont}
+          presets={CJK_FONT_PRESETS}
+          systemFonts={systemFonts}
+          isPreset={isCjkPreset}
+          placeholder={t("输入系统中文字体名，如 微软雅黑", "Installed CJK font, e.g. Microsoft YaHei")}
+          disabled={locked}
+          onCommit={next => void save(() => setSetting(UI_CJK_FONT_KEY, next))}
+        />
+      </section>
+
+      <hr />
+
+      <section className="ax-settings-section">
+        <h2>{t("Markdown 字体", "Markdown typography")}</h2>
+        <FontSelectorRow
+          id="ax-md-latin-font"
+          label={t("英文字体", "Latin font")}
+          value={mdTypography.latinFont}
+          presets={LATIN_FONT_PRESETS}
+          systemFonts={systemFonts}
+          isPreset={isLatinPreset}
+          placeholder={t("输入系统英文字体名，如 Inter", "Installed Latin font, e.g. Inter")}
+          disabled={locked}
+          onCommit={next => void save(() => setSetting(MARKDOWN_LATIN_FONT_KEY, next))}
+        />
+        <FontSelectorRow
+          id="ax-md-cjk-font"
+          label={t("中文字体", "CJK font")}
+          value={mdTypography.cjkFont}
+          presets={CJK_FONT_PRESETS}
+          systemFonts={systemFonts}
+          isPreset={isCjkPreset}
+          placeholder={t("输入系统中文字体名，如 霞鹜文楷", "Installed CJK font, e.g. LXGW WenKai")}
+          disabled={locked}
+          onCommit={next => void save(() => setSetting(MARKDOWN_CJK_FONT_KEY, next))}
+        />
+        <FontSelectorRow
+          id="ax-md-code-font"
+          label={t("代码字体", "Code font")}
+          value={mdTypography.codeFont}
+          presets={CODE_FONT_PRESETS}
+          systemFonts={systemFonts}
+          isPreset={isCodePreset}
+          placeholder={t("输入等宽字体名，如 JetBrains Mono", "Monospace font, e.g. JetBrains Mono")}
+          disabled={locked}
+          onCommit={next => void save(() => setSetting(MARKDOWN_CODE_FONT_KEY, next))}
+        />
+        <div className="ax-settings-inline-row">
+          <span className="ax-settings-inline-label"><Type size={14} strokeWidth={1.6} />{t("兜底方案", "Fallback stack")}</span>
+          <select
+            className="ax-font-select"
+            aria-label={t("兜底方案", "Fallback stack")}
+            disabled={locked}
+            value={mdTypography.fallback}
+            onChange={e => void save(() => setSetting(MARKDOWN_FALLBACK_FONT_KEY, e.currentTarget.value))}
+          >
+            {FALLBACK_FONT_PRESETS.map(option => <option key={option.id} value={option.id}>{t(option.zh, option.en)}</option>)}
+          </select>
+        </div>
+        <div className="ax-font-preview" style={{ fontFamily: mdTypography.fontFamily }}>
+          <span>{t("中英文混排 · Markdown 2026", "Mixed CJK & Latin · 中英文混排")}</span>
+          <code style={{ fontFamily: mdTypography.codeFontFamily }}>const x = "代码";</code>
+        </div>
       </section>
 
       <hr />

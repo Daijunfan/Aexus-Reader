@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Code2 } from "lucide-react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api/tauri";
 import { exportFilename } from "../../api/studyExport";
@@ -167,6 +168,14 @@ export function StudyDocumentStrip({ document, study, tabs, extra, actions, refe
       onShow={onShowNotebook} onClose={closeComparison}/>}
     <div className="ar-reader-tabs">{tabs}</div>
     {extra}
+    {document.format === "markdown" && !/\.txt$/i.test(document.filePath) && (
+      <button type="button" className="study-control" aria-pressed={actions.markdownSource}
+        title={actions.markdownSource ? t("切换为渲染预览", "Switch to rendered preview") : t("切换为 Markdown 源代码", "Switch to Markdown source")}
+        aria-label={t("切换 Markdown 源代码", "Toggle Markdown source")}
+        onClick={actions.toggleMarkdownSource}>
+        <Code2 size={16}/>
+      </button>
+    )}
     {document.format !== "media" && <>
       <button type="button" className="study-control" title={t("文档导航","Document navigator")} aria-label={t("文档导航","Document navigator")}
         data-control-id="study.docStrip.tocToggle" aria-expanded={actions.navigatorOpen} aria-pressed={actions.navigatorOpen} onClick={actions.toggleNavigator}>
@@ -207,8 +216,8 @@ export function StudyDocumentStrip({ document, study, tabs, extra, actions, refe
                 },
                 {
                   id: "display",
-                  title: t("阅读显示与外观", "Reader display"),
-                  icon: "appearance",
+                  title: t("文档操作", "Document actions"),
+                  icon: "ellipsis",
                   onClick: actions.toggleDisplay,
                 },
                 {

@@ -2,7 +2,10 @@
 .sp-popover {
   padding: 0 !important;
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--card-elevated) 94%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  backdrop-filter: blur(18px) saturate(1.2);
 }
 
 /* Swift ReaderCustomPopoverMenuPanel */
@@ -60,8 +63,10 @@
   font-size: 12.5px;
   text-align: left;
   cursor: pointer;
+  transition: background-color 110ms cubic-bezier(.2, .8, .2, 1), color 110ms ease;
 }
 .sp-menu-row:hover:not(:disabled) { background: var(--hover-fill); }
+.sp-menu-row:active:not(:disabled) { background: var(--pressed-fill); }
 .sp-menu-row:disabled { opacity: 0.45; cursor: default; }
 .sp-menu-row[data-selected="true"] { color: var(--accent); font-weight: 500; }
 .sp-menu-row[data-danger="true"] { color: var(--danger-text); }

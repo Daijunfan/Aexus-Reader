@@ -18,6 +18,7 @@ import { LibraryWorkspace } from "./components/library/LibraryWorkspace";
 import { OmniSearchModal } from "./components/common/OmniSearchModal";
 import { ShortcutsModal } from "./components/common/ShortcutsModal";
 import { AppUpdateModal } from "./components/common/AppUpdatePanel";
+import { PreferencesModal } from "./components/common/ThemePopover";
 
 const workspaceLoaders = {
   document: () => import("./components/reader/DocumentWorkspace").then(m => m.DocumentWorkspace),
@@ -263,6 +264,7 @@ function ReaderApp() {
       <LiveWindow />
       <OmniSearchModal />
       <ShortcutsModal />
+      <PreferencesModal />
       <AppUpdateModal />
     </>}
     <Toast />

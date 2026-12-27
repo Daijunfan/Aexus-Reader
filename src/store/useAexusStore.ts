@@ -4,6 +4,7 @@ import { GLOBAL_EXCERPT_INSERTION_MODE_KEY, NATIVE_EXCERPT_INSERTION_MODE_KEY, r
 import { api } from "../api/tauri";
 import { invalidateEpubAssetCache } from "../api/epubAssetCache";
 import { DEFAULT_THEME_PRESET, requireThemePreset } from "../types/themePresets";
+import { applyUiTypography } from "../components/reader/markdownTypography";
 import type {
   AexusDocument,
   CategoryFolder,
@@ -75,6 +76,7 @@ interface AexusStore {
   showOmniSearch: boolean;
   showShortcuts: boolean;
   showUpdater: boolean;
+  showPreferences: boolean;
   toastMessage: string | null;
   toastId: number;
   backupNeedsReload: boolean;
@@ -91,6 +93,7 @@ interface AexusStore {
   setShowOmniSearch: (v: boolean) => void;
   setShowShortcuts: (v: boolean) => void;
   setShowUpdater: (v: boolean) => void;
+  setShowPreferences: (v: boolean) => void;
   setBackupNeedsReload: (v: boolean) => void;
   setBackupScheduleUnsaved: (v: boolean) => void;
   setReviewUnsaved: (v: boolean) => void;
@@ -268,6 +271,7 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
   showOmniSearch: false,
   showShortcuts: false,
   showUpdater: false,
+  showPreferences: false,
   toastMessage: null,
   toastId: 0,
 
@@ -279,6 +283,7 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
     bootstrapTask = Promise.all([api.bootstrap(), hostMode]).then(([state, mode]) => {
       const { settings, theme } = state;
       applyDocumentTheme(theme);
+      applyUiTypography(settings);
       if (mode?.headless === true) document.documentElement.dataset.headlessHost = "true";
       else delete document.documentElement.dataset.headlessHost;
       const path = mode?.mindWorkbookPath;
@@ -317,6 +322,7 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
         const settings = reviewSettings(snapshot.settings);
         const theme = snapshot.theme;
         applyDocumentTheme(theme);
+        applyUiTypography(settings);
         invalidateEpubAssetCache();
         set(state => ({
           ...snapshot, settings, theme, backupNeedsReload: false,
@@ -386,13 +392,14 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
     }
     const historyOrigin = route.kind === "library" && route.section === "versions" &&
       (current.kind === "document" || current.kind === "study") ? current : null;
-    set({ route, historyOrigin, showOmniSearch: false, showShortcuts: false, showUpdater: false });
+    set({ route, historyOrigin, showOmniSearch: false, showShortcuts: false, showUpdater: false, showPreferences: false });
   },
   setActiveFolderId: (id) => set({ activeFolderId: id, activeTag: null }),
   setActiveTag: (tag) => set({ activeTag: tag, activeFolderId: null }),
-  setShowOmniSearch: (value) => set({ showOmniSearch: value, ...(value && { showShortcuts: false, showUpdater: false }) }),
-  setShowShortcuts: (value) => set({ showShortcuts: value, ...(value && { showOmniSearch: false, showUpdater: false }) }),
-  setShowUpdater: (value) => set({ showUpdater: value, ...(value && { showOmniSearch: false, showShortcuts: false }) }),
+  setShowOmniSearch: (value) => set({ showOmniSearch: value, ...(value && { showShortcuts: false, showUpdater: false, showPreferences: false }) }),
+  setShowShortcuts: (value) => set({ showShortcuts: value, ...(value && { showOmniSearch: false, showUpdater: false, showPreferences: false }) }),
+  setShowUpdater: (value) => set({ showUpdater: value, ...(value && { showOmniSearch: false, showShortcuts: false, showPreferences: false }) }),
+  setShowPreferences: (value) => set({ showPreferences: value, ...(value && { showOmniSearch: false, showShortcuts: false, showUpdater: false }) }),
   setBackupNeedsReload: (value) => set({ backupNeedsReload: value }),
   setBackupScheduleUnsaved: (value) => set({ backupScheduleUnsaved: value }),
   setReviewUnsaved: (value) => set({ reviewUnsaved: value }),
@@ -430,6 +437,16 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
       const saved = await persistSetting(publicKey, themeSetting ? requireThemePreset(value) : value);
       const theme = themeSetting ? requireThemePreset(saved) : undefined;
       if (theme) applyDocumentTheme(theme);
+      const nextSettings = {
+        ...get().settings, [publicKey]: theme ?? saved,
+        ...(reviewKey && { [reviewKey.native]: saved }),
+        ...(languageSetting && Object.hasOwn(get().settings, "ui.language") && { "ui.language": saved }),
+        ...(theme && Object.hasOwn(get().settings, "theme_preset") && { theme_preset: theme }),
+      };
+      if (normalizedKey === "ui.latin-font" || normalizedKey === "ui.latin_font"
+        || normalizedKey === "ui.cjk-font" || normalizedKey === "ui.cjk_font") {
+        applyUiTypography(nextSettings);
+      }
       set((state) => ({
         settings: {
           ...state.settings, [publicKey]: theme ?? saved,

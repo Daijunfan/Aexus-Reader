@@ -10,7 +10,7 @@ mod ocr_region;
 #[cfg(test)]
 mod tests;
 
-pub use content::get_markdown_content;
+pub use content::{get_markdown_content, save_markdown_content};
 pub use notebooks::{create_blank_notebook, create_virtual_pdf};
 pub use ocr_region::run_ocr_on_region;
 
@@ -28,6 +28,8 @@ pub enum ReaderError {
     UnsupportedOcrDocument,
     #[error("OCR 区域在页面之外")]
     OcrRegionOutsidePage,
+    #[error("当前文档不支持源码编辑")]
+    UnsupportedEditableDocument,
     #[error(transparent)]
     Backend(#[from] anyhow::Error),
     #[error(transparent)]

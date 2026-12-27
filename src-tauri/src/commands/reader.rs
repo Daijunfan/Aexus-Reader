@@ -402,6 +402,17 @@ pub async fn get_markdown_content(state: State<'_, AppState>, document_id: Strin
     }).await
 }
 
+#[tauri::command]
+pub async fn save_markdown_content(
+    state: State<'_, AppState>,
+    document_id: String,
+    content: String,
+) -> CmdResult<AexusDocument> {
+    db_work(state, move |db| {
+        aexus_core::reader::save_markdown_content(db, &document_id, &content).map_err(map_err)
+    }).await
+}
+
 // The source can be replaced outside the library without a database change.
 fn ocr_source_stamp(path: &Path) -> std::io::Result<(u64, std::time::SystemTime, Option<std::time::SystemTime>)> {
     let metadata = std::fs::metadata(path)?;

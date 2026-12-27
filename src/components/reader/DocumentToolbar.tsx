@@ -1,5 +1,5 @@
 import { useReaderPopover } from "../common/useReaderPopover";
-import { ArrowUpDown, BookOpen, ChevronDown } from "lucide-react";
+import { ChevronDown, Code2 } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ActionMenu } from "../common/ActionMenu";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
@@ -9,7 +9,6 @@ import { ReaderPopoverMenu } from "../study/StudyPopoverPanels";
 import { useText } from "../../store/i18n";
 import { useAexusFields } from "../../store/useAexusStore";
 import type { AexusDocument, ReaderToolMode } from "../../types/aexus";
-import { displayForFormat, persistReaderDisplay } from "./readerDisplay";
 import { supportedReaderTools, type DirectReaderActions } from "./DocumentReaderPane";
 
 interface Props {
@@ -21,7 +20,7 @@ interface Props {
 export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppearance,onImmersive,research,captureSelection,onResearch}:Props) {
   const t=useText();
   const [searchMenu,setSearchMenu]=useState<DOMRect|null>(null);
-  const [pop,setPop]=useState<{kind:"tools"|"mode"|"finder"|"lasso";anchor:DOMRect;trigger:HTMLElement}|null>(null);
+  const [pop,setPop]=useState<{kind:"tools"|"finder"|"lasso";anchor:DOMRect;trigger:HTMLElement}|null>(null);
   const closeSearchMenu=useCallback(()=>setSearchMenu(null),[]);
   const closePop=useCallback(()=>setPop(null),[]);
   const restoreTrigger=useRef(true);
@@ -33,22 +32,10 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
   },[pop,actions]);
   useReaderPopover(!!pop,closePop);
   useReaderPopover(!!searchMenu,closeSearchMenu);
-  const openPop=(kind:"tools"|"mode"|"finder"|"lasso",el:HTMLElement)=>setPop(p=>p?.kind===kind?null:{kind,anchor:el.getBoundingClientRect(),trigger:el});
+  const openPop=(kind:"tools"|"finder"|"lasso",el:HTMLElement)=>setPop(p=>p?.kind===kind?null:{kind,anchor:el.getBoundingClientRect(),trigger:el});
   const { settings, setSetting, setShowOmniSearch, showToast } = useAexusFields("settings", "setSetting", "setShowOmniSearch", "showToast");
   const supported=supportedReaderTools(format);
   const handNote=(settings["reader.hand-double-click-note"]??settings["reader.hand_double_click_note"])==="true";
-  const mode=displayForFormat(format,settings["reader.display-mode"]??settings["reader.display_mode"]);
-  const paired=(settings["reader.two-page-continuous"]??settings["reader.two_page_continuous"])==="true";
-  const modeName=mode==="continuous"?t("竖向阅读","Continuous"):mode==="spread"?t("双页阅读","Facing pages"):t("翻页阅读","Paged");
-  const hasLayout=format==="pdf"||format==="epub"||format==="markdown";
-  function selectMode(value:string) {
-    restoreTrigger.current=false;
-    closePop();
-    const save=value==="spread" && mode==="continuous" && format==="pdf"
-      ? setSetting("reader.two-page-continuous",String(!paired))
-      : persistReaderDisplay(value==="spread"?(mode==="spread"?"single":"spread"):value==="continuous"?"continuous":"single");
-    void save.catch(error=>showToast(String(error)));
-  }
   return <div className="doc-ws-tools" data-tauri-drag-region role="toolbar" aria-label={t("阅读工具","Reading tools")}>
     {supported.length>0 && <>
       <button type="button" className="doc-tool-menu doc-icon" title={t("阅读工具","Reading tools")} aria-label={t("阅读工具","Reading tools")} aria-haspopup="dialog" aria-expanded={pop?.kind==="tools"} onClick={e=>openPop("tools",e.currentTarget)}>
@@ -67,9 +54,7 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
       <button className="doc-icon ar-menu-trigger" title={t("笔盒","Pen box")} aria-label={t("笔盒","Pen box")} aria-pressed={actions.penOpen} aria-expanded={actions.penOpen} onClick={actions.togglePen}><ReaderGlyph kind="pen" size={18}/></button>
     </>}
     <span className="doc-flex-space" data-tauri-drag-region/>
-    {hasLayout && <button type="button" className="doc-reading-mode" title={t("阅读模式","Reading mode")} aria-label={t("阅读模式","Reading mode")} aria-haspopup="dialog" aria-expanded={pop?.kind==="mode"} onClick={e=>openPop("mode",e.currentTarget)}>
-      {mode==="continuous"?<ArrowUpDown size={15}/>:<BookOpen size={15}/>}<span>{modeName}</span><ChevronDown size={10}/>
-    </button>}
+    {format==="markdown" && <button type="button" className="doc-icon" aria-pressed={actions.markdownSource} title={actions.markdownSource?t("切换为渲染预览","Switch to rendered preview"):t("切换为 Markdown 源代码","Switch to Markdown source")} aria-label={t("切换 Markdown 源代码","Toggle Markdown source")} onClick={actions.toggleMarkdownSource}><Code2 size={17}/></button>}
     <button className="doc-icon" data-doc-popover-toggle title={t("阅读外观","Reading appearance")} aria-label={t("阅读外观","Reading appearance")} aria-expanded={appearance} onClick={onAppearance}><ReaderGlyph kind="appearance" size={18}/></button>
     <button className="doc-icon doc-immersive-button" title={t("沉浸阅读","Immersive reading")} aria-label={t("沉浸阅读","Immersive reading")} onClick={onImmersive}><ReaderGlyph kind="immersive" size={18}/></button>
     <button className="doc-icon" disabled={format==="media"} title={t("文档内查找；右键搜索全部文档与摘录","Find in document; right-click to search the library")} aria-label={t("文档内查找","Find in document")} onClick={()=>{if(appearance)onAppearance();actions.openFind();}} onContextMenu={event=>{event.preventDefault();event.currentTarget.focus();setSearchMenu(new DOMRect(event.clientX,event.clientY,0,0));}}><ReaderGlyph kind="documentSearch" size={18}/></button>
@@ -77,8 +62,8 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
       <button type="button" className="doc-icon" style={{width:16,minWidth:16,padding:0}} title={t("选择书页查找分栏","Page Finder category")} aria-label={t("选择书页查找分栏","Page Finder category")} aria-haspopup="dialog" aria-expanded={pop?.kind==="finder"} onClick={e=>openPop("finder",e.currentTarget)}><ChevronDown size={10}/></button>
     </div>
     <button className="doc-icon doc-research-button" title={t("研究","Research")} aria-label={t("研究","Research")} aria-pressed={research} onPointerDown={captureSelection} onClick={onResearch}><ReaderGlyph kind="research" size={18}/></button>
-    <button className="doc-icon ar-menu-trigger" title={t("文档更多设置","More document settings")} aria-label={t("阅读显示","Reader display")} aria-expanded={actions.displayOpen} onClick={actions.toggleDisplay}><ReaderGlyph kind="ellipsis" size={18}/></button>
-    {pop && <Popup className="sp-popover" anchor={pop.anchor} trigger={pop.trigger} restoreFocus={restoreTrigger} close={closePop} label={pop.kind==="tools"?t("阅读工具","Reading tools"):pop.kind==="mode"?t("阅读模式","Reading mode"):pop.kind==="lasso"?t("套索摘录模式","Lasso excerpt mode"):t("书页查找","Page finder")}>
+    <button className="doc-icon ar-menu-trigger" title={t("文档操作","Document actions")} aria-label={t("文档操作","Document actions")} aria-expanded={actions.displayOpen} onClick={actions.toggleDisplay}><ReaderGlyph kind="ellipsis" size={18}/></button>
+    {pop && <Popup className="sp-popover" anchor={pop.anchor} trigger={pop.trigger} restoreFocus={restoreTrigger} close={closePop} label={pop.kind==="tools"?t("阅读工具","Reading tools"):pop.kind==="lasso"?t("套索摘录模式","Lasso excerpt mode"):t("书页查找","Page finder")}>
       {pop.kind==="lasso" && <ReaderPopoverMenu minWidth={256} onClose={closePop} sections={[{
         id: "lasso-mode",
         title: t("套索摘录模式", "Lasso Excerpt Mode"),
@@ -109,15 +94,6 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
           })),
           ...(format==="pdf"?[{id:"hand-double-click-note",title:t("手形双击插入扩展笔记","Double-click with hand to add a note"),toggle:true,selected:handNote,
             onClick:()=>void setSetting("reader.hand-double-click-note",String(!handNote)).catch(error=>showToast(String(error)))}]:[]),
-        ],
-      }]}/>}
-      {pop.kind==="mode" && <ReaderPopoverMenu minWidth={176} onClose={()=>setPop(null)} sections={[{
-        id: "mode",
-        title: t("阅读方向", "Reading Direction"),
-        items: [
-          { id: "continuous", title: t("竖向阅读", "Vertical Scroll"), selected: mode === "continuous", onClick: () => selectMode("continuous") },
-          { id: "single", title: t("翻页阅读", "Single Page"), selected: mode === "single", onClick: () => selectMode("single") },
-          ...(format !== "markdown" ? [{ id: "spread", title: t("双页模式", "Facing Pages"), selected: mode === "spread" || (format === "pdf" && mode === "continuous" && paired), toggle: format === "pdf" && mode === "continuous", onClick: () => selectMode("spread") }] : []),
         ],
       }]}/>}
       {pop.kind==="finder" && <ReaderPopoverMenu minWidth={172} onClose={()=>setPop(null)} sections={[{

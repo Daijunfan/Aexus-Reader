@@ -1,6 +1,6 @@
-.ax-theme-right[data-appearance-expanded] { width:352px; max-height:min(680px,calc(100dvh - 80px)); }
+.ax-theme-right[data-appearance-expanded] { width:352px; max-height:calc(100dvh - 24px); scrollbar-width:thin; overscroll-behavior:contain; }
 .ax-theme-right[data-appearance-expanded] .ax-dialog-inner { height:auto; }
-.doc-ws .ax-theme-right[data-appearance-expanded] { right:auto; max-height:min(680px,calc(100dvh - 116px)); }
+.doc-ws .ax-theme-right[data-appearance-expanded] { right:auto; max-height:calc(100dvh - 24px); }
 .ax-reading-panel .ax-read-switch input::before { transition:left 160ms ease-in-out; }
 .ax-reading-panel { display:flex; flex-direction:column; gap:12px; padding:14px; min-width:0; }
 .ax-reading-panel h3 { margin:0; font:500 12px/18px var(--font-sans); }
@@ -20,20 +20,19 @@
 .ax-read-switch small { font-size:10.5px; color:var(--muted-text); }
 .ax-read-switch:has(:disabled) { opacity:.62; cursor:default; }
 .ax-read-metric { gap:10px; min-height:28px; }
-.ax-read-metric span { flex:none; }
+.ax-read-metric span { flex:none; min-width:52px; }
 .ax-read-metric input { min-width:32px; flex:1; margin:0; accent-color:var(--accent); }
-.ax-read-metric button,.ax-read-metric output { box-sizing:border-box; width:40px; flex:none; text-align:center; font-size:11px; font-variant-numeric:tabular-nums; color:var(--secondary-text); }
-.ax-read-metric button { min-height:28px; padding:0; }
-.ax-read-segments { display:flex; padding:2px; align-items:stretch; background:var(--segmented-track); border-radius:6.5px; }
-.ax-reading-panel .ax-read-segments button { position:relative; flex:1; min-width:0; min-height:26px; padding:2px; border:.5px solid transparent; border-radius:5px; white-space:nowrap; font-size:12px; }
-.ax-reading-panel .ax-read-segments button[aria-pressed="true"] { border-color:var(--card-border); background:var(--segmented-thumb); font-weight:500; }
+.ax-reading-panel .ax-read-metric button,.ax-reading-panel .ax-read-metric output { box-sizing:border-box; width:46px; flex:none; text-align:right; font-size:11.5px; font-weight:400; line-height:1; font-variant-numeric:tabular-nums; color:var(--secondary-text); }
+.ax-reading-panel .ax-read-metric button { min-height:24px; padding:0 4px; border-radius:4px; }
+.ax-read-segments { display:flex; padding:2px; align-items:stretch; background:var(--segmented-track); border-radius:7px; }
+.ax-reading-panel .ax-read-segments button { position:relative; flex:1; min-width:0; min-height:26px; padding:2px; border:.5px solid transparent; border-radius:5.5px; white-space:nowrap; font-size:12px; transition:background-color 120ms cubic-bezier(.2,.8,.2,1), box-shadow 120ms ease; }
+.ax-reading-panel .ax-read-segments button[aria-pressed="true"] { border-color:color-mix(in srgb,var(--card-border) 80%,transparent); background:var(--segmented-thumb); font-weight:550; box-shadow:0 1px 3px rgb(0 0 0 / 10%); }
 .ax-read-segments button:not([aria-pressed=true]) + button:not([aria-pressed=true]):before { content:""; position:absolute; inset-inline-start:-1.5px; top:50%; height:13px; border-inline-start:.5px solid var(--divider); transform:translateY(-50%); }
 .ax-read-splits button[aria-pressed="true"],.ax-read-maps button[aria-pressed="true"] { background:var(--selection-fill); border-color:color-mix(in srgb,var(--accent) 45%,transparent); color:var(--primary-text); font-weight:600; }
 .ax-read-splits button[aria-pressed="true"] svg,.ax-read-maps button[aria-pressed="true"] svg { color:var(--accent); }
 .ax-reading-panel .ax-read-more { justify-content:center; min-height:26px; color:var(--secondary-text); gap:5px; }
 .ax-read-more[aria-expanded="true"] svg { transform:rotate(180deg); }
-.ax-reading-more-content { display:grid; align-content:start; gap:10px; padding:10px 4px 10px 0; border-top:.5px solid var(--divider); max-height:min(400px,calc(100dvh - 300px)); overflow-y:auto; scrollbar-width:thin; overscroll-behavior:contain; }
-.ax-reading-more-content.is-epub { max-height:min(340px,calc(100dvh - 360px)); }
+.ax-reading-more-content { display:grid; align-content:start; gap:10px; padding:10px 0 2px; border-top:.5px solid var(--divider); }
 .ax-reading-divider { border-top:.5px solid var(--divider); padding-top:9px; }
 .ax-read-zoom { gap:4px; }
 .ax-read-zoom button { display:grid; place-items:center; min-width:28px; min-height:28px; font-variant-numeric:tabular-nums; }

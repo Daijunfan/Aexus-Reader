@@ -663,9 +663,7 @@ export function LibraryWorkspace() {
       action(t("新建标签…","New tag…"),()=>{setShowTags(true);setSheet({type:"newTag",parentName:null});}),
       {...action(t("显示标签栏","Show tags"),()=>setShowTags(visible=>!visible)),checked:showTags,toggle:true},
       action(sections.trash,()=>navigate("trash")),
-      {title:t("界面主题","Interface theme"),children:themeItems(),separatorBefore:true},
-      action(t("设置…","Settings…"),()=>setAppearance(true),"reader.library.themeButton"),
-      action(t("快捷键指南","Keyboard shortcuts"),()=>{setShowOmniSearch(false);setShowShortcuts(true);}),
+      {...action(t("设置…","Settings…"),()=>setAppearance(true),"reader.library.themeButton"),separatorBefore:true},
       {...action(t("新建空白笔记本…","New blank notebook…"),()=>confirmLeaveBackup(()=>setSheet({type:"notebook",parent:activeFolderId})),"library.menu.createBlankNotebook"),separatorBefore:true},
       action(t("打开独立脑图…","Open mind map…"),()=>confirmLeaveBackup(()=>window.dispatchEvent(new CustomEvent("aexus-open-workbook")))),
       action(t("导入笔记包文件…","Import notebook package files…"),()=>importFiles("packages")),
@@ -949,14 +947,12 @@ export function LibraryWorkspace() {
       {...action(t("详细列表","Detailed list"),()=>setView("rows")),checked:view==="rows"},
     ]),
     {title:t("排序","Sort"),controlId:"reader.library.sortMenu",children:sortItems(),separatorBefore:section!=="trash"},
-    {title:t("界面主题","Interface theme"),controlId:"reader.library.themeButton",children:themeItems()},
     ...(section === "trash" ? [] : [
       {...action(t("新建笔记本…","New notebook…"),()=>setSheet({type:"notebook",parent:activeFolderId}),"library.menu.createBlankNotebook"),separatorBefore:true},
       action(t("新建文件夹…","New folder…"),()=>setSheet({type:"folder",parent:activeFolderId})),
       action(t("新建学习集…","New study set…"),()=>newStudy(section==="documents" ? chosen : [])),
       action(t("导入学习集备份…","Import study set backup…"),()=>importFiles("packages")),
     ]),
-    {...action(t("快捷键指南","Keyboard shortcuts"),()=>setShowShortcuts(true)),separatorBefore:true},
   ];
   const shelfClass=view==="grid"?"al-grid":"al-rows";
   const filterIndicator = Boolean(format !== "all" || readStatus !== "all" || activeTag || (scope !== "all" && scope !== "recent"));

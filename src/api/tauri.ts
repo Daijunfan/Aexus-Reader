@@ -312,6 +312,8 @@ export const api = {
     invoke<ParsedEpub>("get_epub_content", { documentId }),
   getMarkdownContent: (documentId: string) =>
     invoke<string>("get_markdown_content", { documentId }),
+  saveMarkdownContent: (documentId: string, content: string) =>
+    invoke<AexusDocument>("save_markdown_content", { documentId, content }),
   presentReaderDefinition: (term: string) => invoke<void>("present_reader_definition", { term }),
   indexOcrPage: (documentId: string, pageIndex: number) =>
     invoke<void>("index_ocr_page", { documentId, pageIndex }),

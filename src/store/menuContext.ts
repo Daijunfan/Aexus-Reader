@@ -36,8 +36,9 @@ export function menuFocusContext() {
   const state = useAexusStore.getState();
   const only = surfaces.length === 1 ? surfaces[0] : undefined;
   const globalHud = Boolean(only instanceof HTMLDialogElement && only.open && (
-    state.showOmniSearch && !state.showShortcuts && only.matches("dialog.ax-search")
-    || state.showShortcuts && !state.showOmniSearch && only.matches("dialog.ax-shortcuts")
+    state.showOmniSearch && !state.showShortcuts && !state.showPreferences && only.matches("dialog.ax-search")
+    || state.showShortcuts && !state.showOmniSearch && !state.showPreferences && only.matches("dialog.ax-shortcuts")
+    || state.showPreferences && !state.showOmniSearch && !state.showShortcuts && only.matches("dialog.ax-theme-left")
   ));
   return {
     editing: Boolean(document.activeElement?.closest(editable)),
@@ -154,6 +155,7 @@ export function useNativeMenuContext(ready: boolean) {
     const unsubscribe = useAexusStore.subscribe((state, previous) => {
       if (state.route !== previous.route || state.studySets !== previous.studySets ||
           state.showOmniSearch !== previous.showOmniSearch || state.showShortcuts !== previous.showShortcuts ||
+          state.showPreferences !== previous.showPreferences ||
           state.theme !== previous.theme || state.settings.language !== previous.settings.language ||
           state.settings["reader.preserve-image-colors"] !== previous.settings["reader.preserve-image-colors"] ||
           state.settings["review.algorithm"] !== previous.settings["review.algorithm"]) schedule();

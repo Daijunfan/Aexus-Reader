@@ -7,6 +7,8 @@ import "katex/dist/katex.min.css";
 import { acquireEpubAssetUrl } from "../../api/epubAssetCache";
 import { useAexusStore } from "../../store/useAexusStore";
 import { alignEpubBaselines, epubFaces, epubLineHeight } from "./epubTextMetrics";
+import { composeMarkdownCodeFontFamily, composeMarkdownFontFamily, MARKDOWN_CJK_FONT_KEY, MARKDOWN_CODE_FONT_KEY, MARKDOWN_FALLBACK_FONT_KEY, MARKDOWN_LATIN_FONT_KEY } from "./markdownTypography";
+import { protectMarkdownMath, splitProtectedMathText, type ProtectedMathToken } from "./markdownMath";
 import type { ParsedEpub } from "../../types/aexus";
 
 const MAX_EPUB_CONCURRENT_FETCH = 6;
@@ -85,9 +87,23 @@ export function markdownVisibleText(source: string, plainText = false): string {
   return visible;
 }
 
+function appendProtectedMath(value: string, to: Node, tokens: readonly ProtectedMathToken[]) {
+  for (const part of splitProtectedMathText(value, tokens)) {
+    if (typeof part === "string") {
+      if (part) appendTextWithMath(part, to);
+      continue;
+    }
+    const math = document.createElement("span");
+    math.dataset.readerMathSource = part.raw;
+    katex.render(part.body, math, { displayMode: part.display, throwOnError: false, trust: false });
+    to.appendChild(math);
+  }
+}
+
 const allowed = new Set("p div span article section header footer main aside blockquote h1 h2 h3 h4 h5 h6 br hr strong b em i s del ins sup sub small u pre code ol ul li dl dt dd table thead tbody tfoot tr th td caption figure figcaption img a ruby rt kbd mark".split(" "));
 function articleHTML(source: string, markdown: boolean) {
-  const html=markdown?marked.parse(source,{async:false}):source;
+  const protectedMath=markdown?protectMarkdownMath(source):null;
+  const html=markdown?marked.parse(protectedMath!.text,{async:false}):source;
   // Imported books can contain active content. Build a new tree using only reading elements.
   const inert=document.createElement("template"); inert.innerHTML=html;
   const root=document.createElement("div");
@@ -95,6 +111,7 @@ function articleHTML(source: string, markdown: boolean) {
     if(from.nodeType===Node.TEXT_NODE){
       const value=from.textContent||"";
       if((to as Element).closest?.("pre,code")){to.appendChild(document.createTextNode(value));return;}
+      if(protectedMath&&protectedMath.tokens.length){appendProtectedMath(value,to,protectedMath.tokens);return;}
       appendTextWithMath(value,to);return;
     }
     if(!(from instanceof Element))return;
@@ -145,8 +162,19 @@ function anchorID(fragment?:string){
   if(!fragment)return undefined;
   try{return decodeURIComponent(fragment);}catch{return fragment;}
 }
-export function ReaderArticle({source,markdown,documentId,plainText=false,smartCrop=false,zoom=1,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,chapters,index,onNavigate}:{source:string;markdown:boolean;documentId?:string;plainText?:boolean;smartCrop?:boolean;zoom?:number;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void}){
+export function ReaderArticle({source,markdown,documentId,plainText=false,smartCrop=false,zoom=1,fontSize,lineHeight,family="system",fontFamily,codeFontFamily,maxWidth,margin,paragraphSpacing=.6,justified=false,chapters,index,onNavigate}:{source:string;markdown:boolean;documentId?:string;plainText?:boolean;smartCrop?:boolean;zoom?:number;fontSize:number;lineHeight:number;family?:string;fontFamily?:string;codeFontFamily?:string;maxWidth?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void}){
   const article=useRef<HTMLElement>(null);
+  const storeMarkdownFont=useAexusStore(state=>markdown&&!plainText&&!fontFamily
+    ? composeMarkdownFontFamily(
+      state.settings[MARKDOWN_LATIN_FONT_KEY]??state.settings["reader.markdown_latin_font"],
+      state.settings[MARKDOWN_CJK_FONT_KEY]??state.settings["reader.markdown_cjk_font"],
+      state.settings[MARKDOWN_FALLBACK_FONT_KEY]??state.settings["reader.markdown_font_fallback"],
+    ) : undefined);
+  const storeCodeFont=useAexusStore(state=>markdown&&!plainText&&!codeFontFamily
+    ? composeMarkdownCodeFontFamily(
+      state.settings[MARKDOWN_CODE_FONT_KEY]??state.settings["reader.markdown_code_font"],
+      state.settings[MARKDOWN_CJK_FONT_KEY]??state.settings["reader.markdown_cjk_font"],
+    ) : undefined);
   const html=useMemo(()=>plainText?"":articleHTML(source,markdown),[source,markdown,plainText]);
   const markup=useMemo(()=>({__html:html}),[html]);
   useEffect(()=>{
@@ -233,7 +261,11 @@ export function ReaderArticle({source,markdown,documentId,plainText=false,smartC
   const inset=Math.max(16,Math.min(smartCrop?26:100,margin??52));
   // TextKit's default 16 pt system font has an 18 pt line fragment before its
   // user line-spacing multiplier. Keep that baseline separate from CSS font size.
-  const style={"--ar-zoom":zoom,fontSize,lineHeight:markdown?lineHeight:lineHeight*epubLineHeight,fontFamily:epubFaces[family]??epubFaces.system,textAlign:justified?"var(--epub-align,justify)":"start",
+  const resolvedFontFamily=fontFamily ?? storeMarkdownFont ?? (epubFaces[family]??epubFaces.system);
+  const resolvedCodeFontFamily=codeFontFamily ?? storeCodeFont;
+  const style={"--ar-zoom":zoom,fontSize,lineHeight:markdown?lineHeight:lineHeight*epubLineHeight,fontFamily:resolvedFontFamily,textAlign:justified?"var(--epub-align,justify)":"start",
+    ...(resolvedCodeFontFamily?{"--ar-code-font":resolvedCodeFontFamily}:{}),
+    ...(maxWidth?{"--ar-article-max-width":maxWidth}:{}),
     "--ar-text-size":fontSize+"px","--ar-inline-inset":inset+"px","--ar-block-inset":Math.max(24,Math.min(56,inset*.8))+"px","--ar-paragraph-spacing":Math.max(0,Math.min(2,paragraphSpacing))+"em","--ar-paragraph-space-px":fontSize*Math.max(0,Math.min(2,paragraphSpacing))+"px"} as CSSProperties;
   useLayoutEffect(()=>{
     if(markdown)return;

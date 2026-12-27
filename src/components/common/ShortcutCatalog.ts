@@ -43,6 +43,9 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { id: "nav.hud", keys: "Mod+/",
         title: ["快捷键指南面板", "Keyboard shortcut guide"],
         detail: ["打开或关闭速查；脑图画布中同一按键用于折叠分支", "Toggle this guide; in the map canvas, the same keys fold branches"] },
+      { id: "nav.preferences", keys: "Mod+,",
+        title: ["系统首选项设置", "System preferences"],
+        detail: ["随时打开外观、Markdown 字体与系统首选项", "Open appearance, Markdown fonts, and system preferences from any view"] },
     ],
   },
   {

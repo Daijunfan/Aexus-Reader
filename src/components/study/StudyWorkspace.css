@@ -151,7 +151,7 @@
 .sn-row.is-selected .sn-row-text b { font-weight:600; }
 .sn-row-text small { font-size:10.5px; color:var(--muted-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .sn-row-check { flex:none; display:inline-flex; align-items:center; }
-.sn-footer { flex:none; display:flex; align-items:center; justify-content:space-between; gap:6px; padding:8px 10px; border-top:.5px solid var(--divider); }
+.sn-footer { box-sizing:border-box; flex:none; height:34px; display:flex; align-items:center; justify-content:space-between; gap:6px; padding:0 10px; border-top:1px solid var(--divider); }
 .sn-footer button { display:inline-flex; align-items:center; gap:5px; padding:3px 6px; border:0; border-radius:5px; background:transparent; color:var(--accent); font-size:11.5px; font-weight:500; }
 
 /* AttachStudyDocumentPopover & Sources popover */

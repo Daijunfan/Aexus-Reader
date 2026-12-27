@@ -1,9 +1,9 @@
-import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { ReaderPageFinderPanels } from "./ReaderPageFinderPanels";
 import { ReaderTocEditor } from "./ReaderTocEditor";
-import { ChevronRight, Maximize2, Trash2 } from "lucide-react";
+import { CheckSquare, ChevronRight, Maximize2, Trash2 } from "lucide-react";
 import { HIGHLIGHT_PALETTE, type AexusDocument, type Excerpt, type PageAnnotation, type PdfExtendedNote, type ReaderInkLayerState } from "../../types/aexus";
 import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/nativeContextMenu";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
@@ -17,9 +17,9 @@ import { splitClozes } from "../common/clozeText";
 import { cardBodyMarkup, CardImage } from "../study/StudyCardSources";
 import { ReaderThumbnailSlot } from "./ReaderThumbnailImage";
 
-export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditing,tocChapters,tocImport,onOpenTocDialog,foldControls,page,tab,setTab,excerpts,ink,inkLayers,notes,go,pick,removeExcerpt,openCard,toggleBookmark,locateInk,reorganize,layers,editNote,removeFold,addFold,onExpandOrganizer,onDirtyChange,onDirtyBookmarkPage,standalone=false}:
+export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditing,tocChapters,tocImport,onOpenTocDialog,foldControls,page,tab,setTab,excerpts,ink,inkLayers,notes,go,pick,removeExcerpt,removeExcerpts,openCard,toggleBookmark,locateInk,removeInk,reorganize,layers,editNote,removeFold,addFold,onExpandOrganizer,onDirtyChange,onDirtyBookmarkPage,standalone=false}:
 {doc:AexusDocument;tab:number;setTab:(n:number)=>void;toc:ReaderTocState;tocBusy:boolean;tocScope:string;collapseScope:string;tocEditing:ReaderTocEditing;tocChapters:ReaderTocChapterActions;tocImport?:ReaderTocImport;onOpenTocDialog?:()=>void;foldControls?:ReactNode;page:number;excerpts:Excerpt[];ink:PageAnnotation[];inkLayers?:ReaderInkLayerState|null;notes:PdfExtendedNote[];
- go:(page:number)=>void;pick:(ex:Excerpt)=>void;removeExcerpt:(ex:Excerpt)=>void;openCard:(ex:Excerpt)=>void;toggleBookmark:(page?:number)=>void;locateInk:(annotation:PageAnnotation)=>void;reorganize:(page:number)=>void;layers:ReactNode;standalone?:boolean;onExpandOrganizer?:()=>void;onDirtyChange?:(dirty:boolean)=>void;onDirtyBookmarkPage?:(page:number|null)=>void;
+ go:(page:number)=>void;pick:(ex:Excerpt)=>void;removeExcerpt:(ex:Excerpt)=>void;removeExcerpts?:(items:Excerpt[])=>Promise<void>;openCard:(ex:Excerpt)=>void;toggleBookmark:(page?:number)=>void;locateInk:(annotation:PageAnnotation)=>void;removeInk?:(ids:string[])=>Promise<boolean>;reorganize:(page:number)=>void;layers:ReactNode;standalone?:boolean;onExpandOrganizer?:()=>void;onDirtyChange?:(dirty:boolean)=>void;onDirtyBookmarkPage?:(page:number|null)=>void;
  editNote:(n:PdfExtendedNote)=>void;removeFold:(id:string)=>void;addFold:()=>void}){
   const t=useText(),identity=useId(),[query,setQuery]=useState(""),[colorFilter,setColorFilter]=useState<number|null>(null);
   const tabs:{id:number;title:string;icon:ReaderGlyphKind}[]=[
@@ -29,6 +29,10 @@ export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditi
   ];
   const panelID=identity+"-panel-"+tab,labelledBy=tabs.some(item=>item.id===tab)?identity+"-tab-"+tab:undefined;
   const [onlyCloze,setOnlyCloze]=useState(false),recall=useAexusStore(s=>s.settings["excerpt.recall-mask"]==="true");
+  const [selectingExcerpts,setSelectingExcerpts]=useState(false),[selectedExcerptIds,setSelectedExcerptIds]=useState<Set<string>>(new Set()),[deletingExcerpts,setDeletingExcerpts]=useState(false);
+  const aliveRef=useRef(true);
+  useEffect(()=>{aliveRef.current=true;return()=>{aliveRef.current=false;};},[]);
+  useEffect(()=>{setSelectingExcerpts(false);setSelectedExcerptIds(new Set());},[doc.id,tab]);
   const dirtyRef=useRef(false);
   const handleDirty=useCallback((dirty:boolean)=>{dirtyRef.current=dirty;onDirtyChange?.(dirty);},[onDirtyChange]);
   const chooseTab=(id:number, onSwitched?:()=>void)=>{
@@ -54,6 +58,41 @@ export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditi
     const body=parts.map((part,i)=>part.group&&!recall?<mark key={i}>{part.text}</mark>:project(part));
     return [{excerpt,plain,body,comment:splitClozes(excerpt.commentText??"").map(project).join("")}];
   }),[tab,excerpts,needle,onlyCloze,colorFilter,recall]);
+  useEffect(()=>{
+    const valid=new Set(filteredExcerpts.map(item=>item.excerpt.id));
+    setSelectedExcerptIds(prev=>{
+      if(!prev.size)return prev;
+      const next=new Set([...prev].filter(id=>valid.has(id)));
+      return next.size===prev.size?prev:next;
+    });
+    if(!filteredExcerpts.length)setSelectingExcerpts(false);
+  },[filteredExcerpts]);
+  const toggleExcerptSelection=(id:string)=>setSelectedExcerptIds(prev=>{
+    const next=new Set(prev);
+    if(next.has(id))next.delete(id);else next.add(id);
+    return next;
+  });
+  async function confirmAndDeleteExcerpts(targets:Excerpt[],clearAll:boolean){
+    if(!targets.length||deletingExcerpts)return;
+    const msg=clearAll
+      ? t(`确定清空当前列表中的全部 ${targets.length} 条摘录？`,`Clear all ${targets.length} excerpts in this list?`)
+      : t(`确定删除已选中的 ${targets.length} 条摘录？`,`Delete ${targets.length} selected excerpts?`);
+    const ok=isTauri()
+      ? await confirmDialog(msg,{title:clearAll?t("清空摘录","Clear excerpts"):t("删除摘录","Delete excerpts"),kind:"warning",okLabel:clearAll?t("清空","Clear"):t("删除","Delete"),cancelLabel:t("取消","Cancel")})
+      : window.confirm(msg);
+    if(!ok||!aliveRef.current)return;
+    setDeletingExcerpts(true);
+    try{
+      if(removeExcerpts)await removeExcerpts(targets);
+      else for(const item of targets)removeExcerpt(item);
+      if(aliveRef.current){
+        setSelectedExcerptIds(prev=>{const next=new Set(prev);for(const item of targets)next.delete(item.id);return next;});
+        if(clearAll)setSelectingExcerpts(false);
+      }
+    }finally{
+      if(aliveRef.current)setDeletingExcerpts(false);
+    }
+  }
   const placeholder=tab===2?t("搜索当前文档摘录","Search this document’s excerpts"):t("筛选条目","Filter items");
   return <aside className="ar-reader-nav" data-reader-nav-index={tab} data-toc-status={toc.status} aria-busy={tab===0&&toc.status==="loading"}>
     <div className="ar-nav-header"><div className="ar-nav-tabs" role="tablist" aria-label={t("文档导航","Document navigation")} onKeyDown={event=>{
@@ -76,20 +115,32 @@ export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditi
       onInsert={tocEditing.insert} onReset={tocEditing.reset} onApply={tocEditing.apply}
       onReorganizeChapter={tocChapters.reorganize} onToggleChapterFold={tocChapters.toggleFold}
       onImportChapter={tocImport?.chapter} onImportAll={tocImport?.all} onOpenTocDialog={onOpenTocDialog} onDirtyChange={handleDirty}/>
-      :[1,3,5].includes(tab)?<ReaderPageFinderPanels doc={doc} page={page} tab={tab} panelID={panelID} labelledBy={labelledBy} excerpts={excerpts} ink={ink} inkLayers={inkLayers} notes={notes} go={go} toggleBookmark={toggleBookmark} locateInk={locateInk} editNote={editNote} reorganize={reorganize} layers={layers} onDirtyChange={handleDirty} onDirtyBookmarkPage={onDirtyBookmarkPage}/>
+      :[1,3,5].includes(tab)?<ReaderPageFinderPanels doc={doc} page={page} tab={tab} panelID={panelID} labelledBy={labelledBy} excerpts={excerpts} ink={ink} inkLayers={inkLayers} notes={notes} go={go} toggleBookmark={toggleBookmark} locateInk={locateInk} removeInk={removeInk} editNote={editNote} reorganize={reorganize} layers={layers} onDirtyChange={handleDirty} onDirtyBookmarkPage={onDirtyBookmarkPage}/>
       :<>
         <div className="ar-nav-search"><label><ReaderGlyph kind="search" size={13}/><input type="search" aria-label={placeholder} placeholder={placeholder} value={query} onChange={event=>setQuery(event.target.value)}/></label>
-          {tab===2&&<button type="button" aria-label={t("仅看含重点挖空的摘录","Only show cloze excerpts")} title={t("仅看含重点挖空 {{c1::…}} 的摘录","Only show cloze excerpts")} aria-pressed={onlyCloze} onClick={()=>setOnlyCloze(!onlyCloze)}><ReaderGlyph kind="cloze" size={14}/></button>}
+          {tab===2&&<>
+            <button type="button" aria-label={t("仅看含重点挖空的摘录","Only show cloze excerpts")} title={t("仅看含重点挖空 {{c1::…}} 的摘录","Only show cloze excerpts")} aria-pressed={onlyCloze} onClick={()=>setOnlyCloze(!onlyCloze)}><ReaderGlyph kind="cloze" size={14}/></button>
+            {filteredExcerpts.length>0&&<>
+              <button type="button" disabled={deletingExcerpts} aria-pressed={selectingExcerpts} title={t("多选删除摘录","Select excerpts to delete")} aria-label={t("多选删除摘录","Select excerpts to delete")} onClick={()=>{setSelectingExcerpts(v=>!v);setSelectedExcerptIds(new Set());}}><CheckSquare size={13.5}/></button>
+              <button type="button" disabled={deletingExcerpts} title={t("清空全部摘录","Clear all excerpts")} aria-label={t("清空全部摘录","Clear all excerpts")} onClick={()=>void confirmAndDeleteExcerpts(filteredExcerpts.map(item=>item.excerpt),true)}><Trash2 size={13.5}/></button>
+            </>}
+          </>}
         </div>
         {tab===2 && <div className="ar-nav-colors" role="group" aria-label={t("按颜色筛选摘录","Filter excerpts by color")}>
           <button type="button" className="ar-nav-color-all" aria-pressed={colorFilter === null} onClick={()=>setColorFilter(null)}>{t("全部","All")}</button>
           {HIGHLIGHT_PALETTE.map(({index,name,base})=><button key={index} type="button" className="ar-nav-color-dot" title={t(name,"Color "+(index+1))} aria-label={t(name,"Color "+(index+1))} aria-pressed={colorFilter===index} onClick={()=>setColorFilter(colorFilter===index?null:index)}><i style={{backgroundColor:base}}/></button>)}
         </div>}
+        {tab===2 && selectingExcerpts && filteredExcerpts.length>0 && <div className="ar-annotation-batch">
+          <button type="button" disabled={deletingExcerpts} onClick={()=>setSelectedExcerptIds(selectedExcerptIds.size===filteredExcerpts.length?new Set():new Set(filteredExcerpts.map(item=>item.excerpt.id)))}>{selectedExcerptIds.size===filteredExcerpts.length?t("取消全选","Deselect all"):t("全选","Select all")}</button>
+          <button type="button" className="ar-batch-danger" disabled={deletingExcerpts||selectedExcerptIds.size===0} onClick={()=>void confirmAndDeleteExcerpts(filteredExcerpts.map(item=>item.excerpt).filter(item=>selectedExcerptIds.has(item.id)),false)}>{t("删除","Delete")}{selectedExcerptIds.size>0?` (${selectedExcerptIds.size})`:""}</button>
+          <button type="button" disabled={deletingExcerpts} onClick={()=>{setSelectingExcerpts(false);setSelectedExcerptIds(new Set());}}>{t("取消","Cancel")}</button>
+        </div>}
         <div id={panelID} className="ar-nav-list" role="tabpanel" aria-labelledby={labelledBy} aria-label={labelledBy?undefined:t("折叠","Folds")} data-nav-tab={tab}>
           {tab===2&&filteredExcerpts.map(({excerpt,plain,body,comment})=>{
             const sw = HIGHLIGHT_PALETTE[excerpt.colorIndex];
-            return <div className="ar-nav-excerpt-row" key={excerpt.id} style={{borderRightColor:sw?.cardHeader}}>
-              <button type="button" className="ar-nav-excerpt-source" onClick={()=>pick(excerpt)}
+            const isSelected = selectingExcerpts && selectedExcerptIds.has(excerpt.id);
+            return <div className="ar-nav-excerpt-row" key={excerpt.id} data-selected={isSelected||undefined} style={{borderRightColor:sw?.cardHeader}}>
+              <button type="button" className="ar-nav-excerpt-source" onClick={()=>selectingExcerpts?toggleExcerptSelection(excerpt.id):pick(excerpt)}
               onContextMenu={e => {
                 if (!canUseNativeContextMenu()) return;
                 e.preventDefault();
@@ -107,6 +158,7 @@ export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditi
                   else if (res.selectedId === "delete") removeExcerpt(excerpt);
                 });
               }}>
+                {selectingExcerpts&&<input type="checkbox" readOnly tabIndex={-1} checked={selectedExcerptIds.has(excerpt.id)} aria-hidden="true"/>}
                 <span className="ar-nav-excerpt-body">
                   {excerpt.imagePath&&<ReaderThumbnailSlot><CardImage path={excerpt.imagePath}/></ReaderThumbnailSlot>}
                   <b>{body.length?body:t("图像摘录","Image excerpt")}</b>

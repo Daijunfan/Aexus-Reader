@@ -13,6 +13,7 @@ mod reader_translation;
 mod mindmap_clipboard;
 mod fold_export;
 mod system_accent;
+mod system_fonts;
 #[cfg(target_os = "macos")]
 mod window_chrome_layout;
 mod presentation;
@@ -49,6 +50,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             updater::check_app_update,
             updater::install_app_update,
             system_accent::get_system_accent_color,
+            system_fonts::list_system_fonts,
             research::research_web,
             research::research_dictionary,
             research::present_reader_definition,
@@ -133,6 +135,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             pdf_selection::get_pdf_selection_lines,
             commands::reader::get_epub_content,
             commands::reader::get_markdown_content,
+            commands::reader::save_markdown_content,
             commands::reader::index_ocr_page,
             commands::reader::run_ocr_on_region,
             commands::excerpts::list_excerpts,

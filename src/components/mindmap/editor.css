@@ -48,8 +48,9 @@
 .mm-placement-segments button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .mm-bar .mm-excerpt-clear,.mm-bar .mm-excerpt-clear:hover{min-width:20px;width:20px;height:24px;padding:0;background:transparent;color:var(--secondary-text)}
 @media(prefers-reduced-motion:reduce){.mm-mode select,.mm-bar .mm-excerpt-picker{transition:none}}
-.mm-mode-segments,.mm-toolbar-history,.mm-toolbar-annotations,.mm-toolbar-markers{display:none}
-.mm-bar .mm-toolbar-annotations button,.mm-bar .mm-toolbar-history button,.mm-bar .mm-toolbar-markers button{width:26px;height:26px;min-width:26px;padding:0}
+.mm-mode-segments,.mm-toolbar-annotations,.mm-toolbar-markers{display:none}
+.mm-toolbar-history{display:flex;align-items:center;gap:2px;flex:none}
+.mm-bar .mm-toolbar-annotations button,.mm-bar .mm-toolbar-history button,.mm-bar .mm-toolbar-markers button{width:26px;height:26px;min-width:26px;padding:0;transition:background-color 110ms ease-out,color 110ms ease-out}
 .mm-surface[data-relationship-pending=true] canvas{cursor:crosshair}
 .mm-toolbar-divider{height:14px;width:var(--mm-rule-height,.5px);background:var(--divider);flex:none;margin-inline:2px}
 @container mindmap-workspace (min-width:930px){
@@ -67,7 +68,7 @@
 .mm-sheetbar button[aria-current=true]{background:var(--card-bg);color:var(--primary-text);box-shadow:inset 0 0 0 1px var(--divider);font-weight:600}
 .mm-sheetbar small{white-space:nowrap;font-size:11px}.mm-sheetbar input{width:105px}
 .mm-dismiss{position:absolute;inset:0;z-index:11}
-.mm-menu,.mm-searchbox,.mm-pop{position:absolute;z-index:12;padding:6px;background:var(--card-bg);color:var(--primary-text);border:1px solid var(--divider);border-radius:10px;box-shadow:0 8px 28px #0003}
+.mm-menu,.mm-searchbox,.mm-pop{position:absolute;z-index:12;padding:6px;background:color-mix(in srgb,var(--card-elevated) 94%,transparent);-webkit-backdrop-filter:blur(18px) saturate(1.2);backdrop-filter:blur(18px) saturate(1.2);color:var(--primary-text);border:.5px solid var(--card-border);border-radius:11px;box-shadow:0 12px 32px rgb(0 0 0 / 18%),0 2px 6px rgb(0 0 0 / 8%)}
 .mm-menu,.mm-searchbox{right:10px;top:34px;min-width:175px}
 .study-shell .mm-more-menu{box-sizing:border-box;padding:0;min-width:min(220px,calc(100% - 20px));max-width:calc(100% - 20px);max-height:calc(100% - 42px);overflow:auto;overflow-wrap:anywhere}
 .mm-menu:not(.mm-more-menu) button,.mm-searchbox section button{display:block;width:100%;padding:7px 9px;border:0;background:transparent;text-align:start;font-size:12px}

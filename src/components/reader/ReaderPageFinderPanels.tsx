@@ -2,7 +2,7 @@ import { useActiveReaderRow } from "./readerDisplay";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
-import { Layers, Pencil, X } from "lucide-react";
+import { CheckSquare, Layers, Pencil, Trash2, X } from "lucide-react";
 import { ActionMenu, type ActionItem } from "../common/ActionMenu";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { ReaderThumbnailImage } from "./ReaderThumbnailImage";
@@ -13,16 +13,17 @@ import { HIGHLIGHT_PALETTE, type AexusDocument, type Excerpt, type PageAnnotatio
 import "./ReaderPageFinderPanels.css";
 
 type Props={doc:AexusDocument;page:number;tab:number;excerpts:Excerpt[];ink:PageAnnotation[];inkLayers?:ReaderInkLayerState|null;notes:PdfExtendedNote[];panelID?:string;labelledBy?:string;
-  go:(page:number)=>void;toggleBookmark:(page?:number)=>void;locateInk:(annotation:PageAnnotation)=>void;
+  go:(page:number)=>void;toggleBookmark:(page?:number)=>void;locateInk:(annotation:PageAnnotation)=>void;removeInk?:(ids:string[])=>Promise<boolean>;
   editNote:(note:PdfExtendedNote)=>void;reorganize:(page:number)=>void;layers:ReactNode;onDirtyChange?:(dirty:boolean)=>void;onDirtyBookmarkPage?:(page:number|null)=>void};
 const titles:Record<PageAnnotation["kind"],[string,string]>={inkPen:["手写笔","Pen"],highlighterStroke:["荧光笔","Highlighter"],textbox:["文本框","Text box"],rect:["矩形","Rectangle"],ellipse:["椭圆","Ellipse"],arrow:["箭头","Arrow"],line:["直线","Line"]};
 function timestamp(value:number){const date=new Date(value),pad=(n:number)=>String(n).padStart(2,"0");return pad(date.getMonth()+1)+"-"+pad(date.getDate())+" "+pad(date.getHours())+":"+pad(date.getMinutes());}
 
-export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,notes,go,toggleBookmark,locateInk,editNote,reorganize,layers,panelID,labelledBy,onDirtyChange,onDirtyBookmarkPage}:Props){
+export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,notes,go,toggleBookmark,locateInk,removeInk,editNote,reorganize,layers,panelID,labelledBy,onDirtyChange,onDirtyBookmarkPage}:Props){
   const t=useText(),store=useAexusFields("showToast","settings");
   const recalling = store.settings["excerpt.recall-mask"] === "true";
   const [savedNote,setSavedNote]=useState("");
   const [onlyAnnotated,setOnlyAnnotated]=useState(false),[editing,setEditing]=useState<number|null>(null),[draft,setDraft]=useState(""),[saving,setSaving]=useState(false),[showLayers,setShowLayers]=useState(false);
+  const [selecting,setSelecting]=useState(false),[selectedIds,setSelectedIds]=useState<Set<string>>(new Set()),[deletingInk,setDeletingInk]=useState(false);
   const noteRequestRef=useRef(0),draftRevisionRef=useRef(0),aliveRef=useRef(true);
   const bookmarkDirty=editing!==null && draft!==savedNote;
   const bookmarkStateRef=useRef({editing,draft,savedNote,saving});
@@ -64,7 +65,47 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
   const notePages=useMemo(()=>new Set(notes.map(n=>n.pageIndex)),[notes]);
   const annotated=new Set([...bookmarks,...excerptCounts.keys(),...inkCounts.keys(),...notePages].filter(p=>p>=0&&p<count));
   const pages=tab===1?bookmarks:onlyAnnotated?[...annotated].sort((a,b)=>a-b):Array.from({length:count},(_,i)=>i);
-  useEffect(()=>{noteRequestRef.current++;setOnlyAnnotated(false);setEditing(null);setMenu(null);setShowLayers(false);},[doc.id,tab]);
+  useEffect(()=>{noteRequestRef.current++;setOnlyAnnotated(false);setEditing(null);setMenu(null);setShowLayers(false);setSelecting(false);setSelectedIds(new Set());},[doc.id,tab]);
+  useEffect(()=>{
+    const valid=new Set(marks.map(m=>m.id));
+    setSelectedIds(prev=>{
+      if(!prev.size)return prev;
+      const next=new Set([...prev].filter(id=>valid.has(id)));
+      return next.size===prev.size?prev:next;
+    });
+    if(!marks.length)setSelecting(false);
+  },[marks]);
+  const toggleSelected=(id:string)=>setSelectedIds(prev=>{
+    const next=new Set(prev);
+    if(next.has(id))next.delete(id);else next.add(id);
+    return next;
+  });
+  const togglePageSelected=(rows:PageAnnotation[])=>setSelectedIds(prev=>{
+    const next=new Set(prev);
+    const allSelected=rows.every(r=>next.has(r.id));
+    for(const r of rows){if(allSelected)next.delete(r.id);else next.add(r.id);}
+    return next;
+  });
+  async function confirmAndDeleteInk(ids:string[],clearAll:boolean){
+    if(!removeInk||!ids.length||deletingInk)return;
+    const msg=clearAll
+      ? t(`确定清空当前文档的全部 ${ids.length} 处标注？清空后可按撤销恢复。`,`Clear all ${ids.length} annotations in this document? You can undo afterwards.`)
+      : t(`确定删除已选中的 ${ids.length} 处标注？`,`Delete ${ids.length} selected annotations?`);
+    const ok=isTauri()
+      ? await confirmDialog(msg,{title:clearAll?t("清空标注","Clear annotations"):t("删除标注","Delete annotations"),kind:"warning",okLabel:clearAll?t("清空","Clear"):t("删除","Delete"),cancelLabel:t("取消","Cancel")})
+      : window.confirm(msg);
+    if(!ok||!aliveRef.current)return;
+    setDeletingInk(true);
+    try{
+      await removeInk(ids);
+      if(aliveRef.current){
+        setSelectedIds(prev=>{const next=new Set(prev);for(const id of ids)next.delete(id);return next;});
+        if(clearAll)setSelecting(false);
+      }
+    }finally{
+      if(aliveRef.current)setDeletingInk(false);
+    }
+  }
   useEffect(()=>{
     if(!showLayers)return;
     const panel=layerPanel.current;
@@ -126,14 +167,28 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
   return <div id={panelID} className="ar-finder-panel" role="tabpanel" aria-labelledby={labelledBy} aria-label={labelledBy?undefined:tab===1?t("书签","Bookmarks"):tab===3?t("标注","Annotations"):t("缩略图","Thumbnails")} data-nav-tab={tab} data-finder-tab={tab}>
     {tab===1&&<header className="ar-bookmark-header"><span>{t("当前第 ","Current ")}{page+1} {unit}</span><button type="button" disabled={saving&&editing===page} data-bookmarked={bookmarks.includes(page)} onClick={()=>toggleBookmark(page)}><ReaderGlyph kind="bookmark" size={14}/>{bookmarks.includes(page)?t("取消书签","Remove bookmark"):t("添加书签","Add bookmark")}</button></header>}
     {tab===5&&<header className="ar-thumbnail-header"><button type="button" aria-pressed={!onlyAnnotated} onClick={()=>setOnlyAnnotated(false)}>{t("全部","All")} ({count})</button><button type="button" aria-pressed={onlyAnnotated} onClick={()=>setOnlyAnnotated(true)}>{t("已批注","Annotated")} ({annotated.size})</button>{doc.format==="pdf"&&<button type="button" className="ar-finder-organize" aria-label={t("重组书页","Organize pages")} onClick={()=>reorganize(page)}><ReaderGlyph kind="copy" size={15}/></button>}</header>}
-    {tab===3&&<header className="ar-annotation-header"><ReaderGlyph kind="pen" size={12}/><span>{groups.length} {t("页","pages")} · {marks.length} {t("处标注","annotations")}</span><button ref={layerTrigger} type="button" aria-label={t("笔迹图层","Ink layers")} aria-haspopup="dialog" aria-expanded={showLayers} onClick={()=>setShowLayers(v=>!v)}><Layers size={14}/></button></header>}
+    {tab===3&&<header className="ar-annotation-header"><ReaderGlyph kind="pen" size={12}/><span>{groups.length} {t("页","pages")} · {marks.length} {t("处标注","annotations")}</span>
+      <div className="ar-annotation-actions">
+        {removeInk&&marks.length>0&&<>
+          <button type="button" disabled={deletingInk} aria-pressed={selecting} title={t("多选删除标注","Select annotations to delete")} aria-label={t("多选删除标注","Select annotations to delete")} onClick={()=>{setSelecting(v=>!v);setSelectedIds(new Set());}}><CheckSquare size={13.5}/></button>
+          <button type="button" disabled={deletingInk} title={t("清空全部标注","Clear all annotations")} aria-label={t("清空全部标注","Clear all annotations")} onClick={()=>void confirmAndDeleteInk(marks.map(m=>m.id),true)}><Trash2 size={13.5}/></button>
+        </>}
+        <button ref={layerTrigger} type="button" aria-label={t("笔迹图层","Ink layers")} aria-haspopup="dialog" aria-expanded={showLayers} onClick={()=>setShowLayers(v=>!v)}><Layers size={14}/></button>
+      </div>
+    </header>}
+    {tab===3&&selecting&&marks.length>0&&<div className="ar-annotation-batch">
+      <button type="button" disabled={deletingInk} onClick={()=>setSelectedIds(selectedIds.size===marks.length?new Set():new Set(marks.map(m=>m.id)))}>{selectedIds.size===marks.length?t("取消全选","Deselect all"):t("全选","Select all")}</button>
+      <button type="button" className="ar-batch-danger" disabled={deletingInk||selectedIds.size===0} onClick={()=>void confirmAndDeleteInk([...selectedIds],false)}>{t("删除","Delete")}{selectedIds.size>0?` (${selectedIds.size})`:""}</button>
+      <button type="button" disabled={deletingInk} onClick={()=>{setSelecting(false);setSelectedIds(new Set());}}>{t("取消","Cancel")}</button>
+    </div>}
     {showLayers&&<div ref={layerPanel} className="ar-finder-layers" role="dialog" tabIndex={-1} aria-label={t("笔迹图层","Ink layers")}>{layers}</div>}
     <div ref={scroll} className="ar-finder-scroll">
       {(tab===1||tab===5)&&(pages.length?<div className="ar-page-grid">{pages.map(p=><button key={p} type="button" className="ar-page-preview" data-current-page={p===page} aria-current={p===page?"page":undefined} aria-label={title(p)} title={title(p)+" · "+(excerptCounts.get(p)??0)+t(" 张卡片"," cards")} onClick={()=>go(p)} onContextMenu={e=>show(e,pageMenu(p))}
         draggable={doc.format==="pdf"} onDragStart={e=>{e.dataTransfer.effectAllowed="copy";e.dataTransfer.setData("application/x-aexus-pdf-page",JSON.stringify({documentID:doc.id,pageIndex:p}));}}>
         <span className="ar-preview-paper"><ReaderThumbnailImage doc={doc} page={p}/>{bookmarks.includes(p)&&<span className="ar-preview-bookmark"><ReaderGlyph kind="bookmark" size={12}/></span>}{(excerptCounts.get(p)??0)>0?<span className="ar-preview-count">{excerptCounts.get(p)} {t("张卡片","cards")}</span>:(inkCounts.get(p)??0)>0?<span className="ar-preview-count"><ReaderGlyph kind="pen" size={11}/></span>:null}<span className="ar-preview-number">{p+1}</span></span>
       </button>)}</div>:<div className="ar-finder-empty"><ReaderGlyph kind={tab===1?"bookmark":"highlighter"} size={24}/><p>{tab===1?t("尚未添加书签","No bookmarks yet"):t("暂无含摘录或批注的页面","No pages with excerpts or annotations")}</p></div>)}
-      {tab===3&&(groups.length||notes.length?<>{groups.map(([p,rows])=><section key={p} className="ar-annotation-group" data-current-page={p===page}><button type="button" className="ar-annotation-page" onClick={()=>go(p)} data-active={p===page}><ReaderThumbnailImage doc={doc} page={p}/><span>{title(p)}</span><small>{rows.length} {t("处","")}</small></button>{rows.map(annotation=><button type="button" key={annotation.id} className="ar-annotation-row" data-annotation-id={annotation.id} aria-label={title(p)+"，"+t(...titles[annotation.kind])} onClick={()=>locateInk(annotation)} onContextMenu={e=>show(e,[{title:t("定位到标注位置","Locate annotation"),run:()=>locateInk(annotation)},...(doc.format==="pdf"?[{title:t("将标注所在原页加入重组清单","Organize annotation source page"),run:()=>reorganize(p)}]:[])])}>
+      {tab===3&&(groups.length||notes.length?<>{groups.map(([p,rows])=><section key={p} className="ar-annotation-group" data-current-page={p===page}><button type="button" className="ar-annotation-page" onClick={()=>selecting?togglePageSelected(rows):go(p)} data-active={p===page}>{selecting&&<input type="checkbox" readOnly tabIndex={-1} checked={rows.every(r=>selectedIds.has(r.id))} aria-hidden="true"/>}<ReaderThumbnailImage doc={doc} page={p}/><span>{title(p)}</span><small>{rows.length} {t("处","")}</small></button>{rows.map(annotation=><button type="button" key={annotation.id} className="ar-annotation-row" data-annotation-id={annotation.id} data-selected={selecting&&selectedIds.has(annotation.id)||undefined} aria-label={title(p)+"，"+t(...titles[annotation.kind])} onClick={()=>selecting?toggleSelected(annotation.id):locateInk(annotation)} onContextMenu={e=>show(e,[{title:t("定位到标注位置","Locate annotation"),run:()=>locateInk(annotation)},...(doc.format==="pdf"?[{title:t("将标注所在原页加入重组清单","Organize annotation source page"),run:()=>reorganize(p)}]:[]),...(removeInk?[{title:t("删除标注","Delete annotation"),destructive:true,run:()=>void removeInk([annotation.id])}]:[])])}>
+        {selecting&&<input type="checkbox" readOnly tabIndex={-1} checked={selectedIds.has(annotation.id)} aria-hidden="true"/>}
         <span style={{color:HIGHLIGHT_PALETTE[annotation.colorIndex]?.cardHeader??"var(--accent)"}}><ReaderGlyph kind="pen" size={14}/></span><span>{t(...titles[annotation.kind])}</span><time dateTime={new Date(annotation.createdAt).toISOString()}>{timestamp(annotation.createdAt)}</time></button>)}</section>)}{notes.map(note=><button type="button" className="ar-annotation-row" key={note.id} onClick={()=>editNote(note)}><ReaderGlyph kind="outline" size={14}/><span>{note.blocks.map(b=>b.content).join(" ")||t("页边笔记","Margin note")}</span><small>{note.pageIndex+1}</small></button>)}</>:<div className="ar-finder-empty"><ReaderGlyph kind="pen" size={24}/><p>{t("当前文档暂无手写标注","No handwritten annotations in this document")}</p></div>)}
     </div>
     {tab===1&&editing!==null&&<form className="ar-bookmark-note" onSubmit={e=>{e.preventDefault();void saveNote();}} onKeyDown={e=>{if(e.key==="Escape"&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229&&!saving){e.preventDefault();e.stopPropagation();void confirmDiscardBookmarkNote().then(ok=>{if(ok&&aliveRef.current)setEditing(null);});}}}><header><ReaderGlyph kind="bookmark" size={12}/><button type="button" onClick={()=>go(editing)}>{savedNote||t("书签 · ","Bookmark · ")+title(editing)}</button><button type="button" disabled={saving} aria-label={t("收起书签备注","Close bookmark note")} onClick={()=>void confirmDiscardBookmarkNote().then(ok=>{if(ok&&aliveRef.current)setEditing(null);})}><Pencil size={12}/></button><button type="button" disabled={saving} aria-label={t("移除书签","Remove bookmark")} onClick={()=>toggleBookmark(editing)}><X size={12}/></button></header><div><input autoFocus disabled={saving} value={draft} aria-label={t("书签备注","Bookmark note")} placeholder={t("输入书签备注…","Enter a bookmark note…")} onChange={e=>{draftRevisionRef.current++;setDraft(e.target.value);}}/><button type="submit" disabled={saving}>{t("确定","Save")}</button></div></form>}

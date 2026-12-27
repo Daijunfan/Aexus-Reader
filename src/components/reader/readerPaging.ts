@@ -61,7 +61,7 @@ export function createWheelTurnController({gestureGapMs = 250, turnThresholdPx =
   function feed({delta, now, discreteNotch, overflows, atBoundary}: WheelSample) {
     const gap = now - previous, reverse = direction * delta < 0;
     const tail = !reverse && Math.abs(delta) < 12 && now - Math.max(lastTurn, boundary) < 400;
-    const notch = discreteNotch && gap >= notchCooldownMs;
+    const notch = discreteNotch && now - lastTurn >= notchCooldownMs;
     if (notch || (gap > gestureGapMs && !tail) || (reverse && now - lastTurn >= 180)) {
       travel = 0;
       phase = "tracking";
@@ -101,10 +101,16 @@ export function usePagedWheel(port: Port, enabled: boolean, {respectOverflow, tu
       const edge = inspectViewportWheelEdge(host, event.deltaX, event.deltaY);
       if (!edge) return;
       const block = event.target instanceof Element && event.target.closest(".ar-reader-article :is(table,pre,figure,.katex-display)");
-      if (block && (edge.axis === "x" || event.shiftKey ? block.scrollWidth > block.clientWidth : block.scrollHeight > block.clientHeight)) return;
+      if (block) {
+        const wantsHorizontal = edge.axis === "x" || event.shiftKey;
+        const canScrollBlock = wantsHorizontal
+          ? block.scrollWidth > block.clientWidth + 1
+          : block.scrollHeight > block.clientHeight + 1 && getComputedStyle(block).overflowY !== "hidden";
+        if (canScrollBlock) return;
+      }
       const now = event.timeStamp;
       const discreteNotch = event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
-        (event.deltaX === 0 && Math.abs(edge.delta) >= 48 && now - previous >= 60);
+        (event.deltaX === 0 && (Math.abs(edge.delta) >= 96 || Math.abs(edge.delta) >= 48 && now - previous >= 35));
       previous = now;
       const action = controller.feed({ ...edge, now, discreteNotch, overflows: respectOverflow && edge.overflows });
       if (action === "pan") return;

@@ -63,6 +63,31 @@ export function useReaderInkHistory(documentID: string, studyID: string, generat
       return true;
     });
   }
+  function removeMany(ids: string[]) {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return Promise.resolve(false);
+    const sGen = scopeGen.current, rGen = reloadGen.current;
+    return enqueue(async () => {
+      if (scopeGen.current !== sGen) return false;
+      const targets = unique.map(id => current.current.find(row => row.id === id)).filter((row): row is PageAnnotation => Boolean(row));
+      if (!targets.length) return false;
+      const deleted = new Set<string>();
+      for (const before of targets) {
+        if (scopeGen.current !== sGen) break;
+        await api.deleteAnnotation(before.id);
+        deleted.add(before.id);
+        if (reloadGen.current === rGen) remember({before, after: null});
+      }
+      if (!deleted.size || scopeGen.current !== sGen) return false;
+      current.current = current.current.filter(row => !deleted.has(row.id));
+      if (alive.current) setInk(prev => {
+        const next = prev.filter(row => !deleted.has(row.id));
+        current.current = next;
+        return next;
+      });
+      return true;
+    });
+  }
   function travel(redo: boolean) {
     const sGen = scopeGen.current, rGen = reloadGen.current;
     return enqueue(async () => {
@@ -93,6 +118,6 @@ export function useReaderInkHistory(documentID: string, studyID: string, generat
       return true;
     });
   }
-  return {save, remove, undo: () => travel(false), redo: () => travel(true),
+  return {save, remove, removeMany, undo: () => travel(false), redo: () => travel(true),
     canUndo: history.current.undo.length > 0 && !pending, canRedo: history.current.redo.length > 0 && !pending, pending: pending > 0};
 }

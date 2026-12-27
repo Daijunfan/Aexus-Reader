@@ -16,7 +16,7 @@ import { CommonDialog } from "../common/CommonDialog";
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import type { ReactNode } from "react";
-import { Bookmark, BookOpen, FileText, Layers, List, Minus, Plus, X } from "lucide-react";
+import { Bookmark, BookOpen, FileText, Layers, List, X } from "lucide-react";
 import { api } from "../../api/tauri";
 import { invalidateEpubAssetCache } from "../../api/epubAssetCache";
 import { acquirePdfTileUrl } from "../../api/pdfRaster";
@@ -38,7 +38,7 @@ import { captureQuoteStart } from "./epubTextAnchor";
 import { pageRect, projectQuotes } from "./pageGeometry";
 import { readerFrame } from "./readerFrame";
 import { useReaderLiveControls } from "./readerLiveControls";
-import { readerStackWidth, displayForFormat, moveTextViewport, persistReaderDisplay, type ReaderDisplay as Display } from "./readerDisplay";
+import { readerStackWidth, displayForFormat, moveTextViewport, persistReaderDisplay } from "./readerDisplay";
 import { cancelEpubSpreadTurn,readEpubPosition,restoreEpubPosition } from "./epubPagination";
 import { ReaderSheet, useContinuousSheets } from "./ReaderSheet";
 import { PdfPageTransition } from "./PdfPageTransition";
@@ -60,12 +60,14 @@ import { useReaderTocChapterActions } from "./readerTocChapterActions";
 import { useReaderTocImport } from "./readerTocImport";
 import { useReaderFolds, type PreparedReaderFold } from "./readerFolds";
 import { useReaderFoldExport } from "./readerFoldExport";
-import { clampReaderZoom, readerPhysicalZoom, READER_ZOOM_LIMITS, useReaderZoom } from "./readerZoom";
+import { clampReaderZoom, readerPhysicalZoom, useReaderZoom } from "./readerZoom";
+import { readMarkdownTypography } from "./markdownTypography";
 import { ReaderPDFFoldControls } from "./ReaderPDFFoldControls";
 import { ReaderPDFFoldEditor } from "./ReaderPDFFoldEditor";
 import { ReaderPDFFoldEdges, type ReaderFoldEdgeEdit } from "./ReaderPDFFoldEdges";
 import { clearReaderTextSelection, useReaderSelection, type ReaderSelectionToken } from "./readerSelection";
 import { ReaderArticle } from "./ReaderArticle";
+import { MarkdownSourceEditor } from "./MarkdownSourceEditor";
 import { ReaderFindBar } from "./ReaderFindBar";
 import type { ExcerptDraft } from "./ReaderPage";
 import { editDocument,savePosition,waitForReaderWrites } from "./readerPersistence";
@@ -75,6 +77,7 @@ import "./ReaderImmersiveChrome.css";
 export interface DirectReaderActions {
   focusViewport:()=>void;
   navigatorOpen:boolean; navigatorTab:number; penOpen:boolean; displayOpen:boolean; findOpen:boolean;
+  markdownSource:boolean; toggleMarkdownSource:()=>void;
   canUndoInk:boolean; canRedoInk:boolean; undoInk:()=>void; redoInk:()=>void; resetRecall:()=>void; setPenOpen:(open:boolean)=>void;
   toggleNavigator:()=>void; selectNavigatorTab:(index:number)=>void;
   togglePen:()=>void; toggleDisplay:()=>void; openPageJump:()=>void; openFind:()=>void;
@@ -169,6 +172,10 @@ function ReaderSession(props:Props){
   }
   function failRead(generation:number,reason:unknown){reloadError.current={generation,reason};report(reason);}
   const [epub,setEpub]=useState<ParsedEpub|null>(null),[source,setSource]=useState("");
+  const [markdownSource,setMarkdownSource]=useState(false);
+  const [markdownDraft,setMarkdownDraft]=useState<string|null>(null);
+  const [savingMarkdown,setSavingMarkdown]=useState(false);
+  useEffect(()=>{setMarkdownSource(false);setMarkdownDraft(null);},[doc.id]);
   const [storedExcerpts,setExcerpts]=useState<Excerpt[]>([]),[ink,setInk]=useState<PageAnnotation[]>([]),[notes,setNotes]=useState<PdfExtendedNote[]>([]);
   const [loaded,setLoaded]=useState(false);
   const [draft,setDraft]=useState<ExcerptDraft|null>(null),[storedPick,setPick]=useState<Excerpt|null>(null);
@@ -241,12 +248,52 @@ function ReaderSession(props:Props){
   const margin=Number(settings["reader.epub-margin"]??settings["reader.epub_margin"]??52);
   const paragraphSpacing=Number(settings["reader.epub-paragraph-spacing"]??settings["reader.epub_paragraph_spacing"]??.6);
   const justified=(settings["reader.epub-justified"]??settings["reader.epub_justified"])!=="false";
+  const markdownTypography=doc.format==="markdown"?readMarkdownTypography(settings):undefined;
   const tocScope=useMemo(()=>JSON.stringify([db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF?.pages??null,reload]),
     [db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF?.pages,reload]);
   const selectionOwner=useReaderSelection(tocScope);
   const {zoom,preference:zoomPreference,setZoom,cancelWheelZoom}=useReaderZoom({document:doc,studySetID:study,scopeKey:tocScope,primary:props.role!=="reference",port,page,paperWidth,
     allowWheel:():boolean=>loaded&&!organizer?.expanded&&!liveJump.current&&!busyRef.current&&!reloading.current&&!readerControls.isNavigating()});
-  const layoutSig=doc.format==="epub"||doc.format==="markdown"?[mode,viewportWidth,zoom,textSize,leading,pageMargin,family,margin,paragraphSpacing,justified].join("|"):undefined;
+  const isPlainTxt=doc.format==="markdown"&&/\.txt$/i.test(doc.filePath);
+  const isEditableMarkdown=doc.format==="markdown"&&/\.(?:md|markdown|txt)$/i.test(doc.filePath);
+  const showMarkdownSource=doc.format==="markdown"&&!isPlainTxt&&markdownSource;
+  const markdownDirty=showMarkdownSource&&isEditableMarkdown&&markdownDraft!==null&&markdownDraft!==source;
+  async function saveMarkdownEdit():Promise<boolean>{
+    if(!isEditableMarkdown||markdownDraft===null||savingMarkdown)return true;
+    if(markdownDraft===source)return true;
+    const text=markdownDraft;
+    setSavingMarkdown(true);
+    try{
+      const updated=await api.saveMarkdownContent(doc.id,text);
+      if(!alive.current)return false;
+      setSource(text);
+      setMarkdownDraft(text);
+      props.onDocumentUpdated?.(updated);
+      toast(t("已保存 Markdown 文档","Saved Markdown document"));
+      return true;
+    }catch(cause){
+      report(cause);
+      return false;
+    }finally{
+      if(alive.current)setSavingMarkdown(false);
+    }
+  }
+  function toggleMarkdownSourceMode(){
+    if(savingMarkdown)return;
+    if(!markdownSource){
+      clearExcerptSelection();setMenu(null);
+      setMarkdownDraft(source);
+      setMarkdownSource(true);
+      return;
+    }
+    if(markdownDirty){
+      void saveMarkdownEdit().then(ok=>{if(ok&&alive.current){setMarkdownSource(false);setMarkdownDraft(null);}});
+      return;
+    }
+    setMarkdownSource(false);
+    setMarkdownDraft(null);
+  }
+  const layoutSig=doc.format==="epub"||doc.format==="markdown"?[mode,viewportWidth,zoom,textSize,leading,pageMargin,family,margin,paragraphSpacing,justified,markdownTypography?.fontFamily??"",markdownTypography?.codeFontFamily??"",markdownTypography?.maxWidth??"",showMarkdownSource].join("|"):undefined;
   const paging={format:doc.format,mode,continuousSpread,page,count};
   const progress=useReadingProgress(port,paging,doc.format==="markdown"?contents.items:undefined,doc.format==="markdown"?layoutSig:undefined);
   const [heading,setHeading]=useState<{id:string;top:number}>();
@@ -263,11 +310,6 @@ function ReaderSession(props:Props){
     foldRequest.current++;setFold(null);
     return()=>{foldRequest.current++;};
   },[foldScope]);
-  // Auto-fit and a stored manual zoom can differ. A plus click must always enlarge the page.
-  const [menuZoom,setMenuZoom]=useState(1);
-  useLayoutEffect(()=>{
-    if(menu==="display")setMenuZoom(readerPhysicalZoom({doc,port:port.current,page,paperWidth,zoom}));
-  },[menu,doc,page,paperWidth,zoom,viewportWidth,mode,continuousSpread]);
   const penWidth=toolMode==="highlighter"?Number(settings["reader.highlighter-width"])||14:Number(settings["reader.pen-width"])||2.6;
   const prevToolRef=useRef(toolMode);
   useEffect(()=>{
@@ -1021,14 +1063,24 @@ function ReaderSession(props:Props){
     });return saved;
   }
   function removeExcerpt(selected:Excerpt){
+    void removeExcerpts([selected]);
+  }
+  async function removeExcerpts(items:Excerpt[]){
+    const ids=[...new Set(items.map(item=>item.id))];
+    if(!ids.length)return;
     const token=selectionOwner.capture();
-    void exclusive(async()=>{
+    await exclusive(async()=>{
       if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())return;
       requireCurrentSelection(token);
-      await api.deleteExcerpt(selected.id);
-      if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
-      setExcerpts(rows=>rows.filter(row=>row.id!==selected.id));
-      if(pick?.id===selected.id&&selectionOwner.isCurrent(token))clearExcerptSelection();
+      const deleted=new Set<string>();
+      for(const id of ids){
+        if(!alive.current||!selectionOwner.isScopeCurrent(token))break;
+        await api.deleteExcerpt(id);
+        deleted.add(id);
+      }
+      if(!deleted.size||!alive.current||!selectionOwner.isScopeCurrent(token))return;
+      setExcerpts(rows=>rows.filter(row=>!deleted.has(row.id)));
+      if(pick&&deleted.has(pick.id)&&selectionOwner.isCurrent(token))clearExcerptSelection();
       await props.onExcerptChanged?.();
     });
   }
@@ -1335,18 +1387,21 @@ function ReaderSession(props:Props){
   const popup=(m:Menu)=>setMenu(old=>old===m?null:m);
   const renderPage=(p:number,priority=false)=>{
     return <ReaderSheet key={p} zoom={zoom} layoutSig={layoutSig} doc={doc} index={p} previewedFolds={folds.previewed} selectionOwner={selectionOwner} epubSpread={doc.format==="epub"&&mode==="spread"} textMargin={textMargin} pageMargin={pageMargin} contentGeneration={reload} rowsGeneration={rowsGeneration} study={study} tool={spacePan?"hand":toolMode} color={color} penWidth={penWidth}
-      layerId={activeLayerID} referenceLayerId={referenceLayerID} bindsTextboxes={activeInkLayers?.bindsTextboxes ?? false} annotations={inkByPage.get(p) ?? emptyPage} excerpts={excerptsByPage.get(p) ?? emptyPage} draft={draft?.page===p?draft:null}
-      notes={notesByPage.get(p) ?? emptyPage} onEditNote={editNote}
+      layerId={activeLayerID} referenceLayerId={referenceLayerID} bindsTextboxes={activeInkLayers?.bindsTextboxes ?? false} annotations={showMarkdownSource?emptyPage:(inkByPage.get(p)??emptyPage)} excerpts={showMarkdownSource?emptyPage:(excerptsByPage.get(p)??emptyPage)} draft={showMarkdownSource?null:(draft?.page===p?draft:null)}
+      notes={showMarkdownSource?emptyPage:(notesByPage.get(p)??emptyPage)} onEditNote={editNote}
       onDeleteNote={deleteMarginNote}
       onDeleteExcerpt={removeExcerpt}
       onOpenCard={openLinkedCard}
-      onRatio={(_,w)=>{if(p===page)setPaperWidth(w);}} activeExcerpt={active} onPick={pickExisting} onDraft={acceptDraft} onTextbox={value=>{if(canOpenEditor())setTextbox(value);}} onInk={saveInk} onErase={erase}
+      onRatio={(_,w)=>{if(p===page)setPaperWidth(w);}} activeExcerpt={showMarkdownSource?undefined:active} onPick={pickExisting} onDraft={acceptDraft} onTextbox={value=>{if(canOpenEditor())setTextbox(value);}} onInk={saveInk} onErase={erase}
       onNote={openNote} onError={report} imageUrl={doc.format==="image"?source:undefined}
-      focus={focus?.page===p?focus:undefined} activePage={p===page||priority} continuous={continuous}
+      focus={showMarkdownSource?undefined:(focus?.page===p?focus:undefined)} activePage={p===page||priority} continuous={continuous}
       onExpand={id=>folds.preview(id,false)}>
-      {(doc.format==="markdown"||doc.format==="epub") && <ReaderArticle documentId={doc.id} smartCrop={doc.format==="epub"&&doc.smartCropEnabled} source={doc.format==="markdown"?source:epub?.chapters[p]?.html||epub?.chapters[p]?.plainText||""}
-        markdown={doc.format==="markdown"} plainText={doc.format==="markdown"&&/\.txt$/i.test(doc.filePath)} zoom={zoom} fontSize={textSize*zoom} lineHeight={leading}
-        family={family} margin={margin} paragraphSpacing={paragraphSpacing} justified={justified} chapters={epub?.chapters} index={p} onNavigate={(to,id)=>{
+      {showMarkdownSource && isEditableMarkdown ? <MarkdownSourceEditor value={markdownDraft??source} savedValue={source} saving={savingMarkdown}
+        fontFamily={markdownTypography?.codeFontFamily} fontSize={textSize*zoom} lineHeight={leading} maxWidth={markdownTypography?.maxWidth}
+        onChange={setMarkdownDraft} onSave={saveMarkdownEdit} onRevert={()=>setMarkdownDraft(source)} onClose={toggleMarkdownSourceMode}/>
+      : (doc.format==="markdown"||doc.format==="epub") && <ReaderArticle documentId={doc.id} smartCrop={doc.format==="epub"&&doc.smartCropEnabled} source={doc.format==="markdown"?source:epub?.chapters[p]?.html||epub?.chapters[p]?.plainText||""}
+        markdown={doc.format==="markdown"} plainText={isPlainTxt||showMarkdownSource} zoom={zoom} fontSize={textSize*zoom} lineHeight={leading}
+        family={family} fontFamily={showMarkdownSource?markdownTypography?.codeFontFamily:markdownTypography?.fontFamily} codeFontFamily={markdownTypography?.codeFontFamily} maxWidth={markdownTypography?.maxWidth} margin={margin} paragraphSpacing={paragraphSpacing} justified={justified} chapters={epub?.chapters} index={p} onNavigate={(to,id)=>{
           if(to===p && id && doc.format==="markdown"){jumpToHeading(id);return;}
           if(to===p && id){port.current?.querySelector('[data-reader-sheet="'+p+'"] #'+CSS.escape("reader-anchor-"+id))?.scrollIntoView({block:"nearest"});return;}
           anchor.current=id;go(to);
@@ -1504,13 +1559,14 @@ function ReaderSession(props:Props){
   const toolbarActions: DirectReaderActions = {
     focusViewport,
     navigatorOpen:nav,navigatorTab:navTab,penOpen:menu==="pen",displayOpen:menu==="display",findOpen,
+    markdownSource:showMarkdownSource,toggleMarkdownSource:toggleMarkdownSourceMode,
     canUndoInk:inkHistory.canUndo,canRedoInk:inkHistory.canRedo,undoInk:()=>void inkHistory.undo(),redoInk:()=>void inkHistory.redo(),
     resetRecall:()=>window.dispatchEvent(new CustomEvent("aexus-reader-recall-reset",{detail:{documentID:doc.id}})),setPenOpen:open=>setMenu(open?"pen":null),
     toggleNavigator:()=>requestNavigator(value=>!value),
     selectNavigatorTab:index=>requestNavigator(true,index),
     togglePen:()=>popup("pen"),toggleDisplay:()=>popup("display"),openPageJump:()=>popup("jump"),openFind:()=>findActions.current.open(),
   };
-  const unsavedReaderEdit=Boolean(editedNote||excerptPending||navDirty||busy||inkHistory.pending||fold?.scope===foldScope||editedTextbox||clipStart!==null);
+  const unsavedReaderEdit=Boolean(editedNote||excerptPending||navDirty||busy||inkHistory.pending||fold?.scope===foldScope||editedTextbox||clipStart!==null||markdownDirty||savingMarkdown);
   const pendingOutsideVirtual=unsavedReaderEdit||!!draft;
   const surface=useReaderOrganizerSurface({host:organizer,root,port,navTab,setTab:setNavTab,showNavigator:()=>setNav(true),
     prepare:()=>{
@@ -1521,8 +1577,8 @@ function ReaderSession(props:Props){
       }
       setMenu(null);setFindOpen(false);clearExcerptSelection();flush();return true;
     }});
-  const finder=nav && <ReaderNavigator onDirtyChange={setNavDirty} onDirtyBookmarkPage={handleDirtyBookmarkPage} onExpandOrganizer={props.immersive?undefined:surface.expand} removeExcerpt={removeExcerpt} openCard={openLinkedCard} doc={doc} standalone={directDocument} tab={navTab} setTab={setNavTab} toc={toc} tocBusy={busy} tocScope={tocScope} collapseScope={JSON.stringify([db,doc.id,props.role??"primary"])} tocEditing={tocEditing} tocChapters={tocChapters} tocImport={props.onImportTOC&&study?tocImport:undefined} onOpenTocDialog={props.onRequestTocImportDialog} foldControls={foldControls} page={page}
-        excerpts={excerpts} ink={visibleInk} inkLayers={activeInkLayers} notes={notes} go={go} pick={select} toggleBookmark={bookmarkAt} locateInk={locateInk} reorganize={organizePage} layers={layerControls}
+  const finder=nav && <ReaderNavigator onDirtyChange={setNavDirty} onDirtyBookmarkPage={handleDirtyBookmarkPage} onExpandOrganizer={props.immersive?undefined:surface.expand} removeExcerpt={removeExcerpt} removeExcerpts={removeExcerpts} openCard={openLinkedCard} doc={doc} standalone={directDocument} tab={navTab} setTab={setNavTab} toc={toc} tocBusy={busy} tocScope={tocScope} collapseScope={JSON.stringify([db,doc.id,props.role??"primary"])} tocEditing={tocEditing} tocChapters={tocChapters} tocImport={props.onImportTOC&&study?tocImport:undefined} onOpenTocDialog={props.onRequestTocImportDialog} foldControls={foldControls} page={page}
+        excerpts={excerpts} ink={visibleInk} inkLayers={activeInkLayers} notes={notes} go={go} pick={select} toggleBookmark={bookmarkAt} locateInk={locateInk} removeInk={inkHistory.removeMany} reorganize={organizePage} layers={layerControls}
         editNote={editNote} addFold={()=>openFoldEditor()}
         removeFold={removeFold}/>;
   return <EpubThumbnailSource value={epub}><section ref={root} data-organizer-expanded={surface.expanded} data-reader-format={doc.format} data-reader-role={props.role??"primary"} data-document-id={doc.id} data-reader-document-id={doc.id} data-reader-unsaved={unsavedReaderEdit||virtualDirty} data-reader-pending-edit={pendingOutsideVirtual||virtualDirty} data-reader-nonvirtual-pending={pendingOutsideVirtual}
@@ -1543,20 +1599,9 @@ function ReaderSession(props:Props){
     {!props.immersive && !surface.expanded && props.directToolbar?.(toolbarActions)}
     {props.immersive && props.immersiveToolbar?.(toolbarActions)}
     {findOpen&&<ReaderFindBar doc={doc} epub={epub} source={source} generation={reload} port={port} onLocate={value=>go(value)} onClose={()=>findActions.current.close()}/>}
-    {menu==="display" && <div className="ar-reader-pop ar-reader-settings" role="dialog" aria-label={t("阅读设置","Reader settings")}>
-      <div className="ar-pop-head"><strong>{t("阅读显示","Reader display")}</strong><button onClick={()=>setMenu(null)} title={t("关闭","Close")}><X size={14}/></button></div>
+    {menu==="display" && <div className="ar-reader-pop ar-reader-settings" role="dialog" aria-label={t("文档操作","Document actions")}>
+      <div className="ar-pop-head"><strong>{t("文档操作","Document actions")}</strong><button onClick={()=>setMenu(null)} title={t("关闭","Close")}><X size={14}/></button></div>
       {props.directMoreItems?.(()=>setMenu(null))}
-        {(doc.format==="pdf" || doc.format==="epub" || doc.format==="markdown") && <label>{t("翻页方式","Page layout")}<select value={mode} onChange={e=>{
-          const popup=e.currentTarget.closest(".ar-reader-settings");
-          void persistReaderDisplay(e.currentTarget.value as Display).then(()=>{if(popup?.isConnected)closeDisplay();}).catch(report);
-        }}>
-          <option value="single">{t("单页","Single page")}</option>{doc.format!=="markdown"&&<option value="spread">{t("对开","Facing pages")}</option>}<option value="continuous">{t("连续","Continuous")}</option>
-        </select></label>}
-        {doc.format!=="media" && <div className="ar-setting-row">{t("缩放","Zoom")}<span/><button type="button" title={t("缩小","Zoom out")} disabled={menuZoom<=READER_ZOOM_LIMITS.minimum} onClick={()=>void readerControls.run("zoom",String(clampReaderZoom(Number((menuZoom-.15).toFixed(2))))).catch(report)}><Minus size={13}/></button>
-          <button type="button" title={t("恢复文档缩放为 100%","Reset zoom to 100%")} onClick={()=>void readerControls.run("zoom","1").catch(report)}>{Math.round(menuZoom*100)}%</button><button type="button" disabled={menuZoom>=READER_ZOOM_LIMITS.maximum} title={t("放大","Zoom in")} onClick={()=>void readerControls.run("zoom",String(clampReaderZoom(Number((menuZoom+.15).toFixed(2))))).catch(report)}><Plus size={13}/></button></div>}
-        {(doc.format==="epub"||doc.format==="markdown") && <><label>{t("字号","Type size")}<input type="number" min="10" max="40" value={textSize} onChange={e=>void setSetting("reader.epub-font-size",String(Math.min(40,Math.max(10,Number(e.target.value)))))} /></label>
-          <label>{t("行距","Line height")}<input type="number" min="1" max="2.4" step=".1" value={leading} onChange={e=>void setSetting("reader.epub-line-spacing",String(Math.min(2.4,Math.max(1,Number(e.target.value)))))} /></label></>}
-        {doc.format==="pdf" && <button aria-pressed={doc.smartCropEnabled} onClick={()=>void change(d=>({...d,smartCropEnabled:!d.smartCropEnabled}))}>{t("智能裁边","Smart crop")}</button>}
         {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"create"});}}>{t("组合虚拟 PDF","Assemble virtual PDF")}</button>}
         {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"append"});}}>{t("追加书页","Append pages")}</button>}
         {doc.virtualPDF && <button onClick={()=>{setMenu(null);setVirtual({mode:"edit"});}}>{t("重组书页","Organize pages")}</button>}
@@ -1566,7 +1611,7 @@ function ReaderSession(props:Props){
           void leaveNotebookFor({kind:"document",documentId:ref.documentID,initialPage:ref.pageIndex});
         }}>{t("打开来源页","Open source page")}</button>}
         <button onClick={bookmark}><Bookmark size={14}/>{doc.bookmarks.includes(page)?t("移除书签","Remove bookmark"):t("添加书签","Add bookmark")}</button>
-        {doc.format!=="media" && <button onClick={()=>setMenu("pen")}><Layers size={14}/>{t("画笔及图层","Pen and layers")}</button>}
+        {doc.format!=="media" && !props.directToolbar && <button onClick={()=>setMenu("pen")}><Layers size={14}/>{t("画笔及图层","Pen and layers")}</button>}
     </div>}
     {menu==="pen" && <ReaderPenBox doc={doc} page={page} canUndo={inkHistory.canUndo} undo={()=>void inkHistory.undo()}
       tool={toolMode} tools={supportedReaderTools(doc.format)} color={color} onTool={props.onToolChange} onColor={props.onSelectColor}

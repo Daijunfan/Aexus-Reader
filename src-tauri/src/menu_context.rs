@@ -63,6 +63,7 @@ impl MenuContext {
 fn shortcut(id: &str) -> Option<&'static str> {
     Some(match id {
         "app.quit" if cfg!(target_os = "macos") => "CmdOrCtrl+Q",
+        "app.preferences" => "CmdOrCtrl+,",
         "help.shortcuts" if cfg!(target_os = "macos") => "CmdOrCtrl+/",
         "file.new_study" => "CmdOrCtrl+N",
         "file.new_folder" => "CmdOrCtrl+Shift+N",
@@ -74,8 +75,8 @@ fn shortcut(id: &str) -> Option<&'static str> {
         "view.zoom_reset" => "CmdOrCtrl+0",
         "view.toggle_sidebar" => "CmdOrCtrl+\\",
         "study.toggle_card_inspector" => "CmdOrCtrl+Alt+I",
-        "review.undo_rating" | "edit.undo" => "CmdOrCtrl+Z",
-        "edit.redo" => "CmdOrCtrl+Shift+Z",
+        "review.undo_rating" | "edit.undo" if !cfg!(target_os = "windows") => "CmdOrCtrl+Z",
+        "edit.redo" if !cfg!(target_os = "windows") => "CmdOrCtrl+Shift+Z",
         "edit.select_all" if cfg!(target_os = "macos") => "CmdOrCtrl+A",
         "review.sync_current" => "CmdOrCtrl+Shift+R",
         "search.advanced" => "CmdOrCtrl+Shift+F",
@@ -90,7 +91,7 @@ fn shortcut(id: &str) -> Option<&'static str> {
 }
 
 fn global_hud_command(id: &str) -> bool {
-    matches!(id, "search.omni" | "search.advanced" | "help.shortcuts")
+    matches!(id, "search.omni" | "search.advanced" | "help.shortcuts" | "app.preferences")
 }
 
 fn apply_shortcut<R: Runtime>(item: &MenuItem<R>, binding: &str, active: bool) -> tauri::Result<()> {
@@ -202,21 +203,31 @@ impl Context {
             let redo = PredefinedMenuItem::redo(app, Some(redo_label))?;
             (MenuItemKind::Predefined(undo), MenuItemKind::Predefined(redo))
         } else {
-            let (undo_id, redo_id, undo_text, redo_text) = if self.route == Route::Review {
+            let (undo_id, redo_id, undo_base, redo_base) = if self.route == Route::Review {
                 ("review.undo_rating", "review.redo_disabled",
                     if english { "Undo Last Rating" } else { "撤销上次评分" }, redo_label)
             } else {
                 ("edit.undo", "edit.redo", self.history_title("edit.undo").unwrap_or(undo_label),
                     self.history_title("edit.redo").unwrap_or(redo_label))
             };
+            let undo_text: std::borrow::Cow<'_, str> = if cfg!(target_os = "windows") {
+                format!("{undo_base}\tCtrl+Z").into()
+            } else {
+                undo_base.into()
+            };
+            let redo_text: std::borrow::Cow<'_, str> = if cfg!(target_os = "windows") {
+                format!("{redo_base}\tCtrl+Shift+Z").into()
+            } else {
+                redo_base.into()
+            };
             if let [MenuItemKind::MenuItem(undo), MenuItemKind::MenuItem(redo), ..] = existing.as_slice() {
                 if undo.id().as_ref() == undo_id && redo.id().as_ref() == redo_id {
-                    undo.set_text(undo_text)?;
-                    return redo.set_text(redo_text);
+                    undo.set_text(undo_text.as_ref())?;
+                    return redo.set_text(redo_text.as_ref());
                 }
             }
-            let undo = MenuItem::with_id(app, undo_id, undo_text, self.enabled(undo_id), shortcut(undo_id))?;
-            let redo = MenuItem::with_id(app, redo_id, redo_text, self.enabled(redo_id), shortcut(redo_id))?;
+            let undo = MenuItem::with_id(app, undo_id, undo_text.as_ref(), self.enabled(undo_id), shortcut(undo_id))?;
+            let redo = MenuItem::with_id(app, redo_id, redo_text.as_ref(), self.enabled(redo_id), shortcut(redo_id))?;
             (MenuItemKind::MenuItem(undo), MenuItemKind::MenuItem(redo))
         };
         let _ = sub.remove_at(1)?;

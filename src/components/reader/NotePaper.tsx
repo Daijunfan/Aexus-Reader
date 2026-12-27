@@ -37,11 +37,14 @@ export function NotePaper({note,widthPt,update,onOpen,disabled=false}:{note:Pape
   const [color,setColor]=useState(2),[penWidth,setPenWidth]=useState(2.5);
   const [preview,setPreview]=useState<PaperStroke|null>(null),[hidden,setHidden]=useState<Set<string>>(new Set());
   const strokes=note.strokes??[],paperWidth=Math.max(1,widthPt??size.width);
-  const viewScale=size.width>0?size.width/paperWidth:1;
+  const editing=Boolean(update),collapsed=!editing&&note.displayMode==="collapsed";
+  const viewScale=editing?1:size.width>0?size.width/paperWidth:1;
+  const renderedWidth=editing&&size.width>0?size.width:paperWidth;
   let right=0,bottom=0;
   for(const stroke of strokes)for(const p of stroke.points){right=Math.max(right,p.x+stroke.width/2);bottom=Math.max(bottom,p.y+stroke.width/2);}
-  const inkScale=right>0?Math.min(1,paperWidth/right):1;
-  const editing=Boolean(update),collapsed=!editing&&note.displayMode==="collapsed";
+  const inkScale=editing&&size.width>0
+    ? Math.min(1,size.width/Math.max(paperWidth,right||1))
+    : (right>0?Math.min(1,paperWidth/right):1);
   const minimum=collapsed?26:Math.max(note.minimumHeight??96,Math.ceil(bottom*inkScale+9),36);
   useLayoutEffect(()=>{
     const host=box.current,paper=canvas.current;if(!host||!paper)return;
@@ -99,7 +102,7 @@ export function NotePaper({note,widthPt,update,onOpen,disabled=false}:{note:Pape
     </div>}
     <div ref={box} className="ar-note-paper-space" style={{height:(size.height||minimum)*viewScale}} role={onOpen?"button":undefined}
       tabIndex={onOpen?0:undefined} onClick={onOpen} onKeyDown={e=>{if(onOpen && (e.key==="Enter"||e.key===" ")){e.preventDefault();onOpen();}}}>
-      <div ref={canvas} className="ar-note-paper" data-collapsed={collapsed} style={{width:paperWidth,minHeight:minimum,transform:"scale("+viewScale+")"}}>
+      <div ref={canvas} className="ar-note-paper" data-collapsed={collapsed} style={{width:renderedWidth,minHeight:minimum,transform:viewScale===1?undefined:"scale("+viewScale+")"}}>
         <small>{t("扩展笔记","Extended note")} · {note.pageIndex+1}</small>
         {!collapsed && <div className="ar-note-blocks">{note.blocks.map(b=>{
           if(b.kind==="image"||b.kind==="drawing")return <div key={b.id}><NoteResource block={b}/>{b.imagePath&&b.content&&<p>{b.content}</p>}</div>;
