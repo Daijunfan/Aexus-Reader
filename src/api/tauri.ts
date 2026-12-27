@@ -496,4 +496,6 @@ export const api = {
     }>("check_app_update"),
   installAppUpdate: () => invoke<void>("install_app_update"),
   readMediaBase64,
+  saveNoteImage: (dataUrl: string) =>
+    invoke<string>("save_note_image", { dataUrl }),
 };

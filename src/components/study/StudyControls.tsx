@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { createPortal } from "react-dom";
 import { MoveUpRight, Square, TextCursorInput } from "lucide-react";
 import { ReaderGlyph } from "../common/ReaderGlyph";
+import { useReaderPopover } from "../common/useReaderPopover";
 import type { ReaderToolMode, SplitOrientation, StudySet, StudyViewMode } from "../../types/aexus";
 import { api } from "../../api/tauri";
 import { StudyReaderGlyph } from "./StudyReaderGlyph";
@@ -40,6 +41,53 @@ export function Control({ label, active, disabled, readerTool, controlId, onClic
   return <button type="button" data-control-id={controlId} className={readerTool ? "study-control study-reader-tool" : "study-control"} title={label} aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick}>{children}</button>;
 }
 
+export interface StudyPopupLayoutInput {
+  anchor: Pick<DOMRect, "left" | "right" | "top" | "bottom"> | null;
+  toolbar?: Pick<DOMRect, "left" | "width" | "top" | "bottom"> | null;
+  boxWidth: number;
+  boxHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+
+export interface StudyPopupPosition {
+  left: number;
+  top: number;
+  maxHeight: number;
+  placement: "above" | "below";
+}
+
+export function computeStudyPopupPosition({
+  anchor, toolbar, boxWidth, boxHeight, viewportWidth, viewportHeight,
+}: StudyPopupLayoutInput): StudyPopupPosition {
+  const margin = 6;
+  const gap = 4;
+  const rawLeft = toolbar
+    ? toolbar.left + (toolbar.width - boxWidth) / 2
+    : anchor
+      ? (anchor.left + boxWidth > viewportWidth - margin ? anchor.right - boxWidth : anchor.left)
+      : 12;
+  const left = Math.max(margin, Math.min(rawLeft, viewportWidth - boxWidth - margin));
+  const anchorTop = toolbar?.top ?? anchor?.top ?? 35;
+  const anchorBottom = toolbar?.bottom ?? anchor?.bottom ?? 35;
+  const rawBelow = Math.max(0, viewportHeight - anchorBottom - gap - margin);
+  const rawAbove = Math.max(0, anchorTop - gap - margin);
+  const placeAbove = boxHeight > rawBelow && rawAbove > rawBelow;
+  if (placeAbove) {
+    const maxHeight = Math.max(48, rawAbove);
+    const height = Math.min(boxHeight, maxHeight);
+    return { left, top: Math.max(margin, anchorTop - height - gap), maxHeight, placement: "above" };
+  }
+  const maxHeight = Math.max(48, rawBelow);
+  const height = Math.min(boxHeight, maxHeight);
+  return {
+    left,
+    top: Math.max(margin, Math.min(anchorBottom + gap, viewportHeight - height - margin)),
+    maxHeight,
+    placement: "below",
+  };
+}
+
 export function Popup({ anchor, close, children, label, trigger, centerOnToolbar, restoreFocus = true, className = "" }: {
   anchor: DOMRect | null; close: () => void; children: ReactNode; label: string; trigger?:HTMLElement|null; centerOnToolbar?: boolean; className?:string;
   restoreFocus?: boolean | React.RefObject<boolean>;
@@ -49,21 +97,26 @@ export function Popup({ anchor, close, children, label, trigger, centerOnToolbar
   dismiss.current=close;
   const dismissedOutside=useRef(false);
   const opener=useRef<HTMLElement|null>(null);
-  const [pos, setPos] = useState({left: 8, top: 64});
+  const [pos, setPos] = useState<{ left: number; top: number; maxHeight?: number }>({left: 8, top: 64});
+  useReaderPopover(true, () => {
+    dismissedOutside.current = true;
+    dismiss.current();
+  });
   useLayoutEffect(() => {
     const place = () => {
       const box = el.current?.getBoundingClientRect();
       const toolbar = centerOnToolbar ? trigger?.closest(".study-toolbar")?.getBoundingClientRect() : null;
-      const width = box?.width ?? 260;
-      const rawLeft = toolbar
-        ? toolbar.left + (toolbar.width - width) / 2
-        : anchor
-          ? (anchor.left + width > window.innerWidth - 6 ? anchor.right - width : anchor.left)
-          : 12;
-      setPos({
-        left: Math.max(6, Math.min(rawLeft, window.innerWidth - width - 6)),
-        top: Math.max(6, Math.min((toolbar?.bottom ?? anchor?.bottom ?? 35) + 4, window.innerHeight - (box?.height ?? 320) - 6))
+      const next = computeStudyPopupPosition({
+        anchor,
+        toolbar,
+        boxWidth: box?.width ?? 260,
+        boxHeight: box?.height ?? 320,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
       });
+      setPos(prev => prev.left === next.left && prev.top === next.top && prev.maxHeight === next.maxHeight
+        ? prev
+        : { left: next.left, top: next.top, maxHeight: next.maxHeight });
     };
     place();
     const observer = new ResizeObserver(place);
@@ -110,16 +163,17 @@ export function Popup({ anchor, close, children, label, trigger, centerOnToolbar
     };
     const esc = (e: KeyboardEvent) => {
       if(e.key==="Escape" && !e.defaultPrevented && !e.isComposing && e.keyCode!==229){
-        e.preventDefault();close();
+        if(document.activeElement instanceof Element && document.activeElement.closest("dialog[open]"))return;
+        e.preventDefault();e.stopPropagation();close();
       }
     };
     document.addEventListener("pointerdown",onPointerDown,true);
     document.addEventListener("click",onClick,true);
-    document.addEventListener("keydown",esc);
+    window.addEventListener("keydown",esc,true);
     return () => {
       document.removeEventListener("pointerdown",onPointerDown,true);
       document.removeEventListener("click",onClick,true);
-      document.removeEventListener("keydown",esc);
+      window.removeEventListener("keydown",esc,true);
     };
   }, [close]);
   return createPortal(<div tabIndex={-1} className={"study-popup "+className} ref={el} role="dialog" aria-label={label} style={pos}>{children}</div>, document.body);

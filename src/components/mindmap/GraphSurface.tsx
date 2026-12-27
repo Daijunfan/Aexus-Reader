@@ -32,6 +32,7 @@ import { graphHasFocus, hasZoomableDocument } from "../../store/menuContext";
 import { hasInputFocus } from "../../store/desktopCommands";
 import { useAexusStore } from "../../store/useAexusStore";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
+import { useReaderPopover } from "../common/useReaderPopover";
 import { frameOpacity, frameTransition, GraphSurfaceMotion } from "./GraphSurfaceMotion";
 import { drawMapMarker } from "./GraphSurfaceMarkers";
 import type { BranchClipboard, BranchOperation } from "./GraphSurfaceClipboard";
@@ -206,6 +207,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
   const [size,setSize]=useState({width:0,height:0,dpr:1});
   const [paletteRev,setPaletteRev]=useState(0);
   const [mini,setMini]=useState(false),[zoomMenu,setZoomMenu]=useState(false);
+  useReaderPopover(zoomMenu,()=>setZoomMenu(false));
   const [menu,setMenu]=useState<ContextMenuState|null>(null);
   const [detail,setDetail]=useState<string|null>(null);
   const [edit,setEdit]=useState<TopicEdit|null>(null);
@@ -245,16 +247,8 @@ export function GraphSurface(props:GraphSurfaceProps) {
   const changeCamera=useCallback((next:Camera,animate:boolean|number=false)=>{animateTo.current=animate?{camera:next,duration:typeof animate==="number"?animate:.26}:null;camera.current=next;setView(next);},[]);
   const manual=useRef(false);
   const frame=useRef({key:"",width:0,height:0});
-  const zoomHUD=useRef<HTMLSpanElement>(null);
-  function showZoom(){
-    const el=zoomHUD.current;if(!el||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
-    const current=el.getAnimations()[0];
-    if(current)current.currentTime=0;
-    else el.animate([{opacity:1},{opacity:1,offset:670/850},{opacity:0}],850);
-  }
   const zoomTo=useCallback((level:number,anchor:Point,animate=true)=>{
     const c=lastPaint.current?.view??camera.current,wp=world(anchor,c),scale=clampZoom(level);
-    showZoom();
     manual.current=true;changeCamera({scale,x:anchor.x-wp.x*scale,y:anchor.y-wp.y*scale},animate);
   },[changeCamera]);
   const commandAnchor=()=>{
@@ -267,7 +261,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
     const dst=direction>0?(stops.find(n=>n>scale+.000001)??MAX_ZOOM):([...stops].reverse().find(n=>n<scale-.000001)??MIN_ZOOM);
     zoomTo(dst,commandAnchor());
   };
-  const fit=()=>{if(bounds){showZoom();manual.current=false;changeCamera(fitCamera(bounds,usable,size.height,undefined),true);}};
+  const fit=()=>{if(bounds){manual.current=false;changeCamera(fitCamera(bounds,usable,size.height,undefined),true);}};
   function centerOn(node:LayoutNode|undefined){
     if(!node){fit();return;}
     const topInset = Math.min(36, Math.max(12, size.height * 0.05));
@@ -703,7 +697,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
         nodeId:gesture.id,start:gesture.start,at:gesture.at,leftEdge:!!gesture.leftEdge,
       }:null,
     },{
-      canvas:el,frames,motion,animateTo,lastPaint,renderedScene,hoverRequests,zoomHUD:zoomHUD.current,
+      canvas:el,frames,motion,animateTo,lastPaint,renderedScene,hoverRequests,
       editor:{input:rootInput,topic:editing,positionAnnotation(presentation,presented){
         const annotation=annotations.draft?.annotation,ctx=canvas.current?.getContext("2d");
         const rect=annotation&&ctx&&presentation?annotationEditorRect(ctx,presentation,sheet,topics,annotation,presented.scale):null;
@@ -726,7 +720,6 @@ export function GraphSurface(props:GraphSurfaceProps) {
       const unit=e.deltaMode===1?(zoom ? .038/.008 : 12):e.deltaMode===2?size.height:1;
       const rawDx=(shift?e.deltaY:e.deltaX)*unit;
       const rawDy=discretePixelZoom ? Math.sign(e.deltaY)*Math.min(20, Math.abs(e.deltaY)*0.18) : (shift?0:e.deltaY)*unit;
-      if(zoom)showZoom();
       manual.current=true;changeCamera(applyCanvasWheel(c,rawDx,rawDy,local({x:e.clientX,y:e.clientY}),zoom),discrete ? .14 : false);
     }
     el.addEventListener("wheel",wheel,{passive:false});return ()=>el.removeEventListener("wheel",wheel);
@@ -982,7 +975,6 @@ export function GraphSurface(props:GraphSurfaceProps) {
     if(pinch.current && pointers.current.size>=2){
       const [a,b]=[...pointers.current.values()],start=pinch.current,ratio=Math.hypot(b.x-a.x,b.y-a.y)/start.distance;
       const scale=clampZoom(start.camera.scale*ratio),anchor=world(start.center,start.camera);
-      showZoom();
       manual.current=true;changeCamera({x:(a.x+b.x)/2-anchor.x*scale,y:(a.y+b.y)/2-anchor.y*scale,scale});return;
     }
     const d=drag.current;
@@ -1431,11 +1423,11 @@ export function GraphSurface(props:GraphSurfaceProps) {
       <strong>{tr("图例","Legend")}</strong>
       <ul>{legendMarkers.map(id => <li key={id}><LegendGlyph id={id}/><span>{id.replace(/^priority-/, tr("优先级 ","Priority ")).replace(/^task-/, tr("进度 · ","Task · ")).replace(/^flag-/, tr("旗帜 · ","Flag · ")).replace(/^star-?/, tr("星标 ","Star ")).replace(/^smiley-/, tr("表情 · ","Face · ")).replace(/^symbol-/, tr("符号 · ","Symbol · ")).replace(/^arrow-/, tr("箭头 · ","Arrow · "))}</span></li>)}</ul>
     </aside>}
-    <span className="gs-zoom-flash" ref={zoomHUD} aria-hidden="true"/>
     {layout&&<GraphCanvasControls scale={view.scale} usableWidth={usable} height={size.height}
       right={size.width-usable+(inspectorInset>0?10:12)} edgeInset={inspectorInset>0?10:12}
       minimap={mini} focused={!!props.focused} hasSelection={!!selectedNode} zoomOpen={zoomMenu} text={tr}
       onToggleFocus={props.onToggleFocus} onToggleMinimap={()=>setMini(value=>!value)} onZoomOpen={setZoomMenu}
-      onStep={step} onZoom={(scale,animate)=>zoomTo(scale,commandAnchor(),animate)} onFit={fit}/>}
+      onStep={step} onZoom={(scale,animate)=>zoomTo(scale,commandAnchor(),animate)} onFit={fit}
+      onRestoreCanvasFocus={()=>canvas.current?.focus({preventScroll:true})}/>}
   </div>;
 }

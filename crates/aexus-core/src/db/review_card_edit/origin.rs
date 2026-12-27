@@ -91,8 +91,10 @@ impl NodeLocation {
                 if node.body_text != old.body_text || node.comments != old.comments { topic.notes = node.notes(); }
                 if node.tags != old.tags { topic.labels.clone_from(&node.tags); }
                 if node.color_index != old.color_index {
+                    let palette = &crate::highlight_palette()[node.color_index as usize];
                     topic.extras.insert("aexusColorIndex".into(), json!(node.color_index));
-                    topic.style.fill = Some(crate::highlight_palette()[node.color_index as usize].card_header.to_owned());
+                    topic.style.fill = Some(palette.card_header.to_owned());
+                    topic.style.border = Some(palette.branch_wire.to_owned());
                 }
                 if let Some(details) = topic.extras.get_mut(DETAILS) { node.patch_payload(old, details); }
                 rows::write_review_workbook(conn, study, &book, revision)?;

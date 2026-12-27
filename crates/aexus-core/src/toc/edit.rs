@@ -62,6 +62,7 @@ pub fn insert_toc_item(
         title: title.to_owned(),
         page_index,
         level: 0,
+        anchor: None,
         children: Vec::new(),
     });
     items.sort_by_key(|item| item.page_index);

@@ -177,5 +177,5 @@ export function DeckCover({cards,doc,compact}:{cards:Flashcard[];doc?:AexusDocum
   if (!cards.length) return doc ? <span className="al-deck-document"><DocumentCover doc={doc}/></span>
     : <span className="al-deck-empty"><LibraryGlyph name="review" size={26}/>{t("暂无卡片","No cards")}</span>;
   const count = compact ? 1 : cards.slice(0,3).some(card=>card.imagePath) ? 2 : 3;
-  return <span className="al-deck-preview">{cards.slice(0,count).map(card=><CardThumbnail key={card.id} card={card}/>)}</span>;
+  return <span className="al-deck-preview" data-preview-count={count}>{cards.slice(0,count).map(card=><CardThumbnail key={card.id} card={card}/>)}</span>;
 }

@@ -1295,7 +1295,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       <i aria-hidden="true"/>
       <button type="button" className="study-exit-immersive study-exit-immersive-btn" onClick={()=>action(()=>setImmersive(false))}>{t("退出沉浸","Exit immersive")}</button>
     </div>}
-    <div className="study-toolbar" style={immersive||organizer.expanded?{display:"none"}:undefined} role="toolbar" aria-label={t("学习集工具","Study tools")}>
+    <div className="study-toolbar" data-tauri-drag-region style={immersive||organizer.expanded?{display:"none"}:undefined} role="toolbar" aria-label={t("学习集工具","Study tools")}>
       <span onContextMenu={e => {
         if (!canUseNativeContextMenu() || !doc) return;
         e.preventDefault();
@@ -1480,7 +1480,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     {menu?.kind==="excerpts" && <StudyExcerptPicker studyID={study.id} onChangeMode={changeGlobalInsertionMode} model={picker} documents={linkedDocs}
       anchor={menu.anchor} trigger={menu.trigger} close={closeMenu} onSelect={selectExcerpt}
       onInsert={insertExcerpt}/>}
-    {menu && menu.kind !== "documents" && menu.kind !== "excerpts" && <Popup className={menu.kind === "layout" ? "sp-popover sp-split-popup" : "sp-popover"} centerOnToolbar={menu.kind === "study"} anchor={menu.anchor} trigger={menu.trigger} label={t("学习集选项","Study options")} close={closeMenu}>
+    {menu && menu.kind !== "documents" && menu.kind !== "excerpts" && <Popup key={menu.kind} className={menu.kind === "layout" ? "sp-popover sp-split-popup" : "sp-popover"} centerOnToolbar={menu.kind === "study"} anchor={menu.anchor} trigger={menu.trigger} label={t("学习集选项","Study options")} close={closeMenu}>
       {menu.kind==="sources" && <div className="sp-sources"><strong>{t("选择原文位置","Choose a source")}</strong>{sourceChoices.map((src,index) => <button className="study-option" key={index} onClick={()=>{goTo(src.doc,src.page,src.ex,src);closeMenu();}}><span>{libraryDocs.get(src.doc)?.title ?? src.doc} · p.{src.page+1}<br/><small>{src.ex ? committedExcerpts.get(src.ex)?.text : null}</small></span></button>)}</div>}
       {menu.kind==="link" && <ReaderPopoverMenu sections={linkSections} onClose={closeMenu} minWidth={184}/>}
       {menu.kind==="lasso" && <ReaderPopoverMenu sections={lassoSections} onClose={closeMenu} minWidth={256}/>}

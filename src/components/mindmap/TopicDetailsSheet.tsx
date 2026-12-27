@@ -1,11 +1,12 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { AlertCircle, BookOpenText, CalendarDays, Eye, Image as ImageIcon, Link as LinkIcon, Palette, Sigma, SquareDashed, StickyNote, X } from "lucide-react";
 import { open as chooseFile } from "@tauri-apps/plugin-dialog";
-import { open as openExternal } from "@tauri-apps/plugin-shell";
 import katex from "katex";
 import { api } from "../../api/tauri";
+import { externalTopicUrl, openTopicExternalLink } from "./topicExternalLink";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import type { TaskInfo, Topic, Workbook } from "../../types/aexus";
 import { entries } from "./workbookEditing";
 import { canonical, decodeFile, Glyph, imageURL, markerGroups, markerLabel, NotesPreview, toggleMarker } from "./TopicDetailPanel";
@@ -37,16 +38,6 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 function findSource(book: Workbook, source: TopicDetailsSource): Topic | undefined {
   const sheet = book.sheets.find(item => item.id === source.sheetID);
   return sheet ? entries(sheet).find(row => row.topic.id === source.topicID)?.topic : undefined;
-}
-function externalURL(value: string): string | null {
-  const raw = value.trim();
-  if (!raw || /^xmind:/i.test(raw)) return null;
-  try {
-    const url = new URL(raw);
-    if (["http:", "https:"].includes(url.protocol)) return url.hostname ? url.href : null;
-    if (["file:", "mailto:"].includes(url.protocol)) return url.pathname ? url.href : null;
-  } catch { /* An incomplete draft stays editable. */ }
-  return null;
 }
 function localDate(): string {
   const date = new Date();
@@ -117,8 +108,9 @@ function DetailsSession(props: TopicDetailsSheetProps) {
   const dialog = useRef<HTMLDialogElement>(null), imageInput = useRef<HTMLInputElement>(null);
   const draftRef = useRef(draft), customRef = useRef(custom), latest = useRef(props);
   const alive = useRef(true), marked = useRef(false), applyingRef = useRef(false);
-  const imageRequest = useRef(0), linkRequest = useRef(0), linkPending = useRef(false), imeCancel = useRef(false);
+  const imageRequest = useRef(0), linkRequest = useRef(0), linkPending = useRef(false);
   const initialImage = useRef(draft?.topic.image === null || !draft ? "" : imageURL(draft.topic, props.workbook.resources));
+  const ime = useDialogImeGuard(() => close());
   latest.current = props;
   const groups = useMemo(() => props.workbook.sheets.map(sheet => ({ sheet, topics: entries(sheet).map(row => row.topic) })), [props.workbook]);
   const sourceSheet = groups.find(group => group.sheet.id === props.source.sheetID);
@@ -199,8 +191,7 @@ function DetailsSession(props: TopicDetailsSheetProps) {
     return () => { latest.current.registerFlush?.(null); };
   }, []);
   function keys(event: KeyboardEvent<HTMLDialogElement>) {
-    imeCancel.current = marked.current || event.nativeEvent.isComposing || event.keyCode === 229;
-    if (imeCancel.current) { event.stopPropagation(); return; }
+    if (marked.current || ime.isImeActive(event)) { event.stopPropagation(); return; }
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); return; }
     if (event.key !== "Enter" || event.defaultPrevented || event.shiftKey || event.altKey) return;
     const target = event.target;
@@ -238,12 +229,11 @@ function DetailsSession(props: TopicDetailsSheetProps) {
     const original = draftRef.current.topic.link, source = draftRef.current.source;
     const link = original ?? "", target = resolveTopicDetailsLink(latest.current.workbook, link);
     if (target) { await apply(target); return; }
-    const url = externalURL(link); if (!url || !findSource(latest.current.workbook, source)) return;
+    const url = externalTopicUrl(link); if (!url || !findSource(latest.current.workbook, source)) return;
     const request = ++linkRequest.current;
     linkPending.current = true; setLinkBusy(true); setIssue("");
     try {
-      if (new URL(url).protocol === "file:") await api.openTopicFileLink(url);
-      else await openExternal(url);
+      await openTopicExternalLink(url);
     } catch (error) { if (ownsLink(request, source, original)) setIssue(message(error)); }
     finally { if (alive.current && request === linkRequest.current) { linkPending.current = false; setLinkBusy(false); } }
   }
@@ -298,9 +288,9 @@ function DetailsSession(props: TopicDetailsSheetProps) {
   return <dialog ref={dialog} className="tds-sheet" aria-labelledby={titleID}
     data-map-topic-details="true" data-map-details-tab={tab} data-workbook-editing={dirty ? "true" : undefined}
     data-composing={composing ? "true" : undefined} aria-busy={locked}
-    onCancel={event => { event.preventDefault(); if (!marked.current && !imeCancel.current) close(); }}
-    onCompositionStartCapture={() => { marked.current = true; setComposing(true); }}
-    onCompositionEndCapture={() => { marked.current = false; setComposing(false); }}
+    onCancel={ime.onCancel}
+    onCompositionStartCapture={() => { marked.current = true; setComposing(true); ime.onCompositionStart(); }}
+    onCompositionEndCapture={() => { marked.current = false; setComposing(false); ime.onCompositionEnd(); }}
     onKeyDown={keys}>
     <header className="tds-header"><span className="tds-heading-icon"><BookOpenText size={18} strokeWidth={1.45}/></span>
       <div className="tds-heading"><strong id={titleID}>{t("主题详情", "Topic Details")}</strong>
@@ -362,7 +352,7 @@ function DetailsSession(props: TopicDetailsSheetProps) {
             onChange={event => setLink(event.currentTarget.value)}/>
           <div className="tds-row"><button type="button" disabled={linkBusy} onClick={() => void selectLinkFile()}>{t("选择文件…", "Choose File…")}</button>
             <small>{t("链接到网页、本地文件或电子邮件。", "Link to a web page, local file or email.")}</small></div>
-          {!!topic.link?.trim() && !linkID && !externalURL(topic.link) &&
+          {!!topic.link?.trim() && !linkID && !externalTopicUrl(topic.link) &&
             <small>{t("请输入网址、文件路径、电子邮箱，或当前工作簿中的已有主题。", "Enter a URL, file path, email address or an existing topic in this workbook.")}</small>}
         </section>
         <section className="tds-card tds-padded"><h3>{t("链接到其他主题", "Link to another topic")}</h3>
@@ -379,7 +369,7 @@ function DetailsSession(props: TopicDetailsSheetProps) {
             onChange={event => { const backlink = event.currentTarget.checked; stage(value => ({ ...value, backlink })); }}/>{t("添加返回此主题的链接", "Add a link back to this topic")}</label>
           <small>{t("这会替换目标主题已有的链接。", "This replaces any existing link on the destination topic.")}</small>
         </section>
-        <div className="tds-row tds-actions"><button type="button" disabled={locked || (linkID ? !followable || invalidDates : !externalURL(topic.link ?? ""))}
+        <div className="tds-row tds-actions"><button type="button" disabled={locked || (linkID ? !followable || invalidDates : !externalTopicUrl(topic.link ?? ""))}
           onClick={() => void followLink()}>{linkID ? t("应用并跳转", "Apply & Follow") : t("打开链接", "Open Link")}</button>
           <button type="button" disabled={!topic.link} onClick={() => setLink("")}>{t("移除链接", "Remove Link")}</button></div>
       </div>}

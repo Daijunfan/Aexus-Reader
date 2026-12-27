@@ -47,7 +47,6 @@ export interface GraphSurfaceRenderState {
   lastPaint: CurrentValue<GraphSurfacePaintRecord | null>;
   renderedScene: CurrentValue<object | null>;
   hoverRequests: CurrentValue<{ full: boolean; rects: Map<string,Box> }>;
-  zoomHUD: HTMLSpanElement | null;
   editor: {
     input: Readonly<CurrentValue<HTMLTextAreaElement | null>>;
     topic: Readonly<CurrentValue<{ id: string } | null>>;
@@ -152,10 +151,6 @@ export function startGraphSurfaceRenderer(scene: GraphSurfaceScene, state: Graph
     const now=motion.now(),reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
     motion.feedback.targets(now, reduced, dimmed, dragged?.id ?? null, cue);
     const hoverProgress=motion.feedback.sampleHover(now,reduced,paint.hover,paint.hoverBadge);
-    if(state.zoomHUD && state.lastPaint.current?.view.scale!==presentedCamera.scale){
-      const percent=presentedCamera.scale*100;
-      state.zoomHUD.textContent=percent.toFixed(percent<10?1:0)+"%";
-    }
     const { opacity: searchOpacity, ghost: ghostAlpha, cue: presentedCue } = motion.feedback;
 
     const pixelWidth = Math.max(1, Math.round(width * dpr));

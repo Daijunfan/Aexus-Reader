@@ -70,7 +70,7 @@ impl PdfHeadings {
                 if self.seen.insert(line.to_lowercase().nfc().collect()) {
                     self.flat.push(TocItem {
                         id: String::new(), title: line.to_owned(), page_index,
-                        level, children: Vec::new(),
+                        level, anchor: None, children: Vec::new(),
                     });
                 }
             }

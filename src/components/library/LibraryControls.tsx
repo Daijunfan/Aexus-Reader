@@ -1,6 +1,7 @@
 import { useText } from "../../store/i18n";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import "./LibraryDialogChrome.css";
 
 export { ActionMenu } from "../common/ActionMenu";
@@ -27,6 +28,7 @@ export function LibraryDialog({ title, children, close, locked = false, classNam
   const t = useText();
   const dialog = useRef<HTMLDialogElement>(null);
   const pointerOutside = useRef(false);
+  const ime = useDialogImeGuard(() => { if (!locked) close(); });
   useEffect(() => {
     const node = dialog.current;
     const opener = document.activeElement;
@@ -42,8 +44,17 @@ export function LibraryDialog({ title, children, close, locked = false, classNam
   };
   return <dialog className={`al-dialog ${className}`} ref={dialog}
     aria-labelledby={showHeader ? "al-dialog-title" : undefined} aria-label={showHeader ? undefined : title}
+    onCompositionStartCapture={ime.onCompositionStart}
+    onCompositionEndCapture={ime.onCompositionEnd}
+    onKeyDownCapture={event => {
+      if (event.key === "Escape" && !ime.isImeActive(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!locked) close();
+      }
+    }}
     onKeyDown={event => { event.stopPropagation(); }}
-    onCancel={event => { event.preventDefault(); if (!locked) close(); }}
+    onCancel={ime.onCancel}
     onPointerDown={event => { pointerOutside.current = event.target === dialog.current && isOutside(event.clientX, event.clientY); }}
     onClick={event => {
       const outside = pointerOutside.current;

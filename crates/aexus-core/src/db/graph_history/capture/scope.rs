@@ -9,6 +9,7 @@ pub(super) fn validate(
     conn: &Connection, study: &str, records_study: bool, changes: &[RowChange],
 ) -> Result<()> {
     let mut captured_cards = HashSet::new();
+    let mut captured_excerpts = HashSet::new();
     for change in changes {
         ensure!(super::TABLES.contains(&change.table.as_str()), StudyHistoryError::ScopeMismatch);
         if change.table == "study_sets" {
@@ -26,7 +27,7 @@ pub(super) fn validate(
                 key.iter().all(|(name, value)| row.get(name) == Some(value)),
                 StudyHistoryError::RowConflict { table: change.table.clone(), key: change.key.clone() },
             );
-            if change.table != "review_undo" {
+            if change.table != "review_undo" && change.table != "native_geometry" {
                 let owner = if change.table == "study_sets" { "id" } else { "study_set_id" };
                 ensure!(row[owner].as_str() == Some(study), StudyHistoryError::ScopeMismatch);
             }
@@ -39,6 +40,16 @@ pub(super) fn validate(
                 let id = row["id"].as_str().ok_or(StudyHistoryError::ScopeMismatch)?;
                 captured_cards.insert(id.to_owned());
             }
+            if change.table == "excerpts" {
+                let id = row["id"].as_str().ok_or(StudyHistoryError::ScopeMismatch)?;
+                captured_excerpts.insert(id.to_owned());
+            }
+            if change.table == "native_geometry" {
+                ensure!(
+                    row["table_name"].as_str() == Some("excerpts") && row["row_id"].as_str().is_some(),
+                    StudyHistoryError::ScopeMismatch,
+                );
+            }
         }
     }
     let mut query = conn.prepare("SELECT card_id FROM graph_history_capture_cards")?;
@@ -50,6 +61,20 @@ pub(super) fn validate(
         let actual: Option<String> = owner.query_row([&card], |row| row.get(0)).optional()?;
         let allowed = actual.as_deref().map_or_else(
             || captured_cards.contains(&card),
+            |actual| actual == study,
+        );
+        ensure!(allowed, StudyHistoryError::ScopeMismatch);
+    }
+    let mut query = conn.prepare("SELECT table_name,row_id FROM graph_history_capture_geometry")?;
+    let geometries = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(query);
+    let mut excerpt_owner = conn.prepare("SELECT study_set_id FROM excerpts WHERE id=?1")?;
+    for (table_name, row_id) in geometries {
+        ensure!(table_name == "excerpts", StudyHistoryError::ScopeMismatch);
+        let actual: Option<String> = excerpt_owner.query_row([&row_id], |row| row.get(0)).optional()?;
+        let allowed = actual.as_deref().map_or_else(
+            || captured_excerpts.contains(&row_id),
             |actual| actual == study,
         );
         ensure!(allowed, StudyHistoryError::ScopeMismatch);

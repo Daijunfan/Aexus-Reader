@@ -9,6 +9,25 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+const EXTENDED_NOTES_TABLE: &str = "pdf_extended_notes";
+
+fn advance_note_revision(dest: &mut Value, previous: &str) -> Result<()> {
+    let prev: Value = serde_json::from_str(previous)?;
+    let next = prev["revision"]
+        .as_i64()
+        .unwrap_or(0)
+        .max(dest["revision"].as_i64().unwrap_or(0))
+        .checked_add(1)
+        .context("笔记版本超出范围")?;
+    dest["revision"] = json!(next);
+    if let Some(payload) = dest["payload_json"].as_str() {
+        let mut note: Value = serde_json::from_str(payload)?;
+        note["revision"] = json!(next);
+        dest["payload_json"] = json!(serde_json::to_string(&note)?);
+    }
+    Ok(())
+}
+
 pub(super) fn restore(
     conn: &Connection,
     scope: &StudyHistoryScope,
@@ -54,6 +73,7 @@ pub(super) fn restore(
     let cli_context = history::capture::pause_cli(conn)?;
     let mut studies = BTreeSet::new();
     let mut workbook_target = None;
+    let mut rebased_notes: Vec<(String, String)> = Vec::new();
     for change in plan {
         let (expected, target) = match direction {
             HistoryDirection::Undo => (change.after.as_deref(), change.before.as_deref()),
@@ -75,6 +95,13 @@ pub(super) fn restore(
             object.insert("revision".into(), json!(revision));
             object.insert("payload_json".into(), Value::String(payload));
             workbook_target = target.map(str::to_owned);
+        } else if change.table == EXTENDED_NOTES_TABLE {
+            if let (Some(dest), Some(previous)) = (restored.as_mut(), expected) {
+                advance_note_revision(dest, previous)?;
+                if let Some(old_target) = target {
+                    rebased_notes.push((change.key.clone(), old_target.to_owned()));
+                }
+            }
         }
         rows::restore(conn, &change.table, &change.key, restored.as_ref())?;
         history::index::update(
@@ -85,7 +112,12 @@ pub(super) fn restore(
     let target = workbook_target.context("缺少历史工作簿前像")?;
     let actual = rows::read(conn, WORKBOOK_TABLE, &key, RowEncoding::Exact)?
         .context("恢复后的工作簿不存在")?;
-    store::rebase_workbook(conn, scope, &key, &target, &actual)?;
+    store::rebase_row(conn, scope, WORKBOOK_TABLE, &key, &target, &actual)?;
+    for (note_key, note_target) in rebased_notes {
+        let actual = rows::read(conn, EXTENDED_NOTES_TABLE, &note_key, RowEncoding::Exact)?
+            .context("恢复后的扩展笔记不存在")?;
+        store::rebase_row(conn, scope, EXTENDED_NOTES_TABLE, &note_key, &note_target, &actual)?;
+    }
     if let Some(current) = &live_study {
         let actual = rows::read(conn, study_state::TABLE, &study_state::key(&study), RowEncoding::Exact)?
             .context("恢复后的学习集不存在")?;

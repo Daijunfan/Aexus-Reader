@@ -63,6 +63,7 @@ export interface TocItem {
   id: string;
   title: string;
   pageIndex: number;
+  anchor?: string;
   level: number;
   children: TocItem[];
 }

@@ -56,7 +56,7 @@ fn native_only_request_bypasses_a_warm_heuristic_tree() -> Result<()> {
     let stamp = SourceStamp::read(&path).context("missing fixture source stamp")?;
     let cached = vec![TocItem {
         id: "cached".into(), title: "Warm heuristic tree".into(), page_index: 0,
-        level: 0, children: Vec::new(),
+        level: 0, anchor: None, children: Vec::new(),
     }];
     toc_cache::remember(&path, Some(stamp), &cached)?;
     assert!(source_pdf_toc(&path, false)?.is_empty());

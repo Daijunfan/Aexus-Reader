@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { Sheet } from "../../types/aexus";
 import { layoutResourcesForSheet, topicIndex } from "./MapLayoutResources";
+import { countMindMapWords } from "./mindMapWordCount";
 import { entries } from "./workbookEditing";
 
 interface ProjectionInput {
@@ -55,10 +56,8 @@ export function useMapWorkspaceProjection({
       [topic.title, topic.notes, ...topic.labels].join(" ").toLocaleLowerCase().includes(term),
     ) : rows;
   }, [rows, search, query]);
-  // WorkspaceProjections.swift counts whitespace-delimited title and note tokens.
   const wordCount = useMemo(() => rows.reduce((sum, { topic }) =>
-    sum + (topic.title.trim().match(/\S+/gu)?.length ?? 0)
-      + (topic.notes.match(/\S+/gu)?.length ?? 0), 0), [rows]);
+    sum + countMindMapWords(topic.title) + countMindMapWords(topic.notes), 0), [rows]);
   const visibleIds = useMemo(() => {
     if (!focusBranch) return filterIds;
     const branch = new Set<string>();

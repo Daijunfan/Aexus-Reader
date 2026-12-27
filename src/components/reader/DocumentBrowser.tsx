@@ -10,6 +10,7 @@ import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/native
 import { canLeaveReader, markNotebookDeleted } from "../../store/useNotebookSession";
 import { handleNativeDocumentPointerDown, wasNativeDragClickSuppressed } from "../../store/nativeFileDrag";
 import { useAexusStore } from "../../store/useAexusStore";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import type { AexusDocument, CategoryFolder } from "../../types/aexus";
 
 export function DocumentIcon({ doc }: { doc: AexusDocument }) {
@@ -42,6 +43,7 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
   const [folder, setFolder] = useState("");
   const [scope, setScope] = useState<"all" | "open">("all");
   const dialog = useRef<HTMLDialogElement>(null);
+  const ime = useDialogImeGuard(onClose);
   useEffect(() => {
     const el = dialog.current;
     if (kind === "picker") el?.showModal();
@@ -124,7 +126,7 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
       <label><Search size={14} /><input autoFocus={kind === "picker"} type="search" value={query}
         aria-label={searchLabel} placeholder={searchLabel}
         onChange={e => setQuery(e.target.value)} onKeyDown={e => {
-          if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229 && visible[0]) onOpen(visible[0].id);
+          if (e.key === "Enter" && !ime.isImeActive(e) && visible[0]) onOpen(visible[0].id);
         }} /></label>
       {!picker && folders.length > 0 && <label><FolderOpen size={14} /><select aria-label={t("文档文件夹", "Document folder")} value={folder} onChange={e => setFolder(e.target.value)}>
         <option value="">{t("全部文件夹", "All folders")}</option>
@@ -142,6 +144,18 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
     <footer><button type="button" disabled={importing} onClick={()=>{if(picker)onClose();onImport();}}><Upload size={14} />{importing ? t("正在导入…", "Importing…") : t("从文件导入…", "Import files…")}</button></footer>
   </>;
   return picker
-    ? <dialog ref={dialog} aria-label={title} className="doc-browser doc-picker" onCancel={e => { e.preventDefault(); onClose(); }}>{content}</dialog>
-    : <aside aria-label={title} className="doc-browser doc-sidebar">{content}</aside>;
+    ? <dialog ref={dialog} aria-label={title} className="doc-browser doc-picker"
+        onCompositionStartCapture={ime.onCompositionStart}
+        onCompositionEndCapture={ime.onCompositionEnd}
+        onCancel={ime.onCancel}
+        onKeyDownCapture={e => {
+          if (e.key === "Escape" && !ime.isImeActive(e)) {
+            e.preventDefault();
+            e.stopPropagation();
+            onClose();
+          }
+        }}>{content}</dialog>
+    : <aside aria-label={title} className="doc-browser doc-sidebar"
+        onCompositionStartCapture={ime.onCompositionStart}
+        onCompositionEndCapture={ime.onCompositionEnd}>{content}</aside>;
 }

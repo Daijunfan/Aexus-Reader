@@ -121,10 +121,71 @@ function checkRangeCapture(file, text) {
   }
 }
 
+function jsxAttrString(node, source, name) {
+  for (const prop of node.attributes.properties) {
+    if (!ts.isJsxAttribute(prop) || prop.name.getText(source) !== name) continue;
+    if (!prop.initializer) return "";
+    if (ts.isStringLiteral(prop.initializer)) return prop.initializer.text;
+    if (ts.isJsxExpression(prop.initializer) && prop.initializer.expression && ts.isStringLiteral(prop.initializer.expression)) {
+      return prop.initializer.expression.text;
+    }
+    return prop.initializer.getText(source);
+  }
+  return null;
+}
+
+const NON_TEXT_INPUT_TYPES = new Set(["checkbox", "radio", "range", "file", "hidden", "button", "submit", "reset", "color"]);
+
+function checkDialogImeGuard(file, text) {
+  if (!file.endsWith(".tsx")) return;
+  if (!text.includes("<dialog") && !text.includes('role="dialog"') && !text.includes("role='dialog'")) return;
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let dialogLine = 0;
+  let hasTextInput = false;
+  let usesGuard = false;
+  let hasCompositionWiring = false;
+  function visit(node) {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName.getText(source);
+      const isNativeDialog = tag === "dialog";
+      const isModalOverlay = jsxAttrString(node, source, "role") === "dialog"
+        && jsxAttrString(node, source, "aria-modal") === "true";
+      if ((isNativeDialog || isModalOverlay) && !dialogLine) {
+        dialogLine = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+      }
+      if (tag === "textarea") {
+        hasTextInput = true;
+      } else if (tag === "input") {
+        const inputType = jsxAttrString(node, source, "type");
+        if (!inputType || !NON_TEXT_INPUT_TYPES.has(inputType.toLowerCase())) hasTextInput = true;
+      }
+      for (const prop of node.attributes.properties) {
+        if (!ts.isJsxAttribute(prop)) continue;
+        const name = prop.name.getText(source);
+        if (name === "contentEditable") hasTextInput = true;
+        if (name === "onCompositionStartCapture" || name === "onCompositionEndCapture" || name === "onCompositionStart" || name === "onCompositionEnd") {
+          hasCompositionWiring = true;
+        }
+      }
+    }
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "useDialogImeGuard") {
+      usesGuard = true;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  if (dialogLine && hasTextInput && (!usesGuard || !hasCompositionWiring)) {
+    violations.push(
+      `${relPath(file)}:${dialogLine}: modal dialog with text input omits useDialogImeGuard or composition capture wiring -> Wire useDialogImeGuard from src/components/common/useDialogImeGuard.ts (onCompositionStartCapture/onCompositionEndCapture) to guard IME Escape / compositionend grace.`
+    );
+  }
+}
+
 for (const file of tsFiles) {
   const rel = relPath(file);
   const text = fs.readFileSync(file, "utf8");
   checkRangeCapture(file, text);
+  checkDialogImeGuard(file, text);
   const lines = text.split(/\r?\n/);
 
   for (let i = 0; i < lines.length; i++) {

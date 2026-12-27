@@ -52,6 +52,39 @@ pub fn parse_epub(path: &Path) -> Result<ParsedEpub> {
     read_book(path, ReadMode::Reader).map(|(book, _)| book)
 }
 
+pub fn parse_epub_toc(path: &Path) -> Result<Vec<TocItem>> {
+    let (mut archive, package) = open_package(path)?;
+    let names = spine_paths(&package)?;
+    let toc = read_nav_toc(&mut archive, &package, &names)?;
+    if !toc.is_empty() {
+        return Ok(toc);
+    }
+    let mut items = Vec::with_capacity(package.spine.len());
+    for (i, id) in package.spine.iter().enumerate() {
+        let item = &package.items[id];
+        let source = decode(&read_part(&mut archive, &item.path)?)?;
+        let idx = i32::try_from(i)?;
+        let (_, _, mut title) = render_chapter(&source, &item.path, None)?;
+        if title.is_empty() {
+            title = item
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&item.path)
+                .to_string();
+        }
+        items.push(TocItem {
+            id: format!("epub-{idx}"),
+            title,
+            page_index: idx,
+            level: 0,
+            anchor: None,
+            children: Vec::new(),
+        });
+    }
+    Ok(items)
+}
+
 pub(crate) fn index_epub(path: &Path, include_cover: bool) -> Result<(ParsedEpub, Option<Vec<u8>>)> {
     read_book(path, ReadMode::Index { include_cover })
 }
@@ -91,8 +124,7 @@ pub(crate) fn package_title(path: &Path) -> Result<String> {
     Ok(open_package(path)?.1.title)
 }
 
-fn read_book(path: &Path, mode: ReadMode) -> Result<(ParsedEpub, Option<Vec<u8>>)> {
-    let (mut archive, package) = open_package(path)?;
+fn spine_paths(package: &Package) -> Result<HashMap<String, i32>> {
     let names = package
         .spine
         .iter()
@@ -106,18 +138,22 @@ fn read_book(path: &Path, mode: ReadMode) -> Result<(ParsedEpub, Option<Vec<u8>>
         })
         .collect::<Result<HashMap<String, i32>>>()?;
     ensure!(!names.is_empty(), "EPUB has no reading order");
-    let media = match mode {
-        ReadMode::Reader => package.items.values().map(|v| (v.path.as_str(), v.mime.as_str())).collect(),
-        ReadMode::Index { .. } => HashMap::new(),
-    };
+    Ok(names)
+}
+
+fn read_nav_toc(
+    archive: &mut ZipArchive<File>,
+    package: &Package,
+    names: &HashMap<String, i32>,
+) -> Result<Vec<TocItem>> {
     let mut toc = Vec::new();
     if let Some(nav) = package
         .items
         .values()
         .find(|v| v.properties.split_whitespace().any(|p| p == "nav"))
     {
-        let source = decode(&read_part(&mut archive, &nav.path)?)?;
-        toc = navigation(&source, &nav.path, &names, false)?;
+        let source = decode(&read_part(archive, &nav.path)?)?;
+        toc = navigation(&source, &nav.path, names, false)?;
     }
     if toc.is_empty() {
         if let Some(ncx) = package
@@ -131,10 +167,21 @@ fn read_book(path: &Path, mode: ReadMode) -> Result<(ParsedEpub, Option<Vec<u8>>
                     .find(|v| v.mime == "application/x-dtbncx+xml")
             })
         {
-            let source = decode(&read_part(&mut archive, &ncx.path)?)?;
-            toc = navigation(&source, &ncx.path, &names, true)?;
+            let source = decode(&read_part(archive, &ncx.path)?)?;
+            toc = navigation(&source, &ncx.path, names, true)?;
         }
     }
+    Ok(toc)
+}
+
+fn read_book(path: &Path, mode: ReadMode) -> Result<(ParsedEpub, Option<Vec<u8>>)> {
+    let (mut archive, package) = open_package(path)?;
+    let names = spine_paths(&package)?;
+    let media = match mode {
+        ReadMode::Reader => package.items.values().map(|v| (v.path.as_str(), v.mime.as_str())).collect(),
+        ReadMode::Index { .. } => HashMap::new(),
+    };
+    let mut toc = read_nav_toc(&mut archive, &package, &names)?;
     let mut chapters = Vec::new();
     let mut budget = 192usize * 1024 * 1024;
     let mut inline_image_budget = 16usize * 1024 * 1024;
@@ -183,6 +230,7 @@ fn read_book(path: &Path, mode: ReadMode) -> Result<(ParsedEpub, Option<Vec<u8>>
                 title: c.title.clone(),
                 page_index: c.index,
                 level: 0,
+                anchor: None,
                 children: Vec::new(),
             })
             .collect();
@@ -523,8 +571,15 @@ fn navigation(
         while let Some((i, link)) = links.next_if(|(_, link)| link.depth > parent_depth) {
             let children = tree_from_flat(links, link.depth, path, spine);
             let title = link.label.split_whitespace().collect::<Vec<_>>().join(" ");
-            let page = link.target
-                .filter(|target| !target.is_empty() && !title.is_empty())
+            let target = link.target.filter(|target| !target.is_empty() && !title.is_empty());
+            let anchor = target.as_deref().and_then(|target| {
+                target
+                    .split_once('#')
+                    .map(|(_, frag)| frag.trim())
+                    .filter(|frag| !frag.is_empty())
+                    .map(str::to_owned)
+            });
+            let page = target
                 .and_then(|target| resolve(path, &target).ok())
                 .and_then(|href| spine.get(&href));
             if let Some(&page_index) = page {
@@ -533,6 +588,7 @@ fn navigation(
                     title,
                     page_index,
                     level: link.depth,
+                    anchor,
                     children,
                 });
             } else {
@@ -902,14 +958,90 @@ mod tests {
         let parent = &book.toc[0];
         assert_eq!(parent.title, "第一章 总览");
         assert_eq!(parent.level, 0);
+        assert_eq!(parent.anchor, None);
         assert_eq!(parent.children.len(), 1);
         let section = &parent.children[0];
         assert_eq!(section.id, "epub-nav-2");
         assert_eq!((section.level, section.page_index), (1, 1));
+        assert_eq!(section.anchor.as_deref(), Some("start"));
         assert_eq!(section.title, "分节 深入 阅读");
         assert_eq!(book.chapters[1].title, section.title);
         assert_eq!(book.toc[1].title, "Later heading");
         assert_eq!(book.toc[1].level, 0);
+        assert_eq!(book.toc[1].anchor.as_deref(), Some("end"));
+        Ok(())
+    }
+
+    #[test]
+    fn ncx_extracts_fragment_anchors_and_omits_plain_or_empty_fragments() -> Result<()> {
+        let xml = "<navMap>
+            <navPoint><navLabel><text>Intro</text></navLabel><content src='page.xhtml'/></navPoint>
+            <navPoint><navLabel><text>Section 2</text></navLabel><content src='page.xhtml#sec2'/></navPoint>
+            <navPoint><navLabel><text>Empty Hash</text></navLabel><content src='page.xhtml#'/></navPoint>
+        </navMap>";
+        let spine = HashMap::from([("page.xhtml".into(), 0)]);
+        let items = navigation(xml, "toc.ncx", &spine, true)?;
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].anchor, None);
+        assert_eq!(items[1].anchor.as_deref(), Some("sec2"));
+        assert_eq!(items[2].anchor, None);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_epub_toc_skips_spine_chapters_and_images_when_nav_exists() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let mut zip = zip::ZipWriter::new(file.as_file());
+        let package = r#"<package><manifest>
+            <item id="nav" href="nav.xhtml" properties="nav"/>
+            <item id="one" href="one.xhtml"/>
+            <item id="img" href="big.png" media-type="image/png"/>
+            </manifest><spine><itemref idref="one"/></spine></package>"#;
+        let nav = r#"<nav epub:type="toc"><ol><li><a href="one.xhtml#part-1">Chapter One</a></li></ol></nav>"#;
+        for (name, content) in [("book.opf", package), ("nav.xhtml", nav)] {
+            zip.start_file(name, SimpleFileOptions::default())?;
+            zip.write_all(content.as_bytes())?;
+        }
+        zip.finish()?;
+
+        let toc = parse_epub_toc(file.path())?;
+        assert_eq!(toc.len(), 1);
+        assert_eq!(toc[0].title, "Chapter One");
+        assert_eq!(toc[0].page_index, 0);
+        assert_eq!(toc[0].anchor.as_deref(), Some("part-1"));
+        assert!(parse_epub(file.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn parse_epub_toc_falls_back_to_spine_headings_without_loading_images() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let mut zip = zip::ZipWriter::new(file.as_file());
+        let package = r#"<package><manifest>
+            <item id="one" href="one.xhtml"/>
+            <item id="two" href="two.xhtml"/>
+            <item id="img" href="big.png" media-type="image/png"/>
+            </manifest><spine><itemref idref="one"/><itemref idref="two"/></spine></package>"#;
+        let png = [0x89u8, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+        let entries: [(&str, &[u8]); 4] = [
+            ("book.opf", package.as_bytes()),
+            ("one.xhtml", br#"<body><h1>First</h1><img src="big.png"/></body>"#),
+            ("two.xhtml", b"<body><p>Body only</p></body>"),
+            ("big.png", &png),
+        ];
+        for (name, content) in entries {
+            zip.start_file(name, SimpleFileOptions::default())?;
+            zip.write_all(content)?;
+        }
+        zip.finish()?;
+
+        let toc = parse_epub_toc(file.path())?;
+        let full = parse_epub(file.path())?;
+        assert_eq!(toc, full.toc);
+        assert_eq!(toc.len(), 2);
+        assert_eq!(toc[0].title, "First");
+        assert_eq!(toc[0].anchor, None);
+        assert_eq!(toc[1].title, "two.xhtml");
         Ok(())
     }
 

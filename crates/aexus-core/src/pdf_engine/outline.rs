@@ -20,7 +20,7 @@ fn item(title: String, page_index: i32, level: i32, ordinal: usize) -> TocItem {
     TocItem {
         id: String::new(),
         title: if title.is_empty() { format!("章节 {}", ordinal + 1) } else { title },
-        page_index, level, children: Vec::new(),
+        page_index, level, anchor: None, children: Vec::new(),
     }
 }
 

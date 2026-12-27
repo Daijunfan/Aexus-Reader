@@ -13,31 +13,13 @@
   user-select: none;
 }
 .gs-canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; }
-.gs-zoom-flash {
-  position: absolute;
-  bottom: 20px;
-  left: 50%;
-  transform: translateX(-50%);
-  opacity: 0;
-  pointer-events: none;
-  box-sizing: border-box;
-  min-width: 72px;
-  height: 32px;
-  padding-inline: 16px;
-  border-radius: 9px;
-  text-align: center;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  line-height: 32px;
-  background: var(--floating-bar-bg, var(--card-bg));
-  box-shadow: 0 3px 12px rgb(0 0 0 / 8%), inset 0 0 0 .5px var(--divider);
-}
 .gs-canvas:focus { outline: none; }
 .gs-canvas:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .gs-menu, .gs-minimap {
-  background: var(--floating-bar-bg, var(--card-bg));
+  background: var(--card-elevated);
+  background-clip: padding-box;
   color: var(--primary-text);
-  border: .5px solid var(--divider);
+  border: 1px solid var(--card-border);
   box-shadow: var(--shadow-popover, 0 4px 16px #0002);
 }
 .gs-menu button {
@@ -61,7 +43,7 @@
 .gs-menu { position: absolute; z-index: 5; border-radius: 9px; padding: 4px; box-sizing: border-box; overflow: auto; overscroll-behavior: contain; }
 .gs-context { min-width: 152px; max-height: min(280px,calc(100% - 12px)); }
 .gs-menu button { justify-content: flex-start; width: 100%; min-height: 24px; padding: 3px 9px; border-radius: 5px; color: var(--primary-text); white-space: nowrap; }
-.gs-editor { position: absolute; z-index: 2; box-sizing: border-box; padding: 4px 6px; resize: none; border: 2px solid var(--accent); border-radius: 8px; background: var(--card-bg); color: var(--primary-text); font-family: inherit; line-height: 1.24; user-select: text; }
+.gs-editor { position: absolute; z-index: 2; box-sizing: border-box; padding: 4px 6px; resize: none; border: 2px solid var(--accent); border-radius: 8px; background: var(--card-bg); color: var(--primary-text); font-family: inherit; line-height: 1.24; overflow-wrap: break-word; word-break: normal; user-select: text; }
 .gs-loading { position: absolute; inset: 0; display: grid; place-content: center; color: var(--muted-text); pointer-events: none; }
 .gs-detail {
   position: absolute;
@@ -71,12 +53,13 @@
   max-height: calc(100% - 70px);
   padding: 12px 14px;
   box-sizing: border-box;
-  border: .5px solid var(--divider);
+  border: 1px solid var(--card-border);
   border-radius: 10px;
   overflow: auto;
   overscroll-behavior: contain;
   color: var(--primary-text);
-  background: var(--card-bg);
+  background: var(--card-elevated);
+  background-clip: padding-box;
   box-shadow: var(--shadow-popover);
   user-select: text;
 }
@@ -96,9 +79,10 @@
   width: min(278px,calc(100% - 16px));
   max-height: calc(100% - 46px);
   box-sizing: border-box;
-  background: var(--card-elevated,var(--card-bg));
+  background: var(--card-elevated);
+  background-clip: padding-box;
   color: var(--primary-text);
-  border: .5px solid var(--divider);
+  border: 1px solid var(--card-border);
   border-radius: 10px;
   box-shadow: var(--shadow-popover);
   overflow: hidden;
@@ -128,7 +112,7 @@
 .gs-filter-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; pointer-events: none; }
 .gs-filter-empty strong { color: var(--secondary-text); font-size: 13px; font-weight: 550; }
 .gs-filter-empty button { pointer-events: auto; height: 27px; padding-inline: 12px; border: .5px solid var(--card-border); border-radius: 6px; background: var(--card-elevated); color: var(--primary-text); cursor: pointer; }
-.gs-marker-legend { position: absolute; left: 14px; bottom: 14px; max-width: 220px; max-height: 220px; overflow-y: auto; padding: 8px 10px; border-radius: 10px; border: .5px solid var(--card-border); background: color-mix(in srgb, var(--card-elevated) 92%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: var(--shadow-popover); font-size: 11.5px; color: var(--primary-text); z-index: 4; }
+.gs-marker-legend { position: absolute; left: 14px; bottom: 14px; max-width: 220px; max-height: 220px; overflow-y: auto; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--card-border); background: var(--card-elevated); background-clip: padding-box; box-shadow: var(--shadow-popover); font-size: 11.5px; color: var(--primary-text); z-index: 4; }
 .gs-marker-legend strong { display: block; margin-bottom: 5px; font-size: 11px; font-weight: 600; color: var(--secondary-text); }
 .gs-marker-legend ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .gs-marker-legend li { display: flex; align-items: center; gap: 6px; line-height: 1.3; }

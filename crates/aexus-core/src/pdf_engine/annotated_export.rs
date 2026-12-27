@@ -364,11 +364,10 @@ impl Records {
                 scopes.push((s.id, Some(layer)));
             }
         }
-        let notes = panel::notes(db, study.map(|s| s.id.as_str()).unwrap_or(""), &d.id)?;
         let mut out = Self {
             excerpts: Vec::new(),
             annotations: Vec::new(),
-            notes,
+            notes: Vec::new(),
             nodes: Vec::new(),
         };
         db.with_conn(|conn| {
@@ -392,6 +391,7 @@ impl Records {
                     active.push(mark);
                 }
                 out.annotations.extend(reference);out.annotations.extend(active);
+                out.notes.extend(panel::notes_in(conn, &sid, &d.id)?);
                 for row in nodes.query_map([&sid],|r|r.get::<_,String>(0))?{execution.check()?;out.nodes.push(serde_json::from_str(&row?)?);}
             }
             Ok(())
@@ -457,4 +457,119 @@ fn select_pages(raw: &str, count: usize, records: &Records) -> Result<BTreeSet<u
         pages.extend(lo..=hi);
     }
     Ok(pages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::{dictionary, Stream};
+
+    fn write_two_page_pdf(path: &Path) -> Result<()> {
+        let mut document = Document::new();
+        let tree = document.new_object_id();
+        let mut kids = Vec::new();
+        for _ in 0..2 {
+            let content = document.add_object(Stream::new(dictionary! {}, Vec::new()));
+            let page = document.add_object(dictionary! {
+                "Type" => "Page", "Parent" => tree,
+                "MediaBox" => vec![0.into(), 0.into(), 400.into(), 600.into()],
+                "Resources" => dictionary! {}, "Contents" => content,
+            });
+            kids.push(lopdf::Object::Reference(page));
+        }
+        document.objects.insert(
+            tree,
+            dictionary! { "Type" => "Pages", "Count" => 2, "Kids" => kids }.into(),
+        );
+        let root = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+        document.trailer.set("Root", root);
+        document.save(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn document_level_annotated_export_includes_live_study_extended_notes_and_skips_trashed() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("source.pdf");
+        write_two_page_pdf(&source)?;
+        let out = dir.path().join("export.pdf");
+
+        let db = AexusDatabase::open(dir.path().join("reader.sqlite"))?;
+        let doc = AexusDocument::new("Test", source.to_string_lossy(), DocumentFormat::Pdf, 2, 0);
+        db.upsert_document(&doc)?;
+
+        let live_study = StudySet::new("Live Study", vec![doc.id.clone()]);
+        let mut trashed_study = StudySet::new("Trashed Study", vec![doc.id.clone()]);
+        trashed_study.is_trashed = true;
+        db.upsert_study_set(&live_study)?;
+        db.upsert_study_set(&trashed_study)?;
+
+        let live_note = PdfExtendedNote {
+            document_id: doc.id.clone(),
+            study_set_id: live_study.id.clone(),
+            page_index: 1,
+            blocks: vec![CommentBlock {
+                id: "b1".into(),
+                kind: CommentBlockKind::PlainText,
+                content: "LIVE_EXTENDED_NOTE_TEXT".into(),
+                image_path: None,
+                drawing_strokes: Vec::new(),
+                created_at: 1000.0,
+            }],
+            ..Default::default()
+        };
+        db.upsert_extended_note(&live_note)?;
+
+        let trashed_note = PdfExtendedNote {
+            document_id: doc.id.clone(),
+            study_set_id: trashed_study.id.clone(),
+            page_index: 0,
+            blocks: vec![CommentBlock {
+                id: "b2".into(),
+                kind: CommentBlockKind::PlainText,
+                content: "TRASHED_EXTENDED_NOTE_TEXT".into(),
+                image_path: None,
+                drawing_strokes: Vec::new(),
+                created_at: 1000.0,
+            }],
+            ..Default::default()
+        };
+        db.upsert_extended_note(&trashed_note)?;
+
+        let summary = export_document_pdf(
+            &db,
+            Some(&doc.id),
+            None,
+            &out,
+            &PdfExportOptions {
+                mode: PdfExportMode::Editable,
+                pages: "annotated".into(),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(summary.exported_page_count, 1);
+        let exported = Document::load(&out)?;
+        let pages = exported.get_pages();
+        assert_eq!(pages.len(), 1);
+        let page_id = *pages.values().next().context("missing exported page")?;
+        let contents: Vec<String> = exported
+            .get_page_annotations(page_id)?
+            .into_iter()
+            .filter_map(|dict| dict.get(b"Contents").ok().and_then(|o| o.as_str().ok()).map(|bytes| {
+                if bytes.starts_with(&[0xfe, 0xff]) {
+                    let units: Vec<u16> = bytes[2..]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                        .collect();
+                    String::from_utf16_lossy(&units)
+                } else {
+                    String::from_utf8_lossy(bytes).into_owned()
+                }
+            }))
+            .collect();
+        let combined = contents.join("");
+        assert!(combined.contains("LIVE_EXTENDED_NOTE_TEXT"));
+        assert!(!combined.contains("TRASHED_EXTENDED_NOTE_TEXT"));
+        Ok(())
+    }
 }

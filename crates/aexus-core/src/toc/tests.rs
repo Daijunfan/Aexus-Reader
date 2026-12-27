@@ -8,7 +8,7 @@ fn document() -> AexusDocument {
 }
 
 fn item(id: &str, page_index: i32, level: i32) -> TocItem {
-    TocItem { id: id.into(), title: id.into(), page_index, level, children: Vec::new() }
+    TocItem { id: id.into(), title: id.into(), page_index, level, anchor: None, children: Vec::new() }
 }
 
 #[test]

@@ -148,7 +148,7 @@ export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar }:
     <header data-tauri-drag-region>
       {sidebarCollapsed && onExpandSidebar && <button className="al-icon" data-control-id="reader.library.expandSidebarButton" aria-controls="library-sidebar" aria-expanded={false} aria-label={t("展开侧栏","Show sidebar")} disabled={busy} onClick={onExpandSidebar}><LibraryGlyph name="sidebar" size={18.5}/></button>}
       <button className="al-icon" onClick={back} disabled={busy} aria-label={historyOrigin?t("返回工作区","Back to workspace"):t("返回书库","Back to library")}><ChevronLeft size={16}/></button>
-      <strong>{t("版本库","Version history")}</strong><small>·　{storageText}</small>
+      <strong data-tauri-drag-region>{t("版本库","Version history")}</strong><small data-tauri-drag-region>·　{storageText}</small>
       <label>{t("自动记录版本","Automatic versions")}<input type="checkbox" role="switch" data-control-id="history.autoVersions"
         disabled={busy} checked={auto} onChange={()=>void run(()=>setSetting("history.auto-versions",String(!auto)))}/></label>
       <button className="al-icon" disabled={busy} data-control-id="history.storage" aria-label={t("存储空间","Storage")} onClick={()=>setDialog({action:"storage"})}><HardDrive size={16}/></button>

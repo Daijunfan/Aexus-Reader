@@ -182,7 +182,7 @@ fn project_workbook(conn: &Connection, study: &StudySet) -> Result<Workbook> {
     for ex in &captures {
         if let Some(id) = ex.linked_node_id.as_deref() {
             if !nodes.iter().any(|node| node.id == id) {
-                let mut topic = Topic::new(ex.text.chars().take(240).collect::<String>());
+                let mut topic = Topic::new(super::excerpt_capture::summarize_excerpt_title(&ex.text, 240));
                 if !book.sheets.iter().any(|s| s.find(&topic_id(id)).is_some()) { topic.id = topic_id(id); }
                 topic.notes = ex.text.clone();
                 topic.labels = ex.tags.clone();

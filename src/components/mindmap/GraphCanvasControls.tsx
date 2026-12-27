@@ -36,6 +36,7 @@ interface Props {
   onStep: (direction: number) => void;
   onZoom: (scale: number, animate?: boolean) => void;
   onFit: () => void;
+  onRestoreCanvasFocus?: () => void;
 }
 
 const COMPACT_WIDTH = 280;
@@ -100,26 +101,30 @@ export function GraphCanvasControls(props: Props) {
     closeZoom();
     props.onZoom(next);
   }
+  function runHudAction(event: React.MouseEvent<HTMLButtonElement>, action?: () => void) {
+    action?.();
+    if (event.detail > 0) props.onRestoreCanvasFocus?.();
+  }
   return <div ref={controls} className="gs-hud" style={{ right: props.right }} role="toolbar"
     aria-label={text("脑图视图", "Map view")} data-compact={compact}>
     {!compact && <>
       <button type="button" aria-pressed={props.focused} aria-label={focusLabel} title={focusLabel}
-        disabled={!props.onToggleFocus || (!props.focused && !props.hasSelection)} onClick={props.onToggleFocus}><CanvasGlyph kind="focus"/></button>
+        disabled={!props.onToggleFocus || (!props.focused && !props.hasSelection)} onClick={event => runHudAction(event, props.onToggleFocus)}><CanvasGlyph kind="focus"/></button>
       <button type="button" aria-pressed={props.minimap} aria-label={text("导航图", "Minimap")} title={text("导航图", "Minimap")}
-        onClick={props.onToggleMinimap}><CanvasGlyph kind="minimap"/></button>
+        onClick={event => runHudAction(event, props.onToggleMinimap)}><CanvasGlyph kind="minimap"/></button>
       <i aria-hidden="true"/>
     </>}
     <div className="gs-zoom-group">
       <button type="button" aria-label={text("缩小", "Zoom Out")} title={text("缩小", "Zoom Out")}
-        disabled={scale <= MIN_ZOOM} onClick={() => props.onStep(-1)}><CanvasGlyph kind="minus"/></button>
+        disabled={scale <= MIN_ZOOM} onClick={event => runHudAction(event, () => props.onStep(-1))}><CanvasGlyph kind="minus"/></button>
       <button ref={zoomButton} type="button" className="gs-level" aria-label={text("画布缩放", "Canvas zoom")}
         aria-expanded={zoomOpen} aria-haspopup="dialog" title={text("缩放比例", "Zoom level")}
         onClick={() => props.onZoomOpen(!zoomOpen)}><span>{zoomText(scale)}</span><CanvasGlyph kind="chevronDown"/></button>
       <button type="button" aria-label={text("放大", "Zoom In")} title={text("放大", "Zoom In")}
-        disabled={scale >= MAX_ZOOM} onClick={() => props.onStep(1)}><CanvasGlyph kind="plus"/></button>
+        disabled={scale >= MAX_ZOOM} onClick={event => runHudAction(event, () => props.onStep(1))}><CanvasGlyph kind="plus"/></button>
     </div>
     {!compact && <button type="button" aria-label={text("适应窗口", "Fit Map")} title={text("适应窗口", "Fit Map")}
-      onClick={props.onFit}><CanvasGlyph kind="fit"/></button>}
+      onClick={event => runHudAction(event, props.onFit)}><CanvasGlyph kind="fit"/></button>}
     {zoomOpen && <div ref={zoomPopover} className="gs-menu gs-zoom" role="dialog" aria-label={text("缩放", "Zoom")}
       style={{ maxWidth: Math.max(1, props.usableWidth - POPOVER_INSET * 2), maxHeight: Math.max(1, props.height - POPOVER_INSET * 2) }}
       onKeyDown={event => {

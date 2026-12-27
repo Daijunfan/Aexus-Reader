@@ -52,6 +52,10 @@ export class PdfPageTransition extends Component<PdfTransitionProps> {
     this.clear();
   }
   getSnapshotBeforeUpdate(previous:PdfTransitionProps):HTMLCanvasElement|ReflowAnchor|null {
+    if(this.props.mode==="continuous"&&previous.scope===this.props.scope&&this.host.current){
+      const height=this.host.current.getBoundingClientRect().height;
+      if(height>0)this.host.current.style.minHeight=height+"px";
+    }
     const {epubLayout,reflowLayout,pages,scope}=this.props;
     if(this.port&&previous.scope===scope&&this.port.dataset.readerWheelZoom!=="preview"&&
        previous.pages[0]===pages[0]&&((epubLayout&&epubLayout!==previous.epubLayout)||(reflowLayout&&reflowLayout!==previous.reflowLayout))){
@@ -92,6 +96,7 @@ export class PdfPageTransition extends Component<PdfTransitionProps> {
     return canvas;
   }
   componentDidUpdate(previous:PdfTransitionProps,_state:unknown,snapshot:HTMLCanvasElement|ReflowAnchor|null){
+    if(this.host.current?.style.minHeight)this.host.current.style.minHeight="";
     if(snapshot&&!(snapshot instanceof HTMLCanvasElement)){
       if(this.port)restoreReflowAnchor(this.port,snapshot);
       return;

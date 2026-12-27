@@ -3,7 +3,7 @@ import "./StudyCardRich.css";
 import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
 import type { Excerpt,Topic } from "../../types/aexus";
-import { splitClozes,RichText,useResource } from "../review/ReviewContent";
+import { buildClozeMarkdown, escapeLatexText, splitClozes, RichText, RichMarkdown, useResource } from "../review/ReviewContent";
 import { sourcesFor } from "../mindmap/SourceMerge";
 import { rawDetail,sourceOf } from "./StudyCardModel";
 
@@ -67,7 +67,19 @@ function CardCloze({text,hint,group,recall}:{text:string;hint?:string;group:numb
 }
 
 export function CardExcerpt({text,recall=false}:{text:string;recall?:boolean}){
-  const parts=useMemo(()=>splitClozes(text),[text]);
-  return <>{parts.map((part,i)=>part.group===undefined?<RichText key={i} text={part.text}/>:
-    <CardCloze key={JSON.stringify([i,part.group,part.text,recall])} group={part.group} text={part.text} hint={part.hint} recall={recall}/>)}</>;
+  const {markedSource,clozePattern,clozeMap}=useMemo(()=>buildClozeMarkdown(splitClozes(text)),[text]);
+  return <RichMarkdown text={markedSource} clozePattern={clozePattern}
+    resolveClozeText={(token, inMath) => {
+      const entry = clozeMap.get(token);
+      if (!entry) return "";
+      if (!inMath) return entry.part.text;
+      if (!recall) return entry.part.text;
+      return entry.part.hint ? `\\text{[${escapeLatexText(entry.part.hint)}]}` : "\\text{[•••]}";
+    }}
+    renderCloze={(token,key)=>{
+      const entry=clozeMap.get(token);
+      if(!entry)return null;
+      const {part,index}=entry;
+      return <CardCloze key={key+"-"+index+"-"+recall} group={part.group!} text={part.text} hint={part.hint} recall={recall}/>;
+    }}/>;
 }

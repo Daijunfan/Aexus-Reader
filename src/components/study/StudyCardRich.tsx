@@ -16,7 +16,8 @@ import { entries } from "../mindmap/workbookEditing";
 import { ownedSheets } from "../mindmap/MapChildSheet";
 import { drawingPng, StudyCardDrawing } from "./StudyCardDrawing";
 import { CardImage,CardExcerpt,cardBodyMarkup,useCardSources } from "./StudyCardSources";
-import { RichText,splitClozes } from "../review/ReviewContent";
+import { isImeKeyEvent } from "../common/useDialogImeGuard";
+import { hasRichMarkdownMarkup, splitClozes } from "../review/ReviewContent";
 import { bodyOf,colorOf,commentsOf,draftKey,editText,keepRichDraft,locateCard,makeBlock,nodeKey,rawDetail,richDraft,sourceOf,writeDetails,type RichDraft } from "./StudyCardModel";
 import { appendImage,changeCardLink,changeComment,hierarchy,persistRichCard,pngForCard,snippets,storeCardImage } from "./StudyCardActions";
 import { StudyCardPopover,focusCardAnchor,type CardAnchor,type CardPanel } from "./StudyCardPopover";
@@ -49,7 +50,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
   const [linkLabel,setLinkLabel]=useState(t("关联","Related")),[linkStyle,setLinkStyle]=useState<"arrow"|"both"|"dash">("arrow");
   const [composerFocused,setComposerFocused]=useState(false),[deleteTag,setDeleteTag]=useState<string|null>(null);
   const [linkRead,setLinkRead]=useState(0),lock=useRef(false),host=useRef<HTMLElement>(null),file=useRef<HTMLInputElement>(null);
-  const composer=useRef<HTMLTextAreaElement>(null),bodyInput=useRef<HTMLTextAreaElement>(null),ack=useRef<string|null>(null);
+  const composer=useRef<HTMLTextAreaElement>(null),bodyInput=useRef<HTMLTextAreaElement>(null),ack=useRef<string|null>(null),compositionEndedAt=useRef(0);
   const {handle,frame,scrim}=useStudyCardFrame(host);
   const titleEdit=useStudyCardTitleDraft({source:row&&topic?{studySetID:study,sheetID:row.sheet.id,topicID:topic.id,expectedTitle:topic.title}:null,
     draftKey:key,db,host,begin:beginCardTitleEdit});
@@ -163,6 +164,28 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
     if(group>999||!body.slice(start,end).trim()||/[{}]/.test(body.slice(start,end))){setError(t("请选择有效且未标记的关键词句","Select an unmarked, nonempty phrase"));return;}
     field("body",bodyOf(topic),body.slice(0,start)+"{{c"+group+"::"+body.slice(start,end)+"}}"+body.slice(end));
   }
+  const escapeHandler=useRef<(event:KeyboardEvent)=>void>(()=>{});
+  escapeHandler.current=(event:KeyboardEvent)=>{
+    if(event.key!=="Escape"||event.defaultPrevented||event.metaKey||event.ctrlKey||event.altKey)return;
+    if(!host.current?.isConnected||busy||anchor||document.querySelector("dialog[open]"))return;
+    if(isImeKeyEvent(event)||host.current.dataset.cardComposing==="true"||Date.now()-compositionEndedAt.current<120)return;
+    if(deleteTag){event.preventDefault();setDeleteTag(null);return;}
+    if(tags){event.preventDefault();setTags(false);return;}
+    if(links){event.preventDefault();setLinks(false);return;}
+    if(bodyEditing||cloze||editingComments.size>0){
+      event.preventDefault();setBodyEditing(false);setCloze(false);
+      if(editingComments.size>0)setEditingComments(new Set());
+      return;
+    }
+    event.preventDefault();
+    void run(async()=>{await persist(undefined,true);close();});
+  };
+  useEffect(()=>{
+    const onKeyDown=(event:KeyboardEvent)=>escapeHandler.current(event);
+    window.addEventListener("keydown",onKeyDown);
+    return()=>window.removeEventListener("keydown",onKeyDown);
+  },[]);
+
   if(!row||!topic)return <aside className="study-side study-cards"><p role="alert">{t("此节点已移除","This topic was removed")}</p><button onClick={close}>{t("关闭","Close")}</button></aside>;
   const isRoot=topic.id===row.sheet.root.id;
   const rel=row.sheet.relationships.filter(x=>x.source===node||x.target===node);
@@ -189,7 +212,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
   return <><div className="study-card-scrim" data-dark={dark} aria-hidden="true" style={scrim}/><aside ref={host} className="study-rich-card" data-dark={dark} data-node-id={topic.id} data-study-id={study} aria-label={t("卡片编辑器","Card editor")}
     style={paperStyle} aria-busy={busy} data-card-title-pending={titleEdit.pending||undefined}
     onCompositionStartCapture={e=>{e.currentTarget.dataset.cardComposing="true";}}
-    onCompositionEndCapture={e=>{delete e.currentTarget.dataset.cardComposing;}}>
+    onCompositionEndCapture={e=>{delete e.currentTarget.dataset.cardComposing;compositionEndedAt.current=Date.now();}}>
     <header className="study-card-bar">
       {trigger("review-actions",<><b>{linked?.length?t("复习卡片","Review card"):t("笔记卡片","Note card")}</b><StudyCardGlyph kind="chevronDown" size={8} lineWidth={1.5}/></>)}
       <button type="button" className="study-card-move" style={{width:Math.min(144,moveWidth)}} aria-label={t("移动卡片编辑器","Move card editor")} title={t("拖动以移动卡片编辑器","Drag to move the card editor")} {...handle("move")}><i style={{width:Math.min(104,moveWidth)}}/></button><span className="study-card-spacer"/>{trigger("color",<i className="study-card-dot"/>)}
@@ -297,15 +320,15 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
           await persist((_book,r)=>writeDetails(r,study,{tags:r.topic.labels.filter(v=>v!==tag)}));
           setDeleteTag(null);
         })}>{t("移除标签","Remove tag")} {deleteTag}</button>}
-        {tags&&<input autoFocus aria-label={t("标签（逗号分隔）","Tags (comma-separated)")} disabled={busy} value={d.tags?.text??topic.labels.join(", ")}
+        {tags&&<input autoFocus aria-label={t("标签（逗号分隔）","Tags (comma-separated)")} placeholder={t("输入标签，用逗号分隔…","Enter tags, comma-separated…")} disabled={busy} value={d.tags?.text??topic.labels.join(", ")}
           onChange={e=>field("tags",topic.labels.join(", "),e.target.value)} onKeyDown={e=>{
             if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;
             if(e.key==="Enter"){e.preventDefault();void run(async()=>{await persist();setTags(false);});}
-            if(e.key==="Escape")setTags(false);
+            if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setTags(false);}
           }} onBlur={()=>setTags(false)}/>}
       </div>}
       <div className="study-card-composer">
-        {!!d.composer.trim() && (d.kind==="latex" || /\$|\\|\*\*|\{\{c/.test(d.composer)) && <div className="study-card-preview"><small>{d.kind==="latex"?t("公式预览","Formula preview"):t("排版预览","Preview")}</small><RichText text={d.kind==="latex"?"$$"+d.composer+"$$":d.composer}/></div>}
+        {!!d.composer.trim() && (d.kind==="latex" || hasRichMarkdownMarkup(d.composer)) && <div className="study-card-preview"><small>{d.kind==="latex"?t("公式预览","Formula preview"):t("排版预览","Preview")}</small><CardExcerpt text={d.kind==="latex"?"$$"+d.composer+"$$":d.composer}/></div>}
         <div className="study-card-prompt"><textarea ref={composer} rows={1} aria-label={t("添加评论","Add comment")} placeholder={d.kind==="latex"?t("输入 LaTeX 公式（回车追加）…","Enter LaTeX and press Return…"):t("添加评论","Add a comment")} disabled={busy} value={d.composer}
           onFocus={()=>setComposerFocused(true)} onBlur={()=>setComposerFocused(false)} onChange={e=>change({...richDraft(key),composer:e.target.value})} onKeyDown={e=>{
             if(e.key!=="Enter"||e.shiftKey||e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;

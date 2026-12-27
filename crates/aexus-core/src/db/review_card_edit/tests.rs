@@ -168,3 +168,43 @@ fn batch_changes_are_atomic_on_conflict_and_preserve_other_fields() -> Result<()
     assert_eq!(db.list_review_logs(Some(&study.id))?.len(),1);
     Ok(())
 }
+
+#[test]
+fn flashcard_recolor_syncs_mindmap_topic_fill_and_border() -> Result<()> {
+    let db = AexusDatabase::open_in_memory()?;
+    let study = StudySet::new("Recolor", vec![]);
+    let palette = crate::highlight_palette();
+    let mut topic = aexus_mind::Topic::new("Card");
+    topic.set_source_metadata(None, None, None, Some(1));
+    topic.style.fill = Some(palette[1].card_header.to_owned());
+    topic.style.border = Some(palette[1].branch_wire.to_owned());
+    topic.extras.insert(
+        "aexus.margin.nodeDetails".into(),
+        json!({
+            "title": "Card",
+            "bodyText": "answer",
+            "colorIndex": 1,
+            "comments": [],
+            "tags": []
+        }),
+    );
+    let tid = topic.id.clone();
+    let wb = Workbook::single_sheet(aexus_mind::Sheet::new("Main", topic));
+    db.create_study_with_workbook(&study, &wb)?;
+
+    let mut card = Flashcard::new(&study.id, "Deck", "Front", "Prompt", "answer");
+    card.source_node_id = Some(tid.clone());
+    card.color_index = 1;
+    db.upsert_flashcard(&card)?;
+
+    let saved = patch(&db, &card, json!({"colorIndex": 4}))?;
+    assert_eq!(saved.color_index, 4);
+
+    let (_, wb_after) = db.get_study_workbook(&study.id)?.context("missing workbook")?;
+    let updated = wb_after.sheets[0].find(&tid).context("missing topic")?;
+    assert_eq!(updated.color_index(), Some(4));
+    assert_eq!(updated.style.fill.as_deref(), Some(palette[4].card_header));
+    assert_eq!(updated.style.border.as_deref(), Some(palette[4].branch_wire));
+    assert_eq!(updated.extras["aexus.margin.nodeDetails"]["colorIndex"], 4);
+    Ok(())
+}

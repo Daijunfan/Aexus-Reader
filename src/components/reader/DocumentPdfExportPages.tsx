@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import type { AexusDocument, TocItem } from "../../types/aexus";
 import { ReaderThumbnailImage } from "./ReaderThumbnailImage";
 import { useReaderToc } from "./readerToc";
@@ -95,8 +96,12 @@ export function DocumentPdfExportPages({doc,studySetId,initial,annotated,apply,d
     });
   },[rows,query,collapsed]);
   const close=()=>panel?setPanel(null):dismiss();
+  const ime=useDialogImeGuard(close);
   return <dialog className="doc-page-dialog" ref={dialog} aria-labelledby={title}
-    onCancel={e=>{e.preventDefault();e.stopPropagation();close();}}>
+    onCompositionStartCapture={ime.onCompositionStart}
+    onCompositionEndCapture={ime.onCompositionEnd}
+    onKeyDownCapture={e=>{if(e.key==="Escape"&&ime.isImeActive(e)){e.preventDefault();e.stopPropagation();}}}
+    onCancel={e=>{e.stopPropagation();ime.onCancel(e);}}>
     <header><button type="button" onClick={dismiss}>{t("取消","Cancel")}</button><div><h3 id={title}>{t("选择导出页面","Select pages to export")}</h3><small>{doc.title}</small></div>
       <button type="button" disabled={!selected} onClick={()=>apply(rangeText(ranges))}>{t("应用","Apply")} ({selected})</button></header>
     <nav aria-label={t("页面选择","Page selection")}>

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { ArrowLeftRight, Braces, GitMerge, Plus, Search, SquareDashed, Trash2, X } from "lucide-react";
 import type { Boundary, Relationship, Sheet, Summary } from "../../types/aexus";
 import { useText } from "../../store/i18n";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import { entries, fixedBoundaryRect } from "./workbookEditing";
 import "./MapAnnotations.css";
 
@@ -213,6 +214,7 @@ function AnnotationForm({sheet, group, itemId, selectedIds, onEdit, onSaved}: Fo
 export function MapAnnotations(props: Props) {
   const t = useText();
   const dialog = useRef<HTMLDialogElement>(null);
+  const { onCompositionStart, onCompositionEnd, isImeActive, onCancel } = useDialogImeGuard(props.onClose);
   const [group, setGroup] = useState<Group>(props.initialGroup ?? "boundaries");
   const [itemId, setItemId] = useState<string | null>(props.initialItemId ?? null);
   const [revision, setRevision] = useState(0);
@@ -224,8 +226,10 @@ export function MapAnnotations(props: Props) {
     return () => { if (element?.open) element.close(); };
   }, []);
   return <dialog ref={dialog} role="dialog" className="ma-dialog" data-map-annotation={group} aria-label={t("外框、概要与联系","Boundaries, summaries and relationships")}
-    onKeyDown={e => { if (e.key === "Escape" && (e.nativeEvent.isComposing || e.keyCode === 229)) { e.preventDefault(); e.stopPropagation(); } }}
-    onCancel={e => { e.preventDefault(); props.onClose(); }}
+    onCompositionStartCapture={onCompositionStart}
+    onCompositionEndCapture={onCompositionEnd}
+    onKeyDownCapture={e => { if (e.key === "Escape" && isImeActive(e)) { e.preventDefault(); e.stopPropagation(); } }}
+    onCancel={onCancel}
     onClick={e => { if (e.target === dialog.current) {
       const box = e.currentTarget.getBoundingClientRect();
       if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) props.onClose();

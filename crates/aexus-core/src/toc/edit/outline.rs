@@ -105,6 +105,14 @@ fn item_values(items: &[TocItem], by_id: &mut StoredItemFields<'_>) -> Value {
         object.insert("title".into(), item.title.clone().into());
         object.insert("pageIndex".into(), item.page_index.into());
         object.insert("level".into(), item.level.into());
+        match &item.anchor {
+            Some(anchor) => {
+                object.insert("anchor".into(), anchor.clone().into());
+            }
+            None => {
+                object.remove("anchor");
+            }
+        }
         object.insert("children".into(), item_values(&item.children, by_id));
         Value::Object(object)
     }).collect())

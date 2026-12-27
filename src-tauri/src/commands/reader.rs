@@ -540,6 +540,69 @@ pub async fn read_media_base64(state: State<'_, AppState>, path: String) -> CmdR
     }).await
 }
 
+fn write_note_image_to_dir(data_url: &str, media_dir: &Path) -> CmdResult<String> {
+    const MAX_ENCODED_BYTES: usize = 24 * 1024 * 1024;
+    const MAX_EDGE: u32 = 8192;
+    const MAX_PIXELS: u64 = 16_777_216;
+
+    let encoded = data_url
+        .split_once(",")
+        .filter(|(header, _)| header.starts_with("data:image/") && header.ends_with(";base64"))
+        .map(|(_, body)| body)
+        .unwrap_or(data_url)
+        .trim();
+    if encoded.is_empty() || encoded.len() > MAX_ENCODED_BYTES {
+        return Err("图片数据无效或超出 24MB 限制".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| "无法解码图片数据".to_string())?;
+    let format = image::guess_format(&bytes).map_err(|_| "不支持的图片格式".to_string())?;
+    let suffix = match format {
+        image::ImageFormat::Png => ".png",
+        image::ImageFormat::Jpeg => ".jpg",
+        image::ImageFormat::WebP => ".webp",
+        image::ImageFormat::Gif => ".gif",
+        image::ImageFormat::Bmp => ".png",
+        _ => return Err("仅支持 PNG、JPEG、WebP 或 GIF 图片".into()),
+    };
+    let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format)
+        .into_dimensions()
+        .map_err(|_| "无法读取图片尺寸".to_string())?;
+    if width == 0
+        || height == 0
+        || width > MAX_EDGE
+        || height > MAX_EDGE
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return Err("图片分辨率超出允许范围".into());
+    }
+    std::fs::create_dir_all(media_dir).map_err(map_err)?;
+    let mut file = tempfile::Builder::new()
+        .prefix("note-")
+        .suffix(suffix)
+        .tempfile_in(media_dir)
+        .map_err(map_err)?;
+    if format == image::ImageFormat::Bmp {
+        let decoded = image::load_from_memory_with_format(&bytes, format).map_err(map_err)?;
+        decoded
+            .write_to(file.as_file_mut(), image::ImageFormat::Png)
+            .map_err(map_err)?;
+    } else {
+        use std::io::Write as _;
+        file.as_file_mut().write_all(&bytes).map_err(map_err)?;
+    }
+    file.as_file().sync_all().map_err(map_err)?;
+    let persisted = file.into_temp_path().keep().map_err(map_err)?;
+    let canonical = persisted.canonicalize().unwrap_or(persisted);
+    Ok(canonical.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn save_note_image(state: State<'_, AppState>, data_url: String) -> CmdResult<String> {
+    db_work(state, move |db| write_note_image_to_dir(&data_url, &db.media_dir())).await
+}
+
 fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
     let clean = hex.trim().trim_start_matches('#');
     if clean.len() != 6 || !clean.is_ascii() {
@@ -604,5 +667,26 @@ mod tests {
         assert_eq!(&bytes[4..8], &[0; 4]);
         assert_eq!(&bytes[36..84], &[0; 48]);
         assert_eq!(&bytes[84..], tile.png.as_slice());
+    }
+
+    #[test]
+    fn write_note_image_persists_valid_png_and_rejects_invalid_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut png_bytes = Vec::new();
+        let img = image::RgbaImage::from_pixel(4, 3, image::Rgba([24, 120, 240, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+        );
+        let saved = write_note_image_to_dir(&data_url, dir.path()).unwrap();
+        let saved_path = Path::new(&saved);
+        assert!(saved_path.exists());
+        assert_eq!(saved_path.extension().and_then(|s| s.to_str()), Some("png"));
+        assert_eq!(std::fs::read(saved_path).unwrap(), png_bytes);
+        assert!(write_note_image_to_dir("data:image/png;base64,not-a-valid-png", dir.path()).is_err());
+        assert!(write_note_image_to_dir("", dir.path()).is_err());
     }
 }

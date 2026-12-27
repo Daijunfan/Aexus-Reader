@@ -11,7 +11,8 @@ mod scope;
 /// The complete workbook and layout domain write set. FTS is rebuilt separately.
 const TABLES: &[&str] = &[
     "study_sets", "study_mind_maps", "mindmap_nodes", "mindmap_frames", "cross_links",
-    "excerpts", "virtual_excerpt_members", "flashcards", "card_link_origins", "review_undo",
+    "excerpts", "virtual_excerpt_members", "pdf_extended_notes", "native_geometry",
+    "flashcards", "card_link_origins", "review_undo",
 ];
 
 fn initialize(conn: &Connection) -> Result<()> {
@@ -35,6 +36,11 @@ fn initialize(conn: &Connection) -> Result<()> {
         );
         CREATE TEMP TABLE IF NOT EXISTS graph_history_capture_cards(
             card_id TEXT PRIMARY KEY NOT NULL
+        );
+        CREATE TEMP TABLE IF NOT EXISTS graph_history_capture_geometry(
+            table_name TEXT NOT NULL,
+            row_id TEXT NOT NULL,
+            PRIMARY KEY(table_name,row_id)
         );",
     )?;
     Ok(())
@@ -59,6 +65,11 @@ fn install(conn: &Connection, table: &str) -> Result<()> {
             [&event.before, &event.after].into_iter().map(|row| format!(
                 "INSERT OR IGNORE INTO graph_history_capture_cards(card_id)
                  SELECT json_extract({row},'$.card_id') WHERE {row} IS NOT NULL;"
+            )).collect::<String>()
+        } else if table == "native_geometry" {
+            [&event.before, &event.after].into_iter().map(|row| format!(
+                "INSERT OR IGNORE INTO graph_history_capture_geometry(table_name,row_id)
+                 SELECT json_extract({row},'$.table_name'),json_extract({row},'$.row_id') WHERE {row} IS NOT NULL;"
             )).collect::<String>()
         } else {
             let owner_field = if table == "study_sets" { "id" } else { "study_set_id" };
@@ -106,7 +117,8 @@ pub(super) fn begin(conn: &Connection, study: &str, kind: EntryKind) -> Result<(
     conn.execute_batch(
         "DELETE FROM graph_history_capture_prior;
          DELETE FROM graph_history_capture_rows;
-         DELETE FROM graph_history_capture_cards;",
+         DELETE FROM graph_history_capture_cards;
+         DELETE FROM graph_history_capture_geometry;",
     )?;
     conn.execute(
         "INSERT INTO graph_history_capture_context(singleton,study_id,records_study) VALUES(1,?1,?2)",
@@ -144,7 +156,8 @@ pub(super) fn finish(conn: &Connection, study: &str) -> Result<Vec<RowChange>> {
         "DELETE FROM graph_history_capture_context;
          DELETE FROM graph_history_capture_prior;
          DELETE FROM graph_history_capture_rows;
-         DELETE FROM graph_history_capture_cards;",
+         DELETE FROM graph_history_capture_cards;
+         DELETE FROM graph_history_capture_geometry;",
     )?;
     Ok(changes)
 }

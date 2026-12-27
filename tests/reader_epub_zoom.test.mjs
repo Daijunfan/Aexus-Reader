@@ -224,8 +224,19 @@ for(const [format,mode] of [['epub','continuous'],['epub','single'],['markdown',
     assert.deepEqual(await page.evaluate(()=>[writes.length,lostImage,article.isConnected]),[1,false,true]);
     await page.evaluate(()=>{
       const range=document.createRange();
-      const node=document.caretPositionFromPoint(article.getBoundingClientRect().left+parseFloat(getComputedStyle(article).paddingLeft)+2,8);
-      range.setStart(node.offsetNode,node.offset);range.setEnd(node.offsetNode,node.offset+1);
+      const x=article.getBoundingClientRect().left+parseFloat(getComputedStyle(article).paddingLeft)+2;
+      let node=null;
+      for(const y of [8,20,32,44]){
+        const hit=document.caretPositionFromPoint(x,y);
+        if(!hit||!(hit.offsetNode instanceof Text)||hit.offset>=hit.offsetNode.length)continue;
+        range.setStart(hit.offsetNode,hit.offset);range.setEnd(hit.offsetNode,hit.offset+1);
+        const r=range.getBoundingClientRect();
+        if(r.width>0&&r.bottom>0){node=hit;break;}
+      }
+      if(!node){
+        node=document.caretPositionFromPoint(x,8);
+        range.setStart(node.offsetNode,node.offset);range.setEnd(node.offsetNode,node.offset+1);
+      }
       const top=range.getBoundingClientRect().top;
       window.drift=()=>Math.abs(range.getBoundingClientRect().top-top);
     });

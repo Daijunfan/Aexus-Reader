@@ -84,7 +84,17 @@
   white-space: pre-wrap;
 }
 .rv-neighbor-text .katex-display { margin: 0; }
-.rv-neighbor-body, .rv-neighbor-group { color: var(--secondary-text); }
+.rv-neighbor-body {
+  min-width: 0;
+  color: var(--secondary-text);
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.rv-neighbor-body .ax-rich-md { font-size: 11.5px; line-height: 1.45; }
+.rv-neighbor-body .ax-rich-md :is(h1,h2,h3,h4,h5,h6) { margin: 4px 0 2px; font-size: 12px; }
+.rv-neighbor-body .ax-rich-md p { margin: 0 0 4px; }
+.rv-neighbor-body .ax-rich-md .katex-display { margin: 4px 0; overflow-x: auto; overflow-y: visible; }
+.rv-neighbor-group { color: var(--secondary-text); }
 .rv-neighbor-badge, .rv-neighbor-count {
   color: var(--muted-text);
   font-size: 11px;

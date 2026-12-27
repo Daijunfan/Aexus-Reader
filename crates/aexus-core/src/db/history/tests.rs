@@ -33,7 +33,7 @@ fn state(db: &AexusDatabase, id: &str) -> Result<OutlineState> {
 }
 
 fn item(id: &str) -> TocItem {
-    TocItem { id: id.into(), title: id.into(), page_index: 0, level: 0, children: Vec::new() }
+    TocItem { id: id.into(), title: id.into(), page_index: 0, level: 0, anchor: None, children: Vec::new() }
 }
 
 fn fixture(path: &Path) -> Result<(AexusDatabase, AexusDocument)> {

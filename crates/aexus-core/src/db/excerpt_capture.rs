@@ -61,6 +61,205 @@ fn insert_topic(
     Ok(())
 }
 
+fn is_thematic_break(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.len() < 3 {
+        return false;
+    }
+    let mut marker: Option<char> = None;
+    let mut count = 0usize;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if matches!(ch, '-' | '*' | '_') && marker.is_none_or(|m| m == ch) {
+            marker = Some(ch);
+            count += 1;
+        } else {
+            return false;
+        }
+    }
+    count >= 3
+}
+
+fn is_table_separator(line: &str) -> bool {
+    let trimmed = line.trim().trim_matches('|').trim();
+    !trimmed.is_empty()
+        && trimmed.contains('-')
+        && trimmed
+            .chars()
+            .all(|ch| matches!(ch, '-' | ':' | '|' | ' ' | '\t'))
+}
+
+fn strip_markdown_line_prefix(line: &str) -> &str {
+    let mut cur = line.trim();
+    loop {
+        if let Some(rest) = cur.strip_prefix('>') {
+            cur = rest.trim_start();
+            continue;
+        }
+        let hashes = cur.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) && cur.as_bytes().get(hashes).is_some_and(u8::is_ascii_whitespace) {
+            cur = cur[hashes..].trim_start();
+            continue;
+        }
+        if let Some(rest) = cur
+            .strip_prefix("- ")
+            .or_else(|| cur.strip_prefix("* "))
+            .or_else(|| cur.strip_prefix("+ "))
+        {
+            let rest = rest.trim_start();
+            if let Some(task) = rest
+                .strip_prefix("[ ] ")
+                .or_else(|| rest.strip_prefix("[x] "))
+                .or_else(|| rest.strip_prefix("[X] "))
+            {
+                cur = task.trim_start();
+            } else {
+                cur = rest;
+            }
+            continue;
+        }
+        let digits = cur.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0
+            && cur
+                .as_bytes()
+                .get(digits)
+                .is_some_and(|&b| b == b'.' || b == b')')
+            && cur
+                .as_bytes()
+                .get(digits + 1)
+                .is_some_and(u8::is_ascii_whitespace)
+        {
+            cur = cur[digits + 2..].trim_start();
+            continue;
+        }
+        break;
+    }
+    if cur.starts_with('|') && cur.ends_with('|') && cur.len() > 2 {
+        cur = cur.trim_matches('|').trim();
+    }
+    cur
+}
+
+fn strip_balanced_inline(text: &str) -> String {
+    let mut out = text.to_owned();
+    for delim in ["**", "__", "~~", "`"] {
+        let mut next = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(start) = rest.find(delim) {
+            next.push_str(&rest[..start]);
+            let after = &rest[start + delim.len()..];
+            if let Some(end) = after.find(delim) {
+                next.push_str(&after[..end]);
+                rest = &after[end + delim.len()..];
+            } else {
+                next.push_str(&rest[start..]);
+                rest = "";
+                break;
+            }
+        }
+        next.push_str(rest);
+        out = next;
+    }
+    out
+}
+
+fn clean_candidate_line(trimmed: &str) -> Option<String> {
+    let cleaned = strip_markdown_line_prefix(trimmed);
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.contains('|') {
+        let cells: Vec<&str> = cleaned
+            .split('|')
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty() && !is_thematic_break(cell) && !is_table_separator(cell))
+            .collect();
+        if cells.is_empty() {
+            return None;
+        }
+        return Some(cells.join(" · "));
+    }
+    if is_thematic_break(cleaned) || is_table_separator(cleaned) {
+        return None;
+    }
+    Some(cleaned.to_owned())
+}
+
+pub(super) fn summarize_excerpt_title(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut in_fence: Option<char> = None;
+    let mut in_math = false;
+    let mut picked: Option<String> = None;
+    let mut fallback: Option<String> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(marker) = in_fence {
+            if trimmed.starts_with(&marker.to_string().repeat(3)) {
+                in_fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            in_fence = Some('`');
+            continue;
+        }
+        if trimmed.starts_with("~~~") {
+            in_fence = Some('~');
+            continue;
+        }
+        if trimmed == "$$" {
+            in_math = !in_math;
+            continue;
+        }
+        if in_math || is_thematic_break(trimmed) || is_table_separator(trimmed) {
+            continue;
+        }
+        if let Some(candidate) = clean_candidate_line(trimmed) {
+            picked = Some(candidate);
+            break;
+        }
+    }
+    if picked.is_none() {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with("```")
+                || trimmed.starts_with("~~~")
+                || trimmed == "$$"
+                || is_thematic_break(trimmed)
+                || is_table_separator(trimmed)
+            {
+                continue;
+            }
+            if let Some(candidate) = clean_candidate_line(trimmed) {
+                fallback = Some(candidate);
+                break;
+            }
+        }
+    }
+    let chosen = picked.or(fallback).unwrap_or_default();
+    let stripped = strip_balanced_inline(&chosen)
+        .replace("```", " ")
+        .replace("~~~", " ")
+        .replace("$$", " ");
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated: String = collapsed.chars().take(max_chars).collect();
+    if truncated.len() < collapsed.len() {
+        truncated
+            .trim_end_matches(|ch: char| ch.is_whitespace() || matches!(ch, '`' | '~' | '$' | '[' | '|'))
+            .to_owned()
+    } else {
+        truncated
+    }
+}
+
 fn excerpt_topic(excerpt: &Excerpt, doc: &AexusDocument) -> Topic {
     let text: String = excerpt.text.split_whitespace().collect::<Vec<_>>().join(" ");
     let embedded_image = excerpt
@@ -75,7 +274,12 @@ fn excerpt_topic(excerpt: &Excerpt, doc: &AexusDocument) -> Topic {
     } else if text.is_empty() {
         format!("{} · P.{}", doc.title, excerpt.page_index + 1)
     } else {
-        text.chars().take(240).collect()
+        let summary = summarize_excerpt_title(&excerpt.text, 240);
+        if summary.is_empty() {
+            format!("{} · P.{}", doc.title, excerpt.page_index + 1)
+        } else {
+            summary
+        }
     };
     let mut topic = Topic::new(title);
     let palette = crate::tokens::highlight_palette();
@@ -398,6 +602,66 @@ mod tests {
             assert!((rect.width - 240.0).abs() < 1.0);
             assert!((rect.height - 120.0).abs() < 1.0);
             assert!(node.height < 160.0, "pure image node should wrap tightly around rectangular graphic");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn multiline_markdown_excerpt_derives_clean_title_without_mid_fence_corruption() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let doc = AexusDocument::new("FSRS", "/test/fsrs.md", DocumentFormat::Markdown, 1, 0);
+        db.upsert_document(&doc)?;
+        let study = StudySet::new("study", vec![doc.id.clone()]);
+        db.upsert_study_set(&study)?;
+
+        let rich_md = [
+            "---",
+            "# {{c1::主动回忆}}与**间隔重复**核心模型",
+            "---",
+            "- [x] 完成 `FSRS v5` 参数标定",
+            "| 指标 | 含义 |",
+            "| :--- | :--- |",
+            "| R(t,S) | 记忆保留率 |",
+            "```python",
+            "def fsrs_step(s: float, d: float) -> float:",
+            "    return s * (1.0 + d)",
+            "```",
+            "$$",
+            "R(t, S) = \\left(1 + \\frac{t}{9 S}\\right)^{-1}",
+            "$$",
+        ]
+        .join("\n");
+
+        let excerpt = Excerpt::new(&study.id, &doc.id, 0, &rich_md, 1);
+        let saved = db.capture_excerpt(excerpt, Some(true), 0, None)?;
+        let node_id = saved.linked_node_id.clone().context("missing node id")?;
+        let (_, wb) = db.get_study_workbook(&study.id)?.context("missing workbook")?;
+        let topic = wb.sheets[0].root.find(&node_id).context("missing topic")?;
+        assert_eq!(topic.title, "{{c1::主动回忆}}与间隔重复核心模型");
+        assert!(!topic.title.contains("```"));
+        assert!(!topic.title.contains("---"));
+        assert!(!topic.title.contains("$$"));
+        assert_eq!(topic.notes, rich_md);
+
+        db.sync_flashcards_from_study(&study.id)?;
+        let cards = db.list_flashcards(Some(&study.id), None)?;
+        let card = cards
+            .iter()
+            .find(|c| c.source_node_id.as_deref() == Some(node_id.as_str()))
+            .context("missing generated card")?;
+        assert!(!card.front_title.contains("```"));
+        assert!(!card.front_title.contains("---"));
+        assert!(!card.front_title.contains("$$"));
+        assert!(!card.front_title.contains('#'));
+        assert!(card.front_title.contains("间隔重复核心模型"));
+
+        let fence_only = "```python\ndef only_code():\n    return 1\n```\n";
+        let fallback_title = summarize_excerpt_title(fence_only, 240);
+        assert_eq!(fallback_title, "def only_code():");
+        assert!(!fallback_title.contains("```"));
+
+        for syntax_only in ["---", "$$", "| | |", "| --- | --- |", "# ---"] {
+            assert_eq!(summarize_excerpt_title(syntax_only, 240), "");
         }
         Ok(())
     }

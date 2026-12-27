@@ -27,9 +27,9 @@ function tocList(toc:TocItem[]){
   return flat;
 }
 const clamp=(v:number)=>Math.max(0,Math.min(1,v));
-export function ReaderProgressRail({doc,epub,toc:contents,page,count,display,continuousSpread=false,immersive=false,port,controls,progress:scroll,turn,reference,open,setOpen,onError}:{
+export function ReaderProgressRail({doc,epub,toc:contents,page,count,display,continuousSpread=false,immersive=false,port,controls,progress:scroll,turn,go,reference,open,setOpen,onError}:{
   doc:AexusDocument;epub:ParsedEpub|null;toc:ReaderTocState;page:number;count:number;display:ReaderDisplay;continuousSpread?:boolean;immersive?:boolean;port:RefObject<HTMLDivElement|null>;
-  progress:ReturnType<typeof useReadingProgress>;turn:(forward:boolean)=>void;reference:boolean;
+  progress:ReturnType<typeof useReadingProgress>;turn:(forward:boolean)=>void;go?:(page:number,fragment?:string)=>void;reference:boolean;
   controls:ReturnType<typeof useReaderLiveControls>;open:boolean;setOpen:(open:boolean)=>void;onError:(error:unknown)=>void
 }){
   const t=useText(),footer=useRef<HTMLElement>(null),track=useRef<HTMLInputElement>(null);
@@ -123,7 +123,7 @@ export function ReaderProgressRail({doc,epub,toc:contents,page,count,display,con
       {contents.status==="error"&&<div role="alert"><small>{contents.error}</small><button type="button" onClick={contents.retry}>{t("重试目录","Retry contents")}</button></div>}
       {contents.status==="ready"&&!toc.length&&<small>{t("这份文档没有目录","This document has no table of contents")}</small>}
       {contents.status==="ready"&&toc.length>0&&<div className="ar-jump-chapters">{toc.map(c=><button type="button" key={c.id} aria-current={(contents.jumpToHeading?c.id===(contents.headingID??toc[0]?.id):c.pageIndex===page)?"page":undefined}
-        style={{paddingInlineStart:Math.max(0,Math.min(c.level,6))*9}} onClick={()=>{if(contents.jumpToHeading){dismiss();contents.jumpToHeading(c);}else send("page",String(c.pageIndex),true);}}><span>{c.title}</span><small>{tocPageNumber(contents,c)}</small></button>)}</div>}
+        style={{paddingInlineStart:Math.max(0,Math.min(c.level,6))*9}} onClick={()=>{if(contents.jumpToHeading){dismiss();contents.jumpToHeading(c);}else if(c.anchor&&go){dismiss();go(c.pageIndex,c.anchor);}else send("page",String(c.pageIndex),true);}}><span>{c.title}</span><small>{tocPageNumber(contents,c)}</small></button>)}</div>}
     </form>}
   </footer>;
 }

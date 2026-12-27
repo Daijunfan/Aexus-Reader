@@ -200,8 +200,8 @@ pub async fn export_study_file(
                     aexus_core::exporters::ExportTarget::External,
                 )
                 .map_err(map_err)?;
-                let (_, wb) = db
-                    .get_study_workbook(&study_set_id)
+                let wb = db
+                    .snapshot_study_workbook_by_id(&study_set_id)
                     .map_err(map_err)?
                     .ok_or_else(|| "workbook not found".to_string())?;
                 write_xmind_file(&wb, &target).map_err(map_err)?;

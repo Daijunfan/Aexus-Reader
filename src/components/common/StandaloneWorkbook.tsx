@@ -549,7 +549,7 @@ export function StandaloneWorkbook({ path }: { path: string }) {
     data-theme={appearance ? (appearance === "dark" ? "darkBlack" : "lightWhite") : undefined}>
     {(isHome || scene !== "gallery") && <header className="workbook-header" data-platform={platform} data-shell-element="documents.tabs" data-tauri-drag-region>
       <button type="button" data-shell-element="documents.home" aria-pressed={isHome} disabled={!!busy} onClick={() => invoke(() => showHome())} aria-label={t("首页","Home")}><House size={17}/></button>
-      <div className="wb-tab-strip">{model.list.map(doc => <div className="wb-tab-group" key={doc.id} data-shell-element={"documents.tab."+doc.id} data-active={doc.id === model.active}
+      <div className="wb-tab-strip" data-tauri-drag-region>{model.list.map(doc => <div className="wb-tab-group" key={doc.id} data-shell-element={"documents.tab."+doc.id} data-active={doc.id === model.active}
         draggable onDragStart={() => { dragTab.current = doc.id; }} onDragEnd={() => { dragTab.current = null; }} onDragOver={e => e.preventDefault()} onDrop={e => {
           e.preventDefault(); const source = getDoc(dragTab.current); dragTab.current = null;
           if (!source || source.id === doc.id) return;

@@ -60,7 +60,21 @@
   .mm-mode-segments button[aria-pressed=true]{color:var(--primary-text);font-weight:600;background:var(--card-bg);box-shadow:0 1px 4px rgb(0 0 0 / 10%)}
   .mm-toolbar-history,.mm-toolbar-annotations,.mm-toolbar-markers{display:flex;align-items:center;gap:4px;flex:none}
 }
-@container mindmap-workspace (max-width:459px){.mm-bar>button>span{display:none}}
+@container mindmap-workspace (max-width:480px){
+  .mm-bar{gap:2px;padding-inline:5px}
+  .mm-bar>button>span{display:none}
+  .mm-toolbar-divider{margin-inline:1px}
+  .mm-mode select{max-width:74px;padding:0 18px 0 6px}
+  .mm-bar .mm-excerpt-picker{padding:0 6px}
+}
+@container mindmap-workspace (max-width:390px){
+  .mm-bar{gap:1px;padding-inline:4px}
+  .mm-toolbar-divider{display:none}
+  .mm-mode select{max-width:60px;padding:0 15px 0 5px;font-size:11px}
+  .mm-mode>svg{inset-inline-end:5px}
+  .mm-bar .mm-excerpt-picker{font-size:0;gap:0;padding:0 6px;min-width:24px}
+  .mm-bar .mm-placement-segments button[data-placement-option] span{display:none}
+}
 .mm-sheetbar,.mm-foot{height:34px;border:0;border-top:1px solid var(--divider);background:var(--toolbar-bg);padding:0 10px;color:var(--secondary-text)}
 .mm-sheetbar>div{display:flex;align-items:center;gap:3px;overflow:auto;flex:1;scrollbar-width:none}
 .mm-sheetbar>div::-webkit-scrollbar{display:none}

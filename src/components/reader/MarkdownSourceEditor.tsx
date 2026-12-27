@@ -1,6 +1,82 @@
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
+import { api } from "../../api/tauri";
+import type { AexusDocument } from "../../types/aexus";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
+
+export function useMarkdownSourceEditor(args: {
+  doc: AexusDocument;
+  source: string;
+  setSource: (value: string) => void;
+  alive: RefObject<boolean>;
+  onDocumentUpdated?: (doc: AexusDocument) => void;
+  onBeforeEnter: () => void;
+  report: (cause: unknown) => void;
+}) {
+  const { doc, source, setSource, alive, onDocumentUpdated, onBeforeEnter, report } = args;
+  const t = useText();
+  const toast = useAexusStore(s => s.showToast);
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { setOpen(false); setDraft(null); }, [doc.id]);
+
+  const isPlainTxt = doc.format === "markdown" && /\.txt$/i.test(doc.filePath);
+  const isEditable = doc.format === "markdown" && /\.(?:md|markdown|txt)$/i.test(doc.filePath);
+  const active = doc.format === "markdown" && !isPlainTxt && open;
+  const dirty = active && isEditable && draft !== null && draft !== source;
+
+  async function save(): Promise<boolean> {
+    if (!isEditable || draft === null || saving) return true;
+    if (draft === source) return true;
+    const text = draft;
+    setSaving(true);
+    try {
+      const updated = await api.saveMarkdownContent(doc.id, text);
+      if (!alive.current) return false;
+      setSource(text);
+      setDraft(text);
+      onDocumentUpdated?.(updated);
+      toast(t("已保存 Markdown 文档", "Saved Markdown document"));
+      return true;
+    } catch (cause) {
+      report(cause);
+      return false;
+    } finally {
+      if (alive.current) setSaving(false);
+    }
+  }
+
+  function toggle() {
+    if (saving) return;
+    if (!open) {
+      onBeforeEnter();
+      setDraft(source);
+      setOpen(true);
+      return;
+    }
+    if (dirty) {
+      void save().then(ok => { if (ok && alive.current) { setOpen(false); setDraft(null); } });
+      return;
+    }
+    setOpen(false);
+    setDraft(null);
+  }
+
+  return {
+    isPlainTxt,
+    isEditable,
+    active,
+    draft,
+    saving,
+    dirty,
+    setDraft,
+    revert: () => setDraft(source),
+    save,
+    toggle,
+  };
+}
 
 interface Props {
   value: string;

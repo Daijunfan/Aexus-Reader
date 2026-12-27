@@ -17,6 +17,7 @@ fn item(id: &str, page_index: i32) -> TocItem {
         title: id.into(),
         page_index,
         level: 0,
+        anchor: None,
         children: Vec::new(),
     }
 }
@@ -312,5 +313,35 @@ fn complete_replacement_preserves_moved_fields_and_authoritative_empty_trees() -
             assert_eq!(state.virtual_json.as_deref(), Some(virtual_json.as_str()));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn epub_anchor_survives_effective_toc_and_replace_and_omits_none() -> Result<()> {
+    let db = AexusDatabase::open_in_memory()?;
+    let mut document = AexusDocument::new("EPUB", "book.epub", DocumentFormat::Epub, 2, 0);
+    document.updated_at = 1_000.0;
+    let mut anchored = item("ch1-sec", 1);
+    anchored.anchor = Some("sec-2".into());
+    let plain = item("ch1", 0);
+    document.custom_toc = Some(vec![plain, anchored]);
+    db.upsert_document(&document)?;
+
+    let effective = crate::toc::effective_toc(&db, &document)?;
+    assert_eq!(effective[0].anchor, None);
+    assert_eq!(effective[1].anchor.as_deref(), Some("sec-2"));
+
+    let snapshot = capture_toc_snapshot(&db, &document.id)?;
+    let mut edited = snapshot.items().to_vec();
+    edited[1].title = "Renamed Section".into();
+    let result = replace_toc_items(&db, snapshot, edited)?;
+    assert_eq!(result.items[0].anchor, None);
+    assert_eq!(result.items[1].anchor.as_deref(), Some("sec-2"));
+
+    let state = stored(&db, &document.id)?;
+    let payload: Value = serde_json::from_str(&state.document_json)?;
+    assert!(payload["customToc"][0].get("anchor").is_none());
+    assert_eq!(payload["customToc"][1]["anchor"], "sec-2");
+    assert_eq!(crate::toc::effective_toc(&db, &result.document)?, result.items);
     Ok(())
 }

@@ -18,7 +18,7 @@ export interface ReaderTocEditorProps {
   doc: AexusDocument; toc: ReaderTocState; page: number; excerpts: Excerpt[];
   scopeKey: string; collapseScope: string; standalone?: boolean; busy: boolean; error?: string;
   panelID?: string; labelledBy?: string;
-  go: (page: number) => void; showFolds: () => void; foldControls?: ReactNode;
+  go: (page: number, fragment?: string) => void; showFolds: () => void; foldControls?: ReactNode;
   onInsert: (title: string, pageIndex: number) => Promise<boolean>;
   onReset: () => Promise<boolean>;
   onApply: (edit: ReaderTocEdit, expectedItems: TocItem[]) => Promise<boolean>;
@@ -190,7 +190,12 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
   }, [rows, needle, collapsed]);
   const visibleIDs = useMemo(() => new Set(visible.map(row => row.item.id)), [visible]);
   const activeIndex = useMemo(() => toc.jumpToHeading ? [] : buildActiveTocIndex(toc.items, visibleIDs), [toc.items, visibleIDs, toc.jumpToHeading]);
-  const active = toc.jumpToHeading ? resolveVisibleTocID(rowsByID, visibleIDs, toc.headingID ?? rows[0]?.item.id) : lookupActiveTocID(activeIndex, page);
+  const pageHeadingID = !toc.jumpToHeading && toc.headingID && rowsByID.get(toc.headingID)?.item.pageIndex === page ? toc.headingID : undefined;
+  const active = toc.jumpToHeading
+    ? resolveVisibleTocID(rowsByID, visibleIDs, toc.headingID ?? rows[0]?.item.id)
+    : pageHeadingID
+      ? resolveVisibleTocID(rowsByID, visibleIDs, pageHeadingID)
+      : lookupActiveTocID(activeIndex, page);
   const windowed = useTocWindow(visible, excerptCounts, editing, parents.length > 0, editing || draft ? undefined : active);
   const { list, suppress } = windowed;
   const lastNavigated = useRef<string | null>(null);
@@ -214,7 +219,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
   function navigate(item: TocItem) {
     suppress();
     if (toc.jumpToHeading) toc.jumpToHeading(item);
-    else go(item.pageIndex);
+    else go(item.pageIndex, item.anchor);
   }
   function onTargetClick(item: TocItem, detail: number) {
     if (editing) return toggle(item.id);
@@ -223,7 +228,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
       if (lastNavigated.current === item.id) toggleCollapse(item.id);
       return;
     }
-    if (parent && (toc.jumpToHeading ? toc.headingID === item.id : active === item.id)) return toggleCollapse(item.id);
+    if (parent && (toc.jumpToHeading ? toc.headingID === item.id : pageHeadingID ? pageHeadingID === item.id : active === item.id)) return toggleCollapse(item.id);
     lastNavigated.current = parent ? item.id : null;
     navigate(item);
   }

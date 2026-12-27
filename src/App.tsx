@@ -19,6 +19,8 @@ import { OmniSearchModal } from "./components/common/OmniSearchModal";
 import { ShortcutsModal } from "./components/common/ShortcutsModal";
 import { AppUpdateModal } from "./components/common/AppUpdatePanel";
 import { PreferencesModal } from "./components/common/ThemePopover";
+import { AppContextMenuHost } from "./components/common/AppContextMenu";
+import { installWindowDragRegion } from "./utils/windowDragRegion";
 
 const workspaceLoaders = {
   document: () => import("./components/reader/DocumentWorkspace").then(m => m.DocumentWorkspace),
@@ -58,6 +60,7 @@ function useDesktopEvents(ready: boolean, route: AppRoute, error: Error | null) 
     let active = true;
     const unlisten: UnlistenFn[] = [];
     const controls = mountLiveControlBridge();
+    const stopDragRegion = installWindowDragRegion();
     const subscriptions: Promise<unknown>[] = [controls.ready];
     const attach = (listener: Promise<UnlistenFn>) => {
       subscriptions.push(listener.then(stop => {
@@ -108,6 +111,7 @@ function useDesktopEvents(ready: boolean, route: AppRoute, error: Error | null) 
     return () => {
       active = false;
       controls.unmount();
+      stopDragRegion();
       clearNativePresentations();
       mounted.current = null;
       pending.current.length = 0;
@@ -267,6 +271,7 @@ function ReaderApp() {
       <PreferencesModal />
       <AppUpdateModal />
     </>}
+    <AppContextMenuHost />
     <Toast />
   </div>;
 }

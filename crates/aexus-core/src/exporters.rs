@@ -102,10 +102,22 @@ pub fn export_study_svg(
     out_path: &Path,
     dark_mode: bool,
 ) -> Result<()> {
-    let (_, wb) = db
-        .get_study_workbook(study_set_id)?
+    let wb = db
+        .snapshot_study_workbook_by_id(study_set_id)?
         .ok_or_else(|| anyhow!("study workbook not found"))?;
-    let sheet = wb.sheets.first().ok_or_else(|| anyhow!("empty workbook"))?;
+    let active_id = ["activeSheetId", "activeSheetID", "aexusActiveSheetID"]
+        .into_iter()
+        .find_map(|key| wb.metadata.get(key).and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let sheet = active_id
+        .and_then(|id| {
+            wb.sheets
+                .iter()
+                .find(|s| s.id == id || s.foreign_id.as_deref() == Some(id))
+        })
+        .or_else(|| wb.sheets.first())
+        .ok_or_else(|| anyhow!("empty workbook"))?;
     let svg = export_workbook_sheet_svg(
         &wb, sheet,
         &SvgExportOptions {
@@ -155,4 +167,78 @@ pub fn import_legacy_marginnotes_sqlite_with_options(
     db:&AexusDatabase,path:&Path,folder_id:Option<&str>,title:Option<&str>
 )->Result<StudySet>{
     marginnotes::import(db,path,package::Destination::new(folder_id,title))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aexus_mind::{Sheet, Topic};
+
+    #[test]
+    fn export_study_svg_respects_active_sheet_id_and_foreign_id() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = AexusDatabase::open(dir.path().join("reader.sqlite"))?;
+        let study = StudySet::new("Multi Sheet", Vec::new());
+        let sheet_one = Sheet::new("First", Topic::new("FIRST_SHEET_ONLY_TITLE"));
+        let mut sheet_two = Sheet::new("Second", Topic::new("SECOND_SHEET_ACTIVE_TITLE"));
+        sheet_two.foreign_id = Some("foreign-sheet-2".into());
+
+        let mut wb = Workbook::new(vec![sheet_one, sheet_two.clone()]);
+        wb.metadata.insert(
+            "activeSheetId".into(),
+            serde_json::Value::String(sheet_two.id.clone()),
+        );
+        db.create_study_with_workbook(&study, &wb)?;
+
+        let svg_by_id = dir.path().join("by-id.svg");
+        export_study_svg(&db, &study.id, &svg_by_id, false)?;
+        let content_by_id = std::fs::read_to_string(&svg_by_id)?;
+        assert!(content_by_id.contains("SECOND_SHEET_ACTIVE_TITLE"));
+        assert!(!content_by_id.contains("FIRST_SHEET_ONLY_TITLE"));
+
+        wb.metadata.remove("activeSheetId");
+        wb.metadata.insert(
+            "aexusActiveSheetID".into(),
+            serde_json::Value::String("foreign-sheet-2".into()),
+        );
+        db.save_study_workbook(&study.id, &wb, None)?;
+
+        let svg_by_foreign = dir.path().join("by-foreign.svg");
+        export_study_svg(&db, &study.id, &svg_by_foreign, false)?;
+        let content_by_foreign = std::fs::read_to_string(&svg_by_foreign)?;
+        assert!(content_by_foreign.contains("SECOND_SHEET_ACTIVE_TITLE"));
+        assert!(!content_by_foreign.contains("FIRST_SHEET_ONLY_TITLE"));
+        Ok(())
+    }
+
+    #[test]
+    fn unmaterialized_study_exports_svg_and_xmind_read_only() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = AexusDatabase::open(dir.path().join("reader.sqlite"))?;
+        let study = StudySet::new("Fresh Study", Vec::new());
+        db.upsert_study_set(&study)?;
+
+        let svg_out = dir.path().join("fresh.svg");
+        export_study_svg(&db, &study.id, &svg_out, false)?;
+        let svg_text = std::fs::read_to_string(&svg_out)?;
+        assert!(svg_text.contains("Fresh Study"));
+
+        let wb = db
+            .snapshot_study_workbook_by_id(&study.id)?
+            .context("missing snapshot workbook")?;
+        let xmind_out = dir.path().join("fresh.xmind");
+        aexus_mind::write_xmind_file(&wb, &xmind_out)?;
+        let reopened = aexus_mind::read_xmind_file(&xmind_out)?;
+        assert_eq!(reopened.sheets[0].root.title, "Fresh Study");
+
+        let rows: i64 = db.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM study_mind_maps WHERE study_set_id=?1",
+                [&study.id],
+                |r| r.get(0),
+            )?)
+        })?;
+        assert_eq!(rows, 0);
+        Ok(())
+    }
 }

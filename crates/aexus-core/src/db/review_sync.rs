@@ -91,19 +91,25 @@ fn excerpt_question(ex: &Excerpt, existing_mode: Option<Mode>) -> Option<Questio
     if text.is_empty() && ex.image_path.is_none() { return None; }
     if has_cloze_markup(text) {
         let answer = preview(text,false);
-        return Some(cloze(&short(&answer,32),text,&answer));
+        let summary = super::excerpt_capture::summarize_excerpt_title(&answer, 240);
+        let front = if summary.is_empty() { "挖空记忆卡".into() } else { short(&summary,32) };
+        return Some(cloze(&front,text,&answer));
     }
     let comment = ex.comment_text.as_deref().unwrap_or("").trim();
     if existing_mode == Some(Mode::ExcerptToComment) && !comment.is_empty() && !text.is_empty() {
-        let first = text.lines().next().unwrap_or("").trim();
-        let title = if first.is_empty() { "原书摘录卡".into() } else if first.chars().count()>120 { short(first,118) } else { first.into() };
+        let first = super::excerpt_capture::summarize_excerpt_title(text, 240);
+        let title = if first.is_empty() { "原书摘录卡".into() } else if first.chars().count()>120 { short(&first,118) } else { first };
         return Some(plain(Mode::ExcerptToComment,title,text.into(),comment.into()));
     }
     if ex.is_emphasis && existing_mode != Some(Mode::FrontBack) && text.chars().count() > 12 {
-        if let Some(markup) = smart_cloze(text) { return Some(cloze(&short(text,32),&markup,text)); }
+        if let Some(markup) = smart_cloze(text) {
+            let summary = super::excerpt_capture::summarize_excerpt_title(text, 240);
+            let front = if summary.is_empty() { "重点回忆卡".into() } else { short(&summary,32) };
+            return Some(cloze(&front,&markup,text));
+        }
     }
-    let first = text.lines().next().unwrap_or("").trim();
-    let title = if first.is_empty() { "原书摘录卡".into() } else if first.chars().count()>120 { short(first,118) } else { first.into() };
+    let first = super::excerpt_capture::summarize_excerpt_title(text, 240);
+    let title = if first.is_empty() { "原书摘录卡".into() } else if first.chars().count()>120 { short(&first,118) } else { first };
     let answer = if text.is_empty() { format!("参见截图摘录 (P.{})",i64::from(ex.page_index.max(0))+1) } else { text.into() };
     Some(plain(Mode::FrontBack,title.clone(),title,answer))
 }
@@ -131,27 +137,45 @@ fn node_question(topic: &Topic, linked: &[&Excerpt], comments: &[String], image:
         let redundant = !title_key.is_empty() && body_key.starts_with(&title_key);
         let markup = if has_cloze_markup(&body) && (redundant || !has_cloze_markup(title)) { body.clone() }
             else if redundant && has_cloze_markup(title) { title.into() } else { full };
-        let front = if title.is_empty() { "挖空记忆卡".into() } else { preview(title,true) };
+        let summary = super::excerpt_capture::summarize_excerpt_title(&preview(title,true), 240);
+        let front = if summary.is_empty() { "挖空记忆卡".into() } else { summary };
         let answer = merge_text(std::iter::once(preview(&markup,false)).chain(comments.iter().cloned()));
         return Some(cloze(&front,&markup,&answer));
     }
+    let clean_title = super::excerpt_capture::summarize_excerpt_title(title, 240);
     if existing_mode == Some(Mode::ExcerptToComment) && !body.is_empty() && !comments.is_empty() {
-        let first = body.lines().next().unwrap_or("").trim();
-        let front = if !title.is_empty() { title.into() } else if first.chars().count()>120 { short(first,118) } else { first.into() };
+        let first = super::excerpt_capture::summarize_excerpt_title(&body, 240);
+        let front = if !clean_title.is_empty() {
+            clean_title
+        } else if first.is_empty() {
+            "原书摘录卡".into()
+        } else if first.chars().count() > 120 {
+            short(&first, 118)
+        } else {
+            first
+        };
         return Some(plain(Mode::ExcerptToComment,front,body,comments.join("\n\n")));
     }
-    if !title.is_empty() && (!body.is_empty() || !comments.is_empty()) && title != body {
+    if !clean_title.is_empty() && (!body.is_empty() || !comments.is_empty()) && title != body {
         let answer = merge_text(std::iter::once(body).chain(comments.iter().cloned()));
         return Some(plain(Mode::TitleToContent,title.into(),title.into(),answer));
     }
     let text = if body.is_empty() { title } else { &body };
     if text.chars().count() > 14 {
         if let Some(markup) = smart_cloze(text) {
-            return Some(cloze(&if title.is_empty() { "重点回忆卡".into() } else { short(title,36) },&markup,text));
+            let front = if clean_title.is_empty() { "重点回忆卡".into() } else { short(&clean_title, 36) };
+            return Some(cloze(&front,&markup,text));
         }
     }
     if text.is_empty() && !image { return None; }
-    let (front,prompt) = if text.is_empty() { ("图文闪卡".into(),"请辨识并回忆此截图摘录的核心内容".into()) } else { (short(text,32),short(text,240)) };
+    let (front,prompt) = if text.is_empty() { ("图文闪卡".into(),"请辨识并回忆此截图摘录的核心内容".into()) } else {
+        let summary = super::excerpt_capture::summarize_excerpt_title(text, 240);
+        if summary.is_empty() {
+            ("摘录记忆卡".into(), text.to_owned())
+        } else {
+            (short(&summary,32), summary)
+        }
+    };
     let answer = if text.is_empty() && comments.is_empty() { "参见原书截图".into() }
         else { merge_text(std::iter::once(text.into()).chain(comments.iter().cloned())) };
     Some(plain(Mode::FrontBack,front,prompt,answer))
@@ -575,6 +599,66 @@ mod tests {
         let changes_after: i64 = db.with_conn(|c| Ok(c.query_row("SELECT total_changes()", [], |r| r.get(0))?))?;
         assert!(synced_count >= 4);
         assert_eq!(changes_before, changes_after, "unchanged sync should perform zero SQLite writes");
+        Ok(())
+    }
+
+    #[test]
+    fn syntax_only_markdown_titles_fall_back_to_non_empty_flashcard_titles() -> anyhow::Result<()> {
+        use crate::db::AexusDatabase;
+        use crate::models::{Excerpt, StudySet};
+        use aexus_mind::{Sheet, Topic, Workbook};
+        use aexus_review::Flashcard;
+
+        let db = AexusDatabase::open_in_memory()?;
+        let study = StudySet::new("SyntaxTitles", vec!["doc-1".into()]);
+        let mut root = Topic::new("Root");
+        let mut cloze_topic = Topic::new("---");
+        cloze_topic.notes = "记住 {{c1::关键结论}} 的推导".into();
+        let cloze_tid = cloze_topic.id.clone();
+
+        let mut emphasis_topic = Topic::new("$$");
+        emphasis_topic.notes = "核心概念：主动回忆能够显著提升长期记忆稳定性。".into();
+        let emphasis_tid = emphasis_topic.id.clone();
+
+        let mut pipe_topic = Topic::new("| | |");
+        pipe_topic.notes = "| | |".into();
+        let pipe_tid = pipe_topic.id.clone();
+
+        let mut sep_topic = Topic::new("| --- | --- |");
+        sep_topic.notes = "| --- | --- |".into();
+        let sep_tid = sep_topic.id.clone();
+
+        root.children.extend([cloze_topic, emphasis_topic, pipe_topic, sep_topic]);
+        let wb = Workbook::single_sheet(Sheet::new("Main", root));
+        db.create_study_with_workbook(&study, &wb)?;
+
+        let mut syntax_cloze_ex = Excerpt::new(&study.id, "doc-1", 0, "{{c1::---}}", 1);
+        syntax_cloze_ex.id = "ex-syntax-cloze".into();
+        db.upsert_excerpt(&syntax_cloze_ex)?;
+
+        db.sync_flashcards_from_study(&study.id)?;
+        let cards = db.list_flashcards(Some(&study.id), None)?;
+        let find_node = |tid: &str| -> &Flashcard {
+            cards
+                .iter()
+                .find(|c| c.source_node_id.as_deref() == Some(tid))
+                .expect("missing card for syntax topic")
+        };
+
+        assert_eq!(find_node(&cloze_tid).front_title, "挖空记忆卡");
+        assert_eq!(find_node(&emphasis_tid).front_title, "重点回忆卡");
+        let pipe_card = find_node(&pipe_tid);
+        assert_eq!(pipe_card.front_title, "摘录记忆卡");
+        assert!(!pipe_card.front_prompt.is_empty());
+        let sep_card = find_node(&sep_tid);
+        assert_eq!(sep_card.front_title, "摘录记忆卡");
+        assert!(!sep_card.front_prompt.is_empty());
+
+        let ex_card = cards
+            .iter()
+            .find(|c| c.source_excerpt_id.as_deref() == Some("ex-syntax-cloze"))
+            .expect("missing syntax cloze excerpt card");
+        assert_eq!(ex_card.front_title, "挖空记忆卡");
         Ok(())
     }
 }

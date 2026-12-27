@@ -4,6 +4,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { CheckCircle2, FileDown, FileText, X } from "lucide-react";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import type { AexusDocument, PdfExportOptions, PdfExportSummary, ThemePreset } from "../../types/aexus";
 import { THEME_OPTIONS } from "../../types/themePresets";
 import { parseRanges, rangeText } from "./DocumentPdfExportRanges";
@@ -87,8 +88,12 @@ export function DocumentPdfExport({documents,activeDocumentId,studySetId,onClose
     finally {locked.current=false;if(alive.current)setPhase("ready");}
   }
   const close=()=>{if(!locked.current)onClose();};
+  const ime=useDialogImeGuard(close);
   return <dialog className="doc-pdf-export" ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId}
-    onCancel={e=>{e.preventDefault();close();}}>
+    onCompositionStartCapture={ime.onCompositionStart}
+    onCompositionEndCapture={ime.onCompositionEnd}
+    onKeyDownCapture={e=>{if(e.key==="Escape"&&ime.isImeActive(e)){e.preventDefault();e.stopPropagation();}}}
+    onCancel={ime.onCancel}>
     <header><FileDown size={18}/><h2 id={titleId}>{t("导出 PDF","Export PDF")}</h2><button type="button" aria-label={t("关闭","Close")} onClick={close} disabled={busy}><X size={16}/></button></header>
     {receipt ? <section className="doc-pdf-result" role="status">
       <h3><CheckCircle2 size={18}/>{t("PDF 已导出","PDF exported")}</h3><strong>{receipt.sourceDocumentTitle}</strong>

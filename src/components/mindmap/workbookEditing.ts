@@ -129,6 +129,19 @@ export function removeBranches(sheet:Sheet, ids:string[], rows=entries(sheet), c
   sheet.relationships = sheet.relationships.filter(r=>keep(r.source)&&keep(r.target));
 }
 
+export function clearSubtreePositions(topic: Topic): void {
+  const pending: Topic[] = [topic];
+  while (pending.length) {
+    const node = pending.pop()!;
+    node.position = null;
+    for (const child of node.children) pending.push(child);
+  }
+}
+
+export function clearHierarchyPositions(sheet: Sheet): void {
+  for (const child of sheet.root.children) clearSubtreePositions(child);
+}
+
 export function moveTopic(sheet:Sheet, id:string, target:string) {
   const rows = entries(sheet), byId = new Map(rows.map(row=>[row.topic.id,row]));
   const moving = byId.get(id), next = byId.get(target);
@@ -138,7 +151,7 @@ export function moveTopic(sheet:Sheet, id:string, target:string) {
   from.splice(from.indexOf(moving.topic),1);
   next.topic.children.push(moving.topic);
   next.topic.collapsed=false;
-  moving.topic.position=null;
+  clearSubtreePositions(moving.topic);
   reconcileTaskRollups(sheet);
   return true;
 }
@@ -156,9 +169,13 @@ export function reorderTopic(sheet:Sheet,id:string,anchor:string,placement:"befo
   if((target.parent||!positioned)&&from===dest&&at===anchorAt+(placement==="before"?-1:1))return false;
   from.splice(at,1);
   dest.splice(dest.indexOf(target.topic)+(placement==="after"?1:0),0,moving.topic);
-  const pos=target.topic.position;
-  moving.topic.position=target.parent ? null : positioned ? floatingPosition! :
-    pos&&Number.isFinite(pos.x)&&Number.isFinite(pos.y) ? {x:pos.x,y:pos.y+(placement==="before"?-64:64)} : null;
+  if(target.parent){
+    clearSubtreePositions(moving.topic);
+  }else{
+    const pos=target.topic.position;
+    moving.topic.position=positioned ? floatingPosition! :
+      pos&&Number.isFinite(pos.x)&&Number.isFinite(pos.y) ? {x:pos.x,y:pos.y+(placement==="before"?-64:64)} : null;
+  }
   reconcileTaskRollups(sheet);
   return true;
 }

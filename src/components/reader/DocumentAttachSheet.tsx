@@ -3,6 +3,7 @@ import { CheckCircle2, Circle, FileText, Network } from "lucide-react";
 import { api } from "../../api/tauri";
 import { leaveNotebookFor } from "../../store/useNotebookSession";
 import { useAexusStore } from "../../store/useAexusStore";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import type { AexusDocument, StudySet } from "../../types/aexus";
 
 interface Props {
@@ -67,11 +68,15 @@ export function DocumentAttachSheet({ doc, translate: t, onDismiss }: Props) {
   }
 
   const committed = Boolean(savedId.current);
+  const ime = useDialogImeGuard(() => { if (!busy) onDismiss(); });
   const submit = busy ? t("正在打开…", "Opening…")
     : attached || committed ? t("打开学习集", "Open study set")
     : mode === "new" ? t("创建并打开", "Create and open") : t("加入并打开", "Add and open");
   return <dialog className="doc-attach" ref={dialog} aria-labelledby="doc-attach-title"
-    onCancel={e => { e.preventDefault(); if (!busy) onDismiss(); }}>
+    onCompositionStartCapture={ime.onCompositionStart}
+    onCompositionEndCapture={ime.onCompositionEnd}
+    onKeyDownCapture={e => { if (e.key === "Escape" && ime.isImeActive(e)) { e.preventDefault(); e.stopPropagation(); } }}
+    onCancel={ime.onCancel}>
     <form onSubmit={e => { e.preventDefault(); void confirm(); }}>
       <h2 id="doc-attach-title"><Network size={18} />{t("加入学习集", "Add to study set")}</h2>
       <p className="doc-attach-source"><FileText size={14} />{doc.title}</p>

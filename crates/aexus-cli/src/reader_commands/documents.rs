@@ -249,6 +249,7 @@ fn edit_toc(db: &AexusDatabase, token: &str, edit: TocEdit) -> Result<Vec<TocIte
                 title,
                 page_index: page,
                 level: 0,
+                anchor: None,
                 children: Vec::new(),
             });
         }
