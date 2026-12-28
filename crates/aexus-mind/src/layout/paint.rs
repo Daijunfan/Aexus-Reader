@@ -127,20 +127,32 @@ pub(super) fn render_node(
         _ => &s.shape,
     };
     let fill_opacity = s.fill_opacity.unwrap_or(1.0).clamp(0.0, 1.0);
-    let text = s.text_color.clone().unwrap_or_else(|| {
-        let plain = matches!(shape, "none" | "plain" | "text" | "underline" | "line" | "bracket");
-        let preferred = if plain { ink } else { default_text };
-        let solid_main = n.depth == 1 && theme.id == "classic" && !plain;
-        if export && s.fill.is_none() && s.fill_opacity.is_none() && sheet.options.background.is_none() && !solid_main {
-            return preferred.to_owned();
-        }
-        let backdrop = if plain {
-            Cow::Borrowed(paper)
-        } else if fill_opacity < 0.999 {
-            Cow::Owned(mix(paper, &fill, fill_opacity))
+    let plain = matches!(shape, "none" | "plain" | "text" | "underline" | "line" | "bracket");
+    let preferred = if plain { ink } else { default_text };
+    let solid_main = n.depth == 1 && theme.id == "classic" && !plain;
+    let backdrop = if plain {
+        Cow::Borrowed(paper)
+    } else if fill_opacity < 0.999 {
+        Cow::Owned(mix(paper, &fill, fill_opacity))
+    } else {
+        Cow::Borrowed(fill.as_str())
+    };
+    let text = if let Some(explicit) = s.text_color.as_deref() {
+        let unreadable_on_dark_backdrop = dark
+            && (plain || s.fill.is_none())
+            && rgb(&backdrop)
+                .zip(rgb(explicit))
+                .is_some_and(|(bg, fg)| {
+                    contrast_ratio(luminance(bg), luminance(fg)) < MIN_TEXT_CONTRAST
+                });
+        if unreadable_on_dark_backdrop {
+            readable_ink(&backdrop, preferred, true)
         } else {
-            Cow::Borrowed(fill.as_str())
-        };
+            explicit.to_owned()
+        }
+    } else if export && s.fill.is_none() && s.fill_opacity.is_none() && sheet.options.background.is_none() && !solid_main {
+        preferred.to_owned()
+    } else {
         let contrast_fill = if export {
             rgb(&backdrop).is_some_and(|channels| {
                 let [r, g, b] = channels;
@@ -155,7 +167,7 @@ pub(super) fn render_node(
         } else {
             readable_ink(&backdrop, preferred, !contrast_fill)
         }
-    });
+    };
     let (image_rect, text_content_rect) = n
         .image
         .map(|image| image.rects(f.width(), f.height(), root))

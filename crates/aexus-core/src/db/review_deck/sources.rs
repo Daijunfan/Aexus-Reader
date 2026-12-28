@@ -1,18 +1,18 @@
 use super::*;
 
 #[derive(Clone)]
-pub(super) struct NodeSource {
-    pub(super) title: String,
-    pub(super) body: String,
-    pub(super) comments: Vec<String>,
-    pub(super) excerpt: Option<String>,
-    pub(super) merged: Vec<String>,
+pub(in crate::db) struct NodeSource {
+    pub(in crate::db) title: String,
+    pub(in crate::db) body: String,
+    pub(in crate::db) comments: Vec<String>,
+    pub(in crate::db) excerpt: Option<String>,
+    pub(in crate::db) merged: Vec<String>,
     doc: Option<String>,
     page: Option<i32>,
     rect: Option<Value>,
     image: Option<String>,
-    pub(super) tags: Vec<String>,
-    pub(super) color: i32,
+    pub(in crate::db) tags: Vec<String>,
+    pub(in crate::db) color: i32,
 }
 
 impl From<MindMapNode> for NodeSource {
@@ -33,15 +33,15 @@ impl From<MindMapNode> for NodeSource {
     }
 }
 
-pub(super) struct Sources {
-    pub(super) aliases: HashMap<String, String>,
-    pub(super) parents: HashMap<String, Vec<String>>,
-    pub(super) nodes: HashMap<String, NodeSource>,
-    pub(super) excerpts: HashMap<String, Excerpt>,
+pub(in crate::db) struct Sources {
+    pub(in crate::db) aliases: HashMap<String, String>,
+    pub(in crate::db) parents: HashMap<String, Vec<String>>,
+    pub(in crate::db) nodes: HashMap<String, NodeSource>,
+    pub(in crate::db) excerpts: HashMap<String, Excerpt>,
 }
 
 impl Sources {
-    pub(super) fn load(tx: &Connection, sid: &str) -> Result<Self> {
+    pub(in crate::db) fn load(tx: &Connection, sid: &str) -> Result<Self> {
         let excerpts: HashMap<String, Excerpt> = crate::db::query_payloads::<Excerpt>(
             tx,
             "SELECT payload_json FROM excerpts WHERE study_set_id=?1",
@@ -192,7 +192,7 @@ impl Sources {
         })
     }
 
-    pub(super) fn derive(&self, card: &Flashcard) -> Result<Option<Flashcard>> {
+    pub(in crate::db) fn derive(&self, card: &Flashcard) -> Result<Option<Flashcard>> {
         let mut updated = card.clone();
         let q = if let Some(id) = &card.source_node_id {
             let Some(node) = self.nodes.get(id) else {

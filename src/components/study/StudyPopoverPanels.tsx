@@ -10,6 +10,7 @@ import "./StudyPopoverPanels.css";
 
 export interface PopoverMenuItem {
   id: string;
+  controlId?: string;
   title: string;
   subtitle?: string;
   shortcut?: string;
@@ -92,6 +93,7 @@ export function ReaderPopoverMenu({
                   key={item.id}
                   type="button"
                   className="sp-menu-row"
+                  data-control-id={item.controlId}
                   aria-label={item.title}
                   disabled={item.disabled}
                   data-selected={item.selected && !item.toggle ? "true" : undefined}

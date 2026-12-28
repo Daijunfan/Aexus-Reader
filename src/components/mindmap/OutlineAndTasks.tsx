@@ -31,6 +31,9 @@ interface OutlineProps {
   onEditAll?:(update:(sheets:Sheet[])=>void)=>void;
   onSelectMany?:(ids:string[])=>void;
   onNavigateSheet?:(sheetId:string,topicId:string)=>void;
+  reviewNodeIds?:ReadonlySet<string>;
+  onAddToReview?:(nodeIds:string[])=>void;
+  onRemoveFromReview?:(nodeIds:string[])=>void;
 }
 type OutlineAction = "indent" | "outdent" | "up" | "down" | "before" | "after" | "parent" | "delete";
 function family(sheet:Sheet,row:Entry) {
@@ -64,7 +67,7 @@ function treeAction(sheet:Sheet,id:string,action:OutlineAction,title:string):str
   }
 }
 
-export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwner,deleteRef,onSelect,onRename,onAddChild,onToggleCollapse,onEdit,onShowMap,onJumpSource,studySetId,allSheets,focusId,onEditAll,onSelectMany,onNavigateSheet,displaySheet,onHiddenEdit}:OutlineProps) {
+export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwner,deleteRef,onSelect,onRename,onAddChild,onToggleCollapse,onEdit,onShowMap,onJumpSource,studySetId,allSheets,focusId,onEditAll,onSelectMany,onNavigateSheet,displaySheet,onHiddenEdit,reviewNodeIds,onAddToReview,onRemoveFromReview}:OutlineProps) {
   const scope=useContext(StandaloneOwnerContext);
   const platform=useAexusStore(s=>s.platform), documents=useAexusStore(s=>s.documents);
   const docTitles=useMemo(()=>new Map(documents.map(d=>[d.id,d.title])),[documents]);
@@ -322,6 +325,13 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
       push("rename", t("重命名", "Rename"), () => begin(topic));
       if (onShowMap) push("show-map", t("在导图中显示", "Focus in Mind Map"), () => onShowMap(topic.id));
       if (onJumpSource) push("show-source", t("查看原文", "Show Source"), () => onJumpSource(topic.id, new DOMRect(x, y, 1, 1)), sourcesFor(topic).length > 0);
+      if (studySetId && onAddToReview) {
+        const targetIds = selection.length > 1 ? selection.map(r => r.topic.id) : [topic.id];
+        push("add-review", t("添加到复习…", "Add to Review…"), () => onAddToReview(targetIds));
+        if (onRemoveFromReview && targetIds.some(id => reviewNodeIds?.has(id))) {
+          push("remove-review", t("从复习移除", "Remove from Review"), () => onRemoveFromReview(targetIds));
+        }
+      }
       if (onEdit) {
         specs.push({ kind: "separator" });
         push("child", t("添加子主题", "Add Subtopic"), () => onAddChild(topic.id), true, isMac ? "⇥" : "Tab");
@@ -448,7 +458,9 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
       <OutlinePanelButton name="outline-filter-panel" model={model}/><OutlinePanelButton name="outline-sort-panel" model={model}/>
       <OutlinePanelButton name="outline-expand-level-panel" model={model} disabled={!onEdit||!projected.length}/>
       <OutlinePanelButton name="outline-more-panel" model={model}/>
-      {selectedRows.length>1&&<><small>{t("已选 ","Selected ")}{selectedRows.length}</small><OutlinePanelButton name="outline-batch-color-panel" model={model} disabled={!onEdit}/></>}
+      {selectedRows.length>1&&<><small>{t("已选 ","Selected ")}{selectedRows.length}</small><OutlinePanelButton name="outline-batch-color-panel" model={model} disabled={!onEdit}/>
+        {studySetId&&onAddToReview&&<button type="button" data-control-id="outline.batch.addToReview" onClick={()=>onAddToReview(localSelection.map(r=>r.topic.id))}>{t("添加到复习…","Add to review…")}</button>}
+        {studySetId&&onRemoveFromReview&&localSelection.some(r=>reviewNodeIds?.has(r.topic.id))&&<button type="button" data-control-id="outline.batch.removeFromReview" onClick={()=>onRemoveFromReview(localSelection.map(r=>r.topic.id))}>{t("移出复习","Remove review")}</button>}</>}
     </header>
     <OutlineStudyPanels model={model} actions={{changeDepth,batch,canEdit:!!onEdit,hasRows:projected.length>0,recall,
       canIndent:!!onEdit&&!!current&&current.topic.id!==sheet.root.id&&family(sheet,current).i>0,
@@ -567,6 +579,8 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
           return <button key={action} role="menuitem" disabled={blocked} onClick={()=>run(menuRow.topic.id,action)}>{t(zh,en)}</button>;
         })}
         <button role="menuitem" disabled={!canRemove(localSelection)} onClick={()=>removeSelection(localSelection)}>{t("删除主题","Delete topic")}</button></>}
+      {studySetId&&onAddToReview&&<button role="menuitem" onClick={()=>{const ids=localSelection.length>1?localSelection.map(r=>r.topic.id):[menuRow.topic.id];setMenu(null);onAddToReview(ids);}}>{t("添加到复习…","Add to review…")}</button>}
+      {studySetId&&onRemoveFromReview&&(localSelection.length>1?localSelection.some(r=>reviewNodeIds?.has(r.topic.id)):reviewNodeIds?.has(menuRow.topic.id))&&<button role="menuitem" onClick={()=>{const ids=localSelection.length>1?localSelection.map(r=>r.topic.id):[menuRow.topic.id];setMenu(null);onRemoveFromReview(ids);}}>{t("从复习移除","Remove from review")}</button>}
       {onShowMap&&<button role="menuitem" onClick={()=>{setMenu(null);onShowMap(menuRow.topic.id);}}>{t("在导图中显示","Show on map")}</button>}
       {onJumpSource&&<button role="menuitem" disabled={!sourcesFor(menuRow.topic).length} onClick={e=>{const r=e.currentTarget.getBoundingClientRect();setMenu(null);onJumpSource(menuRow.topic.id,r);}}>{t("查看原文","Show source")}</button>}
     </div>}

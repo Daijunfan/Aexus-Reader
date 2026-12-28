@@ -31,6 +31,7 @@ mod excerpt_merge;
 mod review_queue;
 mod quickstart;
 mod document_import;
+pub use document_import::DocumentOcrStatus;
 mod epub_titles;
 mod metadata;
 pub mod categories;
@@ -49,6 +50,11 @@ pub(crate) mod page_titles;
 use library::{normalize_sidebar_tag, sidebar_category_parents};
 mod review_sync;
 pub mod review_deck;
+mod mindmap_review;
+pub use mindmap_review::{
+    MindMapNodeReviewStatus, MindMapReviewAddRequest, MindMapReviewAddResult,
+    MindMapReviewRemoveRequest, MindMapReviewRemoveResult, StudyReviewMembership,
+};
 pub mod study_layout;
 mod review_mutations;
 pub use review_mutations::LibraryReviewSummary;

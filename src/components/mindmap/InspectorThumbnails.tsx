@@ -2,35 +2,6 @@ import { useEffect, useRef } from "react";
 import type { SkeletonPreview } from "../../api/tauri";
 import type { NativeTheme } from "./InspectorMap";
 
-/** Swift MindMapTheme.ThemeThumbnail visual metadata for each of the 15 official palettes. */
-interface PaletteVisualStyle {
-  defaultTapered?: boolean;
-  defaultShadow?: boolean;
-  usesSolidMainTopics?: boolean;
-  rootShape?: "rounded" | "pill" | "rect";
-  mainShape?: "rounded" | "pill" | "rect";
-  subtopicShape?: "rounded" | "underline";
-  isDark?: boolean;
-}
-
-const PALETTE_STYLES: Record<string, PaletteVisualStyle> = {
-  aurora:     { defaultTapered: true,  defaultShadow: true,  rootShape: "rounded", mainShape: "rounded", subtopicShape: "underline" },
-  classic:    { defaultTapered: true,  defaultShadow: true,  usesSolidMainTopics: true, rootShape: "rounded", mainShape: "rounded", subtopicShape: "rounded" },
-  midnight:   { defaultTapered: true,  defaultShadow: true,  isDark: true, rootShape: "rounded", mainShape: "rounded", subtopicShape: "underline" },
-  paper:      { defaultTapered: false, defaultShadow: false, rootShape: "rect",    mainShape: "rect",    subtopicShape: "underline" },
-  ocean:      { defaultTapered: true,  defaultShadow: true,  rootShape: "pill",    mainShape: "rounded", subtopicShape: "rounded" },
-  forest:     { defaultTapered: false, defaultShadow: false, rootShape: "rounded", mainShape: "rounded", subtopicShape: "underline" },
-  lavender:   { defaultTapered: true,  defaultShadow: true,  rootShape: "pill",    mainShape: "pill",    subtopicShape: "rounded" },
-  monochrome: { defaultTapered: false, defaultShadow: false, rootShape: "rect",    mainShape: "rect",    subtopicShape: "underline" },
-  sunset:     { defaultTapered: true,  defaultShadow: true,  rootShape: "rounded", mainShape: "rounded", subtopicShape: "rounded" },
-  morandi:    { defaultTapered: false, defaultShadow: false, rootShape: "rounded", mainShape: "rounded", subtopicShape: "underline" },
-  academic:   { defaultTapered: false, defaultShadow: false, rootShape: "rect",    mainShape: "rect",    subtopicShape: "underline" },
-  candy:      { defaultTapered: true,  defaultShadow: true,  rootShape: "pill",    mainShape: "pill",    subtopicShape: "rounded" },
-  frost:      { defaultTapered: true,  defaultShadow: true,  rootShape: "rounded", mainShape: "rounded", subtopicShape: "underline" },
-  neon:       { defaultTapered: true,  defaultShadow: true,  isDark: true, rootShape: "pill", mainShape: "rounded", subtopicShape: "underline" },
-  graphite:   { defaultTapered: false, defaultShadow: true,  isDark: true, rootShape: "rounded", mainShape: "rounded", subtopicShape: "underline" },
-};
-
 function parseHexRgb(hex: string | undefined, fallback: [number, number, number]): [number, number, number] {
   const clean = (hex ?? "").trim().replace(/^#/, "");
   if (clean.length === 3) {
@@ -306,10 +277,15 @@ export function PaletteThumbnail({ theme }: { theme: NativeTheme }) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const meta = PALETTE_STYLES[theme.id] ?? {};
     const canvasRgb = parseHexRgb(theme.lightCanvasBg, [255, 255, 255]);
     const lum = (0.2126 * canvasRgb[0] + 0.7152 * canvasRgb[1] + 0.0722 * canvasRgb[2]) / 255;
-    const isDark = meta.isDark ?? lum < 0.4;
+    const isDark = theme.isDark ?? lum < 0.4;
+    const defaultTapered = theme.defaultTapered ?? true;
+    const defaultShadow = theme.defaultShadow ?? true;
+    const usesSolidMainTopics = theme.usesSolidMainTopics ?? false;
+    const rootShape = theme.rootShape ?? "rounded";
+    const mainShape = theme.mainShape ?? "rounded";
+    const subtopicShape = theme.subtopicShape ?? "underline";
     const rootRgb = parseHexRgb(theme.rootFill, [37, 51, 77]);
     const rootTextRgb = parseHexRgb(theme.rootText, [255, 255, 255]);
     const topicTextRgb = parseHexRgb(theme.mainText, isDark ? [232, 236, 246] : [38, 41, 48]);
@@ -348,7 +324,7 @@ export function PaletteThumbnail({ theme }: { theme: NativeTheme }) {
       const c1: [number, number] = [p0[0] + dx * 0.48, p0[1]];
       const c2: [number, number] = [p0[0] + dx * 0.52, p3[1]];
 
-      if (meta.defaultTapered) {
+      if (defaultTapered) {
         drawTaperedCurve(ctx, p0, c1, c2, p3, 2.7, 1.05, bColor);
       } else {
         ctx.save();
@@ -378,7 +354,7 @@ export function PaletteThumbnail({ theme }: { theme: NativeTheme }) {
         ctx.lineTo(subEndX, spec.endY);
         ctx.stroke();
 
-        if ((meta.subtopicShape ?? "underline") === "underline") {
+        if (subtopicShape === "underline") {
           ctx.beginPath();
           ctx.moveTo(subX, spec.endY + 1.5);
           ctx.lineTo(subX + stubW, spec.endY + 1.5);
@@ -406,16 +382,16 @@ export function PaletteThumbnail({ theme }: { theme: NativeTheme }) {
       const bRgb = parseHexRgb(hex, rootRgb);
       const rx = spec.mainX;
       const ry = spec.endY - spec.mainH * 0.5;
-      const r = cornerRadiusFor(meta.mainShape, spec.mainH, 2.6);
+      const r = cornerRadiusFor(mainShape, spec.mainH, 2.6);
 
       ctx.save();
-      if (meta.defaultShadow) {
+      if (defaultShadow) {
         ctx.shadowColor = `rgba(0,0,0,${isDark ? 0.34 : 0.12})`;
         ctx.shadowBlur = 1.6;
         ctx.shadowOffsetY = 0.8;
       }
       roundedRectPath(ctx, rx, ry, spec.mainW, spec.mainH, r);
-      if (meta.usesSolidMainTopics) {
+      if (usesSolidMainTopics) {
         ctx.fillStyle = rgba(bRgb, 1);
         ctx.fill();
       } else {
@@ -433,16 +409,16 @@ export function PaletteThumbnail({ theme }: { theme: NativeTheme }) {
       const barW = spec.mainW * 0.58;
       const barH = 1.9;
       roundedRectPath(ctx, rx + (spec.mainW - barW) * 0.5, ry + (spec.mainH - barH) * 0.5, barW, barH, barH * 0.5);
-      ctx.fillStyle = meta.usesSolidMainTopics
+      ctx.fillStyle = usesSolidMainTopics
         ? rgba(contrastingTextRgb(bRgb), 0.92)
         : rgba(topicTextRgb, 0.80);
       ctx.fill();
     });
 
     // Central root node
-    const rootR = cornerRadiusFor(meta.rootShape, rootRect.h, 4.0);
+    const rootR = cornerRadiusFor(rootShape, rootRect.h, 4.0);
     ctx.save();
-    if (meta.defaultShadow) {
+    if (defaultShadow) {
       ctx.shadowColor = `rgba(0,0,0,${isDark ? 0.42 : 0.20})`;
       ctx.shadowBlur = 3.0;
       ctx.shadowOffsetY = 1.4;

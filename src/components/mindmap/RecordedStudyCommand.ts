@@ -89,6 +89,9 @@ export async function performRecordedCommand(owner: Owner, command: RecordedComm
 
   const unlock = owner.lock();
   const wasInert = element.inert;
+  const previousFocus = document.activeElement instanceof HTMLElement && element.contains(document.activeElement)
+    ? document.activeElement
+    : null;
   element.inert = true;
   try {
     if (!await session.flush()) throw new Error(session.snapshot().error || "Cannot save the pending workbook edits");
@@ -111,6 +114,10 @@ export async function performRecordedCommand(owner: Owner, command: RecordedComm
     });
   } finally {
     element.inert = wasInert;
+    if (!wasInert && previousFocus && element.isConnected && (!document.activeElement || document.activeElement === document.body)) {
+      const fallback = element.querySelector<HTMLElement>(".gs-canvas") ?? element;
+      (previousFocus.isConnected && element.contains(previousFocus) ? previousFocus : fallback).focus({ preventScroll: true });
+    }
     unlock();
   }
 }

@@ -81,6 +81,7 @@ fn check_removal(conn: &Connection, id: &str, expected: &Fields) -> Result<()> {
 
 pub(super) fn remove_card(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("DELETE FROM review_undo WHERE card_id=?1", [id])?;
+    conn.execute("DELETE FROM card_link_origins WHERE card_id=?1", [id])?;
     conn.execute("DELETE FROM flashcards WHERE id=?1", [id])?;
     crate::db::rows::clear_card(conn, id)?;
     Ok(())
@@ -115,6 +116,7 @@ impl AexusDatabase {
                         check_removal(conn, id, expected)?;
                     }
                     let selected = serde_json::to_string(&cards.iter().map(|(id,_)| id).collect::<Vec<_>>())?;
+                    conn.execute("DELETE FROM card_link_origins WHERE card_id IN (SELECT value FROM json_each(?1))", [&selected])?;
                     conn.execute("DELETE FROM flashcards WHERE id IN (SELECT value FROM json_each(?1))", [&selected])?;
                     for (id, _) in cards {
                         crate::db::rows::clear_card(conn, id)?;

@@ -158,7 +158,7 @@ fn move_history(tx: &Connection, from: &str, to: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn save_generated(
+pub(in crate::db) fn save_generated(
     tx: &Connection,
     sources: &Sources,
     source: &str,

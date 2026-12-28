@@ -193,6 +193,13 @@ pub async fn refresh_existing_review_questions<R: Runtime>(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct GenerateDeckWithOptions {
+    study_set_id: String,
+    options: aexus_core::db::review_deck::ReviewDeckGenerationOptions,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GenerateDeck {
     study_set_id: String,
     deck_name: Option<String>,
@@ -207,9 +214,20 @@ pub async fn generate_review_deck<R: Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
-) -> Result<usize, String> {
+) -> Result<Value, String> {
     require_workspace(&window)?;
-    let input: GenerateDeck = json_arguments(&request, "需要 JSON 参数")?;
+    let raw: Value = json_arguments(&request, "需要 JSON 参数")?;
+    if raw.get("options").is_some() {
+        let input: GenerateDeckWithOptions =
+            serde_json::from_value(raw).map_err(|e| format!("无效参数: {e}"))?;
+        return core_db_task(state, move |db| {
+            let cards = db.generate_review_deck(&input.study_set_id, &input.options)?;
+            Ok(serde_json::to_value(cards)?)
+        })
+        .await;
+    }
+    let input: GenerateDeck =
+        serde_json::from_value(raw).map_err(|e| format!("无效参数: {e}"))?;
     let options = aexus_core::db::review_deck::ReviewDeckGenerationOptions {
         deck_name: input.deck_name,
         branch_node_id: input.branch_node_id,
@@ -218,8 +236,11 @@ pub async fn generate_review_deck<R: Runtime>(
         split_cloze: input.split_cloze,
         ..Default::default()
     };
-    core_db_task(state, move |db| db.generate_review_deck(&input.study_set_id, &options)
-        .map(|cards| cards.len())).await
+    core_db_task(state, move |db| {
+        db.generate_review_deck(&input.study_set_id, &options)
+            .map(|cards| serde_json::json!(cards.len()))
+    })
+    .await
 }
 
 #[tauri::command]

@@ -27,6 +27,8 @@ import { StudyCardTitle } from "./StudyCardTitle";
 import { StudyCardProse } from "./StudyCardProse";
 import { StudyCardComment } from "./StudyCardComment";
 import { useStudyCardTitleDraft, type BeginCardTitleEdit } from "./useStudyCardTitleDraft";
+import { buildTitleLinkIndex, findTitleBacklinks } from "../mindmap/titleLinkIndex";
+import { TitleBacklinksPanel } from "./TitleBacklinksPanel";
 import "./StudyCardRich.css";
 
 interface Props {
@@ -38,7 +40,7 @@ interface Props {
 
 export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orphaned,colorRevision,beginCardTitleEdit}:Props){
   const t=useText(),session=studySession(study),state=useSyncExternalStore(session.subscribe,session.snapshot);
-  const db=useAexusStore(s=>s.dbPath),documents=useAexusStore(s=>s.documents),recall=useAexusStore(s=>s.settings["excerpt.recall-mask"]==="true");
+  const db=useAexusStore(s=>s.dbPath),documents=useAexusStore(s=>s.documents),recall=useAexusStore(s=>s.settings["excerpt.recall-mask"]==="true"),titleLinksOn=useAexusStore(s=>s.settings["study.title-links"]!=="false");
   const key=draftKey(db,study,node),d=richDraft(key);
   const row=useMemo(()=>state.book?locateCard(state.book,node):undefined,[state.book,node]),topic=row?.topic;
   const peers=useMemo(()=>new Map(row?entries(row.sheet).filter(r=>r.topic.id!==node).map(r=>[r.topic.id,r.topic] as const):[]),[row,node]);
@@ -63,6 +65,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
   const shownError=titleEdit.error||error;
   const selected=blocks.find(b=>b.id===anchor?.block),index=selected?blocks.indexOf(selected):-1;
   const hasChildMap=useMemo(()=>!!(state.book&&topic&&ownedSheets(state.book,topic).length),[topic,state.book]);
+  const titleBacklinks=useMemo(()=>titleLinksOn&&state.book&&topic?findTitleBacklinks(buildTitleLinkIndex(state.book.sheets),topic.id):[],[titleLinksOn,state.book,topic]);
   const mapVisible=()=>!!host.current?.closest(".study-shell")?.querySelector<HTMLElement>(".mm-workspace")?.getBoundingClientRect().width;
 
   useEffect(()=>{
@@ -124,7 +127,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
       }));
     }}>{icon&&<StudyCardGlyph kind={icon} size={12}/>}<span>{label}</span></button>;}
   async function mapAction(command:string,id=node,args:Record<string,string>={}){return dispatchLiveCommand({id:crypto.randomUUID(),command:"mind."+command,nodeID:id,studySetID:study,args});}
-  async function reveal(id:string){if(mapVisible())await mapAction("select",id);select(id);}
+  async function reveal(id:string,sheetId?:string){if(mapVisible())await mapAction("select",id,sheetId?{sheetID:sheetId}:{});select(id);}
   async function addHierarchy(action:"child"|"sibling"|"child-map"){const result=await persist((b,r)=>hierarchy(b,r,study,action));if(result.select)await reveal(result.select);}
   async function membership(action:"sync"|"remove"){
     await persist(undefined,true);
@@ -189,6 +192,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
   if(!row||!topic)return <aside className="study-side study-cards"><p role="alert">{t("此节点已移除","This topic was removed")}</p><button onClick={close}>{t("关闭","Close")}</button></aside>;
   const isRoot=topic.id===row.sheet.root.id;
   const rel=row.sheet.relationships.filter(x=>x.source===node||x.target===node);
+  const linkedPeerIds=new Set(rel.map(line=>line.source===node?line.target:line.source));
   const labels=(d.tags?.text??topic.labels.join(", ")).split(/[,，]/).map(v=>v.trim()).filter(Boolean);
   const candidates:Topic[]=[];
   if(links){
@@ -365,6 +369,29 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
           })}><i style={{background:(dark?HIGHLIGHT_PALETTE[colorOf(peer)].base:HIGHLIGHT_PALETTE[colorOf(peer)].cardHeader)}}/>{splitClozes(peer.title||bodyOf(peer)).map(p=>p.text).join("")||t("无标题","Untitled")}<Plus size={10}/></button>)}
         </div>}
       </section>}
+      {titleLinksOn && (titleBacklinks.length > 0 || Boolean(title.trim())) && (
+        <TitleBacklinksPanel
+          title={title}
+          currentSheetId={row.sheet.id}
+          backlinks={titleBacklinks}
+          linkedTopicIds={linkedPeerIds}
+          onJumpTopic={(id, sheetId) => void run(() => reveal(id, sheetId))}
+          onPromoteRelationship={sourceId => {
+            if (linkedPeerIds.has(sourceId)) return;
+            void run(async () => {
+              await persist((_book, r) => changeCardLink(r, study, sourceId, { title: t("标题关联", "Title link"), style: "arrow", color: sw.index }));
+            });
+          }}
+          onFindInDocument={term => {
+            window.dispatchEvent(new CustomEvent("aexus-reader-find-query", { detail: { documentId: doc?.id, query: term } }));
+            if (held) {
+              void run(async () => { await persist(undefined, true); close(); });
+            } else {
+              close();
+            }
+          }}
+        />
+      )}
     </div>
     {held&&<div className="study-card-save"><button disabled={busy} onClick={()=>void run(async()=>{await persist(undefined,true);})}>{t("保存修改","Save changes")}</button><button disabled={busy} onClick={close}>{t("保留草稿并关闭","Keep draft and close")}</button>
       <button disabled={busy||titleEdit.pending} onClick={()=>{titleEdit.cancel();keepRichDraft(key,{blocks:{},composer:"",kind:"plainText"});setError("");redraw(n=>n+1);}}>{t("放弃草稿","Discard draft")}</button></div>}

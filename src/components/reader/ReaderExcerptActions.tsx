@@ -1,7 +1,8 @@
 import { forwardRef, lazy, Suspense, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
-import { Check, MessageSquare, PanelRight, Copy, X } from "lucide-react";
+import { BookOpenCheck, Check, Copy, Heading, MessageSquare, PanelRight, RotateCw, WrapText, X } from "lucide-react";
+import { cleanOcrText } from "./ocrTextCleanup";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { readerIconLineWidth } from "../common/readerIconMetrics";
 import { useText } from "../../store/i18n";
@@ -24,9 +25,11 @@ export interface ReaderExcerptMenuBindings {
   canFold: boolean;
   reorganize: () => void;
   insertContents: () => void;
-  recognize: () => Promise<string | null>;
+  recognize: () => Promise<string | { text: string; confidence?: number; language?: string } | null>;
   canRecognize: boolean;
   applyText: (value: string) => Promise<boolean>;
+  inReview?: boolean;
+  onQuickReview?: () => void;
   editCard: () => void;
   lookup: (anchor: DOMRect | null) => void;
   search: () => void;
@@ -97,7 +100,7 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
   const [tags, setTags] = useState(excerpt?.tags.join(" ") ?? "");
   const [word, setWord] = useState("");
   const [hint, setHint] = useState("");
-  const [textPanel, setTextPanel] = useState<{ title: string; value: string } | null>(null);
+  const [textPanel, setTextPanel] = useState<{ title: string; value: string; confidence?: number; language?: string } | null>(null);
   const previous = useRef({ id: excerpt?.id, selectionKey });
   const operation = useRef(0);
   useLayoutEffect(() => {
@@ -221,8 +224,13 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
       if (!ok || token !== operation.current) return;
     }
     const nextToken = ++operation.current;
-    const value = await menu.recognize();
-    if (value !== null && nextToken === operation.current) setTextPanel({ title: t("识别文字", "Recognized text"), value });
+    const raw = await menu.recognize();
+    if (raw !== null && nextToken === operation.current) {
+      const value = typeof raw === "string" ? raw : raw.text;
+      const confidence = typeof raw === "string" ? undefined : raw.confidence;
+      const language = typeof raw === "string" ? undefined : raw.language;
+      setTextPanel({ title: t("识别文字", "Recognized text"), value, confidence, language });
+    }
   }
   useImperativeHandle(ref, () => ({ recognize: () => void recognize(), cloze: () => void saveCloze() }));
   const row = (id: string, zh: string, en: string, run: () => void, disabled = false): ExcerptMenuItem =>
@@ -260,6 +268,16 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
       {action("excerpt", t("摘录", "Save excerpt"), <ReaderGlyph kind={direct ? "highlighter" : "childMap"} size={18}/>, onExcerpt)}
       {action("extend", pdf ? t("留白", "Extend note") : t("边距", "Margin"), <PanelRight size={18} strokeWidth={1.5}/>, onExtend)}
       {action("comment", t("评论", "Comment"), <MessageSquare size={18} strokeWidth={1.5}/>, () => void toggleComposer())}
+      {!direct && <button type="button" className="ar-hud-quick-icon" data-excerpt-action="title" data-control-id="reader.excerpt.quickTitle"
+        aria-label={t("设为标题", "Set as title")} title={t("设为标题", "Set as title")} disabled={busy || !text.trim()} onClick={menu.title}>
+        <Heading size={15} strokeWidth={1.75}/>
+      </button>}
+      {!direct && menu.onQuickReview && <button type="button" className="ar-hud-quick-icon" data-excerpt-action="review" data-control-id="reader.excerpt.quickReview"
+        aria-label={menu.inReview ? t("已在复习中（管理）", "In review (manage)") : t("加入复习", "Add to review")}
+        title={menu.inReview ? t("已在复习中（管理）", "In review (manage)") : t("加入复习", "Add to review")}
+        aria-pressed={Boolean(menu.inReview)} disabled={busy} onClick={menu.onQuickReview}>
+        <BookOpenCheck size={15} strokeWidth={1.75}/>
+      </button>}
       <button type="button" data-excerpt-action="palette" aria-expanded={fullPalette} aria-label={t("色板", "Colors")} title={fullPalette ? t("收起 16 色摘录色板", "Collapse the 16-color excerpt palette") : t("展开 16 色摘录色板", "Expand the 16-color excerpt palette")} disabled={busy} onClick={onPalette}>
         <ExcerptUtilityGlyph kind={fullPalette ? "chevron" : "palette"}/>
       </button>
@@ -292,10 +310,28 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
       </form>}
     </div>}
     {textPanel && <div className="ar-hud-text-panel">
-      <header><strong>{textPanel.title}</strong><button type="button" disabled={busy} aria-label={t("关闭", "Close")} onClick={() => void closeTextPanel()}><X size={13}/></button></header>
+      <header>
+        <strong>{textPanel.title}</strong>
+        {textPanel.language && <span className="ar-hud-ocr-pill">{textPanel.language}</span>}
+        {typeof textPanel.confidence === "number" && Number.isFinite(textPanel.confidence) && (
+          <span className="ar-hud-ocr-pill" data-control-id="reader.ocr.confidence">
+            {t(`置信度 ${Math.round(textPanel.confidence * (textPanel.confidence <= 1 ? 100 : 1))}%`, `${Math.round(textPanel.confidence * (textPanel.confidence <= 1 ? 100 : 1))}%`)}
+          </span>
+        )}
+        <button type="button" disabled={busy} aria-label={t("关闭", "Close")} onClick={() => void closeTextPanel()}><X size={13}/></button>
+      </header>
       <form onSubmit={event => { event.preventDefault(); void saveRecognizedText(textPanel.value); }}>
         <textarea autoFocus readOnly={busy} aria-label={textPanel.title} value={textPanel.value} onChange={event => setTextPanel({ ...textPanel, value: event.target.value })}/>
-        <button type="submit" disabled={busy || !textPanel.value.trim()}>{t("保存识别文字", "Save recognized text")}</button>
+        <div className="ar-hud-text-actions">
+          <button type="button" data-control-id="reader.ocr.cleanDraft" disabled={busy || !textPanel.value.trim()}
+            onClick={() => setTextPanel(prev => prev ? { ...prev, value: cleanOcrText(prev.value) } : prev)}>
+            <WrapText size={12} aria-hidden="true"/>{t("合并断行", "Merge lines")}
+          </button>
+          {menu.canRecognize && <button type="button" data-control-id="reader.ocr.retryRegion" disabled={busy} onClick={() => void recognize()}>
+            <RotateCw size={12} aria-hidden="true"/>{t("重新识别", "Re-recognize")}
+          </button>}
+          <button type="submit" disabled={busy || !textPanel.value.trim()}>{t("保存识别文字", "Save recognized text")}</button>
+        </div>
       </form>
     </div>}
     {more && <ReaderExcerptMenu id={menuID} anchor={moreButton} existing={Boolean(excerpt)} beforeMargin={beforeMargin} afterMargin={afterMargin}

@@ -21,11 +21,12 @@ export interface PaintOptions {
   index?:ReturnType<typeof buildIndex>;
   searchOpacity?:ReadonlyMap<string,number>;dropCue?:GraphSurfaceTransient["cue"];ghostAlpha?:number;
   quickAdd?:boolean;hoverBadge?:HoverBadge|null;hoverProgress?:ReadonlyMap<string,HoverProgress>;
+  reviewNodeIds?:ReadonlySet<string>;
   relationshipTarget?:string|null;
   calloutFill:string;calloutText:string;searchMatches?:ReadonlySet<string>|null;
   imageHandles?:boolean;imagePreview?:{id:string;rect:Box}|null;
   images?:ReadonlyMap<string,HTMLImageElement>;
-  width:number; height:number; camera:Camera; viewport:Box; paper:string; ink:string; accent:string; dark:boolean; grid:boolean;
+  width:number; height:number; camera:Camera; viewport:Box; paper:string; ink:string; accent:string; dark:boolean; zh?:boolean; grid:boolean;
   selected:Set<string>; selectedAnnotation?:GraphAnnotationHit|null; editingAnnotation?:GraphAnnotationHit|null; hover:string|null; drop:string|null; dropSide?:"child"|"before"|"after"|null; editing:string|null; resize:boolean;
   drag?:{id:string;at:Point;offset:Point}|null; marquee?:Box|null;
 }
@@ -214,7 +215,7 @@ function wrap(ctx:Context,value:string,maxWidth:number,rows:number) {
   return wrapCanvasText(text => ctx.measureText(text).width, value, maxWidth, rows);
 }
 export type HoverBadge=BadgeKind|"collapse"|"quickAdd"|"resize"|"task";
-export type BadgeKind = "notes"|"link"|"topicLink"|"attachment";
+export type BadgeKind = "notes"|"link"|"topicLink"|"attachment"|"review";
 function contentArea(node:LayoutNode):Box {
   // Floating topics share depth zero with the center but use regular topic insets.
   const central=node.depth===0&&node.bold;
@@ -231,16 +232,20 @@ function titleRow(node:LayoutNode,topic?:Topic):Box {
   const labels=node.labels.length?19:0,formula=node.equation?(node.fontSize||14)+8:0;
   return {...area,height:Math.max(1,area.height-labels-formula-metadata)};
 }
-export function detailBadges(n:LayoutNode,topic?:Topic){
+export function detailBadges(n:LayoutNode,topic?:Topic,reviewNodeIds?:ReadonlySet<string>){
   const kinds:BadgeKind[]=[];
   if(topic?.notes || n.notesPreview)kinds.push("notes");
   if(topic?.link?.trim())kinds.push(/^xmind:#/i.test(topic.link.trim())?"topicLink":"link");
   if(topicAttachment(topic))kinds.push("attachment");
-  if(!kinds.length)return [];
-  const content=contentArea(n),image=n.imageRect;
-  const right=image && n.x+image.x>=content.x+content.width-1?content.x+content.width:n.x+n.width-10;
-  const row=titleRow(n,topic),start=Math.max(content.x,right-(kinds.length*16-4)),y=row.y+row.height/2;
-  return kinds.map((kind,i)=>({kind,x:start+6+i*16,y}));
+  const result:{kind:BadgeKind;x:number;y:number}[]=[];
+  if(kinds.length){
+    const content=contentArea(n),image=n.imageRect;
+    const right=image && n.x+image.x>=content.x+content.width-1?content.x+content.width:n.x+n.width-10;
+    const row=titleRow(n,topic),start=Math.max(content.x,right-(kinds.length*16-4)),y=row.y+row.height/2;
+    for(let i=0;i<kinds.length;i++)result.push({kind:kinds[i],x:start+6+i*16,y});
+  }
+  if(reviewNodeIds?.has(n.id))result.push({kind:"review",x:n.x+n.width-2,y:n.y+2});
+  return result;
 }
 export function taskPoint(n:LayoutNode,t?:Topic):Point {
   const row=titleRow(n,t),sticker=t?.sticker?.trim();
@@ -267,6 +272,8 @@ function badgeGlyph(ctx:Context,x:number,y:number,kind:BadgeKind,color:string) {
   }else if(kind==="attachment"){
     ctx.moveTo(10.5,5.2);ctx.lineTo(5.4,10.3);ctx.quadraticCurveTo(3.2,11.2,3.1,8);ctx.lineTo(8.4,2.7);
     ctx.quadraticCurveTo(11.2,2,11.4,5.7);ctx.lineTo(6.7,10.4);
+  }else if(kind==="review"){
+    ctx.roundRect(2,2,10,9,1.8);ctx.moveTo(4.6,6.4);ctx.lineTo(6.3,8.1);ctx.lineTo(9.8,4.6);
   }else if(kind==="topicLink"){
     ctx.roundRect(2,2,10,9,2);ctx.moveTo(4.5,6.5);ctx.lineTo(9.5,6.5);ctx.moveTo(7.5,4.3);ctx.lineTo(9.8,6.5);ctx.lineTo(7.5,8.7);
   }else{
@@ -279,10 +286,21 @@ function badgeGlyph(ctx:Context,x:number,y:number,kind:BadgeKind,color:string) {
 function drawTopicBadges(ctx:Context,n:LayoutNode,t:Topic|undefined,o:PaintOptions) {
   if(o.camera.scale<=.26&&!o.selected.has(n.id)&&!o.searchMatches?.has(n.id)&&n.depth!==0)return;
   const opacity=ctx.globalAlpha*frameOpacity(n)*(o.selected.has(n.id)?1:o.searchOpacity?.get(n.id)??1);if(opacity<=0)return;
-  const ink=t?.style?.textColor||n.effectiveText,hovered=o.hover===n.id;
-  for(const badge of detailBadges(n,t)){
-    const color=badge.kind==="notes"||/^(white|#fff(?:fff)?)$/i.test(ink)?ink:badge.kind==="link"?o.accent:badge.kind==="topicLink"?"#af52de":"#ff9500";
+  const ink=n.effectiveText,hovered=o.hover===n.id;
+  for(const badge of detailBadges(n,t,o.reviewNodeIds)){
     const active=hovered&&o.hoverBadge===badge.kind;
+    if(badge.kind==="review"){
+      ctx.save();
+      ctx.globalAlpha=opacity;
+      ctx.beginPath();ctx.arc(badge.x,badge.y,active?8:7,0,Math.PI*2);
+      ctx.fillStyle=active?"#166534":"#15803D";ctx.fill();
+      ctx.lineWidth=1.5;ctx.strokeStyle="#FFFFFF";ctx.stroke();
+      ctx.beginPath();ctx.moveTo(badge.x-3,badge.y+0.2);ctx.lineTo(badge.x-0.8,badge.y+2.5);ctx.lineTo(badge.x+3.4,badge.y-2.3);
+      ctx.lineWidth=1.65;ctx.lineCap="round";ctx.lineJoin="round";ctx.strokeStyle="#FFFFFF";ctx.stroke();
+      ctx.restore();
+      continue;
+    }
+    const color=badge.kind==="notes"||/^(white|#fff(?:fff)?)$/i.test(ink)?ink:badge.kind==="link"?o.accent:badge.kind==="topicLink"?"#af52de":"#ff9500";
     ctx.save();
     if(active){
       ctx.globalAlpha=opacity*.12;round(ctx,{x:badge.x-8.5,y:badge.y-8.5,width:17,height:17},3.5);
@@ -296,7 +314,7 @@ function drawTopic(ctx:Context,n:PresentedNode,t:Topic|undefined,defaultFont:str
   const {x,y,width:w,height:h}=n, selected=o.selected.has(n.id),drop=o.drop===n.id;
   const hover=o.hoverProgress?.get(n.id),hovered=hover?.alpha??Number(o.hover===n.id);
   const scale=o.camera.scale,style=t?.style,plain=/^(none|plain|text|underline|line|bracket)$/.test(n.shape);
-  const ink=style?.textColor || n.effectiveText;
+  const ink=n.effectiveText;
   const opacity=ctx.globalAlpha*frameOpacity(n)*(o.selected.has(n.id)?1:o.searchOpacity?.get(n.id)??1);if(opacity<=0)return;
   ctx.save();ctx.globalAlpha=opacity;topicPath(ctx,n,n.shape);
   if(!plain){
@@ -347,7 +365,7 @@ function drawTopic(ctx:Context,n:PresentedNode,t:Topic|undefined,defaultFont:str
   }
   if(!details){ctx.restore();return;}
   {
-    const font=n.fontSize||14,area=contentArea(n),badges=detailBadges(n,t);
+    const font=n.fontSize||14,area=contentArea(n),badges=detailBadges(n,t,o.reviewNodeIds).filter(b=>b.kind!=="review");
     const optical=n.titleWidthScale,titleScale=typeof optical==="number"&&Number.isFinite(optical)&&optical>0?optical:1;
     const badgeWidth=badges.length?badges.length*16+2:0;
     const family=(style?.fontName||defaultFont||"").replace(/["\\]/g,"");
@@ -428,7 +446,7 @@ function drawTopic(ctx:Context,n:PresentedNode,t:Topic|undefined,defaultFont:str
     if(tags.length){
       let tx=area.x;const ty=area.y+area.height-16;
       ctx.font="500 10px "+systemFont;
-      const shown=tags.length>1&&area.width<64?[tags.length+" labels"]:tags.length>2&&area.width<80?[tags[0],"+"+(tags.length-1)]:[...tags.slice(0,2),...(tags.length>2?["+"+(tags.length-2)]:[])];
+      const shown=tags.length>1&&area.width<64?[o.zh?tags.length+" 个标签":tags.length+" labels"]:tags.length>2&&area.width<80?[tags[0],"+"+(tags.length-1)]:[...tags.slice(0,2),...(tags.length>2?["+"+(tags.length-2)]:[])];
       shown.forEach((tag,i)=>{
         const reserve=(shown.length-i-1)*28,tw=Math.min(Math.max(1,area.x+area.width-tx-reserve),Math.max(24,Math.min(140,Math.ceil(ctx.measureText(tag).width)+12)));
         round(ctx,{x:tx,y:ty,width:tw,height:16},4.5);ctx.fillStyle=o.dark?"rgba(255,255,255,.12)":"rgba(0,0,0,.06)";ctx.fill();

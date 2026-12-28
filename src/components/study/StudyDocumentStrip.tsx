@@ -211,6 +211,14 @@ export function StudyDocumentStrip({ document, study, tabs, extra, actions, refe
                   icon: "appearance",
                   onClick: actions.toggleDisplay,
                 },
+                ...((document.format === "pdf" || document.format === "image") && actions.toggleOcr ? [{
+                  id: "ocr",
+                  controlId: "study.docStrip.ocr",
+                  title: t("离线 OCR 识别…", "Offline OCR…"),
+                  icon: "search" as ReaderGlyphKind,
+                  shortcut: shortcutKeyLabel("Mod+Shift+O", useAexusStore.getState().platform === "macos"),
+                  onClick: actions.toggleOcr,
+                }] : []),
                 {
                   id: "jump",
                   title: t("跳转到页码…", "Go to page…"),

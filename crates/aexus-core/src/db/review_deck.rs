@@ -14,10 +14,10 @@ mod refresh;
 mod refresh_tests;
 mod sources;
 pub use refresh::ReviewQuestionRefresh;
-pub(in crate::db) use cards::split_assignments;
-use cards::{save_generated, split_ordinal, update_existing};
+pub(in crate::db) use cards::{save_generated, split_assignments};
+use cards::{split_ordinal, update_existing};
 use questions::*;
-use sources::Sources;
+pub(in crate::db) use sources::{NodeSource, Sources};
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]

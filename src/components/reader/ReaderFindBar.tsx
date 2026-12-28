@@ -19,21 +19,42 @@ interface Props {
 }
 const empty:Result={query:"",hits:[],limited:false};
 const sessionQueries = new Map<string, string>();
+const pendingAutoJump = new Set<string>();
+
+export function seedReaderFindQuery(docId: string, query: string) {
+  sessionQueries.set(docId, query);
+  pendingAutoJump.add(docId);
+}
 
 export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}:Props) {
   const t=useText(),input=useRef<HTMLInputElement>(null);
   const [query,setQueryState]=useState(() => sessionQueries.get(doc.id) ?? ""),[result,setResult]=useState<Result>(empty),[selected,setSelected]=useState(0);
   const [composing,setComposing] = useState(false);
-  const autoJump = useRef(false);
+  const autoJump = useRef(pendingAutoJump.delete(doc.id));
   const userNavigated = useRef(false);
   const consumedNavigation = useRef(0);
   const setQuery = (next: string) => { autoJump.current = true; userNavigated.current = false; sessionQueries.set(doc.id, next); setQueryState(next); };
-  useEffect(() => { autoJump.current = false; userNavigated.current = false; setQueryState(sessionQueries.get(doc.id) ?? ""); }, [doc.id]);
-  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[navigation,setNavigation]=useState(0);
+  useEffect(() => { autoJump.current = pendingAutoJump.delete(doc.id); userNavigated.current = false; setQueryState(sessionQueries.get(doc.id) ?? ""); }, [doc.id]);
+  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[navigation,setNavigation]=useState(0),[ocrRevision,setOcrRevision]=useState(0);
   const locate=useRef(onLocate);locate.current=onLocate;
   const cache=useRef(new Map<string,string>()),cacheChars=useRef(0),worker=useRef(Promise.resolve());
-  const identity=useMemo(()=>JSON.stringify([doc.id,doc.filePath,doc.fileSize,doc.virtualPDF,generation]),
-    [doc.id,doc.filePath,doc.fileSize,doc.virtualPDF,generation]);
+  const identity=useMemo(()=>JSON.stringify([doc.id,doc.filePath,doc.fileSize,doc.virtualPDF,generation,ocrRevision]),
+    [doc.id,doc.filePath,doc.fileSize,doc.virtualPDF,generation,ocrRevision]);
+  useEffect(()=>{
+    const onOcrUpdated=(event:Event)=>{
+      const detail=(event as CustomEvent<{documentId?:string}>).detail;
+      if(!detail?.documentId||detail.documentId===doc.id)setOcrRevision(n=>n+1);
+    };
+    const onFindQuery=(event:Event)=>{
+      const detail=(event as CustomEvent<{documentId?:string;query?:string}>).detail;
+      if(!detail?.query)return;
+      if(detail.documentId&&detail.documentId!==doc.id)return;
+      autoJump.current=true;userNavigated.current=false;sessionQueries.set(doc.id,detail.query);setQueryState(detail.query);
+    };
+    window.addEventListener("aexus-ocr-updated",onOcrUpdated);
+    window.addEventListener("aexus-reader-find-query",onFindQuery);
+    return()=>{window.removeEventListener("aexus-ocr-updated",onOcrUpdated);window.removeEventListener("aexus-reader-find-query",onFindQuery);};
+  },[doc.id]);
   useLayoutEffect(()=>{input.current?.focus();input.current?.select();},[]);
   useEffect(()=>{cache.current.clear();cacheChars.current=0;},[identity]);
   useEffect(()=>{

@@ -262,6 +262,10 @@ impl AexusDatabase {
         self.with_transaction(|conn| excerpt_ops::edit(conn,next,expected,Some(next.updated_at)))
     }
 
+    pub fn batch_update_excerpts_color(&self, excerpt_ids: &[String], color_index: i32) -> Result<usize> {
+        self.with_transaction(|conn| excerpt_ops::batch_update_color(conn, excerpt_ids, color_index))
+    }
+
     // ---- Page Annotations (Ink / Shapes / Textboxes) ----
 
     pub fn upsert_annotation(&self, ann: &PageAnnotation) -> Result<()> {

@@ -32,6 +32,28 @@ interface Props {
   studyRules?: StudySet; bindInk: boolean;
   toggleRule: (key:"autoAddToMindMap"|"autoOcr")=>void;
   canUndo: boolean; undo: () => void;
+  ocr?: ReturnType<typeof useReaderOcr>;
+  onOpenOcrPanel?: () => void;
+}
+
+function PenBoxOcrSection({ doc, page, mac, ocr: sharedOcr, onOpenOcrPanel, onDismiss }: {
+  doc: AexusDocument; page: number; mac: boolean; ocr?: ReturnType<typeof useReaderOcr>;
+  onOpenOcrPanel?: () => void; onDismiss: () => void;
+}) {
+  const t = useText();
+  const fallback = useReaderOcr(sharedOcr ? { ...doc, pageCount: 0 } : doc, page);
+  const ocr = sharedOcr ?? fallback;
+  if (!ocr.available) return null;
+  return <div className="ar-pen-ocr">
+    <strong><ScanText size={14}/>{mac ? t("Apple Vision 离线全文 OCR", "Apple Vision offline OCR") : t("Windows 离线全文 OCR", "Windows offline OCR")}
+      <span role="status">{ocr.progress}</span></strong>
+    <div>
+      <button type="button" disabled={!!ocr.progress} onClick={() => void ocr.start(false)}>{t("识别当前页", "Scan page") + " (P." + (page + 1) + ")"}</button>
+      {ocr.progress ? <button type="button" onClick={ocr.cancel}>{t("停止后续页", "Stop after page")}</button>
+        : <button type="button" onClick={() => void ocr.start(true)}>{t("识别整本书", "Scan book")}</button>}
+      {onOpenOcrPanel && <button type="button" onClick={() => { onDismiss(); onOpenOcrPanel(); }}>{t("OCR 设置…", "OCR settings…")}</button>}
+    </div>
+  </div>;
 }
 
 function PenRange({setting,fallback,min,max,step}:{setting:string;fallback:number;min:number;max:number;step:number}) {
@@ -41,8 +63,7 @@ function PenRange({setting,fallback,min,max,step}:{setting:string;fallback:numbe
   return <input type="range" min={min} max={max} step={step} value={draft} onChange={e=>void change(e.currentTarget.valueAsNumber)}/>;
 }
 
-export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layers, studyRules, canUndo, undo, doc, page, bindInk, toggleRule }: Props) {
-  const ocr=useReaderOcr(doc,page);
+export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layers, studyRules, canUndo, undo, doc, page, bindInk, toggleRule, ocr, onOpenOcrPanel }: Props) {
   const insertionMode=useAexusStore(s=>resolveGlobalInsertionMode(s.settings));
   const mac=useAexusStore(s=>s.platform==="macos");
   const t = useText(), settings = useAexusStore(selectPenSettings), save = useAexusStore(s => s.setSetting);
@@ -278,15 +299,7 @@ export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layer
               {k==="hand"?t("拖动页面","Pan page"):t(...labels[k]!)}
             </button>)}
         </div>
-        {ocr.available&&<div className="ar-pen-ocr">
-          <strong><ScanText size={14}/>{mac?t("Apple Vision 离线全文 OCR","Apple Vision offline OCR"):t("Windows 离线全文 OCR","Windows offline OCR")}
-            <span role="status">{ocr.progress}</span></strong>
-          <div>
-            <button type="button" disabled={!!ocr.progress} onClick={()=>void ocr.start(false)}>{t("识别当前页","Scan page")+" (P."+(page+1)+")"}</button>
-            {ocr.progress?<button type="button" onClick={ocr.cancel}>{t("停止后续页","Stop after page")}</button>:
-              <button type="button" onClick={()=>void ocr.start(true)}>{t("识别整本书","Scan book")}</button>}
-          </div>
-        </div>}
+        <PenBoxOcrSection doc={doc} page={page} mac={mac} ocr={ocr} onOpenOcrPanel={onOpenOcrPanel} onDismiss={()=>setPanel(null)}/>
       </>}
       {panel==="dock"&&(["top","leading","trailing","bottom"] as const).map((v,i)=><button type="button" key={v} data-dock-edge={v} aria-pressed={dock===v}
         onClick={()=>{change("reader.pen-dock",v);setPanel(null);}}><Dock size={14}/>{t(["顶部","左侧","右侧","底部"][i],["Top","Left","Right","Bottom"][i])}</button>)}

@@ -41,17 +41,22 @@ export function useExcerptToolbar(root:RefObject<HTMLElement|null>,hud:RefObject
         include(el.getBoundingClientRect(),el.closest(".ar-page-slice")?.getBoundingClientRect());
       }
       if(!saved&&!hits.length){
-        const paper=sheet.querySelector(".ar-reader-page");
-        const p=paper?.getBoundingClientRect(),rect=excerptRegion(selection,port);
-        if(p&&rect)include(new DOMRect(p.left+rect.x*p.width,p.top+rect.y*p.height,rect.width*p.width,rect.height*p.height),
-          paper?.closest(".ar-page-slice")?.getBoundingClientRect());
+        const rect=excerptRegion(selection,port);
+        if(rect){
+          for(const paper of sheet.querySelectorAll<HTMLElement>(".ar-reader-page")){
+            const p=paper.getBoundingClientRect();
+            if(p.width>0&&p.height>0)include(new DOMRect(p.left+rect.x*p.width,p.top+rect.y*p.height,rect.width*p.width,rect.height*p.height),
+              paper.closest(".ar-page-slice")?.getBoundingClientRect());
+          }
+        }
       }
       if(!hits.length)return wait();
       const center=(Math.min(...hits.map(r=>r.left))+Math.max(...hits.map(r=>r.right)))/2;
       const first=Math.min(...hits.map(r=>r.top)),last=Math.max(...hits.map(r=>r.bottom));
-      bar.style.setProperty("--excerpt-room",Math.max(0,view.width-16)+"px");
-      const w=bar.offsetWidth,h=bar.offsetHeight;
-      const x=Math.max(view.left+8,Math.min(view.right-w-8,center-w/2));
+      const room=Math.max(0,view.width-16);
+      bar.style.setProperty("--excerpt-room",room+"px");
+      const w=Math.min(bar.offsetWidth,room),h=bar.offsetHeight;
+      const x=Math.max(view.left+8,Math.min(Math.max(view.left+8,view.right-w-8),center-w/2));
       // The arrow is 7pt high and leaves 10pt between its tip and the text.
       const topLimit=Math.max(base.top+8,view.top+8);
       const above=first-h-17>=topLimit;

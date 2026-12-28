@@ -217,6 +217,10 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
           const view=epubViewport(port);
           const x=hit.getBoundingClientRect().left-port.getBoundingClientRect().left+port.scrollLeft;
           void scrollEpubView(port,Math.floor(x/view.stride));
+        }else if(port){
+          const hitRect=hit.getBoundingClientRect(),portRect=port.getBoundingClientRect();
+          const targetTop=port.scrollTop+hitRect.top-portRect.top-(port.clientHeight-hitRect.height)/2;
+          port.scrollTo({top:Math.max(0,targetTop),behavior:"instant"});
         }else hit.scrollIntoView({block:"center",inline:"nearest"});
         if(port&&continuous)releaseContinuousAnchor(port,props.index,true);
         consumed.current={pulse,id:focusId};

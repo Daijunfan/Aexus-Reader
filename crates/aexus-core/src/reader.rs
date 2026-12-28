@@ -12,7 +12,7 @@ mod tests;
 
 pub use content::get_markdown_content;
 pub use notebooks::{create_blank_notebook, create_virtual_pdf};
-pub use ocr_region::run_ocr_on_region;
+pub use ocr_region::{run_ocr_on_region, run_ocr_on_region_with_options};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReaderError {

@@ -492,4 +492,76 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn adaptive_dark_canvas_guarantees_readable_contrast_across_all_30_official_themes() {
+        use crate::color::{contrast_ratio, relative_luminance, MIN_TEXT_CONTRAST};
+        use crate::themes::MIND_MAP_THEMES;
+
+        let lum = |hex: &str| {
+            let rgb = paint::rgb(hex).expect("valid hex color");
+            relative_luminance(rgb.map(|c| f64::from(c) / 255.0))
+        };
+
+        let official: Vec<_> = MIND_MAP_THEMES.iter().filter(|t| !t.is_legacy).collect();
+        assert_eq!(official.len(), 30);
+
+        for theme in official {
+            let mut sheet = Sheet::new("Contrast", Topic::new("Root"));
+            sheet.theme = theme.id.to_owned();
+            let mut main = Topic::new("Main Topic");
+            let default_sub = Topic::new("Default Underlined Sub");
+            let mut excerpt_sub = Topic::new("Excerpt Yellow Underlined Sub");
+            excerpt_sub.style.shape = "underline".into();
+            excerpt_sub.style.fill = Some("#F9E4A0".into());
+            excerpt_sub.style.border = Some("#D6B024".into());
+            excerpt_sub.style.text_color = Some("#101820".into());
+
+            let mut classic_rounded_excerpt = Topic::new("Classic Rounded Excerpt Sub");
+            classic_rounded_excerpt.style.fill = Some("#CBEAC8".into());
+            classic_rounded_excerpt.style.border = Some("#4EA854".into());
+            classic_rounded_excerpt.style.text_color = Some("#101820".into());
+
+            let ids = [
+                sheet.root.id.clone(),
+                main.id.clone(),
+                default_sub.id.clone(),
+                excerpt_sub.id.clone(),
+                classic_rounded_excerpt.id.clone(),
+            ];
+            main.children.extend([default_sub, excerpt_sub, classic_rounded_excerpt]);
+            sheet.root.children.push(main);
+
+            let layout = compute_sheet_layout_for_surface(
+                &sheet,
+                true,
+                None,
+                Some("#212121"),
+                Some("#ECEEF2"),
+            );
+            for id in &ids {
+                let node = layout.nodes.iter().find(|n| &n.id == id).expect("laid out node");
+                let plain = matches!(
+                    node.shape.as_str(),
+                    "none" | "plain" | "text" | "underline" | "line" | "bracket"
+                );
+                let bg = if plain {
+                    layout.canvas_palette.paper.as_str()
+                } else {
+                    node.effective_fill.as_str()
+                };
+                let ratio = contrast_ratio(lum(bg), lum(&node.effective_text));
+                assert!(
+                    ratio >= MIN_TEXT_CONTRAST,
+                    "theme={} node={} shape={} bg={} fg={} ratio={:.2}",
+                    theme.id,
+                    node.title,
+                    node.shape,
+                    bg,
+                    node.effective_text,
+                    ratio
+                );
+            }
+        }
+    }
 }

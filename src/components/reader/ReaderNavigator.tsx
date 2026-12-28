@@ -17,9 +17,9 @@ import { splitClozes } from "../common/clozeText";
 import { cardBodyMarkup, CardImage } from "../study/StudyCardSources";
 import { ReaderThumbnailSlot } from "./ReaderThumbnailImage";
 
-export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditing,tocChapters,tocImport,onOpenTocDialog,foldControls,page,tab,setTab,excerpts,ink,inkLayers,notes,go,pick,removeExcerpt,openCard,toggleBookmark,locateInk,reorganize,layers,editNote,removeFold,addFold,onExpandOrganizer,onDirtyChange,onDirtyBookmarkPage,standalone=false}:
+export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditing,tocChapters,tocImport,onOpenTocDialog,foldControls,page,tab,setTab,excerpts,ink,inkLayers,notes,go,pick,removeExcerpt,openCard,toggleBookmark,locateInk,reorganize,layers,editNote,removeFold,addFold,onExpandOrganizer,onDirtyChange,onDirtyBookmarkPage,onAddExcerptsToReview,standalone=false}:
 {doc:AexusDocument;tab:number;setTab:(n:number)=>void;toc:ReaderTocState;tocBusy:boolean;tocScope:string;collapseScope:string;tocEditing:ReaderTocEditing;tocChapters:ReaderTocChapterActions;tocImport?:ReaderTocImport;onOpenTocDialog?:()=>void;foldControls?:ReactNode;page:number;excerpts:Excerpt[];ink:PageAnnotation[];inkLayers?:ReaderInkLayerState|null;notes:PdfExtendedNote[];
- go:(page:number,fragment?:string)=>void;pick:(ex:Excerpt)=>void;removeExcerpt:(ex:Excerpt)=>void;openCard:(ex:Excerpt)=>void;toggleBookmark:(page?:number)=>void;locateInk:(annotation:PageAnnotation)=>void;reorganize:(page:number)=>void;layers:ReactNode;standalone?:boolean;onExpandOrganizer?:()=>void;onDirtyChange?:(dirty:boolean)=>void;onDirtyBookmarkPage?:(page:number|null)=>void;
+ go:(page:number,fragment?:string)=>void;pick:(ex:Excerpt)=>void;removeExcerpt:(ex:Excerpt)=>void;openCard:(ex:Excerpt)=>void;toggleBookmark:(page?:number)=>void;locateInk:(annotation:PageAnnotation)=>void;reorganize:(page:number)=>void;layers:ReactNode;standalone?:boolean;onExpandOrganizer?:()=>void;onDirtyChange?:(dirty:boolean)=>void;onDirtyBookmarkPage?:(page:number|null)=>void;onAddExcerptsToReview?:(excerpts:Excerpt[])=>void;
  editNote:(n:PdfExtendedNote)=>void;removeFold:(id:string)=>void;addFold:()=>void}){
   const t=useText(),identity=useId(),[query,setQuery]=useState(""),[colorFilter,setColorFilter]=useState<number|null>(null);
   const tabs:{id:number;title:string;icon:ReaderGlyphKind}[]=[
@@ -54,6 +54,11 @@ export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditi
     const body=parts.map((part,i)=>part.group&&!recall?<mark key={i}>{part.text}</mark>:project(part));
     return [{excerpt,plain,body,comment:splitClozes(excerpt.commentText??"").map(project).join("")}];
   }),[tab,excerpts,needle,onlyCloze,colorFilter,recall]);
+  const colorCounts=useMemo(()=>{
+    const counts=new Map<number,number>();
+    for(const ex of excerpts)counts.set(ex.colorIndex,(counts.get(ex.colorIndex)??0)+1);
+    return HIGHLIGHT_PALETTE.filter(sw=>counts.has(sw.index)).map(sw=>({...sw,count:counts.get(sw.index)!}));
+  },[excerpts]);
   const placeholder=tab===2?t("搜索当前文档摘录","Search this document’s excerpts"):t("筛选条目","Filter items");
   return <aside className="ar-reader-nav" data-reader-nav-index={tab} data-toc-status={toc.status} aria-busy={tab===0&&toc.status==="loading"}>
     <div className="ar-nav-header"><div className="ar-nav-tabs" role="tablist" aria-label={t("文档导航","Document navigation")} onKeyDown={event=>{
@@ -81,9 +86,14 @@ export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditi
         <div className="ar-nav-search"><label><ReaderGlyph kind="search" size={13}/><input type="search" aria-label={placeholder} placeholder={placeholder} value={query} onChange={event=>setQuery(event.target.value)}/></label>
           {tab===2&&<button type="button" aria-label={t("仅看含重点挖空的摘录","Only show cloze excerpts")} title={t("仅看含重点挖空 {{c1::…}} 的摘录","Only show cloze excerpts")} aria-pressed={onlyCloze} onClick={()=>setOnlyCloze(!onlyCloze)}><ReaderGlyph kind="cloze" size={14}/></button>}
         </div>
-        {tab===2 && <div className="ar-nav-colors" role="group" aria-label={t("按颜色筛选摘录","Filter excerpts by color")}>
-          <button type="button" className="ar-nav-color-all" aria-pressed={colorFilter === null} onClick={()=>setColorFilter(null)}>{t("全部","All")}</button>
-          {HIGHLIGHT_PALETTE.map(({index,name,base})=><button key={index} type="button" className="ar-nav-color-dot" title={t(name,"Color "+(index+1))} aria-label={t(name,"Color "+(index+1))} aria-pressed={colorFilter===index} onClick={()=>setColorFilter(colorFilter===index?null:index)}><i style={{backgroundColor:base}}/></button>)}
+        {tab===2 && excerpts.length>0 && <div className="ar-nav-colors" role="group" aria-label={t("按颜色筛选摘录","Filter excerpts by color")}>
+          <button type="button" data-control-id="reader.nav.excerpts.colorFilter.all" className="ar-nav-color-all" aria-pressed={colorFilter === null} onClick={()=>setColorFilter(null)}>{t("全部","All")} {excerpts.length}</button>
+          {colorCounts.map(({index,name,base,count})=><button key={index} type="button" data-control-id={`reader.nav.excerpts.colorFilter.${index}`} className="ar-nav-color-dot ar-nav-color-pill" title={`${t(name,"Color "+(index+1))} (${count})`} aria-label={`${t(name,"Color "+(index+1))} (${count})`} aria-pressed={colorFilter===index} onClick={()=>setColorFilter(colorFilter===index?null:index)}><i style={{backgroundColor:base}}/><span>{count}</span></button>)}
+        </div>}
+        {tab===2 && !standalone && onAddExcerptsToReview && filteredExcerpts.length>0 && <div className="ar-nav-review-bar">
+          <button type="button" data-control-id="reader.nav.excerpts.addFilteredToReview" className="ar-nav-action-btn" onClick={()=>onAddExcerptsToReview(filteredExcerpts.map(item=>item.excerpt))}>
+            {t(`将筛选结果加入复习 (${filteredExcerpts.length})…`, `Add filtered to review (${filteredExcerpts.length})…`)}
+          </button>
         </div>}
         <div id={panelID} className="ar-nav-list" role="tabpanel" aria-labelledby={labelledBy} aria-label={labelledBy?undefined:t("折叠","Folds")} data-nav-tab={tab}>
           {tab===2&&filteredExcerpts.map(({excerpt,plain,body,comment})=>{

@@ -5,48 +5,46 @@ import { useText } from "../../store/i18n";
 import { isDarkTheme, isThemePreset } from "../../types/themePresets";
 import { api, type SkeletonPreview } from "../../api/tauri";
 import { useAexusStore } from "../../store/useAexusStore";
-import { Maximize2, RotateCcw, Search, X } from "lucide-react";
+import { Maximize2, Moon, RotateCcw, Search, X } from "lucide-react";
 import type { Sheet, SkeletonDescriptor, SkeletonKey, Topic } from "../../types/aexus";
+import type { MindMapColorTheme, MindMapThemeCategory } from "../../types/reviewSync";
 import { skeletonEnglish } from "../../types/mapSkeletons";
 import { ColorRow, Menu, Row, Section, TextField, Toggle } from "./InspectorControls";
 import { PaletteThumbnail, SelectedCheckBadge, StructureThumbnail } from "./InspectorThumbnails";
 import { entries } from "./workbookEditing";
 
-export type NativeTheme = Awaited<ReturnType<typeof api.getLiveCodeTemplates>>["themes"][number] &
-  Partial<Record<"rootBorder"|"rootText"|"mainFill"|"mainBorder"|"mainText"|"subFill"|"subBorder"|"subText"|"darkCanvasBg"|"lightCanvasBg",string>>;
+export type NativeTheme = MindMapColorTheme;
 
-/** Exact 15 official Swift ThemePalette.all IDs & localized names (Inspector.swift:2528-2548). */
-const OFFICIAL_THEME_ORDER = [
-  "aurora", "classic", "midnight", "paper", "ocean",
-  "forest", "lavender", "monochrome", "sunset", "morandi",
-  "academic", "candy", "frost", "neon", "graphite",
-] as const;
+type ThemeCategoryFilter = "all" | MindMapThemeCategory;
 
-const SWIFT_THEME_ZH: Record<string, string> = {
-  aurora: "极光",
-  classic: "经典",
-  midnight: "午夜",
-  paper: "纸墨",
-  ocean: "蔚蓝",
-  forest: "森语",
-  lavender: "薰衣草",
-  monochrome: "黑白",
-  sunset: "日落",
-  morandi: "莫兰迪",
-  academic: "学术",
-  candy: "糖果",
-  frost: "晨霜",
-  neon: "霓虹夜",
-  graphite: "石墨",
-};
+const THEME_CATEGORIES: readonly { id: ThemeCategoryFilter; zh: string; en: string }[] = [
+  { id: "all", zh: "全部", en: "All" },
+  { id: "classic", zh: "经典", en: "Classic" },
+  { id: "academic", zh: "学术", en: "Academic" },
+  { id: "nature", zh: "自然", en: "Nature" },
+  { id: "vibrant", zh: "活力", en: "Vibrant" },
+  { id: "dark", zh: "暗夜", en: "Dark" },
+];
+
+export function isDarkPalette(theme: NativeTheme): boolean {
+  if (typeof theme.isDark === "boolean") return theme.isDark;
+  const paper = previewRGB(theme.lightCanvasBg);
+  if (!paper) return false;
+  const rgb = Number.parseInt(paper.slice(1), 16);
+  const lum = ((rgb >> 16) * 0.2126 + ((rgb >> 8) & 255) * 0.7152 + (rgb & 255) * 0.0722) / 255;
+  return lum < 0.4;
+}
+
+export function themeCategoryOf(theme: NativeTheme): MindMapThemeCategory {
+  if (theme.category) return theme.category;
+  return isDarkPalette(theme) ? "dark" : "classic";
+}
 
 export function identifiedThemeFor(themes: NativeTheme[], name: string): NativeTheme | undefined {
   const key = name.trim().toLowerCase();
   if (!key) return undefined;
   return themes.find(item =>
-    [item.id, item.nameEn, item.nameZh, SWIFT_THEME_ZH[item.id] ?? ""].some(
-      v => v.trim().toLowerCase() === key,
-    ),
+    [item.id, item.nameEn, item.nameZh].some(v => v.trim().toLowerCase() === key),
   );
 }
 
@@ -62,15 +60,9 @@ export function useNativeThemeCatalog() {
     setCatalog(previous => ({...previous,loading:true,error:""}));
     api.getLiveCodeTemplates().then(({themes}) => {
       if (!active) return;
-      const byId = new Map((themes ?? []).map(item => [item.id, item]));
-      const official = OFFICIAL_THEME_ORDER
-        .map(id => byId.get(id))
-        .filter((item): item is NativeTheme => Boolean(item))
-        .map(item => ({
-          ...item,
-          nameZh: SWIFT_THEME_ZH[item.id] ?? item.nameZh,
-        }));
-      setCatalog({ themes: official.length ? official : (themes ?? []), loading: false, error: "" });
+      const list = themes ?? [];
+      const current = list.filter(item => !item.isLegacy);
+      setCatalog({ themes: current.length ? current : list, loading: false, error: "" });
     }).catch(reason => {
       if (active) setCatalog(previous=>({...previous,loading:false,error:String(reason)}));
     });
@@ -129,6 +121,8 @@ export function MapSettings({sheet,update,catalog,themesOnly=false,onFitMap}:{
   const identified = identifiedThemeFor(catalog.themes, sheet.theme);
   const fallbackTheme = identified ?? catalog.themes[0];
   const [leadingThemeId, setLeadingThemeId] = useState<string | null>(identified?.id ?? null);
+  const [themeQuery, setThemeQuery] = useState("");
+  const [themeCategory, setThemeCategory] = useState<ThemeCategoryFilter>("all");
   useEffect(() => {
     if (identified?.id && !leadingThemeId) setLeadingThemeId(identified.id);
   }, [identified?.id, leadingThemeId]);
@@ -138,6 +132,15 @@ export function MapSettings({sheet,update,catalog,themesOnly=false,onFitMap}:{
     if (!hit) return catalog.themes;
     return [hit, ...catalog.themes.filter(item => item.id !== leadingThemeId)];
   }, [catalog.themes, leadingThemeId]);
+  const filteredThemes = useMemo(() => {
+    const q = themeQuery.trim().toLowerCase();
+    return orderedThemes.filter(item => {
+      const cat = themeCategoryOf(item);
+      if (themeCategory !== "all" && cat !== themeCategory) return false;
+      if (!q) return true;
+      return `${item.id} ${item.nameZh} ${item.nameEn} ${cat}`.toLowerCase().includes(q);
+    });
+  }, [orderedThemes, themeCategory, themeQuery]);
 
   const adaptive = useAdaptiveDarkCanvas();
   const grid = useRef<HTMLDivElement>(null);
@@ -187,25 +190,68 @@ export function MapSettings({sheet,update,catalog,themesOnly=false,onFitMap}:{
     ? [fallbackTheme.rootFill, fallbackTheme.lightCanvasBg ?? "#FFFFFF", ...(fallbackTheme.rainbow ?? [])]
     : undefined;
   const activeThemeLabel = identified ? t(identified.nameZh, identified.nameEn) : t("自定义", "Custom");
+  const paletteCountLabel = t(`${catalog.themes.length} 套配色`, `${catalog.themes.length} palettes`);
 
   return <>
-    <Section title="配色主题" trailing={<span className="mi-section-meta">{activeThemeLabel}</span>}>
+    <Section title="配色主题" trailing={<span className="mi-section-meta">{activeThemeLabel} · {paletteCountLabel}</span>}>
+      {fallbackTheme && fallbackTheme.rainbow.length > 0 && (
+        <div className="mi-theme-dots" aria-label={t("当前配色色板", "Active palette swatches")}>
+          {fallbackTheme.rainbow.slice(0, 6).map((hex, idx) => (
+            <span key={`${fallbackTheme.id}-dot-${idx}`} className="mi-theme-dot" style={{ backgroundColor: hex }} title={hex} />
+          ))}
+        </div>
+      )}
+      <label className="mi-search mi-theme-search">
+        <Search size={13} strokeWidth={1.6} aria-hidden="true" />
+        <input
+          data-control-id="mindmap.inspector.themeSearch"
+          aria-label={t("搜索配色主题", "Search color themes")}
+          type="text"
+          placeholder={t("搜索配色…", "Search palettes…")}
+          value={themeQuery}
+          onChange={e => setThemeQuery(e.currentTarget.value)}
+        />
+        {themeQuery && (
+          <button type="button" className="mi-search-clear" aria-label={t("清空", "Clear")} onClick={() => setThemeQuery("")}>
+            <X size={11} />
+          </button>
+        )}
+      </label>
+      <div className="mi-theme-cats" role="group" aria-label={t("配色分类", "Theme categories")}>
+        {THEME_CATEGORIES.map(cat => (
+          <button
+            key={cat.id}
+            type="button"
+            className="mi-theme-cat-pill"
+            data-control-id={`mindmap.inspector.themeCategory.${cat.id}`}
+            aria-pressed={themeCategory === cat.id}
+            onClick={() => setThemeCategory(cat.id)}
+          >
+            {t(cat.zh, cat.en)}
+          </button>
+        ))}
+      </div>
       {catalog.loading && <p role="status">{t("正在读取配色主题…","Loading color themes…")}</p>}
       {!catalog.loading && (catalog.error || !catalog.themes.length) && <div>
         <p role="status">{catalog.error || t("尚无可用配色主题。","No color themes are available.")}</p>
         <button onClick={catalog.retry}>{t("重新读取","Retry")}</button>
       </div>}
       {dark && adaptive && <small className="mi-hint">{t("暗色模式下自动适配浅色主题","Auto-adapts light themes in Dark Mode")}</small>}
-      <div className="mi-palettes" ref={grid}>{orderedThemes.map(p => {
+      <div className="mi-palettes" ref={grid}>{filteredThemes.map(p => {
         const isSelected = identified?.id === p.id;
-        return <button className="mi-gallery-card" aria-pressed={isSelected} key={p.id} title={t(p.nameZh, p.nameEn)} onClick={()=>applyTheme(p.id)}>
+        const darkPalette = isDarkPalette(p);
+        return <button type="button" className="mi-gallery-card" data-theme-id={p.id} aria-pressed={isSelected} key={p.id} title={t(p.nameZh, p.nameEn)} onClick={()=>applyTheme(p.id)}>
           <div className="mi-thumb-box mi-palette-box">
             <PaletteThumbnail theme={p}/>
+            {darkPalette && <span className="mi-card-dark-badge" title={t("深色画布", "Dark canvas")} aria-hidden="true"><Moon size={10} strokeWidth={2}/></span>}
             {isSelected && <SelectedCheckBadge/>}
           </div>
           <span className="mi-card-label">{t(p.nameZh, p.nameEn)}</span>
         </button>;
       })}</div>
+      {!catalog.loading && catalog.themes.length > 0 && filteredThemes.length === 0 && (
+        <p className="mi-empty">{t("没有匹配的配色主题", "No matching color themes")}</p>
+      )}
     </Section>
     {!themesOnly&&<><Section title="背景与主题">
       <ColorRow title="背景颜色" value={background} fallback={canvas} paletteSwatches={themeSwatches} onChange={background=>changeOptions({background})}/>

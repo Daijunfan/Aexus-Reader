@@ -1,35 +1,23 @@
 //! Callout colors from the native ThemePalette, independent of host paper/ink.
 
+use super::{MindMapColorTheme, MIND_MAP_THEMES};
+
 pub(super) fn default_fill() -> String {
-    "#FFF6E5".into()
+    MIND_MAP_THEMES[0].callout_fill.into()
 }
 
 pub(super) fn default_text() -> String {
-    "#25334D".into()
+    MIND_MAP_THEMES[0].callout_text.into()
 }
 
-pub(super) fn colors(theme: &str, adapted: bool) -> (&'static str, &'static str) {
+pub(super) fn colors(
+    theme: &'static MindMapColorTheme,
+    adapted: bool,
+) -> (&'static str, &'static str) {
     if adapted {
         return ("#2E3340", "#F2F4F8");
     }
-    match theme {
-        "classic" => ("#FFF8DC", "#17171B"),
-        "midnight" => ("#2A3142", "#E8ECF6"),
-        "paper" => ("#F2EBDC", "#413A32"),
-        "ocean" => ("#E5F2FC", "#163B5C"),
-        "forest" => ("#EAF2E4", "#2B4935"),
-        "lavender" => ("#F2ECFC", "#433666"),
-        "monochrome" => ("#F2F3F5", "#252525"),
-        "sunset" => ("#FFF0E6", "#613A39"),
-        "morandi" => ("#ECE8E1", "#4B5354"),
-        "academic" => ("#E9EFF8", "#263C63"),
-        "candy" => ("#FFF0F6", "#674368"),
-        "frost" => ("#FFF8E1", "#293341"),
-        "neon" => ("#252B3D", "#F6F8FF"),
-        "graphite" => ("#2D3138", "#F0F2F4"),
-        // Native lookup falls back to Aurora for names outside its palette catalog.
-        _ => ("#FFF6E5", "#25334D"),
-    }
+    (theme.callout_fill, theme.callout_text)
 }
 
 #[cfg(test)]

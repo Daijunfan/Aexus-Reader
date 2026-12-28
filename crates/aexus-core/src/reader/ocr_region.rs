@@ -1,18 +1,31 @@
 use super::ReaderError;
 use crate::models::{AexusDocument, CodableRect, DocumentFormat};
-use crate::ocr::{run_offline_ocr, OcrResult};
+use crate::ocr::{
+    adaptive_region_ocr_scale, prepare_region_image, run_offline_ocr_with_options, OcrOptions,
+    OcrResult,
+};
 use crate::pdf_engine::render_pdf_page_bytes_with_priority;
 use crate::AexusDatabase;
 use std::path::Path;
 
-const OCR_PDF_RENDER_SCALE: f32 = 2.0;
-
-/// Recognize a normalized reader selection through the existing native OCR engine.
+/// Recognize a normalized reader selection through the native OCR engine using default options.
 pub fn run_ocr_on_region(
     db: &AexusDatabase,
     document_id: &str,
     page_index: i32,
     rect: CodableRect,
+) -> Result<OcrResult, ReaderError> {
+    run_ocr_on_region_with_options(db, document_id, page_index, rect, &OcrOptions::default())
+}
+
+/// Recognize a normalized reader selection with explicit OCR options, adaptive PDF scale,
+/// virtual-PDF source resolution, and crop preprocessing.
+pub fn run_ocr_on_region_with_options(
+    db: &AexusDatabase,
+    document_id: &str,
+    page_index: i32,
+    rect: CodableRect,
+    options: &OcrOptions,
 ) -> Result<OcrResult, ReaderError> {
     let document = db
         .get_document(document_id)?
@@ -28,7 +41,8 @@ pub fn run_ocr_on_region(
     {
         return Err(ReaderError::InvalidOcrRegion);
     }
-    let image = page_image(&document, page_index)?;
+    let scale = adaptive_region_ocr_scale(&rect);
+    let image = page_image(db, &document, page_index, scale)?;
     let width = f64::from(image.width());
     let height = f64::from(image.height());
     let x = (rect.x.clamp(0.0, 1.0) * width).floor() as u32;
@@ -38,20 +52,46 @@ pub fn run_ocr_on_region(
     if right <= x || bottom <= y {
         return Err(ReaderError::OcrRegionOutsidePage);
     }
+    let cropped = image.crop_imm(x, y, right - x, bottom - y);
+    let prepared = prepare_region_image(cropped);
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("selection.png");
-    image.crop_imm(x, y, right - x, bottom - y).save(&path)?;
-    Ok(run_offline_ocr(&path)?)
+    prepared.save(&path)?;
+    Ok(run_offline_ocr_with_options(&path, options)?)
 }
 
-fn page_image(document: &AexusDocument, page_index: i32) -> Result<image::DynamicImage, ReaderError> {
+fn page_image(
+    db: &AexusDatabase,
+    document: &AexusDocument,
+    page_index: i32,
+    scale: f32,
+) -> Result<image::DynamicImage, ReaderError> {
+    if let Some(layout) = &document.virtual_pdf {
+        if let Some(vpage) = layout.pages.get(page_index as usize) {
+            let source_doc = db
+                .get_document(&vpage.document_id)?
+                .ok_or(ReaderError::OcrDocumentNotFound)?;
+            if vpage.page_index < 0 || vpage.page_index >= source_doc.page_count {
+                return Err(ReaderError::PageOutOfRange);
+            }
+            return page_image_direct(&source_doc, vpage.page_index, scale);
+        }
+    }
+    page_image_direct(document, page_index, scale)
+}
+
+fn page_image_direct(
+    document: &AexusDocument,
+    page_index: i32,
+    scale: f32,
+) -> Result<image::DynamicImage, ReaderError> {
     match document.format {
         DocumentFormat::Image => Ok(crate::document_ops::read_image(Path::new(&document.file_path))?),
         DocumentFormat::Pdf => {
             let tile = render_pdf_page_bytes_with_priority(
                 Path::new(&document.file_path),
                 page_index,
-                OCR_PDF_RENDER_SCALE,
+                scale,
                 false,
                 None,
                 true,

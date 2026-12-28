@@ -208,3 +208,40 @@ fn flashcard_recolor_syncs_mindmap_topic_fill_and_border() -> Result<()> {
     assert_eq!(updated.extras["aexus.margin.nodeDetails"]["colorIndex"], 4);
     Ok(())
 }
+
+#[test]
+fn card_removal_and_batch_remove_clean_card_link_origins() -> Result<()> {
+    let db = AexusDatabase::open_in_memory()?;
+    let study = StudySet::new("Origins", vec![]);
+    db.upsert_study_set(&study)?;
+
+    let c1 = Flashcard::new(&study.id, "Deck", "One", "Q1", "A1");
+    let c2 = Flashcard::new(&study.id, "Deck", "Two", "Q2", "A2");
+    db.upsert_flashcard(&c1)?;
+    db.upsert_flashcard(&c2)?;
+    db.with_conn(|conn| {
+        for (cid, nid) in [(&c1.id, "node-1"), (&c2.id, "node-2")] {
+            conn.execute(
+                "INSERT INTO card_link_origins(card_id,study_set_id,original_node_id) VALUES (?1,?2,?3)",
+                params![cid, study.id, nid],
+            )?;
+        }
+        Ok(())
+    })?;
+
+    db.delete_review_card(&c1.id, &snapshot(&c1)?)?;
+    db.apply_review_batch(&ReviewBatch::Remove {
+        cards: vec![(c2.id.clone(), snapshot(&c2)?)],
+    })?;
+
+    db.with_conn(|conn| {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM card_link_origins WHERE card_id IN (?1,?2)",
+            params![c1.id, c2.id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(count, 0);
+        Ok(())
+    })?;
+    Ok(())
+}

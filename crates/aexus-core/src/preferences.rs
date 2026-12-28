@@ -21,6 +21,7 @@ enum Rule {
     Number(f64, f64),
     Choice(&'static [&'static str]),
     UrlTemplate,
+    OcrLanguages,
 }
 macro_rules! catalog {
     ($(($key:literal,$storage:literal,$category:literal,$default:expr,$description:literal,$rule:expr)),+ $(,)?) => {
@@ -93,6 +94,11 @@ catalog! {
     ("review.speech.language", "review.speech.language", "review", "auto", "Review TTS language", Rule::Choice(&["auto", "en-US", "zh-CN", "pt-PT", "fr-FR", "de-DE", "it-IT", "es-ES", "ru-RU", "ja-JP", "ko-KR"])),
     ("language", "ui.language", "ui", "zh-CN", "Application language", Rule::Choice(&["zh-CN","en-US"])),
     ("review.cloze-mode", "review.cloze-mode", "review", "step", "Cloze reveal mode", Rule::Choice(&["step","group","all"])),
+    ("reader.ocr-languages", "reader.ocr_languages", "reader", "auto", "Preferred offline OCR recognition languages", Rule::OcrLanguages),
+    ("reader.ocr-mode", "reader.ocr_mode", "reader", "accurate", "Offline OCR recognition mode (accurate|fast)", Rule::Choice(&["accurate", "fast"])),
+    ("reader.ocr-merge-lines", "reader.ocr_merge_lines", "reader", "true", "Smart-merge wrapped OCR lines and hyphens", Rule::Bool),
+    ("study.title-links", "study.title_links", "study", "true", "Enable automatic title links and concept backlinks in study cards", Rule::Bool),
+    ("study.auto-excerpt-as-title", "study.auto_excerpt_as_title", "study", "false", "Automatically set new excerpts as mind map card titles", Rule::Bool),
 }
 
 impl ExcerptInsertionMode {
@@ -211,6 +217,18 @@ impl PreferenceCatalog {
                     "research template requires a host and a %s placeholder"
                 );
                 Ok(value.to_string())
+            }
+            Rule::OcrLanguages => {
+                if value.is_empty() || value.eq_ignore_ascii_case("auto") {
+                    return Ok("auto".into());
+                }
+                let tags = crate::ocr::normalize_language_tags(&[value.to_owned()])?;
+                ensure!(tags.len() <= 8, "too many OCR languages");
+                if tags.is_empty() {
+                    Ok("auto".into())
+                } else {
+                    Ok(tags.join("+"))
+                }
             }
         }
     }

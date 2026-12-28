@@ -135,8 +135,13 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             pdf_selection::get_pdf_selection_lines,
             commands::reader::get_epub_content,
             commands::reader::get_markdown_content,
+            commands::reader::list_ocr_languages,
+            commands::reader::get_document_ocr_status,
+            commands::reader::start_document_ocr,
+            commands::reader::cancel_document_ocr,
             commands::reader::index_ocr_page,
             commands::reader::run_ocr_on_region,
+            commands::reader::batch_update_excerpts_color,
             commands::excerpts::list_excerpts,
             commands::excerpts::study_excerpt_catalog,
             commands::excerpts::get_excerpt_anchor,
@@ -206,6 +211,9 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             workspace_actions::create_workbook_archive,
             commands::review::list_flashcards,
             commands::review::sync_study_flashcards,
+            commands::review::add_mindmap_nodes_to_review,
+            commands::review::remove_mindmap_nodes_from_review,
+            commands::review::get_study_review_membership,
             commands::review::preview_flashcard_ratings,
             commands::review::rate_flashcard,
             commands::review::update_flashcard,
@@ -251,6 +259,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
         .manage(native_context_menu::NativeContextMenuState::default())
         .manage(commands::toc_edit::TocEditSessions::default())
         .manage(commands::backup::RestoredLibrary::default())
+        .manage(Arc::new(commands::reader::OcrJobRegistry::default()))
         .manage(fold_export::FoldExportJobs::default())
         .manage(system_accent::SystemAccentObservers::default())
         .manage(presentation::ControlListener::default())
@@ -444,6 +453,9 @@ fn run_desktop() -> anyhow::Result<i32> {
             }
             if let Some(jobs) = handle.try_state::<fold_export::FoldExportJobs>() {
                 jobs.cancel_all();
+            }
+            if let Some(ocr_jobs) = handle.try_state::<Arc<commands::reader::OcrJobRegistry>>() {
+                ocr_jobs.cancel_all();
             }
             if let Some(host) = handle.try_state::<Arc<aexus_core::presentation::PresentationHost>>() {
                 host.begin_shutdown();

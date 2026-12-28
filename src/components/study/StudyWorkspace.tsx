@@ -27,6 +27,7 @@ import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { ThemePopover } from "../common/ThemePopover";
 import { MindMapWorkspace, type MindMapWorkspaceHandle } from "../mindmap/MindMapWorkspace";
 import { resolveExcerptTarget, resolveSurvivingAnchor } from "../mindmap/workbookEditing";
+import { deleteStudyExcerptRecorded } from "./studyExcerptDeletion";
 import { studySession } from "../mindmap/WorkbookSession";
 import { LibraryPackageExport } from "../library/LibraryPackageExport";
 import { pngMap, saveOutput } from "../mindmap/LiveCodeExport";
@@ -700,6 +701,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       placement.focus(result.linkedNodeID);
       return result;
     },
+    onDeleteExcerpt:async excerpt=>{const ok=await deleteStudyExcerptRecorded(study.id,excerpt.id);if(ok)await Promise.all([loadExcerpts(),refreshLibrary()]);return ok;},
     onExcerptCreated:async (ex,node,ownsSelection,options)=>{
       const ownerStage=stage.current;
       const owns=()=>!!ownerStage?.isConnected && ownerStage===stage.current && ownsStudy() && !!ownsSelection?.();
@@ -1191,11 +1193,10 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     title: t("自动摘录设置", "Automatic Excerpt Settings"),
     items: [
       autoAddItem,
+      { id: "auto-title", controlId: "study.autoExcerpt.asTitle", title: t("摘录自动设为标题", "Auto-set excerpts as card titles"), selected: settings["study.auto-excerpt-as-title"]==="true", toggle: true, onClick: () => action(() => setSetting("study.auto-excerpt-as-title", String(settings["study.auto-excerpt-as-title"]!=="true"))) },
       { id: "auto-ocr", title: t("截图摘录自动识别文字", "Auto-OCR image excerpts"), selected: study.autoOcr, toggle: true, onClick: () => action(() => persist(current => ({ autoOcr: !current.autoOcr }))) },
-      { id: "continuous-excerpt", title: t("连续框选后直接保存摘录", "Save consecutive excerpts"), selected: settings["excerpt.continuous"]==="true", toggle:true,
-        onClick:()=>action(()=>setSetting("excerpt.continuous",String(settings["excerpt.continuous"]!=="true"))) },
-      { id: "expand-rect", title: t("矩形选区横向扩至版心", "Expand selection to text width"), selected: settings["excerpt.auto-horizontal-expand"]==="true", toggle:true,
-        onClick:()=>action(()=>setSetting("excerpt.auto-horizontal-expand",String(settings["excerpt.auto-horizontal-expand"]!=="true"))) },
+      { id: "continuous-excerpt", title: t("连续框选后直接保存摘录", "Save consecutive excerpts"), selected: settings["excerpt.continuous"]==="true", toggle:true, onClick:()=>action(()=>setSetting("excerpt.continuous",String(settings["excerpt.continuous"]!=="true"))) },
+      { id: "expand-rect", title: t("矩形选区横向扩至版心", "Expand selection to text width"), selected: settings["excerpt.auto-horizontal-expand"]==="true", toggle:true, onClick:()=>action(()=>setSetting("excerpt.auto-horizontal-expand",String(settings["excerpt.auto-horizontal-expand"]!=="true"))) },
     ],
   }, placementSection];
   function activateTool(id:ReaderToolMode) {

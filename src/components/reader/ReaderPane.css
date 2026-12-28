@@ -358,7 +358,7 @@
 .ar-excerpt-actions{justify-content:flex-end;font-size:12px}
 .ar-reader-media {display:grid;gap:16px;place-items:center;min-height:100%;align-content:center;padding:16px;box-sizing:border-box}
 .ar-reader-media video{width:100%;max-height:64vh}
-.ar-page-slice{position:relative;overflow:hidden}
+.ar-page-slice{position:relative;overflow:clip}
 .ar-reader button.ar-fold-band{width:100%;border-block:1px dashed var(--divider);border-radius:0;color:var(--secondary-text);background:var(--subtle-surface);padding:1px 6px;font-size:11px}
 
 .ar-virtual-pages{top:38px;left:50%;transform:translateX(-50%);width:min(380px,calc(100% - 16px))}
@@ -432,6 +432,12 @@
 .ar-reader .ar-nav-color-dot{flex:none;width:13.5px;height:20px;padding:0;border-radius:50%;display:inline-grid;place-items:center}
 .ar-nav-color-dot i{width:13.5px;height:13.5px;border-radius:50%;border:.5px solid rgb(0 0 0 / 16%)}
 .ar-reader .ar-nav-color-dot[aria-pressed="true"] i{box-shadow:0 0 0 1.5px var(--card-bg),0 0 0 3px var(--accent)}
+.ar-reader .ar-nav-color-pill{width:auto;height:20px;padding:0 6px;border-radius:999px;display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--secondary-text);background:var(--subtle-surface)}
+.ar-reader .ar-nav-color-pill[aria-pressed="true"]{background:var(--selection-fill);color:var(--primary-text);font-weight:600;box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--accent) 42%,transparent)}
+.ar-reader .ar-nav-color-pill i{width:9px;height:9px;flex:none}
+.ar-nav-review-bar{padding:4px 8px 6px;border-bottom:.5px solid color-mix(in srgb,var(--divider) 75%,transparent);flex:none}
+.ar-reader .ar-nav-review-bar .ar-nav-action-btn{width:100%;justify-content:center;padding:6px 10px;background:var(--subtle-surface);border:.5px solid var(--divider);border-radius:6px;font-size:12px;font-weight:500;color:var(--primary-text)}
+.ar-reader .ar-nav-review-bar .ar-nav-action-btn:hover{background:var(--hover-fill)}
 .ar-nav-list[data-nav-tab="2"]{padding:4px 0;gap:0}
 .ar-nav-excerpt-row{position:relative;border-right:3px solid var(--accent);border-bottom:.5px solid var(--divider);flex:none}
 .ar-nav-excerpt-row:hover{background:var(--hover-fill)}

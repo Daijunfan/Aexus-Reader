@@ -158,3 +158,40 @@ pub async fn get_review_stats(
         Ok(compute_review_stats(&cards, &logs, now_millis()))
     }).await
 }
+
+#[tauri::command]
+pub async fn add_mindmap_nodes_to_review(
+    state: State<'_, AppState>,
+    request: aexus_core::db::MindMapReviewAddRequest,
+) -> CmdResult<aexus_core::db::MindMapReviewAddResult> {
+    db_work(state, move |db| {
+        db.add_mindmap_nodes_to_review(&request).map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_mindmap_nodes_from_review(
+    state: State<'_, AppState>,
+    request: aexus_core::db::MindMapReviewRemoveRequest,
+) -> CmdResult<aexus_core::db::MindMapReviewRemoveResult> {
+    db_work(state, move |db| {
+        db.remove_mindmap_nodes_from_review(&request)
+            .map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_study_review_membership(
+    state: State<'_, AppState>,
+    study_set_id: String,
+    now_ms: Option<f64>,
+) -> CmdResult<aexus_core::db::StudyReviewMembership> {
+    let now = now_ms.filter(|v| v.is_finite());
+    db_work(state, move |db| {
+        db.get_study_review_membership(&study_set_id, now)
+            .map_err(map_err)
+    })
+    .await
+}

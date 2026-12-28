@@ -26,3 +26,7 @@ import './toc_dialog_selection_stability.test.mjs';
 import './toc_import_layout.test.mjs';
 import './window_drag_region.test.mjs';
 import './inline_note_and_context_menu.test.mjs';
+import './reader_ocr_v22.test.mjs';
+import './mindmap_themes_review_v22.test.mjs';
+import './study_workflows_v22.test.mjs';
+import './v22_r1_acceptance_fixes.test.mjs';

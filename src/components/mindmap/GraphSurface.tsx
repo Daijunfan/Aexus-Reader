@@ -142,6 +142,10 @@ export interface GraphSurfaceProps {
   onAddBoundary?:()=>void;
   onAddSummary?:()=>void;
   onAddRelationship?:()=>void;
+  reviewNodeIds?:ReadonlySet<string>;
+  reviewBadgeTitle?:(id:string)=>string|undefined;
+  onOpenReview?:(id:string,anchor:DOMRect)=>void;
+  onCanvasBusyChange?:(busy:boolean)=>void;
   canvasRefOut?:MutableRefObject<HTMLCanvasElement|null>;
 }
 type TopicEdit={id:string;text:string;original:string;sheetID:string};
@@ -562,7 +566,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
   }
   function canInteract(){
     const element=host.current;
-    return scope?.active()!==false&&!!element?.isConnected&&!element.closest(".mm-workspace")?.querySelector("[data-map-topic-details][open]");
+    return scope?.active()!==false&&!!element?.isConnected&&!element.closest(".mm-workspace")?.querySelector("[data-map-topic-details][open]")&&!document.querySelector('dialog[open],[aria-modal="true"]');
   }
   function presentedCamera(){return lastPaint.current?.view??camera.current;}
   function presentedLayout(){const painted=lastPaint.current;return painted?.sheet.id===sheet.id?painted.layout:layout;}
@@ -630,7 +634,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
     expand(id){const topic=topics.get(id);if(topic?.collapsed&&topic.children.length)props.onSpringExpandTopic?.(id);},
   });
   function badgeAt(node:LayoutNode,p:Point){
-    return detailBadges(node,topics.get(node.id)).find(b=>Math.abs(p.x-b.x)<=8 && Math.abs(p.y-b.y)<=9);
+    return detailBadges(node,topics.get(node.id),props.reviewNodeIds).find(b=>Math.abs(p.x-b.x)<=8 && Math.abs(p.y-b.y)<=9);
   }
   function resizeAt(n:LayoutNode,p:Point,scale:number){
     if(!resize||selected.size!==1||!selected.has(n.id)||editing.current?.id===n.id||scale<=.3)return -1;
@@ -685,13 +689,13 @@ export function GraphSurface(props:GraphSurfaceProps) {
     const styles=getComputedStyle(host.current);
     palette.current={...resolveCanvasPaint(sheet,layout,styles,isDark),accent:styles.getPropertyValue("--accent").trim()||"#458ff4"};
   },[sheet,layout,isDark,paletteRev]);
-  const sceneKey=useMemo(()=>({}),[size,usable,view,sheet,layout,props.layoutReady,topics,images,dimmed,mediaReady,props.showGrid,quickAdd,imageHandles,resize,selected,edit?.id,annotations.selected,annotations.draft?.annotation,isDark,gesture,relationshipDrag.preview,calloutDrag.preview,paletteRev,index]);
+  const sceneKey=useMemo(()=>({}),[size,usable,view,sheet,layout,props.layoutReady,topics,images,dimmed,mediaReady,props.showGrid,quickAdd,imageHandles,resize,selected,edit?.id,annotations.selected,annotations.draft?.annotation,isDark,gesture,relationshipDrag.preview,calloutDrag.preview,paletteRev,index,props.reviewNodeIds]);
   useLayoutEffect(()=>{
     const el=canvas.current,colors=palette.current;
     if(!el||!colors||!size.width||!size.height)return;
     return startGraphSurfaceRenderer({
       sceneKey,sheet,layout,relationshipPreview:relationshipDrag.preview,calloutPreview:calloutDrag.preview,topics,index,view,viewport:{...size,usable},
-      paint:{...colors,images,grid:!!props.showGrid,quickAdd,selected,searchMatches,selectedAnnotation:annotations.selected,editingAnnotation:annotations.draft?.annotation,relationshipTarget:relationshipDrag.preview?.targetID,hover,hoverBadge,imageHandles,imagePreview,editing:edit?.id??null,resize,drag:dragged,marquee},
+      paint:{...colors,zh,images,grid:!!props.showGrid,quickAdd,selected,searchMatches,selectedAnnotation:annotations.selected,editingAnnotation:annotations.draft?.annotation,relationshipTarget:relationshipDrag.preview?.targetID,hover,hoverBadge,reviewNodeIds:props.reviewNodeIds,imageHandles,imagePreview,editing:edit?.id??null,resize,drag:dragged,marquee},
       mediaReady,feedback:{dimmed,drop},
       resizing:gesture?.mode==="resize"&&gesture.id&&gesture.moved?{
         nodeId:gesture.id,start:gesture.start,at:gesture.at,leftEdge:!!gesture.leftEdge,
@@ -806,6 +810,8 @@ export function GraphSurface(props:GraphSurfaceProps) {
           skeletons: props.skeletons,
           readOnly,
           focusID: props.focusTopicId,
+          inReview: Boolean(props.reviewNodeIds?.has(node.id)),
+          selectedInReviewCount: selection.filter(id => props.reviewNodeIds?.has(id)).length,
           text: tr,
           command: cmdKey,
           selectionGuard: guard,
@@ -936,6 +942,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
       }
       const badge=badgeAt(node,p);
       if(badge){
+        if(badge.kind==="review"&&props.onOpenReview){choose([node.id],node.id);props.onOpenReview(node.id,new DOMRect(e.clientX,e.clientY,1,1));return;}
         const target=badge.kind==="topicLink"&&topic?.link?topic.link.trim().slice(7):"";
         const linked=target&&(index.byId.get(target)??nodes.find(n=>n.id.toLowerCase()===target.toLowerCase()));
         if(linked){choose([linked.id]);centerOn(linked);}
@@ -1330,8 +1337,10 @@ export function GraphSurface(props:GraphSurfaceProps) {
     return [...seen];
   }, [sheet.showLegend, topics]);
   const modifyingWorkbook=!!edit || !!annotationDraft || (!!gesture?.moved && (gesture.mode==="topic"||gesture.mode==="resize"||gesture.mode==="image"||gesture.mode==="relationship"||gesture.mode==="callout"));
+  const canvasTitle=hover&&hoverBadge==="review"?props.reviewBadgeTitle?.(hover):undefined;
+  useEffect(()=>{props.onCanvasBusyChange?.(Boolean(gesture?.moved||pinch.current||edit));},[gesture?.moved,edit,props.onCanvasBusyChange]);
   return <div ref={host} className="gs-surface" data-graph-surface="" data-selected-annotation-kind={annotations.selected?.kind} data-selected-annotation-id={annotations.selected?.id} data-workbook-editing={modifyingWorkbook?"true":undefined}>
-    <canvas ref={canvas} tabIndex={0} className="gs-canvas" style={{cursor:gesture?.mode==="image"?(gesture.image?.corner===0||gesture.image?.corner===2?"nwse-resize":"nesw-resize"):gesture?.mode==="resize"?"ew-resize":gesture?.mode==="pan"&&gesture.moved?"grabbing":dragged?"grabbing":hoverBadge==="resize"?"ew-resize":hoverBadge?"pointer":"default"}}
+    <canvas ref={canvas} tabIndex={0} className="gs-canvas" title={canvasTitle} style={{cursor:gesture?.mode==="image"?(gesture.image?.corner===0||gesture.image?.corner===2?"nwse-resize":"nesw-resize"):gesture?.mode==="resize"?"ew-resize":gesture?.mode==="pan"&&gesture.moved?"grabbing":dragged?"grabbing":hoverBadge==="resize"?"ew-resize":hoverBadge?"pointer":"default"}}
       aria-label={tr("脑图画布","Mind map canvas")+(selectedNode?" · "+selectedNode.title:"")}
       onPointerDown={down} onPointerMove={move} onPointerUp={e=>up(e)} onPointerCancel={e=>up(e,true)}
       onLostPointerCapture={e=>{
@@ -1391,7 +1400,8 @@ export function GraphSurface(props:GraphSurfaceProps) {
       </>}
       {menuNode&&<GraphNodeContextMenu key={menuNode.id} menuNode={menuNode} topic={topics.get(menuNode.id)}
         selectionCount={selected.size} rootID={sheet.root.id} sheetSkeleton={sheet.skeleton} skeletons={props.skeletons} readOnly={readOnly}
-        focusID={props.focusTopicId} text={tr} command={/Mac|iPhone|iPad/.test(navigator.platform)?"⌘":"Ctrl+"}
+        focusID={props.focusTopicId} inReview={Boolean(props.reviewNodeIds?.has(menuNode.id))}
+        selectedInReviewCount={menu.selection.filter(id=>props.reviewNodeIds?.has(id)).length} text={tr} command={/Mac|iPhone|iPad/.test(navigator.platform)?"⌘":"Ctrl+"}
         selectionGuard={()=>canInteract()&&rendered.current.sheet.id===menu.sheetID&&menu.selection.length===rendered.current.selection.length&&menu.selection.every((id,index)=>rendered.current.selection[index]===id)}
         onDismiss={dismissMenu} actions={{
           copy:props.onBranchClipboard?()=>props.onBranchClipboard?.("copy",clipboard.current):undefined,
@@ -1409,8 +1419,9 @@ export function GraphSurface(props:GraphSurfaceProps) {
       {!menu.target&&!readOnly&&props.nodeMenuActions?.expandAll&&command(tr("展开全部","Expand All"),props.nodeMenuActions.expandAll)}
       {!menu.target&&!readOnly&&props.nodeMenuActions?.collapseAll&&command(tr("折叠全部","Collapse All"),props.nodeMenuActions.collapseAll)}
     </GraphContextMenu>}
-    {detailTopic&&<GraphTopicDetails topic={detailTopic} resources={props.resources} right={insetStyle.right} text={tr}
+    {detailTopic&&<GraphTopicDetails topic={detailTopic} sheet={sheet} resources={props.resources} right={insetStyle.right} text={tr}
       onClose={()=>{setDetail(null);canvas.current?.focus({preventScroll:true});}}
+      onSelectTopic={id=>{const target=index.byId.get(id);choose([id],id);if(target)centerOn(target);}}
       onJumpSource={props.onJumpSource&&hasSource(index.byId.get(detailTopic.id))?anchor=>props.onJumpSource?.(detailTopic.id,anchor):undefined}/>}
     {mini&&miniBounds&&<svg className="gs-minimap" style={insetStyle} role="img" aria-label={tr("脑图导航，点击定位","Map overview, click to navigate")}
       viewBox={[miniBounds.x,miniBounds.y,miniBounds.width,miniBounds.height].join(" ")}

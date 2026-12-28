@@ -22,7 +22,7 @@ export function chooseStudyReference(study:StudySet,documents:AexusDocument[],pr
 
 export type ReaderMapBindings = Pick<ComponentProps<typeof DocumentReaderPane>,
   "autoAddToMindMap"|"beforeCreateExcerpt"|"getFocusedTopicId"|"getInsertionTarget"|"onImportTOC"|
-  "onCaptureExcerpt"|"onAttachExcerpt"|"onExcerptCreated">;
+  "onCaptureExcerpt"|"onAttachExcerpt"|"onDeleteExcerpt"|"onExcerptCreated">;
 
 interface Props {
   study:StudySet;documents:AexusDocument[];primary:AexusDocument;referenceID:string|null;

@@ -53,6 +53,7 @@ export function StudyGraphOptions(props:Props) {
   const inFlight=useRef(false),mounted=useRef(false);
   useReaderPopover(true,()=>latest.current.onClose());
   const recall=useAexusStore(s=>s.settings["excerpt.recall-mask"]==="true");
+  const titleLinks=useAexusStore(s=>s.settings["study.title-links"]!=="false");
   const owners=useMemo(()=>graphOwners(workbook),[workbook]);
   const main=useMemo(()=>mainGraphSheet(workbook,sheet,owners),[workbook,sheet,owners]);
   const activeOwner=owners.find(o=>o.child.id===sheet.id);
@@ -170,6 +171,10 @@ export function StudyGraphOptions(props:Props) {
         ()=>apply(collapseStudyBranches(workbook,sheet,!expand,selectedIds)),branches.length===0)}
       {item(EyeOff,recall?"关闭回忆遮挡":"开启回忆遮挡",recall?"Disable recall mask":"Enable recall mask",
         ()=>useAexusStore.getState().setSetting("excerpt.recall-mask",String(!recall)))}
+      <button type="button" data-control-id="study.titleLinks.toggle" className="sgo-command" disabled={busy} aria-pressed={titleLinks}
+        onClick={()=>void run(()=>useAexusStore.getState().setSetting("study.title-links",String(!titleLinks)))}>
+        <GitBranch size={16}/><span>{t("自动标题链接与反向链接","Automatic title links & backlinks")}</span>{titleLinks?<Check size={12}/>:null}
+      </button>
       {item(Grid2X2,props.grid?"隐藏画布网格":"显示画布网格",props.grid?"Hide canvas grid":"Show canvas grid",props.onGrid)}
       {(activeOwner||props.focusedBranch&&props.onExitFocus)&&<><hr/>{item(ChevronLeft,"返回上级脑图","Return to parent map",
         ()=>props.focusedBranch&&props.onExitFocus?props.onExitFocus():activeOwner&&visit(activeOwner.parent,activeOwner.topic.id))}</>}

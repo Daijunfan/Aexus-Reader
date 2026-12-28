@@ -381,11 +381,11 @@ test("R1-12 & R1-09: Zoom + restores canvas focus for ArrowRight, Cmd/Ctrl+Z und
   await exitFocusBtn.waitFor({ timeout: 3000 });
   await exitFocusBtn.focus();
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(30);
+  await exitFocusBtn.waitFor({ state: "detached", timeout: 3000 });
   assert.equal(
     await page.evaluate(() => document.activeElement?.classList.contains("gs-canvas")),
     true,
-    "Keyboard-activating unmounting Exit focus must restore focus to canvas via setTimeout(0) without rAF",
+    "Keyboard-activating unmounting Exit focus must synchronously restore focus to canvas without rAF or macrotask race",
   );
   await page.keyboard.press("ArrowRight");
   await page.waitForFunction(() => document.querySelector('[data-test="sel-id"]')?.textContent === "child-1", null, { timeout: 3000 });

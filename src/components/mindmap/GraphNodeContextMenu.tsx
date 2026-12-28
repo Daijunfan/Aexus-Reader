@@ -41,6 +41,12 @@ export interface GraphNodeMenuActions {
   copyAs?: Partial<Record<GraphCopyFormat, MenuAction>>;
   sortSubtopics?: (order: GraphTopicSortOrder) => void;
   structure?: (value: SkeletonKey | null) => void;
+  addToReview?: MenuAction;
+  addBranchToReview?: MenuAction;
+  syncReview?: MenuAction;
+  openInReview?: MenuAction;
+  removeFromReview?: MenuAction;
+  mergeCards?: MenuAction;
 }
 
 export interface GraphNodeContextMenuProps {
@@ -52,6 +58,8 @@ export interface GraphNodeContextMenuProps {
   skeletons?: readonly SkeletonDescriptor[];
   readOnly: boolean;
   focusID?: string | null;
+  inReview?: boolean;
+  selectedInReviewCount?: number;
   text: (zh: string, en: string) => string;
   command?: "⌘" | "Ctrl+";
   actions: GraphNodeMenuActions;
@@ -135,12 +143,18 @@ function buildGraphNodeMenuGroups(props: GraphNodeContextMenuProps): Item[][] {
   const relationship = command("relationship", text("联系", "Relationship"), edit(actions.relationship), modified("R", "shift"));
 
   if (multiple) {
+    const multiReview = menuGroup(
+      command("add-selection-to-review", text(`将选中 ${props.selectionCount} 个节点添加到复习…`, `Add ${props.selectionCount} Selected to Review…`), actions.addToReview, modified("R", "shift")),
+      (props.selectedInReviewCount ?? 0) > 0 ? command("remove-selection-from-review", text("从复习移除选中节点", "Remove Selected from Review"), actions.removeFromReview) : null,
+    );
     return [
       menuGroup(
+        command("merge-cards", text("合并卡片", "Merge Cards"), edit(actions.mergeCards)),
         boundary ? { ...boundary, label: text("插入外框", "Insert Boundary") } : null,
         summary ? { ...summary, label: text("插入概要", "Insert Summary") } : null,
         props.selectionCount === 2 && relationship ? { ...relationship, label: text("插入联系", "Insert Relationship") } : null,
       ),
+      ...(multiReview.length ? [multiReview] : []),
       menuGroup(cut, copy, command("delete", text(`删除 ${props.selectionCount} 个主题`, `Delete ${props.selectionCount} Topics`), edit(actions.delete))),
       menuGroup(pasteStyle, resetStyle),
     ];
@@ -184,8 +198,20 @@ function buildGraphNodeMenuGroups(props: GraphNodeContextMenuProps): Item[][] {
   }));
   const structure = submenu("structure", isRoot ? text("导图结构", "Map Structure") : text("分支结构", "Branch Structure"),
     [group(inherit), structures]);
+  const reviewGroup = props.inReview
+    ? menuGroup(
+        command("sync-review", text("同步最新内容到复习", "Sync Latest Content to Review"), actions.syncReview),
+        command("open-in-review", text("在复习中打开此卡", "Open Card in Review"), actions.openInReview),
+        hasChildren ? command("add-branch-to-review", text("将整个分支添加到复习…", "Add Entire Branch to Review…"), actions.addBranchToReview) : null,
+        command("remove-from-review", text("从复习移除", "Remove from Review"), actions.removeFromReview),
+      )
+    : menuGroup(
+        command("add-to-review", text("添加到复习…", "Add to Review…"), actions.addToReview, modified("R", "shift")),
+        hasChildren ? command("add-branch-to-review", text("将整个分支添加到复习…", "Add Entire Branch to Review…"), actions.addBranchToReview) : null,
+      );
   return [
     menuGroup(insert),
+    ...(reviewGroup.length ? [reviewGroup] : []),
     menuGroup(cut, copy, copyAs,
       { kind: "command", id: "paste", label: text("粘贴", "Paste"), action: edit(actions.paste), shortcut: cmd + "V" },
       command("duplicate", text("创建副本", "Duplicate"), edit(!isRoot ? actions.duplicate : undefined), cmd + "D"),
