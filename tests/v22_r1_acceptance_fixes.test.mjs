@@ -498,7 +498,12 @@ test("v22 R2 headless behavioral: Review modal blocks Backspace/ArrowDown leaks 
   });
   await page.keyboard.press("Meta+=");
   await page.keyboard.press("Meta+=");
-  await page.waitForTimeout(150);
+  await page.waitForFunction(() => {
+    const z = window.__r2?.ref?.current?.inspect?.().zoom ?? 0;
+    const prev = window.__r2LastZoom ?? -1;
+    window.__r2LastZoom = z;
+    return z > 1.2 && Math.abs(z - prev) < 0.002;
+  }, { polling: 60, timeout: 4000 });
   const zoomBefore = await page.evaluate(() => window.__r2.ref.current.inspect().zoom);
   assert.ok(zoomBefore > 1.2, `Expected zoomed-in level > 1.2, got ${zoomBefore}`);
 
