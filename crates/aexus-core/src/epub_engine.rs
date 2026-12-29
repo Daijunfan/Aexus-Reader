@@ -706,7 +706,9 @@ impl HtmlResources<'_> {
         }
         if tag == "a" {
             if let Some(href) = attr(e, b"href")? {
-                if let Ok(target) = resolve(path, &href) {
+                if let Some(external) = crate::pdf_engine::safe_external_url(&href) {
+                    html.push_str(&format!(" href=\"{}\"", escape(&external)));
+                } else if let Ok(target) = resolve(path, &href) {
                     if let Some(idx) = self.spine.get(&target) {
                         let anchor = href.split_once('#').map(|(_, s)| s).unwrap_or("");
                         if target == path && !anchor.is_empty() {
@@ -1082,5 +1084,48 @@ mod tests {
         assert_eq!(title, "Data Systems — Part 1");
         assert!(plain.contains("Line one"));
         assert!(plain.contains("Line two “quoted” × 2"));
+    }
+
+    #[test]
+    fn preserves_safe_external_links_and_strips_unsafe_schemes_in_epub_chapters() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("external_links.epub");
+        let chapter_html = r#"<!DOCTYPE html><html><head><title>Links</title></head><body>
+            <h1>Security Reading</h1>
+            <p><a href="https://www.huntress.com/blog/edr">EDR Guide</a></p>
+            <p><a href="mailto:sec@example.com">Contact</a></p>
+            <p><a href="javascript:alert(1)">Bad JS</a></p>
+            <p><a href="data:text/html,hi">Bad Data</a></p>
+        </body></html>"#;
+        let opf = r#"<?xml version="1.0" encoding="utf-8"?>
+        <package version="3.0" xmlns="http://www.idpf.org/2007/opf">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Links Book</dc:title></metadata>
+          <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+          <spine><itemref idref="c1"/></spine>
+        </package>"#;
+        let container = r#"<?xml version="1.0"?>
+        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+          <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+        </container>"#;
+        {
+            let file = std::fs::File::create(&path)?;
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("META-INF/container.xml", opts)?;
+            std::io::Write::write_all(&mut zip, container.as_bytes())?;
+            zip.start_file("OEBPS/content.opf", opts)?;
+            std::io::Write::write_all(&mut zip, opf.as_bytes())?;
+            zip.start_file("OEBPS/ch1.xhtml", opts)?;
+            std::io::Write::write_all(&mut zip, chapter_html.as_bytes())?;
+            zip.finish()?;
+        }
+        let parsed = parse_epub(&path)?;
+        assert_eq!(parsed.chapters.len(), 1);
+        let html = &parsed.chapters[0].html;
+        assert!(html.contains(r#"href="https://www.huntress.com/blog/edr""#));
+        assert!(html.contains(r#"href="mailto:sec@example.com""#));
+        assert!(!html.contains("javascript:"));
+        assert!(!html.contains("data:text/html"));
+        Ok(())
     }
 }

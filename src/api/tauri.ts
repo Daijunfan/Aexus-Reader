@@ -4,6 +4,7 @@ import { loadPdfSelectionLines } from "./pdfSelection";
 import { renderPdfPage } from "./pdfRaster";
 import { computeMindmapLayout } from "./mapLayout";
 import { readMediaBase64 } from "./mediaPreview";
+import type { PdfPageLink } from "../components/reader/pdfLinks";
 import type { AnkiStudyExportOptions } from "../types/studyExport";
 import { tocApi } from "./toc";
 import { readerTranslationApi } from "./readerTranslation";
@@ -320,6 +321,8 @@ export const api = {
   },
   getPdfTextSpans: (documentId: string, pageIndex: number) =>
     invoke<PdfTextSpan[]>("get_pdf_text_spans", { documentId, pageIndex }),
+  getPdfPageLinks: (documentId: string, pageIndex: number) =>
+    invoke<PdfPageLink[]>("get_pdf_page_links", { documentId, pageIndex }),
   getPdfSelectionLines: loadPdfSelectionLines,
   getDocumentSearchIndex: (documentId: string, ocrOnly = false) =>
     invoke<{pageIndex:number;rawText:string;ocrText:string}[]>("get_document_search_index", { documentId, ocrOnly }),

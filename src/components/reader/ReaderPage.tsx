@@ -10,9 +10,11 @@ import { readerHighlight } from "./readerHighlight";
 import { smoothInkPath, inkHitPolyline } from "./inkGeometry";
 import { usePdfPageContent } from "./usePdfPageContent";
 import { afterPdfPaint } from "./pdfPresentation";
+import { hitTestPdfLink, pdfLinkLabel, resolvePdfLinkTargetPage, type PdfPageLink } from "./pdfLinks";
 import { pdfPageSource, type PdfSelectionLines } from "./pdfSelectionLines";
 import { useText } from "../../store/i18n";
 import { api } from "../../api/tauri";
+import { openSafeExternalUrl } from "../../utils/externalUrl";
 import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/nativeContextMenu";
 import { useAexusStore } from "../../store/useAexusStore";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
@@ -47,6 +49,7 @@ interface PageProps {
   onOpenCard?: (item: Excerpt) => void;
   onTextbox: (value:PageAnnotation)=>void; onInk: (value: PageAnnotation) => void; onErase: (id: string) => void;
   onNote: (page: number, anchorY: number,anchorX:number,mode?:"embedded"|"margin") => void;
+  onNavigatePage?: (pageIndex: number) => void;
   onError: (error: unknown) => void;
   onRatio?: (heightOverWidth: number, widthPt:number,heightPt:number,matrix?:readonly number[]) => void;
   jumpRect?: CodableRect; jumpKey?: number; jumpColor?: number; jumpQuoteId?: string; jumpInkId?: string;
@@ -151,9 +154,18 @@ export function ReaderPage(props: PageProps) {
     resolution.addEventListener("change",measurePaper);
     return()=>resolution.removeEventListener("change",measurePaper);
   },[isPdf,size.dpr]);
-  const {paintKey,tile,tileUrl,tileGeneration,tileError,spans,textStatus,textGeneration,textError}=
+  const {paintKey,tile,tileUrl,tileGeneration,tileError,spans,links,textStatus,textGeneration,textError}=
     usePdfPageContent(doc,index,generation,retry,theme,Boolean(props.activePdfPage),size.w,size.dpr,paper,image,
       value=>props.onRatio?.(value.pageHeightPt/value.pageWidthPt,value.pageWidthPt,value.pageHeightPt,tileAffine(value)),onError);
+  const [hoveredPdfLink,setHoveredPdfLink]=useState<PdfPageLink|null>(null);
+  const pendingPdfLink=useRef<{pointerId:number;x:number;y:number;link:PdfPageLink}|null>(null);
+  const activatePdfLink=(link:PdfPageLink)=>{
+    if(link.uri){void openSafeExternalUrl(link.uri).catch(onError);return;}
+    if(typeof link.targetPage==="number"&&props.onNavigatePage){
+      const resolved=resolvePdfLinkTargetPage(doc,sourceId,link.targetPage);
+      if(resolved!==null)props.onNavigatePage(resolved);
+    }
+  };
   useLayoutEffect(()=>{measurePaper();},[tile]);
   useLayoutEffect(()=>{if(!isPdf && size.w>0 && size.h>0)props.onRatio?.(size.h/size.w,size.w,size.h);},[isPdf,size.w,size.h]);
   const displayToPage=tileAffine(tile);
@@ -297,9 +309,16 @@ export function ReaderPage(props: PageProps) {
   function start(e:Pointer<HTMLDivElement>) {
     if (e.button!==0 || !e.isPrimary) return;
     press.current=null;
+    pendingPdfLink.current=null;
     const selection=beginSelection();
     const action=isPdf&&tool==="selectText"&&e.altKey?(e.shiftKey?"ocrBox":"rectExcerpt"):interaction;
-    if ((e.target as HTMLElement).closest("button,a,input,textarea") && action===interaction) return;
+    const targetEl=e.target as HTMLElement;
+    const linkFriendly=action==="selectText"||action==="hand";
+    if (targetEl.closest(linkFriendly?"button,a,input,textarea":"button,input,textarea") && action===interaction) return;
+    if (isPdf && linkFriendly && links.length>0 && !e.currentTarget.closest("[data-space-pan]")) {
+      const hit=hitTestPdfLink(links,atPointer(e.clientX,e.clientY,e.currentTarget.getBoundingClientRect()));
+      if (hit) pendingPdfLink.current={pointerId:e.pointerId,x:e.clientX,y:e.clientY,link:hit};
+    }
     if (isPdf&&(action==="hand"||action==="selectText")&&!e.currentTarget.closest("[data-space-pan]"))press.current=e.nativeEvent;
     const scroll=e.currentTarget.closest<HTMLElement>(".ar-reader-scroll");
     if(isPdf||action!=="selectText")scroll?.focus({preventScroll:true});
@@ -323,8 +342,17 @@ export function ReaderPage(props: PageProps) {
   function move(e:Pointer<HTMLDivElement>) {
     const hold=press.current;
     if(hold&&Math.hypot(e.clientX-hold.clientX,e.clientY-hold.clientY)>4)press.current=null;
+    const pendingLink=pendingPdfLink.current;
+    if(pendingLink&&pendingLink.pointerId===e.pointerId&&Math.hypot(e.clientX-pendingLink.x,e.clientY-pendingLink.y)>4)pendingPdfLink.current=null;
     const g=gesture.current;
-    if(!g || g.id!==e.pointerId) return;
+    if(!g){
+      if(isPdf&&links.length>0&&(interaction==="selectText"||interaction==="hand")&&!e.currentTarget.closest("[data-space-pan]")){
+        const hit=hitTestPdfLink(links,atPointer(e.clientX,e.clientY,e.currentTarget.getBoundingClientRect()));
+        setHoveredPdfLink(prev=>prev===hit?prev:hit);
+      } else if(hoveredPdfLink){setHoveredPdfLink(null);}
+      return;
+    }
+    if(g.id!==e.pointerId) return;
     if(g.tool==="hand"){
       e.currentTarget.closest(".ar-reader-scroll")?.scrollTo(g.scroll.x+g.client.x-e.clientX,g.scroll.y+g.client.y-e.clientY);return;
     }
@@ -357,11 +385,17 @@ export function ReaderPage(props: PageProps) {
   },[props.selectionOwner,doc.id,doc.format,sourceId,sourcePage,generation,doc.filePath,doc.fileSize,tool]);
   async function end(e:Pointer<HTMLDivElement>) {
     const hold=press.current;press.current=null;
+    const pendingLink=pendingPdfLink.current;pendingPdfLink.current=null;
     if(hold&&hold.pointerId===e.pointerId&&e.timeStamp-hold.timeStamp>=600&&Math.hypot(e.clientX-hold.clientX,e.clientY-hold.clientY)<=4){
       const point=atPointer(hold.clientX,hold.clientY,e.currentTarget.getBoundingClientRect());
       cancelSelection();props.onNote(index,point.y,point.x);return;
     }
     const g=gesture.current;
+    if(pendingLink&&pendingLink.pointerId===e.pointerId&&Math.hypot(e.clientX-pendingLink.x,e.clientY-pendingLink.y)<=4&&!window.getSelection()?.toString().trim()){
+      if(g&&g.id===e.pointerId){gesture.current=null;updateLivePreview([]);}
+      activatePdfLink(pendingLink.link);
+      return;
+    }
     if(!g && interaction==="selectText"){ pickText(); return; }
     if(!g || g.id!==e.pointerId) return;
     gesture.current=null;
@@ -558,7 +592,7 @@ export function ReaderPage(props: PageProps) {
       props.onNote(index,point.y,point.x);
     }}
     onContextMenu={handlePageContextMenu}
-    onPointerDown={start} onPointerMove={move} onPointerUp={end}
+    onPointerDown={start} onPointerMove={move} onPointerUp={end} onPointerLeave={()=>{if(hoveredPdfLink)setHoveredPdfLink(null);}}
     onPointerCancel={cancelSelection} onLostPointerCapture={()=>{if(gesture.current)cancelSelection();}} onKeyUp={e=>{if(e.shiftKey)pickText();}}>
     {src && <img key={isPdf?doc.id+":"+index:retry} decoding="sync" data-pdf-paint-key={isPdf?paintKey:undefined} ref={image} crossOrigin={doc.format==="image"?"anonymous":undefined} draggable={false} src={src} onLoad={measurePaper} alt={doc.title+" · "+(index+1)} onError={()=>setDecodeError({src,retry,message:t("无法解码此页图像","This image could not be decoded")})} />}
     {isPdf && !src && !loadError && <div role="status" className="ar-reader-message ar-reader-message-delayed">{t("正在读取第 ","Loading page ")}{index+1}{t(" 页…","…")}</div>}
@@ -566,7 +600,16 @@ export function ReaderPage(props: PageProps) {
     {props.children}
     {props.epubSpread && flow.width>0 && Array.from({length:Math.ceil(flow.leaves/2)*2},(_,i)=><span aria-hidden="true" key={i} className="ar-epub-leaf"
       data-epub-leaf={i} data-epub-side={i%2 ? "right" : "left"} data-blank={i>=flow.leaves} style={{left:Math.floor(i/2)*flow.stride+flow.outer+(i%2)*(flow.pageWidth+flow.gutter),top:flow.verticalMargin,width:flow.pageWidth,height:flow.pageHeight}}/>)}
-    {isPdf && tile && <div className="ar-pdf-text" style={{pointerEvents:tool==="selectText"?"auto":"none",userSelect:tool==="selectText"?"text":"none"}}>{selectionText}</div>}
+    {isPdf && tile && <div className={"ar-pdf-text"+(hoveredPdfLink?" ar-pdf-link-hover":"")} title={hoveredPdfLink?pdfLinkLabel(hoveredPdfLink,n=>t(`跳转到第 ${n} 页`,`Go to page ${n}`)):undefined} style={{pointerEvents:tool==="selectText"?"auto":"none",userSelect:tool==="selectText"?"text":"none"}}>{selectionText}</div>}
+    {isPdf && tile && links.length>0 && (tool==="selectText"||tool==="hand") && <div className="ar-pdf-links">
+      {links.map((link,i)=>{
+        const label=pdfLinkLabel(link,n=>t(`跳转到第 ${n} 页`,`Go to page ${n}`));
+        return <a key={i} className={"ar-pdf-link"+(hoveredPdfLink===link?" is-hovered":"")} href={link.uri??"#"} draggable={false} rel={link.uri?"noopener noreferrer":undefined}
+          aria-label={label} title={label} data-pdf-link-uri={link.uri} data-pdf-link-page={link.targetPage}
+          style={{...position(link),pointerEvents:tool==="hand"?"auto":"none"}}
+          onClick={e=>{e.preventDefault();e.stopPropagation();if(!window.getSelection()?.toString().trim())activatePdfLink(link);}}/>;
+      })}
+    </div>}
     {fillStyle!=="borderOnly" && <span className="ar-excerpt-fills" aria-hidden="true">
       {excerptRows.map(({ex,index,box})=>recall && !revealed.has(ex.id) ? null :
         <span key={ex.id+"-"+index} style={{...box,backgroundColor:readerHighlight(ex.colorIndex,theme,

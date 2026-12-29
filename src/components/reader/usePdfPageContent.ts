@@ -3,6 +3,7 @@ import { api } from "../../api/tauri";
 import { acquirePdfTileUrl, usePdfTileUrl } from "../../api/pdfRaster";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument, PdfRenderedTile, PdfTextSpan, ThemePreset } from "../../types/aexus";
+import type { PdfPageLink } from "./pdfLinks";
 import { cachePdfTile, clearPdfCache, findFallbackCachedTile, getCachedPdfTile, pdfSourceKey } from "./pdfTileCache";
 import { pdfPageSource } from "./pdfSelectionLines";
 
@@ -27,7 +28,7 @@ function pendingRequests<T>(){
     return flight.result;
   };
 }
-const requestTile=pendingRequests<PdfRenderedTile>(),requestText=pendingRequests<PdfTextSpan[]>();
+const requestTile=pendingRequests<PdfRenderedTile>(),requestText=pendingRequests<PdfTextSpan[]>(),requestLinks=pendingRequests<PdfPageLink[]>();
 
 const decoded=(img:HTMLImageElement|null)=>Boolean(img?.complete && img.naturalWidth>0);
 function intersectsPort(paper:HTMLElement,port:HTMLElement) {
@@ -36,7 +37,8 @@ function intersectsPort(paper:HTMLElement,port:HTMLElement) {
 }
 type RasterResult={physical:string;paint:string;tile:PdfRenderedTile|null;error:string};
 type TextResult={source:string;spans:PdfTextSpan[];error:string};
-const emptySpans:PdfTextSpan[]=[];
+type LinksResult={source:string;items:PdfPageLink[]};
+const emptySpans:PdfTextSpan[]=[],emptyLinks:PdfPageLink[]=[];
 
 export function usePdfPageContent(doc:AexusDocument,index:number,generation:number,retry:number,theme:ThemePreset,
   active:boolean,width:number,dpr:number,paper:RefObject<HTMLDivElement|null>,image:RefObject<HTMLImageElement|null>,
@@ -51,6 +53,7 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
     return initial?{physical,paint:initial.paint,tile:initial.tile,error:""}:null;
   });
   const [text,setText]=useState<TextResult|null>(null);
+  const [linksState,setLinksState]=useState<LinksResult|null>(null);
   const lastPaint=useRef(rendered?.paint??"");
   const handlers=useRef({onTile,onError});
   useLayoutEffect(()=>{handlers.current={onTile,onError};},[onTile,onError]);
@@ -151,6 +154,7 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
     if(raster.error||decoded(image.current))port?.dispatchEvent(new Event("aexus-primary-raster"));
   },[pdf,active,raster,tileUrl,paper,image]);
   const finished=text?.source===source?text:null;
+  const finishedLinks=linksState?.source===source?linksState:null;
   useEffect(()=>{
     const el=paper.current,img=image.current;
     if(!pdf||!raster?.tile||raster.error||!tileUrl||finished||!el||!img)return;
@@ -169,6 +173,11 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
         },reason=>{
           if(current){setText({source,spans:emptySpans,error:String(reason)});handlers.current.onError(reason);}
         });
+        void requestLinks(source,()=>api.getPdfPageLinks(sourceId,sourcePage)).then(items=>{
+          if(current)setLinksState({source,items});
+        },()=>{
+          if(current)setLinksState({source,items:emptyLinks});
+        });
       },0);
     }
     img.addEventListener("load",schedule);
@@ -184,6 +193,6 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
 
   // A previous scale/theme of this exact source is safe to display, but cannot acknowledge the requested paint.
   return {paintKey:raster&&!raster.error&&tileUrl?paintKey:"",tile,tileUrl,tileGeneration:raster?generation:-1,tileError:raster?.error??"",
-    spans:finished?.spans??emptySpans,textGeneration:finished?generation:-1,
+    spans:finished?.spans??emptySpans,links:finishedLinks?.items??emptyLinks,textGeneration:finished?generation:-1,
     textStatus:finished?(finished.error?"error":"ready"):"loading",textError:finished?.error??""};
 }

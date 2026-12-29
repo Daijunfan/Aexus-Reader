@@ -9,8 +9,9 @@ use aexus_core::ocr::{
     OcrOptions, OcrRecognitionMode, OcrResult, OcrSession,
 };
 use aexus_core::pdf_engine::{
-    extract_pdf_page_spans, extract_pdf_pages_text_batch, render_pdf_page_bytes_with_priority,
-    render_pdf_page_rgba_uncached, PdfPngTile, PdfTextSpan,
+    extract_pdf_page_links, extract_pdf_page_spans, extract_pdf_pages_text_batch,
+    render_pdf_page_bytes_with_priority, render_pdf_page_rgba_uncached, PdfPageLink, PdfPngTile,
+    PdfTextSpan,
 };
 use aexus_core::preferences::PreferenceCatalog;
 use aexus_core::toc::TocEditResult;
@@ -523,6 +524,18 @@ pub async fn get_pdf_text_spans(
     db_work(state, move |db| {
         let doc = document(db, &document_id)?;
         extract_pdf_page_spans(Path::new(&doc.file_path), page_index).map_err(map_err)
+    }).await
+}
+
+#[tauri::command]
+pub async fn get_pdf_page_links(
+    state: State<'_, AppState>,
+    document_id: String,
+    page_index: i32,
+) -> CmdResult<Vec<PdfPageLink>> {
+    db_work(state, move |db| {
+        let doc = document(db, &document_id)?;
+        extract_pdf_page_links(Path::new(&doc.file_path), page_index).map_err(map_err)
     }).await
 }
 

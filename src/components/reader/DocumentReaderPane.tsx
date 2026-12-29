@@ -1431,12 +1431,12 @@ function ReaderSession(props:Props){
       onDeleteExcerpt={removeExcerpt}
       onOpenCard={openLinkedCard}
       onRatio={(_,w)=>{if(p===page)setPaperWidth(w);}} activeExcerpt={active} onPick={pickExisting} onDraft={acceptDraft} onTextbox={value=>{if(canOpenEditor())setTextbox(value);}} onInk={saveInk} onErase={erase}
-      onNote={openNote} onError={report} imageUrl={doc.format==="image"?source:undefined}
+      onNote={openNote} onNavigatePage={target=>go(target,true,true,"sheet")} onError={report} imageUrl={doc.format==="image"?source:undefined}
       focus={focus?.page===p?focus:undefined} activePage={p===page||priority} continuous={continuous}
       onExpand={id=>folds.preview(id,false)}>
       {(doc.format==="markdown"||doc.format==="epub") && <ReaderArticle documentId={doc.id} smartCrop={doc.format==="epub"&&doc.smartCropEnabled} source={doc.format==="markdown"?source:epub?.chapters[p]?.html||epub?.chapters[p]?.plainText||""}
         markdown={doc.format==="markdown"} plainText={doc.format==="markdown"&&/\.txt$/i.test(doc.filePath)} zoom={zoom} fontSize={textSize*zoom} lineHeight={leading}
-        family={family} margin={margin} paragraphSpacing={paragraphSpacing} justified={justified} chapters={epub?.chapters} index={p} onNavigate={(to,id)=>{
+        family={family} margin={margin} paragraphSpacing={paragraphSpacing} justified={justified} linksInteractive={!spacePan&&(toolMode==="selectText"||toolMode==="hand")} chapters={epub?.chapters} index={p} onError={report} onNavigate={(to,id)=>{
           if(to===p && id && doc.format==="markdown"){jumpToHeading(id);return;}
           go(to,true,true,"sheet",id);
         }}/>}

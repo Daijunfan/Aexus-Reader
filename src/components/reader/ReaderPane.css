@@ -35,7 +35,11 @@
 .ar-reader-page:not(.ar-tool-selectText),.ar-reader-page:not(.ar-tool-selectText) .ar-reader-article{user-select:none;-webkit-user-select:none;touch-action:none}
 .ar-tool-selectText,.ar-reader-article,.ar-pdf-text {user-select:text;-webkit-user-select:text}
 .ar-tool-pen,.ar-tool-highlighter,.ar-tool-rectExcerpt,.ar-tool-lassoExcerpt,.ar-tool-ocrBox,.ar-tool-eraser{cursor:crosshair}
-.ar-pdf-text,.ar-ink,.ar-ink-textboxes {position:absolute;inset:0;width:100%;height:100%}
+.ar-pdf-text,.ar-pdf-links,.ar-ink,.ar-ink-textboxes {position:absolute;inset:0;width:100%;height:100%}
+.ar-pdf-links {pointer-events:none}
+.ar-pdf-link {position:absolute;border-radius:3px;cursor:pointer;transition:background-color 120ms ease}
+.ar-pdf-link:hover,.ar-pdf-link.is-hovered {background:color-mix(in srgb,var(--accent) 14%, transparent);box-shadow:inset 0 -1.5px 0 color-mix(in srgb,var(--accent) 72%, transparent)}
+.ar-pdf-text.ar-pdf-link-hover,.ar-pdf-text.ar-pdf-link-hover span {cursor:pointer}
 .ar-ink-textboxes {pointer-events:none;overflow:hidden}
 .ar-ink-textbox {position:absolute;overflow:hidden;font-size:13px;line-height:1.4;white-space:pre-wrap;word-break:break-word;padding:2px 4px;box-sizing:border-box}
 .ar-pdf-text span {position:absolute;color:transparent;white-space:pre;font-family:sans-serif;font-weight:normal;line-height:1;transform-origin:top left;cursor:text;}
@@ -68,7 +72,10 @@
 .ar-reader-article table{display:block;width:fit-content;overflow-x:auto}
 .ar-reader-article blockquote{margin-inline:0;padding-inline-start:1em;border-left:calc(3px * var(--ar-zoom,1)) solid var(--accent)}
 .ar-reader-article :is(td,th){white-space:normal;border:1px solid var(--divider);padding:.3em}
-.ar-reader-article a{color:var(--accent);text-decoration:underline}
+.ar-reader-article a{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.ar-reader-article a[href]{cursor:pointer}
+.ar-reader-article a[href]:hover{opacity:.82}
+.ar-reader-page:not(.ar-tool-selectText):not(.ar-tool-hand) .ar-reader-article a{pointer-events:none;cursor:inherit}
 .ar-reader-footer {
   --rail-badge: rgb(110 114 122 / 95%);
   --rail-badge-hover: rgb(95 99 107 / 98%);

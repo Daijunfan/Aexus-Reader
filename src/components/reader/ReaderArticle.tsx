@@ -5,6 +5,7 @@ import { marked } from "marked";
 import { appendProtectedMathNodes, protectMarkdownMath, restoreProtectedMathRaw, type ProtectedMarkdownMath } from "./markdownMath";
 import { acquireEpubAssetUrl } from "../../api/epubAssetCache";
 import { useAexusStore } from "../../store/useAexusStore";
+import { openSafeExternalUrl, parseSafeDocumentExternalUrl } from "../../utils/externalUrl";
 import { alignEpubBaselines, epubFaces, epubLineHeight } from "./epubTextMetrics";
 import type { ParsedEpub } from "../../types/aexus";
 
@@ -28,7 +29,7 @@ export function markdownVisibleText(source: string, plainText = false): string {
 }
 
 const allowed = new Set("p div span article section header footer main aside blockquote h1 h2 h3 h4 h5 h6 br hr strong b em i s del ins sup sub small u pre code ol ul li dl dt dd table thead tbody tfoot tr th td caption figure figcaption img a ruby rt kbd mark".split(" "));
-function articleHTML(source: string, markdown: boolean) {
+export function articleHTML(source: string, markdown: boolean) {
   let protectedMath: ProtectedMarkdownMath | undefined;
   let html: string;
   if (markdown) {
@@ -61,7 +62,19 @@ function articleHTML(source: string, markdown: boolean) {
         out.setAttribute("alt",restoreProtectedMathRaw(from.getAttribute("alt")||"",protectedMath));
       }
       if(tag==="a"&&!markdown){const chapter=from.getAttribute("data-aexus-chapter");if(chapter&&/^\d+$/.test(chapter)){out.dataset.readerChapter=chapter;const fragment=from.getAttribute("data-aexus-fragment");if(fragment)out.dataset.readerFragment=fragment;}}
-      if(tag==="a"){const href=from.getAttribute("href");if(href && !/^[a-z][a-z0-9+.-]*:|^\/\//i.test(href)){out.setAttribute("href","#");out.dataset.readerHref=href;}}
+      if(tag==="a"){
+        const href=from.getAttribute("href");
+        const externalUrl=href?parseSafeDocumentExternalUrl(href):null;
+        if(externalUrl){
+          out.setAttribute("href",externalUrl);
+          out.dataset.externalHref=externalUrl;
+          out.setAttribute("title",externalUrl);
+          out.setAttribute("rel","noopener noreferrer");
+        } else if(href && !/^[a-z][a-z0-9+.-]*:|^\/\//i.test(href)){
+          out.setAttribute("href","#");
+          out.dataset.readerHref=href;
+        }
+      }
       for(const attr of ["rowspan","colspan","start"])if(/^\d{1,3}$/.test(from.getAttribute(attr)||""))out.setAttribute(attr,from.getAttribute(attr)!);
       to.appendChild(out);
     }
@@ -95,7 +108,7 @@ function anchorID(fragment?:string){
   if(!fragment)return undefined;
   try{return decodeURIComponent(fragment);}catch{return fragment;}
 }
-export function ReaderArticle({source,markdown,documentId,plainText=false,smartCrop=false,zoom=1,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,chapters,index,onNavigate}:{source:string;markdown:boolean;documentId?:string;plainText?:boolean;smartCrop?:boolean;zoom?:number;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void}){
+export function ReaderArticle({source,markdown,documentId,plainText=false,smartCrop=false,zoom=1,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,linksInteractive=true,chapters,index,onNavigate,onError}:{source:string;markdown:boolean;documentId?:string;plainText?:boolean;smartCrop?:boolean;zoom?:number;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;linksInteractive?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void;onError?:(error:unknown)=>void}){
   const article=useRef<HTMLElement>(null);
   const html=useMemo(()=>plainText?"":articleHTML(source,markdown),[source,markdown,plainText]);
   const markup=useMemo(()=>({__html:html}),[html]);
@@ -203,8 +216,18 @@ export function ReaderArticle({source,markdown,documentId,plainText=false,smartC
   },[html,zoom]);
   if(plainText)return <article ref={article} className="ar-reader-article" style={{...style,whiteSpace:"pre-wrap",textAlign:"start",tabSize:4}}>{source}</article>;
   return <article ref={article} className={"ar-reader-article"+(markdown?"":" ar-epub-article")} style={style} onClick={e=>{
-    const link=(e.target as Element).closest<HTMLElement>("[data-reader-href]");
-    if(!link)return;e.preventDefault();
+    const anchorEl=(e.target as Element).closest<HTMLElement>("a");
+    if(!anchorEl)return;
+    e.preventDefault();
+    if(!linksInteractive)return;
+    if(window.getSelection()?.toString().trim())return;
+    if(anchorEl.dataset.externalHref){
+      e.stopPropagation();
+      void openSafeExternalUrl(anchorEl.dataset.externalHref).catch(err=>onError?.(err));
+      return;
+    }
+    if(!anchorEl.dataset.readerHref)return;
+    const link=anchorEl;
     const target=link.dataset.readerChapter;if(target!==undefined&&chapters){const section=Number(target);if(Number.isSafeInteger(section)&&section>=0&&section<chapters.length)onNavigate(section,anchorID(link.dataset.readerFragment));return;}
     const href=link.dataset.readerHref!,separator=href.indexOf("#");
     const path=separator<0?href:href.slice(0,separator),anchor=separator<0?undefined:anchorID(href.slice(separator+1));

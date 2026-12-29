@@ -111,6 +111,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::reader::get_pdf_pages_text_batch,
             commands::reader::get_epub_asset_bytes,
             commands::reader::get_pdf_text_spans,
+            commands::reader::get_pdf_page_links,
             commands::reader::get_document_search_index,
             commands::reader::get_effective_toc,
             commands::reader::insert_toc_item,

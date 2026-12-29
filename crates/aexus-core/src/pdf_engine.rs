@@ -1,5 +1,6 @@
 mod annotated_export;
 mod line_bounds;
+mod links;
 mod render_cache;
 mod organizer;
 pub(crate) use organizer::organizer_media_rects;
@@ -16,6 +17,8 @@ mod work;
 pub(crate) use work::PdfExportWork;
 pub(crate) use source_toc::source_pdf_toc;
 use worker::with_pdfium;
+pub use links::{extract_pdf_page_links, PdfPageLink};
+pub(crate) use links::safe_external_url;
 pub use selection::pdfium_selection_lines;
 pub(crate) use annotated_export::{write_quickstart,write_reading_blocks,write_reading_pdf,ReadingBlock,ReadingRun};
 pub(crate) use annotated_export::export_document_pdf_with_work;
