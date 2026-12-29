@@ -7,6 +7,7 @@ import { externalTopicUrl, openTopicExternalLink } from "./topicExternalLink";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { AxSelect, type AxSelectOption } from "../common/AxSelect";
 import type { TaskInfo, Topic, Workbook } from "../../types/aexus";
 import { entries } from "./workbookEditing";
 import { canonical, decodeFile, Glyph, imageURL, markerGroups, markerLabel, NotesPreview, toggleMarker } from "./TopicDetailPanel";
@@ -356,15 +357,27 @@ function DetailsSession(props: TopicDetailsSheetProps) {
             <small>{t("请输入网址、文件路径、电子邮箱，或当前工作簿中的已有主题。", "Enter a URL, file path, email address or an existing topic in this workbook.")}</small>}
         </section>
         <section className="tds-card tds-padded"><h3>{t("链接到其他主题", "Link to another topic")}</h3>
-          <select aria-label={t("链接到其他主题", "Link to another topic")} value={linkID ?? ""} onChange={event => {
-            const target = event.currentTarget.value;
-            if (target) setLink("xmind:#" + target);
-            else if (/^xmind:/i.test(topic.link ?? "")) setLink("");
-          }}><option value="">{t("无", "None")}</option>
-            {linkID && !followable && <option value={linkID} disabled>{t("不可用的主题", "Unavailable topic")}</option>}
-            {groups.map(group => <optgroup key={group.sheet.id} label={group.sheet.title}>
-              {group.topics.filter(item => item.id !== props.source.topicID).map(item => <option key={item.id} value={item.id}>{item.title || t("未命名主题", "Untitled topic")}</option>)}
-            </optgroup>)}</select>
+          <AxSelect
+            aria-label={t("链接到其他主题", "Link to another topic")}
+            value={linkID ?? ""}
+            options={[
+              { value: "", label: t("无", "None") },
+              ...(linkID && !followable ? [{ value: linkID, label: t("不可用的主题", "Unavailable topic"), disabled: true }] : []),
+              ...groups.flatMap(group =>
+                group.topics
+                  .filter(item => item.id !== props.source.topicID)
+                  .map<AxSelectOption>(item => ({
+                    value: item.id,
+                    label: item.title || t("未命名主题", "Untitled topic"),
+                    group: group.sheet.title,
+                  })),
+              ),
+            ]}
+            onChange={target => {
+              if (target) setLink("xmind:#" + target);
+              else if (/^xmind:/i.test(topic.link ?? "")) setLink("");
+            }}
+          />
           <label className="tds-toggle"><input type="checkbox" checked={draft.backlink} disabled={!followable}
             onChange={event => { const backlink = event.currentTarget.checked; stage(value => ({ ...value, backlink })); }}/>{t("添加返回此主题的链接", "Add a link back to this topic")}</label>
           <small>{t("这会替换目标主题已有的链接。", "This replaces any existing link on the destination topic.")}</small>

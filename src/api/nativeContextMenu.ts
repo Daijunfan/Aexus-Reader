@@ -17,11 +17,6 @@ export type NativeMenuSpec =
     }
   | { kind: "separator" };
 
-export function warmNativeContextMenuSupport(): Promise<boolean> {
-  return Promise.resolve(isAppContextMenuReady());
-}
-
-// Unified in-app themed context menu across macOS, Windows, and Linux — zero OS-native NSMenu/Win32 popups.
 export function canUseNativeContextMenu(): boolean {
   return isAppContextMenuReady();
 }

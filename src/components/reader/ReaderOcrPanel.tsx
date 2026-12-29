@@ -1,10 +1,24 @@
 import { useEffect, useRef } from "react";
 import { RotateCw, ScanText, Square, X } from "lucide-react";
 import { useText } from "../../store/i18n";
-import { useReaderPopover } from "../common/useReaderPopover";
+import type { OcrLanguageOption } from "../../types/ocr";
 import { OCR_LANGUAGE_PRESETS } from "./ocrTextCleanup";
 import type { useReaderOcr } from "./useReaderOcr";
 import "./ReaderOcrPanel.css";
+
+function missingPresetTags(
+  presetTags: readonly string[],
+  installed: readonly OcrLanguageOption[],
+): string[] {
+  if (presetTags.length === 0 || installed.length === 0) return [];
+  const normalized = installed.map((item) => item.tag.toLowerCase());
+  return presetTags.filter((tag) => {
+    const lower = tag.toLowerCase();
+    return !normalized.some(
+      (inst) => inst === lower || inst.startsWith(`${lower}-`) || lower.startsWith(`${inst}-`),
+    );
+  });
+}
 
 export interface ReaderOcrPanelProps {
   ocr: ReturnType<typeof useReaderOcr>;
@@ -21,8 +35,6 @@ export function ReaderOcrPanel({ ocr, page, onClose }: ReaderOcrPanelProps) {
   const rootRef = useRef<HTMLElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
-
-  useReaderPopover(true, onClose);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -100,19 +112,42 @@ export function ReaderOcrPanel({ ocr, page, onClose }: ReaderOcrPanelProps) {
           aria-label={t("识别语言", "Recognition languages")}
           data-control-id="reader.ocr.language"
         >
-          {OCR_LANGUAGE_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className="ar-ocr-chip"
-              data-ocr-lang={preset.id}
-              aria-pressed={ocr.selectedLanguage === preset.id}
-              onClick={() => ocr.setLanguagePreset(preset.id)}
-            >
-              {t(preset.labelZh, preset.labelEn)}
-            </button>
-          ))}
+          {OCR_LANGUAGE_PRESETS.map((preset) => {
+            const missing = missingPresetTags(preset.tags, ocr.languages);
+            const missingTitle = missing.length > 0
+              ? t(
+                  `系统未检测到离线 OCR 语言包（${missing.join(", ")}），识别时将回退系统默认语言`,
+                  `Offline OCR language pack not detected (${missing.join(", ")}); will fall back to system default`,
+                )
+              : undefined;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className="ar-ocr-chip"
+                data-ocr-lang={preset.id}
+                data-missing-lang={missing.length > 0 ? "true" : undefined}
+                title={missingTitle}
+                aria-pressed={ocr.selectedLanguage === preset.id}
+                onClick={() => ocr.setLanguagePreset(preset.id)}
+              >
+                {t(preset.labelZh, preset.labelEn)}
+              </button>
+            );
+          })}
         </div>
+        {(() => {
+          const activePreset = OCR_LANGUAGE_PRESETS.find((item) => item.id === ocr.selectedLanguage);
+          const missing = activePreset ? missingPresetTags(activePreset.tags, ocr.languages) : [];
+          return missing.length > 0 ? (
+            <p className="ar-ocr-lang-hint" role="note">
+              {t(
+                `系统未检测到 ${missing.join(" / ")} 语言包，识别时将自动回退默认语言。`,
+                `Language pack (${missing.join(" / ")}) not detected on this system; recognition will fall back to default languages.`,
+              )}
+            </p>
+          ) : null;
+        })()}
       </div>
 
       <div className="ar-ocr-section">

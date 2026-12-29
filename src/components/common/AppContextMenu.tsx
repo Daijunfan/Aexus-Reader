@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronRight } from "lucide-react";
 import type { NativeMenuSpec } from "../../api/nativeContextMenu";
+import { topLayerPortalHost } from "./AxSelect";
 
 interface MenuRequest {
   items: NativeMenuSpec[];
@@ -133,10 +134,12 @@ export function AppContextMenuHost() {
   const [pos, setPos] = useState({ left: VIEWPORT_PAD, top: VIEWPORT_PAD });
   const [openSub, setOpenSub] = useState<{ index: number; rect: DOMRect } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     ensurePointerTracking();
     activeListener = next => {
+      if (next) previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setOpenSub(null);
       setRequest(next);
     };
@@ -154,7 +157,12 @@ export function AppContextMenuHost() {
     currentRequest = null;
     setOpenSub(null);
     setRequest(null);
+    const prev = previousFocusRef.current;
+    previousFocusRef.current = null;
     pending?.resolve({ handled: true, selectedId });
+    if (selectedId === null && prev?.isConnected) {
+      requestAnimationFrame(() => prev.focus({ preventScroll: true }));
+    }
   };
 
   useLayoutEffect(() => {
@@ -274,6 +282,6 @@ export function AppContextMenuHost() {
         />
       ) : null}
     </div>,
-    document.body,
+    topLayerPortalHost(),
   );
 }

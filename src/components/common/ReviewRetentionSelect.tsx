@@ -1,4 +1,5 @@
 import { useText } from "../../store/i18n";
+import { AxSelect } from "./AxSelect";
 
 interface Props {
   variant?: "select" | "buttons";
@@ -17,8 +18,7 @@ export function ReviewRetentionSelect({ value, disabled, onChange, variant = "se
     style: "percent", maximumFractionDigits: 6,
   });
   if(variant==="buttons") return <div role="group" aria-label={t("目标记忆保持率","Desired retention")}>{values.map(item=><button type="button" key={item} aria-pressed={item===current} disabled={disabled} onClick={()=>onChange(String(item))}>{formatter.format(item)}</button>)}</div>;
-  return <select aria-label={t("目标记忆保持率", "Desired retention")} value={String(current)} disabled={disabled}
-    onChange={event => onChange(event.target.value)}>
-    {values.map(probability => <option key={probability} value={String(probability)}>{formatter.format(probability)}</option>)}
-  </select>;
+  return <AxSelect aria-label={t("目标记忆保持率", "Desired retention")} value={String(current)} disabled={disabled}
+    options={values.map(probability => ({ value: String(probability), label: formatter.format(probability) }))}
+    onChange={onChange} />;
 }

@@ -10,6 +10,7 @@ import { useAexusFields } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
 import { HIGHLIGHT_PALETTE, type SplitOrientation, type StudySet } from "../../types/aexus";
 import { THEME_OPTIONS } from "../../types/themePresets";
+import { AxSelect } from "./AxSelect";
 import { CommonDialog } from "./CommonDialog";
 import { GLOBAL_EXCERPT_INSERTION_MODE_KEY, resolveGlobalInsertionMode } from "../study/excerptInsertionModes";
 import { ExcerptInsertionModeControl } from "../study/ExcerptInsertionModeControl";
@@ -171,8 +172,8 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
       <div className="ax-read-section"><h3>{t("主题","Theme")}</h3><div className="ax-read-segments" role="group" aria-label={t("主题","Theme")}>
         {THEME_OPTIONS.map(({preset,label,englishLabel})=><button type="button" disabled={busy} key={preset} aria-pressed={theme===preset} onClick={()=>run(async()=>{const ok=await setTheme(preset);if(ok===false)throw new Error(t("主题保存失败","Could not save theme"));})}>{t(label,englishLabel)}</button>)}</div></div>
       {reflowable&&<div className="ax-read-section ax-type-settings">
-        <label className="ax-read-inline"><strong>{t("字体","Font")}</strong><select aria-label={t("排版字体","Typography font")} disabled={busy}
-          value={setting("reader.epub-font","system")} onChange={e=>save("reader.epub-font",e.currentTarget.value)}>{fonts.map(([key,zh,en])=><option key={key} value={key}>{t(zh,en)}</option>)}</select></label>
+        <label className="ax-read-inline"><strong>{t("字体","Font")}</strong><AxSelect aria-label={t("排版字体","Typography font")} disabled={busy}
+          value={setting("reader.epub-font","system")} options={fonts.map(([key,zh,en])=>({value:key,label:t(zh,en)}))} onChange={v=>save("reader.epub-font",v)}/></label>
         {metric("reader.epub-font-size","字号","Type size",10,40,1,0)}{metric("reader.epub-line-spacing","行距","Line spacing",1,2.4,.05,2)}</div>}
       <button type="button" data-ax-control="appearance-more" aria-expanded={expanded} aria-controls="ax-reading-more" className="ax-read-more"
         onClick={()=>setExpanded(v=>!v)}>{expanded?t("收起设置","Fewer settings"):t("更多设置","More settings")}<ChevronDown size={11}/></button>

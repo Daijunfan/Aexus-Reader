@@ -15,7 +15,10 @@ pub use types::{
 };
 
 use self::types::{EntryKind, LAYOUT_GROUP};
-use super::{excerpt_capture, history, read_workbook, rows::write_recorded_workbook, AexusDatabase};
+use super::{
+    excerpt_capture, excerpt_merge, excerpt_ops, history, read_workbook,
+    rows::write_recorded_workbook, AexusDatabase,
+};
 use crate::{excerpt::ExcerptPlacement, models::Excerpt};
 use aexus_mind::Workbook;
 use anyhow::{Context, Result};
@@ -176,6 +179,102 @@ impl AexusDatabase {
         self.record_excerpt(scope, expected_revision, history_group_id, placement, |conn| {
             excerpt_capture::load_for_attachment(conn, id, expected_updated_at)
         })
+    }
+
+    pub fn update_excerpt_recorded(
+        &self,
+        scope: &StudyHistoryScope,
+        expected_revision: i64,
+        history_group_id: &str,
+        excerpt: &Excerpt,
+        expected: Option<&Excerpt>,
+    ) -> StudyHistoryResult<RecordedExcerptCommit> {
+        self.with_transaction(|conn| {
+            let study = store::study(conn, scope)?;
+            let (revision, mut book) = current_workbook(conn, &study, Some(expected_revision))?;
+            anyhow::ensure!(!history_group_id.trim().is_empty(), StudyHistoryError::InvalidEdit {
+                message: "缺少图编辑历史分组".into(),
+            });
+            anyhow::ensure!(excerpt.study_set_id == study, StudyHistoryError::ScopeMismatch);
+            conn.execute_batch("SAVEPOINT excerpt_edit_guard")?;
+            let group = json!(["workbook", history_group_id]).to_string();
+            let mut saved_excerpt = None;
+            let receipt = record(conn, scope, &study, &group, None, || {
+                let saved = excerpt_ops::edit_with_book(
+                    conn,
+                    excerpt,
+                    expected,
+                    Some(excerpt.updated_at),
+                    Some(&mut book),
+                )?;
+                saved_excerpt = Some(saved);
+                write_recorded_workbook(conn, &study, &book, revision)
+            })?;
+            conn.execute_batch("RELEASE SAVEPOINT excerpt_edit_guard")?;
+            let saved = saved_excerpt.context("摘录编辑未生成记录")?;
+            Ok(RecordedExcerptCommit {
+                linked_topic_id: saved.linked_node_id.clone(),
+                excerpt: saved,
+                commit: Some(receipt),
+            })
+        })
+        .map_err(Into::into)
+    }
+
+    pub fn merge_excerpt_into_topic_recorded(
+        &self,
+        scope: &StudyHistoryScope,
+        expected_revision: i64,
+        history_group_id: &str,
+        excerpt_id: &str,
+        expected_updated_at: f64,
+        target_topic_id: &str,
+    ) -> StudyHistoryResult<RecordedExcerptCommit> {
+        self.with_transaction(|conn| {
+            let study = store::study(conn, scope)?;
+            let (revision, mut book) = current_workbook(conn, &study, Some(expected_revision))?;
+            anyhow::ensure!(!history_group_id.trim().is_empty(), StudyHistoryError::InvalidEdit {
+                message: "缺少图编辑历史分组".into(),
+            });
+            let owner: Option<String> = conn
+                .query_row(
+                    "SELECT study_set_id FROM excerpts WHERE id=?1",
+                    [excerpt_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(owner) = owner {
+                anyhow::ensure!(owner == study, StudyHistoryError::ScopeMismatch);
+            }
+            conn.execute_batch("SAVEPOINT excerpt_merge_guard")?;
+            let group = json!(["workbook", history_group_id]).to_string();
+            let mut outcome = None;
+            let receipt = record(conn, scope, &study, &group, None, || {
+                let (saved, target_id, next_rev) = excerpt_merge::merge_in_tx(
+                    conn,
+                    &mut book,
+                    excerpt_merge::MergeTxRequest {
+                        study_id: &study,
+                        excerpt_id,
+                        expected_updated_at,
+                        target_topic_id,
+                        current_revision: revision,
+                        first_snapshot: None,
+                        recorded: true,
+                    },
+                )?;
+                outcome = Some((saved, target_id));
+                Ok(next_rev)
+            })?;
+            conn.execute_batch("RELEASE SAVEPOINT excerpt_merge_guard")?;
+            let (saved, target_id) = outcome.context("摘录合并未生成记录")?;
+            Ok(RecordedExcerptCommit {
+                linked_topic_id: saved.linked_node_id.clone().or(Some(target_id)),
+                excerpt: saved,
+                commit: Some(receipt),
+            })
+        })
+        .map_err(Into::into)
     }
 
     fn record_excerpt(

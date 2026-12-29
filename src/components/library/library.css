@@ -339,28 +339,19 @@
 }
 .al-alert { max-height:100px; overflow:auto; justify-content:space-between; white-space:pre-wrap; }
 .al-error { color:var(--danger-text); overflow-wrap:anywhere; }
-.al-library .al-dialog { padding:18px; border:1px solid color-mix(in srgb,var(--card-border) 78%,transparent); border-radius:12px; width:min(420px,90vw); max-height:85vh; overflow:auto; color:var(--primary-text); background:var(--card-elevated); background-clip:padding-box; box-shadow:var(--shadow-popover); margin:auto; }
-.al-dialog::backdrop { background:var(--modal-scrim); }
-.al-dialog header { display:flex; align-items:center; justify-content:space-between; }
-.al-dialog h2 { font-size:18px; margin:0 0 8px; }
-.al-dialog form > label,.al-dialog .al-controls label { display:flex; flex-direction:column; gap:5px; }
-.al-dialog form > * { margin-top:12px; }
-.al-dialog fieldset { border:.5px solid var(--divider); border-radius:6px; }
 .al-checklist { max-height:180px; overflow:auto; display:grid; gap:4px; }
 .al-checklist label,.al-options label { display:flex; align-items:center; gap:8px; min-height:24px; }
 .al-library:is([data-library-section="versions"],[data-library-section="backup"]) .al-scroll { padding:0; }
 .al-utility { max-width:1000px; margin:0 auto; }
-.al-utility section { background:var(--card-bg); padding:14px 16px; border:.5px solid var(--divider); border-radius:6px; margin:9px 0; }
+.al-utility section { background:var(--card-bg); padding:14px 16px; border:1px solid var(--card-border); background-clip:padding-box; border-radius:8px; margin:9px 0; }
 .al-utility h3 { margin:3px 0 10px; }
 .al-utility p,.al-info p { color:var(--secondary-text); overflow-wrap:anywhere; }
-.al-controls, .al-dialog footer,.al-utility footer { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-.al-dialog footer,.al-utility footer { justify-content:flex-end; padding-top:12px; }
-.al-utility button,.al-dialog footer button,.al-batch button { padding:5px 11px; background:var(--subtle-surface); }
-.al-dialog .al-controls button { height:28px; padding:0 12px; background:var(--subtle-surface); border:.5px solid var(--card-border); font-weight:500; flex:none; }
+.al-controls,.al-utility footer { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.al-utility footer { justify-content:flex-end; padding-top:12px; }
+.al-utility button,.al-batch button { padding:5px 11px; background:var(--subtle-surface); }
+.al-dialog .al-controls button { height:28px; padding:0 12px; background:var(--subtle-surface); border:1px solid var(--card-border); font-weight:500; flex:none; }
 .al-dialog .al-controls button:hover:not(:disabled) { background:var(--hover-fill); }
-.al-dialog footer button.al-danger-btn { background:var(--danger-btn-bg); color:var(--danger-btn-fg); font-weight:600; }
-.al-dialog footer button.al-danger-btn:hover:not(:disabled) { background:var(--danger-btn-bg); filter:brightness(1.07); }
-.al-dialog :is(input:not([type="checkbox"]),select),.al-utility :is(input:not([type="radio"]),select) { border:.5px solid var(--card-border); border-radius:5px; color:var(--primary-text); background:var(--card-bg); padding:6px 8px; min-width:0; }
+.al-utility input:not([type="radio"]) { border:1px solid var(--card-border); border-radius:5px; color:var(--primary-text); background:var(--card-bg); padding:6px 8px; min-width:0; }
 .al-drop { pointer-events:none; position:absolute; z-index:920; inset:7px; display:grid; place-content:center; border:2px dashed var(--accent); background:color-mix(in srgb,var(--card-elevated) 85%,transparent); color:var(--accent); font-size:18px; font-weight:650; }
 @media (max-width:850px) { .al-library { --library-sidebar-width:210px; } .al-header{margin:0 14px}.al-actions { padding-inline:14px; } }
 @media (max-width:640px) { .al-library { --library-sidebar-width:175px; } .al-find input:enabled{width:55px}.al-actions:has(.al-find[data-expanded="true"]) .al-center-button{display:none}.al-tools{gap:4px} }

@@ -1,7 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, ClipboardList, RotateCw, Settings, Star, Tag, X } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog, open } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
+import { confirmAction } from "../../api/confirmAction";
 import { saveStudyAs } from "../../api/studyExport";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, type LibraryReviewSummary, type LibraryStudyPreview } from "../../api/tauri";
@@ -291,9 +292,7 @@ export function LibraryWorkspace() {
     if (backupConfirmingRef.current) return;
     backupConfirmingRef.current = true;
     const msg = t("本机备份计划有未保存的修改，离开将会放弃这些更改。确定放弃吗？", "You have unsaved backup schedule changes. Leaving will discard them. Discard changes?");
-    const prompt = isTauri()
-      ? confirmDialog(msg, { title: t("放弃未保存的备份计划", "Discard unsaved schedule"), kind: "warning", okLabel: t("放弃", "Discard"), cancelLabel: t("取消", "Cancel") })
-      : Promise.resolve(window.confirm(msg));
+    const prompt = confirmAction({ title: t("放弃未保存的备份计划", "Discard unsaved schedule"), message: msg, kind: "warning", okLabel: t("放弃", "Discard"), cancelLabel: t("取消", "Cancel") });
     void prompt.then(ok => {
       if (ok) {
         discardBackupRef.current?.();

@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronDown, FileText, Palette, Quote, Search, X } from "lucide-react";
+import { FileText, Quote, Search, X } from "lucide-react";
+import { AxSelect } from "../common/AxSelect";
 import { useAexusStore } from "../../store/useAexusStore";
 import { resolveGlobalInsertionMode } from "./excerptInsertionModes";
 import { useText } from "../../store/i18n";
@@ -84,31 +85,36 @@ export function StudyExcerptPicker({ studyID, onChangeMode, model, documents, an
       }}><X size={9} strokeWidth={3} aria-hidden="true"/></button>}
     </div>
     <div className="sep-choices">
-      <div className="sep-choice">
-        <FileText size={11} aria-hidden="true"/>
-        <select aria-label={t("文档", "Document")} value={documentID ?? ""}
-          onChange={event => change({ documentID: event.currentTarget.value || null })}>
-          <option value="">{t("全部文档", "All documents")}</option>
-          {documentID !== null && !titles.has(documentID) &&
-            <option hidden value={documentID}>{t("来源文档不可用", "Source unavailable")}</option>}
-          {documents.map(doc => <option value={doc.id} key={doc.id}>{doc.title}</option>)}
-        </select>
-        <ChevronDown size={9} strokeWidth={2.5} aria-hidden="true"/>
+      <div className="sep-doc-row">
+        <FileText size={12} aria-hidden="true"/>
+        <AxSelect
+          size="sm"
+          className="sep-doc-select"
+          aria-label={t("文档", "Document")}
+          value={documentID ?? ""}
+          options={[
+            { value: "", label: t("全部文档", "All documents") },
+            ...(documentID !== null && !titles.has(documentID)
+              ? [{ value: documentID, label: t("来源文档不可用", "Source unavailable"), disabled: true }]
+              : []),
+            ...documents.map(doc => ({ value: doc.id, label: doc.title })),
+          ]}
+          onChange={value => change({ documentID: value || null })}
+        />
       </div>
-      <div className="sep-choice">
-        {colorIndex === null ? <Palette size={11} aria-hidden="true"/> :
-          <i aria-hidden="true" style={{ backgroundColor: HIGHLIGHT_PALETTE[colorIndex]?.base }}/>}
-        <select aria-label={t("颜色", "Color")} value={colorIndex ?? ""} onChange={event => {
-          const value = event.currentTarget.value;
-          change({ colorIndex: value === "" ? null : Number(value) });
-        }}>
-          <option value="">{t("全部颜色", "All colors")}</option>
-          {colorIndex !== null && !colors.includes(colorIndex) &&
-            <option hidden value={colorIndex}>{colorName(colorIndex)}</option>}
-          {colors.map(index => <option value={index} key={index}>{colorName(index)}</option>)}
-        </select>
-        <ChevronDown size={9} strokeWidth={2.5} aria-hidden="true"/>
-      </div>
+      {(colors.length > 0 || colorIndex !== null) && (
+        <div className="sep-color-bar" role="group" aria-label={t("颜色", "Color")}>
+          <button type="button" className="sep-color-all" aria-pressed={colorIndex === null}
+            onClick={() => change({ colorIndex: null })}>{t("全部", "All")}</button>
+          {(colorIndex !== null && !colors.includes(colorIndex) ? [colorIndex, ...colors] : colors).map(index => (
+            <button key={index} type="button" className="sep-color-dot"
+              aria-label={colorName(index)} title={colorName(index)} aria-pressed={colorIndex === index}
+              onClick={() => change({ colorIndex: colorIndex === index ? null : index })}>
+              <i aria-hidden="true" style={{ backgroundColor: HIGHLIGHT_PALETTE[index]?.base }}/>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
     <ExcerptInsertionModeControl value={insertionMode} disabled={busy} onChange={mode => void run(() => onChangeMode(mode))}/>
     <div className="sep-filter">

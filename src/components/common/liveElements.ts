@@ -1,5 +1,5 @@
 /** Explicit application-owned body portals; imported article content stays excluded. */
-export const localRoots = ".aexus-shell,body > .study-popup[role=dialog],body > .ax-action-menu[role=menu],body > .ar-excerpt-menu[role=menu][data-excerpt-overflow=true]";
+export const localRoots = ".aexus-shell,body > .study-popup[role=dialog],body > .ax-action-menu[role=menu],body > .ax-select-menu[role=listbox],body > .ax-confirm-scrim,body > .ar-excerpt-menu[role=menu][data-excerpt-overflow=true]";
 export const importedContent = "iframe,object,embed,.ar-reader-article,.katex,.gs-formula";
 
 const sessionIDs = new WeakMap<Element, string>();

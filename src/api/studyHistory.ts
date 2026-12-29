@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AttachExcerptInput, CreateExcerptInput, CreateExcerptOutput } from "../types/aexus";
+import type { AttachExcerptInput, CreateExcerptInput, CreateExcerptOutput, Excerpt } from "../types/aexus";
 import type {
   HistoryDirection, RecordedWorkbookCommit, StudyHistoryEdit, StudyHistoryFailure,
   StudyHistoryScope, StudyHistoryToken,
@@ -83,6 +83,17 @@ export const studyHistoryApi = {
     scope: StudyHistoryScope, expectedRevision: number, historyGroupId: string, input: AttachExcerptInput,
   ) => historyInvoke<RecordedExcerptCommit>("attach_excerpt_to_map_recorded", {
     scope, expectedRevision, historyGroupId, ...input,
+  }),
+  updateExcerptRecorded: (
+    scope: StudyHistoryScope, expectedRevision: number, historyGroupId: string, excerpt: Excerpt, expected?: Excerpt | null,
+  ) => historyInvoke<RecordedExcerptCommit>("update_excerpt_recorded", {
+    scope, expectedRevision, historyGroupId, excerpt, expected: expected ?? null,
+  }),
+  mergeExcerptIntoTopicRecorded: (
+    scope: StudyHistoryScope, expectedRevision: number, historyGroupId: string,
+    excerptId: string, expectedUpdatedAt: number, targetTopicId: string,
+  ) => historyInvoke<RecordedExcerptCommit>("merge_excerpt_into_topic_recorded", {
+    scope, expectedRevision, historyGroupId, excerptId, expectedUpdatedAt, targetTopicId,
   }),
   appendStudyTopicCommentRecorded: (
     scope: StudyHistoryScope,

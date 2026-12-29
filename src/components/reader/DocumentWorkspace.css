@@ -72,7 +72,7 @@
 .doc-ws .doc-primary { padding:5px 12px; border:0; border-radius:6px; background:var(--primary-btn-bg); color:var(--primary-btn-fg); }
 .doc-ws .doc-primary:hover:not(:disabled) { background:var(--primary-btn-bg); filter:brightness(1.07); }
 .doc-attach, .doc-picker { color:var(--primary-text); background:var(--card-elevated); border:1px solid var(--card-border); border-radius:12px; margin:auto; box-shadow:var(--shadow-popover); padding:0; max-height:80vh; }
-.doc-attach::backdrop, .doc-picker::backdrop { background:rgb(0 0 0 / 26%); }
+.doc-attach::backdrop, .doc-picker::backdrop { background:var(--modal-scrim); }
 .doc-attach { width:min(456px,90vw); font-size:13px; }
 .doc-attach form { padding:20px; }
 .doc-attach h2, .doc-attach-source { display:flex; align-items:center; gap:7px; }
@@ -103,8 +103,10 @@
 .doc-browser .study-segments button[aria-pressed=true] { background:var(--segmented-thumb); color:var(--primary-text); box-shadow:var(--shadow-card); font-weight:500; }
 .doc-browser-controls { padding:8px; display:grid; gap:6px; }
 .doc-browser-controls label { display:flex; gap:7px; padding:0 7px; align-items:center; }
-.doc-browser-controls input, .doc-browser-controls select { background:transparent; color:inherit; border:0; height:28px; min-width:0; flex:1; font:inherit; }
-.doc-browser-controls option { background:var(--card-bg); color:var(--primary-text); }
+.doc-browser-controls input { background:transparent; color:inherit; border:0; height:28px; min-width:0; flex:1; font:inherit; }
+.doc-browser-folder { display:flex; align-items:center; gap:7px; color:var(--secondary-text); }
+.doc-browser-folder > svg { flex:none; }
+.doc-browser-folder .ax-select { flex:1; min-width:0; }
 .doc-browser-list { min-height:0; overflow:auto; flex:1; }
 .doc-browser-list > button:hover, .doc-attach-results > button:hover { background:var(--hover-fill); }
 .doc-browser-list .doc-cover-icon { width:24px; height:32px; }
@@ -125,8 +127,10 @@
 .doc-picker footer { margin-top:10px; padding:10px 0 0; }
 .doc-picker footer button { width:100%; height:30px; padding:0 8px; gap:7px; border:0; background:transparent; color:var(--accent); font-weight:500; }
 .doc-picker footer button:hover { background:var(--hover-fill); }
-.doc-ws-open-tabs { position:relative; width:30px; height:28px; flex:none; color:var(--secondary-text); display:grid; place-items:center; }
-.doc-ws-open-tabs select { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer; }
+.doc-ws-open-tabs { position:relative; width:30px; height:28px; flex:none; color:var(--secondary-text); display:grid; place-items:center; border-radius:5px; }
+.doc-ws-open-tabs:hover { color:var(--primary-text); background:var(--hover-fill); }
+.doc-ws-open-tabs .doc-ws-open-tabs-select { position:absolute; inset:0; width:100%; height:100%; }
+.doc-ws-open-tabs .doc-ws-open-tabs-select > button.ax-select-trigger { width:100%; height:100%; padding:0; opacity:0; border:0; background:transparent; }
 .doc-ws-open-tabs:focus-within { outline:2px solid var(--accent); border-radius:4px; }
 .doc-missing { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; font-size:13px; text-align:center; }
 @media (max-width:700px) {

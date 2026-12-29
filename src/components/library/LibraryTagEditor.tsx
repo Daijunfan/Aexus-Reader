@@ -68,12 +68,12 @@ export function LibraryTagEditor({ entries, signature, close, completed }: Props
     finally { setBusy(false); }
   }
   const ready = valid && catalog !== null;
-  return <LibraryDialog title={t("编辑分类","Edit categories")} close={close} locked={busy}>
+  return <LibraryDialog title={t("编辑标签","Edit tags")} close={close} locked={busy}>
     <form data-library-sheet={signature} data-library-sheet-ready={ready} onSubmit={submit}>
-      {ids.length > 1 && <><p>{ids.length} {t("个项目","items")}</p><p>{t("勾选或取消分类。横线表示仅部分项目属于该分类。","Check or clear a category. A dash means only some selected items belong to it.")}</p></>}
-      <fieldset disabled={!ready || busy} data-control-id="library.categoryEditor.categories"><legend>{t("分类","Categories")}</legend>
-        {catalog === null && !error && <p role="status">{t("正在读取分类…","Loading categories…")}</p>}
-        {ready && names.length === 0 && <p>{t("暂无分类，可在下方新建。","No categories yet. Add one below.")}</p>}
+      {ids.length > 1 && <><p>{ids.length} {t("个项目","items")}</p><p>{t("勾选或取消标签。横线表示仅部分项目包含该标签。","Check or clear a tag. A dash means only some selected items have it.")}</p></>}
+      <fieldset disabled={!ready || busy} data-control-id="library.categoryEditor.categories"><legend>{t("标签","Tags")}</legend>
+        {catalog === null && !error && <p role="status">{t("正在读取标签…","Loading tags…")}</p>}
+        {ready && names.length === 0 && <p>{t("暂无标签，可在下方新建。","No tags yet. Add one below.")}</p>}
         <div className="al-checklist">{names.map(name=>{
           const value=membership(name);
           return <label key={name}><input type="checkbox" data-control-id={"library.categoryEditor.category."+name} checked={value===true}
@@ -81,7 +81,7 @@ export function LibraryTagEditor({ entries, signature, close, completed }: Props
             {value==="mixed" && <small>{t("部分项目","Some items")}</small>}</label>;
         })}</div>
       </fieldset>
-      <div className="al-controls"><input data-control-id="library.categoryEditor.newCategory" aria-label={t("新分类","New category")} value={input}
+      <div className="al-controls"><input data-control-id="library.categoryEditor.newCategory" aria-label={t("新标签","New tag")} placeholder={t("输入新标签…","Add new tag…")} value={input}
         autoFocus disabled={!ready || busy} onChange={event=>setInput(event.target.value)} onKeyDown={event=>{
           if (event.key !== "Enter") return;
           event.preventDefault();

@@ -1,0 +1,109 @@
+.ax-confirm-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--modal-scrim);
+}
+
+.ax-confirm-dialog {
+  width: min(380px, calc(100vw - 32px));
+  padding: 16px 18px 14px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: var(--card-elevated);
+  background-clip: padding-box;
+  color: var(--primary-text);
+  box-shadow: var(--shadow-popover, 0 12px 32px rgb(0 0 0 / 24%));
+  outline: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ax-confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ax-confirm-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--primary-text);
+}
+
+.ax-confirm-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--selection-fill);
+  color: var(--accent);
+}
+
+.ax-confirm-icon.is-danger {
+  background: color-mix(in srgb, var(--danger-btn-bg, #C8322B) 14%, transparent);
+  color: var(--danger-text, #C8322B);
+}
+
+.ax-confirm-body {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--secondary-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ax-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.ax-confirm-actions > button {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ax-confirm-cancel {
+  border: 1px solid var(--card-border);
+  background: var(--subtle-surface);
+  color: var(--primary-text);
+}
+
+.ax-confirm-cancel:hover {
+  background: var(--hover-fill);
+}
+
+.ax-confirm-ok {
+  border: 1px solid transparent;
+  background: var(--primary-btn-bg, #2563EB);
+  color: var(--primary-btn-fg, #FFFFFF);
+  font-weight: 600;
+}
+
+.ax-confirm-ok.is-danger {
+  background: var(--danger-btn-bg, #C8322B);
+  color: var(--danger-btn-fg, #FFFFFF);
+}
+
+.ax-confirm-ok:hover {
+  filter: brightness(1.07);
+}

@@ -348,25 +348,79 @@ impl AexusDatabase {
     }
 
     pub fn save_extended_note_checked(&self, mut note: PdfExtendedNote) -> Result<PdfExtendedNote> {
-        self.with_transaction(|conn| {
-            let row: Option<(i32,bool,String,String)> = conn.query_row(
-                "SELECT revision,payload_json IS NOT NULL,study_set_id,document_id FROM pdf_extended_notes WHERE id=?1",
-                [&note.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
-            ).optional()?;
-            match row {
-                None if note.revision == 0 => {},
-                Some((rev,true,sid,did)) if rev == note.revision && sid == note.study_set_id && did == note.document_id => {},
+        let expected_revision = note.revision;
+        let (raw_file_path, previous_raw) = self.with_conn(|conn| {
+            let row: Option<(i32, Option<String>, String, String)> = conn
+                .query_row(
+                    "SELECT revision, payload_json, study_set_id, document_id FROM pdf_extended_notes WHERE id=?1",
+                    [&note.id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let previous_raw = match row {
+                None if expected_revision == 0 => None,
+                Some((rev, Some(payload), sid, did))
+                    if rev == expected_revision
+                        && sid == note.study_set_id
+                        && did == note.document_id =>
+                {
+                    Some(payload)
+                }
                 _ => return Err(anyhow!("revision conflict: 扩展笔记已更新或删除，请保留草稿")),
-            }
+            };
+            let file_path = extended_notes::pdf_document_path(conn, &note.document_id)?;
+            Ok((file_path, previous_raw))
+        })?;
+        note.revision = expected_revision.checked_add(1).context("笔记版本超出范围")?;
+        note.updated_at = now_millis();
+        // Run PDFium/lopdf anchor projection outside the global SQLite lock.
+        let pdf_path = raw_file_path
+            .as_deref()
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file());
+        let prepared = extended_notes::prepare_with_inputs(
+            &note,
+            previous_raw.as_deref(),
+            pdf_path.as_deref(),
+        )?;
+        self.with_transaction(|conn| {
+            let row: Option<(i32, Option<String>, String, String)> = conn
+                .query_row(
+                    "SELECT revision, payload_json, study_set_id, document_id FROM pdf_extended_notes WHERE id=?1",
+                    [&note.id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let current_old = match row {
+                None if expected_revision == 0 => None,
+                Some((rev, Some(payload), sid, did))
+                    if rev == expected_revision
+                        && sid == note.study_set_id
+                        && did == note.document_id =>
+                {
+                    Some(payload)
+                }
+                _ => return Err(anyhow!("revision conflict: 扩展笔记已更新或删除，请保留草稿")),
+            };
             if let Some(id) = &note.source_excerpt_id {
-                let occupied: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pdf_extended_notes WHERE id<>?1 AND json_extract(payload_json,'$.sourceExcerptID')=?2)",
-                    params![note.id,id], |r| r.get(0))?;
-                anyhow::ensure!(!occupied,"该摘录已关联其他扩展笔记");
+                let occupied: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pdf_extended_notes WHERE id<>?1 AND json_extract(payload_json,'$.sourceExcerptID')=?2)",
+                    params![note.id, id],
+                    |r| r.get(0),
+                )?;
+                anyhow::ensure!(!occupied, "该摘录已关联其他扩展笔记");
             }
-            note.revision = note.revision.checked_add(1).context("笔记版本超出范围")?;
-            note.updated_at = now_millis();
-            write_note(conn, &note)?;
-            let saved:String=conn.query_row("SELECT payload_json FROM pdf_extended_notes WHERE id=?1",[&note.id],|row|row.get(0))?;
+            let current_file_path = extended_notes::pdf_document_path(conn, &note.document_id)?;
+            if current_file_path == raw_file_path && current_old == previous_raw {
+                super::rows::write_prepared_note(conn, &note, &prepared)?;
+            } else {
+                write_note(conn, &note)?;
+            }
+            let saved: String = conn.query_row(
+                "SELECT payload_json FROM pdf_extended_notes WHERE id=?1",
+                [&note.id],
+                |row| row.get(0),
+            )?;
             Ok(serde_json::from_str(&saved)?)
         })
     }

@@ -16,6 +16,9 @@ mod sources;
 pub use refresh::ReviewQuestionRefresh;
 pub(in crate::db) use cards::{save_generated, split_assignments};
 use cards::{split_ordinal, update_existing};
+pub(in crate::db) use questions::{
+    format_child_outline, non_spoiler_recall_prompt, EMPTY_HEADING_BACK_HINT,
+};
 use questions::*;
 pub(in crate::db) use sources::{NodeSource, Sources};
 

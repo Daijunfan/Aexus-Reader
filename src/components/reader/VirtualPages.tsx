@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { ChevronDown, ChevronUp, CircleMinus, Files } from "lucide-react";
+import { ChevronDown, ChevronUp, CircleMinus, Files, X } from "lucide-react";
 import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
+import { AxSelect } from "../common/AxSelect";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import type { AexusDocument } from "../../types/aexus";
@@ -270,12 +271,25 @@ export function VirtualPages(props:Props) {
         if(e.key==="ArrowUp"||e.key==="ArrowDown"){e.preventDefault();setRows(old=>stepOccurrences(old,selected,e.key==="ArrowUp"?-1:1));}
         if(e.key.toLowerCase()==="r"&&recoverable.length){e.preventDefault();void save(true);}
       }}}>
-    <div className="ar-pop-head"><strong>{heading}</strong></div>
+    <div className="ar-pop-head">
+      <strong>{heading}</strong>
+      <button type="button" className="ar-virtual-close" aria-label={t("关闭","Close")} disabled={saving} onClick={close}><X size={15}/></button>
+    </div>
     {mode==="create"?<input data-control-id="virtualPDF.title" aria-label={t("文档名称","Document title")} value={title} disabled={frozen} onChange={e=>setTitle(e.target.value)}/>:<strong>{target?.title}</strong>}
     <form aria-label={t("来源页范围","Source page range")} onSubmit={e=>{e.preventDefault();add();}}>
-      <select data-control-id="virtualPDF.source" aria-label={t("来源","Source")} disabled={frozen} value={sourceId} onChange={e=>{setSourceId(e.target.value);setStart("1");setEnd("");}}>
-        {!source&&<option value={sourceId}>{t("来源不可用","Source unavailable")}</option>}
-        {pdfs.map(d=><option key={d.id} value={d.id}>{d.title}</option>)}</select>
+      <AxSelect
+        size="sm"
+        className="ar-virtual-source"
+        data-control-id="virtualPDF.source"
+        aria-label={t("来源","Source")}
+        disabled={frozen}
+        value={sourceId}
+        options={[
+          ...(!source ? [{ value: sourceId, label: t("来源不可用","Source unavailable") }] : []),
+          ...pdfs.map(d => ({ value: d.id, label: d.title })),
+        ]}
+        onChange={next => { setSourceId(next); setStart("1"); setEnd(""); }}
+      />
       <input data-control-id="virtualPDF.start" className="ar-virtual-index" type="number" required min={1} max={source?.pageCount??1} value={start} disabled={frozen} aria-label={t("起始页","First page")} onChange={e=>setStart(e.target.value)}/>
       <input data-control-id="virtualPDF.end" className="ar-virtual-index" type="number" min={Number(start)||1} max={source?.pageCount??1} value={end} disabled={frozen} placeholder={t("结束页","End")} aria-label={t("结束页","Last page")} onChange={e=>setEnd(e.target.value)}/>
       <button data-control-id="virtualPDF.add" disabled={frozen||!source}>{t("加入清单","Add to list")}</button>

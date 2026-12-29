@@ -23,14 +23,16 @@
 .tds-sheet::backdrop { background: transparent; }
 .tds-sheet :is(button,input,select,textarea) { font: inherit; color: inherit; }
 .tds-sheet :is(button,input,select,textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.tds-sheet button {
+.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option)) {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   min-width: 56px; min-height: 32px; box-sizing: border-box; padding: 0 12px;
   border: 0; border-radius: 6px; background: var(--tds-fill); cursor: pointer;
   box-shadow: inset 0 0 0 var(--tds-hairline) var(--tds-border);
 }
-.tds-sheet button:hover:not(:disabled) { background: color-mix(in srgb,var(--primary-text) 5.5%,transparent); }
-.tds-sheet button:active:not(:disabled) { opacity: .88; transform: scale(.98); }
+.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option)):hover:where(:not(:disabled)) { background: color-mix(in srgb,var(--primary-text) 5.5%,transparent); }
+.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option)):active:where(:not(:disabled)) { opacity: .88; transform: scale(.98); }
+.tds-sheet .ax-select { width: 100%; }
+.tds-sheet .ax-select > button.ax-select-trigger { min-height: 32px; height: 32px; background: var(--card-bg); }
 .tds-sheet button:disabled,.tds-sheet fieldset:disabled { opacity: .45; }
 .tds-sheet button:disabled { cursor: default; }
 .tds-sheet button[aria-pressed=true] {
@@ -63,11 +65,11 @@
 .tds-tabs button { flex: 1; min-width: 0; height: 32px; min-height: 32px; gap: 6px; padding: 0 4px; font-size: 11px; font-weight: 600; background: transparent; box-shadow: none; color: var(--secondary-text); }
 .tds-tabs button svg { flex-shrink: 0; }
 .tds-tabs button[aria-selected=true],.tds-tabs button[aria-selected=true]:hover:not(:disabled) { background: var(--primary-btn-bg); color: var(--primary-btn-fg); }
-.tds-body { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; margin: 0; padding: 0 20px 16px; border: 0; overflow: auto; }
+.tds-body { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; margin: 0; padding: 0 20px 24px; border: 0; overflow: auto; }
 .tds-body > * { flex-shrink: 0; }
 .tds-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tds-row > h3 { flex: 1; }
-.tds-stack { display: flex; flex-direction: column; gap: 16px; padding: 4px 0; }
+.tds-stack { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 8px; }
 .tds-card { margin: 0; min-width: 0; border: 0; border-radius: 9px; background: var(--card-bg); box-shadow: inset 0 0 0 var(--tds-hairline) var(--tds-separator); }
 .tds-padded { display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 16px; }
 .tds-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -89,24 +91,26 @@
 .tds-note-preview .td-notes-preview { display: block; padding: 0; border: 0; border-radius: 0; background: transparent; overflow: visible; }
 .tds-note-preview .td-notes-preview > :first-child { margin-top: 0; }
 .tds-note-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
-.tds-marker-picker { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; padding: 12px; }
+.tds-marker-picker { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px 12px; padding: 10px 12px; }
 .tds-marker-picker section { min-width: 0; }
-.tds-marker-picker section > div { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
-.tds-marker-picker button { width: 32px; min-width: 32px; padding: 0; background: transparent; box-shadow: none; }
-.tds-marker-picker canvas,.tds-selected-markers canvas { width: 22px; height: 22px; flex-shrink: 0; }
+.tds-marker-picker section > div { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 5px; }
+.tds-marker-picker button { width: 30px; min-width: 30px; min-height: 30px; padding: 0; border: 1px solid transparent; background: transparent; background-clip: padding-box; box-shadow: none; }
+.tds-marker-picker button[aria-pressed=true] { border-color: color-mix(in srgb,var(--accent) 70%,transparent); box-shadow: none; }
+.tds-marker-picker :is(img,canvas),.tds-selected-markers :is(img,canvas) { width: 22px; height: 22px; flex-shrink: 0; display: block; }
 .tds-sheet .tds-custom-row input { width: 208px; }
 .tds-selected-markers { display: flex; gap: 6px; align-items: center; height: 48px; padding: 4px 0; box-sizing: border-box; overflow-x: auto; }
 .tds-selected-markers button { flex-shrink: 0; gap: 6px; }
 .tds-progress { display: flex; align-items: center; gap: 12px; }
 .tds-task-marker { color: var(--accent); }
-.tds-task-marker,.tds-task-marker canvas { width: 18px; height: 18px; flex-shrink: 0; }
+.tds-task-marker,.tds-task-marker :is(img,canvas) { width: 18px; height: 18px; flex-shrink: 0; display: block; }
 .tds-progress-track { flex: 1; height: 6px; border-radius: 3px; background: var(--tds-fill); overflow: hidden; }
 .tds-progress-track i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
 .tds-progress strong { min-width: 44px; text-align: right; font-size: 15px; font-variant-numeric: tabular-nums; }
 .tds-progress-steps { display: flex; gap: 8px; }
 .tds-progress-steps button { flex: 1; }
-.tds-date-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; border-radius: 6px; background: var(--tds-fill); }
-.tds-sheet .tds-date-row input[type=date] { width: 148px; background: transparent; box-shadow: none; padding: 0; }
+.tds-date-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 34px; padding: 3px 12px; border-radius: 6px; background: var(--tds-fill); }
+.tds-date-row .tds-toggle { white-space: nowrap; flex-shrink: 0; }
+.tds-sheet .tds-date-row input[type=date] { width: 152px; min-height: 26px; padding: 2px 6px; border: 1px solid var(--tds-border); border-radius: 5px; background: var(--card-bg); box-shadow: none; }
 .tds-media { display: flex; gap: 12px; padding: 4px 0; }
 .tds-image-card { flex: 0 0 236px; width: 236px; box-sizing: border-box; min-height: 320px; }
 .tds-equation-card { flex: 1; min-height: 320px; box-sizing: border-box; }

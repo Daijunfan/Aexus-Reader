@@ -175,7 +175,8 @@ details.mi-group:not([open]) { padding-block: 8px; }
   border-radius: 999px;
   background: rgba(15, 23, 42, 0.82);
   color: #F8FAFC;
-  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background-clip: padding-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -200,14 +201,11 @@ details.mi-group:not([open]) { padding-block: 8px; }
 }
 .mi-theme-cats {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
   margin-bottom: 8px;
-  padding-bottom: 1px;
 }
-.mi-theme-cats::-webkit-scrollbar { display: none; }
 .mi-panel .mi-theme-cat-pill {
   flex: none;
   height: 22px;
@@ -262,8 +260,7 @@ details.mi-group:not([open]) { padding-block: 8px; }
 .mi-row > .mi-menu-select.mi-menu-wide { width: 132px; }
 .mi-font + .mi-row > .mi-menu-select { width: 112px; }
 .mi-menu-select { display: inline-flex; position: relative; min-width: 0; }
-.mi-panel .mi-menu-select select { width: 100%; appearance: none; padding-inline-end: 24px; }
-.mi-menu-select > svg { position: absolute; inset-inline-end: 8px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--secondary-text); }
+.mi-panel .mi-menu-select > button.ax-select-trigger { height: 26px; background: var(--subtle-surface); border: var(--mm-rule-height, 0.5px) solid var(--card-border); }
 .mi-panel select, .mi-panel input[type=date], .mi-field input, .mi-field textarea, .mi-search {
   background: var(--subtle-surface);
   color: var(--primary-text);

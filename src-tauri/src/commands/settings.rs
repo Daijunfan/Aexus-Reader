@@ -1,7 +1,6 @@
 use super::{db_work, map_err, CmdResult};
 use crate::AppState;
 use aexus_core::preferences::PreferenceCatalog;
-use std::collections::HashMap;
 use tauri::{Manager, State};
 
 #[tauri::command]
@@ -56,11 +55,4 @@ pub async fn set_setting<R: tauri::Runtime>(
         }
     }
     result
-}
-
-#[tauri::command]
-pub async fn list_settings(state: State<'_, AppState>) -> CmdResult<HashMap<String, String>> {
-    db_work(state, move |db| {
-        PreferenceCatalog::values(db).map_err(map_err)
-    }).await
 }

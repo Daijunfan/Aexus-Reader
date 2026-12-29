@@ -2,6 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Check, Network, X } from "lucide-react";
+import { confirmAction } from "../../api/confirmAction";
+import { AxSegmented, AxSelect } from "../common/AxSelect";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import { StudyCardGlyph } from "../study/StudyCardGlyph";
 import { LibraryGlyph } from "../library/LibraryGlyph";
 import { ReaderGlyph } from "../common/ReaderGlyph";
@@ -109,53 +112,16 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const confirmingClose=useRef(false);
   const confirmingAction=useRef(false);
   const cramTurnRef=useRef<string|null>(null);
-  const [pendingConfirm,setPendingConfirm]=useState<{title:string;message:string;okLabel:string;resolve:(ok:boolean)=>void}|null>(null);
-  const confirmDialogRef=useRef<HTMLDivElement>(null);
-  const resolveConfirm=useCallback((ok:boolean)=>{
-    setPendingConfirm(current=>{
-      if(current) current.resolve(ok);
-      return null;
-    });
-  },[]);
-  useLayoutEffect(()=>{
-    if(!pendingConfirm)return;
-    const dialog=confirmDialogRef.current;
-    const previous=document.activeElement instanceof HTMLElement && document.activeElement!==document.body ? document.activeElement : null;
-    dialog?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({preventScroll:true});
-    const trap=(event:KeyboardEvent)=>{
-      if(event.isComposing||event.keyCode===229)return;
-      if(event.key==="Escape"){
-        event.preventDefault();event.stopPropagation();resolveConfirm(false);return;
-      }
-      if(event.key!=="Tab"||!dialog)return;
-      const buttons=Array.from(dialog.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
-      if(!buttons.length)return;
-      event.preventDefault();event.stopPropagation();
-      const idx=buttons.indexOf(document.activeElement as HTMLButtonElement);
-      const next=event.shiftKey ? (idx<=0?buttons.length-1:idx-1) : (idx<0||idx>=buttons.length-1?0:idx+1);
-      buttons[next].focus({preventScroll:true});
-    };
-    document.addEventListener("keydown",trap,true);
-    return ()=>{
-      document.removeEventListener("keydown",trap,true);
-      const target=previous?.isConnected ? previous : reviewRoot.current?.querySelector<HTMLElement>(".rv-panel,.rv-chrome");
-      target?.focus({preventScroll:true});
-    };
-  },[pendingConfirm,resolveConfirm]);
+  const noteIme = useDialogImeGuard(() => { setAddingNote(false); stage.current?.focus({ preventScroll: true }); });
   const setFormDirty=useCallback((dirty:boolean)=>{
     formDirty.current=dirty;
     setHasUnsavedForm(dirty);
     useAexusStore.getState().setReviewUnsaved(dirty);
   },[]);
   useEffect(()=>()=>{useAexusStore.getState().setReviewUnsaved(false);},[]);
-  const confirmPrompt=useCallback((title:string,message:string,okLabel:string,_kind:"warning"|"info"="warning")=>{
-    return new Promise<boolean>(resolve=>{
-      setPendingConfirm(previous=>{
-        if(previous) previous.resolve(false);
-        return {title,message,okLabel,resolve};
-      });
-    });
-  },[]);
+  const confirmPrompt=useCallback((title:string,message:string,okLabel:string,kind:"warning"|"info"="warning")=>{
+    return confirmAction({ title, message, okLabel, cancelLabel: t("取消","Cancel"), kind });
+  },[t]);
   useEffect(()=>{
     const { headlessHost } = useAexusStore.getState();
     if(!isTauri() || headlessHost) return;
@@ -698,7 +664,10 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       if (!["dueStage","cramAllStage","incorrect"].includes(opt.tab) || working || pane || showOmniSearch || showShortcuts || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat) return;
       if (document.querySelector('dialog[open],[aria-modal="true"],[role="menu"]')) return;
       if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-        if (addingNote) setAddingNote(false);
+        if (addingNote) {
+          if (noteIme.isImeActive(e)) return;
+          setAddingNote(false);
+        }
         else if (scratchOpen) setScratchOpen(false);
         else if (contextOpen) setContextOpen(false);
         else if (queueOpen) setQueueOpen(false);
@@ -1012,7 +981,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     if (speechStage && event.detail && event.target instanceof Element && event.target.closest(".rv-tools button,.rv-queue button,.rv-paper button,.rv-scratch-bar button,.rv-primary-reveal,.rv-ratings button"))
       stage.current?.focus({preventScroll:true});
   }} data-review-unsaved={hasUnsavedForm ? "true" : undefined} data-headless={useAexusStore.getState().headlessHost ? "true" : undefined} data-can-undo-rating={!alternative && !cram && undo.length > 0 && !working && !pane && !scratchOpen && !addingNote} data-review-deck-id={studyId??""} data-review-read={stamp} data-review-state={JSON.stringify(actualReview)}>
-    <header className="rv-chrome" tabIndex={-1}><div className="rv-titlebar" data-tauri-drag-region>{alternative?t("复习工作区","Review workspace"):opt.rating!==0&&logsLoading?t("正在读取复习日志…","Loading review history…"):emptyFilter?t("没有符合筛选的卡片","No matching cards"):completed?completedTitleCount:t("复习","Review")+" · "+currentIndex+" / "+sessionTotal}</div>
+    <header className="rv-chrome" tabIndex={-1}><div className="rv-titlebar" data-tauri-drag-region><span>{alternative?t("复习工作区","Review workspace"):opt.rating!==0&&logsLoading?t("正在读取复习日志…","Loading review history…"):emptyFilter?t("没有符合筛选的卡片","No matching cards"):completed?completedTitleCount:(cram?t("演练","Practice"):t("复习","Review"))+" · "+currentIndex+" / "+sessionTotal}</span>{!alternative && cram && <span className="rv-cram-badge" data-review-cram-badge="true">{t("演练模式 · 不计入复习记录","Practice mode · unscored")}</span>}</div>
       <div className="rv-tools" data-tauri-drag-region><div data-tauri-drag-region><button className="rv-back" title={t("返回复习主库","Back to review library")} onClick={leaveToLibrary}><ReviewToolbarGlyph kind="back"/>{t("复习","Review")}</button>
       {alternative?<button onClick={()=>guardUnsaved(()=>{patch({tab:"dueStage"});setPane(null);})}>{t("继续复习","Continue review")}</button>:<button className="rv-queue-trigger" title={t("复习队列","Review queue")} aria-pressed={queueOpen} onClick={() => { if (!queueOpen) setContextOpen(false); setQueueOpen(!queueOpen); }}><ReviewToolbarGlyph kind="queue"/></button>}
       {branch && <button type="button" className="rv-branch" title={branch.title} disabled={working}
@@ -1163,7 +1132,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
             <span className="rv-source-caption">{sourceDocument.title} · p.{reviewSourcePage(card.pageIndex,sourceDocument.pageCount)+1}</span>}</div>
           {!addingNote && <button onClick={()=>setAddingNote(true)}><ReaderGlyph kind="comment" size={13}/>{t("批注","Comment")}</button>}
         </div>}
-        {flipped && addingNote && <form className="rv-add-note" onSubmit={e=>{
+        {flipped && addingNote && <form className="rv-add-note" onCompositionStartCapture={noteIme.onCompositionStart} onCompositionEndCapture={noteIme.onCompositionEnd} onSubmit={e=>{
           e.preventDefault();
           const text = String(new FormData(e.currentTarget).get("text")).trim();
           if (!text) return;
@@ -1180,7 +1149,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       {preview?.error && <div className="rv-error" role="alert">{preview.error}<button onClick={()=>bumpEditRevision(value=>value+1)}>{t("重试","Retry")}</button></div>}</>}</>}</div>
       {!alternative && card && contextOpen && <ReviewSource key={JSON.stringify([dbPath,card.id])} resources={resources} revision={resourceRevision} card={card} perspective={perspective}
         logs={logs} logsLoading={logsLoading} logsError={logsError} onRetryLogs={()=>setLogsRetry(v=>v+1)} back={flipped} preview={()=>chooseContext("document")} onBranch={changeBranch} close={()=>setContextOpen(false)} t={t}/>}
-      {!alternative && !card && contextOpen && all && <aside className="rv-source"><header><strong>{perspectives[perspective]}</strong><button aria-label={t("关闭对照","Close context")} onClick={()=>setContextOpen(false)}>×</button></header><p>{t("选择卡片以查看来源","Select a card to view its source")}</p></aside>}
+      {!alternative && !card && contextOpen && all && <aside className="rv-source"><header><strong>{perspectives[perspective]}</strong><button aria-label={t("关闭对照","Close context")} onClick={()=>setContextOpen(false)}><X size={14}/></button></header><div className="rv-empty"><p>{t("选择卡片以查看来源","Select a card to view its source")}</p></div></aside>}
     </div>
     {pane && <Panel key={pane} surface={pane} anchor={panelAnchor} blocking={hasUnsavedForm} fallbackFocus={()=>reviewRoot.current?.querySelector<HTMLElement>(".rv-chrome")??null} title={pane==="filter"?t("筛选","Filters"):pane==="export"?t("导出脑图、大纲与复习卡片","Export mind maps, outlines and review cards"):names[pane]} t={t} close={closePane}>
       {problem && <p role="alert">{problem}</p>}
@@ -1212,8 +1181,15 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
         {speech.supported && settingRow("speech",names.speech,()=>setPane("speech"))}
       </>}
       {pane==="speech" && speech.supported && <>
-        <label>{t("朗读语言","Speech language")}<select data-review-speech-language value={speechLanguage} disabled={working} onChange={e=>void changeSpeechSetting(languageKey,e.target.value)}>{reviewSpeechLanguages.map(([code,zh,en])=><option key={code} value={code}>{t(zh,en)}</option>)}</select></label>
-        <label>{t("朗读速度","Speech rate")}<select data-review-speech-speed value={speechRate} disabled={working} onChange={e=>void changeSpeechSetting(speedKey,e.target.value)}>{reviewSpeechRates.map(([value,zh,en])=><option key={value} value={value}>{t(zh,en)} · {value}×</option>)}{!reviewSpeechRates.some(([value])=>value===speechRate) && <option value={speechRate}>{speechRate}×</option>}</select></label>
+        <div className="rv-field-group" data-review-speech-language><span>{t("朗读语言","Speech language")}</span>
+          <AxSelect size="sm" aria-label={t("朗读语言","Speech language")} value={speechLanguage} disabled={working}
+            options={reviewSpeechLanguages.map(([code,zh,en])=>({value:code,label:t(zh,en)}))}
+            onChange={val=>void changeSpeechSetting(languageKey,val)}/></div>
+        <div className="rv-field-group" data-review-speech-speed><span>{t("朗读速度","Speech rate")}</span>
+          <AxSegmented aria-label={t("朗读速度","Speech rate")} value={String(speechRate)} disabled={working}
+            options={[...reviewSpeechRates.map(([value,zh,en])=>({value:String(value),label:`${value}×`,title:`${t(zh,en)} · ${value}×`})),
+              ...(reviewSpeechRates.some(([value])=>value===speechRate)?[]:[{value:String(speechRate),label:`${speechRate}×`}])]}
+            onChange={val=>void changeSpeechSetting(speedKey,val)}/></div>
         {pane==="speech" && (speech.phase==="paused"||speech.phase==="speaking") && <button className="rv-row" onClick={speech.pause}>{speech.phase==="paused"?t("继续朗读","Resume reading"):t("暂停朗读","Pause reading")}</button>}
         {pane==="speech" && speech.phase!=="off" && <button className="rv-row" onClick={speech.stop}>{t("停止朗读","Stop reading")}</button>}
       </>}
@@ -1221,15 +1197,5 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       {pane==="export" && <ReviewExportConfiguration initialFormat={exportDefault} initial={deckDialogTarget?.studySetID ?? studyId ?? card?.studySetID ?? null} initialDeck={deckDialogTarget ? deckFilterFromName(deckDialogTarget.deckName) : undefined} t={t} busyChanged={value=>{inFlight.current=value;setWorking(value);}} onClose={()=>{if(!inFlight.current)setPane(null);}}/>}
       {pane==="edit" && (editCard ? <Editor key={editCard.id} card={editCard} t={t} onDirtyChange={setFormDirty} onCancel={closePane} onDelete={deleteCard} onSave={(original,draft)=>saveFields(original,draft,true)}/> : <p>{t("没有选中的卡片","No card selected")}</p>)}
     </Panel>}
-    {pendingConfirm && <div className="rv-shade rv-confirm-shade" onClick={e=>{if(e.target===e.currentTarget)resolveConfirm(false);}}>
-      <div ref={confirmDialogRef} className="rv-panel rv-confirm-dialog" role="alertdialog" aria-modal="true" aria-label={pendingConfirm.title} tabIndex={-1}>
-        <header><strong>{pendingConfirm.title}</strong></header>
-        <p>{pendingConfirm.message}</p>
-        <footer className="rv-confirm-footer">
-          <button type="button" onClick={()=>resolveConfirm(false)}>{t("取消","Cancel")}</button>
-          <button type="button" className="rv-primary" onClick={()=>resolveConfirm(true)}>{pendingConfirm.okLabel}</button>
-        </footer>
-      </div>
-    </div>}
   </main>;
 }

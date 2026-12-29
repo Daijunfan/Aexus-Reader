@@ -184,7 +184,7 @@ export function ReaderPDFFoldEdges(props:Props) {
     resize.observe(port);observeStack();
     const blur=()=>cancel(),hidden=()=>{if(document.hidden)cancel();};
     const escape=(event:KeyboardEvent)=>{
-      if(operation&&event.key==="Escape"&&!event.isComposing){event.preventDefault();event.stopPropagation();cancel();}
+      if(operation&&event.key==="Escape"&&!event.isComposing&&event.keyCode!==229){event.preventDefault();event.stopPropagation();cancel();}
     };
     port.addEventListener("scroll",schedule,{passive:true});
     window.addEventListener("resize",schedule);window.addEventListener("blur",blur);

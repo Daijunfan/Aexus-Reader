@@ -10,9 +10,9 @@ use std::sync::OnceLock;
 pub use layout::sort_and_join_ocr_lines;
 pub use preprocess::{
     adaptive_page_ocr_scale, adaptive_region_ocr_scale, prepare_page_image_for_ocr,
-    prepare_region_image,
+    prepare_region_image, save_ocr_png_fast,
 };
-pub use worker::OcrSession;
+pub use worker::{OcrCancelHandle, OcrSession};
 
 fn default_join_paragraphs() -> bool {
     true

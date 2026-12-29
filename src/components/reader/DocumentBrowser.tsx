@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BookOpen, Check, FileText, FolderOpen, Image, Play, Search, Upload, X } from "lucide-react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import { confirmAction } from "../../api/confirmAction";
 import { api } from "../../api/tauri";
 import { invalidateEpubAssetCache } from "../../api/epubAssetCache";
 import { waitForReaderWrites } from "./readerPersistence";
@@ -10,6 +9,7 @@ import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/native
 import { canLeaveReader, markNotebookDeleted } from "../../store/useNotebookSession";
 import { handleNativeDocumentPointerDown, wasNativeDragClickSuppressed } from "../../store/nativeFileDrag";
 import { useAexusStore } from "../../store/useAexusStore";
+import { AxSelect } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import type { AexusDocument, CategoryFolder } from "../../types/aexus";
 
@@ -99,7 +99,13 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
       } else if (res.selectedId === "delete") {
         if (doc.id === current && !canLeaveReader()) return;
         const msg = t(`确定永久删除「${doc.title}」吗？此操作无法撤销。`, `Permanently delete "${doc.title}"? This cannot be undone.`);
-        void (isTauri() ? confirmDialog(msg, { title: t("永久删除文档", "Delete Document"), kind: "warning", okLabel: t("删除", "Delete"), cancelLabel: t("取消", "Cancel") }) : Promise.resolve(window.confirm(msg)))
+        void confirmAction({
+          title: t("永久删除文档", "Delete Document"),
+          message: msg,
+          kind: "warning",
+          okLabel: t("删除", "Delete"),
+          cancelLabel: t("取消", "Cancel"),
+        })
           .then(async ok => {
             if (!ok) return;
             if (doc.id === current && !canLeaveReader()) return;
@@ -128,10 +134,16 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
         onChange={e => setQuery(e.target.value)} onKeyDown={e => {
           if (e.key === "Enter" && !ime.isImeActive(e) && visible[0]) onOpen(visible[0].id);
         }} /></label>
-      {!picker && folders.length > 0 && <label><FolderOpen size={14} /><select aria-label={t("文档文件夹", "Document folder")} value={folder} onChange={e => setFolder(e.target.value)}>
-        <option value="">{t("全部文件夹", "All folders")}</option>
-        {folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
-      </select></label>}
+      {!picker && folders.length > 0 && <div className="doc-browser-folder"><FolderOpen size={14} /><AxSelect
+        size="sm"
+        aria-label={t("文档文件夹", "Document folder")}
+        value={folder}
+        options={[
+          { value: "", label: t("全部文件夹", "All folders") },
+          ...folders.map(f => ({ value: f.id, label: f.name })),
+        ]}
+        onChange={setFolder}
+      /></div>}
     </div>
     <div className="doc-browser-list">{visible.map(doc => <button key={doc.id} type="button" onClick={() => { if (wasNativeDragClickSuppressed()) return; onOpen(doc.id); }}
       onPointerDown={e => handleNativeDocumentPointerDown(e, () => [doc.id], picker ? { onNativeStart: onClose } : undefined)}

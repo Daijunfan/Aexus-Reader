@@ -13,10 +13,11 @@ import { desktopCommand, hasInputFocus } from "../../store/desktopCommands";
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { ReaderComparisonContext } from "./readerComparison";
 import { CommonDialog } from "../common/CommonDialog";
-import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { confirmAction } from "../../api/confirmAction";
+import { AxSegmented } from "../common/AxSelect";
 import type { ReactNode } from "react";
-import { Bookmark, BookOpen, FileText, Layers, List, Minus, Plus, X } from "lucide-react";
+import { Bookmark, BookOpen, Crop, ExternalLink, FilePlus2, FileText, FolderKanban, Layers, List, Minus, Plus, ScanText, X } from "lucide-react";
 import { api } from "../../api/tauri";
 import { invalidateEpubAssetCache } from "../../api/epubAssetCache";
 import { acquirePdfTileUrl } from "../../api/pdfRaster";
@@ -92,7 +93,7 @@ interface Props {
   initialPage?:number; jumpRequest?:{pageIndex:number;excerptId?:string;rects?:CodableRect[];mediaRange?:{startMs:number;endMs:number}|null;sourceDocumentId?:string;nonce:number}|null;
   committedExcerpts?:ReadonlyMap<string,Excerpt>;
   committedExcerptsReady?:boolean;
-  onExcerptChanged?:()=>void | Promise<void>;
+  onExcerptChanged?:(options?:{workbookSynced?:boolean})=>void | Promise<void>;
   onExcerptCreated?:(item:Excerpt,linkedTopicId?:string|null,ownsSelection?:()=>boolean,options?:{revealMap?:boolean})=>void | Promise<void>;
   onCaptureExcerpt?:typeof api.createExcerpt;
   onAttachExcerpt?:typeof api.attachExcerptToMap; onDeleteExcerpt?:(excerpt:Excerpt)=>Promise<boolean>;
@@ -169,10 +170,10 @@ function ReaderSession(props:Props){
   const findOpener=useRef<HTMLElement|null>(null);
   const [contentGeneration,setContentGeneration]=useState(-1),[rowsGeneration,setRowsGeneration]=useState(-1);
   const reloadError=useRef<{generation:number;reason:unknown}|null>(null),reloading=useRef(false);
-  const persistedNote=useRef<PaperNote|null>(null);
+  const persistedNote=useRef<PaperNote|null>(null),noteFailed=useRef<string|null>(null);
   function openSavedNote(value:PaperNote,replace=false){
     if(!replace&&!canOpenEditor())return false;
-    persistedNote.current=value;setNote(value);return true;
+    persistedNote.current=value;noteFailed.current=null;setNote(value);return true;
   }
   function failRead(generation:number,reason:unknown){reloadError.current={generation,reason};report(reason);}
   const [epub,setEpub]=useState<ParsedEpub|null>(null),[source,setSource]=useState("");
@@ -185,7 +186,7 @@ function ReaderSession(props:Props){
     if(!study || !props.committedExcerpts || !props.committedExcerptsReady)return;
     const fresh=Array.from(props.committedExcerpts.values()).filter(row=>row.documentID===doc.id);
     setExcerpts(fresh);
-    setPick(current=>current && props.committedExcerpts!.has(current.id) ? current : null);
+    setPick(current=>current?props.committedExcerpts!.get(current.id)??null:null);
   },[study,doc.id,props.committedExcerpts,props.committedExcerptsReady]);
   const excerptsByPage = useMemo(() => groupByPage(excerpts), [excerpts]);
   const notesByPage = useMemo(() => groupByPage(notes), [notes]);
@@ -999,25 +1000,25 @@ function ReaderSession(props:Props){
           if(args.autoAdd!==undefined&&!["true","false"].includes(args.autoAdd))throw new Error("Invalid autoAdd value");
           changed=await createFromDraft({page:p,text:quote,rects,kind:"text",textGeometryAnchor},idx,{autoAdd:args.autoAdd===undefined?undefined:args.autoAdd==="true",signal:req.signal});
         }else{
+          let recordedCmd=false;
           if(cmd==="delete"){
             if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())throw new Error("Pending map edit prevented deletion");
-            check();await api.deleteExcerpt(saved.id);changed=saved;
+            check();recordedCmd=props.onDeleteExcerpt?await props.onDeleteExcerpt(saved):false;
+            if(!recordedCmd)await api.deleteExcerpt(saved.id);
+            changed=saved;
             if(ownsScope()){
+              if(recordedCmd)setHistoryOwner("map");
               const rows=await api.listExcerpts(study,doc.id);
-              if(ownsScope()){
-                setExcerpts(rows);
-                if(!req.signal?.aborted&&selectionOwner.isCurrent(token)){clearExcerptSelection();}
-              }
+              if(ownsScope()){setExcerpts(rows);if(!req.signal?.aborted&&selectionOwner.isCurrent(token))clearExcerptSelection();}
             }
           }else{
             if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())throw new Error("Pending map edit prevented color update");
-            check();changed=await api.updateExcerpt({...saved,colorIndex:idx});
-            if(ownsScope()){
-              setExcerpts(xs=>xs.map(x=>x.id===changed.id?changed:x));
-              if(!req.signal?.aborted&&selectionOwner.isCurrent(token)){setPick(changed);setActive(changed.id);}
-            }
+            check();const session=study?studySession(study):null;recordedCmd=Boolean(session?.hasActiveScope());
+            changed=recordedCmd&&session?await session.updateExcerpt({...saved,colorIndex:idx},saved):await api.updateExcerpt({...saved,colorIndex:idx});
+            if(ownsScope()){if(recordedCmd)setHistoryOwner("map");setExcerpts(xs=>xs.map(x=>x.id===changed.id?changed:x));
+              if(!req.signal?.aborted&&selectionOwner.isCurrent(token)){setPick(changed);setActive(changed.id);}}
           }
-          if(ownsScope())await props.onExcerptChanged?.();
+          if(ownsScope()&&!(cmd==="delete"&&recordedCmd))await props.onExcerptChanged?.(recordedCmd?{workbookSynced:true}:undefined);
         }
         const deadline=performance.now()+1200;
         for(;;){
@@ -1051,14 +1052,16 @@ function ReaderSession(props:Props){
       const original="id" in selected?selected:await createFromDraft(selected,color,{keepSelection:true,initialText:patch.text,selectionToken:token});
       if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())return;
       requireCurrentSelection(token);
-      const updated=await api.updateExcerpt({...original,...patch});
+      const session=study?studySession(study):null,recorded=Boolean(session?.hasActiveScope());
+      const updated=recorded&&session?await session.updateExcerpt({...original,...patch},original):await api.updateExcerpt({...original,...patch});
       if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
+      if(recorded){setHistoryOwner("map");if(document.activeElement===document.body)port.current?.focus({preventScroll:true});}
       setExcerpts(rows=>rows.map(row=>row.id===updated.id?updated:row));
       const current=selectionRef.current;
       if(selectionOwner.isCurrent(token)&&(current===selected||current&&"id" in current&&current.id===updated.id))setPick(updated);
       if(patch.clozeSpans?.length&&study)await api.syncStudyFlashcards(study);
       if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
-      await props.onExcerptChanged?.();saved=true;
+      await props.onExcerptChanged?.(recorded?{workbookSynced:true}:undefined);saved=true;
     });return saved;
   }
   function removeExcerpt(selected:Excerpt){
@@ -1083,7 +1086,6 @@ function ReaderSession(props:Props){
   function extendSelectedExcerpt(){
     if(!guardExcerptPending())return;
     const original=selectionRef.current;if(!original)return;
-    if(doc.format!=="pdf"){setPageMargin(value=>value==="none"?"right":"none");return;}
     const token=selectionOwner.capture();
     void exclusive(async()=>{
       requireCurrentSelection(token);
@@ -1091,6 +1093,7 @@ function ReaderSession(props:Props){
       requireCurrentSelection(token);
       const existing=notes.find(note=>note.sourceExcerptID===selected.id);
       if(existing)openSavedNote(existing);
+      else if(doc.format!=="pdf"){openNote(selected.pageIndex,.25,0,"margin",selected.id);}
       else {
         const paper=port.current?.querySelector<HTMLElement>('[data-reader-sheet="'+selected.pageIndex+'"] .ar-reader-page'),box=paper?.getBoundingClientRect();
         const width=Number(paper?.dataset.paperWidth)||612,height=box&&box.width?width*box.height/box.width:792;
@@ -1212,24 +1215,26 @@ function ReaderSession(props:Props){
         const current=selectionRef.current;
         return selectionOwner.isCurrent(token)&&(current===selected||!!current&&"id" in current&&current.id===saved.id);
       };
-      const refresh=async()=>{
+      const recordedMerge=session.hasActiveScope();
+      const refresh=async(workbookSynced=false)=>{
         if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
         const rows=await api.listExcerpts(study,doc.id);
         if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
         setExcerpts(rows);if(owns())setPick(rows.find(row=>row.id===saved.id)??null);
-        if(props.onExcerptChanged)await props.onExcerptChanged();
-        else if(!await session.load())throw new Error(session.snapshot().error||t("未能刷新学习集脑图","Could not refresh the study mind map"));
+        if(props.onExcerptChanged)await props.onExcerptChanged(workbookSynced?{workbookSynced:true}:undefined);
+        else if(!workbookSynced&&!await session.load())throw new Error(session.snapshot().error||t("未能刷新学习集脑图","Could not refresh the study mind map"));
       };
       requireCurrentSelection(token);
       try {
-        await api.mergeExcerptIntoTopic(saved.id,saved.updatedAt,target,snapshot.revision);
+        if(recordedMerge){await session.mergeExcerptIntoTopic(saved.id,saved.updatedAt,target);setHistoryOwner("map");}
+        else await api.mergeExcerptIntoTopic(saved.id,saved.updatedAt,target,snapshot.revision);
       } catch(reason) {
         if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
         try { await refresh(); }
         catch(reloadFailure) { throw new Error(String(reason)+"\n"+t("刷新失败：","Refresh failed: ")+String(reloadFailure)); }
         throw reason;
       }
-      await refresh();
+      await refresh(recordedMerge);
       if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
       const updated=session.snapshot();
       // Virtual mirrors may return linkedNodeID=null; the transaction's target and fresh workbook own the association.
@@ -1332,8 +1337,7 @@ function ReaderSession(props:Props){
     go(ex.pageIndex,true,true,"source");showSource(ex.pageIndex,ex.rects,performance.now(),ex.id,ex.mediaRange,ex.colorIndex);setPick(ex);setDraft(null);
   }
   async function confirmMarginAction(title:string,message:string,okLabel:string){
-    if(isTauri())return confirmDialog(message,{title,kind:"warning",okLabel,cancelLabel:t("取消","Cancel")});
-    return window.confirm(message);
+    return confirmAction({title,message,okLabel,cancelLabel:t("取消","Cancel")});
   }
   function deleteMarginNote(target:PdfExtendedNote){
     void exclusive(async()=>{
@@ -1350,8 +1354,9 @@ function ReaderSession(props:Props){
     void exclusive(async()=>{
       try{
         const saved=await api.saveExtendedNote({...target,updatedAt:Date.now()});
-        if(alive.current){setNotes(ns=>[...ns.filter(n=>n.id!==saved.id),saved]);setConflict(null);setNote(null);}
+        if(alive.current){noteFailed.current=null;setNotes(ns=>[...ns.filter(n=>n.id!==saved.id),saved]);setConflict(null);setNote(null);}
       }catch(error){
+        noteFailed.current=target.id;
         if(target.revision>0){
           const snapshots=await api.listExtendedNotes(study,doc.id);
           const latest=snapshots.find(n=>n.id===target.id);
@@ -1363,14 +1368,14 @@ function ReaderSession(props:Props){
   }
   function closeMarginNote(){
     if(!note)return;
-    if(editedNote && noteHasContent(note) && conflict?.id!==note.id){saveActiveNote(note);return;}
-    setConflict(null);setNote(null);
+    if(editedNote && noteHasContent(note) && conflict?.id!==note.id && noteFailed.current!==note.id){saveActiveNote(note);return;}
+    noteFailed.current=null;setConflict(null);setNote(null);
   }
   const inlineNoteEditor: InlineNoteEditorProps | undefined = note ? {
     busy,
     canDelete: notes.some(n => n.id === note.id),
     conflict,
-    onUpdate: edit => setNote(current => (current && current.id === note.id ? edit(current) : current)),
+    onUpdate: edit => { noteFailed.current = null; setNote(current => (current && current.id === note.id ? edit(current) : current)); },
     onSave: () => saveActiveNote(note),
     onClose: closeMarginNote,
     onDelete: () => deleteMarginNote(note),
@@ -1536,7 +1541,7 @@ function ReaderSession(props:Props){
     if(mod) {
       const redo=e.key.toLowerCase()==="z"&&e.shiftKey || platform!=="macos"&&!e.shiftKey&&e.key.toLowerCase()==="y";
       if(redo || (!e.shiftKey && e.key.toLowerCase()==="z")) {
-        e.preventDefault();
+        e.preventDefault();e.stopPropagation();
         if(!e.repeat)void desktopCommand(redo?"edit.redo":"edit.undo");
         return;
       }
@@ -1631,26 +1636,25 @@ function ReaderSession(props:Props){
     {menu==="display" && <div className="ar-reader-pop ar-reader-settings" role="dialog" aria-label={t("阅读设置","Reader settings")}>
       <div className="ar-pop-head"><strong>{t("阅读显示","Reader display")}</strong><button onClick={()=>setMenu(null)} title={t("关闭","Close")}><X size={14}/></button></div>
       {props.directMoreItems?.(()=>setMenu(null))}
-        {(doc.format==="pdf" || doc.format==="epub" || doc.format==="markdown") && <label>{t("翻页方式","Page layout")}<select value={mode} onChange={e=>{
-          const popup=e.currentTarget.closest(".ar-reader-settings");
-          void persistReaderDisplay(e.currentTarget.value as Display).then(()=>{if(popup?.isConnected)closeDisplay();}).catch(report);
-        }}>
-          <option value="single">{t("单页","Single page")}</option>{doc.format!=="markdown"&&<option value="spread">{t("对开","Facing pages")}</option>}<option value="continuous">{t("连续","Continuous")}</option>
-        </select></label>}
+        {(doc.format==="pdf" || doc.format==="epub" || doc.format==="markdown") && <label>{t("翻页方式","Page layout")}<AxSegmented aria-label={t("翻页方式","Page layout")} value={mode} options={[
+          {value:"single" as Display,label:t("单页","Single")},
+          ...(doc.format!=="markdown"?[{value:"spread" as Display,label:t("对开","Spread")}]:[]),
+          {value:"continuous" as Display,label:t("连续","Continuous")},
+        ]} onChange={next=>{void persistReaderDisplay(next).then(()=>closeDisplay()).catch(report);}}/></label>}
         {doc.format!=="media" && <div className="ar-setting-row">{t("缩放","Zoom")}<span/><button type="button" title={t("缩小","Zoom out")} disabled={menuZoom<=READER_ZOOM_LIMITS.minimum} onClick={()=>void readerControls.run("zoom",String(clampReaderZoom(Number((menuZoom-.15).toFixed(2))))).catch(report)}><Minus size={13}/></button>
           <button type="button" title={t("恢复文档缩放为 100%","Reset zoom to 100%")} onClick={()=>void readerControls.run("zoom","1").catch(report)}>{Math.round(menuZoom*100)}%</button><button type="button" disabled={menuZoom>=READER_ZOOM_LIMITS.maximum} title={t("放大","Zoom in")} onClick={()=>void readerControls.run("zoom",String(clampReaderZoom(Number((menuZoom+.15).toFixed(2))))).catch(report)}><Plus size={13}/></button></div>}
         {(doc.format==="epub"||doc.format==="markdown") && <><label>{t("字号","Type size")}<NumberSettingInput min={10} max={40} step={1} value={textSize} onCommit={v=>void setSetting("reader.epub-font-size",String(v))} /></label>
           <label>{t("行距","Line height")}<NumberSettingInput min={1} max={2.4} step={0.1} value={leading} onCommit={v=>void setSetting("reader.epub-line-spacing",String(v))} /></label></>}
-        {doc.format==="pdf" && <button aria-pressed={doc.smartCropEnabled} onClick={()=>void change(d=>({...d,smartCropEnabled:!d.smartCropEnabled}))}>{t("智能裁边","Smart crop")}</button>}
-        {ocr.available && <button type="button" data-control-id="reader.display.ocr" onClick={()=>setMenu("ocr")}>{t("离线 OCR 识别…","Offline OCR…")}</button>}
-        {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"create"});}}>{t("组合虚拟 PDF","Assemble virtual PDF")}</button>}
-        {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"append"});}}>{t("追加书页","Append pages")}</button>}
-        {doc.virtualPDF && <button onClick={()=>{setMenu(null);setVirtual({mode:"edit"});}}>{t("重组书页","Organize pages")}</button>}
+        {doc.format==="pdf" && <button aria-pressed={doc.smartCropEnabled} onClick={()=>void change(d=>({...d,smartCropEnabled:!d.smartCropEnabled}))}><Crop size={14}/>{t("智能裁边","Smart crop")}</button>}
+        {ocr.available && <button type="button" data-control-id="reader.display.ocr" onClick={()=>setMenu("ocr")}><ScanText size={14}/>{t("离线 OCR 识别…","Offline OCR…")}</button>}
+        {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"create"});}}><FolderKanban size={14}/>{t("组合虚拟 PDF","Assemble virtual PDF")}</button>}
+        {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"append"});}}><FilePlus2 size={14}/>{t("追加书页","Append pages")}</button>}
+        {doc.virtualPDF && <button onClick={()=>{setMenu(null);setVirtual({mode:"edit"});}}><FolderKanban size={14}/>{t("重组书页","Organize pages")}</button>}
         {doc.virtualPDF?.pages[page] && <button onClick={()=>{
           const ref=doc.virtualPDF!.pages[page];
           setMenu(null);
           void leaveNotebookFor({kind:"document",documentId:ref.documentID,initialPage:ref.pageIndex});
-        }}>{t("打开来源页","Open source page")}</button>}
+        }}><ExternalLink size={14}/>{t("打开来源页","Open source page")}</button>}
         <button onClick={bookmark}><Bookmark size={14}/>{doc.bookmarks.includes(page)?t("移除书签","Remove bookmark"):t("添加书签","Add bookmark")}</button>
         {doc.format!=="media" && <button onClick={()=>setMenu("pen")}><Layers size={14}/>{t("画笔及图层","Pen and layers")}</button>}
     </div>}
@@ -1715,7 +1719,6 @@ function ReaderSession(props:Props){
       {ocr.available && <ReaderOcrProgressPill ocr={ocr}/>}
     </div>
     {!surface.expanded && (pick||draft) && <section ref={hud} className="ar-reader-pop ar-excerpt-hud" role="dialog" aria-label={t("摘录","Excerpt")}
-      style={{"--excerpt-width":pick?(directDocument?"392px":"446px"):(directDocument?"360px":"414px")} as import("react").CSSProperties}
       onPointerDown={e=>{if((e.target as HTMLElement).closest("button"))e.preventDefault();}}>
       <ReaderExcerptActions ref={excerptActions} excerpt={pick} text={excerptContent(selectedExcerpt)} selectionOwner={selectionOwner}
         selectionKey={selectedExcerpt?JSON.stringify([excerptPage(selectedExcerpt),selectedExcerpt.kind,selectedExcerpt.rects,selectedExcerpt.mediaRange??null]):""} pdf={doc.format==="pdf"} direct={directDocument} color={pick?.colorIndex??color} busy={busy}

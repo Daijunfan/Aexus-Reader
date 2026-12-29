@@ -711,8 +711,8 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       if (options?.revealMap) await revealExcerptMap(owns);
     },
   };
-  const refreshReaderExcerpts = async () => {
-    const [,,reloaded]=await Promise.all([loadExcerpts(),refreshLibrary(),mind.current?.reload()]);
+  const refreshReaderExcerpts = async (options?: { workbookSynced?: boolean }) => {
+    const [,,reloaded]=await Promise.all([loadExcerpts(),refreshLibrary(),options?.workbookSynced?true:mind.current?.reload()]);
     if (reloaded===false) throw new Error(t("未能刷新学习集脑图","The study workbook could not be refreshed"));
   };
   function captureExcerptIntent() {

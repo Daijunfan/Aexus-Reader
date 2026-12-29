@@ -98,7 +98,7 @@ export function StudyGraphOptions(props:Props) {
     };
     const onEsc=(e:KeyboardEvent)=>{
       if(e.key!=="Escape"||e.defaultPrevented||e.isComposing||e.keyCode===229||inFlight.current)return;
-      if(document.activeElement instanceof Element&&document.activeElement.closest("dialog[open]"))return;
+      if(document.querySelector('dialog[open],[aria-modal="true"]'))return;
       e.preventDefault();e.stopPropagation();latest.current.onClose();
     };
     document.addEventListener("pointerdown",dismiss,true);

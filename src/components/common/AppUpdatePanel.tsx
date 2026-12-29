@@ -223,11 +223,18 @@ export function AppUpdateControl({ autoCheck = false, compact = false, hideHeadi
               <b>{phase.progress.percent}%</b>
             )}
           </div>
-          <progress
-            className="ax-updater-bar"
-            value={phase.progress.stage === "downloading" && phase.progress.percent !== null ? phase.progress.percent : undefined}
-            max={100}
-          />
+          <div
+            className="ax-progress-track ax-updater-bar"
+            role="progressbar"
+            aria-valuenow={phase.progress.stage === "downloading" && phase.progress.percent !== null ? phase.progress.percent : undefined}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className={phase.progress.stage === "downloading" && phase.progress.percent !== null ? "ax-progress-bar" : "ax-progress-bar is-indeterminate"}
+              style={phase.progress.stage === "downloading" && phase.progress.percent !== null ? { width: `${Math.max(0, Math.min(100, phase.progress.percent))}%` } : undefined}
+            />
+          </div>
           {phase.progress.stage === "downloading" && phase.progress.downloaded > 0 && (
             <small className="ax-updater-bytes">
               {phase.progress.total

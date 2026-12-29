@@ -154,7 +154,77 @@ impl Question {
     }
 }
 
-pub(super) fn node_question(title: &str, body: &str, comments: &[&str], mode: Mode) -> Question {
+pub(in crate::db) fn format_child_outline(child_titles: &[String]) -> Option<String> {
+    const MAX_ITEMS: usize = 12;
+    let items: Vec<&str> = child_titles
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<String> = items
+        .iter()
+        .take(MAX_ITEMS)
+        .map(|title| format!("• {title}"))
+        .collect();
+    if items.len() > MAX_ITEMS {
+        lines.push(format!("… 共 {} 项", items.len()));
+    }
+    Some(lines.join("\n"))
+}
+
+pub(in crate::db) const EMPTY_HEADING_BACK_HINT: &str =
+    "（暂未填写卡片正文，请回忆该主题要点或在导图中补充笔记）";
+
+pub(in crate::db) fn non_spoiler_recall_prompt(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "请辨识并回忆此截图摘录的核心内容".into();
+    }
+    let auto = smart_cloze(trimmed);
+    if has_cloze_markup(&auto) {
+        let masked = cloze_text(&auto, ClozeText::Mask);
+        if masked.trim() != trimmed {
+            return masked;
+        }
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() >= 8 {
+        let mut cut = (chars.len() * 2) / 5;
+        cut = cut.clamp(4, 48.min(chars.len().saturating_sub(3)));
+        if chars.get(cut).is_some_and(|c| c.is_ascii_alphanumeric()) {
+            if let Some(space) = (cut..chars.len().saturating_sub(2))
+                .take(10)
+                .find(|&i| chars[i].is_whitespace())
+            {
+                cut = space;
+            } else if let Some(space) = (3..cut)
+                .rev()
+                .take(10)
+                .find(|&i| chars[i].is_whitespace())
+            {
+                cut = space;
+            }
+        }
+        let prefix: String = chars[..cut].iter().collect();
+        let prefix = prefix.trim_end();
+        if !prefix.is_empty() && prefix != trimmed {
+            return format!("{prefix} ……（请回忆完整摘录）");
+        }
+    }
+    "请回忆摘录完整内容".into()
+}
+
+pub(super) fn node_question(
+    title: &str,
+    body: &str,
+    comments: &[&str],
+    child_titles: &[String],
+    has_image: bool,
+    mode: Mode,
+) -> Question {
     let comment = comments.join("\n");
     let combined = [title, body, &comment]
         .into_iter()
@@ -216,6 +286,20 @@ pub(super) fn node_question(title: &str, body: &str, comments: &[&str], mode: Mo
             &merged_lines(std::iter::once(body).chain(comments.iter().copied())),
         );
     }
+    if !title.is_empty() && body.is_empty() && comments.is_empty() {
+        if let Some(outline) = format_child_outline(child_titles) {
+            return Question::plain(
+                if mode == Mode::FrontBack {
+                    mode
+                } else {
+                    Mode::TitleToContent
+                },
+                title.into(),
+                title,
+                &outline,
+            );
+        }
+    }
     let text = if body.is_empty() { title } else { body };
     if mode != Mode::FrontBack && text.chars().count() > 14 {
         let auto = smart_cloze(text);
@@ -231,7 +315,7 @@ pub(super) fn node_question(title: &str, body: &str, comments: &[&str], mode: Mo
             );
         }
     }
-    let prompt = if text.is_empty() {
+    let mut prompt = if text.is_empty() {
         "请辨识并回忆此截图摘录的核心内容".into()
     } else {
         shorten(text, 240)
@@ -240,9 +324,14 @@ pub(super) fn node_question(title: &str, body: &str, comments: &[&str], mode: Mo
         comments.join("\n\n")
     } else if text.is_empty() {
         "参见原书截图".into()
+    } else if body.is_empty() && !has_image {
+        EMPTY_HEADING_BACK_HINT.into()
     } else {
         text.into()
     };
+    if !text.is_empty() && prompt.trim() == back.trim() {
+        prompt = non_spoiler_recall_prompt(text);
+    }
     Question::plain(
         Mode::FrontBack,
         if text.is_empty() {

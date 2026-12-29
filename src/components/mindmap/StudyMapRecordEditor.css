@@ -47,8 +47,8 @@
 .smr-frame .smr-colors i,.smr-node .smr-colors i { border-radius:50%; box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--smr-ring) 18%,transparent); }
 .smr-frame[data-dark=true] .smr-colors i,.smr-node[data-dark=true] .smr-colors i { box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--smr-ring) 25%,transparent); }
 .smr-frame .smr-colors i { width:16px; height:16px; }
-.smr-frame .smr-colors>button[aria-pressed=true] i { box-shadow:inset 0 0 0 1.6px #FF80FF; }
-.smr-node .smr-colors>button[aria-pressed=true] i { box-shadow:inset 0 0 0 1.4px #FF80FF; }
+.smr-frame .smr-colors>button[aria-pressed=true] i { box-shadow:inset 0 0 0 1.6px var(--accent); }
+.smr-node .smr-colors>button[aria-pressed=true] i { box-shadow:inset 0 0 0 1.4px var(--accent); }
 .smr-styles,.smr-row,.smr-panel footer,.smr-panel header { display:flex; align-items:center; gap:6px; }
 .smr-styles { padding:3px; gap:3px; background:var(--subtle-surface); border:.5px solid var(--card-border); border-radius:8px; }
 .smr-styles button { display:flex; align-items:center; justify-content:center; gap:5px; flex:1; white-space:nowrap; color:var(--secondary-text); font-size:11.5px; font-weight:500; padding:6.5px 6px; }

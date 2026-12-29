@@ -5,6 +5,7 @@ import { entries } from "./workbookEditing";
 import type { Sheet, Topic } from "../../types/aexus";
 import { useText } from "../../store/i18n";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { AxSegmented } from "../common/AxSelect";
 import "./PresentationView.css";
 
 interface Props { sheet: Sheet; initialId?: string | null; initialNotes?: boolean; onExit: () => void }
@@ -99,10 +100,18 @@ export function PresentationView({sheet,initialId,initialNotes = false,onExit}:P
     </div><div>
       <button aria-pressed={overview} onClick={()=>setOverview(v=>!v)}><List size={15}/>{t("概览","Overview")}</button>
       <button aria-pressed={notes} onClick={()=>setNotes(v=>!v)}><NotebookPen size={15}/>{t("笔记","Notes")}</button>
-      <select aria-label={t("演讲主题","Presentation theme")} value={palette} onChange={e=>setPalette(e.currentTarget.value)}>
-        <option value="dark">{t("深邃影院","Dark Studio")}</option><option value="light">{t("简洁浅色","Clean Light")}</option>
-        <option value="editorial">{t("极简编辑","Minimal Editorial")}</option><option value="midnight">{t("午夜星蓝","Midnight Accent")}</option>
-      </select></div></footer>
+      <AxSegmented
+        className="mp-theme-seg"
+        aria-label={t("演讲主题","Presentation theme")}
+        value={palette}
+        options={[
+          { value: "dark", label: t("深邃影院","Dark Studio") },
+          { value: "light", label: t("简洁浅色","Clean Light") },
+          { value: "editorial", label: t("极简编辑","Minimal Editorial") },
+          { value: "midnight", label: t("午夜星蓝","Midnight Accent") },
+        ]}
+        onChange={setPalette}
+      /></div></footer>
     {blackout && <button className="mp-blackout" aria-label={t("恢复演讲","Resume presentation")} onClick={()=>setBlackout(false)}/>}
   </dialog>;
 }

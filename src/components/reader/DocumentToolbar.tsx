@@ -1,5 +1,5 @@
 import { useReaderPopover } from "../common/useReaderPopover";
-import { ArrowUpDown, BookOpen, ChevronDown } from "lucide-react";
+import { ArrowUpDown, BookOpen, ChevronDown, FileText, StickyNote } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ActionMenu } from "../common/ActionMenu";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
@@ -107,7 +107,7 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
           ...readerMenuTools.filter(([id])=>supported.includes(id)).map(([id,icon,zh,en])=>({
             id,icon,title:t(zh,en),selected:tool===id,onClick:()=>onTool(id),
           })),
-          ...(format==="pdf"?[{id:"hand-double-click-note",title:t("手形双击插入扩展笔记","Double-click with hand to add a note"),toggle:true,selected:handNote,
+          ...(format==="pdf"?[{id:"hand-double-click-note",icon:<StickyNote size={15}/>,title:t("手形双击插入扩展笔记","Double-click with hand to add a note"),toggle:true,selected:handNote,
             onClick:()=>void setSetting("reader.hand-double-click-note",String(!handNote)).catch(error=>showToast(String(error)))}]:[]),
         ],
       }]}/>}
@@ -115,9 +115,9 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
         id: "mode",
         title: t("阅读方向", "Reading Direction"),
         items: [
-          { id: "continuous", title: t("竖向阅读", "Vertical Scroll"), selected: mode === "continuous", onClick: () => selectMode("continuous") },
-          { id: "single", title: t("翻页阅读", "Single Page"), selected: mode === "single", onClick: () => selectMode("single") },
-          ...(format !== "markdown" ? [{ id: "spread", title: t("双页模式", "Facing Pages"), selected: mode === "spread" || (format === "pdf" && mode === "continuous" && paired), toggle: format === "pdf" && mode === "continuous", onClick: () => selectMode("spread") }] : []),
+          { id: "continuous", icon: <ArrowUpDown size={15}/>, title: t("竖向阅读", "Vertical Scroll"), selected: mode === "continuous", onClick: () => selectMode("continuous") },
+          { id: "single", icon: <FileText size={15}/>, title: t("翻页阅读", "Single Page"), selected: mode === "single", onClick: () => selectMode("single") },
+          ...(format !== "markdown" ? [{ id: "spread", icon: <BookOpen size={15}/>, title: t("双页模式", "Facing Pages"), selected: mode === "spread" || (format === "pdf" && mode === "continuous" && paired), toggle: format === "pdf" && mode === "continuous", onClick: () => selectMode("spread") }] : []),
         ],
       }]}/>}
       {pop.kind==="finder" && <ReaderPopoverMenu minWidth={172} onClose={()=>setPop(null)} sections={[{

@@ -228,6 +228,9 @@ pub struct AexusDocument {
     pub epub_character_offset: Option<u32>,
     #[serde(default)]
     pub custom_toc: Option<Vec<TocItem>>,
+    /// Paper style recorded for app-generated blank/lined/grid/dot/cornell notebooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notebook_paper_style: Option<String>,
 }
 
 impl AexusDocument {
@@ -267,6 +270,7 @@ impl AexusDocument {
             media_position_milliseconds: None,
             epub_character_offset: None,
             custom_toc: None,
+            notebook_paper_style: None,
         }
     }
 }

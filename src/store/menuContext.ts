@@ -57,7 +57,12 @@ export function targetStudyID(state=useAexusStore.getState()):string|null {
 function historySurfaces() {
   return Array.from(document.querySelectorAll<HTMLElement>(
     ".mm-workspace[data-undo-title], .mm-workspace[data-redo-title], .ar-reader[data-undo-title], .ar-reader[data-redo-title]",
-  )).filter(visibleElement);
+  )).filter(el => {
+    if (visibleElement(el)) return true;
+    if (!el.classList.contains("mm-workspace")) return false;
+    const shell = el.closest<HTMLElement>(".study-shell");
+    return Boolean(shell && visibleElement(shell));
+  });
 }
 
 export function editHistoryOwner(direction: "undo" | "redo", owners = historySurfaces()) {

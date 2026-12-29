@@ -95,22 +95,15 @@
   background: color-mix(in srgb, var(--subtle-surface) 45%, transparent);
 }
 
-.toc-map-doc-row label {
+.toc-map-doc-row > span {
   font-size: 12px;
   color: var(--secondary-text);
   white-space: nowrap;
 }
 
-.toc-map-doc-row select {
+.toc-map-doc-row .toc-map-doc-select {
   flex: 1;
   min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--divider);
-  background: var(--card-bg);
-  color: var(--primary-text);
-  font-size: 12.5px;
 }
 
 .toc-map-controls {

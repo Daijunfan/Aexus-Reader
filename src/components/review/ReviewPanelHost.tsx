@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CopyPlus, Pencil, SquarePlus, X } from "lucide-react";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import type { Translate } from "./ReviewContent";
 import "./ReviewPanelHost.css";
 
@@ -21,6 +22,9 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
   const pane = useRef<HTMLDivElement>(null), shade = useRef<HTMLDivElement>(null), arrow = useRef<HTMLSpanElement>(null);
   const latest = useRef({ close, anchor, fallbackFocus, t, blocking });
   latest.current = { close, anchor, fallbackFocus, t, blocking };
+  const ime = useDialogImeGuard(() => latest.current.close());
+  const imeRef = useRef(ime);
+  imeRef.current = ime;
   const [placementError, setPlacementError] = useState("");
   const popover = !!anchor;
 
@@ -32,6 +36,7 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
       panel.style.left = panel.style.top = panel.style.maxWidth = panel.style.maxHeight = "";
       delete panel.dataset.reviewPlacementError;
       delete panel.dataset.reviewArrowEdge;
+      delete layer.dataset.reviewArrowVisible;
       setPlacementError("");
       return;
     }
@@ -59,6 +64,7 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
         const message = latest.current.t("当前弹出窗口的入口已不可见，请关闭后重新打开。", "This popover's anchor is no longer available. Close it and try again.");
         panel.dataset.reviewPlacementError = message;
         panel.dataset.reviewPlacement = layer.dataset.reviewPlacement = "error";
+        delete layer.dataset.reviewArrowVisible;
         panel.style.left = clamp((left + right - panel.offsetWidth) / 2, left, right - panel.offsetWidth) + "px";
         panel.style.top = safeTop + "px";
         setPlacementError(message);
@@ -90,8 +96,14 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
       if (arrow.current) {
         const w = panel.offsetWidth, h = panel.offsetHeight, half = arrowSize / 2;
         const vertical = side === "above" || side === "below";
-        arrow.current.style.left = (vertical ? clamp((x1 + x2) / 2, x + 14, x + w - 14) - half : side === "right" ? x - half : x + w - half) + "px";
-        arrow.current.style.top = (vertical ? side === "below" ? y - half : y + h - half : clamp((y1 + y2) / 2, y + 14, y + h - 14) - half) + "px";
+        const anchorCenterX = (x1 + x2) / 2;
+        const anchorCenterY = (y1 + y2) / 2;
+        const aligned = vertical
+          ? anchorCenterX >= x + 12 && anchorCenterX <= x + w - 12
+          : anchorCenterY >= y + 12 && anchorCenterY <= y + h - 12;
+        layer.dataset.reviewArrowVisible = aligned ? "true" : "false";
+        arrow.current.style.left = (vertical ? clamp(anchorCenterX, x + 14, x + w - 14) - half : side === "right" ? x - half : x + w - half) + "px";
+        arrow.current.style.top = (vertical ? side === "below" ? y - half : y + h - half : clamp(anchorCenterY, y + 14, y + h - 14) - half) + "px";
       }
       setPlacementError("");
     };
@@ -107,7 +119,7 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
     const previous = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     panel.focus({ preventScroll: true });
     const keyboard = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector("dialog[open],[role=menu],[role=alertdialog]")) return;
+      if (event.defaultPrevented || imeRef.current.isImeActive(event) || document.querySelector("dialog[open],[role=menu],[role=alertdialog]")) return;
       if (event.key === "Escape") {
         if (panel.querySelector("[data-review-export-deck-list]")) return;
         event.preventDefault(); event.stopPropagation(); latest.current.close(); return;
@@ -151,7 +163,8 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
     }}>
     {popover && <span ref={arrow} className="rv-panel-arrow" aria-hidden="true"/>}
     <div data-review-surface={surface} data-review-placement={popover ? "pending" : "ready"} ref={pane} tabIndex={-1}
-      className="rv-panel" role="dialog" aria-modal={!popover} aria-label={title}>
+      className="rv-panel" role="dialog" aria-modal={!popover} aria-label={title}
+      onCompositionStartCapture={ime.onCompositionStart} onCompositionEndCapture={ime.onCompositionEnd}>
       {surface !== "stats" && surface !== "export" && <header>{HeaderIcon && <HeaderIcon aria-hidden="true" size={14}/>}<strong>{title}</strong>
         {!hasFormFooter && <button type="button" className={surface==="filter" ? "rv-filter-close" : undefined} onClick={close}
           aria-label={surface==="filter" ? t("关闭复习筛选","Close review filters") : t("关闭", "Close")}>{surface==="filter" ?

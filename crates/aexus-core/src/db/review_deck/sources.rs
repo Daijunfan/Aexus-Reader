@@ -13,6 +13,7 @@ pub(in crate::db) struct NodeSource {
     image: Option<String>,
     pub(in crate::db) tags: Vec<String>,
     pub(in crate::db) color: i32,
+    pub(in crate::db) child_titles: Vec<String>,
 }
 
 impl From<MindMapNode> for NodeSource {
@@ -29,6 +30,7 @@ impl From<MindMapNode> for NodeSource {
             image: n.image_path,
             tags: n.tags,
             color: n.color_index,
+            child_titles: Vec::new(),
         }
     }
 }
@@ -77,6 +79,7 @@ impl Sources {
                         image: None,
                         tags: vec![],
                         color: 2,
+                        child_titles: vec![],
                     });
                     let original_notes = merged_lines(
                         std::iter::once(node.body.as_str())
@@ -127,6 +130,13 @@ impl Sources {
                             aliases.insert(alias.to_owned(), t.id.clone());
                         }
                     }
+                    node.child_titles = t
+                        .children
+                        .iter()
+                        .map(|child| child.title.trim())
+                        .filter(|title| !title.is_empty())
+                        .map(str::to_owned)
+                        .collect();
                     for child in &t.children {
                         parents
                             .entry(child.id.clone())
@@ -148,11 +158,23 @@ impl Sources {
                 }
             }
         } else {
-            for n in crate::db::query_payloads::<MindMapNode>(
+            let mut legacy_rows = crate::db::query_payloads::<MindMapNode>(
                 tx,
-                "SELECT payload_json FROM mindmap_nodes WHERE study_set_id=?1",
+                "SELECT payload_json FROM mindmap_nodes WHERE study_set_id=?1 ORDER BY sort_order, id",
                 [sid],
-            )? {
+            )?;
+            let mut by_parent: HashMap<String, Vec<String>> = HashMap::new();
+            for n in &legacy_rows {
+                let title = n.title.trim();
+                if !title.is_empty() {
+                    if let Some(pid) = &n.parent_id {
+                        by_parent.entry(pid.clone()).or_default().push(title.to_owned());
+                    } else if let Some(oid) = &n.child_mind_map_owner_id {
+                        by_parent.entry(oid.clone()).or_default().push(title.to_owned());
+                    }
+                }
+            }
+            for n in legacy_rows.drain(..) {
                 parents.insert(
                     n.id.clone(),
                     n.parent_id
@@ -161,7 +183,12 @@ impl Sources {
                         .cloned()
                         .collect(),
                 );
-                nodes.insert(n.id.clone(), n.into());
+                let id = n.id.clone();
+                let mut src: NodeSource = n.into();
+                if let Some(kids) = by_parent.remove(&id) {
+                    src.child_titles = kids;
+                }
+                nodes.insert(id, src);
             }
         }
         // Older imports may keep only the reciprocal excerpt -> topic pointer.
@@ -268,7 +295,8 @@ impl Sources {
                 .cloned()
                 .collect();
             updated.color_index = node.color;
-            node_question(title, &body, &comments, card.question_mode)
+            let has_image = updated.image_path.is_some();
+            node_question(title, &body, &comments, &node.child_titles, has_image, card.question_mode)
         } else if let Some(id) = &card.source_excerpt_id {
             let Some(e) = self.excerpts.get(id) else {
                 return Ok(None);
@@ -317,7 +345,12 @@ impl Sources {
                     } else {
                         text.to_owned()
                     };
-                    Question::plain(Mode::FrontBack, title.clone(), &title, &back)
+                    let prompt = if !text.is_empty() && title.trim() == back.trim() {
+                        non_spoiler_recall_prompt(text)
+                    } else {
+                        title.clone()
+                    };
+                    Question::plain(Mode::FrontBack, title, &prompt, &back)
                 }
             }
         } else {

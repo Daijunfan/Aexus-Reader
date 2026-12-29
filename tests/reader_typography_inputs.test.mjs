@@ -89,7 +89,7 @@ test('Type size & line height inputs allow clearing/free editing without NaN, an
     await page.locator('.ax-reading-panel').waitFor();
     await page.locator('[data-ax-control="appearance-more"]').click();
     const hasTypography = await page.evaluate(() => ({
-      font: Boolean(document.querySelector('.ax-type-settings select')),
+      font: Boolean(document.querySelector('.ax-type-settings [role="combobox"]')),
       margin: Boolean(document.querySelector('#ax-reading-more.is-epub')),
       sliders: document.querySelectorAll('#ax-reading-more input[type="range"]').length,
     }));

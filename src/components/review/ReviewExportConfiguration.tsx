@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AxSegmented, AxSelect } from "../common/AxSelect";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { LibraryGlyph } from "../library/LibraryGlyph";
 import { invalidateDocumentCovers } from "../library/ShelfItem";
@@ -19,7 +20,7 @@ import "./ReviewExportConfiguration.css";
 const formats = [
   ["md","Markdown 结构笔记","Markdown structured notes"],["apkg","Anki 复习卡包","Anki review deck"],["opml","OPML 2.0 大纲","OPML 2.0 outline"],
   ["pdf","PDF 文档","PDF document"],["png","高清脑图长图","High-resolution mind map"],["svg","纯矢量脑图","Vector mind map"],
-  ["opkg","开放学习集与卡组备份","Open study and deck backup"],["anki-opkg","开放学习包","Open learning package"],
+  ["opkg","完整学习集备份","Full study set backup"],["anki-opkg","Anki + 学习集交换包","Anki + study exchange"],
 ] as const;
 export type ReviewExportFormat=typeof formats[number][0]|"marginpkg";
 type Format=ReviewExportFormat;
@@ -225,17 +226,17 @@ export function ReviewExportConfiguration({initial,initialFormat="md",initialDec
   const checkbox=(key:string,label:string,checked:boolean,change:(value:boolean)=>void,detail?:string)=>
     <label key={key} title={detail} className="rv-export-check"><span><input type="checkbox" aria-description={detail} checked={checked} onChange={event=>change(event.target.checked)}/>
       <ExportGlyph kind="check" size={9.5} lineWidth={1.5}/></span><span>{label}</span></label>;
-  const select=(label:string,value:string,change:(value:string)=>void,options:ReactNode)=>
-    <label className="rv-export-row"><span>{label}</span><span className="rv-export-select"><select value={value} onChange={event=>change(event.target.value)}>{options}</select><ExportGlyph kind="chevron" size={10}/></span></label>;
   const selectStudy=(value:string)=>{setID(value);setDeck("");setRoot("");setPicker(false);setReceipt("");setError("");};
   return <div ref={host} className="rv-export-config" data-review-export-config={format}>
     <header className="rv-export-header">
       <span className="rv-export-heading-icon"><ExportGlyph kind="share" size={15}/></span>
       <div><h2>{t("导出脑图、大纲与复习卡片","Export mind maps, outlines and review cards")}</h2>
-        <label className="rv-export-study"><span>{t("当前学习集：","Current study set: ")}</span>
-          <select data-review-export-study value={id} disabled={busy||!sets.length} aria-label={t("选择学习集","Choose study set")} onChange={event=>selectStudy(event.target.value)}>
-            {sets.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}
-          </select></label>
+        <div className="rv-export-study"><span>{t("当前学习集：","Current study set: ")}</span>
+          <AxSelect size="sm" data-review-export-study value={id} disabled={busy||!sets.length}
+            aria-label={t("选择学习集","Choose study set")}
+            options={sets.map(s=>({value:s.id,label:s.title}))}
+            onChange={selectStudy}/>
+        </div>
       </div>
       <button type="button" className="rv-export-close" disabled={busy} onClick={onClose} aria-label={t("关闭","Close")}><ReaderGlyph kind="close" size={11}/></button>
     </header>
@@ -249,10 +250,14 @@ export function ReviewExportConfiguration({initial,initialFormat="md",initialDec
           </button>)}</div>
         <section className="rv-export-settings" aria-label={t("导出设置","Export settings")}>
           <h3>{t("导出设置","Export settings")}</h3>
-          {scoped&&study&&select(t("导出范围","Export scope"),root,setRoot,<><option value="">{t("全部卡片","All cards")}</option>
-            {topics.map(node=><option value={node.id} key={node.id}>{node.title||node.id}</option>)}</>)}
-          {format==="md"&&select(t("层级样式","Hierarchy style"),hierarchy,setHierarchy,<><option value="headingsAndBullets">{t("标题与列表","Headings and lists")}</option>
-            <option value="pureIndentedOutline">{t("缩进大纲","Indented outline")}</option></>)}
+          {scoped&&study&&<div className="rv-export-row"><span>{t("导出范围","Export scope")}</span>
+            <AxSelect size="sm" className="rv-export-select" aria-label={t("导出范围","Export scope")} value={root}
+              options={[{value:"",label:t("全部卡片","All cards")},...topics.map(node=>({value:node.id,label:node.title||node.id}))]}
+              onChange={setRoot}/></div>}
+          {format==="md"&&<div className="rv-export-row"><span>{t("层级样式","Hierarchy style")}</span>
+            <AxSegmented aria-label={t("层级样式","Hierarchy style")} value={hierarchy}
+              options={[{value:"headingsAndBullets",label:t("标题与列表","Headings and lists")},{value:"pureIndentedOutline",label:t("缩进大纲","Indented outline")}]}
+              onChange={setHierarchy}/></div>}
           {(format==="md"||format==="opml")&&(format==="md"?markdownOptions:opmlOptions).map(([key,zh,en,fallback])=>
             checkbox(key,t(zh,en),flags[format+"."+key]??fallback,value=>setFlags(previous=>({...previous,[format+"."+key]:value}))))}
           {isAnki&&<>
@@ -274,9 +279,13 @@ export function ReviewExportConfiguration({initial,initialFormat="md",initialDec
               t("包含原始文档时也会打包学习集历史版本。","Including source documents also packages the study set’s version history."))}
           </>}
           {isPackage&&<>
-            {select(t("备份格式","Backup format"),format,value=>selectFormat(value==="marginpkg"?"marginpkg":"opkg"),<>
-              <option value="opkg">{t("学习集交换包","Study exchange package")} (.opkg)</option>
-              <option value="marginpkg">{t("原生笔记包","Native notebook package")} (.marginpkg)</option></>)}
+            <div className="rv-export-row"><span>{t("备份格式","Backup format")}</span>
+              <AxSegmented aria-label={t("备份格式","Backup format")} value={format==="marginpkg"?"marginpkg":"opkg"}
+                options={[
+                  {value:"opkg",label:t("学习集交换包 (.opkg)","Study exchange (.opkg)")},
+                  {value:"marginpkg",label:t("原生笔记包 (.marginpkg)","Native package (.marginpkg)")},
+                ]}
+                onChange={value=>selectFormat(value)}/></div>
             {checkbox("source",t("包含原始文档","Include source documents"),source,setSource)}
             {checkbox("history",t("包含版本历史","Include version history"),history,setHistory)}</>}
           {format==="png"&&checkbox("transparent",t("透明背景","Transparent background"),transparent,setTransparent)}

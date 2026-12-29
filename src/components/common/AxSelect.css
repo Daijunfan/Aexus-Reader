@@ -1,0 +1,199 @@
+.ax-select {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.ax-select > button.ax-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px 0 9px;
+  border: 1px solid var(--card-border);
+  border-radius: 7px;
+  background: var(--card-elevated);
+  background-clip: padding-box;
+  color: var(--primary-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 110ms, background-color 110ms;
+}
+
+.ax-select-sm > button.ax-select-trigger {
+  height: 24px;
+  padding: 0 6px 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+
+.ax-select > button.ax-select-trigger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--card-border));
+  background: var(--card-elevated);
+}
+
+.ax-select > button.ax-select-trigger[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+
+.ax-select > button.ax-select-trigger:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ax-select-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ax-select-chevron {
+  flex: none;
+  color: var(--secondary-text);
+  transition: transform 120ms ease;
+}
+
+.ax-select > button.ax-select-trigger[aria-expanded="true"] .ax-select-chevron {
+  transform: rotate(180deg);
+}
+
+.ax-select-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgb(0 0 0 / 18%);
+}
+
+.ax-select-menu {
+  position: fixed;
+  z-index: 9998;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-width: min(340px, calc(100vw - 16px));
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--card-border);
+  border-radius: 9px;
+  background: var(--card-elevated);
+  background-clip: padding-box;
+  color: var(--primary-text);
+  box-shadow: var(--shadow-popover, 0 8px 26px rgb(0 0 0 / 18%));
+  outline: none;
+  box-sizing: border-box;
+}
+
+.ax-select-group {
+  padding: 5px 8px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted-text);
+  user-select: none;
+}
+
+.ax-select-menu > button.ax-select-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--primary-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: start;
+  cursor: pointer;
+}
+
+.ax-select-menu > button.ax-select-option:hover:not(:disabled),
+.ax-select-menu > button.ax-select-option[data-active="true"]:not(:disabled) {
+  background: var(--hover-fill);
+}
+
+.ax-select-menu > button.ax-select-option[aria-selected="true"] {
+  background: var(--selection-fill);
+  color: var(--primary-text);
+  font-weight: 600;
+}
+
+.ax-select-menu > button.ax-select-option:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.ax-select-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 14px;
+  color: var(--accent);
+}
+
+.ax-select-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ax-segmented {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--segmented-track);
+  max-width: 100%;
+}
+
+.ax-segmented > button.ax-segmented-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--secondary-text);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms, color 110ms, border-color 110ms;
+}
+
+.ax-segmented > button.ax-segmented-btn:hover:not(:disabled) {
+  color: var(--primary-text);
+}
+
+.ax-segmented > button.ax-segmented-btn[aria-checked="true"] {
+  border-color: var(--card-border);
+  background: var(--segmented-thumb);
+  background-clip: padding-box;
+  color: var(--primary-text);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.ax-segmented > button.ax-segmented-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

@@ -8,6 +8,7 @@ import { studySession } from "../mindmap/WorkbookSession";
 import { fields, flashcardDrafts as drafts, keepRichDraft, locateCard, orphanedRichDrafts, type CardDraft, type CardText, type Field } from "./StudyCardModel";
 export { hasStudyCardDraft } from "./StudyCardModel";
 import { StudyCardRich } from "./StudyCardRich";
+import { AxSelect } from "../common/AxSelect";
 import type { BeginCardTitleEdit } from "./useStudyCardTitleDraft";
 import { sourcesFor } from "../mindmap/SourceMerge";
 import type { Flashcard, Topic } from "../../types/aexus";
@@ -266,11 +267,19 @@ function FlashcardTextEditor({ studyId, target, requestId, close, goTo, flush, c
     </header>
     {(error || modeConflict) && <p role="alert">{modeConflict ? t("题型已变更。请先复制草稿，再放弃草稿并按新题型编辑。","The question type changed. Copy your draft before discarding it and editing the new question.") : error} <button disabled={busy} onClick={() => setSerial(v => v + 1)}>{t("重新读取", "Reload")}</button></p>}
     {loading ? <p>{t("正在载入卡片…","Loading cards…")}</p> : !cards.length && !orphaned.length ? <p>{t("此学习集还没有卡片。可先创建摘录，再同步脑图卡片。","Create an excerpt and sync the map to add cards to this study set.")}</p> : <>
-      <select aria-label={t("选择卡片","Select a card")} value={selected} disabled={busy} onChange={e => { setSelected(e.target.value); setError(""); }}>
-        {!selected && <option value="">{t("选择卡片","Select a card")}</option>}
-        {cards.map(c => <option key={c.id} value={c.id}>{c.frontTitle || c.frontPrompt}{recovered.some(d => d.id === c.id) ? " •" : ""}</option>)}
-        {orphaned.map(d => <option key={d.id} value={d.id}>{d.text.frontTitle || d.text.frontPrompt} · {t("草稿", "Draft")}</option>)}
-      </select>
+      <AxSelect
+        size="sm"
+        className="study-cards-select"
+        aria-label={t("选择卡片","Select a card")}
+        value={selected}
+        disabled={busy}
+        options={[
+          ...(!selected ? [{ value: "", label: t("选择卡片","Select a card") }] : []),
+          ...cards.map(c => ({ value: c.id, label: (c.frontTitle || c.frontPrompt) + (recovered.some(d => d.id === c.id) ? " •" : "") })),
+          ...orphaned.map(d => ({ value: d.id, label: `${d.text.frontTitle || d.text.frontPrompt} · ${t("草稿", "Draft")}` })),
+        ]}
+        onChange={v => { setSelected(v); setError(""); }}
+      />
       {text && <>
         {fields.filter(f => f !== "clozeMarkup" || (draft?.questionMode ?? card?.questionMode) === "cloze").map(field =>
           <label key={field}>{labels[field]}
@@ -288,7 +297,7 @@ function FlashcardTextEditor({ studyId, target, requestId, close, goTo, flush, c
           try { await navigator.clipboard.writeText(fields.filter(f => text[f]).map(f => text[f]).join("\n\n")); }
           catch (err) { setError(String(err)); }
         }}><Copy size={14}/>{t("复制草稿","Copy draft")}</button>}
-        <button disabled={!draft || !card || busy || modeConflict || conflicts.length > 0} onClick={() => void persist()}>{t("保存卡片","Save card")}</button>
+        <button className="study-cards-primary" disabled={!draft || !card || busy || modeConflict || conflicts.length > 0} onClick={() => void persist()}>{t("保存卡片","Save card")}</button>
         {draft && <button disabled={busy} onClick={close}>{t("保留草稿并关闭", "Keep draft and close")}</button>}
         {draft && <button disabled={busy} onClick={() => { remember(key); setError(""); if (!card) setSelected(cards[0]?.id ?? ""); }}>{t("放弃草稿", "Discard draft")}</button>}
         {card?.documentID && <button onClick={() => goTo(card.documentID!, card.pageIndex ?? 0, card.sourceExcerptID ?? undefined)}><ArrowUpRight size={14}/>{t("返回原文","Open source")}</button>}

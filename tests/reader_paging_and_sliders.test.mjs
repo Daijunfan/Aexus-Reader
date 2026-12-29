@@ -169,7 +169,7 @@ async function openDisplay(page){
 }
 async function changeLayout(page,mode){
   await openDisplay(page);
-  await page.locator('.ar-reader-settings select').first().selectOption(mode);
+  await page.locator(`.ar-reader-settings [role="radiogroup"] [role="radio"][data-value="${mode}"]`).first().click();
   await page.waitForSelector('.ar-reader-settings',{state:'detached'});
 }
 test('PDF viewport, toolbar mode changes, paired edges and focus exclusions',options,async t=>{
@@ -200,7 +200,7 @@ test('PDF viewport, toolbar mode changes, paired edges and focus exclusions',opt
     await pageAt(page,n);
   }
   await openDisplay(page);
-  await page.locator('.ar-reader-settings select').first().press('Escape');
+  await page.locator('.ar-reader-settings [role="radiogroup"] [role="radio"]').first().press('Escape');
   assert.ok(await page.locator(port).evaluate(e=>e===document.activeElement));
   await openDisplay(page);
   await page.locator('#field').click();

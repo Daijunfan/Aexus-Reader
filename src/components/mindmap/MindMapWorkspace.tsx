@@ -10,6 +10,7 @@ import { excerptInsertionModes } from "../study/excerptInsertionModes";
 import { MapToolbarGlyph } from "./MapToolbarGlyph";
 import { ReaderPopoverMenu, type PopoverMenuSection } from "../study/StudyPopoverPanels";
 import { hasInputFocus } from "../../store/desktopCommands";
+import { AxSelect } from "../common/AxSelect";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import { editHistoryOwner, targetStudyID } from "../../store/menuContext";
 import { useText } from "../../store/i18n";
@@ -1561,7 +1562,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     if(scopedOwner?.active()===false||applying.current||recordedBusy.current||refreshing.current||typeof id!=="string"||pitch||annotations||host.current?.querySelector("dialog[open]"))return;
     if(id==="edit.undo" || id==="edit.redo"){
       const rect=host.current?.getBoundingClientRect(),redo=id==="edit.redo";
-      if(editHistoryOwner(redo?"redo":"undo")!==host.current || !rect?.width || !rect.height || composing.current || hasInputFocus() || detailHasDraft() || refreshing.current)return;
+      if(editHistoryOwner(redo?"redo":"undo")!==host.current || (!props.studySetId && (!rect?.width || !rect.height)) || composing.current || hasInputFocus() || detailHasDraft() || refreshing.current)return;
       if(redo?canRedo:canUndo)void undoRedo(redo).catch(reportHistoryError);
       return;
     }
@@ -1669,7 +1670,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     : t("全局摘录归位选项","Global excerpt placement options");
   return <div ref={host} data-platform={platform} data-undo-title={historyTitle(false) ?? ""} data-redo-title={historyTitle(true) ?? ""} style={{"--mm-host-surface":props.studySetId ? "1" : "0"} as CSSProperties} data-map-mode={pitch?"pitch":zen?"zen":mode} data-theme={sceneAppearance?(sceneAppearance==="dark"?"darkBlack":"lightWhite"):undefined} className={"mm-workspace"+(zen?" mm-zen":"")} tabIndex={-1} onCompositionStartCapture={()=>{composing.current=true;}} onCompositionEndCapture={()=>{composing.current=false;}} onBlurCapture={()=>{composing.current=false;}} onKeyDown={keyDown}>
     <header className="mm-bar">
-      <label className="mm-mode"><select aria-label={t("脑图模式","Map mode")} value={mode} onChange={e=>{const el=e.currentTarget;const next=el.value as MindMapViewTab;el.value=mode;void setMode(next);}}>{tabs.map(([key,zh,en])=><option value={key} key={key}>{t(zh,en)}</option>)}</select><ChevronDown size={9} aria-hidden="true" focusable="false"/></label>
+      <div className="mm-mode"><AxSelect size="sm" aria-label={t("脑图模式","Map mode")} value={mode} options={tabs.map(([key,zh,en])=>({value:key,label:t(zh,en)}))} onChange={next=>{void setMode(next as MindMapViewTab);}}/></div>
       <div className="mm-mode-segments" role="group" aria-label={t("视图切换","View switcher")}>{tabs.map(([key,zh,en])=><button key={key} data-map-mode-select={key} aria-pressed={mode===key} onClick={()=>void setMode(key)}>{t(zh,en)}</button>)}</div>
       <i className="mm-toolbar-divider" aria-hidden="true"/>
       {props.onPickExcerpt&&<><div className="mm-excerpt-controls">
@@ -1830,7 +1831,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
               { id: "filter", title: t("筛选主题", "Filter topics"), icon: "search", selected: mapFilter.active, onClick: () => setFilterOpen(true) },
               { id: "grid", title: t("显示网格", "Grid"), icon: "grid", selected: grid, toggle: true, onClick: () => setGrid(!grid) },
               { id: "pitch", title: t("演说模式", "Present"), icon: "play", onClick: () => { void (async () => { if (detailHasDraft()) { setError(t("请先保存或关闭当前主题详情编辑", "Save or close the active topic details draft first")); return; } if (await flushCode()) setPitch(true); })(); } },
-              { id: "zen", title: t("禅模式", "Zen mode"), icon: "immersive", shortcut: platform === "macos" ? "⌥⌘Z" : "Ctrl+Alt+Z", selected: zen, toggle: true, onClick: () => { setZen(!zen); (canvasVisible?canvas.current:host.current)?.focus({preventScroll:true}); } },
+              { id: "zen", title: t("禅模式", "Zen mode"), icon: "immersive", shortcut: platform === "macos" ? "⌥⌘Z" : "Ctrl+Alt+Z", selected: zen, toggle: true, onClick: () => { setMenu(false); setZen(!zen); (canvasVisible?canvas.current:host.current)?.focus({preventScroll:true}); } },
             ],
           },
         ] as PopoverMenuSection[]}
@@ -1870,7 +1871,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
         {mode==="map"&&!pitch&&!zen&&props.onOpenTocImport&&props.tocImportDocTitle&&sheet.root.children.length===0&&sheet.floating.length===0&&(
           <button type="button" className="mm-empty-toc-cta" data-control-id="mindmap.empty.tocImport" onClick={props.onOpenTocImport}><Sparkles size={14} aria-hidden="true"/><span>{t("从《","Generate mind map from “")}{props.tocImportDocTitle}{t("》目录一键生成脑图框架","” contents")}</span></button>
         )}
-        <MindMapSelectionBar selectedCount={ids.length} visible={mode==="map"&&!pitch&&!zen&&!v22.canvasBusy} studyMode={!!props.studySetId} canMerge={v22.canMerge} onRecolor={v22.recolorSelected} onMerge={v22.mergeSelected} onBatchAddTag={v22.batchAddTag} onAddToReview={props.studySetId?()=>v22.openReview(ids):undefined} onBoundary={()=>createToolbarAnnotation("boundary")} onSummary={()=>createToolbarAnnotation("summary")} onRestoreCanvasFocus={()=>canvas.current?.focus({preventScroll:true})}/>
+        <MindMapSelectionBar selectedCount={ids.length} visible={mode==="map"&&!pitch&&!zen&&!v22.canvasBusy&&!detail&&!annotations&&!filterOpen&&!studyPanel&&!studyRecord&&!v22.reviewModal&&!productionDetailsOpen()} studyMode={!!props.studySetId} canMerge={v22.canMerge} onRecolor={v22.recolorSelected} onMerge={v22.mergeSelected} onBatchAddTag={v22.batchAddTag} onAddToReview={props.studySetId?()=>v22.openReview(ids):undefined} onBoundary={()=>createToolbarAnnotation("boundary")} onSummary={()=>createToolbarAnnotation("summary")} onRestoreCanvasFocus={()=>canvas.current?.focus({preventScroll:true})}/>
       </div>}
       {mode==="outline"&&<OutlineView key={sheet.id} sheet={sheet} selectedTopicIds={ids} deleteRef={outlineDelete} reviewNodeIds={props.studySetId?v22.reviewNodeIds:undefined} onAddToReview={props.studySetId?list=>v22.openReview(list):undefined} onRemoveFromReview={props.studySetId?list=>void v22.removeReview(list):undefined}
         clipboardOwner={{...graphActionOwner,active:()=>mapActive()&&!useAexusStore.getState().headlessHost}}

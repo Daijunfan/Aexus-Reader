@@ -61,16 +61,6 @@ pub async fn reorganize_document<R:Runtime>(window:WebviewWindow<R>,state:State<
 }
 
 #[tauri::command]
-pub async fn set_study_graph_layout<R:Runtime>(
-    window:WebviewWindow<R>,state:State<'_,AppState>,study_set_id:String,expected_revision:i64,
-    expected_style:aexus_core::MindMapLayoutStyle,style:aexus_core::MindMapLayoutStyle
-)->Result<Value,String>{
-    require_workspace(&window)?;
-    core_db_task(state, move |db| db.set_study_graph_layout(&study_set_id, expected_revision, expected_style, style)
-        .map(|(study,revision)| serde_json::json!({"study":study,"revision":revision}))).await
-}
-
-#[tauri::command]
 pub fn make_mindmap_showcase() -> Workbook {
     aexus_mind::showcase::workbook()
 }
@@ -193,13 +183,6 @@ pub async fn refresh_existing_review_questions<R: Runtime>(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GenerateDeckWithOptions {
-    study_set_id: String,
-    options: aexus_core::db::review_deck::ReviewDeckGenerationOptions,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct GenerateDeck {
     study_set_id: String,
     deck_name: Option<String>,
@@ -216,18 +199,7 @@ pub async fn generate_review_deck<R: Runtime>(
     request: tauri::ipc::Request<'_>,
 ) -> Result<Value, String> {
     require_workspace(&window)?;
-    let raw: Value = json_arguments(&request, "需要 JSON 参数")?;
-    if raw.get("options").is_some() {
-        let input: GenerateDeckWithOptions =
-            serde_json::from_value(raw).map_err(|e| format!("无效参数: {e}"))?;
-        return core_db_task(state, move |db| {
-            let cards = db.generate_review_deck(&input.study_set_id, &input.options)?;
-            Ok(serde_json::to_value(cards)?)
-        })
-        .await;
-    }
-    let input: GenerateDeck =
-        serde_json::from_value(raw).map_err(|e| format!("无效参数: {e}"))?;
+    let input: GenerateDeck = json_arguments(&request, "需要 JSON 参数")?;
     let options = aexus_core::db::review_deck::ReviewDeckGenerationOptions {
         deck_name: input.deck_name,
         branch_node_id: input.branch_node_id,
@@ -290,17 +262,6 @@ pub async fn create_workbook_replay_json<R: Runtime>(
         let _retained = stage.keep();
         Ok(serde_json::json!({"path":path,"revision":revision}))
     }).await
-}
-
-#[tauri::command]
-pub async fn create_outline_json<R: Runtime>(
-    window: WebviewWindow<R>,
-    mode: State<'_, crate::presentation::HostWindowMode>,
-    path: PathBuf,
-    data: Value,
-) -> Result<String, String> {
-    standalone_output(&window, &mode, &path)?;
-    core_task(move || aexus_core::exporters::create_outline_json(&path, &data)).await
 }
 
 #[tauri::command]

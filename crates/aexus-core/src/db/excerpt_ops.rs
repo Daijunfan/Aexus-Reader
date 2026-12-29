@@ -350,6 +350,16 @@ fn resolve_group_linked_node_id(
 }
 
 pub(super) fn edit(conn: &Connection, next: &Excerpt, expected: Option<&Excerpt>, stamp: Option<f64>) -> Result<Excerpt> {
+    edit_with_book(conn, next, expected, stamp, None)
+}
+
+pub(super) fn edit_with_book(
+    conn: &Connection,
+    next: &Excerpt,
+    expected: Option<&Excerpt>,
+    stamp: Option<f64>,
+    recorded_book: Option<&mut aexus_mind::Workbook>,
+) -> Result<Excerpt> {
     let raw: String = conn.query_row("SELECT payload_json FROM excerpts WHERE id=?1", [&next.id], |r| r.get(0))?;
     let old: Excerpt = serde_json::from_str(&raw)?;
     anyhow::ensure!(expected.is_none_or(|prior| prior == &old) && stamp.is_none_or(|time| time == old.updated_at), "摘录已被其他操作修改，请刷新后重试");
@@ -380,8 +390,19 @@ pub(super) fn edit(conn: &Connection, next: &Excerpt, expected: Option<&Excerpt>
             params![next.color_index, next.study_set_id, group_json, linked_node_id],
         )?;
     }
-    if let (Some(tid), Some((rev, mut wb))) = (linked_node_id.as_deref(), read_workbook(conn,&next.study_set_id)?) {
-        let target = wb.sheets.iter_mut().find_map(|sheet| sheet.find_mut(tid));
+    if let Some(tid) = linked_node_id.as_deref() {
+        let mut standalone = if recorded_book.is_none() {
+            read_workbook(conn, &next.study_set_id)?
+        } else {
+            None
+        };
+        let target = if let Some(wb) = recorded_book {
+            wb.sheets.iter_mut().find_map(|sheet| sheet.find_mut(tid))
+        } else if let Some((_, wb)) = standalone.as_mut() {
+            wb.sheets.iter_mut().find_map(|sheet| sheet.find_mut(tid))
+        } else {
+            None
+        };
         if let Some(topic) = target {
             let mut changed = false;
             if old.color_index != next.color_index {
@@ -430,7 +451,11 @@ pub(super) fn edit(conn: &Connection, next: &Excerpt, expected: Option<&Excerpt>
                     changed = true;
                 }
             }
-            if changed { write_workbook(conn,&next.study_set_id,&wb,Some(rev))?; }
+            if changed {
+                if let Some((rev, wb)) = standalone {
+                    write_workbook(conn, &next.study_set_id, &wb, Some(rev))?;
+                }
+            }
         }
     }
     write_excerpt(conn,&next)?;

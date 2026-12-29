@@ -2,6 +2,8 @@ import { forwardRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useS
 import { BookOpenText, CalendarDays, Image as ImageIcon, Link as LinkIcon, Palette, Sigma, StickyNote, X } from "lucide-react";
 import katex from "katex";
 import { useText } from "../../store/i18n";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { AxSegmented, AxSelect } from "../common/AxSelect";
 import type { TaskInfo, Topic } from "../../types/aexus";
 import { TextField } from "./InspectorControls";
 import { drawMapMarker } from "./GraphSurfaceMarkers";
@@ -83,13 +85,24 @@ export function markerLabel(id:string, t:ReturnType<typeof useText>) {
   const en=key.replace(/^smiley-|^symbol-/,"").replaceAll("-"," ");
   return t(zhMarkers[field]+prefix,en.charAt(0).toUpperCase()+en.slice(1));
 }
+const markerGlyphCache = new Map<string, string>();
+function markerGlyphDataUrl(id: string): string {
+  const cached = markerGlyphCache.get(id);
+  if (cached !== undefined) return cached;
+  if (typeof document === "undefined") return "";
+  const canvas = document.createElement("canvas");
+  canvas.width = 48;
+  canvas.height = 48;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+  drawMapMarker(ctx, id, 0, 0, 48);
+  const url = canvas.toDataURL("image/png");
+  markerGlyphCache.set(id, url);
+  return url;
+}
 export function Glyph({id}:{id:string}) {
-  const ref=useRef<HTMLCanvasElement>(null);
-  useLayoutEffect(()=>{
-    const ctx=ref.current?.getContext("2d");
-    if (ctx) { ctx.clearRect(0,0,48,48); drawMapMarker(ctx,id,0,0,48); }
-  },[id]);
-  return <canvas ref={ref} width={48} height={48} aria-hidden="true"/>;
+  const src = useMemo(() => markerGlyphDataUrl(id), [id]);
+  return src ? <img src={src} width={22} height={22} alt="" aria-hidden="true" draggable={false} /> : null;
 }
 
 function record(input:unknown): Record<string,unknown> {
@@ -290,6 +303,7 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
     if (!flushDraftOnly(true)) return false;
     onClose();return true;
   }
+  const ime = useDialogImeGuard(() => { commit(); });
   const selectFile=async (value:File)=>{
     const op=++generation.current, before=current.current, owner=selectedTopic.current;
     setBusy(true);setIssue("");
@@ -314,8 +328,11 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
   const target=internal&&linkTargets?.find(item=>item.id.toLowerCase()===internal.toLowerCase());
   const visibleTitle=t(tabs[tab][0],tabs[tab][1]);
   return <aside className="td-panel" data-map-detail={tab} data-topic-id={topic.id} data-workbook-editing={dirty||busy?"true":undefined}
-    role="dialog" aria-label={visibleTitle} onKeyDown={e=>{
-      if (e.nativeEvent.isComposing || e.keyCode===229) return;
+    role="dialog" aria-label={visibleTitle}
+    onCompositionStartCapture={ime.onCompositionStart}
+    onCompositionEndCapture={ime.onCompositionEnd}
+    onKeyDown={e=>{
+      if (ime.isImeActive(e)) return;
       if(e.key==="Escape"){e.stopPropagation();commit();}
     }}>
     <header><div><strong>{t("主题详情","Topic details")}</strong><small>{view.title||t("未命名主题","Untitled topic")}</small></div>
@@ -337,8 +354,9 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
       </>}
       {tab==="links"&&<>
         <label>{t("链接地址","Link address")}<input type="text" value={view.link??""} placeholder="https://… / xmind:#…" onChange={e=>stage({link:e.currentTarget.value||null})}/></label>
-        {linkTargets?.length ? <label>{t("目标主题","Destination topic")}<select value={target?target.id:""} onChange={e=>stage({link:e.currentTarget.value?"xmind:#"+e.currentTarget.value:null})}>
-          <option value="">{t("选择主题","Choose a topic")}</option>{linkTargets.filter(item=>item.id!==topic.id).map(item=><option key={item.id} value={item.id}>{item.title||item.id}</option>)}</select></label>:null}
+        {linkTargets?.length ? <label>{t("目标主题","Destination topic")}<AxSelect size="sm" aria-label={t("目标主题","Destination topic")} value={target?target.id:""}
+          options={[{value:"",label:t("选择主题","Choose a topic")},...linkTargets.filter(item=>item.id!==topic.id).map(item=>({value:item.id,label:item.title||item.id}))]}
+          onChange={v=>stage({link:v?"xmind:#"+v:null})}/></label>:null}
         <div className="td-buttons">{(()=>{const externalHref=externalTopicUrl(link);return externalHref?<a href={externalHref} onClick={e=>{e.preventDefault();void openTopicExternalLink(externalHref).catch(err=>setIssue(err instanceof Error?err.message:String(err)));}}>{t("打开链接","Open link")}</a>:null;})()}
           {internal&&onFollowTopic&&<button disabled={!!linkTargets&&!target} onClick={()=>{if(commit())onFollowTopic(target?target.id:internal);}}>{t("应用并跳转","Apply and follow")}</button>}
           <button disabled={!link} onClick={()=>stage({link:null})}>{t("移除链接","Remove link")}</button></div>
@@ -353,8 +371,10 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
         <input ref={file} type="file" hidden accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp" onChange={e=>{const chosen=e.currentTarget.files?.[0];e.currentTarget.value="";if(chosen)void selectFile(chosen);}}/>
         <div className="td-buttons"><button disabled={busy} onClick={()=>file.current?.click()}>{busy?t("正在读取…","Reading…"):t("选择图片…","Choose image…")}</button>
           <button disabled={busy||(!view.image&&!record(view.extras.image).src)} onClick={()=>stage(projectedImage(view,null))}>{t("移除图片","Remove image")}</button></div>
-        {src&&<label>{t("图片位置","Image placement")}<select value={view.imagePlacement??String(record(view.extras.aexus).imagePlacement??"top")} onChange={e=>stage({imagePlacement:e.currentTarget.value})}>
-          {([["top","上","Top"],["bottom","下","Bottom"],["left","左","Left"],["right","右","Right"]] as const).map(([id,zh,en])=><option key={id} value={id}>{t(zh,en)}</option>)}</select></label>}
+        {src&&<div className="td-field-group"><span>{t("图片位置","Image placement")}</span><AxSegmented aria-label={t("图片位置","Image placement")}
+          value={(view.imagePlacement??String(record(view.extras.aexus).imagePlacement??"top")) as "top"|"bottom"|"left"|"right"}
+          options={[{value:"top",label:t("上","Top")},{value:"bottom",label:t("下","Bottom")},{value:"left",label:t("左","Left")},{value:"right",label:t("右","Right")}]}
+          onChange={v=>stage({imagePlacement:v})}/></div>}
         {attachment&&<div>{t("附件","Attachment")} · {attachment.href?<a href={attachment.href} download={attachment.name}>{attachment.name}</a>:attachment.name}</div>}
       </>}
       {tab==="task"&&(view.task ? <>
@@ -368,7 +388,7 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
       {tab==="marker"&&<>
         {markerGroups.map(([zh,en,ids])=><section className="td-marker-group" key={en}><h4>{t(zh,en)}</h4>
           <div>{ids.map(id=><button key={id} title={markerLabel(id,t)} aria-label={markerLabel(id,t)} aria-pressed={view.markers.some(v=>canonical(v)===id)} onClick={()=>stage({markers:toggleMarker(view.markers,id)})}><Glyph id={id}/></button>)}</div></section>)}
-        <label>{t("自定义图标标识符","Custom marker identifier")}<input value={custom} onChange={e=>setCustom(e.currentTarget.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing){e.preventDefault();intake();}}}/></label>
+        <label>{t("自定义图标标识符","Custom marker identifier")}<input value={custom} onChange={e=>setCustom(e.currentTarget.value)} onKeyDown={e=>{if(e.key==="Enter"&&!ime.isImeActive(e)){e.preventDefault();intake();}}}/></label>
         <div className="td-buttons"><button disabled={!custom.trim()} onClick={intake}>{t("添加","Add")}</button><button disabled={!view.markers.length} onClick={()=>stage({markers:[]})}>{t("全部清除","Clear all")}</button></div>
         {view.markers.length>0&&<div className="td-selected">{view.markers.map((id,i)=><button key={i} title={t("移除","Remove")+" "+id} onClick={()=>stage({markers:view.markers.filter((_,j)=>j!==i)})}><Glyph id={id}/>{markerLabel(id,t)} ×</button>)}</div>}
       </>}

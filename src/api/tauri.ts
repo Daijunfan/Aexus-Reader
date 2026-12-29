@@ -355,9 +355,6 @@ export const api = {
       ...(options?.mode ? { mode: options.mode } : {}),
       ...(options?.joinParagraphs !== undefined ? { joinParagraphs: options.joinParagraphs } : {}),
     }),
-  batchUpdateExcerptsColor: (excerptIds: string[], colorIndex: number) =>
-    invoke<number>("batch_update_excerpts_color", { excerptIds, colorIndex }),
-
   listExcerpts: (studySetId?: string | null, documentId?: string | null) =>
     invoke<Excerpt[]>("list_excerpts", {
       studySetId: studySetId ?? null,
@@ -442,8 +439,6 @@ export const api = {
     invoke<MindMapReviewRemoveResult>("remove_mindmap_nodes_from_review", { request }),
   getStudyReviewMembership: (studySetId: string, nowMs?: number) =>
     invoke<StudyReviewMembership>("get_study_review_membership", { studySetId, nowMs: nowMs ?? null }),
-  generateReviewDeck: (studySetId: string, options: ReviewDeckGenerationOptions) =>
-    invoke<Flashcard[]>("generate_review_deck", { studySetId, options }),
   previewFlashcardRatings: (cardId: string) =>
     invoke<ReviewSchedulePreview[]>("preview_flashcard_ratings", { cardId }),
   rateFlashcard: (cardId: string, rating: number, durationMs?: number) =>

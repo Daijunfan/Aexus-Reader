@@ -5,8 +5,8 @@
   border:1px solid var(--card-border); font-size:12px;
   -webkit-user-select:none; user-select:none;
 }
-.study-rich-card button,.study-rich-card select,.study-rich-card textarea,.study-rich-card input {font:inherit;color:inherit}
-.study-rich-card button {cursor:pointer;border:0;background:transparent}
+:where(.study-rich-card button,.study-rich-card select,.study-rich-card textarea,.study-rich-card input) {font:inherit;color:inherit}
+:where(.study-rich-card button) {cursor:pointer;border:0;background:transparent}
 .study-rich-card button:disabled {cursor:default;opacity:.36}
 .study-rich-card button:focus-visible,.study-rich-card input:focus-visible,.study-rich-card textarea:focus-visible,.study-rich-card select:focus-visible {
   outline:2px solid var(--accent);outline-offset:-2px;
@@ -49,7 +49,7 @@ footer.study-card-bar button[aria-pressed=true] svg {color:var(--accent)}
 .ax-rich-md :is(ul,ol) {margin:4px 0 6px;padding-inline-start:18px}
 .ax-rich-md li {margin:2px 0}
 .ax-rich-md li.ax-md-task {list-style:none;margin-inline-start:-14px;display:flex;align-items:baseline;gap:6px}
-.ax-rich-md li.ax-md-task > input[type="checkbox"] {width:auto;flex:none;margin:2px 0 0;padding:0;border:0;background:transparent;accent-color:var(--accent)}
+.ax-rich-md li.ax-md-task > input[type="checkbox"] {flex:none;margin:3px 0 0}
 .ax-rich-md .ax-md-task-body {flex:1;min-width:0}
 .ax-rich-md code {font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;padding:1px 4px;border-radius:4px;background:var(--subtle-surface)}
 .ax-rich-md pre {margin:6px 0;padding:8px 10px;border-radius:6px;background:var(--subtle-surface);border:1px solid var(--divider);overflow-x:auto}
@@ -153,8 +153,8 @@ footer.study-card-bar button[aria-pressed=true] svg {color:var(--accent)}
 .study-card-color-caption small:first-child {color:var(--muted-text);font-weight:600}
 .study-card-swatches {display:grid;grid-template-columns:repeat(8,1fr);gap:6px 5px}
 .study-card-swatches button {display:grid;place-items:center;padding:0;height:20px;min-height:20px}
-.study-card-swatches i {width:16px;height:16px;border-radius:50%;display:grid;place-items:center;box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--swatch-border) var(--study-swatch-alpha),transparent)}
-.study-card-swatches button[aria-pressed=true] i {box-shadow:inset 0 0 0 1.6px #ff80ff}
+.study-card-swatches i {width:16px;height:16px;border-radius:50%;display:grid;place-items:center;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--swatch-border) var(--study-swatch-alpha),transparent);background-clip:padding-box}
+.study-card-swatches button[aria-pressed=true] i {box-shadow:inset 0 0 0 1.6px var(--accent)}
 
 /* AppKit paints its scrim in both the layer background and draw pass: a(2-a). */
 .study-card-scrim {position:fixed;pointer-events:none;z-index:899;--card-scrim-alpha:.06;background:rgb(0 0 0 / calc(var(--card-scrim-alpha) * (2 - var(--card-scrim-alpha))))}

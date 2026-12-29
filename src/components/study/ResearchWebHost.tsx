@@ -311,7 +311,7 @@ export function ResearchWebHost({address,visible,controller,studyID}: {studyID:s
     </div>
     {notice && <div className="research-native-title" role="status">{notice}</div>}
     {state?.url && <div className="research-native-title" title={state.url}>{state.title || state.url}</div>}
-    {state?.loading && <progress aria-label={t("网页载入中","Loading page")}/>}
+    {state?.loading && <div className="ax-progress-track" role="progressbar" aria-label={t("网页载入中","Loading page")}><div className="ax-progress-bar is-indeterminate"/></div>}
     {message && <div role="alert">{message} <button onClick={()=>{
       if(current.current)current.current.lastAddress=null;
       setError("");setRetry(v=>v+1);

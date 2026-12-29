@@ -68,8 +68,9 @@ impl IDropSource_Impl for AexusDropSource_Impl {
 }
 
 fn strip_verbatim_prefix(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
+    aexus_core::portable_path::strip_windows_verbatim(path)
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub(super) fn start_drag<R: Runtime>(window: &WebviewWindow<R>, paths: &[PathBuf]) -> Result<()> {

@@ -66,17 +66,19 @@ function camera(owner:Owner) {
   if(!handle||owner.view==="pitch")throw new Error("The map canvas is not visible in this view");
   return handle;
 }
-function active(owner:Owner,request:LiveRequest) {
+function active(owner:Owner,request:LiveRequest,allowHiddenStudy=false) {
   owner.fileStatus();
   if(request.signal?.aborted)throw new Error("Live command expired");
-  if(!owner.host()?.getBoundingClientRect().width||!owner.host()?.getBoundingClientRect().height)throw new Error("The map workspace is not visible");
+  const el=owner.host();
+  if(allowHiddenStudy && owner.studySetId && el?.closest(".study-shell")?.getBoundingClientRect().width)return;
+  if(!el?.getBoundingClientRect().width||!el?.getBoundingClientRect().height)throw new Error("The map workspace is not visible");
 }
 export function useMapLiveCommands(owner:Owner) {
   const current=useRef(owner);
   useLayoutEffect(()=>{current.current=owner;});
-  async function handle(command:string,r:LiveRequest):Promise<LiveResult> {
+  async function handle(command:string,r:LiveRequest,allowHiddenStudy=false):Promise<LiveResult> {
     let model=current.current;
-    active(model,r);
+    active(model,r,allowHiddenStudy);
     if(command==="minimap"||command==="gesture"){
       const args:unknown=command==="gesture"?JSON.parse(r.args.argvJSON??"null"):[];
       if(!Array.isArray(args)||args.length>6||!args.every((v):v is string=>typeof v==="string"))throw new Error("Expected a bounded array of canvas gesture arguments");
@@ -108,7 +110,7 @@ export function useMapLiveCommands(owner:Owner) {
     // Study history captures the original host and revokes the editor before its first await.
     const recordedHistory=!!model.studySetId&&(command==="undo"||command==="redo");
     if(!recordedHistory&&!await model.commitInput())throw new Error("Pending workbook edits could not be committed");
-    model=current.current;active(model,r);
+    model=current.current;active(model,r,allowHiddenStudy);
     const next=model.active();
     if(model.host()!==before||next.sheetId!==initial.sheetId||next.ids.length!==initial.ids.length||next.ids.some((id,i)=>id!==initial.ids[i]))throw new Error("Workspace or selection changed while committing the active edit");
     if(target)target=findTarget(model.book(),target.topic.id,target.sheet.id);
@@ -116,7 +118,7 @@ export function useMapLiveCommands(owner:Owner) {
     const waitUntil=async(test:(o:Owner)=>boolean)=>{
       const deadline=performance.now()+3000;
       while(performance.now()<deadline){
-        active(current.current,r);
+        active(current.current,r,allowHiddenStudy);
         if(current.current.host()!==ownerElement)throw new Error("Map workspace changed");
         if(test(current.current))return;
         await new Promise(resolve=>setTimeout(resolve,16));
@@ -159,8 +161,8 @@ export function useMapLiveCommands(owner:Owner) {
     }
     traceMode("flush workbook storage");
     if(!await current.current.flush())throw new Error("Workbook changes are still pending");
-    active(current.current,r);
-    if(["collapse","expand","undo","redo","mode","focus","select"].includes(command)&&(current.current.view==="map"||current.current.view==="code")){
+    active(current.current,r,allowHiddenStudy);
+    if(["collapse","expand","undo","redo","mode","focus","select"].includes(command)&&(current.current.view==="map"||current.current.view==="code")&&Boolean(current.current.host()?.getBoundingClientRect().width)){
       traceMode("wait for active layout and camera");
       await waitUntil(o=>!o.pendingLayout&&!!o.camera());
     }
@@ -176,7 +178,9 @@ export function useMapLiveCommands(owner:Owner) {
       const el=current.current.host();
       const context=request.args.context;
       if(context && context!=="mindmap")return undefined;
-      if(!el?.getBoundingClientRect().width || (!context && current.current.studySetId && !el.contains(document.activeElement)))return undefined;
+      const studyMounted=Boolean(current.current.studySetId && el?.closest(".study-shell")?.getBoundingClientRect().width);
+      if(!el?.getBoundingClientRect().width && !studyMounted)return undefined;
+      return handle(action,request,studyMounted);
     }
     return handle(action,request);
   });

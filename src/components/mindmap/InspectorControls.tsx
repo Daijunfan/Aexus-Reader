@@ -2,6 +2,7 @@ import { useInspectorText } from "./InspectorStrings";
 import { useText } from "../../store/i18n";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, RotateCcw, X } from "lucide-react";
+import { AxSelect, type AxSelectOption } from "../common/AxSelect";
 import { InspectorColorSwatch, inspectorPickerRgb, resolveInspectorColor, type InspectorColorSource } from "./InspectorColorSwatch";
 
 const STANDARD_SWATCHES = [
@@ -45,10 +46,20 @@ export function Menu({ label, value, options, onChange, mixed = false, className
 }) {
   const tr = useInspectorText();
   const key = mixed ? "__aexus_mixed__" : value == null ? "" : String(value);
-  return <span className={"mi-menu-select" + (className ? " " + className : "")}><select aria-label={tr(label)} value={key} onChange={event => onChange(event.currentTarget.value)}>
-    {mixed ? <option value={key} disabled>{tr("混合")}</option> : !options.some(([id]) => id === key) && <option value={key}>{key || tr("自动")}</option>}
-    {options.map(([id, name]) => <option key={id} value={id}>{tr(name)}</option>)}
-  </select><ChevronDown size={12} strokeWidth={1.45} aria-hidden="true"/></span>;
+  const selectOptions: AxSelectOption[] = [];
+  if (mixed) selectOptions.push({ value: key, label: tr("混合"), disabled: true });
+  else if (!options.some(([id]) => id === key)) selectOptions.push({ value: key, label: key || tr("自动") });
+  for (const [id, name] of options) selectOptions.push({ value: id, label: tr(name) });
+  return (
+    <AxSelect
+      size="sm"
+      className={"mi-menu-select" + (className ? " " + className : "")}
+      aria-label={tr(label)}
+      value={key}
+      options={selectOptions}
+      onChange={onChange}
+    />
+  );
 }
 
 function normalizeHexInput(raw: string): string | null {
@@ -92,6 +103,7 @@ export function ColorRow({ title, value, fallback, fallbackStatus, onChange, mix
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector('dialog[open],[aria-modal="true"]')) return;
       if (!e.isComposing && e.keyCode !== 229 && e.key === "Escape") { e.stopPropagation(); setOpen(false); }
     };
     document.addEventListener("pointerdown", onPointerDown, true);

@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api/tauri";
 import { useAexusStore } from "./useAexusStore";
@@ -22,11 +22,10 @@ let activeDrag: ActiveNativeDrag | null = null;
 let recentDrag: RecentNativeDrag | null = null;
 let suppressClickUntil = 0;
 let endListenerAttached = false;
-let endUnlisten: UnlistenFn | null = null;
 const endSubscribers = new Set<(operation: string) => void>();
 
 function normalizePath(path: string): string {
-  return path.replace(/\\/g, "/").replace(/^\/\/\?\//, "").replace(/\/+$/, "").toLowerCase();
+  return path.replace(/\\/g, "/").replace(/^\/\/\?\/unc\//i, "//").replace(/^\/\/\?\//, "").replace(/\/+$/, "").toLowerCase();
 }
 
 function finishActiveDrag(operation: string) {
@@ -48,8 +47,6 @@ function ensureEndListener() {
   endListenerAttached = true;
   void listen<{ operation?: string }>("aexus://native-drag-end", ({ payload }) => {
     finishActiveDrag(payload?.operation ?? "none");
-  }).then(unlisten => {
-    endUnlisten = unlisten;
   }).catch(() => {
     endListenerAttached = false;
   });
@@ -73,7 +70,7 @@ export function isNativeDocumentDragActive(): boolean {
   return true;
 }
 
-export function getActiveNativeDragDocumentIds(): string[] {
+function getActiveNativeDragDocumentIds(): string[] {
   if (activeDrag) return [...activeDrag.documentIds];
   if (recentDrag && performance.now() <= recentDrag.expiresAt) return [...recentDrag.documentIds];
   return [];
@@ -231,10 +228,4 @@ export function handleNativeDocumentPointerDown(
   window.addEventListener("pointermove", onMove, true);
   window.addEventListener("pointerup", onUp, true);
   window.addEventListener("pointercancel", onUp, true);
-}
-
-export function disposeNativeDragListener(): void {
-  endUnlisten?.();
-  endUnlisten = null;
-  endListenerAttached = false;
 }

@@ -5,6 +5,7 @@ import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument, Excerpt, ReaderToolMode, StudySet } from "../../types/aexus";
 import { DocumentReaderPane, supportedReaderTools } from "../reader/DocumentReaderPane";
 import { ReaderComparisonContext } from "../reader/readerComparison";
+import { AxSelect } from "../common/AxSelect";
 import "./StudyComparison.css";
 
 function candidates(study:StudySet,documents:AexusDocument[],primaryID:string) {
@@ -28,7 +29,7 @@ interface Props {
   study:StudySet;documents:AexusDocument[];primary:AexusDocument;referenceID:string|null;
   onReferenceChange:(id:string|null)=>void;tool:ReaderToolMode;color:number;
   onToolChange:(tool:ReaderToolMode)=>void;onSelectColor:(color:number)=>void;
-  onExcerptChanged?:()=>void|Promise<void>;onDocumentUpdated?:(document:AexusDocument)=>void;
+  onExcerptChanged?:(options?:{workbookSynced?:boolean})=>void|Promise<void>;onDocumentUpdated?:(document:AexusDocument)=>void;
   committedExcerpts?:ReadonlyMap<string,Excerpt>;
   committedExcerptsReady?:boolean;
   mapBindings:ReaderMapBindings;
@@ -102,12 +103,12 @@ export function StudyComparison({study,documents,primary,referenceID,onReference
           onToolChange={onToolChange} onSelectColor={onSelectColor} onExcerptChanged={onExcerptChanged}
           onDocumentUpdated={onDocumentUpdated}
           headerToolbar={()=><>
-            <label className="study-reference-picker" title={reference.title}>
+            <div className="study-reference-picker" title={reference.title}>
               {pair?.notebookDocumentID===reference.id?<Book size={13}/>:<Columns2 size={13}/>}
-              <select aria-label={t("对照文档","Reference document")} value={reference.id} onChange={e=>onReferenceChange(e.target.value)}>
-                {available.map(d=><option key={d.id} value={d.id}>{d.title}</option>)}
-              </select>
-            </label>
+              <AxSelect size="sm" className="study-reference-select" aria-label={t("对照文档","Reference document")}
+                value={reference.id} options={available.map(d=>({value:d.id,label:d.title}))}
+                onChange={onReferenceChange}/>
+            </div>
             <button type="button" aria-label={t("关闭双文对照","Close comparison")} title={t("关闭双文对照","Close comparison")} onClick={()=>onReferenceChange(null)}><X size={14}/></button>
           </>}/>
       </section></>}

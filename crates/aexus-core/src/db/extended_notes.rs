@@ -52,9 +52,21 @@ pub(crate) fn advance_paper_revisions(
     Ok(())
 }
 
-fn document_path(conn:&Connection,id:&str)->Result<Option<PathBuf>> {
-    let raw:Option<String> = conn.query_row("SELECT file_path FROM documents WHERE id=?1",[id],|r|r.get(0)).optional()?;
-    Ok(raw.map(PathBuf::from).filter(|p|p.is_file()))
+pub(super) fn pdf_document_path(conn: &Connection, id: &str) -> Result<Option<String>> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT file_path, format FROM documents WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.and_then(|(path, format)| format.eq_ignore_ascii_case("pdf").then_some(path)))
+}
+
+fn document_path(conn: &Connection, id: &str) -> Result<Option<PathBuf>> {
+    Ok(pdf_document_path(conn, id)?
+        .map(PathBuf::from)
+        .filter(|p| p.is_file()))
 }
 
 fn rectangle(p:CodablePoint)->CodableRect {
@@ -119,10 +131,18 @@ pub(super) fn prepare(conn:&Connection,incoming:&PdfExtendedNote)->Result<Value>
     let path=document_path(conn,&incoming.document_id)?;
     let old:Option<String>=conn.query_row("SELECT payload_json FROM pdf_extended_notes WHERE id=?1",[&incoming.id],
         |r|r.get::<_,Option<String>>(0)).optional()?.flatten();
-    let mut previous=old.as_deref().map(serde_json::from_str::<PdfExtendedNote>).transpose()?;
+    prepare_with_inputs(incoming, old.as_deref(), path.as_deref())
+}
+
+pub(super) fn prepare_with_inputs(
+    incoming: &PdfExtendedNote,
+    old: Option<&str>,
+    path: Option<&Path>,
+) -> Result<Value> {
+    let mut previous=old.map(serde_json::from_str::<PdfExtendedNote>).transpose()?;
     if let Some(old)=previous.as_mut() {
         old.input.native_position=old.native_anchor.is_some();
-        project(std::slice::from_mut(old),path.as_deref())?;
+        project(std::slice::from_mut(old),path)?;
     }
     let mut note=incoming.clone();
     if let Some(old)=previous.as_ref() {
@@ -131,7 +151,7 @@ pub(super) fn prepare(conn:&Connection,incoming:&PdfExtendedNote)->Result<Value>
         if note.input.missing_strokes {note.strokes.clone_from(&old.strokes);}
     }
     if note.input.native_position {
-        project(std::slice::from_mut(&mut note),path.as_deref())?;
+        project(std::slice::from_mut(&mut note),path)?;
     } else if let Some(anchor)=previous.as_ref().filter(|old|same_position(&note,old)).and_then(|old|old.native_anchor) {
         note.native_anchor=Some(anchor);
     } else if note.native_anchor.is_some() {
@@ -140,7 +160,7 @@ pub(super) fn prepare(conn:&Connection,incoming:&PdfExtendedNote)->Result<Value>
         if path.is_some() {
             let mut candidate=note.clone();
             candidate.input.native_position=true;
-            project(std::slice::from_mut(&mut candidate),path.as_deref())?;
+            project(std::slice::from_mut(&mut candidate),path)?;
             if !same_position(&note,&candidate) { note.native_anchor=None; }
         } else if previous.is_some() {
             note.native_anchor=None;
@@ -156,7 +176,7 @@ pub(super) fn prepare(conn:&Connection,incoming:&PdfExtendedNote)->Result<Value>
             }
         }
     }
-    native_note_payload(&mut json,path.as_deref())?;
+    native_note_payload(&mut json,path)?;
     Ok(json)
 }
 
@@ -223,4 +243,76 @@ pub(crate) fn native_note_payload(note:&mut Value,pdf_path:Option<&Path>)->Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::AexusDatabase;
+    use crate::models::{
+        AexusDocument, CommentBlock, CommentBlockKind, DocumentFormat, ExtendedNoteDisplayMode,
+    };
+
+    #[test]
+    fn non_pdf_documents_save_update_and_list_extended_notes_without_pdfium() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = AexusDatabase::open_in_memory()?;
+
+        for (name, format, body) in [
+            ("knowledge_graphs.md", DocumentFormat::Markdown, b"# Knowledge Graphs\nHello\n".as_slice()),
+            ("spatial_notes.epub", DocumentFormat::Epub, b"not-a-pdf-bytes".as_slice()),
+        ] {
+            let file_path = dir.path().join(name);
+            std::fs::write(&file_path, body)?;
+            let doc = AexusDocument::new(
+                name,
+                file_path.to_string_lossy().into_owned(),
+                format,
+                1,
+                body.len() as i64,
+            );
+            db.upsert_document(&doc)?;
+
+            let draft = PdfExtendedNote {
+                id: format!("note-{name}"),
+                document_id: doc.id.clone(),
+                study_set_id: String::new(),
+                page_index: 0,
+                anchor_y: 0.25,
+                anchor_x: 0.1,
+                minimum_height: 112.0,
+                blocks: vec![CommentBlock {
+                    id: "b1".into(),
+                    kind: CommentBlockKind::Markdown,
+                    content: "initial inline note".into(),
+                    image_path: None,
+                    drawing_strokes: vec![],
+                    created_at: 1.0,
+                }],
+                strokes: vec![],
+                display_mode: ExtendedNoteDisplayMode::Margin,
+                source_excerpt_id: Some(format!("ex-{name}")),
+                revision: 0,
+                updated_at: 1.0,
+                native_anchor: None,
+                extensions: Default::default(),
+                input: Default::default(),
+            };
+
+            let created = db.save_extended_note_checked(draft)?;
+            assert_eq!(created.revision, 1);
+
+            let mut edited = created.clone();
+            edited.blocks[0].content = "updated inline note".into();
+            let updated = db.save_extended_note_checked(edited)?;
+            assert_eq!(updated.revision, 2);
+            assert_eq!(updated.blocks[0].content, "updated inline note");
+
+            let listed = db.list_extended_notes("", &doc.id)?;
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].revision, 2);
+            assert_eq!(listed[0].blocks[0].content, "updated inline note");
+        }
+        Ok(())
+    }
 }

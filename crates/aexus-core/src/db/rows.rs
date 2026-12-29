@@ -263,7 +263,15 @@ pub(crate) fn write_annotation(conn: &Connection, ann: &PageAnnotation) -> Resul
 
 pub(crate) fn write_note(conn: &Connection, note: &PdfExtendedNote) -> Result<()> {
     let prepared = super::extended_notes::prepare(conn,note)?;
-    let json = stored_payload(conn, "pdf_extended_notes", &note.id, &prepared)?;
+    write_prepared_note(conn, note, &prepared)
+}
+
+pub(super) fn write_prepared_note(
+    conn: &Connection,
+    note: &PdfExtendedNote,
+    prepared: &serde_json::Value,
+) -> Result<()> {
+    let json = stored_payload(conn, "pdf_extended_notes", &note.id, prepared)?;
     conn.execute(
         "INSERT OR REPLACE INTO pdf_extended_notes (id, document_id, study_set_id, page_index, revision, payload_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

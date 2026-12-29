@@ -1,10 +1,10 @@
 use super::ReaderError;
 use crate::models::{AexusDocument, CodableRect, DocumentFormat};
 use crate::ocr::{
-    adaptive_region_ocr_scale, prepare_region_image, run_offline_ocr_with_options, OcrOptions,
-    OcrResult,
+    adaptive_region_ocr_scale, prepare_region_image, run_offline_ocr_with_options,
+    save_ocr_png_fast, OcrOptions, OcrResult,
 };
-use crate::pdf_engine::render_pdf_page_bytes_with_priority;
+use crate::pdf_engine::render_pdf_page_rgba_uncached;
 use crate::AexusDatabase;
 use std::path::Path;
 
@@ -56,7 +56,7 @@ pub fn run_ocr_on_region_with_options(
     let prepared = prepare_region_image(cropped);
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("selection.png");
-    prepared.save(&path)?;
+    save_ocr_png_fast(&prepared, &path)?;
     Ok(run_offline_ocr_with_options(&path, options)?)
 }
 
@@ -88,16 +88,13 @@ fn page_image_direct(
     match document.format {
         DocumentFormat::Image => Ok(crate::document_ops::read_image(Path::new(&document.file_path))?),
         DocumentFormat::Pdf => {
-            let tile = render_pdf_page_bytes_with_priority(
+            let rgba = render_pdf_page_rgba_uncached(
                 Path::new(&document.file_path),
                 page_index,
                 scale,
                 false,
-                None,
-                true,
-                false,
             )?;
-            Ok(image::load_from_memory(&tile.png)?)
+            Ok(image::DynamicImage::ImageRgba8(rgba))
         }
         _ => Err(ReaderError::UnsupportedOcrDocument),
     }

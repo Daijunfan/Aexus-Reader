@@ -3,15 +3,17 @@ import { invalidateEpubAssetCache } from "../../api/epubAssetCache";
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { confirm as confirmDialog, open, save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { homeDir, isAbsolute, join } from "@tauri-apps/api/path";
 import { backup, type BackupRun, type RestorePreview, type RestoreReport } from "../../api/backup";
+import { confirmAction } from "../../api/confirmAction";
 import { api } from "../../api/tauri";
 import { useAexusFields, useAexusStore } from "../../store/useAexusStore";
+import { AxSelect } from "../common/AxSelect";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import { LibraryGlyph } from "./LibraryGlyph";
 import type { BackupManifest, BackupScheduleConfig } from "../../types/aexus";
-import { Archive, Check, ChevronLeft, Files, Folder, HardDrive, History, Library, NotepadText, RotateCcw, RotateCw } from "lucide-react";
+import { Archive, Check, ChevronLeft, ChevronRight, Files, Folder, HardDrive, History, Library, NotepadText, RotateCcw, RotateCw } from "lucide-react";
 import { useLibraryJob } from "./LibraryControls";
 import type { TextPair } from "../../store/i18n";
 import "./LibraryBackup.css";
@@ -78,7 +80,7 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
       confirmingCloseRef.current = true;
       try {
         const msg = t("本机备份计划有未保存的修改，关闭窗口将会丢失这些更改。确定放弃并关闭吗？", "You have unsaved backup schedule changes. Closing the window will discard them. Discard and close?");
-        const ok = await confirmDialog(msg, { title: t("放弃未保存的备份计划", "Discard unsaved schedule"), kind: "warning", okLabel: t("放弃并关闭", "Discard & Close"), cancelLabel: t("取消", "Cancel") });
+        const ok = await confirmAction({ title: t("放弃未保存的备份计划", "Discard unsaved schedule"), message: msg, kind: "warning", okLabel: t("放弃并关闭", "Discard & Close"), cancelLabel: t("取消", "Cancel") });
         if (ok && active) {
           closingConfirmedRef.current = true;
           editedRef.current = false;
@@ -325,7 +327,7 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
         onClick={()=>void run(()=>backup.openRestored(openDatabase))}>
         {database?t("打开新资料库","Open restored library"):t("打开替换前的资料库","Open previous library")}
       </button></footer>}
-      <details><summary>{t("校验信息","Verification")}</summary>
+      <details className="ab-details"><summary><ChevronRight size={13} className="ab-disclosure-icon" aria-hidden="true"/><span>{t("校验信息","Verification")}</span></summary>
         {file && field(t("数据库 SHA-256","Database SHA-256"),file.sha256)}
         {verified?.path===path && field(t("备份包 SHA-256","Package SHA-256"),verified.packageDigest)}
         {field(t("格式版本","Format version"),String(manifest.formatVersion))}
@@ -340,7 +342,7 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
       <strong data-tauri-drag-region>{t("备份与恢复","Backup and restore")}</strong>
       <span data-tauri-drag-region>·</span><span data-tauri-drag-region title={dbPath}>{t("当前文库 · ","Current library · ")+library}</span>
       <button className="ab-icon" title={t("显示当前文库位置","Show library in file manager")} disabled={busy||needsReload} onClick={()=>void run(backup.reveal)}><Folder size={13}/></button>
-      {busy && <progress aria-label={t("处理中","Working")}/>}
+      {busy && <div className="ax-progress-track ab-header-progress" role="progressbar" aria-label={t("处理中","Working")}><div className="ax-progress-bar is-indeterminate"/></div>}
     </header>
     <nav data-control-id="backup.tabs">{tabs.map(([id,Icon,label])=><button key={id} disabled={busy||needsReload} aria-pressed={tab===id}
       onClick={()=>{clearError();setConfirmation(null);setTab(id);if(id==="schedule")void run(refresh);}}>
@@ -418,12 +420,26 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
             {plan && saved && <>
               {pathRow("schedule",t("本地备份文件夹","Local backup folder"),plan.folder,folder=>updatePlan({...plan,folder}))}
               <div className="ab-row ab-options">
-                <label>{t("频率","Frequency")}<select data-control-id="backup.schedule.frequency" value={plan.frequency}
-                  onChange={e=>updatePlan({...plan,frequency:e.target.value as BackupScheduleConfig["frequency"]})}>
-                  {(Object.keys(frequencies) as Array<keyof typeof frequencies>).map(f=><option key={f} value={f}>{frequencies[f]}</option>)}
-                </select></label>
-                <label><input type="checkbox" checked={plan.mode==="full" || plan.mode==="studyDocuments"}
-                  onChange={e=>updatePlan({...plan,mode:e.target.checked?"full":"notesAndHistory"})}/>{t("包含阅读原文件","Include original documents")}</label>
+                <div className="ab-option-field">
+                  <span>{t("频率","Frequency")}</span>
+                  <AxSelect
+                    data-control-id="backup.schedule.frequency"
+                    aria-label={t("频率","Frequency")}
+                    value={plan.frequency}
+                    options={(Object.keys(frequencies) as Array<keyof typeof frequencies>).map(f => ({ value: f, label: frequencies[f] }))}
+                    onChange={val => updatePlan({ ...plan, frequency: val as BackupScheduleConfig["frequency"] })}
+                  />
+                </div>
+                <div className="ab-option-field">
+                  <span>{t("备份范围","Backup scope")}</span>
+                  <AxSelect
+                    data-control-id="backup.schedule.mode"
+                    aria-label={t("备份范围","Backup scope")}
+                    value={plan.mode}
+                    options={(Object.keys(modes) as Mode[]).map(key => ({ value: key, label: modes[key][1] }))}
+                    onChange={val => updatePlan({ ...plan, mode: val as Mode })}
+                  />
+                </div>
               </div>
               <p>{modes[plan.mode][2]}</p>
               <footer>
@@ -444,7 +460,7 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
           </section>
           {saved?.folder && <section data-control-id="backup.schedule.history">
             <h3>{t("计划目录中的备份","Backups in the scheduled folder")}</h3>
-            {reading ? <progress/> : historyError ? <p role="alert">{historyError}</p> : history.length ? <>
+            {reading ? <div className="ax-progress-track ab-history-progress" role="progressbar" aria-label={t("读取备份列表","Loading backups")}><div className="ax-progress-bar is-indeterminate"/></div> : historyError ? <p role="alert">{historyError}</p> : history.length ? <>
               <footer><span>{history.length} {t("个备份包","backups")}</span>
                 {latest && <button data-control-id="backup.schedule.inspectLatest" onClick={()=>void run(()=>inspect(latest.path))}>{t("检查最新备份","Check latest backup")}</button>}
               </footer>

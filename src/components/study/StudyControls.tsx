@@ -163,7 +163,7 @@ export function Popup({ anchor, close, children, label, trigger, centerOnToolbar
     };
     const esc = (e: KeyboardEvent) => {
       if(e.key==="Escape" && !e.defaultPrevented && !e.isComposing && e.keyCode!==229){
-        if(document.activeElement instanceof Element && document.activeElement.closest("dialog[open]"))return;
+        if(document.querySelector('dialog[open],[aria-modal="true"]'))return;
         e.preventDefault();e.stopPropagation();close();
       }
     };

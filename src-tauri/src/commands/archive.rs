@@ -1,13 +1,12 @@
-use super::{blocking, db_work, map_err, AppState, CmdResult};
+use super::{db_work, map_err, AppState, CmdResult};
 use tauri::State;
 use aexus_core::backup::{
-    export_manual_backup, inspect_library_backup, inspect_backup_history, load_backup_schedule,
-    restore_backup_to_directory, BackupManifest,
-    BackupScheduleConfig, LibraryBackupMode,
+    export_manual_backup, inspect_backup_history, load_backup_schedule,
+    BackupManifest, BackupScheduleConfig, LibraryBackupMode,
 };
 use aexus_core::exporters::{
     export_study_markdown, export_study_opkg, export_study_opml, export_study_svg,
-    import_legacy_marginnotes_sqlite, import_study_package, import_xmind_as_study,
+    import_legacy_marginnotes_sqlite, import_xmind_as_study,
 };
 use aexus_core::versions::{
     compact_versions as core_compact_versions, delete_version as core_delete_version,
@@ -97,20 +96,6 @@ pub async fn export_backup(
     }).await
 }
 
-#[tauri::command]
-pub async fn inspect_backup(bundle_path: String) -> CmdResult<BackupManifest> {
-    blocking(move || inspect_library_backup(&PathBuf::from(bundle_path)).map_err(map_err)).await
-}
-
-#[tauri::command]
-pub async fn restore_backup(bundle_path: String, target_dir: String) -> CmdResult<String> {
-    blocking(move || {
-        let p = restore_backup_to_directory(&PathBuf::from(bundle_path), &PathBuf::from(target_dir))
-            .map_err(map_err)?;
-        Ok(p.to_string_lossy().to_string())
-    }).await
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupHistorySummary {
@@ -160,11 +145,6 @@ pub async fn list_backups(state: State<'_, AppState>) -> CmdResult<Vec<BackupHis
             })
             .collect())
     }).await
-}
-
-#[tauri::command]
-pub async fn get_backup_schedule(state: State<'_, AppState>) -> CmdResult<BackupScheduleConfig> {
-    db_work(state, move |db| load_backup_schedule(db).map_err(map_err)).await
 }
 
 #[tauri::command]
@@ -261,13 +241,5 @@ pub async fn import_notebook_file(
             Some(result) => result.map(ImportedNotebookPackage::from),
             None => import_notebook_package(db, path),
         }.map_err(map_err)
-    }).await
-}
-
-#[tauri::command]
-pub async fn import_package_file(state: State<'_, AppState>, path: String) -> CmdResult<StudySet> {
-    db_work(state, move |db| {
-        let path = Path::new(&path);
-        legacy_study(db, path).unwrap_or_else(|| import_study_package(db, path)).map_err(map_err)
     }).await
 }

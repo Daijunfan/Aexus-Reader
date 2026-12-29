@@ -210,7 +210,7 @@ export function OutlineStudyPanels({model:m,actions:a}:{model:Model;actions:Pane
     {row(t("全部折叠","Collapse all"),()=>a.changeDepth(-1),<ChevronsDownUp size={13}/>,undefined,!a.canEdit)}</>;
   return <div ref={box} role="dialog" aria-label={title} tabIndex={-1} className="os-popover" data-outline-panel={name}
     data-map-study-scene={name} data-scene-element={name} data-outline-ready={name==="outline-filter-panel"&&m.pending?"loading":name==="outline-filter-panel"&&m.error?"error":"ready"}
-    onKeyDown={e=>{if(e.key==="Escape"&&!e.nativeEvent.isComposing){e.stopPropagation();e.preventDefault();m.setOpen(null);}}}>
+    onKeyDown={e=>{if(e.key==="Escape"&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.stopPropagation();e.preventDefault();m.setOpen(null);}}}>
     {name==="outline-filter-panel"&&<><header><strong>{title}</strong><button type="button" disabled={!m.active&&!m.whole&&!m.hasQuery} onClick={m.reset}>{t("重置","Reset")}</button></header>
       <div className="os-scroll"><h4>{t("筛选范围","Filter scope")}</h4>
         {opt("focus",t("焦点分支","Focused branch"),!m.whole,()=>m.setWhole(false))}

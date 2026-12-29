@@ -52,11 +52,6 @@ pub async fn list_library_review_summaries(
 }
 
 #[tauri::command]
-pub async fn reset_review_deck(state: State<'_, AppState>, study_set_id: String, deck_name: String) -> CmdResult<usize> {
-    db_work(state, move |db| db.reset_review_progress(Some(&study_set_id), Some(&deck_name), None).map_err(map_err)).await
-}
-
-#[tauri::command]
 pub async fn delete_review_deck(
     state: State<'_, AppState>, study_set_id: String, deck_name: String, expected_ids: Vec<String>,
 ) -> CmdResult<usize> {
@@ -117,14 +112,6 @@ pub async fn rate_flashcard(
 pub async fn undo_flashcard_rating(state: State<'_, AppState>, review_log_id: String) -> CmdResult<Flashcard> {
     db_work(state, move |db| {
         db.undo_flashcard_rating(&review_log_id).map_err(map_err)
-    }).await
-}
-
-#[tauri::command]
-pub async fn update_flashcard(state: State<'_, AppState>, card: Flashcard) -> CmdResult<Flashcard> {
-    db_work(state, move |db| {
-        db.upsert_flashcard(&card).map_err(map_err)?;
-        Ok(card)
     }).await
 }
 

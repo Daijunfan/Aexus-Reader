@@ -3,9 +3,8 @@ import {
   rememberCollapsed, resolveVisibleTocID, shouldRevealActiveTocRow, tocIndent, TocHeightIndex,
 } from "./readerTocVirtualizer";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown } from "lucide-react";
+import { confirmAction } from "../../api/confirmAction";
 import type { AexusDocument, Excerpt, TocItem } from "../../types/aexus";
 import { useText } from "../../store/i18n";
 import { ActionMenu, type ActionItem } from "../common/ActionMenu";
@@ -250,8 +249,13 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
   const confirmDiscardDraft = async () => {
     if (!draftDirty) return true;
     const msg = t("当前目录项标题有未保存的编辑，继续将会放弃修改。确定继续？", "This chapter title has unsaved edits. Continuing will discard them. Continue?");
-    if (isTauri()) return confirmDialog(msg, { title: t("放弃未保存的目录编辑", "Discard unsaved TOC edit"), kind: "warning", okLabel: t("放弃", "Discard"), cancelLabel: t("取消", "Cancel") });
-    return window.confirm(msg);
+    return confirmAction({
+      title: t("放弃未保存的目录编辑", "Discard unsaved TOC edit"),
+      message: msg,
+      kind: "warning",
+      okLabel: t("放弃", "Discard"),
+      cancelLabel: t("取消", "Cancel"),
+    });
   };
   useEffect(() => {
     onDirtyChange?.(draftDirty);
@@ -419,7 +423,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
       <button type="button" className="ar-toc-delete" disabled={!canBatch} aria-label={t("删除所选目录及子目录", "Delete selected chapters and descendants")} data-control-id="reader.drawer.toc.delete" onClick={() => apply("delete", [...selected], selectionBase ?? base)}><ReaderGlyph kind="trash" size={13}/></button>
     </div>}
     {resetConfirmation && <div className="ar-toc-reset-confirm" role="group" aria-label={t("还原原始目录", "Restore original contents")} onKeyDown={event => {
-      if (event.key === "Escape" && !event.nativeEvent.isComposing && !blocked) { event.preventDefault(); event.stopPropagation(); setResetConfirmation(false); menuButton.current?.focus(); }
+      if (event.key === "Escape" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !blocked) { event.preventDefault(); event.stopPropagation(); setResetConfirmation(false); menuButton.current?.focus(); }
     }}><span>{t("还原原始目录？", "Restore original contents?")}</span><button type="button" autoFocus disabled={blocked} onClick={() => { setResetConfirmation(false); menuButton.current?.focus(); }}>{t("取消", "Cancel")}</button>
       <button type="button" className="ar-toc-reset-action" disabled={!writable} onClick={() => void run(onReset, () => { setResetConfirmation(false); collapse(new Set()); setDraft(null); clearSelection(); menuButton.current?.focus(); })}>{t("还原", "Restore")}</button></div>}
     {menu && <ActionMenu surface="reader-toc-actions" anchor={menu.anchor} trigger={menu.kind === "toc" ? menuButton : null} items={menuItems} container={list.current?.closest<HTMLDialogElement>("dialog[open]") ?? document.body} close={() => setMenu(null)}/>}

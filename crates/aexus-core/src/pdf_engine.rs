@@ -415,6 +415,43 @@ pub(crate) fn render_pdf_page_png_for_export(
     encode_rendered_page(path, page_index, style, &geometry, work, outcome)
 }
 
+/// Renders a single PDF page directly to RGBA without touching `render_cache` or encoding PNG.
+pub fn render_pdf_page_rgba_uncached(
+    path: &Path,
+    page_index: i32,
+    scale: f32,
+    background: bool,
+) -> Result<image::RgbaImage> {
+    anyhow::ensure!(scale.is_finite(), "invalid PDF render geometry");
+    let path_owned = path.to_owned();
+    let foreground = Arc::new(std::sync::atomic::AtomicBool::new(!background));
+    worker::with_priority(foreground, move |pdfium| {
+        let doc = pdfium
+            .load_pdf_from_file(&path_owned, None)
+            .map_err(|e| anyhow!("pdfium open {}: {e}", path_owned.display()))?;
+        let page = doc
+            .pages()
+            .get(checked_page_index(page_index, doc.pages().len())?)
+            .map_err(|e| anyhow!("pdf page {page_index} out of range: {e}"))?;
+        let w_pt = f64::from(page.width().value);
+        let h_pt = f64::from(page.height().value);
+        anyhow::ensure!(
+            w_pt.is_finite() && h_pt.is_finite() && w_pt > 0.0 && h_pt > 0.0,
+            "invalid PDF render geometry"
+        );
+        let target_w =
+            target_width(scale, w_pt, h_pt).context("PDF page cannot fit the raster bounds")?;
+        let render_config = PdfRenderConfig::new()
+            .set_target_width(target_w)
+            .render_form_data(true)
+            .render_annotations(true);
+        let bitmap = page
+            .render_with_config(&render_config)
+            .map_err(|e| anyhow!("pdfium render error: {e}"))?;
+        Ok(bitmap.as_image().into_rgba8())
+    })
+}
+
 fn raster_dimensions(target: i32, width: f64, height: f64) -> (i32, i32) {
     let factor = target as f32 / width as f32;
     (((width as f32) * factor).round() as i32, ((height as f32) * factor).round() as i32)

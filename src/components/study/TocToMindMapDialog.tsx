@@ -4,6 +4,7 @@ import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
 import type { AexusDocument, Sheet, TocItem } from "../../types/aexus";
 import { ReaderGlyph } from "../common/ReaderGlyph";
+import { AxSelect } from "../common/AxSelect";
 import { entries } from "../mindmap/workbookEditing";
 import { topicDisplayLabel } from "../mindmap/topicDisplayLabel";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
@@ -432,19 +433,18 @@ export function TocToMindMapDialog({
 
         {eligibleDocs.length > 1 && (
           <div className="toc-map-doc-row">
-            <label htmlFor="toc-map-doc-select">{t("来源文档", "Source document")}</label>
-            <select
-              id="toc-map-doc-select"
+            <span>{t("来源文档", "Source document")}</span>
+            <AxSelect
+              className="toc-map-doc-select"
+              aria-label={t("来源文档", "Source document")}
               value={docId}
               disabled={submitting}
-              onChange={e => setDocId(e.target.value)}
-            >
-              {eligibleDocs.map(item => (
-                <option key={item.id} value={item.id}>
-                  {item.title} ({item.format.toUpperCase()})
-                </option>
-              ))}
-            </select>
+              options={eligibleDocs.map(item => ({
+                value: item.id,
+                label: `${item.title} (${item.format.toUpperCase()})`,
+              }))}
+              onChange={setDocId}
+            />
           </div>
         )}
 

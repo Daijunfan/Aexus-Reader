@@ -4,16 +4,18 @@
 .doc-pdf-export > header { display:flex; align-items:center; gap:8px; flex:none; padding:12px 15px; border-bottom:1px solid var(--divider); background:var(--toolbar-bg); }
 .doc-pdf-export h2,.doc-pdf-export h3 { font-size:15px; line-height:1.35; margin:0; }
 .doc-pdf-export > header h2 { flex:1; }
-.doc-pdf-export button,.doc-pdf-export select,.doc-pdf-export input { font:inherit; color:inherit; }
-.doc-pdf-export button,.doc-pdf-export select,.doc-pdf-export input:not([type=checkbox]) { border:1px solid var(--divider); border-radius:5px; background:var(--card-bg); padding:4px 7px; min-width:0; box-sizing:border-box; }
-.doc-pdf-export button { min-height:25px; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:4px; }
-.doc-pdf-export button:hover:not(:disabled) { background:var(--selection-fill); }
-.doc-pdf-export button:disabled,.doc-pdf-export fieldset:disabled,.doc-pdf-export select:disabled { opacity:.55; }
+.doc-pdf-export button,.doc-pdf-export input { font:inherit; color:inherit; }
+.doc-pdf-export button:where(:not(.ax-select-trigger, .ax-select-option, .ax-segmented-btn)),.doc-pdf-export input:not([type=checkbox]) { border:1px solid var(--divider); border-radius:5px; background:var(--card-bg); padding:4px 7px; min-width:0; box-sizing:border-box; }
+.doc-pdf-export button:where(:not(.ax-select-trigger, .ax-select-option, .ax-segmented-btn)) { min-height:25px; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:4px; }
+.doc-pdf-export button:where(:not(.ax-select-trigger, .ax-select-option, .ax-segmented-btn)):hover:where(:not(:disabled)) { background:var(--selection-fill); }
+.doc-pdf-export button:disabled,.doc-pdf-export fieldset:disabled { opacity:.55; }
 .doc-pdf-export > header button { background:transparent; border:none; }
 .doc-pdf-export .doc-pdf-body,.doc-pdf-result { padding:15px; overflow:auto; min-height:0; }
 .doc-pdf-export fieldset { border:none; padding:0; margin:0; min-width:0; }
 .doc-pdf-export .doc-pdf-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:7px 0; }
-.doc-pdf-row select { width:min(64%,275px); }
+.doc-pdf-row > span:first-child { flex:none; }
+.doc-pdf-row .ax-select { width:min(64%,275px); }
+.doc-pdf-row .ax-segmented { max-width:min(74%,320px); flex-wrap:wrap; }
 .doc-pdf-source,.doc-pdf-result h3 { display:flex; align-items:center; gap:7px; margin-bottom:10px; }
 .doc-pdf-source strong,.doc-pdf-path { overflow-wrap:anywhere; }
 .doc-pdf-help { color:var(--secondary-text); font-size:12px; line-height:1.5; margin:7px 0; }

@@ -99,6 +99,7 @@ export const LiveCodeSplit = forwardRef<LiveCodeHandle, Props>(function LiveCode
       if (!(event.target instanceof Element) || !panel.current?.contains(event.target) || !event.target.closest(".lc-menu-anchor")) setMenu(null);
     };
     const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || document.querySelector('dialog[open],[aria-modal="true"]')) return;
       if (!ownsInput() || event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") { event.stopPropagation(); setMenu(null); }
     };

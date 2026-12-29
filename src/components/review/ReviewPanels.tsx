@@ -3,6 +3,7 @@ import { BarChart3, Brackets, ChevronRight, Trash2 } from "lucide-react";
 import { confirmAction } from "../../api/confirmAction";
 import { api } from "../../api/tauri";
 import { HIGHLIGHT_PALETTE, type Flashcard, type ReviewLog, type ReviewStats } from "../../types/aexus";
+import { AxSegmented } from "../common/AxSelect";
 import { splitClozes, useResource, type Translate } from "./ReviewContent";
 import { lightBands } from "../../types/cardBands";
 import { questionModes as modeNames } from "./ReviewQueueState";
@@ -114,10 +115,16 @@ export function Editor({ card, onSave, onCancel, onDelete, onDirtyChange, t }: {
   }
   const modeName = (m:Flashcard["questionMode"]) => t(modeNames[m][0],modeNames[m][1]);
   return <form ref={form} className="rv-form-fields" data-card-id={card.id} onSubmit={submit}><fieldset disabled={pending}>
+    {(card.sourceExcerptID || card.sourceNodeID) && <p className="rv-source-sync-hint" role="note">{t(
+      "已关联原书摘录 / 导图卡片：修改答案、颜色或标签会同步更新关联的源摘录与导图卡片。",
+      "Linked to source excerpt / map card: editing answer, color, or tags also updates the linked source excerpt and map card."
+    )}</p>}
     <div className="rv-form-row rv-deck-mode">
       <label className="rv-field-grow"><span>{t("卡片组","Deck")}</span><input aria-label={t("复习卡片组","Review deck")} placeholder={t("未命名卡片组","Untitled deck")} value={deck} onChange={e=>setDeck(e.target.value)}/></label>
-      <label className="rv-field-mode"><span>{t("题型","Type")}</span><select aria-label={t("制卡模板","Question type")} value={mode} onChange={e=>setMode(e.target.value as Flashcard["questionMode"])}>
-        {(Object.keys(modeNames) as Flashcard["questionMode"][]).map(m=><option key={m} value={m}>{modeName(m)}</option>)}</select></label>
+      <div className="rv-field-group rv-field-mode"><span>{t("题型","Type")}</span>
+        <AxSegmented aria-label={t("制卡模板","Question type")} value={mode}
+          options={(Object.keys(modeNames) as Flashcard["questionMode"][]).map(m => ({ value: m, label: modeName(m) }))}
+          onChange={setMode}/></div>
     </div>
     <label><span>{t("正面标题","Front title")}</span><input aria-label={t("标题","Title")} placeholder={t("正面标题（问题）","Front title (question)")} value={title} onChange={e=>setTitle(e.target.value)}/></label>
     {cloze ? <><ClozeKeyword source={markup || back} apply={setMarkup} t={t}/>

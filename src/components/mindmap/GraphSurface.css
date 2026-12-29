@@ -107,7 +107,7 @@
 .gs-filter-row small { color: var(--muted-text); font-variant-numeric: tabular-nums; }
 .gs-filter-row svg { color: var(--accent); flex: none; }
 .gs-filter-row[aria-checked=false] svg { color:var(--muted-text); }
-.gs-filter-row i { width: 14px; height: 14px; flex: none; border: .5px solid #7777; border-radius: 50%; }
+.gs-filter-row i { width: 14px; height: 14px; flex: none; border: 1px solid color-mix(in srgb, var(--primary-text) 20%, transparent); background-clip: padding-box; border-radius: 50%; }
 .gs-filter-row:hover { background: var(--hover-fill); }
 .gs-filter-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; pointer-events: none; }
 .gs-filter-empty strong { color: var(--secondary-text); font-size: 13px; font-weight: 550; }

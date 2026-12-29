@@ -4,6 +4,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { CheckCircle2, FileDown, FileText, X } from "lucide-react";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
+import { AxSegmented, AxSelect } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import type { AexusDocument, PdfExportOptions, PdfExportSummary, ThemePreset } from "../../types/aexus";
 import { THEME_OPTIONS } from "../../types/themePresets";
@@ -25,6 +26,11 @@ function suggestedName(title:string,mode:OutputMode) {
   return stem+"-"+mode+".pdf";
 }
 const englishThemeOverrides:Partial<Record<ThemePreset,string>>={lightWhite:"White",darkBlack:"Black"};
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export function DocumentPdfExport({documents,activeDocumentId,studySetId,onClose}:Props) {
   const t=useText();
@@ -100,16 +106,29 @@ export function DocumentPdfExport({documents,activeDocumentId,studySetId,onClose
       <dl><dt>{t("导出页数","Pages exported")}</dt><dd>{receipt.exportedPageCount}</dd>
       <dt>{t("摘录","Excerpts")}</dt><dd>{receipt.bakedExcerptCount}</dd><dt>{t("批注笔画","Annotation strokes")}</dt><dd>{receipt.bakedStrokeCount}</dd>
       <dt>{t("右侧页边","Right margin")}</dt><dd>{receipt.includedMarginColumn?t("已包含","Included"):t("未包含","Omitted")}</dd>
-      <dt>{t("文件大小","File size")}</dt><dd>{receipt.byteSize.toLocaleString()} B</dd></dl>
+      <dt>{t("文件大小","File size")}</dt><dd>{formatByteSize(receipt.byteSize)}</dd></dl>
       <p className="doc-pdf-path" dir="auto">{receipt.outputPath}</p>
       <footer><button onClick={()=>{setError("");setReceipt(null);}}>{t("更改选项","Change options")}</button><button className="primary" onClick={close}>{t("完成","Done")}</button></footer>
     </section> : <form onSubmit={submit}>
       <div className="doc-pdf-body">
       {!available.length ? <p>{t("当前范围内没有可导出的 PDF。","There are no PDFs in this scope.")}</p> : <fieldset disabled={busy}>
-        {available.length>1 ? <label className="doc-pdf-row">{t("源文档","Source document")}<select value={selectedId} onChange={e=>selectDocument(e.target.value)}>{available.map(d=><option key={d.id} value={d.id}>{d.title}</option>)}</select></label>
+        {available.length>1 ? <div className="doc-pdf-row"><span>{t("源文档","Source document")}</span><AxSelect
+          value={selectedId}
+          aria-label={t("源文档","Source document")}
+          options={available.map(d => ({ value: d.id, label: d.title }))}
+          onChange={selectDocument}
+        /></div>
           : <div className="doc-pdf-source"><FileText size={14}/><strong>{doc?.title}</strong></div>}
-        <label className="doc-pdf-row">{t("PDF 内容","PDF contents")}<select value={mode} onChange={e=>{setMode(e.target.value as OutputMode);setError("");}}>
-          <option value="flattened">{t("压平 PDF（含笔记）","Flattened PDF with notes")}</option><option value="editable">{t("可编辑批注 PDF","PDF with editable annotations")}</option><option value="source">{t("源 PDF","Source PDF")}</option></select></label>
+        <div className="doc-pdf-row"><span>{t("PDF 内容","PDF contents")}</span><AxSegmented
+          value={mode}
+          aria-label={t("PDF 内容","PDF contents")}
+          options={[
+            { value: "flattened", label: t("压平含笔记","Flattened") },
+            { value: "editable", label: t("可编辑批注","Editable") },
+            { value: "source", label: t("源 PDF","Source") },
+          ]}
+          onChange={next => { setMode(next); setError(""); }}
+        /></div>
         <p className="doc-pdf-help">{mode==="source" ? t("保留原始页面内容。","Preserve the original PDF page content.") : mode==="editable" ? t("保留可编辑的高亮、墨迹与批注对象。","Keep highlights, ink and PDF annotations editable.") : t("将摘录与手写批注压平到页面，便于阅读和打印。","Flatten excerpts and handwriting onto each page for reading and printing.")}</p>
         {(notes || selection==="annotated") && <p className="doc-pdf-help">{studySetId
           ? t("摘录和页面批注取自当前学习集。","Excerpts and page annotations come from the current study set.")
@@ -120,10 +139,24 @@ export function DocumentPdfExport({documents,activeDocumentId,studySetId,onClose
           <label><input type="checkbox" checked={notes && excerpts} onChange={e=>setExcerpts(e.target.checked)}/>{t("包含摘录与卡片","Include excerpts and cards")}</label>
           <label><input type="checkbox" checked={notes && annotations} onChange={e=>setAnnotations(e.target.checked)}/>{t("包含页面批注","Include page annotations")}</label>
           <label><input type="checkbox" checked={notes && comments} onChange={e=>setComments(e.target.checked)}/>{t("包含评论","Include comments")}</label>
-          <label className="doc-pdf-row">{t("页边主题","Margin theme")}<select value={theme} disabled={!margin} onChange={e=>setTheme(e.target.value as ThemePreset)}>{THEME_OPTIONS.map(p=><option key={p.preset} value={p.preset}>{t(p.label,englishThemeOverrides[p.preset]??p.englishLabel)}</option>)}</select></label>
+          <div className="doc-pdf-row"><span>{t("页边主题","Margin theme")}</span><AxSegmented
+            value={theme}
+            disabled={!margin}
+            aria-label={t("页边主题","Margin theme")}
+            options={THEME_OPTIONS.map(p => ({ value: p.preset, label: t(p.label, englishThemeOverrides[p.preset] ?? p.englishLabel) }))}
+            onChange={setTheme}
+          /></div>
         </fieldset>
-        <label className="doc-pdf-row">{t("页码范围","Pages")}<select value={selection} onChange={e=>{const kind=e.target.value as typeof selection;setSelection(kind);if(kind!=="range")setShowPages(false);setError("");}}>
-          <option value="all">{t("全部页面","All pages")}</option><option value="annotated">{t("仅有摘录或批注的页面","Pages with excerpts or annotations")}</option><option value="range">{t("指定页码","Page range")}</option></select></label>
+        <div className="doc-pdf-row"><span>{t("页码范围","Pages")}</span><AxSegmented
+          value={selection}
+          aria-label={t("页码范围","Pages")}
+          options={[
+            { value: "all", label: t("全部","All") },
+            { value: "annotated", label: t("已批注","Annotated") },
+            { value: "range", label: t("指定页码","Range") },
+          ]}
+          onChange={kind => { setSelection(kind); if (kind !== "range") setShowPages(false); setError(""); }}
+        /></div>
         {selection==="range" && <div className="doc-pdf-range"><input aria-label={t("页码表达式","Page range expression")} value={range} aria-invalid={!!range && !ranges} placeholder="1-5, 8, 12-15" onChange={e=>{setRange(e.target.value);setError("");}}/>
           {range && !ranges && <p className="doc-pdf-error">{t("请输入有效的页码或连续范围。","Enter valid page numbers or ascending ranges.")}</p>}
         </div>}

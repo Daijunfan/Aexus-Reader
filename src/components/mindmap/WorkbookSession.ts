@@ -1,6 +1,6 @@
 import { api } from "../../api/tauri";
 import { useAexusStore } from "../../store/useAexusStore";
-import type { AttachExcerptInput, CreateExcerptInput, Workbook } from "../../types/aexus";
+import type { AttachExcerptInput, CreateExcerptInput, Excerpt, Workbook } from "../../types/aexus";
 import type { RecordedWorkbookCommit, StudyHistoryScope } from "../../types/studyHistory";
 import type { StudyWorkbookEnvelope as Envelope } from "../../types/studyWorkbook";
 import { StudyHistoryLedger, type HistoryIntent, type StudyHistorySummary } from "./StudyHistoryLedger";
@@ -220,6 +220,18 @@ export class WorkbookSession {
   attachExcerpt = async (input: AttachExcerptInput | (() => AttachExcerptInput), onRemoteAdopted?: RemoteAdopted) => {
     const result = await this.recordCommand(["插入摘录", "Insert Excerpt"], (scope, revision, group) =>
       api.attachExcerptToMapRecorded(scope, revision, group, typeof input === "function" ? input() : input), onRemoteAdopted);
+    return result.excerpt;
+  };
+
+  updateExcerpt = async (excerpt: Excerpt, expected?: Excerpt | null, label: readonly [string, string] = ["更新摘录", "Update Excerpt"]) => {
+    const result = await this.recordCommand(label, (scope, revision, group) =>
+      api.updateExcerptRecorded(scope, revision, group, excerpt, expected));
+    return result.excerpt;
+  };
+
+  mergeExcerptIntoTopic = async (excerptId: string, expectedUpdatedAt: number, targetTopicId: string) => {
+    const result = await this.recordCommand(["合并摘录至卡片", "Merge Excerpt into Card"], (scope, revision, group) =>
+      api.mergeExcerptIntoTopicRecorded(scope, revision, group, excerptId, expectedUpdatedAt, targetTopicId));
     return result.excerpt;
   };
 

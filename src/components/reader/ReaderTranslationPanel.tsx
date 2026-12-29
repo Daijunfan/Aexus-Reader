@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, Copy, X } from "lucide-react";
+import { ArrowLeftRight, Copy, X } from "lucide-react";
+import { AxSelect } from "../common/AxSelect";
 import { CommonDialog } from "../common/CommonDialog";
 import { useText } from "../../store/i18n";
 import type { ReaderTranslationAnchor } from "../../types/readerTranslation";
@@ -59,7 +60,7 @@ export default function ReaderTranslationPanel({ text, anchor, onDismiss }: Prop
   const languages = offlineTranslationLanguages.map(language => ({ language, label: translationLanguageLabel(language, locale) }))
     .sort((a, b) => a.label.localeCompare(b.label, locale));
   const options = (exclude: string) => languages.filter(({ language }) => language !== exclude)
-    .map(({ language, label }) => <option key={language} value={language}>{label}</option>);
+    .map(({ language, label }) => ({ value: language, label }));
 
   return <CommonDialog title={title} variant="reader-translation" position={position} onDismiss={onDismiss}>
     <header className="ax-head">
@@ -67,9 +68,17 @@ export default function ReaderTranslationPanel({ text, anchor, onDismiss }: Prop
       <button type="button" className="ax-icon" aria-label={t("关闭", "Close")} onClick={onDismiss}><X size={15}/></button>
     </header>
     <div className="ar-translation-languages">
-      <select aria-label={t("原文语言", "Source language")} value={source} onChange={event => setSource(event.target.value)}>{options(target)}</select>
-      <ArrowRight size={14} aria-hidden="true"/>
-      <select aria-label={t("译文语言", "Target language")} value={target} onChange={event => setTarget(event.target.value)}>{options(source)}</select>
+      <AxSelect size="sm" aria-label={t("原文语言", "Source language")} value={source} options={options(target)} onChange={setSource}/>
+      <button
+        type="button"
+        className="ar-translation-swap"
+        aria-label={t("互换语言", "Swap languages")}
+        title={t("互换语言", "Swap languages")}
+        onClick={() => { setSource(target); setTarget(source); }}
+      >
+        <ArrowLeftRight size={13} aria-hidden="true"/>
+      </button>
+      <AxSelect size="sm" aria-label={t("译文语言", "Target language")} value={target} options={options(source)} onChange={setTarget}/>
     </div>
     <div className="ar-translation-output" aria-busy={result === null}>
       {result === null ? <p role="status">{t("正在加载本地模型并翻译…", "Loading the local model and translating…")}</p>

@@ -111,7 +111,12 @@ fn excerpt_question(ex: &Excerpt, existing_mode: Option<Mode>) -> Option<Questio
     let first = super::excerpt_capture::summarize_excerpt_title(text, 240);
     let title = if first.is_empty() { "原书摘录卡".into() } else if first.chars().count()>120 { short(&first,118) } else { first };
     let answer = if text.is_empty() { format!("参见截图摘录 (P.{})",i64::from(ex.page_index.max(0))+1) } else { text.into() };
-    Some(plain(Mode::FrontBack,title.clone(),title,answer))
+    let prompt = if !text.is_empty() && title.trim() == answer.trim() {
+        super::review_deck::non_spoiler_recall_prompt(text)
+    } else {
+        title.clone()
+    };
+    Some(plain(Mode::FrontBack, title, prompt, answer))
 }
 
 fn node_question(topic: &Topic, linked: &[&Excerpt], comments: &[String], image: bool, existing_mode: Option<Mode>) -> Option<Question> {
@@ -160,6 +165,18 @@ fn node_question(topic: &Topic, linked: &[&Excerpt], comments: &[String], image:
         let answer = merge_text(std::iter::once(body).chain(comments.iter().cloned()));
         return Some(plain(Mode::TitleToContent,title.into(),title.into(),answer));
     }
+    if !clean_title.is_empty() && body.is_empty() && comments.is_empty() {
+        let child_titles: Vec<String> = topic
+            .children
+            .iter()
+            .map(|c| c.title.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if let Some(outline) = super::review_deck::format_child_outline(&child_titles) {
+            return Some(plain(Mode::TitleToContent, title.into(), title.into(), outline));
+        }
+    }
     let text = if body.is_empty() { title } else { &body };
     if text.chars().count() > 14 {
         if let Some(markup) = smart_cloze(text) {
@@ -168,7 +185,7 @@ fn node_question(topic: &Topic, linked: &[&Excerpt], comments: &[String], image:
         }
     }
     if text.is_empty() && !image { return None; }
-    let (front,prompt) = if text.is_empty() { ("图文闪卡".into(),"请辨识并回忆此截图摘录的核心内容".into()) } else {
+    let (front, mut prompt) = if text.is_empty() { ("图文闪卡".into(),"请辨识并回忆此截图摘录的核心内容".into()) } else {
         let summary = super::excerpt_capture::summarize_excerpt_title(text, 240);
         if summary.is_empty() {
             ("摘录记忆卡".into(), text.to_owned())
@@ -177,7 +194,11 @@ fn node_question(topic: &Topic, linked: &[&Excerpt], comments: &[String], image:
         }
     };
     let answer = if text.is_empty() && comments.is_empty() { "参见原书截图".into() }
+        else if body.is_empty() && comments.is_empty() && !image { super::review_deck::EMPTY_HEADING_BACK_HINT.into() }
         else { merge_text(std::iter::once(text.into()).chain(comments.iter().cloned())) };
+    if !text.is_empty() && prompt.trim() == answer.trim() {
+        prompt = super::review_deck::non_spoiler_recall_prompt(text);
+    }
     Some(plain(Mode::FrontBack,front,prompt,answer))
 }
 
@@ -659,6 +680,144 @@ mod tests {
             .find(|c| c.source_excerpt_id.as_deref() == Some("ex-syntax-cloze"))
             .expect("missing syntax cloze excerpt card");
         assert_eq!(ex_card.front_title, "挖空记忆卡");
+        Ok(())
+    }
+
+    #[test]
+    fn heading_only_topics_synthesize_child_outline_and_avoid_duplicate_leaf_back() -> anyhow::Result<()> {
+        use crate::db::review_deck::ReviewDeckGenerationOptions;
+        use crate::db::AexusDatabase;
+        use crate::models::StudySet;
+        use aexus_mind::{Sheet, Topic, Workbook};
+
+        let db = AexusDatabase::open_in_memory()?;
+        let study = StudySet::new("HeadingOutline", vec![]);
+        let mut root = Topic::new("Book");
+        let mut branch = Topic::new("Memory Systems");
+        let child_a = Topic::new("Working Memory");
+        let child_b = Topic::new("Long-Term Memory");
+        let leaf_id = child_a.id.clone();
+        branch.children.extend([child_a, child_b]);
+        let branch_id = branch.id.clone();
+        root.children.push(branch);
+        let wb = Workbook::single_sheet(Sheet::new("Main", root));
+        db.create_study_with_workbook(&study, &wb)?;
+
+        // Check generate_review_deck path.
+        let generated = db.generate_review_deck(
+            &study.id,
+            &ReviewDeckGenerationOptions {
+                deck_name: Some("GenDeck".into()),
+                preferred_mode: Some("frontBack".into()),
+                ..Default::default()
+            },
+        )?;
+        let gen_branch = generated
+            .iter()
+            .find(|c| c.source_node_id.as_deref() == Some(branch_id.as_str()))
+            .expect("generated branch card");
+        assert_eq!(gen_branch.front_prompt, "Memory Systems");
+        assert_eq!(gen_branch.back_content, "• Working Memory\n• Long-Term Memory");
+
+        let gen_leaf = generated
+            .iter()
+            .find(|c| c.source_node_id.as_deref() == Some(leaf_id.as_str()))
+            .expect("generated leaf card");
+        assert_eq!(gen_leaf.front_prompt, "Working Memory");
+        assert_ne!(gen_leaf.back_content, gen_leaf.front_prompt);
+
+        // Check sync_flashcards_from_study path on an independent study set.
+        let sync_study = StudySet::new("HeadingOutlineSync", vec![]);
+        let mut sync_root = Topic::new("Book");
+        let mut sync_branch_topic = Topic::new("Memory Systems");
+        let sync_child_a = Topic::new("Working Memory");
+        let sync_child_b = Topic::new("Long-Term Memory");
+        let sync_leaf_id = sync_child_a.id.clone();
+        sync_branch_topic.children.extend([sync_child_a, sync_child_b]);
+        let sync_branch_id = sync_branch_topic.id.clone();
+        sync_root.children.push(sync_branch_topic);
+        db.create_study_with_workbook(&sync_study, &Workbook::single_sheet(Sheet::new("Main", sync_root)))?;
+
+        db.sync_flashcards_from_study(&sync_study.id)?;
+        let synced = db.list_flashcards(Some(&sync_study.id), None)?;
+        let sync_branch = synced
+            .iter()
+            .find(|c| c.source_node_id.as_deref() == Some(sync_branch_id.as_str()))
+            .expect("synced branch card");
+        assert_eq!(sync_branch.back_content, "• Working Memory\n• Long-Term Memory");
+
+        let sync_leaf = synced
+            .iter()
+            .find(|c| c.source_node_id.as_deref() == Some(sync_leaf_id.as_str()))
+            .expect("synced leaf card");
+        assert_ne!(sync_leaf.back_content, sync_leaf.front_prompt);
+        Ok(())
+    }
+
+    #[test]
+    fn front_back_plain_excerpts_never_duplicate_prompt_and_back() -> anyhow::Result<()> {
+        use crate::db::review_deck::ReviewDeckGenerationOptions;
+        use crate::db::AexusDatabase;
+        use crate::models::{AexusDocument, DocumentFormat, Excerpt, StudySet};
+
+        let db = AexusDatabase::open_in_memory()?;
+        let pdf_doc = AexusDocument::new("Estuary PDF", "estuary.pdf", DocumentFormat::Pdf, 2, 0);
+        let md_doc = AexusDocument::new("Notes MD", "notes.md", DocumentFormat::Markdown, 1, 0);
+        let epub_doc = AexusDocument::new("Book EPUB", "book.epub", DocumentFormat::Epub, 1, 0);
+        for d in [&pdf_doc, &md_doc, &epub_doc] {
+            db.upsert_document(d)?;
+        }
+        let study = StudySet::new(
+            "PlainExcerpts",
+            vec![pdf_doc.id.clone(), md_doc.id.clone(), epub_doc.id.clone()],
+        );
+        db.upsert_study_set(&study)?;
+        db.load_or_create_workbook(&study.id)?;
+
+        // Linked PDF excerpt (node title == excerpt text, single sentence, no clause separator).
+        let pdf_text = "Fresh water meets salt water in the estuary.";
+        let pdf_ex = db.capture_excerpt(
+            Excerpt::new(&study.id, &pdf_doc.id, 0, pdf_text, 0),
+            Some(true),
+            0,
+            None,
+        )?;
+        // Unlinked Markdown excerpt with clause separator (smart_cloze cue).
+        let md_text = "主动回忆：在不看原文的情况下提取知识。";
+        let md_ex = Excerpt::new(&study.id, &md_doc.id, 0, md_text, 1);
+        db.upsert_excerpt(&md_ex)?;
+        // Unlinked tiny EPUB excerpt (< 8 chars).
+        let epub_text = "Estuary";
+        let epub_ex = Excerpt::new(&study.id, &epub_doc.id, 0, epub_text, 2);
+        db.upsert_excerpt(&epub_ex)?;
+
+        let cards = db.generate_review_deck(
+            &study.id,
+            &ReviewDeckGenerationOptions {
+                deck_name: Some("FrontBackDeck".into()),
+                preferred_mode: Some("frontBack".into()),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(cards.len(), 3);
+        for (expected_back, label) in [
+            (pdf_text, "pdf"),
+            (md_text, "markdown"),
+            (epub_text, "epub"),
+        ] {
+            let card = cards
+                .iter()
+                .find(|c| c.back_content == expected_back)
+                .unwrap_or_else(|| panic!("missing {label} card preserving full back_content"));
+            assert_eq!(card.question_mode, aexus_review::FlashcardQuestionMode::FrontBack);
+            assert_ne!(
+                card.front_prompt.trim(),
+                card.back_content.trim(),
+                "{label} card must not spoil answer with identical frontPrompt === backContent"
+            );
+            assert!(!card.front_prompt.trim().is_empty());
+        }
+        assert!(pdf_ex.linked_node_id.is_some());
         Ok(())
     }
 }

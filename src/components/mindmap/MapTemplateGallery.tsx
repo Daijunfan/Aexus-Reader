@@ -4,6 +4,7 @@ import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { AxSelect } from "../common/AxSelect";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import type { MindMapTemplateInfo, Workbook } from "../../types/aexus";
 import { entries, newSheet } from "./workbookEditing";
@@ -225,8 +226,9 @@ export function MapTemplateGallery({variant,documentHome=false,onClose,onChoose}
         </div><button type="button" disabled={pending} title={t("关闭模板库","Close template library")} aria-label={t("关闭模板库","Close template library")} onClick={close}><X size={17}/></button></header>
         <div className="mtg-filters" data-scene-element="gallery.filters"><div><h2>{sectionTitle}</h2>
           {!loading&&!loadError&&<small>{items.length} {t("个模板",items.length===1?"template":"templates")}</small>}</div>
-          <select aria-label={t("筛选结构","Filter structure")} data-scene-element="gallery.structure-filter" value={structure} onChange={e=>setStructure(e.target.value)}>
-            <option value="">{t("全部结构","All structures")}</option>{structureKeys.map(k=><option key={k} value={k}>{structureName(k)}</option>)}</select>
+          <AxSelect size="sm" aria-label={t("筛选结构","Filter structure")} data-scene-element="gallery.structure-filter" value={structure}
+            options={[{value:"",label:t("全部结构","All structures")},...structureKeys.map(k=>({value:k,label:structureName(k)}))]}
+            onChange={setStructure}/>
           <button data-scene-element="gallery.card-size" aria-label={t("卡片大小","Card size")} aria-pressed={large} onClick={()=>setLarge(!large)}><Grid2x2 size={16}/></button>
           <button data-scene-element="gallery.details-toggle" aria-label={t("模板详情","Template details")} disabled={!selected} aria-pressed={details} onClick={()=>setDetails(!details)}><PanelRight size={16}/></button></div>
         <div ref={grid} className="mtg-scroll" data-scene-element="gallery.grid">
@@ -267,8 +269,8 @@ export function MapTemplateGallery({variant,documentHome=false,onClose,onChoose}
       <i/><button disabled={pending} onClick={()=>void create()} data-scene-element="gallery.footer.blank">{t("空白脑图","Blank map")}</button>
       <button className="mtg-create" disabled={!selected||pending} onClick={()=>void create(chosenID)} data-scene-element="gallery.create">{pending?t("创建中…","Creating…"):t("创建思维导图","Create mind map")}<ChevronRight size={14}/></button></footer>
     {preview&&selected&&<div className="mtg-preview" role="dialog" aria-label={t("模板预览","Template preview")} data-scene-element="gallery.overlay">
-      <header><strong>{selected.name}</strong>{selectedBook&&<select aria-label={t("预览工作表","Preview sheet")} value={index} onChange={e=>setIndex(+e.target.value)}>
-        {selectedBook.sheets.map((s,i)=><option key={s.id} value={i}>{s.title}</option>)}</select>}<button aria-label={t("关闭预览","Close preview")} onClick={()=>setPreview(false)}><X size={16}/></button></header>
+      <header><strong>{selected.name}</strong>{selectedBook&&<AxSelect size="sm" aria-label={t("预览工作表","Preview sheet")} value={String(index)}
+        options={selectedBook.sheets.map((s,i)=>({value:String(i),label:s.title}))} onChange={v=>setIndex(Number(v))}/>}<button aria-label={t("关闭预览","Close preview")} onClick={()=>setPreview(false)}><X size={16}/></button></header>
       <Thumbnail key={chosenID+":"+index} id={selected.id} index={index} render={render} dark={dark} onFailure={setActionError} eager/></div>}
   </section>;
 }

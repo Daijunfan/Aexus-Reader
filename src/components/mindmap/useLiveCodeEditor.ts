@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import { confirmAction } from "../../api/confirmAction";
 import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
 import type { StandaloneDocumentOwner } from "../../store/standaloneOwner";
@@ -502,9 +501,13 @@ export function useLiveCodeEditor({
           "当前代码草稿包含未保存的错误或冲突，继续将会用新内容覆盖草稿。确定替换？",
           "The current code draft has unsaved errors or conflicts. Continuing will replace it with the new content. Replace draft?"
         );
-        const ok = isTauri()
-          ? await confirmDialog(msg, { title: t("替换当前代码草稿", "Replace code draft"), kind: "warning", okLabel: t("替换", "Replace"), cancelLabel: t("取消", "Cancel") })
-          : window.confirm(msg);
+        const ok = await confirmAction({
+          title: t("替换当前代码草稿", "Replace code draft"),
+          message: msg,
+          kind: "warning",
+          okLabel: t("替换", "Replace"),
+          cancelLabel: t("取消", "Cancel"),
+        });
         if (!ok || !mounted.current || !ownsInput() || composing.current || revision !== version.current || discarded !== discardSeq.current || intent !== explicitIntent.current) return;
         // Drop the stale/conflicted draft so edit() captures the fresh active sheet as its base.
         draft.current = undefined;

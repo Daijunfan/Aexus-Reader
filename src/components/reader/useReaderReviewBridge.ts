@@ -48,7 +48,7 @@ export function useReaderReviewBridge(studySetId: string, beforeSync?: () => Pro
       `Added to review "${res.deckName}": ${res.createdCount} new · ${res.updatedCount} updated`,
     ));
     return true;
-  }, [studySetId, membership, showToast, t]);
+  }, [studySetId, beforeSync, membership, showToast, t]);
 
   const addExcerptsToReview = useCallback(async (excerpts: Excerpt[]) => {
     const nodeIds = excerpts

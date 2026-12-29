@@ -7,16 +7,15 @@
 .rv-export-heading-icon {display:flex;align-items:center;justify-content:center;width:24px;height:24px;flex:none;border-radius:6px;background:var(--selection-fill);color:var(--accent)}
 .rv-export-header > div {flex:1;min-width:0}
 .rv-export-header h2 {margin:0 0 2px;font-size:13px;line-height:16px;font-weight:600;color:var(--primary-text)}
-.rv-export-config label.rv-export-study {display:flex;flex-direction:row;align-items:center;gap:0;font-size:11px;line-height:13px;color:var(--secondary-text);min-width:0}
+.rv-export-config .rv-export-study {display:flex;flex-direction:row;align-items:center;gap:6px;font-size:11px;line-height:13px;color:var(--secondary-text);min-width:0}
 .rv-export-study > span {flex:none}
-.rv-export-config .rv-export-study select {appearance:none;-webkit-appearance:none;min-width:0;max-width:100%;border:0;padding:0;background:none;border-radius:2px;color:inherit;font:inherit;text-overflow:ellipsis;cursor:pointer}
-.rv-export-config .rv-export-study select option {background:var(--card-bg);color:var(--primary-text)}
+.rv-export-study .ax-select {min-width:0;max-width:260px}
 .rv-workspace .rv-export-close {width:24px;height:24px;flex:none;padding:0;border-radius:6px;color:var(--muted-text)}
 .rv-export-divider {height:.5px;flex:none;width:100%;margin:0;border:0;background:var(--divider)}
 .rv-panel .rv-export-config > fieldset {display:flex;flex-direction:column;gap:12px;min-height:0;min-width:0;flex:1}
 .rv-export-scroll {display:flex;flex-direction:column;gap:12px;min-height:0;overflow:auto;overscroll-behavior:contain}
 .rv-export-formats {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;flex:none}
-.rv-workspace .rv-export-formats button {height:34px;min-width:0;justify-content:flex-start;gap:8px;padding:0 10px;border:.5px solid var(--card-border);border-radius:6px;background:var(--subtle-surface);color:var(--primary-text);font-size:12px;line-height:15px;font-weight:500;text-align:start;transition:background .12s,transform .12s}
+.rv-workspace .rv-export-formats button {height:34px;min-width:0;justify-content:flex-start;gap:8px;padding:0 10px;border:1px solid var(--card-border);background-clip:padding-box;border-radius:6px;background:var(--subtle-surface);color:var(--primary-text);font-size:12px;line-height:15px;font-weight:500;text-align:start;transition:background .12s,transform .12s}
 .rv-workspace .rv-export-formats button > span:not(.rv-export-format-icon) {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rv-export-format-icon {display:flex;align-items:center;justify-content:center;width:18px;height:18px;flex:none;color:var(--secondary-text)}
 .rv-export-format-check {margin-inline-start:auto;flex:none;color:var(--accent)}
@@ -25,13 +24,11 @@
 .rv-workspace .rv-export-formats button:hover:enabled {background:color-mix(in srgb,var(--hover-fill) 40%,var(--subtle-surface))}
 .rv-workspace .rv-export-formats button[aria-pressed=true]:hover:enabled {background:var(--selection-fill);filter:brightness(1.04)}
 .rv-workspace .rv-export-formats button:active:enabled {transform:scale(.985)}
-.rv-export-settings {display:flex;flex-direction:column;gap:8px;padding:12px;flex:none;border:.5px solid var(--card-border);border-radius:10px;background:var(--subtle-surface)}
+.rv-export-settings {display:flex;flex-direction:column;gap:8px;padding:12px;flex:none;border:1px solid var(--card-border);background-clip:padding-box;border-radius:10px;background:var(--subtle-surface)}
 .rv-export-settings > h3 {margin:0;color:var(--muted-text);font-size:11px;line-height:13px;font-weight:600}
-.rv-export-config label.rv-export-row {display:flex;flex-direction:row;align-items:center;gap:8px;min-width:0;font-size:11.5px;line-height:14px;font-weight:500;color:var(--secondary-text)}
+.rv-export-config .rv-export-row {display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;min-width:0;font-size:11.5px;line-height:14px;font-weight:500;color:var(--secondary-text)}
 .rv-export-row > span:first-child {flex:none}
 .rv-export-select {position:relative;min-width:0;flex:1}
-.rv-export-config .rv-export-select select {appearance:none;-webkit-appearance:none;width:100%;height:26px;min-width:0;padding:0 24px 0 8px;border:.5px solid var(--card-border);border-radius:6px;background:var(--subtle-surface);color:var(--primary-text);font:inherit;cursor:pointer}
-.rv-export-select > svg {position:absolute;right:8px;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--muted-text)}
 .rv-export-config label.rv-export-check {display:flex;flex-direction:row;align-items:center;gap:8px;min-height:17px;padding:1px 0;margin:0;border-radius:5px;color:var(--primary-text);font-size:12px;line-height:15px;transition:background .12s,transform .12s}
 .rv-export-check:has(input:enabled) {cursor:pointer}
 .rv-export-check:has(input:enabled):hover {background:var(--hover-fill)}
@@ -63,7 +60,7 @@
   .rv-shade > .rv-panel[data-review-surface=export] {padding:12px}
   .rv-export-formats {grid-template-columns:1fr}
   .rv-export-header h2 {font-size:12px}
-  .rv-export-config label.rv-export-study {flex-wrap:wrap}
+  .rv-export-config .rv-export-study {flex-wrap:wrap}
 }
 @media (prefers-reduced-motion:reduce) {
   .rv-workspace .rv-export-formats button,.rv-workspace .rv-export-footer button,.rv-export-config label.rv-export-check {transition:none}

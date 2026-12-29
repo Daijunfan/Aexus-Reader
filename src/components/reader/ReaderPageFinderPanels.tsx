@@ -1,8 +1,7 @@
 import { useActiveReaderRow } from "./readerDisplay";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { Layers, Pencil, X } from "lucide-react";
+import { confirmAction } from "../../api/confirmAction";
 import { ActionMenu, type ActionItem } from "../common/ActionMenu";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { ReaderThumbnailImage } from "./ReaderThumbnailImage";
@@ -39,8 +38,13 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
     const cur=bookmarkStateRef.current;
     if(cur.editing===null || cur.draft===cur.savedNote)return true;
     const msg=t("当前书签备注有未保存的编辑，继续将会放弃修改。确定继续？","This bookmark note has unsaved changes. Continuing will discard them. Continue?");
-    if(isTauri())return confirmDialog(msg,{title:t("放弃未保存的书签备注","Discard unsaved bookmark note"),kind:"warning",okLabel:t("放弃","Discard"),cancelLabel:t("取消","Cancel")});
-    return window.confirm(msg);
+    return confirmAction({
+      title: t("放弃未保存的书签备注", "Discard unsaved bookmark note"),
+      message: msg,
+      kind: "warning",
+      okLabel: t("放弃", "Discard"),
+      cancelLabel: t("取消", "Cancel"),
+    });
   },[t]);
   const [menu,setMenu]=useState<{anchor:DOMRect;items:ActionItem[]}|null>(null),scroll=useRef<HTMLDivElement>(null);
   const layerPanel=useRef<HTMLDivElement>(null),layerTrigger=useRef<HTMLButtonElement>(null);
@@ -62,6 +66,8 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
   const groups=useMemo(()=>{const map=new Map<number,PageAnnotation[]>();for(const annotation of marks){const group=map.get(annotation.pageIndex)??[];group.push(annotation);map.set(annotation.pageIndex,group);}return [...map];},[marks]);
   const inkCounts=new Map(groups.map(([p,rows])=>[p,rows.length]));
   const notePages=useMemo(()=>new Set(notes.map(n=>n.pageIndex)),[notes]);
+  const annotationPageCount=useMemo(()=>new Set([...groups.map(([p])=>p),...notes.map(n=>n.pageIndex)]).size,[groups,notes]);
+  const annotationTotalCount=marks.length+notes.length;
   const annotated=new Set([...bookmarks,...excerptCounts.keys(),...inkCounts.keys(),...notePages].filter(p=>p>=0&&p<count));
   const pages=tab===1?bookmarks:onlyAnnotated?[...annotated].sort((a,b)=>a-b):Array.from({length:count},(_,i)=>i);
   useEffect(()=>{noteRequestRef.current++;setOnlyAnnotated(false);setEditing(null);setMenu(null);setShowLayers(false);},[doc.id,tab]);
@@ -70,6 +76,7 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
     const panel=layerPanel.current;
     (panel?.querySelector<HTMLElement>("select, input, button, [tabindex='0']")??panel)?.focus();
     const escape=(event:KeyboardEvent)=>{
+      if(event.defaultPrevented||document.querySelector('dialog[open],[aria-modal="true"]'))return;
       if(event.key!=="Escape"||event.isComposing||event.keyCode===229)return;
       event.preventDefault();event.stopPropagation();
       setShowLayers(false);layerTrigger.current?.focus();
@@ -126,7 +133,7 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
   return <div id={panelID} className="ar-finder-panel" role="tabpanel" aria-labelledby={labelledBy} aria-label={labelledBy?undefined:tab===1?t("书签","Bookmarks"):tab===3?t("标注","Annotations"):t("缩略图","Thumbnails")} data-nav-tab={tab} data-finder-tab={tab}>
     {tab===1&&<header className="ar-bookmark-header"><span>{t("当前第 ","Current ")}{page+1} {unit}</span><button type="button" disabled={saving&&editing===page} data-bookmarked={bookmarks.includes(page)} onClick={()=>toggleBookmark(page)}><ReaderGlyph kind="bookmark" size={14}/>{bookmarks.includes(page)?t("取消书签","Remove bookmark"):t("添加书签","Add bookmark")}</button></header>}
     {tab===5&&<header className="ar-thumbnail-header"><button type="button" aria-pressed={!onlyAnnotated} onClick={()=>setOnlyAnnotated(false)}>{t("全部","All")} ({count})</button><button type="button" aria-pressed={onlyAnnotated} onClick={()=>setOnlyAnnotated(true)}>{t("已批注","Annotated")} ({annotated.size})</button>{doc.format==="pdf"&&<button type="button" className="ar-finder-organize" aria-label={t("重组书页","Organize pages")} onClick={()=>reorganize(page)}><ReaderGlyph kind="copy" size={15}/></button>}</header>}
-    {tab===3&&<header className="ar-annotation-header"><ReaderGlyph kind="pen" size={12}/><span>{groups.length} {t("页","pages")} · {marks.length} {t("处标注","annotations")}</span><button ref={layerTrigger} type="button" aria-label={t("笔迹图层","Ink layers")} aria-haspopup="dialog" aria-expanded={showLayers} onClick={()=>setShowLayers(v=>!v)}><Layers size={14}/></button></header>}
+    {tab===3&&<header className="ar-annotation-header"><ReaderGlyph kind="pen" size={12}/><span>{annotationPageCount} {t("页","pages")} · {annotationTotalCount} {t("处标注","annotations")}</span><button ref={layerTrigger} type="button" aria-label={t("笔迹图层","Ink layers")} aria-haspopup="dialog" aria-expanded={showLayers} onClick={()=>setShowLayers(v=>!v)}><Layers size={14}/></button></header>}
     {showLayers&&<div ref={layerPanel} className="ar-finder-layers" role="dialog" tabIndex={-1} aria-label={t("笔迹图层","Ink layers")}>{layers}</div>}
     <div ref={scroll} className="ar-finder-scroll">
       {(tab===1||tab===5)&&(pages.length?<div className="ar-page-grid">{pages.map(p=><button key={p} type="button" className="ar-page-preview" data-current-page={p===page} aria-current={p===page?"page":undefined} aria-label={title(p)} title={title(p)+" · "+(excerptCounts.get(p)??0)+t(" 张卡片"," cards")} onClick={()=>go(p)} onContextMenu={e=>show(e,pageMenu(p))}

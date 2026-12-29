@@ -112,7 +112,7 @@ export function useReaderOcr(
   }, [available, db, doc.id, doc.format, statusVersion]);
 
   useEffect(() => {
-    if (!available || doc.format !== "pdf") { setPageHasNoText(false); return; }
+    if (!available || doc.format !== "pdf" || doc.notebookPaperStyle) { setPageHasNoText(false); return; }
     const key = `${doc.id}:${page}`;
     const cached = pageTextEmptyCache.get(key);
     if (cached !== undefined) { setPageHasNoText(cached); return; }
@@ -125,7 +125,7 @@ export function useReaderOcr(
       })
       .catch(() => { if (alive) setPageHasNoText(false); });
     return () => { alive = false; };
-  }, [available, doc.id, doc.format, page]);
+  }, [available, doc.id, doc.format, doc.notebookPaperStyle, page]);
 
   useEffect(() => {
     if (!available) return;
@@ -246,7 +246,7 @@ export function useReaderOcr(
     (status.indexedOcrPages === 0 ||
       (status.indexedOcrPages < status.totalPages && status.scannedCandidatePages > 0));
   const scannedBannerVisible =
-    available && doc.format === "pdf" && !bannerDismissed && !pageIndexedInSession && pageHasNoText && hasUncachedOcr;
+    available && doc.format === "pdf" && !doc.notebookPaperStyle && !bannerDismissed && !pageIndexedInSession && pageHasNoText && hasUncachedOcr;
 
   return {
     available, progress, busy, batch, status, languages, selectedLanguage, mode, mergeLines,

@@ -1,6 +1,5 @@
 import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import { confirmAction } from "../../api/confirmAction";
 import { ReaderPageFinderPanels } from "./ReaderPageFinderPanels";
 import { ReaderTocEditor } from "./ReaderTocEditor";
 import { ChevronRight, Maximize2, Trash2 } from "lucide-react";
@@ -36,8 +35,13 @@ export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditi
     if(dirtyRef.current){
       const msg=t("当前面板有未保存的目录或书签备注草稿，切换标签将会放弃修改。确定继续？","You have an unsaved TOC or bookmark note draft. Switching tabs will discard it. Continue?");
       const finish=(ok:boolean)=>{if(ok){dirtyRef.current=false;onDirtyChange?.(false);setTab(id);setQuery("");setColorFilter(null);setOnlyCloze(false);onSwitched?.();}};
-      if(isTauri()) void confirmDialog(msg,{title:t("放弃未保存的编辑","Discard unsaved edits"),kind:"warning",okLabel:t("放弃","Discard"),cancelLabel:t("取消","Cancel")}).then(finish);
-      else finish(window.confirm(msg));
+      void confirmAction({
+        title: t("放弃未保存的编辑", "Discard unsaved edits"),
+        message: msg,
+        kind: "warning",
+        okLabel: t("放弃", "Discard"),
+        cancelLabel: t("取消", "Cancel"),
+      }).then(finish);
       return;
     }
     setTab(id);setQuery("");setColorFilter(null);setOnlyCloze(false);onSwitched?.();

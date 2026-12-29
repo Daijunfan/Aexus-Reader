@@ -2,14 +2,15 @@ use super::{db_work, map_err, toc_edit::map_toc_error, AppState, CmdResult};
 use aexus_core::db::DocumentOcrStatus;
 use aexus_core::epub_engine::ParsedEpub;
 use aexus_core::import::import_local_document;
-use aexus_core::models::{AexusDocument, CodableRect, DocumentFormat, ThemePreset, TocItem, VirtualPdfLayout};
+use aexus_core::models::{AexusDocument, CodableRect, DocumentFormat, ThemePreset, TocItem};
 use aexus_core::ocr::{
     adaptive_page_ocr_scale, list_supported_ocr_languages, prepare_page_image_for_ocr,
-    run_offline_ocr_with_options, OcrLanguageOption, OcrOptions, OcrRecognitionMode, OcrResult,
-    OcrSession,
+    run_offline_ocr_with_options, save_ocr_png_fast, OcrCancelHandle, OcrLanguageOption,
+    OcrOptions, OcrRecognitionMode, OcrResult, OcrSession,
 };
 use aexus_core::pdf_engine::{
-    extract_pdf_page_spans, extract_pdf_pages_text_batch, render_pdf_page_bytes_with_priority, PdfPngTile, PdfRenderedTile, PdfTextSpan,
+    extract_pdf_page_spans, extract_pdf_pages_text_batch, render_pdf_page_bytes_with_priority,
+    render_pdf_page_rgba_uncached, PdfPngTile, PdfTextSpan,
 };
 use aexus_core::preferences::PreferenceCatalog;
 use aexus_core::toc::TocEditResult;
@@ -20,7 +21,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, State};
 
@@ -29,21 +29,21 @@ const MIN_EMBEDDED_TEXT_CHARS: usize = 24;
 
 #[derive(Default)]
 pub(crate) struct OcrJobRegistry {
-    active: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    active: Mutex<HashMap<String, Arc<OcrCancelHandle>>>,
 }
 
 impl OcrJobRegistry {
-    fn start(&self, document_id: &str) -> CmdResult<Arc<AtomicBool>> {
+    fn start(&self, document_id: &str) -> CmdResult<Arc<OcrCancelHandle>> {
         let mut jobs = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if jobs.contains_key(document_id) {
             return Err("OCR is already running for this document".into());
         }
-        let token = Arc::new(AtomicBool::new(false));
+        let token = Arc::new(OcrCancelHandle::new());
         jobs.insert(document_id.to_owned(), Arc::clone(&token));
         Ok(token)
     }
 
-    fn finish(&self, document_id: &str, token: &Arc<AtomicBool>) {
+    fn finish(&self, document_id: &str, token: &Arc<OcrCancelHandle>) {
         let mut jobs = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if jobs
             .get(document_id)
@@ -54,9 +54,12 @@ impl OcrJobRegistry {
     }
 
     pub(crate) fn cancel(&self, document_id: &str) -> bool {
-        let jobs = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(flag) = jobs.get(document_id) {
-            flag.store(true, Ordering::Release);
+        let handle = {
+            let jobs = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            jobs.get(document_id).cloned()
+        };
+        if let Some(handle) = handle {
+            handle.cancel();
             true
         } else {
             false
@@ -64,9 +67,12 @@ impl OcrJobRegistry {
     }
 
     pub(crate) fn cancel_all(&self) {
-        let jobs = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        for flag in jobs.values() {
-            flag.store(true, Ordering::Release);
+        let handles: Vec<Arc<OcrCancelHandle>> = {
+            let jobs = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            jobs.values().cloned().collect()
+        };
+        for handle in handles {
+            handle.cancel();
         }
     }
 }
@@ -74,7 +80,7 @@ impl OcrJobRegistry {
 struct OcrJobGuard {
     registry: Arc<OcrJobRegistry>,
     document_id: String,
-    token: Arc<AtomicBool>,
+    token: Arc<OcrCancelHandle>,
 }
 
 impl Drop for OcrJobGuard {
@@ -175,20 +181,15 @@ fn resolve_ocr_options(
 }
 
 fn render_pdf_page_to_ocr_png(pdf_path: &Path, page_index: i32, out_png: &Path) -> Result<(), String> {
-    let tile = render_pdf_page_bytes_with_priority(
+    let rgba = render_pdf_page_rgba_uncached(
         pdf_path,
         page_index,
         adaptive_page_ocr_scale(),
-        false,
-        None,
-        true,
         true,
     )
     .map_err(map_err)?;
-    let img = image::load_from_memory(&tile.png).map_err(map_err)?;
-    drop(tile);
-    let prepared = prepare_page_image_for_ocr(img);
-    prepared.save(out_png).map_err(map_err)?;
+    let prepared = prepare_page_image_for_ocr(image::DynamicImage::ImageRgba8(rgba));
+    save_ocr_png_fast(&prepared, out_png).map_err(map_err)?;
     Ok(())
 }
 
@@ -238,6 +239,61 @@ fn decode_percent_utf8(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+fn resolve_drop_stage_dir(raw_dir: &Path) -> CmdResult<std::path::PathBuf> {
+    if has_parent_dir_component(raw_dir) {
+        return Err("invalid drop stage directory".into());
+    }
+    let canonical_temp = aexus_core::portable_path::canonicalize_portable(&std::env::temp_dir())
+        .map_err(map_err)?;
+    let canonical_dir = aexus_core::portable_path::canonicalize_portable(raw_dir)
+        .map_err(|_| "invalid drop stage directory".to_owned())?;
+    let valid_name = canonical_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| name.starts_with("aexus-drop-"));
+    if !canonical_dir.is_dir()
+        || !valid_name
+        || canonical_dir.parent() != Some(canonical_temp.as_path())
+    {
+        return Err("invalid drop stage directory".into());
+    }
+    Ok(canonical_dir)
+}
+
+fn resolve_cleanup_drop_stage(target: &Path) -> CmdResult<Option<std::path::PathBuf>> {
+    if has_parent_dir_component(target) {
+        return Err("invalid drop stage directory".into());
+    }
+    let canonical_temp = aexus_core::portable_path::canonicalize_portable(&std::env::temp_dir())
+        .map_err(map_err)?;
+    let Some(existing) = target.ancestors().find(|p| p.exists()) else {
+        return Ok(None);
+    };
+    let canonical_existing =
+        aexus_core::portable_path::canonicalize_portable(existing).map_err(map_err)?;
+    if canonical_existing == canonical_temp {
+        return Ok(None);
+    }
+    for ancestor in canonical_existing.ancestors() {
+        let valid_name = ancestor
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| name.starts_with("aexus-drop-"));
+        if valid_name
+            && ancestor.is_dir()
+            && ancestor.parent() == Some(canonical_temp.as_path())
+        {
+            return Ok(Some(ancestor.to_path_buf()));
+        }
+    }
+    Err("invalid drop stage directory".into())
+}
+
 /// Streams raw binary file drop chunks over Tauri IPC without JSON array serialization.
 #[tauri::command]
 pub async fn append_drop_stage_chunk(request: tauri::ipc::Request<'_>) -> CmdResult<String> {
@@ -268,14 +324,7 @@ pub async fn append_drop_stage_chunk(request: tauri::ipc::Request<'_>) -> CmdRes
     };
     tauri::async_runtime::spawn_blocking(move || {
         use std::io::Write;
-        let stage_dir = std::path::PathBuf::from(&stage_dir_raw);
-        let stage_name = stage_dir
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        if !stage_name.starts_with("aexus-drop-") {
-            return Err("invalid drop stage directory".into());
-        }
+        let stage_dir = resolve_drop_stage_dir(Path::new(&stage_dir_raw))?;
         let mut out = stage_dir.clone();
         let mut pushed = 0usize;
         for segment in rel_raw.split(['/', '\\']) {
@@ -345,16 +394,8 @@ pub async fn append_drop_stage_chunk(request: tauri::ipc::Request<'_>) -> CmdRes
 #[tauri::command]
 pub async fn cleanup_staged_drop(path: String) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        let target = Path::new(&path);
-        for ancestor in target.ancestors() {
-            if ancestor
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|name| name.starts_with("aexus-drop-"))
-            {
-                let _ = std::fs::remove_dir_all(ancestor);
-                break;
-            }
+        if let Some(stage_dir) = resolve_cleanup_drop_stage(Path::new(&path))? {
+            let _ = std::fs::remove_dir_all(&stage_dir);
         }
         Ok(())
     })
@@ -373,30 +414,6 @@ pub async fn create_blank_notebook(
     db_work(state, move |db| {
         aexus_core::reader::create_blank_notebook(db, title, &paper_style, pages, folder_id)
             .map_err(map_err)
-    }).await
-}
-
-#[tauri::command]
-pub async fn render_pdf_page(
-    state: State<'_, AppState>,
-    document_id: String,
-    page_index: i32,
-    scale: f32,
-    theme: ThemePreset,
-    background: Option<bool>,
-) -> CmdResult<PdfRenderedTile> {
-    // Keep the old JSON command for clients that have not migrated to binary rasters.
-    db_work(state, move |db| {
-        let tile = render_tile(db, &document_id, page_index, scale, theme, background)?;
-        Ok(PdfRenderedTile {
-            page_index: tile.page_index,
-            width_px: tile.width_px,
-            height_px: tile.height_px,
-            page_width_pt: tile.page_width_pt,
-            page_height_pt: tile.page_height_pt,
-            display_to_page: tile.display_to_page,
-            png_base64: base64::engine::general_purpose::STANDARD.encode(&tile.png),
-        })
     }).await
 }
 
@@ -521,17 +538,6 @@ pub async fn get_document_search_index(
 }
 
 #[tauri::command]
-pub async fn get_source_toc(
-    state: State<'_, AppState>,
-    document_id: String,
-) -> CmdResult<Vec<TocItem>> {
-    db_work(state, move |db| {
-        let doc = document(db, &document_id)?;
-        aexus_core::toc::load_source_toc(db, &doc).map_err(map_err)
-    }).await
-}
-
-#[tauri::command]
 pub async fn get_effective_toc(
     state: State<'_, AppState>,
     document_id: String,
@@ -652,7 +658,7 @@ pub async fn start_document_ocr<R: tauri::Runtime>(
             options.mode,
             options.join_paragraphs,
         );
-        let mut session = OcrSession::new(ocr_options).map_err(map_err)?;
+        let mut session = OcrSession::with_cancel_handle(ocr_options, (*token).clone()).map_err(map_err)?;
         let temp_dir = tempfile::tempdir().map_err(map_err)?;
         let temp_png = temp_dir.path().join("page.png");
 
@@ -665,7 +671,7 @@ pub async fn start_document_ocr<R: tauri::Runtime>(
         let mut last_page = 0i32;
 
         for page_index in target_pages {
-            if token.load(Ordering::Acquire) {
+            if token.is_cancelled() {
                 cancelled = true;
                 break;
             }
@@ -722,7 +728,7 @@ pub async fn start_document_ocr<R: tauri::Runtime>(
                 session.recognize(path).map_err(map_err)
             };
 
-            if token.load(Ordering::Acquire) {
+            if token.is_cancelled() {
                 cancelled = true;
                 break;
             }
@@ -862,30 +868,6 @@ pub async fn run_ocr_on_region(
     .await
 }
 
-#[tauri::command]
-pub async fn batch_update_excerpts_color(
-    state: State<'_, AppState>,
-    excerpt_ids: Vec<String>,
-    color_index: i32,
-) -> CmdResult<usize> {
-    db_work(state, move |db| {
-        db.batch_update_excerpts_color(&excerpt_ids, color_index)
-            .map_err(map_err)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn create_virtual_pdf(
-    state: State<'_, AppState>,
-    title: String,
-    layout: VirtualPdfLayout,
-) -> CmdResult<AexusDocument> {
-    db_work(state, move |db| {
-        aexus_core::reader::create_virtual_pdf(db, title, layout).map_err(map_err)
-    }).await
-}
-
 fn media_preview(path: &str, db: &AexusDatabase) -> CmdResult<(Vec<u8>, &'static str)> {
     let file = Path::new(path).canonicalize().map_err(map_err)?;
     let owned = [db.managed_documents_dir(), db.media_dir()].iter()
@@ -932,18 +914,6 @@ pub async fn read_media_bytes(state: State<'_, AppState>, path: String) -> CmdRe
         bytes.extend_from_slice(mime.as_bytes());
         bytes.push(u8::try_from(mime.len()).map_err(map_err)?);
         Ok(tauri::ipc::Response::new(bytes))
-    }).await
-}
-
-#[tauri::command]
-pub async fn read_media_base64(state: State<'_, AppState>, path: String) -> CmdResult<String> {
-    db_work(state, move |db| {
-        let (bytes, mime) = media_preview(&path, db)?;
-        let prefix = format!("data:{mime};base64,");
-        let mut data_url = String::with_capacity(prefix.len() + bytes.len().div_ceil(3) * 4);
-        data_url.push_str(&prefix);
-        base64::engine::general_purpose::STANDARD.encode_string(&bytes, &mut data_url);
-        Ok(data_url)
     }).await
 }
 
@@ -1001,7 +971,7 @@ fn write_note_image_to_dir(data_url: &str, media_dir: &Path) -> CmdResult<String
     }
     file.as_file().sync_all().map_err(map_err)?;
     let persisted = file.into_temp_path().keep().map_err(map_err)?;
-    let canonical = persisted.canonicalize().unwrap_or(persisted);
+    let canonical = aexus_core::portable_path::canonicalize_portable(&persisted).unwrap_or(persisted);
     Ok(canonical.to_string_lossy().into_owned())
 }
 
@@ -1095,5 +1065,44 @@ mod tests {
         assert_eq!(std::fs::read(saved_path).unwrap(), png_bytes);
         assert!(write_note_image_to_dir("data:image/png;base64,not-a-valid-png", dir.path()).is_err());
         assert!(write_note_image_to_dir("", dir.path()).is_err());
+    }
+
+    #[test]
+    fn drop_stage_guards_enforce_canonical_temp_dir_containment() {
+        let valid_stage = std::env::temp_dir().join(format!("aexus-drop-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(valid_stage.join("nested")).unwrap();
+        let nested_file = valid_stage.join("nested").join("sample.pdf");
+        std::fs::write(&nested_file, b"pdf").unwrap();
+
+        let resolved = resolve_drop_stage_dir(&valid_stage).unwrap();
+        assert_eq!(
+            resolved,
+            aexus_core::portable_path::canonicalize_portable(&valid_stage).unwrap()
+        );
+        assert_eq!(
+            resolve_cleanup_drop_stage(&nested_file).unwrap(),
+            Some(resolved.clone())
+        );
+
+        let outside_root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let fake_stage = outside_root.path().join("aexus-drop-escape");
+        std::fs::create_dir_all(&fake_stage).unwrap();
+        let fake_file = fake_stage.join("secret.txt");
+        std::fs::write(&fake_file, b"keep").unwrap();
+
+        assert!(resolve_drop_stage_dir(&fake_stage).is_err());
+        assert!(resolve_cleanup_drop_stage(&fake_file).is_err());
+        assert!(fake_file.exists());
+
+        let traversal = valid_stage.join("..").join("aexus-drop-traversal");
+        assert!(resolve_drop_stage_dir(&traversal).is_err());
+        assert!(resolve_cleanup_drop_stage(&traversal).is_err());
+
+        let nested_stage = valid_stage.join("aexus-drop-nested");
+        std::fs::create_dir_all(&nested_stage).unwrap();
+        assert!(resolve_drop_stage_dir(&nested_stage).is_err());
+
+        let _ = std::fs::remove_dir_all(&valid_stage);
+        assert_eq!(resolve_cleanup_drop_stage(&valid_stage).unwrap(), None);
     }
 }

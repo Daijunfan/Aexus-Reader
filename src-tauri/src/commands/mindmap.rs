@@ -68,35 +68,6 @@ pub async fn get_study_workbook(state: State<'_, AppState>, study_set_id: String
 }
 
 #[tauri::command]
-pub async fn save_study_workbook(
-    state: State<'_, AppState>,
-    study_set_id: String,
-    workbook: Workbook,
-    expected_revision: Option<i64>,
-) -> CmdResult<i64> {
-    db_work(state, move |db| {
-        db
-            .save_study_workbook(&study_set_id, &workbook, expected_revision)
-            .map_err(map_err)
-    }).await
-}
-
-#[tauri::command]
-pub async fn save_study_workbook_canonical(
-    state: State<'_, AppState>,
-    study_set_id: String,
-    workbook: Workbook,
-    expected_revision: Option<i64>,
-) -> CmdResult<WorkbookEnvelope> {
-    db_work(state, move |db| {
-        let (revision, canonical) = db
-            .save_study_workbook_canonical(&study_set_id, &workbook, expected_revision)
-            .map_err(map_err)?;
-        Ok(WorkbookEnvelope { revision, workbook: canonical })
-    }).await
-}
-
-#[tauri::command]
 pub async fn compute_mindmap_layout(
     sheet: Sheet,
     is_dark_host: bool,

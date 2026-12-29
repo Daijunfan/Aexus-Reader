@@ -4,7 +4,7 @@ import { focusReaderViewport } from "./readerPaging";
 import { ReaderImmersiveChrome } from "./ReaderImmersiveChrome";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { BookOpen, FileDown, Globe, History, Maximize2, Network, Plus } from "lucide-react";
+import { BookOpen, FileDown, Globe, Hash, History, Maximize2, Network, Plus } from "lucide-react";
 import { open as openFiles } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api/tauri";
 import { handleNativeDocumentPointerDown, wasNativeDragClickSuppressed } from "../../store/nativeFileDrag";
@@ -28,6 +28,7 @@ import { DocumentAttachSheet } from "./DocumentAttachSheet";
 import { DocumentPdfExport } from "./DocumentPdfExport";
 import { DocumentBrowser } from "./DocumentBrowser";
 import { DocumentTabContent, DocumentTabCloseGlyph } from "./DocumentTabContent";
+import { AxSelect } from "../common/AxSelect";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import "./DocumentWorkspace.css";
 
@@ -232,13 +233,13 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     if (!pageJumpOwner) return;
     if (pageJumpOwner!==documentId || surface) {setPageJumpOwner(null);return;}
     if (immersive) return;
-    const frame=requestAnimationFrame(()=>{
-      if (mountedDocument.current===pageJumpOwner && !document.querySelector("dialog[open]")) {
-        window.dispatchEvent(new CustomEvent("aexus-reader-jump",{detail:{documentID:pageJumpOwner}}));
+    const timer = window.setTimeout(() => {
+      if (mountedDocument.current === pageJumpOwner && !document.querySelector("dialog[open]")) {
+        window.dispatchEvent(new CustomEvent("aexus-reader-jump", { detail: { documentID: pageJumpOwner } }));
       }
       setPageJumpOwner(null);
-    });
-    return ()=>cancelAnimationFrame(frame);
+    }, 0);
+    return () => window.clearTimeout(timer);
   },[pageJumpOwner,documentId,surface,immersive]);
 
   const requestNavigator=useCallback(async()=>{
@@ -621,13 +622,20 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
             <label className="ar-setting-check"><input type="checkbox" checked={tabsPreference} onChange={e=>changeVisibility("reader.shows-tabs",e.target.checked)}/><span>{t("显示文档标签栏","Show document tabs")}</span></label>
             <button onClick={()=>{dismiss();enterImmersive();}}><Maximize2 size={14}/>{t("沉浸阅读","Immersive reading")}</button>
             <button onPointerDown={captureSelection} onClick={()=>{dismiss();toggleResearch();}}><Globe size={14}/>{t("研究","Research")}</button>
-            {doc.format!=="media" && <button onClick={()=>{dismiss();void requestPageJump();}}>{t("跳转到页","Go to page")}</button>}
+            {doc.format!=="media" && (doc.virtualPDF?.pages.length ?? doc.pageCount) > 1 && <button onClick={()=>{dismiss();void requestPageJump();}}><Hash size={14}/>{t("跳转到页","Go to page")}</button>}
             {doc.format==="pdf" && <button onClick={()=>{dismiss();setSurface("pdf-export");}}><FileDown size={14}/>{t("导出 PDF","Export PDF")}</button>}
           </>}
-          headerRightExtra={<>{showTabs && <label className="doc-ws-open-tabs" title={t("打开的标签列表", "Select an open tab")}>
-            <ReaderGlyph kind="documentList" size={15}/><select value={documentId} onChange={e => openDoc(e.target.value)} aria-label={t("打开的标签列表", "Select an open tab")}>
-              {visibleIds.map(id => <option key={id} value={id}>{byId.get(id)?.title}</option>)}
-            </select></label>}
+          headerRightExtra={<>{showTabs && <span className="doc-ws-open-tabs" title={t("打开的标签列表", "Select an open tab")}>
+            <ReaderGlyph kind="documentList" size={15}/>
+            <AxSelect
+              size="sm"
+              className="doc-ws-open-tabs-select"
+              value={documentId}
+              aria-label={t("打开的标签列表", "Select an open tab")}
+              options={visibleIds.map(id => ({ value: id, label: byId.get(id)?.title ?? id }))}
+              onChange={openDoc}
+            />
+          </span>}
             <button className="doc-icon" {...organizer.createDrop} aria-label={t("打开文档", "Open document")} title={t("打开文档", "Open document")}
               onClick={() => setSurface("picker")}><Plus size={17} /></button></>} />
         {surface === "appearance" && <div ref={menu} className="doc-ws-pop"><ThemePopover anchor="right" onClose={() => setSurface(null)} reading={{documentId:doc.id, colorIndex:color, onColor:setColor, continuousPdfSpread:true, markdownPaging:true}} /></div>}

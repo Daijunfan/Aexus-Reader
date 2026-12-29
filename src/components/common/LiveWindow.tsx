@@ -8,7 +8,7 @@ import { liveCodeInputSelector } from "../mindmap/LiveCodeInputSelector";
 
 const controlSelector = [
   "button", "input:not([type=hidden])", "select", "textarea", "summary", liveCodeInputSelector,
-  "[role=button]", "[role=switch]", "[role=tab]", "[role=menuitem]", "[role=menuitemcheckbox]",
+  "[role=button]", "[role=combobox]", "[role=switch]", "[role=tab]", "[role=menuitem]", "[role=menuitemcheckbox]",
   "[role=menuitemradio]", "[role=checkbox]", "[role=radio]", "[role=option]",
 ].join(",");
 function owner(element: Element | null): HTMLElement | null {
@@ -61,7 +61,7 @@ function controls() {
     .filter(element => owner(element) === element);
 }
 
-const popupSelector = "dialog[open],[role=dialog],[role=menu],[role=menubar],[aria-modal=true]";
+const popupSelector = "dialog[open],[role=dialog],[role=alertdialog],[role=menu],[role=menubar],[role=listbox],[aria-modal=true]";
 
 function visiblePopups() {
   return Array.from(document.querySelectorAll<HTMLElement>(popupSelector))
@@ -75,7 +75,7 @@ function popoversOpen(visible = visiblePopups()) {
 function inventory(filter = "") {
   const needle = filter.toLowerCase();
   const candidates = controls().map(element => {
-    const menu = element.closest<HTMLElement>('[role=menu],[role=menubar],.study-popup');
+    const menu = element.closest<HTMLElement>('[role=menu],[role=menubar],[role=listbox],.study-popup');
     return {
       element, accessibilityID: identifier(element), accessibilityLabel: label(element), accessibilityRole: role(element),
       menuID: menu ? identifier(menu) : null, hasPopup: element.getAttribute("aria-haspopup"),
@@ -95,7 +95,7 @@ function inventory(filter = "") {
     windowWidth: innerWidth, windowHeight: innerHeight, popoversOpen: popoversOpen(popups),
     nativePopUpButtonCount: candidates.filter(item => item.isPopUpButton && displayed(item.element)).length,
     coordinateSpace: "window-content-bottom-left", source: "dom",
-    menus: popups.filter(el => el.matches('[role=menu],[role=menubar],.study-popup')).map(el => ({
+    menus: popups.filter(el => el.matches('[role=menu],[role=menubar],[role=listbox],.study-popup')).map(el => ({
       id: identifier(el), label: el.getAttribute("aria-label"), role: el.getAttribute("role"),
       ...frame(el.getBoundingClientRect()), itemIDs: candidates.filter(item => item.menuID === identifier(el)).map(item => item.accessibilityID),
     })),

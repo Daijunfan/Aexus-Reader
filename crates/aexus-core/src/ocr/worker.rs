@@ -1,12 +1,65 @@
 use super::{normalize_language_tags, sort_and_join_ocr_lines, OcrOptions, OcrResult, OcrTextLine};
 use anyhow::{anyhow, ensure, Context, Result};
-use serde::Deserialize;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use serde::Deserialize;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::io::{BufRead, BufReader, Write};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::sync::Mutex;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const MAX_PAGES_PER_WORKER: usize = 40;
+
+#[derive(Clone, Default)]
+pub struct OcrCancelHandle {
+    cancelled: Arc<AtomicBool>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    active_child: Arc<Mutex<Option<Arc<Mutex<Child>>>>>,
+}
+
+impl OcrCancelHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let child = self
+                .active_child
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(child) = child {
+                let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+            }
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn set_active_child(&self, child: Arc<Mutex<Child>>) {
+        *self.active_child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn clear_active_child(&self, child: &Arc<Mutex<Child>>) {
+        let mut guard = self.active_child.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|c| Arc::ptr_eq(c, child)) {
+            *guard = None;
+        }
+    }
+}
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[derive(Debug, Deserialize)]
@@ -24,27 +77,36 @@ struct WorkerResponse {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 struct LiveWorker {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    cancel: OcrCancelHandle,
+    pages_processed: usize,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Drop for LiveWorker {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.cancel.clear_active_child(&self.child);
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
 pub struct OcrSession {
     options: OcrOptions,
+    cancel: OcrCancelHandle,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     worker: Option<LiveWorker>,
 }
 
 impl OcrSession {
     pub fn new(options: OcrOptions) -> Result<Self> {
+        Self::with_cancel_handle(options, OcrCancelHandle::new())
+    }
+
+    pub fn with_cancel_handle(options: OcrOptions, cancel: OcrCancelHandle) -> Result<Self> {
         let normalized = OcrOptions {
             languages: normalize_language_tags(&options.languages)?,
             mode: options.mode,
@@ -52,12 +114,14 @@ impl OcrSession {
         };
         Ok(Self {
             options: normalized,
+            cancel,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             worker: None,
         })
     }
 
     pub fn recognize(&mut self, image_path: &Path) -> Result<OcrResult> {
+        ensure!(!self.cancel.is_cancelled(), "OCR cancelled");
         ensure!(
             image_path.is_file(),
             "OCR input is missing: {}",
@@ -81,6 +145,7 @@ impl OcrSession {
                 Ok(resp) => resp,
                 Err(_) => {
                     self.worker = None;
+                    ensure!(!self.cancel.is_cancelled(), "OCR cancelled");
                     self.send_request(&line)?
                 }
             };
@@ -108,18 +173,53 @@ impl OcrSession {
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn send_request(&mut self, request_line: &str) -> Result<WorkerResponse> {
-        if self.worker.is_none() {
-            self.worker = Some(spawn_worker()?);
+        ensure!(!self.cancel.is_cancelled(), "OCR cancelled");
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.pages_processed >= MAX_PAGES_PER_WORKER)
+        {
+            self.worker = None;
         }
+        if self.worker.is_none() {
+            ensure!(!self.cancel.is_cancelled(), "OCR cancelled");
+            let spawned = spawn_worker(self.cancel.clone())?;
+            if self.cancel.is_cancelled() {
+                drop(spawned);
+                anyhow::bail!("OCR cancelled");
+            }
+            self.worker = Some(spawned);
+        }
+        ensure!(!self.cancel.is_cancelled(), "OCR cancelled");
         let worker = self.worker.as_mut().context("missing OCR worker")?;
-        writeln!(worker.stdin, "{request_line}").context("write OCR worker request")?;
-        worker.stdin.flush().context("flush OCR worker request")?;
+        if let Err(err) = writeln!(worker.stdin, "{request_line}")
+            .and_then(|()| worker.stdin.flush())
+            .context("write OCR worker request")
+        {
+            if self.cancel.is_cancelled() {
+                anyhow::bail!("OCR cancelled");
+            }
+            return Err(err);
+        }
         let mut response_line = String::new();
-        let bytes = worker
+        let bytes = match worker
             .stdout
             .read_line(&mut response_line)
-            .context("read OCR worker response")?;
+            .context("read OCR worker response")
+        {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                if self.cancel.is_cancelled() {
+                    anyhow::bail!("OCR cancelled");
+                }
+                return Err(err);
+            }
+        };
+        if self.cancel.is_cancelled() {
+            anyhow::bail!("OCR cancelled");
+        }
         ensure!(bytes > 0, "OCR worker exited unexpectedly");
+        worker.pages_processed += 1;
         let trimmed = response_line.trim().trim_start_matches('\u{feff}');
         serde_json::from_str::<WorkerResponse>(trimmed)
             .with_context(|| format!("invalid OCR worker JSON response: {trimmed}"))
@@ -147,7 +247,7 @@ fn mean_confidence(lines: &[OcrTextLine]) -> f64 {
 }
 
 #[cfg(target_os = "macos")]
-fn spawn_worker() -> Result<LiveWorker> {
+fn spawn_worker(cancel: OcrCancelHandle) -> Result<LiveWorker> {
     const WORKER_SCRIPT: &str = r#"
 ObjC.import('Foundation');
 ObjC.import('Vision');
@@ -224,8 +324,9 @@ function recognizeOne(req) {
         throw Error(error[0] ? ObjC.unwrap(error[0].localizedDescription) : 'Vision failed to recognize this image');
     }
     const observations = request.results;
+    const count = observations ? observations.count : 0;
     const lines = [];
-    for (let i = 0; i < observations.count; i++) {
+    for (let i = 0; i < count; i++) {
         const obs = observations.objectAtIndex(i);
         const candidates = obs.topCandidates(1);
         if (candidates.count > 0) {
@@ -245,29 +346,43 @@ function recognizeOne(req) {
     return { ok: true, engine: 'Apple Vision', lines: lines };
 }
 
+function processLineData(lineData) {
+    if (!lineData || lineData.length === 0) return;
+    const nsStr = $.NSString.alloc.initWithDataEncoding(lineData, $.NSUTF8StringEncoding);
+    if (!nsStr) return;
+    const rawLine = ObjC.unwrap(nsStr).trim();
+    if (rawLine.length === 0) return;
+    try {
+        const req = JSON.parse(rawLine);
+        writeLine(recognizeOne(req));
+    } catch (e) {
+        writeLine({ ok: false, engine: 'Apple Vision', error: String(e), lines: [] });
+    }
+}
+
 function run() {
     const stdin = $.NSFileHandle.fileHandleWithStandardInput;
-    let buffer = '';
+    const newline = $('\n').dataUsingEncoding($.NSUTF8StringEncoding);
+    let buffer = $.NSMutableData.alloc.init;
     while (true) {
         const chunk = stdin.availableData;
         if (!chunk || chunk.length === 0) break;
-        const text = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(chunk, $.NSUTF8StringEncoding));
-        if (!text) continue;
-        buffer += text;
-        let nl = buffer.indexOf('\n');
-        while (nl !== -1) {
-            const rawLine = buffer.slice(0, nl).trim();
-            buffer = buffer.slice(nl + 1);
-            if (rawLine.length > 0) {
-                try {
-                    const req = JSON.parse(rawLine);
-                    writeLine(recognizeOne(req));
-                } catch (e) {
-                    writeLine({ ok: false, engine: 'Apple Vision', error: String(e), lines: [] });
-                }
-            }
-            nl = buffer.indexOf('\n');
+        buffer.appendData(chunk);
+        while (buffer.length > 0) {
+            const range = buffer.rangeOfDataOptionsRange(newline, 0, $.NSMakeRange(0, buffer.length));
+            if (range.length === 0 || range.location === $.NSNotFound) break;
+            const lineData = buffer.subdataWithRange($.NSMakeRange(0, range.location));
+            const tailStart = range.location + range.length;
+            const tailLen = buffer.length - tailStart;
+            const tail = tailLen > 0
+                ? buffer.subdataWithRange($.NSMakeRange(tailStart, tailLen))
+                : $.NSData.data;
+            buffer = $.NSMutableData.dataWithData(tail);
+            processLineData(lineData);
         }
+    }
+    if (buffer.length > 0) {
+        processLineData(buffer);
     }
     return '';
 }
@@ -281,15 +396,19 @@ function run() {
         .context("start Apple Vision worker")?;
     let stdin = child.stdin.take().context("missing Apple Vision stdin")?;
     let stdout = child.stdout.take().context("missing Apple Vision stdout")?;
+    let child = Arc::new(Mutex::new(child));
+    cancel.set_active_child(Arc::clone(&child));
     Ok(LiveWorker {
         child,
         stdin,
         stdout: BufReader::new(stdout),
+        cancel,
+        pages_processed: 0,
     })
 }
 
 #[cfg(target_os = "windows")]
-fn spawn_worker() -> Result<LiveWorker> {
+fn spawn_worker(cancel: OcrCancelHandle) -> Result<LiveWorker> {
     use base64::Engine as _;
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -436,10 +555,14 @@ while ($null -ne ($rawLine = [Console]::In.ReadLine())) {
         .context("start Windows OCR worker")?;
     let stdin = child.stdin.take().context("missing Windows OCR stdin")?;
     let stdout = child.stdout.take().context("missing Windows OCR stdout")?;
+    let child = Arc::new(Mutex::new(child));
+    cancel.set_active_child(Arc::clone(&child));
     Ok(LiveWorker {
         child,
         stdin,
         stdout: BufReader::new(stdout),
+        cancel,
+        pages_processed: 0,
     })
 }
 
@@ -505,10 +628,29 @@ ConvertTo-Json -InputObject $tags -Compress
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn ocr_cancel_handle_cancels_before_session_recognize() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let img = dir.path().join("blank.png");
+        let blank = image::ImageBuffer::from_pixel(64, 32, image::Rgba([255u8, 255, 255, 255]));
+        blank.save(&img)?;
+
+        let handle = OcrCancelHandle::new();
+        assert!(!handle.is_cancelled());
+        handle.cancel();
+        assert!(handle.is_cancelled());
+
+        let mut session = OcrSession::with_cancel_handle(OcrOptions::default(), handle)?;
+        let err = session.recognize(&img).unwrap_err();
+        assert!(err.to_string().contains("OCR cancelled"));
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn persistent_macos_ocr_session_handles_multiple_images_and_invalid_path() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -524,6 +666,43 @@ mod tests {
         let r2 = session.recognize(&img2)?;
         assert_eq!(r2.engine, "Apple Vision");
         assert!(session.recognize(&dir.path().join("missing.png")).is_err());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_ocr_session_handles_cjk_utf8_paths() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let sub = dir.path().join("中文目录_日本語");
+        std::fs::create_dir_all(&sub)?;
+        let img = sub.join("测试图像_한국어.png");
+        let blank = image::ImageBuffer::from_pixel(128, 64, image::Rgba([255u8, 255, 255, 255]));
+        blank.save(&img)?;
+
+        let mut session = OcrSession::new(OcrOptions::default())?;
+        let res = session.recognize(&img)?;
+        assert_eq!(res.engine, "Apple Vision");
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_ocr_session_cancel_handle_kills_active_worker_without_respawn() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let img = dir.path().join("page.png");
+        let blank = image::ImageBuffer::from_pixel(128, 64, image::Rgba([255u8, 255, 255, 255]));
+        blank.save(&img)?;
+
+        let handle = OcrCancelHandle::new();
+        let mut session = OcrSession::with_cancel_handle(OcrOptions::default(), handle.clone())?;
+        let res = session.recognize(&img)?;
+        assert_eq!(res.engine, "Apple Vision");
+        assert!(session.worker.is_some());
+
+        handle.cancel();
+        assert!(handle.is_cancelled());
+        let err = session.recognize(&img).unwrap_err();
+        assert!(err.to_string().contains("OCR cancelled"));
         Ok(())
     }
 }

@@ -1,3 +1,19 @@
+.ar-note-inline-overlay {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  width: min(360px, calc(100% - 24px));
+  z-index: 35;
+  overflow-y: auto;
+  border-radius: 10px;
+  background: var(--card-elevated);
+  background-clip: padding-box;
+  border: 1px solid var(--card-border);
+  box-shadow: var(--shadow-popover);
+  padding: 8px;
+}
+
 .ar-note-paper-unit {
   min-width: 0;
   width: 100%;
@@ -7,8 +23,9 @@
 .ar-note-paper-unit.is-editing {
   z-index: 3;
   background: var(--reader-paper-bg);
-  border-block: 1px solid color-mix(in srgb, var(--accent) 42%, var(--divider));
-  box-shadow: 0 6px 20px rgb(0 0 0 / 8%);
+  background-clip: padding-box;
+  border: 1px solid var(--accent);
+  box-shadow: none;
 }
 .ar-note-paper-unit.is-drop-active {
   outline: 2px dashed var(--accent);
@@ -50,10 +67,12 @@
   justify-content: center;
   width: 26px;
   height: 24px;
+  box-sizing: border-box;
   padding: 0;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
+  background-clip: padding-box;
   color: var(--secondary-text);
   cursor: pointer;
   transition: background 90ms ease, color 90ms ease;
@@ -65,7 +84,8 @@
 .ar-note-tool-btn[aria-pressed="true"] {
   background: var(--selection-fill);
   color: var(--accent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
+  border-color: var(--accent);
+  box-shadow: none;
 }
 .ar-note-tool-btn.is-danger:hover:not(:disabled) {
   color: var(--danger-text);
@@ -118,14 +138,17 @@
   padding: 2px;
   border-radius: 7px;
   background: var(--segmented-track);
-  box-shadow: inset 0 0 0 0.5px var(--divider);
+  background-clip: padding-box;
+  border: 1px solid var(--divider);
 }
 .ar-note-segment > button {
   height: 20px;
+  box-sizing: border-box;
   padding: 0 8px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 5px;
   background: transparent;
+  background-clip: padding-box;
   color: var(--secondary-text);
   font: 500 11px/1 var(--font-sans);
   cursor: pointer;
@@ -134,7 +157,9 @@
   background: var(--segmented-thumb);
   color: var(--primary-text);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 10%);
+  border: 1px solid var(--card-border);
+  background-clip: padding-box;
+  box-shadow: none;
 }
 
 .ar-reader .ar-note-save-btn,
@@ -165,7 +190,9 @@
   background: var(--segmented-thumb);
   color: var(--primary-text);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 10%);
+  border: 1px solid var(--card-border);
+  background-clip: padding-box;
+  box-shadow: none;
 }
 
 .ar-note-paper-space { position: relative; width: 100%; overflow: hidden; }
@@ -215,6 +242,7 @@
   border-radius: 6px;
   resize: vertical;
   background: color-mix(in srgb, var(--card-elevated) 72%, transparent);
+  background-clip: padding-box;
   color: var(--reader-paper-ink);
   font: inherit;
   line-height: 1.45;
@@ -259,8 +287,9 @@
   border: 1px solid var(--card-border);
   border-radius: 50%;
   background: var(--card-elevated);
+  background-clip: padding-box;
   color: var(--primary-text);
-  box-shadow: 0 2px 6px rgb(0 0 0 / 16%);
+  box-shadow: none;
   cursor: pointer;
 }
 .ar-note-media-remove:hover {
@@ -289,3 +318,32 @@
 }
 
 .ar-note-paper[data-collapsed="true"] { height: 26px; min-height: 26px; padding-bottom: 0; }
+
+.ar-note-paper-unit[data-mode="margin"] .ar-note-inline-bar,
+.ar-margin-paper-column .ar-note-inline-bar,
+.ar-note-paper[data-mode="margin"] .ar-note-toolbar {
+  gap: 4px;
+  padding: 4px 6px;
+}
+.ar-note-paper-unit[data-mode="margin"] .ar-note-tool-btn,
+.ar-margin-paper-column .ar-note-tool-btn {
+  width: 22px;
+  height: 22px;
+}
+.ar-note-paper-unit[data-mode="margin"] .ar-note-segment > button,
+.ar-margin-paper-column .ar-note-segment > button {
+  height: 19px;
+  padding: 0 6px;
+  font-size: 10.5px;
+}
+.ar-note-paper-unit[data-mode="margin"] .ar-note-save-btn,
+.ar-margin-paper-column .ar-note-save-btn {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+.ar-note-paper-unit[data-mode="margin"] .ar-note-pen-options,
+.ar-margin-paper-column .ar-note-pen-options {
+  padding-inline: 3px;
+  gap: 4px;
+}

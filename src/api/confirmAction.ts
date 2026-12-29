@@ -1,6 +1,4 @@
-import { isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
-import { useAexusStore } from "../store/useAexusStore";
+import { openAppConfirm } from "../components/common/AppConfirmHost";
 
 export interface ConfirmOptions {
   title: string;
@@ -10,14 +8,7 @@ export interface ConfirmOptions {
   kind?: "warning" | "info" | "error";
 }
 
-/** Confirm a destructive or discard action safely across desktop, headless, and browser hosts. */
-export async function confirmAction({ title, message, okLabel, cancelLabel, kind = "warning" }: ConfirmOptions): Promise<boolean> {
-  if (isTauri() && !useAexusStore.getState().headlessHost) {
-    try {
-      return await confirmDialog(message, { title, kind, okLabel, cancelLabel });
-    } catch {
-      // Fall back to window.confirm if the dialog plugin is unavailable.
-    }
-  }
-  return window.confirm(message);
+/** Confirm a destructive or discard action via the unified in-app confirmation modal. */
+export function confirmAction(options: ConfirmOptions): Promise<boolean> {
+  return openAppConfirm(options);
 }

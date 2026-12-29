@@ -11,6 +11,7 @@ import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { isDarkTheme } from "../../types/themePresets";
 import type { OmniQueryMode, OmniSearchRequest } from "../../types/omniSearch";
 import { useText } from "../../store/i18n";
+import { AxSelect } from "./AxSelect";
 import { CommonDialog } from "./CommonDialog";
 import { useLiveCommands } from "../../store/liveCommands";
 import { waitForLiveValue } from "../../store/liveWait";
@@ -36,13 +37,11 @@ function SearchFilter({ title, value, onChange, options }: {
   title: string; value: string; onChange: (value: string) => void; options: FilterOption[];
 }) {
   const t = useText();
-  const entries = useMemo(() => options.map(([key, name, count]) =>
-    <option key={key} value={key}>{count === undefined ? name : name + t("（" + count + "）", " (" + count + ")")}</option>
-  ), [options, t]);
-  return <label className="ax-filter"><span>{options.find(([key]) => key === value)?.[1]}</span><ChevronDown size={9} aria-hidden="true"/>
-    <select aria-label={title} value={value} onChange={event => onChange(event.target.value)}>
-      {entries}
-    </select></label>;
+  const selectOptions = useMemo(() => options.map(([key, name, count]) => ({
+    value: key,
+    label: count === undefined ? name : name + t("（" + count + "）", " (" + count + ")"),
+  })), [options, t]);
+  return <AxSelect className="ax-filter" size="sm" aria-label={title} value={value} options={selectOptions} onChange={onChange} />;
 }
 
 const resultGlyphs: Record<Exclude<Kind, "flashcard">, ReaderGlyphKind> = {

@@ -101,9 +101,18 @@ pub(super) fn plan(
                         return Err(native_conflict("mindmap_nodes", key));
                     }
                 }
-                if !json_eq(&old, &wanted) && row.as_ref().is_some_and(|row| {
-                    !row.get(key_name).is_some_and(|actual| known(actual, &old) || known(actual, &wanted))
-                }) {
+                // Portable topics without DETAILS only mirror `colorIndex` to `mindmap_nodes`;
+                // their authored title/notes/labels remain workbook-owned even if a rich child
+                // materialized an ancestor row in `mindmap_nodes`.
+                let mirrors_field =
+                    at(next, &["extras", DETAILS]).is_some() || key_name == "colorIndex";
+                if mirrors_field
+                    && !json_eq(&old, &wanted)
+                    && row.as_ref().is_some_and(|row| {
+                        !row.get(key_name)
+                            .is_some_and(|actual| known(actual, &old) || known(actual, &wanted))
+                    })
+                {
                     return Err(native_conflict("mindmap_nodes", key));
                 }
             }

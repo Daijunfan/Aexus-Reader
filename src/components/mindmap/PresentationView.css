@@ -29,12 +29,14 @@
 .mp-head, .mp-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; }
 .mp-stage[data-platform="macos"] .mp-head { padding-left: 84px; }
 .mp-head strong { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mp-head button, .mp-controls button { display: inline-flex; align-items: center; justify-content: center; min-height: 30px; min-width: 30px; gap: 6px; padding: 5px 9px; }
+.mp-head button, .mp-controls button:where(:not(.ax-segmented-btn)) { display: inline-flex; align-items: center; justify-content: center; min-height: 30px; min-width: 30px; gap: 6px; padding: 5px 9px; }
 .mp-controls { flex-wrap: wrap; justify-content: center; font-size: 12px; }
 .mp-controls > div { display: inline-flex; align-items: center; gap: 6px; }
 .mp-controls output { min-width: 50px; text-align: center; font-variant-numeric: tabular-nums; }
-.mp-controls select { padding: 4px 6px; max-width: 144px; }
-.mp-controls select option { background: var(--mp-paper); color: var(--mp-text); }
+.mp-theme-seg { background: color-mix(in srgb, var(--mp-text) 10%, var(--mp-bg)); }
+.mp-theme-seg > button.ax-segmented-btn { color: var(--mp-muted); }
+.mp-theme-seg > button.ax-segmented-btn:hover:not(:disabled) { color: var(--mp-text); background: color-mix(in srgb, var(--mp-text) 8%, transparent); }
+.mp-theme-seg > button.ax-segmented-btn[aria-checked="true"] { background: var(--mp-paper); color: var(--mp-text); }
 .mp-body { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .mp-slide-area { min-width: 0; min-height: 0; flex: 1; display: grid; place-items: center; padding: 4px clamp(10px,3vw,56px); container-type: size; }
 .mp-slide { box-sizing: border-box; display: flex; flex-direction: column; justify-content: safe center; position: relative; width: min(100%, 177.778cqh); max-height: 100%; min-height: 0; aspect-ratio: 16/9; padding: clamp(18px,5cqw,60px); background: var(--mp-paper); box-shadow: 0 12px 42px rgb(0 0 0 / .18); border-radius: 9px; overflow: auto; overflow-wrap: anywhere; }

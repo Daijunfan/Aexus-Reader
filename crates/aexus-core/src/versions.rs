@@ -4,7 +4,10 @@ mod study;
 #[cfg(test)]
 mod review_tests;
 
-use media::{capture_media, restore_media, MediaObject};
+use media::{
+    apply_hashed_media, capture_media, capture_media_with_prehashed, collect_media_paths,
+    hash_media_off_lock, load_file_cache, restore_media, MediaObject,
+};
 use crate::db::AexusDatabase;
 use crate::models::{
     now_millis, Excerpt, NotebookVersionInfo, PageAnnotation, PdfExtendedNote, StudySet,
@@ -389,45 +392,85 @@ fn store_image(
     Ok(info)
 }
 
+fn capture_db_image(conn: &Connection, kind: &str, id: &str) -> Result<DatabaseImage> {
+    match kind {
+        "document" => native::capture_document(conn, id),
+        "study" => capture(conn, id),
+        _ => Err(anyhow!("未知的笔记本类型 {kind}")),
+    }
+}
+
 fn current_image(
     db: &AexusDatabase, conn: &Connection, kind: &str, id: &str, persist_media: bool,
 ) -> Result<DatabaseImage> {
-    let mut image = match kind {
-        "document" => native::capture_document(conn, id)?,
-        "study" => capture(conn, id)?,
-        _ => return Err(anyhow!("未知的笔记本类型 {kind}")),
-    };
+    let mut image = capture_db_image(conn, kind, id)?;
     capture_media(conn, &mut image, persist_media, &db.storage_root())?;
     Ok(image)
 }
 
 pub fn current_version_digest(db: &AexusDatabase, kind: &str, id: &str) -> Result<String> {
-    db.with_conn(|conn| {
+    let root = db.storage_root();
+    let (status, mut image, raw_paths, cached) = db.with_conn(|conn| {
         let read = conn.transaction()?;
         let status = owner_status(&read, kind, id)?;
-        let image = status.map(|_| current_image(db, &read, kind, id, false)).transpose()?;
+        let image = status.map(|_| capture_db_image(&read, kind, id)).transpose()?;
+        let raw_paths = image
+            .as_ref()
+            .map(collect_media_paths)
+            .transpose()?
+            .unwrap_or_default();
+        let cached = load_file_cache(&read, &raw_paths, &root)?;
         read.commit()?;
-        current_token(status, kind, id, image.as_ref())
+        Ok((status, image, raw_paths, cached))
+    })?;
+    if let Some(img) = image.as_mut() {
+        let hashed = hash_media_off_lock(&raw_paths, &cached, false, &root)?;
+        apply_hashed_media(img, &hashed, &root)?;
+    }
+    current_token(status, kind, id, image.as_ref())
+}
+
+fn save_version_off_lock(
+    db: &AexusDatabase,
+    kind: &str,
+    id: &str,
+    reason: &str,
+    note: &str,
+    require_study: bool,
+) -> Result<NotebookVersionInfo> {
+    let root = db.storage_root();
+    let (raw_paths, cached) = db.with_conn(|conn| {
+        let read = conn.transaction()?;
+        let image = capture_db_image(&read, kind, id)?;
+        if require_study {
+            anyhow::ensure!(!missing_study(&image), "找不到学习集 {id}");
+        }
+        let raw_paths = collect_media_paths(&image)?;
+        let cached = load_file_cache(&read, &raw_paths, &root)?;
+        read.commit()?;
+        Ok((raw_paths, cached))
+    })?;
+    let prehashed = hash_media_off_lock(&raw_paths, &cached, true, &root)?;
+    db.with_transaction(|conn| {
+        let mut image = capture_db_image(conn, kind, id)?;
+        if require_study {
+            anyhow::ensure!(!missing_study(&image), "找不到学习集 {id}");
+        }
+        capture_media_with_prehashed(conn, &mut image, true, &root, Some(&prehashed))?;
+        store_image(conn, &image, reason, note)
     })
 }
 
 pub fn save_study_version(
     db: &AexusDatabase, study_set_id: &str, reason: &str, note: &str,
 ) -> Result<NotebookVersionInfo> {
-    db.with_transaction(|conn| {
-        let image = current_image(db, conn, "study", study_set_id, true)?;
-        anyhow::ensure!(!missing_study(&image), "找不到学习集 {study_set_id}");
-        store_image(conn, &image, reason, note)
-    })
+    save_version_off_lock(db, "study", study_set_id, reason, note, true)
 }
 
 pub fn save_document_version(
     db: &AexusDatabase, document_id: &str, reason: &str, note: &str,
 ) -> Result<NotebookVersionInfo> {
-    db.with_transaction(|conn| {
-        let image = current_image(db, conn, "document", document_id, true)?;
-        store_image(conn,&image,reason,note)
-    })
+    save_version_off_lock(db, "document", document_id, reason, note, false)
 }
 
 pub fn list_versions(

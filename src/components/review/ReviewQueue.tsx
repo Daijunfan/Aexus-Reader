@@ -1,6 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Search, X } from "lucide-react";
 import { HIGHLIGHT_PALETTE, type Flashcard } from "../../types/aexus";
+import { AxSelect } from "../common/AxSelect";
 import type { Translate } from "./ReviewContent";
 import type { ReviewOptions } from "./ReviewQueueState";
 import { reviewSourcePage } from "./reviewSourceNavigation";
@@ -100,10 +101,9 @@ export function ReviewQueue({scope, opt, patch, mode, setMode, ...rows}: QueuePr
       <button aria-pressed={mode==="cloze"} onClick={()=>setMode(mode==="cloze"?"":"cloze")}>{t("挖空","Cloze")}</button>
       <button aria-pressed={mode==="qa"} onClick={()=>setMode(mode==="qa"?"":"qa")}>{t("问答","Q&A")}</button>
       {(starred > 0 || opt.starredOnly) && <button aria-pressed={opt.starredOnly} onClick={()=>patch({starredOnly:!opt.starredOnly})}>{t("重点 ","Starred ")+starred}</button>}
-      {tags.length > 0 && <select aria-label={t("标签","Tags")} value={opt.tag} onChange={e=>patch({tag:e.target.value})}>
-        <option value="">{t("#标签","#Tag")}</option>
-        {tags.map(tag => <option key={tag} value={tag}>{tag.startsWith("#")?tag:"#"+tag}</option>)}
-      </select>}
+      {tags.length > 0 && <AxSelect size="sm" aria-label={t("标签","Tags")} value={opt.tag}
+        options={[{ value: "", label: t("#标签","#Tag") }, ...tags.map(tag => ({ value: tag, label: tag.startsWith("#") ? tag : "#" + tag }))]}
+        onChange={tag => patch({ tag })}/>}
     </div>
     <QueueRows {...rows}/>
   </aside>;

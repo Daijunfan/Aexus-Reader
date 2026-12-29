@@ -1,7 +1,7 @@
 use super::excerpt_comments::{path_to, project_node, row_id};
 use super::{
-    read_study, read_workbook, snapshot_study_workbook, write_excerpt, write_graph_workbook,
-    AexusDatabase,
+    read_study, read_workbook, rows::write_recorded_workbook, snapshot_study_workbook,
+    write_excerpt, write_graph_workbook, AexusDatabase,
 };
 use crate::models::{now_millis, Excerpt};
 use aexus_mind::{Topic, Workbook};
@@ -269,6 +269,144 @@ fn next_time(stamps: impl IntoIterator<Item = f64>) -> Result<f64> {
     Ok(time)
 }
 
+pub(super) struct MergeTxRequest<'a> {
+    pub(super) study_id: &'a str,
+    pub(super) excerpt_id: &'a str,
+    pub(super) expected_updated_at: f64,
+    pub(super) target_topic_id: &'a str,
+    pub(super) current_revision: i64,
+    pub(super) first_snapshot: Option<&'a Workbook>,
+    pub(super) recorded: bool,
+}
+
+pub(super) fn merge_in_tx(
+    conn: &Connection,
+    book: &mut Workbook,
+    req: MergeTxRequest<'_>,
+) -> Result<(Excerpt, String, i64)> {
+    ensure!(req.expected_updated_at.is_finite(), "摘录修改时间无效");
+    let selected = read_excerpt(conn, req.excerpt_id)?;
+    ensure!(
+        selected.updated_at == req.expected_updated_at,
+        "摘录已更新，请重新选择后重试"
+    );
+    ensure!(!selected.study_set_id.is_empty(), "请在学习集中合并摘录");
+    ensure!(
+        selected.study_set_id == req.study_id,
+        "摘录不属于当前学习集"
+    );
+    let source = MergeSource::read(conn, selected)?;
+    let target_location = locate(book, req.target_topic_id)?.context("目标卡片已不存在")?;
+    let old_location = source
+        .origin
+        .linked_node_id
+        .as_deref()
+        .map(|id| locate(book, id))
+        .transpose()?
+        .flatten();
+    ensure!(
+        old_location.as_ref() != Some(&target_location),
+        "请选择与原关联不同的目标卡片"
+    );
+
+    let mut target = NativeCard::project(conn, req.study_id, book, target_location.clone())?;
+    let mut old = if let Some(location) = old_location {
+        Some(NativeCard::project(conn, req.study_id, book, location)?)
+    } else if let Some(id) = source.origin.linked_node_id.as_deref() {
+        NativeCard::detached(conn, req.study_id, id)?
+    } else {
+        None
+    };
+    ensure!(
+        old.as_ref().is_none_or(|old| !same_id(&old.id, &target.id)),
+        "请选择与原关联不同的目标卡片"
+    );
+    let time = next_time(
+        [source.selected.updated_at, source.origin.updated_at]
+            .into_iter()
+            .chain(std::iter::once(target.data["updatedAt"].as_f64().unwrap_or(0.0)))
+            .chain(old.as_ref().map(|card| card.data["updatedAt"].as_f64().unwrap_or(0.0))),
+    )?;
+    let already_attached =
+        super::review_sync::node_source_ids(target_location.topic(book)?)
+            .any(|id| source.members.contains(id))
+            || target.data["excerptID"].as_str().is_some_and(|id| source.members.contains(id))
+            || merged_ids(&mut target.data)?.iter()
+                .filter_map(Value::as_str).any(|id| source.members.contains(id));
+    let text = source.selected.ocr_text.as_deref().map(str::trim)
+        .filter(|text| !text.is_empty()).unwrap_or_else(|| source.selected.text.trim());
+    let body_changed = !already_attached && !text.is_empty();
+    if body_changed {
+        let body = match target.data.get("bodyText") {
+            None => "",
+            Some(Value::String(body)) => body,
+            _ => return Err(anyhow!("目标卡片正文格式无效")),
+        };
+        target.data["bodyText"] = json!(if body.is_empty() {
+            text.to_owned()
+        } else {
+            format!("{body}\n\n{text}")
+        });
+    }
+    if target.data["excerptID"].as_str() != Some(source.origin.id.as_str()) {
+        let merged = merged_ids(&mut target.data)?;
+        if !merged.iter().any(|value| value.as_str() == Some(source.origin.id.as_str())) {
+            merged.push(json!(source.origin.id));
+        }
+    }
+    if target.data["imagePath"].is_null() {
+        target.data["imagePath"] = json!(source.selected.image_path);
+    }
+    target.data["updatedAt"] = json!(time);
+    add_topic_source(target_location.topic_mut(book)?, &source.origin.id)?;
+
+    if let Some(old) = &mut old {
+        if old.data["excerptID"].as_str().is_some_and(|id| source.members.contains(id)) {
+            old.data["excerptID"] = Value::Null;
+        }
+        merged_ids(&mut old.data)?.retain(|value| {
+            value.as_str().is_none_or(|id| !source.members.contains(id))
+        });
+        old.data["updatedAt"] = json!(time);
+        if let Some(location) = &old.location {
+            remove_topic_sources(location.topic_mut(book)?, &source.members);
+        }
+        old.save(conn, req.study_id, book, false)?;
+    }
+    target.save(conn, req.study_id, book, body_changed)?;
+    let seen = book.metadata.entry(SEEN_CAPTURES.into()).or_insert_with(|| json!([]));
+    let seen = seen.as_array_mut().context("脑图摘录索引格式无效")?;
+    if !seen.iter().any(|value| value.as_str() == Some(source.origin.id.as_str())) {
+        seen.push(json!(source.origin.id));
+    }
+    let next_revision = if req.recorded {
+        write_recorded_workbook(conn, req.study_id, book, req.current_revision)?
+    } else {
+        write_graph_workbook(
+            conn,
+            req.study_id,
+            book,
+            Some(req.current_revision),
+            req.first_snapshot,
+            None,
+        )?
+    };
+
+    // The workbook writer may advance link timestamps; preserve that
+    // generation before applying the existing virtual-source propagation.
+    let current = read_excerpt(conn, req.excerpt_id)?;
+    let mut updated = source.selected;
+    updated.linked_node_id = Some(target_location.id.clone());
+    updated.updated_at = next_time([time, current.updated_at])?;
+    write_excerpt(conn, &updated)?;
+    let origin = read_excerpt(conn, &source.origin.id)?;
+    ensure!(
+        origin.linked_node_id.as_deref() == Some(target_location.id.as_str()),
+        "摘录关联未能保存，合并已回滚"
+    );
+    Ok((read_excerpt(conn, req.excerpt_id)?, target_location.id, next_revision))
+}
+
 impl AexusDatabase {
     /// Merge one persisted source into another card under one IMMEDIATE writer
     /// reservation. Virtual mirrors keep their existing origin-owned link semantics.
@@ -288,11 +426,10 @@ impl AexusDatabase {
             let selected = read_excerpt(conn, excerpt_id)?;
             ensure!(selected.updated_at == expected_updated_at, "摘录已更新，请重新选择后重试");
             ensure!(!selected.study_set_id.is_empty(), "请在学习集中合并摘录");
-            let source = MergeSource::read(conn, selected)?;
-            let study = read_study(conn, &source.selected.study_set_id)?
+            let study = read_study(conn, &selected.study_set_id)?
                 .filter(|study| !study.is_trashed)
                 .context("学习集已移除")?;
-            ensure!(study.id == source.selected.study_set_id, "学习集归属发生变化，请重新载入");
+            ensure!(study.id == selected.study_set_id, "学习集归属发生变化，请重新载入");
             let stored = read_workbook(conn, &study.id)?;
             let current_revision = stored.as_ref().map_or(0, |(revision, _)| *revision);
             ensure!(
@@ -305,98 +442,20 @@ impl AexusDatabase {
                 let book = snapshot_study_workbook(conn, &study)?;
                 (book.clone(), Some(book))
             };
-            let target_location = locate(&book, target_topic_id)?.context("目标卡片已不存在")?;
-            let old_location = source.origin.linked_node_id.as_deref()
-                .map(|id| locate(&book, id)).transpose()?.flatten();
-            ensure!(old_location.as_ref() != Some(&target_location), "请选择与原关联不同的目标卡片");
-
-            let mut target = NativeCard::project(conn, &study.id, &book, target_location.clone())?;
-            let mut old = if let Some(location) = old_location {
-                Some(NativeCard::project(conn, &study.id, &book, location)?)
-            } else if let Some(id) = source.origin.linked_node_id.as_deref() {
-                NativeCard::detached(conn, &study.id, id)?
-            } else {
-                None
-            };
-            ensure!(
-                old.as_ref().is_none_or(|old| !same_id(&old.id, &target.id)),
-                "请选择与原关联不同的目标卡片"
-            );
-            let time = next_time(
-                [source.selected.updated_at, source.origin.updated_at]
-                    .into_iter()
-                    .chain(std::iter::once(target.data["updatedAt"].as_f64().unwrap_or(0.0)))
-                    .chain(old.as_ref().map(|card| card.data["updatedAt"].as_f64().unwrap_or(0.0))),
+            let (saved, _, _) = merge_in_tx(
+                conn,
+                &mut book,
+                MergeTxRequest {
+                    study_id: &study.id,
+                    excerpt_id,
+                    expected_updated_at,
+                    target_topic_id,
+                    current_revision,
+                    first_snapshot: first_snapshot.as_ref(),
+                    recorded: false,
+                },
             )?;
-            let already_attached =
-                super::review_sync::node_source_ids(target_location.topic(&book)?)
-                    .any(|id| source.members.contains(id))
-                    || target.data["excerptID"].as_str().is_some_and(|id| source.members.contains(id))
-                    || merged_ids(&mut target.data)?.iter()
-                        .filter_map(Value::as_str).any(|id| source.members.contains(id));
-            let text = source.selected.ocr_text.as_deref().map(str::trim)
-                .filter(|text| !text.is_empty()).unwrap_or_else(|| source.selected.text.trim());
-            let body_changed = !already_attached && !text.is_empty();
-            if body_changed {
-                let body = match target.data.get("bodyText") {
-                    None => "",
-                    Some(Value::String(body)) => body,
-                    _ => return Err(anyhow!("目标卡片正文格式无效")),
-                };
-                target.data["bodyText"] = json!(if body.is_empty() {
-                    text.to_owned()
-                } else {
-                    format!("{body}\n\n{text}")
-                });
-            }
-            if target.data["excerptID"].as_str() != Some(source.origin.id.as_str()) {
-                let merged = merged_ids(&mut target.data)?;
-                if !merged.iter().any(|value| value.as_str() == Some(source.origin.id.as_str())) {
-                    merged.push(json!(source.origin.id));
-                }
-            }
-            if target.data["imagePath"].is_null() {
-                target.data["imagePath"] = json!(source.selected.image_path);
-            }
-            target.data["updatedAt"] = json!(time);
-            add_topic_source(target_location.topic_mut(&mut book)?, &source.origin.id)?;
-
-            if let Some(old) = &mut old {
-                if old.data["excerptID"].as_str().is_some_and(|id| source.members.contains(id)) {
-                    old.data["excerptID"] = Value::Null;
-                }
-                merged_ids(&mut old.data)?.retain(|value| {
-                    value.as_str().is_none_or(|id| !source.members.contains(id))
-                });
-                old.data["updatedAt"] = json!(time);
-                if let Some(location) = &old.location {
-                    remove_topic_sources(location.topic_mut(&mut book)?, &source.members);
-                }
-                old.save(conn, &study.id, &mut book, false)?;
-            }
-            target.save(conn, &study.id, &mut book, body_changed)?;
-            let seen = book.metadata.entry(SEEN_CAPTURES.into()).or_insert_with(|| json!([]));
-            let seen = seen.as_array_mut().context("脑图摘录索引格式无效")?;
-            if !seen.iter().any(|value| value.as_str() == Some(source.origin.id.as_str())) {
-                seen.push(json!(source.origin.id));
-            }
-            write_graph_workbook(
-                conn, &study.id, &book, Some(current_revision), first_snapshot.as_ref(), None,
-            )?;
-
-            // The workbook writer may advance link timestamps; preserve that
-            // generation before applying the existing virtual-source propagation.
-            let current = read_excerpt(conn, excerpt_id)?;
-            let mut updated = source.selected;
-            updated.linked_node_id = Some(target_location.id.clone());
-            updated.updated_at = next_time([time, current.updated_at])?;
-            write_excerpt(conn, &updated)?;
-            let origin = read_excerpt(conn, &source.origin.id)?;
-            ensure!(
-                origin.linked_node_id.as_deref() == Some(target_location.id.as_str()),
-                "摘录关联未能保存，合并已回滚"
-            );
-            read_excerpt(conn, excerpt_id)
+            Ok(saved)
         })
     }
 }

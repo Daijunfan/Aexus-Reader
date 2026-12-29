@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ResearchWebHost, type ResearchAddress, type ResearchWebController } from "./ResearchWebHost";
 import { ArrowLeft, ArrowRight, BookOpen, Check, ExternalLink, FileText, Globe, Lock, Unlock } from "lucide-react";
 import { ReaderGlyph } from "../common/ReaderGlyph";
+import { AxSegmented } from "../common/AxSelect";
 import { api } from "../../api/tauri";
 import { useLiveCommands } from "../../store/liveCommands";
 import { browserCommand } from "./ResearchBrowserCommands";
@@ -316,9 +317,17 @@ export function StudyResearchDrawer({study, documents, excerpts, activeDocumentI
       <button key={id} aria-pressed={tab===id} onClick={() => {setTab(id);setEngineDraft(null);setError("");}}>{t(zh,en)}</button>)}</nav>
     <div className={"study-research-results"+(tab==="browser" ? " research-web-tools":"")}>
       {tab === "links" && <>
-        <select aria-label={t("查找范围","Search scope")} value={scope} onChange={e => setScope(e.target.value as typeof scope)}>
-          {study && <option value="study">{t("当前学习集","Current study set")}</option>}<option value="doc" disabled={!currentDoc}>{t("当前文档","Current document")}</option><option value="library">{t("全部文档","All documents")}</option>
-        </select>
+        <AxSegmented
+          className="research-scope-seg"
+          aria-label={t("查找范围","Search scope")}
+          value={scope}
+          options={[
+            ...(study ? [{ value: "study" as const, label: t("当前学习集","Study set"), title: t("当前学习集","Current study set") }] : []),
+            { value: "doc" as const, label: t("当前文档","Document"), title: t("当前文档","Current document"), disabled: !currentDoc },
+            { value: "library" as const, label: t("全部文档","All"), title: t("全部文档","All documents") },
+          ]}
+          onChange={setScope}
+        />
         {query && !indexed && <p role="status">{t("正在查找…","Searching…")}</p>}
         {indexed?.error && <p role="alert">{indexed.error} <button onClick={() => setRetry(v => v+1)}>{t("重试","Retry")}</button></p>}
         {!query && currentDoc && <button className="research-hit" onClick={() => jump(currentDoc.id,currentDoc.currentPage)}><FileText size={14}/><span><strong>{currentDoc.title}</strong><small>{t("当前文档","Current document")}</small></span></button>}
@@ -333,8 +342,9 @@ export function StudyResearchDrawer({study, documents, excerpts, activeDocumentI
         {!matching.length && !local.length && (!query || indexed && !indexed.error) && <p>{query?t("没有匹配的原文位置","No matching source locations"):t("输入关键词，或选中原文查询。","Enter a term or select text to look it up.")}</p>}
       </>}
       {tab === "dictionary" && <>
+        {!query ? <p>{t("输入要查询的词条。","Enter a term.")}</p> : <>
         <h3>{t("本机词典","Local dictionary")}</h3>
-        {!query ? <p>{t("输入要查询的词条。","Enter a term.")}</p> : dictionary?.term !== query ? <p role="status">{t("正在查询词典…","Looking up…")}</p>
+        {dictionary?.term !== query ? <p role="status">{t("正在查询词典…","Looking up…")}</p>
           : dictionary.error ? <p role="alert">{dictionary.error} <button onClick={()=>setRetry(v=>v+1)}>{t("重试","Retry")}</button></p>
           : dictionary.definition ? <article><strong>{query}</strong><p>{dictionary.definition}</p>
             {onAddDefinitionToCard && <button type="button" disabled={!canAddToCard} onClick={() => onAddDefinitionToCard(query, dictionary.definition!)}>{t("添加到当前卡片批注", "Add to current card notes")}</button>}
@@ -343,8 +353,7 @@ export function StudyResearchDrawer({study, documents, excerpts, activeDocumentI
         {study && <><h3>{t("学习集中的释义","Definitions in study cards")}</h3>
         {definitionError ? <p role="alert">{definitionError} <button onClick={() => setRetry(v => v+1)}>{t("重试","Retry")}</button></p>
           : !definitions ? <p role="status">{t("正在读取卡片…","Loading cards…")}</p>
-            : !query ? <p>{t("输入要查询的词条。","Enter a term.")}</p>
-              : !terms.length && <p>{t("没有匹配的卡片释义。","No matching definitions in this study set.")}</p>}
+            : !terms.length && <p>{t("没有匹配的卡片释义。","No matching definitions in this study set.")}</p>}
         {(() => {
           const { nodeIds, excerptIds } = collectTopicIdentities(focusedTopic, focusedTopicId);
           return terms.map(card => {
@@ -362,6 +371,7 @@ export function StudyResearchDrawer({study, documents, excerpts, activeDocumentI
               </div></article>;
           });
         })()}</>}
+        </>}
         <button disabled={!query} onClick={() => launch(true)}><ExternalLink size={14}/>{t("在浏览器查词","Look up in browser")}</button>
       </>}
       {tab === "browser" && <>
@@ -377,12 +387,13 @@ export function StudyResearchDrawer({study, documents, excerpts, activeDocumentI
           <button disabled={!query} onClick={() => launch()}><Globe size={14}/>{t("打开网页","Open page")}</button>
           <button onClick={() => {setError("");setEngineDraft(settings["research.browser.template."+provider[0]] ?? provider[3]);}}>{t("搜索引擎设置","Search settings")}</button>
         </div>
-        {engineDraft!==null && <div className="research-template" role="dialog" aria-label={t("搜索引擎","Search engine")}>
+        {engineDraft!==null && <div className="research-template" role="dialog" aria-label={t("搜索引擎","Search engine")}
+          onKeyDown={e=>{if(e.key==="Escape" && !e.nativeEvent.isComposing && e.keyCode!==229){e.preventDefault();e.stopPropagation();setEngineDraft(null);}}}>
           <label>{t("搜索网址（%s 代表关键词）","Search URL (%s represents the term)")}
             <input value={engineDraft} disabled={savingEngine} onChange={e=>setEngineDraft(e.target.value)}/></label>
           <div><button disabled={savingEngine} onClick={()=>setEngineDraft(provider[3])}>{t("恢复默认","Use default")}</button>
             <button disabled={savingEngine} onClick={()=>setEngineDraft(null)}>{t("取消","Cancel")}</button>
-            <button disabled={savingEngine} onClick={()=>void saveTemplate()}>{t("保存","Save")}</button></div>
+            <button className="research-template-save" disabled={savingEngine} onClick={()=>void saveTemplate()}>{t("保存","Save")}</button></div>
         </div>}
       </>}
       {error && <p role="alert">{error}</p>}

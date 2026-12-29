@@ -4,6 +4,7 @@ import { api } from "../../api/tauri";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { Flashcard } from "../../types/aexus";
 import { entries } from "../mindmap/workbookEditing";
+import { AxSegmented, AxSelect } from "../common/AxSelect";
 import { UNTITLED_DECK_SENTINEL, deckDisplayLabel, deckNameFromFilter, questionModes as modeNames } from "./ReviewQueueState";
 import { splitClozes, useResource, type Translate } from "./ReviewContent";
 import { CardColors, ClozeKeyword } from "./ReviewPanels";
@@ -77,28 +78,35 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
       return {studyID:card.studySetID,deck:card.deckName,count:1,cardID:card.id};
     });
   }
-  const scopeSelect = <label>{t("来源学习集","Study set")}<select aria-label={t("来源学习集","Study set")} value={scope} onChange={e=>chooseScope(e.target.value)}>
-    {!sets.length && <option value="">{t("默认学习集","Default study set")}</option>}
-    {sets.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select></label>;
+  const scopeOptions = sets.length
+    ? sets.map(s => ({ value: s.id, label: s.title }))
+    : [{ value: "", label: t("默认学习集","Default study set") }];
+  const scopeSelect = <div className="rv-field-group"><span>{t("来源学习集","Study set")}</span>
+    <AxSelect aria-label={t("来源学习集","Study set")} value={scope} options={scopeOptions} onChange={chooseScope}/></div>;
   const sourceError = workbook?.error || queriedCards?.error;
+  const showScopeRow = !isGenerate && (sets.length > 1 || (action === "rename" && (available.length > 0 || scope !== initial)));
   return <form className="rv-form-fields" onSubmit={submit} data-review-deck-action={action}>
     <fieldset disabled={pending}>
-      {isGenerate ? scopeSelect : (sets.length>1 || (action==="rename" && available.length>1)) &&
-        <details className="rv-ownership"><summary tabIndex={0} title={t("选择来源学习集及卡片组","Choose study set and deck")}>{action==="rename"
-          ? (available.length > 0 ? deckDisplayLabel(selectedDeck,t) : (scope!==initial && !queriedCards ? t("正在读取卡片组…","Loading decks…") : t("暂无可重命名的卡片组","No decks in this study set")))
-          : sets.find(s=>s.id===scope)?.title} ▾</summary>
-          <div>{scopeSelect}{action==="rename" && (available.length > 0 ? <label>{t("复习卡片组","Review deck")}<select value={selectedDeck} onChange={e=>{setOldDeck(e.target.value);setDeck("");}}>
-            {available.map(name=><option key={name} value={name}>{deckDisplayLabel(name,t)}</option>)}</select></label>
-            : <p>{scope!==initial && !queriedCards ? t("正在读取卡片组…","Loading decks…") : t("此学习集暂无可重命名的复习卡片组。","This study set has no review decks to rename.")}</p>)}</div></details>}
+      {isGenerate ? scopeSelect : showScopeRow && <div className="rv-scope-row">
+        {sets.length > 1 && scopeSelect}
+        {action === "rename" && (available.length > 0 ? <div className="rv-field-group"><span>{t("复习卡片组","Review deck")}</span>
+          <AxSelect aria-label={t("复习卡片组","Review deck")} value={selectedDeck}
+            options={available.map(name => ({ value: name, label: deckDisplayLabel(name, t) }))}
+            onChange={val => { setOldDeck(val); setDeck(""); }}/></div>
+          : <p>{scope !== initial && !queriedCards ? t("正在读取卡片组…","Loading decks…") : t("此学习集暂无可重命名的复习卡片组。","This study set has no review decks to rename.")}</p>)}
+      </div>}
       <label>{isGenerate && t("目标复习卡片组名称","Destination deck")}
         <input aria-label={action==="rename"?t("新名称","New name"):t("目标复习卡片组名称","Destination deck")}
           placeholder={action==="rename"?t("请输入新的复习卡片组名称","Enter the new deck name"):allowUntitledGenerate?t("留空则添加到未命名卡片组","Leave blank for Untitled deck"):t("所属复习卡片组名称","Deck name")}
           value={deck} autoComplete="off" onChange={e=>setDeck(e.target.value)}/></label>
-      {isGenerate && <><label>{t("限定脑图分支（可选）","Limit to branch (optional)")}<select value={branch} onChange={e=>setBranch(e.target.value)}>
-        <option value="">{t("整套学习集全部节点与摘录","All study nodes and excerpts")}</option>
-        {branches.map(n=><option value={n.id} key={n.id}>{n.title}</option>)}</select></label>
-        <label>{t("普通卡片制卡模板","Card template")}<select value={mode} onChange={e=>setMode(e.target.value as Flashcard["questionMode"])}>
-          {(Object.keys(modeNames) as Flashcard["questionMode"][]).map(m=><option key={m} value={m}>{t(modeNames[m][0],modeNames[m][1])}</option>)}</select></label>
+      {isGenerate && <><div className="rv-field-group"><span>{t("限定脑图分支（可选）","Limit to branch (optional)")}</span>
+        <AxSelect aria-label={t("限定脑图分支（可选）","Limit to branch (optional)")} value={branch}
+          options={[{ value: "", label: t("整套学习集全部节点与摘录","All study nodes and excerpts") }, ...branches.map(n => ({ value: n.id, label: n.title }))]}
+          onChange={setBranch}/></div>
+        <div className="rv-field-group"><span>{t("普通卡片制卡模板","Card template")}</span>
+          <AxSegmented aria-label={t("普通卡片制卡模板","Card template")} value={mode}
+            options={(Object.keys(modeNames) as Flashcard["questionMode"][]).map(m => ({ value: m, label: t(modeNames[m][0], modeNames[m][1]) }))}
+            onChange={setMode}/></div>
         <div className="rv-checks"><label><input type="checkbox" checked={marked} onChange={e=>setMarked(e.target.checked)}/>{t("只导入含挖空或重点标记的卡片","Only clozes or marked sources")}</label>
           <label><input type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/>{t("多组挖空自动拆分为独立子卡片","Split cloze groups into separate cards")}</label></div></>}
       {isNew && <><div className="rv-modes" role="group" aria-label={t("制卡模板","Question type")}>

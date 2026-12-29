@@ -1,5 +1,6 @@
 use crate::models::CodableRect;
 use image::{imageops::FilterType, DynamicImage, GenericImageView, ImageBuffer, Rgba};
+use std::path::Path;
 
 const PAGE_OCR_SCALE: f32 = 3.0;
 const SMALL_REGION_OCR_SCALE: f32 = 3.5;
@@ -28,6 +29,35 @@ pub fn prepare_page_image_for_ocr(image: DynamicImage) -> DynamicImage {
         return image;
     }
     image.resize(MAX_OCR_IMAGE_SIDE, MAX_OCR_IMAGE_SIDE, FilterType::Lanczos3)
+}
+
+pub fn save_ocr_png_fast(image: &DynamicImage, out_path: &Path) -> anyhow::Result<()> {
+    use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
+    use image::ImageEncoder;
+    use std::fs::File;
+    use std::io::BufWriter;
+
+    let owned;
+    let rgba = match image.as_rgba8() {
+        Some(buf) => buf,
+        None => {
+            owned = image.to_rgba8();
+            &owned
+        }
+    };
+    let (width, height) = rgba.dimensions();
+    let encoder = PngEncoder::new_with_quality(
+        BufWriter::new(File::create(out_path)?),
+        CompressionType::Fast,
+        PngFilterType::Sub,
+    );
+    encoder.write_image(
+        rgba.as_raw(),
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+    )?;
+    Ok(())
 }
 
 pub fn prepare_region_image(mut crop: DynamicImage) -> DynamicImage {
@@ -168,5 +198,26 @@ mod tests {
             *rgba.get_pixel(out_w - 1, out_h - 1),
             Rgba([255, 255, 255, 255])
         );
+    }
+
+    #[test]
+    fn save_ocr_png_fast_writes_valid_readable_png() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rgba_path = dir.path().join("rgba.png");
+        let rgb_path = dir.path().join("rgb.png");
+
+        let mut rgba = ImageBuffer::from_pixel(32, 16, Rgba([250, 245, 240, 255]));
+        rgba.put_pixel(3, 5, Rgba([12, 34, 56, 255]));
+        save_ocr_png_fast(&DynamicImage::ImageRgba8(rgba), &rgba_path)?;
+        let decoded_rgba = image::open(&rgba_path)?.to_rgba8();
+        assert_eq!(decoded_rgba.dimensions(), (32, 16));
+        assert_eq!(*decoded_rgba.get_pixel(3, 5), Rgba([12, 34, 56, 255]));
+
+        let rgb = ImageBuffer::from_pixel(24, 12, image::Rgb([100, 150, 200]));
+        save_ocr_png_fast(&DynamicImage::ImageRgb8(rgb), &rgb_path)?;
+        let decoded_rgb = image::open(&rgb_path)?.to_rgba8();
+        assert_eq!(decoded_rgb.dimensions(), (24, 12));
+        assert_eq!(*decoded_rgb.get_pixel(0, 0), Rgba([100, 150, 200, 255]));
+        Ok(())
     }
 }

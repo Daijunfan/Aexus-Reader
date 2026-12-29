@@ -57,20 +57,22 @@
   display:flex;
   align-items:center;
   gap:4px;
+  flex:1;
   min-width:0;
   color:var(--secondary-text);
 }
 .study-reference-picker > svg { flex:none; }
-.study-reference .ar-reader .study-reference-picker select {
-  appearance:none;
-  width:180px;
+.study-reference .ar-reader .study-reference-picker .study-reference-select {
+  flex:1;
   min-width:0;
-  text-overflow:ellipsis;
-  background:transparent;
+  max-width:180px;
+}
+.study-reference .ar-reader .study-reference-picker .study-reference-select > button.ax-select-trigger {
+  height:22px;
+  padding:0 4px;
   border:0;
-  padding:0;
+  background:transparent;
   font-size:11.5px;
-  cursor:pointer;
 }
 .study-reference > .ar-reader > .ar-reader-header {
   align-self:flex-end;

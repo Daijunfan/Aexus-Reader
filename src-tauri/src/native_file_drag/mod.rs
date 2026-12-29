@@ -165,7 +165,7 @@ pub(crate) fn prepare_drag_files(
         let dest = unique_filename(&session_dir, &clean_name, &mut used_names);
         std::fs::copy(&source, &dest)
             .with_context(|| format!("无法准备拖出文件：{}", doc.title))?;
-        let canonical = dest.canonicalize().unwrap_or(dest);
+        let canonical = aexus_core::portable_path::canonicalize_portable(&dest).unwrap_or(dest);
         staged.push(canonical);
     }
 
@@ -193,8 +193,7 @@ pub async fn start_native_file_drag<R: Runtime>(
     .map_err(|e| format!("准备拖出任务失败: {e}"))?
     .map_err(|e| format!("{e:#}"))?;
 
-    let stage_root_str = stage_root
-        .canonicalize()
+    let stage_root_str = aexus_core::portable_path::canonicalize_portable(&stage_root)
         .unwrap_or(stage_root)
         .to_string_lossy()
         .into_owned();

@@ -85,6 +85,7 @@ export function CommonDialog({ title, variant, appearanceExpanded, position, res
     }}
     onKeyDownCapture={event => {
       if (event.key === "Escape" && !ime.isImeActive(event)) {
+        if (event.target instanceof Element && event.target.closest('[role="menu"],[role="listbox"]')) return;
         event.preventDefault();
         event.stopPropagation();
         onDismiss();

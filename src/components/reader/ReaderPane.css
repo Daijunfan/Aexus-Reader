@@ -1,8 +1,8 @@
-.ar-reader { position:relative; display:flex; flex:1 1 auto; flex-direction:column; min-width:0; min-height:0; height:100%; overflow:hidden; color:var(--primary-text); background:var(--reader-backdrop); font:13px/1.4 var(--font-sans); }
+.ar-reader { container-type:inline-size; position:relative; display:flex; flex:1 1 auto; flex-direction:column; min-width:0; min-height:0; height:100%; overflow:hidden; color:var(--primary-text); background:var(--reader-backdrop); font:13px/1.4 var(--font-sans); }
 .ar-reader:focus:not(:focus-visible), .ar-reader-scroll:focus:not(:focus-visible){outline:none}
-.ar-reader button {font:inherit; color:inherit; cursor:pointer; border:0; background:transparent; border-radius:5px; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:4px 6px; transition:background-color 110ms}
-.ar-reader button:hover{background:var(--hover-fill)}
-.ar-reader button:disabled{cursor:default;opacity:.38}
+:where(.ar-reader button) {font:inherit; color:inherit; cursor:pointer; border:0; background:transparent; border-radius:5px; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:4px 6px; transition:background-color 110ms}
+:where(.ar-reader button:hover){background:var(--hover-fill)}
+:where(.ar-reader button:disabled){cursor:default;opacity:.38}
 .ar-reader :is(button,input,textarea,select):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .ar-reader :where(select,input:not([type=range]):not([type=checkbox]),textarea){font:inherit;color:var(--primary-text);background:var(--card-bg);border:1px solid var(--divider);border-radius:5px;min-width:0;padding:4px 6px}
 .ar-reader-header { display:flex; align-items:center; gap:2px; flex:none; height:34px; padding:0 5px; border-bottom:.5px solid var(--divider); background:var(--doc-tab-bg); user-select:none; }
@@ -59,8 +59,8 @@
 .ar-reader-message{padding:34px 20px;min-height:70px;line-height:1.5;display:flex;align-items:center;justify-content:center;gap:10px;color:var(--secondary-text);overflow-wrap:anywhere}
 .ar-reader-error{background:var(--card-bg);border-left:3px solid var(--status-danger);padding:5px 8px;font-size:12px;display:flex;align-items:center;gap:5px}
 .ar-reader-error>span{flex:1;overflow-wrap:anywhere}
-.ar-reader-article {color:var(--reader-paper-ink);font-family:var(--font-serif);max-width:min(100%,75ch);margin:auto;min-height:50vh;padding:var(--ar-block-inset,2em) min(var(--ar-inline-inset,52px),8%);overflow-wrap:anywhere;box-sizing:border-box}
-.ar-reader-article :is(table,td,th,pre,code){overflow-wrap:break-word;word-break:normal;text-align:start}
+.ar-reader-article {color:var(--reader-paper-ink);font-family:var(--font-serif);max-width:min(100%,75ch);margin:auto;min-height:50vh;padding:var(--ar-block-inset,2em) min(var(--ar-inline-inset,52px),8%) max(4.2em,var(--ar-block-inset,2em));overflow-wrap:anywhere;box-sizing:border-box}
+.ar-reader-article :is(h1,h2,h3,h4,h5,h6,li,table,td,th,pre,code){overflow-wrap:break-word;word-break:normal;text-align:start}
 .ar-reader-article pre{white-space:pre;background:var(--subtle-surface);padding:.75em}
 .ar-reader-article :is(img,pre,figure,table,svg,.katex-display){overscroll-behavior:contain;box-sizing:border-box;max-width:100%}
 .ar-reader-article :is(pre,.katex-display){overflow-x:auto;overflow-y:hidden}

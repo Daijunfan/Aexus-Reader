@@ -1,6 +1,7 @@
 .ax-dialog.ax-reader-translation {
   inset: auto;
   width: 360px;
+  max-width: calc(100vw - 32px);
   margin: 0;
   overflow: auto;
 }
@@ -11,7 +12,22 @@
   gap: 8px;
   padding: 8px 12px;
 }
-.ar-translation-languages select { flex: 1; }
+.ar-translation-languages .ax-select { flex: 1; min-width: 0; }
+.ar-translation-swap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  background: var(--subtle-surface);
+  color: var(--secondary-text);
+  cursor: pointer;
+}
+.ar-translation-swap:hover { background: var(--hover-fill); color: var(--primary-text); }
 .ar-translation-output {
   min-height: 75px;
   max-height: min(36vh, 260px);

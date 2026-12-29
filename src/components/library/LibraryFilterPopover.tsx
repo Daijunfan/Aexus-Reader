@@ -24,7 +24,10 @@ export function LibraryFilterPopover({ anchor, trigger, groups, reset, close }: 
   const top = Math.max(6, Math.min(anchor.bottom + 8, window.innerHeight - 100));
 
   function focusScope() {
-    panel.current?.querySelector<HTMLButtonElement>(".al-filter-scope .al-active")?.focus({ preventScroll: true });
+    const target = panel.current?.querySelector<HTMLElement>(".al-filter-scope .al-active")
+      ?? panel.current?.querySelector<HTMLElement>("button")
+      ?? panel.current;
+    target?.focus({ preventScroll: true });
   }
 
   useLayoutEffect(() => {
@@ -59,7 +62,7 @@ export function LibraryFilterPopover({ anchor, trigger, groups, reset, close }: 
     items[next]?.focus();
   }
 
-  return <div className="al-filter-popover" ref={panel} role="menu" aria-label={t("筛选条件", "Filters")}
+  return <div className="al-filter-popover" ref={panel} tabIndex={-1} role="menu" aria-label={t("筛选条件", "Filters")}
     data-library-menu="library-filter" data-control-id="reader.library.filterPopover"
     style={{ left, top, width }} onKeyDown={keys}>
     <i aria-hidden="true" style={{ left: Math.max(12, Math.min(center - left, width - 12)) }}/>

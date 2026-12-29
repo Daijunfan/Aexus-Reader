@@ -84,7 +84,7 @@ function resolveNoteSelectionContainer(node: Node | null): HTMLElement | null {
  * Prevents macOS WKWebView's native selectAll: from stopping early inside rich Markdown notes,
  * Live Code editors, KaTeX formulas, or user-select:none boundaries.
  */
-export function performSelectAll(): boolean {
+function performSelectAll(): boolean {
   const active = document.activeElement;
   if (selectableInput(active)) {
     active.select();
@@ -202,6 +202,7 @@ export function nativeMenuCommandAllowed(id: string) {
 
 export function nativeAccelerator(id: string) {
   const state = useAexusStore.getState();
+  if (state.headlessHost === true && (id === "edit.undo" || id === "edit.redo")) return false;
   if (state.route.kind === "study" && (id === "search.omni" || id === "search.advanced")) {
     const focus = menuFocusContext();
     if (focus.editing && !focus.modal) return false;

@@ -3,19 +3,34 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
+import { AxSegmented } from "../common/AxSelect";
 import { LibraryDialog } from "./LibraryControls";
+import "./LibraryDialogChrome.css";
 
 export type PackageOwner = { kind: "document" | "study"; id: string; title: string };
+
+type PackageFormat = "opkg" | "marginpkg" | "json";
 
 export function LibraryPackageExport({ owner, onClose }: { owner: PackageOwner; onClose: () => void }) {
   const t = useText();
   const showToast = useAexusStore(state => state.showToast);
-  const [format, setFormat] = useState(owner.kind === "study" ? "opkg" : "marginpkg");
+  const [format, setFormat] = useState<PackageFormat>(owner.kind === "study" ? "opkg" : "marginpkg");
   const [includeDocuments, setIncludeDocuments] = useState(true);
   const [includeHistory, setIncludeHistory] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const locked = useRef(false);
+
+  const formatOptions: Array<{ value: PackageFormat; label: string }> = owner.kind === "study"
+    ? [
+        { value: "opkg", label: t("学习集交换包 (.opkg)", "Study package (.opkg)") },
+        { value: "marginpkg", label: t("原生笔记包 (.marginpkg)", "Native package (.marginpkg)") },
+      ]
+    : [
+        { value: "marginpkg", label: t("原生笔记包 (.marginpkg)", "Native package (.marginpkg)") },
+        { value: "json", label: t("单文档 JSON (.json)", "Document JSON (.json)") },
+      ];
+
   async function exportPackage(event: FormEvent) {
     event.preventDefault();
     if (locked.current) return;
@@ -49,20 +64,27 @@ export function LibraryPackageExport({ owner, onClose }: { owner: PackageOwner; 
   }
   return <LibraryDialog title={t("导出笔记备份包", "Export notebook package")} close={onClose} locked={busy}>
     <form onSubmit={exportPackage}>
-      <p>{owner.title}</p>
-      <label>{t("格式", "Format")}<select disabled={busy} value={format} onChange={event => setFormat(event.target.value)}>
-        {owner.kind === "study" && <option value="opkg">{t("学习集交换包", "Study exchange package")} (.opkg)</option>}
-        <option value="marginpkg">{t("原生笔记包", "Native notebook package")} (.marginpkg)</option>
-        {owner.kind === "document" && <option value="json">{t("单文档笔记 JSON", "Document notebook JSON")} (.json)</option>}
-      </select></label>
-      <fieldset disabled={busy}><legend>{t("备份内容", "Package contents")}</legend>
-        <div className="al-options">
-          <label><input type="checkbox" checked={includeDocuments} onChange={event => setIncludeDocuments(event.target.checked)}/>{t("包含原文", "Include source documents")}</label>
-          <label><input type="checkbox" checked={includeHistory} onChange={event => setIncludeHistory(event.target.checked)}/>{t("包含历史版本", "Include version history")}</label>
+      <p className="al-pkg-owner">{owner.title}</p>
+      <div className="al-pkg-field">
+        <span className="al-pkg-field-label">{t("格式", "Format")}</span>
+        <AxSegmented
+          aria-label={t("格式", "Format")}
+          value={format}
+          options={formatOptions}
+          disabled={busy}
+          onChange={setFormat}
+        />
+      </div>
+      <section className="al-dialog-section" aria-label={t("备份内容", "Package contents")}>
+        <div className="al-dialog-section-title">{t("备份内容", "Package contents")}</div>
+        <div className="al-pkg-options">
+          <label><input type="checkbox" disabled={busy} checked={includeDocuments} onChange={event => setIncludeDocuments(event.target.checked)}/>{t("包含原文", "Include source documents")}</label>
+          <label><input type="checkbox" disabled={busy} checked={includeHistory} onChange={event => setIncludeHistory(event.target.checked)}/>{t("包含历史版本", "Include version history")}</label>
         </div>
-      </fieldset>
+      </section>
       {error && <p role="alert" className="al-error">{error}</p>}
-      <footer><button type="button" disabled={busy} onClick={onClose}>{t("取消", "Cancel")}</button>
+      <footer>
+        <button type="button" disabled={busy} onClick={onClose}>{t("取消", "Cancel")}</button>
         <button type="submit" className="al-primary" disabled={busy}>{busy ? t("正在导出…", "Exporting…") : t("导出…", "Export…")}</button>
       </footer>
     </form>

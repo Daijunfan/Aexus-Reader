@@ -154,6 +154,19 @@ export function NotePaper({
     }
   }, [editing, note.id]);
 
+  useEffect(() => {
+    if (!editing || !editor) return;
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (document.querySelector(".ax-confirm-scrim, dialog[open], [aria-modal='true']")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      editor.onClose();
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, [editing, editor]);
+
   async function ingestImages(files: File[]) {
     if (!editor || isDisabled || !files.length) return;
     setUploadingImage(true);
@@ -337,6 +350,7 @@ export function NotePaper({
     <div
       ref={unitRef}
       className={"ar-note-paper-unit" + (editing ? " is-editing" : "") + (dropActive ? " is-drop-active" : "")}
+      data-mode={note.displayMode}
       data-inline-note-editor={editing ? "true" : undefined}
       onPaste={handlePaste}
       onDragOver={handleDragOver}
@@ -356,7 +370,7 @@ export function NotePaper({
       }}
     >
       {editing && editor && (
-        <div className="ar-note-inline-bar" role="toolbar" aria-label={t("笔记空间工具栏", "Note space toolbar")}>
+        <div className="ar-note-inline-bar ar-note-toolbar" role="toolbar" aria-label={t("笔记空间工具栏", "Note space toolbar")}>
           <div className="ar-note-bar-group">
             {toolButton("text", t("文字", "Text"), <Type size={14} />)}
             <button
@@ -501,6 +515,7 @@ export function NotePaper({
         <div
           ref={canvas}
           className="ar-note-paper"
+          data-mode={note.displayMode}
           data-collapsed={collapsed}
           style={{ width: paperWidth, minHeight: minimum, transform: "scale(" + viewScale + ")" }}
         >

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useText } from "../../store/i18n";
 import type { AexusDocument, StudySet, StudyViewMode } from "../../types/aexus";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
+import { AxSelect } from "../common/AxSelect";
 
 interface StudyNavigatorSidebarProps {
   study: StudySet;
@@ -146,21 +147,21 @@ export function StudyNavigatorSidebar({
       {section === "studySets" && folders.length > 0 && (
         <div className="sn-folder-wrap">
           <ReaderGlyph kind="folder" size={13} />
-          <select
+          <AxSelect
+            size="sm"
             className="sn-folder-select"
             aria-label={t("按文件夹筛选学习集", "Filter study sets by folder")}
             value={folderScope}
-            onChange={e => setFolderScope(e.target.value)}
-          >
-            <option value="all">{t("全部文件夹", "All Folders")}</option>
-            <option value="unfiled">{t("未分类", "Unfiled")}</option>
-            {folders
-              .slice()
-              .sort((a, b) => a.name.localeCompare(b.name))
-              .map(f => (
-                <option key={f.id} value={f.id}>{f.name}</option>
-              ))}
-          </select>
+            options={[
+              { value: "all", label: t("全部文件夹", "All Folders") },
+              { value: "unfiled", label: t("未分类", "Unfiled") },
+              ...folders
+                .slice()
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .map(f => ({ value: f.id, label: f.name })),
+            ]}
+            onChange={setFolderScope}
+          />
         </div>
       )}
 

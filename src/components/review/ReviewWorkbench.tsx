@@ -2,6 +2,7 @@ import { Pencil, Star, Trash2, Play } from "lucide-react";
 import { canUseNativeContextMenu, showNativeContextMenu } from "../../api/nativeContextMenu";
 import { HIGHLIGHT_PALETTE, type AexusDocument, type Flashcard, type ReviewLog } from "../../types/aexus";
 import { ReaderGlyph } from "../common/ReaderGlyph";
+import { AxSelect } from "../common/AxSelect";
 import { ReviewRows, reviewStateNames } from "./ReviewQueue";
 import { CardExcerpt } from "../study/StudyCardSources";
 import { RichMarkdown, splitClozes, type Translate } from "./ReviewContent";
@@ -87,14 +88,16 @@ export function ReviewWorkbench({opt,patch,onSelectDeck,cards,all,card,studyId,s
     <div className="rv-browser-controls"><input value={opt.search} aria-label={t("搜索卡片","Search cards")} placeholder={t("搜索卡片标题、正文或 #标签","Search card titles, text or #tags")} onChange={e=>patch({search:e.target.value})}/>
       <small>{t("共 "+cards.length+" 张",cards.length+" cards")}</small></div>
     <div className="rv-browser-controls">
-      <select aria-label={t("排序方式","Sort order")} value={opt.sort} onChange={e=>patch({sort:e.target.value as ReviewOptions["sort"]})}>
-        <option value="due">{t("到期时间","Due date")}</option>
-        <option value="new">{t("最新创建","Newest")}</option>
-        <option value="title">{t("标题","Title")}</option>
-        <option value="page">{t("原文位置","Source position")}</option>
-        <option value="random">{t("随机","Shuffle")}</option>
-        <option value="difficulty">{t("难度","Difficulty")}</option>
-      </select>
+      <AxSelect size="sm" aria-label={t("排序方式","Sort order")} value={opt.sort}
+        options={[
+          { value: "due", label: t("到期时间","Due date") },
+          { value: "new", label: t("最新创建","Newest") },
+          { value: "title", label: t("标题","Title") },
+          { value: "page", label: t("原文位置","Source position") },
+          { value: "random", label: t("随机","Shuffle") },
+          { value: "difficulty", label: t("难度","Difficulty") },
+        ]}
+        onChange={val => patch({ sort: val as ReviewOptions["sort"] })}/>
       <label><input type="checkbox" checked={opt.dueOnly} onChange={e=>patch({dueOnly:e.target.checked})}/>{t("仅待复习","Due only")}</label>
       <label><input type="checkbox" checked={opt.starredOnly} onChange={e=>patch({starredOnly:e.target.checked})}/>{t("星标","Starred")}</label>
       <label><input type="checkbox" checked={opt.compact} onChange={e=>patch({compact:e.target.checked})}/>{t("单行","Compact")}</label>
@@ -141,12 +144,15 @@ export function ReviewWorkbench({opt,patch,onSelectDeck,cards,all,card,studyId,s
       <div className="rv-browser-paper">
         <small>{t("正面","Front")}</small>
         {(() => {
-          const frontTitle = (card.frontTitle || card.frontPrompt || "").trim();
+          const frontTitle = card.frontTitle.trim();
+          const frontPrompt = card.frontPrompt.trim();
           const clozeBody = card.clozeMarkup?.trim() ?? "";
           const plainCloze = clozeBody ? splitClozes(clozeBody).map(p => p.text).join("").trim() : "";
           const showHeading = Boolean(frontTitle) && (!clozeBody || !headingDuplicates(splitClozes(frontTitle).map(p => p.text).join(""), plainCloze));
+          const showPrompt = !clozeBody && Boolean(frontPrompt) && (!showHeading || frontPrompt.replace(/\s+/gu, " ") !== frontTitle.replace(/\s+/gu, " "));
           return <>
-            {showHeading && (clozeBody ? <strong>{frontTitle}</strong> : <RichMarkdown text={frontTitle}/>)}
+            {showHeading && (clozeBody || showPrompt ? <strong>{frontTitle}</strong> : <RichMarkdown text={frontTitle}/>)}
+            {showPrompt && <RichMarkdown text={frontPrompt}/>}
             {clozeBody && <CardExcerpt text={clozeBody}/>}
           </>;
         })()}

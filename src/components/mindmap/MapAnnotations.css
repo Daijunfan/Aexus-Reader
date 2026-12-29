@@ -7,12 +7,14 @@
   padding: 0;
   margin: auto;
   width: min(600px, calc(100vw - 28px));
+  height: min(520px, calc(100dvh - 32px));
   max-width: none;
-  max-height: calc(100vh - 32px);
-  overflow: auto;
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
   font: 13px/1.45 var(--font-sans);
 }
-.ma-dialog::backdrop { background: rgba(0,0,0,.22); }
+.ma-dialog[open] { display: flex; flex-direction: column; }
+.ma-dialog::backdrop { background: var(--modal-scrim); }
 .ma-dialog > header {
   display: flex;
   justify-content: space-between;
@@ -20,7 +22,7 @@
   padding: 12px 15px 8px;
 }
 .ma-dialog h2 { font: 650 15px/1.4 var(--font-sans); margin: 0; }
-.ma-dialog button {
+.ma-dialog button:where(:not(.ax-select-trigger, .ax-select-option)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -34,7 +36,7 @@
   font: 500 12px/1.35 var(--font-sans);
   cursor: pointer;
 }
-.ma-dialog button:hover { background: var(--hover-fill); }
+.ma-dialog button:where(:not(.ax-select-trigger, .ax-select-option)):hover { background: var(--hover-fill); }
 .ma-dialog button:focus-visible, .ma-dialog input:focus-visible, .ma-dialog select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -43,7 +45,7 @@
 .ma-dialog nav { display: flex; margin: 0 14px 12px; padding: 3px; border-radius: 8px; background: var(--subtle-surface); }
 .ma-dialog nav button { flex: 1; }
 .ma-dialog nav button[aria-pressed="true"] { background: var(--card-elevated); box-shadow: var(--shadow-card); }
-.ma-layout { display: grid; grid-template-columns: minmax(110px, 30%) minmax(0, 1fr); border-top: 1px solid var(--divider); }
+.ma-layout { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(110px, 30%) minmax(0, 1fr); border-top: 1px solid var(--divider); overflow: hidden; }
 .ma-layout aside {
   display: flex;
   flex-direction: column;
@@ -52,17 +54,27 @@
   padding: 8px;
   border-right: 1px solid var(--divider);
   background: var(--sidebar-bg);
-  max-height: min(470px, 59vh);
-  overflow: auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.ma-aside-empty {
+  margin: 18px 6px;
+  padding: 12px 8px;
+  border: 1px dashed var(--divider);
+  border-radius: 7px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--muted-text);
 }
 .ma-layout aside button { display: block; text-align: start; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.ma-layout aside button[aria-pressed="true"] { background: var(--selection-fill); color: var(--primary-text); font-weight: 600; box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--accent) 42%, transparent); }
+.ma-layout aside button[aria-pressed="true"] { background: var(--selection-fill); color: var(--primary-text); font-weight: 600; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent); }
 .ma-layout aside .ma-new { display: flex; justify-content: flex-start; }
-.ma-form { min-width: 0; margin: 0; }
-.ma-body { display: flex; flex-direction: column; gap: 10px; max-height: min(440px, 52vh); overflow: auto; padding: 14px 16px; }
+.ma-form { display: flex; flex-direction: column; min-width: 0; min-height: 0; margin: 0; overflow: hidden; }
+.ma-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; padding: 14px 16px; }
 .ma-body p { font-size: 11px; margin: 0; color: var(--secondary-text); }
 .ma-field { display: flex; align-items: center; gap: 8px; justify-content: space-between; font-size: 12px; color: var(--secondary-text); }
-.ma-field > select, .ma-field > input:not([type="color"]), .ma-search {
+.ma-field > .ax-select { width: 59%; }
+.ma-field > input:not([type="color"]):not([type="checkbox"]), .ma-search {
   box-sizing: border-box;
   min-width: 0;
   width: 59%;
@@ -74,25 +86,34 @@
   border-radius: 5px;
   font: inherit;
 }
+.ma-form input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
 .ma-field input[type="color"] { width: 54px; height: 25px; padding: 2px; background: var(--subtle-surface); border: 1px solid var(--divider); border-radius: 5px; }
 .ma-range { display: flex; align-items: center; justify-content: end; gap: 4px; max-width: 60%; font-variant-numeric: tabular-nums; }
 .ma-range input { min-width: 0; width: 70%; }
-.ma-members { display: grid; gap: 4px; min-width: 0; padding: 6px 8px; border: 1px solid var(--divider); border-radius: 6px; }
-.ma-members legend { color: var(--secondary-text); font-size: 11px; padding: 0 4px; }
+.ma-members { display: grid; gap: 6px; min-width: 0; padding: 8px 10px; border: 1px solid var(--divider); border-radius: 8px; background: color-mix(in srgb, var(--subtle-surface) 55%, transparent); }
+.ma-members-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 600; color: var(--secondary-text); }
+.ma-members-head small { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-text); }
 .ma-search { width: 100%; display: flex; align-items: center; gap: 6px; color: var(--muted-text); }
 .ma-search input { background: transparent; border: none; min-width: 0; flex: 1; color: var(--primary-text); }
 .ma-tree { max-height: 122px; overflow: auto; }
-.ma-tree label { display: flex; align-items: center; gap: 4px; min-height: 22px; font-size: 12px; }
+.ma-tree label { display: flex; align-items: center; gap: 6px; min-height: 22px; font-size: 12px; }
 .ma-tree label span { overflow-wrap: anywhere; }
 .ma-dialog input[type="checkbox"], .ma-dialog input[type="range"] { accent-color: var(--accent); }
-.ma-reset { display: flex; align-items: center; justify-content: flex-end; font-size: 12px; gap: 4px; }
-.ma-form footer { display: flex; align-items: center; justify-content: flex-end; padding: 8px 14px; border-top: 1px solid var(--divider); }
+.ma-reset { display: flex; align-items: center; justify-content: flex-end; font-size: 12px; gap: 6px; }
+.ma-form footer { flex: none; display: flex; align-items: center; justify-content: flex-end; padding: 8px 14px; border-top: 1px solid var(--divider); background: var(--card-elevated); }
 .ma-form .ma-delete { margin-right: auto; color: var(--danger-text); }
 .ma-form .ma-save { min-width: 64px; background: var(--primary-btn-bg); color: var(--primary-btn-fg); }
 .ma-form .ma-save:hover:not(:disabled) { background: var(--primary-btn-bg); filter: brightness(1.07); }
 @media (max-width: 470px) {
-  .ma-layout { grid-template-columns: minmax(0, 1fr); }
-  .ma-layout aside { flex-direction: row; padding: 5px 8px; border-right: none; border-bottom: 1px solid var(--divider); }
+  .ma-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .ma-layout aside { flex-direction: row; padding: 5px 8px; border-right: none; border-bottom: 1px solid var(--divider); overflow-x: auto; overflow-y: hidden; }
   .ma-layout aside button { flex-shrink: 0; max-width: 140px; }
 }
 .ma-body .ma-swap { align-self: flex-end; color: var(--accent); }

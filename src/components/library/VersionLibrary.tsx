@@ -109,12 +109,25 @@ export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar }:
     }
     await load();
   });
+  const locale = t("zh-CN", "en-US");
+  const formatTimestamp = (value: number | string) => new Date(value).toLocaleString(locale, {
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  });
+  const formatBytes = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let val = bytes / 1024;
+    let idx = 0;
+    while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx++; }
+    return `${val.toLocaleString(locale, { maximumFractionDigits: val >= 100 ? 0 : 1 })} ${units[idx]}`;
+  };
   const reason:Record<string,string> = {
     manual:t("手动保存","Manual save"),idle:t("空闲时自动保存","Saved while idle"),
     leave:t("返回资料库时保存","Saved on exit"),beforeRestore:t("恢复前的安全版本","Before restore"),
   };
-  const storageText = storage ? t(`${storage.versionCount} 个版本 · 版本对象 ${storage.dedupedBytes.toLocaleString()} 字节`,
-    `${storage.versionCount} versions · ${storage.dedupedBytes.toLocaleString()} bytes`) : "";
+  const storageText = storage ? t(`${storage.versionCount} 个版本 · ${formatBytes(storage.dedupedBytes)}`,
+    `${storage.versionCount} versions · ${formatBytes(storage.dedupedBytes)}`) : "";
   const label = dialog?.action==="storage"?t("整理磁盘空间","Compact storage"):dialog?.action==="restore"?t("恢复此版本","Restore version"):t("删除版本","Delete version");
   const restore = () => { if (current && selected) setDialog({action:"restore",version:selected,digest:current.currentDigest}); };
   const remove = () => { if (selected) setDialog({action:"delete",version:selected}); };
@@ -168,13 +181,40 @@ export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar }:
       {selected ? <>
         <aside data-control-id="history.versions">
           {rows?.map(v=><button key={v.id} aria-pressed={v===selected} disabled={busy} onClick={()=>{clearError();setSelectedId(v.id);}}>
-            <span>{v.note || reason[v.reason] || v.reason}<small>{new Date(v.createdAt).toLocaleString()}</small></span>
+            <span>{v.note || reason[v.reason] || v.reason}<small>{formatTimestamp(v.createdAt)}</small></span>
           </button>)}
         </aside>
-        <article data-control-id="history.preview"><h2>{selected.ownerTitle}</h2>
-          <p>{reason[selected.reason]} · {new Date(selected.createdAt).toLocaleString()} · {selected.recordCount} {t("条记录","records")}</p>
-          {selected.note && <p>{selected.note}</p>}<h3>{t("恢复预览","Restore preview")}</h3>
-          <p aria-live="polite">{previewError || current?.summary || t("正在比较…","Comparing…")}</p>
+        <article className="av-preview-card" data-control-id="history.preview">
+          <div className="av-preview-head">
+            <span className="av-badge">{reason[selected.reason] || selected.reason}</span>
+            <h2>{selected.ownerTitle}</h2>
+          </div>
+          <div className="av-meta-grid">
+            <div className="av-meta-item">
+              <span>{t("保存时间","Saved at")}</span>
+              <strong>{formatTimestamp(selected.createdAt)}</strong>
+            </div>
+            <div className="av-meta-item">
+              <span>{t("记录条目","Records")}</span>
+              <strong>{selected.recordCount.toLocaleString(locale)}</strong>
+            </div>
+            <div className="av-meta-item">
+              <span>{t("类型","Type")}</span>
+              <strong>{selected.ownerKind === "document" ? t("文档笔记","Document") : t("学习集","Study set")}</strong>
+            </div>
+          </div>
+          {selected.note && <div className="av-note-box">
+            <span>{t("版本说明","Version note")}</span>
+            <p>{selected.note}</p>
+          </div>}
+          <div className="av-diff-box">
+            <h3>{t("恢复预览","Restore preview")}</h3>
+            <p aria-live="polite" className={previewError ? "al-error" : undefined}>{previewError || current?.summary || t("正在比较…","Comparing…")}</p>
+          </div>
+          <footer className="av-preview-actions">
+            <button type="button" className="av-danger-btn" data-control-id="history.remove" aria-label={t("删除版本","Delete version")} disabled={!selected || busy} onClick={remove}><Trash2 size={14}/>{t("删除版本","Delete version")}</button>
+            <button type="button" className="al-primary" data-control-id="history.restore" disabled={!current || busy} onClick={restore}>{t("恢复此版本…","Restore version…")}</button>
+          </footer>
         </article>
       </> : <article className="av-empty" data-control-id="history.emptyUnified">
         <History size={52} strokeWidth={1.3}/>
@@ -185,13 +225,11 @@ export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar }:
     </div>
     <form onSubmit={e=>{e.preventDefault();save();}}>
       <input value={note} disabled={busy || !notebook?.available} onChange={e=>setNote(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&(e.nativeEvent.isComposing||e.keyCode===229))e.preventDefault();}} aria-label={t("版本说明","Version note")} placeholder={t("版本说明（可选）","Version note (optional)")}/>
-      <button data-control-id="history.save" disabled={!notebook?.available || busy}>{t("保存当前版本","Save version")}</button>
-      <button type="button" className="al-icon" data-control-id="history.remove" aria-label={t("删除版本","Delete version")} disabled={!selected || busy} onClick={remove}><Trash2 size={15}/></button>
-      <button type="button" data-control-id="history.restore" disabled={!current || busy} onClick={restore}>{t("恢复此版本…","Restore version…")}</button>
+      <button className="al-primary" data-control-id="history.save" disabled={!notebook?.available || busy}>{t("保存当前版本","Save version")}</button>
     </form>
     {dialog && <LibraryDialog title={dialog.action==="storage"?t("版本存储空间","Version storage"):label} locked={busy} close={()=>{clearError();setDialog(null);}}>
       <form onSubmit={e=>{e.preventDefault();confirm();}}>
-        <p>{dialog.version?dialog.version.ownerTitle+" · "+new Date(dialog.version.createdAt).toLocaleString():storageText}</p>
+        <p>{dialog.version?dialog.version.ownerTitle+" · "+formatTimestamp(dialog.version.createdAt):storageText}</p>
         {dialog.action==="restore" && <><p>{current?.summary}</p>{!current?.missingStudy && !current?.missingDocument && <p>{t("恢复前将自动保存当前版本。","Your current version will be saved before restoration.")}</p>}</>}
         {dialog.action==="delete" && <p>{t("删除此快照不会删除当前笔记，但此操作无法撤销。","Deleting this snapshot leaves the current notebook intact. This cannot be undone.")}</p>}
         {error && <p role="alert" className="al-error">{error}</p>}

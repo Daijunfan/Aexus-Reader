@@ -134,6 +134,7 @@ export interface AexusDocument {
   virtualPDF?: VirtualPdfLayout | null;
   pdfReadingFolds?: PdfReadingFold[] | null;
   customToc?: TocItem[] | null;
+  notebookPaperStyle?: string | null;
 }
 
 export type ExcerptInsertionMode = "sibling" | "child" | "root" | "floating";

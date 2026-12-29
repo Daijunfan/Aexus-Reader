@@ -4,6 +4,7 @@ import { ArrowLeftRight, Braces, GitMerge, Plus, Search, SquareDashed, Trash2, X
 import type { Boundary, Relationship, Sheet, Summary } from "../../types/aexus";
 import { useText } from "../../store/i18n";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { AxSelect, type AxSelectOption } from "../common/AxSelect";
 import { entries, fixedBoundaryRect } from "./workbookEditing";
 import "./MapAnnotations.css";
 
@@ -30,12 +31,12 @@ function Field({label, children}: {label: string; children: ReactNode}) {
   return <label className="ma-field"><span>{label}</span>{children}</label>;
 }
 
-function Options({value, onChange, choices}: {value: string; onChange(value: string): void; choices: Choice[]}) {
+function Options({label, value, onChange, choices}: {label: string; value: string; onChange(value: string): void; choices: Choice[]}) {
   const t = useText();
-  return <select value={value} onChange={event => onChange(event.target.value)}>
-    {!choices.some(([key]) => key === value) && <option value={value}>{value}</option>}
-    {choices.map(([key, zh, en]) => <option key={key} value={key}>{t(zh,en)}</option>)}
-  </select>;
+  const options: AxSelectOption[] = [];
+  if (!choices.some(([key]) => key === value)) options.push({ value, label: value });
+  for (const [key, zh, en] of choices) options.push({ value: key, label: t(zh, en) });
+  return <AxSelect size="sm" aria-label={label} value={value} options={options} onChange={onChange} />;
 }
 
 function colorParts(css: string): [string, number] {
@@ -154,20 +155,23 @@ function AnnotationForm({sheet, group, itemId, selectedIds, onEdit, onSaved}: Fo
     onSaved(id);
   }
 
-  const topicOption = (other: string) => nodes.map(({topic,depth}) => <option key={topic.id}
-    value={topic.id} disabled={topic.id === other}>{"　".repeat(Math.min(5,depth))}{topic.title || t("无标题主题","Untitled topic")}</option>);
+  const topicOptions = (other: string): AxSelectOption[] => nodes.map(({topic,depth}) => ({
+    value: topic.id,
+    label: "　".repeat(Math.min(5,depth)) + (topic.title || t("无标题主题","Untitled topic")),
+    disabled: topic.id === other,
+  }));
   return <form className="ma-form" onSubmit={e => { e.preventDefault(); save(); }}>
     <div className="ma-body">
       <Field label={t("标题","Title")}><input type="text" value={form.title} onChange={e => set("title", e.target.value)}/></Field>
       {isRel ? <>
-        <Field label={t("起点","From")}><select value={form.source} onChange={e => set("source",e.target.value)}>{topicOption(form.target)}</select></Field>
-        <Field label={t("终点","To")}><select value={form.target} onChange={e => set("target",e.target.value)}>{topicOption(form.source)}</select></Field>
+        <Field label={t("起点","From")}><AxSelect size="sm" aria-label={t("起点","From")} value={form.source} options={topicOptions(form.target)} onChange={v => set("source", v)}/></Field>
+        <Field label={t("终点","To")}><AxSelect size="sm" aria-label={t("终点","To")} value={form.target} options={topicOptions(form.source)} onChange={v => set("target", v)}/></Field>
         <button type="button" className="ma-swap" disabled={!known.has(form.source) || !known.has(form.target)} onClick={() =>
           setForm(old => ({...old, source: old.target, target: old.source}))}><ArrowLeftRight size={13}/>{t("交换起点和终点","Reverse direction")}</button>
         {nodes.length < 2 && <p>{t("联系需要两个不同的主题。","A relationship needs two different topics.")}</p>}
-        <Field label={t("线形","Shape")}><Options value={form.lineShape} onChange={v => set("lineShape",v)} choices={[["curve","曲线","Curve"],["straight","直线","Straight"]]}/></Field>
-      </> : <fieldset className="ma-members">
-        <legend>{t("包含主题","Included topics")} · {form.topics.length}</legend>
+        <Field label={t("线形","Shape")}><Options label={t("线形","Shape")} value={form.lineShape} onChange={v => set("lineShape",v)} choices={[["curve","曲线","Curve"],["straight","直线","Straight"]]}/></Field>
+      </> : <div className="ma-members" role="group" aria-label={t("包含主题","Included topics")}>
+        <div className="ma-members-head"><span>{t("包含主题","Included topics")}</span><small>{form.topics.length}</small></div>
         <label className="ma-search"><Search size={13}/><input aria-label={t("查找主题","Find topic")} value={query} onChange={e => setQuery(e.target.value)} placeholder={t("查找主题","Find topic")}/></label>
         <div className="ma-tree">{nodes.filter(({topic}) => topic.title.toLowerCase().includes(query.trim().toLowerCase())).map(({topic,depth}) =>
           <label key={topic.id} style={{paddingInlineStart:Math.min(6,depth)*10+3}}>
@@ -175,7 +179,7 @@ function AnnotationForm({sheet, group, itemId, selectedIds, onEdit, onSaved}: Fo
               e.target.checked ? [...form.topics, topic.id] : form.topics.filter(id => id !== topic.id))}/>
             <span>{topic.title || t("无标题主题","Untitled topic")}</span>
           </label>)}</div>
-      </fieldset>}
+      </div>}
       {isBoundary && <>
         <Field label={t("固定位置和尺寸","Fixed position and size")}><input type="checkbox" checked={form.fixed} onChange={e=>set("fixed",e.target.checked)}/></Field>
         {form.fixed && rectangleFields.map(([key,zh,en])=><Field key={key} label={t(zh,en)}>
@@ -184,18 +188,18 @@ function AnnotationForm({sheet, group, itemId, selectedIds, onEdit, onSaved}: Fo
         </Field>)}
         {form.fixed && !validBox && <p role="alert">{t("请输入有效坐标，矩形宽度和高度必须大于零。","Enter finite coordinates and positive frame dimensions.")}</p>}
       </>}
-      {!isRel && <Field label={isBoundary ? t("形状","Shape") : t("括号","Brace")}><Options value={form.shape}
+      {!isRel && <Field label={isBoundary ? t("形状","Shape") : t("括号","Brace")}><Options label={isBoundary ? t("形状","Shape") : t("括号","Brace")} value={form.shape}
         onChange={v => set("shape",v)} choices={isBoundary ? shapes : braces}/></Field>}
       {(isRel || isBoundary) && <>
-        <Field label={t("线型","Pattern")}><Options value={form.pattern} onChange={v => set("pattern",v)} choices={patterns}/></Field>
+        <Field label={t("线型","Pattern")}><Options label={t("线型","Pattern")} value={form.pattern} onChange={v => set("pattern",v)} choices={patterns}/></Field>
         <Field label={t("线宽","Width")}><input type="number" min="0.25" max="32" step="any" required value={form.width}
           onChange={e => set("width",e.target.valueAsNumber || 0)}/></Field>
       </>}
       <ColorField label={isBoundary ? t("边框颜色","Border color") : t("线条颜色","Line color")} color={form.color} change={v => set("color",v)}/>
       {isBoundary && <ColorField alpha label={t("填充","Fill")} color={form.fill} change={v => set("fill",v)}/>}
       {isRel && <>
-        <Field label={t("起点箭头","Start arrow")}><Options value={form.start} onChange={v => set("start",v)} choices={arrows}/></Field>
-        <Field label={t("终点箭头","End arrow")}><Options value={form.end} onChange={v => set("end",v)} choices={arrows}/></Field>
+        <Field label={t("起点箭头","Start arrow")}><Options label={t("起点箭头","Start arrow")} value={form.start} onChange={v => set("start",v)} choices={arrows}/></Field>
+        <Field label={t("终点箭头","End arrow")}><Options label={t("终点箭头","End arrow")} value={form.end} onChange={v => set("end",v)} choices={arrows}/></Field>
         {(relationship?.control1 || relationship?.control2) && <label className="ma-reset"><input type="checkbox" checked={resetControls} onChange={e => setResetControls(e.target.checked)}/>{t("重置控制点","Reset control points")}</label>}
       </>}
     </div>
@@ -244,7 +248,9 @@ export function MapAnnotations(props: Props) {
     <div className="ma-layout">
       <aside>
         <button type="button" className="ma-new" aria-pressed={!itemId} onClick={() => {setItemId(null); setRevision(n => n+1);}}><Plus size={13}/>{t("新建","New")}</button>
-        {props.sheet[group].map(item => <button type="button" key={item.id} aria-pressed={itemId === item.id} title={item.title}
+        {props.sheet[group].length === 0 ? (
+          <p className="ma-aside-empty">{group === "boundaries" ? t("暂无外框","No boundaries yet") : group === "summaries" ? t("暂无概要","No summaries yet") : t("暂无联系","No relationships yet")}</p>
+        ) : props.sheet[group].map(item => <button type="button" key={item.id} aria-pressed={itemId === item.id} title={item.title}
           onClick={() => setItemId(item.id)}>{item.title || t("无标题","Untitled")}</button>)}
       </aside>
       <AnnotationForm key={[props.sheet.id,group,itemId,revision].join(":")} {...props} itemId={itemId} group={group}
