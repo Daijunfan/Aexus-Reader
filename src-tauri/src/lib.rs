@@ -239,6 +239,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::settings::set_setting,
             commands::reader::read_media_bytes,
             commands::reader::save_note_image,
+            get_window_fullscreen,
         ]);
     builder.manage(mode).manage(menu_context::MenuContext::default())
         .manage(commands::toc_edit::TocEditSessions::default())
@@ -255,11 +256,24 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
                 research::close_all(webview.app_handle());
             }
         })
-        .on_window_event(|window, event| {
-            fold_export::on_window_event(window, event);
-            system_accent::on_window_event(window, event);
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                research::close_all(window.app_handle());
+        .on_window_event({
+            let last_fullscreen = std::sync::atomic::AtomicBool::new(false);
+            move |window, event| {
+                fold_export::on_window_event(window, event);
+                system_accent::on_window_event(window, event);
+                if window.label() == "main" {
+                    if matches!(event, tauri::WindowEvent::Resized(_)) {
+                        if let Ok(active) = window.is_fullscreen() {
+                            let prev = last_fullscreen
+                                .swap(active, std::sync::atomic::Ordering::SeqCst);
+                            if prev != active {
+                                let _ = window.emit("aexus://window-fullscreen", active);
+                            }
+                        }
+                    } else if matches!(event, tauri::WindowEvent::Destroyed) {
+                        research::close_all(window.app_handle());
+                    }
+                }
             }
         })
         .invoke_handler(move |invoke| {
@@ -276,6 +290,11 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[tauri::command]
+fn get_window_fullscreen<R: tauri::Runtime>(window: tauri::WebviewWindow<R>) -> bool {
+    window.is_fullscreen().unwrap_or(false)
+}
+
 pub fn run() {
     match run_desktop() {
         Ok(0) => {}

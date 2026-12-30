@@ -32,6 +32,7 @@ import { studySession } from "../mindmap/WorkbookSession";
 import { LibraryPackageExport } from "../library/LibraryPackageExport";
 import { pngMap, saveOutput } from "../mindmap/LiveCodeExport";
 import { DocumentPdfExport } from "../reader/DocumentPdfExport";
+import { useStudyFullscreenAutoHide } from "../reader/useFullscreenAutoHide";
 import { DocumentReaderPane, supportedReaderTools } from "../reader/DocumentReaderPane";
 import { StudyResearchDrawer, runResearchBrowser } from "./StudyResearchDrawer";
 
@@ -1283,26 +1284,12 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     id: "lasso-mode",
     title: t("套索摘录模式", "Lasso Excerpt Mode"),
     items: [
-      {
-        id: "lassoExcerpt",
-        title: t("自由套索摘录", "Freehand Lasso"),
-        subtitle: t("自由勾画轮廓，保留真实形状生成图形卡片", "Draw any freehand contour to create a graphic card"),
-        icon: "lasso",
-        selected: currentTool === "lassoExcerpt",
-        onClick: () => activateTool("lassoExcerpt"),
-      },
-      {
-        id: "rectExcerpt",
-        title: t("矩形套索摘录", "Rectangle Lasso"),
-        subtitle: t("拖拽矩形框选，直接生成矩形图形卡片", "Drag a rectangle to create a rectangular image card"),
-        icon: <StudyReaderGlyph kind="marqueeSelect"/>,
-        selected: currentTool === "rectExcerpt",
-        onClick: () => activateTool("rectExcerpt"),
-      },
+      { id: "lassoExcerpt", title: t("自由套索摘录", "Freehand Lasso"), subtitle: t("自由勾画轮廓，保留真实形状生成图形卡片", "Draw any freehand contour to create a graphic card"), icon: "lasso", selected: currentTool === "lassoExcerpt", onClick: () => activateTool("lassoExcerpt") },
+      { id: "rectExcerpt", title: t("矩形套索摘录", "Rectangle Lasso"), subtitle: t("拖拽矩形框选，直接生成矩形图形卡片", "Drag a rectangle to create a rectangular image card"), icon: <StudyReaderGlyph kind="marqueeSelect"/>, selected: currentTool === "rectExcerpt", onClick: () => activateTool("rectExcerpt") },
     ],
   }];
-  const otherStudies = useMemo(() => studySets.filter(s => !s.isTrashed && s.id !== study.id), [studySets, study.id]);
-  return <section className="study-shell" data-study-view={view} data-organizer-expanded={organizer.expanded} data-study-set-id={study.id} data-active-document-id={doc?.id} data-reference-document-id={referenceID??undefined} data-has-selected-topic={hasMap && hasSelectedTopic} data-split-orientation={orientation} data-research-enabled={research}>
+  const otherStudies = useMemo(() => studySets.filter(s => !s.isTrashed && s.id !== study.id), [studySets, study.id]), studyFullscreen = useStudyFullscreenAutoHide(doc?.format, immersive, view, organizer.expanded, stage, Boolean(menu), useAexusStore(s => s.headlessHost));
+  return <section className="study-shell" data-study-view={view} data-organizer-expanded={organizer.expanded} data-fullscreen-autohide={studyFullscreen.autoHide?"true":undefined} data-fullscreen-chrome-visible={studyFullscreen.autoHide?String(studyFullscreen.visible):undefined} data-study-set-id={study.id} data-active-document-id={doc?.id} data-reference-document-id={referenceID??undefined} data-has-selected-topic={hasMap && hasSelectedTopic} data-split-orientation={orientation} data-research-enabled={research}>
     {platform === "macos" && <div className="study-title-rail" data-tauri-drag-region/>}
     {immersive && <div className="study-immersive-pill" role="toolbar" aria-label={t("沉浸阅读悬浮栏","Immersive study controls")}>
       <button type="button" title={t("返回文库","Library")} onClick={() => action(() => routeAway({kind:"library",section:"studySets"}))}><ReaderGlyph kind="home" size={16}/></button>

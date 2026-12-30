@@ -2,6 +2,7 @@ import { canLeaveReader, leaveNotebookFor, useNotebookSession } from "../../stor
 import { flushReaderPositions } from "./readerPersistence";
 import { focusReaderViewport } from "./readerPaging";
 import { ReaderImmersiveChrome } from "./ReaderImmersiveChrome";
+import { useTopEdgeAutoHide, useWindowFullscreen } from "./useFullscreenAutoHide";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { BookOpen, FileDown, Globe, Hash, History, Maximize2, Network, Plus } from "lucide-react";
@@ -47,8 +48,11 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   const openIds = useStandaloneReaderTabs();
   const sidebar = useAexusStore(s => (s.settings["reader.library-visible"] ?? s.settings["reader.library_visible"]) === "true");
   const immersive = useAexusStore(s => s.settings["reader.immersive"] === "true");
+  const headlessHost = useAexusStore(s => s.headlessHost);
+  const windowFullscreen = useWindowFullscreen();
   const [immersiveDockVisible,setImmersiveDockVisible]=useState(true);
-  useEffect(()=>{if(immersive)setImmersiveDockVisible(true);},[immersive]);
+  const [immersiveTopVisible,setImmersiveTopVisible]=useState(true);
+  useEffect(()=>{if(immersive){setImmersiveDockVisible(true);setImmersiveTopVisible(headlessHost || doc?.format !== "pdf");}},[immersive,headlessHost,doc?.format]);
   const tabsPreference = useAexusStore(s => (s.settings["reader.shows-tabs"] ?? s.settings["reader.shows_tabs"]) !== "false");
   const research = useAexusStore(s => (s.settings["reader.inspector-visible"] ?? s.settings["reader.inspector_visible"]) === "true");
   const [researchRequest,setResearchRequest] = useState<{id:string;text:string} | null>(null);
@@ -583,7 +587,15 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     })}
   </div>;
   const browserProps = { docs, folders, current: documentId, openIds: visibleIds, importing, onOpen: openDoc, onCloseTab: closeTab, onImport: importFiles, translate: t };
-  return <section ref={root} data-organizer-expanded={organizer.expanded} data-immersive={immersive} data-immersive-dock={immersiveDockVisible} data-research-enabled={research} data-active-document={documentId} data-open-reader-tabs={JSON.stringify(visibleIds)} className="doc-ws" aria-label={t("文档阅读器", "Document reader")}>
+  const fullscreenAutoHide = windowFullscreen && doc.format === "pdf" && !immersive && !organizer.expanded && !headlessHost;
+  const fullscreenChromeVisible = useTopEdgeAutoHide({
+    active: fullscreenAutoHide,
+    host: root,
+    pinned: surface !== null,
+    revealZonePx: 24,
+    holdZonePx: showTabs ? 116 : 84,
+  });
+  return <section ref={root} data-organizer-expanded={organizer.expanded} data-immersive={immersive} data-immersive-dock={immersiveDockVisible} data-immersive-top={immersiveTopVisible} data-fullscreen-autohide={fullscreenAutoHide ? "true" : undefined} data-fullscreen-chrome-visible={fullscreenAutoHide ? String(fullscreenChromeVisible) : undefined} data-research-enabled={research} data-active-document={documentId} data-open-reader-tabs={JSON.stringify(visibleIds)} className="doc-ws" aria-label={t("文档阅读器", "Document reader")}>
     {!immersive && <header className={"doc-ws-title" + (platform === "macos" ? " mac" : "")} data-tauri-drag-region>
       <div data-tauri-drag-region><button className="doc-icon" aria-pressed={sidebar} title={t("文档侧栏", "Document sidebar")} aria-label={t("文档侧栏", "Document sidebar")} onClick={() => setSidebar(!sidebar)}><ReaderGlyph kind="sidebar" size={18}/></button>
         <button className="doc-icon" aria-label={t("返回文档库", "Back to library")} title={t("返回文档库", "Back to library")} onClick={goHome}><ReaderGlyph kind="home" size={18}/></button>
@@ -612,7 +624,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
           onDocumentUpdated={() => { void refreshLibrary().catch(err => showToast(String(err))); }}
           headerCenter={showTabs ? tabStrip : undefined}
           immersiveToolbar={actions=><ReaderImmersiveChrome documents={openDocs} document={doc} actions={actions} tool={activeTool} supportedTools={supported}
-            appearanceOpen={surface==="appearance"} onTool={setTool} onHome={goHome} onExit={()=>setImmersive(false)} onOpen={openDoc} onAttach={()=>setSurface("attach")} onAppearance={()=>setSurface("appearance")} onDockVisible={setImmersiveDockVisible}/>}
+            appearanceOpen={surface==="appearance"} onTool={setTool} onHome={goHome} onExit={()=>setImmersive(false)} onOpen={openDoc} onAttach={()=>setSurface("attach")} onAppearance={()=>setSurface("appearance")} onDockVisible={setImmersiveDockVisible} onTopVisible={setImmersiveTopVisible}/>}
           directToolbar={actions=><DocumentToolbar format={doc.format} actions={actions} tool={activeTool} onTool={setTool}
             appearance={surface==="appearance"} onAppearance={()=>setSurface(current=>current==="appearance"?null:"appearance")}
             onImmersive={enterImmersive} research={research} captureSelection={captureSelection} onResearch={toggleResearch}/>}

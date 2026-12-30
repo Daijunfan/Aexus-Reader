@@ -133,6 +133,23 @@
 .doc-ws-open-tabs .doc-ws-open-tabs-select > button.ax-select-trigger { width:100%; height:100%; padding:0; opacity:0; border:0; background:transparent; }
 .doc-ws-open-tabs:focus-within { outline:2px solid var(--accent); border-radius:4px; }
 .doc-missing { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; font-size:13px; text-align:center; }
+.doc-ws[data-fullscreen-autohide=true] { position:relative; }
+.doc-ws[data-fullscreen-autohide=true] .doc-ws-title { position:absolute; top:0; left:0; right:0; z-index:42; transition:transform 180ms cubic-bezier(.22,1,.36,1), opacity 150ms ease; }
+.doc-ws[data-fullscreen-autohide=true] .doc-ws-title.mac > div:first-child { padding-left:4px; }
+.doc-ws[data-fullscreen-autohide=true] .doc-ws-stage .ar-reader-header { position:absolute; top:32px; left:0; right:0; z-index:41; background:var(--toolbar-bg); border-bottom:.5px solid var(--divider); transition:transform 180ms cubic-bezier(.22,1,.36,1), opacity 150ms ease; }
+.doc-ws[data-fullscreen-autohide=true] .doc-ws-stage .doc-ws-tools { position:absolute; top:64px; left:0; right:0; z-index:40; box-shadow:var(--shadow-hud); transition:transform 180ms cubic-bezier(.22,1,.36,1), opacity 150ms ease; }
+.doc-ws[data-fullscreen-autohide=true] .doc-ws-stage .doc-ws-tools:first-child { top:32px; }
+.doc-ws[data-fullscreen-autohide=true][data-fullscreen-chrome-visible=false] .doc-ws-title,
+.doc-ws[data-fullscreen-autohide=true][data-fullscreen-chrome-visible=false] .doc-ws-stage .ar-reader-header,
+.doc-ws[data-fullscreen-autohide=true][data-fullscreen-chrome-visible=false] .doc-ws-stage .doc-ws-tools { transform:translateY(-120px); opacity:0; pointer-events:none; }
+.doc-ws[data-fullscreen-autohide=true] .doc-ws-pop { top:104px; }
+.doc-ws[data-fullscreen-autohide=true] .doc-ws-stage .ar-reader-settings { top:104px; max-height:calc(100% - 110px); }
+.doc-ws[data-fullscreen-autohide=true] .doc-ws-stage .doc-ws-tools:first-child ~ .ar-reader-settings { top:72px; max-height:calc(100% - 78px); }
+@media (prefers-reduced-motion:reduce) {
+  .doc-ws[data-fullscreen-autohide=true] .doc-ws-title,
+  .doc-ws[data-fullscreen-autohide=true] .doc-ws-stage .ar-reader-header,
+  .doc-ws[data-fullscreen-autohide=true] .doc-ws-stage .doc-ws-tools { transition:none; }
+}
 @media (max-width:700px) {
   .doc-ws-title { grid-template-columns:auto minmax(0,1fr) auto; }
   .doc-ws-title > strong { justify-self:center; max-width:100%; }

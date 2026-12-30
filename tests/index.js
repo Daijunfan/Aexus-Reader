@@ -32,3 +32,4 @@ import './study_workflows_v22.test.mjs';
 import './v22_r1_acceptance_fixes.test.mjs';
 import './v23_perfection_guard.test.mjs';
 import './reader_hyperlinks.test.mjs';
+import './reader_fullscreen_autohide.test.mjs';

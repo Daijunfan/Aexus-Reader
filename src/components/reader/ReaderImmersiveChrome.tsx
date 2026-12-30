@@ -12,40 +12,65 @@ import type { DirectReaderActions } from "./DocumentReaderPane";
 import "./ReaderImmersiveChrome.css";
 
 type Mode = "reading" | "writing" | "recall";
-export function ReaderImmersiveChrome({ documents, document, actions, tool, supportedTools, appearanceOpen, onTool, onHome, onExit, onOpen, onAttach, onAppearance, onDockVisible }: {
+export function ReaderImmersiveChrome({ documents, document, actions, tool, supportedTools, appearanceOpen, onTool, onHome, onExit, onOpen, onAttach, onAppearance, onDockVisible, onTopVisible }: {
   documents: AexusDocument[]; document: AexusDocument; actions: DirectReaderActions; tool: ReaderToolMode;
   supportedTools: ReaderToolMode[]; appearanceOpen: boolean; onTool: (tool: ReaderToolMode) => void;
   onHome: () => void; onExit: () => void; onOpen: (id: string) => void; onAttach: () => void;
-  onAppearance: () => void; onDockVisible: (visible: boolean) => void;
+  onAppearance: () => void; onDockVisible: (visible: boolean) => void; onTopVisible?: (visible: boolean) => void;
 }) {
   const t = useText(), store = useAexusFields("settings", "theme", "headlessHost", "setSetting", "setTheme", "showToast", "setShowOmniSearch");
   const recall = store.settings["excerpt.recall-mask"] === "true";
   const mode: Mode = recall ? "recall" : actions.penOpen || ["pen", "highlighter", "eraser", "shapeRect", "shapeArrow"].includes(tool) ? "writing" : "reading";
+  const autoHideTop = !store.headlessHost && document.format === "pdf";
   const [collapsed, setCollapsed] = useState(false), [visible, setVisible] = useState(true);
+  const [topVisible, setTopVisible] = useState(() => !autoHideTop);
   const [menu, setMenu] = useState<{anchor: DOMRect; items: ActionItem[]; trigger: HTMLButtonElement | null} | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const topBar = useRef<HTMLDivElement>(null), topHover = useRef(false), topTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dock = useRef<HTMLDivElement>(null), hover = useRef(false), timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const guarded = useRef(false); guarded.current = !!menu || appearanceOpen || actions.navigatorOpen || actions.findOpen;
+  const guarded = useRef(false); guarded.current = !!menu || appearanceOpen || actions.navigatorOpen || actions.findOpen || actions.penOpen;
   const stop = () => {if (timer.current) clearTimeout(timer.current); timer.current = undefined;};
+  const stopTop = () => {if (topTimer.current) clearTimeout(topTimer.current); topTimer.current = undefined;};
   const schedule = useRef(() => {});
   schedule.current = () => {
     stop();
     if (store.headlessHost || hover.current || guarded.current || dock.current?.contains(window.document.activeElement)) return;
     timer.current = setTimeout(() => setVisible(false), 2200);
   };
+  const scheduleTop = useRef(() => {});
+  scheduleTop.current = () => {
+    stopTop();
+    if (!autoHideTop || topHover.current || guarded.current || topBar.current?.contains(window.document.activeElement)) return;
+    topTimer.current = setTimeout(() => setTopVisible(false), 360);
+  };
   useEffect(() => {onDockVisible(visible);}, [visible, onDockVisible]);
-  useEffect(() => {if (guarded.current) {stop(); setVisible(true);} else schedule.current();}, [menu, appearanceOpen, actions.navigatorOpen, actions.findOpen, store.headlessHost]);
+  useEffect(() => {onTopVisible?.(topVisible);}, [topVisible, onTopVisible]);
+  useEffect(() => {
+    if (!autoHideTop) { stopTop(); setTopVisible(true); return; }
+    if (guarded.current) { stopTop(); setTopVisible(true); }
+    else if (!topHover.current && !topBar.current?.contains(window.document.activeElement)) setTopVisible(false);
+  }, [autoHideTop, menu, appearanceOpen, actions.navigatorOpen, actions.findOpen, actions.penOpen]);
+  useEffect(() => {if (guarded.current) {stop(); setVisible(true);} else schedule.current();}, [menu, appearanceOpen, actions.navigatorOpen, actions.findOpen, actions.penOpen, store.headlessHost]);
   useEffect(() => {
     const move = (event: PointerEvent) => {
       const near = event.clientY >= window.innerHeight - 72;
       if (near) {hover.current = true; stop(); setVisible(true);}
       else if (hover.current) {hover.current = false; schedule.current();}
+      if (autoHideTop) {
+        const nearTop = event.clientY <= 64;
+        const holdTop = topHover.current && event.clientY <= 104;
+        if (nearTop || holdTop) { topHover.current = true; stopTop(); setTopVisible(true); }
+        else if (topHover.current) { topHover.current = false; scheduleTop.current(); }
+      }
     };
-    const scroll = () => {if (!store.headlessHost && !hover.current && !guarded.current && !dock.current?.contains(window.document.activeElement)) {stop();setVisible(false);}};
+    const scroll = () => {
+      if (!store.headlessHost && !hover.current && !guarded.current && !dock.current?.contains(window.document.activeElement)) {stop();setVisible(false);}
+      if (autoHideTop && !topHover.current && !guarded.current && !topBar.current?.contains(window.document.activeElement)) {stopTop();setTopVisible(false);}
+    };
     window.addEventListener("pointermove", move, {passive: true}); window.addEventListener("wheel", scroll, {passive: true});
     schedule.current();
-    return () => {stop();window.removeEventListener("pointermove", move);window.removeEventListener("wheel", scroll);};
-  }, [store.headlessHost]);
+    return () => {stop();stopTop();window.removeEventListener("pointermove", move);window.removeEventListener("wheel", scroll);};
+  }, [store.headlessHost, autoHideTop]);
   const changeMode = async (next: Mode) => {
     try {
       await store.setSetting("excerpt.recall-mask", String(next === "recall"));
@@ -68,7 +93,8 @@ export function ReaderImmersiveChrome({ documents, document, actions, tool, supp
     onClick={() => {void store.setTheme(nextThemePreset(store.theme)).catch(error => store.showToast(String(error)));}}
     onContextMenu={e => {e.preventDefault();showMenu(e, themeMenu());}}><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><circle cx="10" cy="10" r="7.7" fill="none" stroke="currentColor" strokeWidth="1.3"/><path d="M10 2.3a7.7 7.7 0 0 0 0 15.4Z" fill="currentColor"/></svg></button>;
   return <>
-    <div className="reader-immersive-capsule reader-immersive-top" data-mode={mode} data-control-id="document.immersive.navigation" role="toolbar" aria-label={t("沉浸阅读导航", "Immersive reading navigation")}>
+    <div ref={topBar} className="reader-immersive-capsule reader-immersive-top" data-visible={topVisible} data-mode={mode} data-control-id="document.immersive.navigation" role="toolbar" aria-label={t("沉浸阅读导航", "Immersive reading navigation")}
+      inert={!topVisible} onFocusCapture={()=>{stopTop();setTopVisible(true);}} onBlurCapture={e=>{if(!e.currentTarget.contains(e.relatedTarget))scheduleTop.current();}}>
       {button(t("返回文档资料库", "Back to document library"), "document.immersive.home", <ReaderGlyph kind="home" size={20}/>, onHome)}{divider}
       {button(t("退出沉浸阅读", "Exit immersive reading"), "document.immersive.exit", <Minimize2 size={20}/>, onExit, false, false, "doc-immersive-exit")}{divider}
       <button type="button" className="reader-immersive-document-menu" aria-label={t("切换文档或查看书页", "Switch document or find a page")} title={t("切换文档、目录、缩略图与书签", "Documents, contents, thumbnails and bookmarks")} data-control-id="document.immersive.documents" aria-haspopup="menu" onClick={e=>showMenu(e,[

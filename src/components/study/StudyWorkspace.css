@@ -118,7 +118,19 @@
 .study-reader-tool[aria-pressed=true]::after { content:""; position:absolute; bottom:-1px; left:50%; transform:translateX(-50%); width:24px; height:2px; background:var(--accent); }
 .study-current-title { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:center; font-size:12px; }
 
-.study-immersive-pill { position:absolute; z-index:20; top:8px; left:50%; transform:translateX(-50%); display:inline-flex; align-items:center; gap:3px; height:32px; padding:0 8px; border-radius:999px; border:1px solid var(--card-border); background:var(--card-elevated); background-clip:padding-box; box-shadow:var(--shadow-hud); }
+.study-immersive-pill { position:absolute; z-index:20; top:8px; left:50%; transform:translateX(-50%); display:inline-flex; align-items:center; gap:3px; height:32px; padding:0 8px; border-radius:999px; border:1px solid var(--card-border); background:var(--card-elevated); background-clip:padding-box; box-shadow:var(--shadow-hud); transition:opacity 150ms ease, transform 180ms cubic-bezier(.22,1,.36,1); }
+.study-shell[data-fullscreen-autohide=true] { position:relative; }
+.study-shell[data-fullscreen-autohide=true] .study-title-rail { display:none; }
+.study-shell[data-fullscreen-autohide=true] .study-toolbar { position:absolute; top:0; left:0; right:0; z-index:42; box-shadow:var(--shadow-hud); transition:transform 180ms cubic-bezier(.22,1,.36,1), opacity 150ms ease; }
+.study-shell[data-fullscreen-autohide=true] .ar-study-header { position:absolute; top:38px; left:0; right:0; z-index:41; background:var(--toolbar-bg); border-bottom:.5px solid var(--divider); transition:transform 180ms cubic-bezier(.22,1,.36,1), opacity 150ms ease; }
+.study-shell[data-fullscreen-autohide=true][data-fullscreen-chrome-visible=false] .study-toolbar,
+.study-shell[data-fullscreen-autohide=true][data-fullscreen-chrome-visible=false] .ar-study-header { transform:translateY(-96px); opacity:0; pointer-events:none; }
+.study-shell[data-fullscreen-autohide=true][data-fullscreen-chrome-visible=false] .study-immersive-pill { transform:translate(-50%,-18px); opacity:0; pointer-events:none; }
+@media (prefers-reduced-motion:reduce) {
+  .study-immersive-pill,
+  .study-shell[data-fullscreen-autohide=true] .study-toolbar,
+  .study-shell[data-fullscreen-autohide=true] .ar-study-header { transition:none; }
+}
 .study-immersive-pill button { height:24px; min-width:26px; padding:0 6px; border:0; border-radius:999px; background:transparent; color:var(--secondary-text); display:inline-flex; align-items:center; justify-content:center; gap:4px; font-size:11.5px; }
 .study-immersive-pill button:hover { background:var(--hover-fill); color:var(--primary-text); }
 .study-immersive-pill button[aria-pressed=true] { background:var(--selection-fill); color:var(--accent); }
