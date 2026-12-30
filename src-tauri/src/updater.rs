@@ -8,6 +8,9 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 pub const RELEASE_LATEST_URL: &str =
     "https://github.com/Daijunfan/Aexus-Reader/releases/latest";
 
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
 #[derive(Default)]
 pub struct UpdaterState {
     pending: Mutex<Option<Update>>,
@@ -62,10 +65,11 @@ fn override_endpoint() -> Result<Option<tauri::Url>, String> {
 
 fn build_updater<R: Runtime>(
     app: &AppHandle<R>,
+    timeout: Duration,
 ) -> Result<tauri_plugin_updater::Updater, String> {
     let mut builder = app
         .updater_builder()
-        .timeout(Duration::from_secs(30))
+        .timeout(timeout)
         .header("Cache-Control", "no-cache")
         .map_err(|e| format!("无法配置更新请求头：{e}"))?;
     if let Some(endpoint) = override_endpoint()? {
@@ -124,7 +128,7 @@ pub async fn check_app_update<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<UpdateCheckResult, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_owned();
-    let updater = build_updater(&app)?;
+    let updater = build_updater(&app, CHECK_TIMEOUT)?;
     let found = updater
         .check()
         .await
@@ -182,7 +186,7 @@ pub async fn install_app_update<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
     // metadata only if the fresh manifest check transiently fails) so users always jump
     // directly to the newest published version regardless of intermediate releases.
     let cached = lock_pending(&state).take();
-    let updater = build_updater(&app)?;
+    let updater = build_updater(&app, DOWNLOAD_TIMEOUT)?;
     let update = match updater.check().await {
         Ok(Some(fresh)) => fresh,
         Ok(None) => return Err("当前已是最新版本。".to_owned()),
