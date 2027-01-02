@@ -4,7 +4,7 @@
 
 <h1>Aexus Reader</h1>
 
-<p><strong>v1.0.16 · 从一篇论文到一张脑图，再从每张卡片回到原文。</strong></p>
+<p><strong>v1.0.27 · 从一篇论文到一张脑图，内置全能 AI Agent 协作，再从每张卡片回到原文。</strong></p>
 
 <p>
   <a href="README.md"><strong>简体中文</strong></a> ·
@@ -169,6 +169,12 @@ xattr -cr "/Applications/Aexus Reader.app"
 ### 在原文旁复习
 
 用 `{{c1::关键词::提示}}` 制作渐进式挖空卡。先在草稿纸演算，再揭晓答案并与原文并排核对。**FSRS v5** 或 **SM-2** 根据四档评分调整间隔。365 天热力图记录学习节奏，14 天预报显示待复习量。卡片可导出为 Anki `.apkg`。
+
+### 内置全能 AI Agent 右侧栏（`⌘J` / `Ctrl+J`）
+
+- 按 `⌘J`（macOS）或 `Ctrl+J`（Windows）随时在书库、文档阅读器与学习集里呼出 AI 侧栏，发消息自动感知当前文档、页码、选中原文与脑图节点。
+- 原生驱动本地安装的 **Claude Code、Codex CLI、Antigravity (`agy`)、DeepSeek Harness (`dsh`)、Pi、Cline、Kilo Code** 及自定义 CLI 引擎，支持流式推理/工具卡片、多会话切换与点击深链直达原文/脑图。
+- 默认最高权限，可随时切换**细粒度页码与能力权限**（仅允许/禁止特定页码范围、按需开关读取/摘录/目录/脑图/学习集），由本地 Rust 代理层确定性拦截越权操作；Agent 生成目录、摘录、脑图、批注、复习卡后界面实时同步刷新。
 
 ### 在本机管理文献
 

@@ -4,7 +4,7 @@
 
 <h1>Aexus Reader</h1>
 
-<p><strong>v1.0.16 · Map a paper as you read. Follow any excerpt back to its source.</strong></p>
+<p><strong>v1.0.27 · Map a paper as you read, collaborate with a built-in AI Agent, and follow any card back to its source.</strong></p>
 
 <p>
   <a href="README.md">简体中文</a> ·
@@ -169,6 +169,12 @@ Mix **23 layouts** by branch on a single Canvas 2D map. Combine mind maps, logic
 ### Review beside the evidence
 
 Make progressive cloze cards with `{{c1::term::hint}}`. Work out an answer on the scratchpad, then reveal it alongside the original passage. **FSRS v5** or **SM-2** schedules the next review from your rating. A 365-day heatmap shows past activity and a 14-day forecast shows the workload ahead. Export cards to Anki as `.apkg`.
+
+### Built-In CLI-Powered AI Agent Sidebar (`⌘J` / `Ctrl+J`)
+
+- Toggle the right-hand AI sidebar anywhere across the Library, Document Reader, and Study Set with `⌘J` (macOS) or `Ctrl+J` (Windows). Messages automatically include your active document, page number, pinned selection, and selected mind-map nodes.
+- Runs directly on your local **Claude Code, Codex CLI, Antigravity (`agy`), DeepSeek Harness (`dsh`), Pi, Cline, Kilo Code**, or custom CLI profiles with live streaming, tool execution cards, multi-session switching, and clickable deep-links back to pages and map nodes.
+- Full permissions by default, with optional **deterministic page-range & capability policies** (`allowOnly` / `deny` page intervals and per-capability toggles for read, excerpt, outline, mindmap, and studyset) enforced at the Rust broker boundary, plus automatic live UI refresh on every Agent edit.
 
 ### Keep a local library
 
