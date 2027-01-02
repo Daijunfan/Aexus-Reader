@@ -16,6 +16,28 @@ function makeCustomSlugId(trimmedName: string): string {
   return `custom-${slug || Date.now().toString(36)}`;
 }
 
+function formatEnvEntries(env?: Record<string, string> | null): string {
+  if (!env) return "";
+  return Object.entries(env)
+    .filter(([key]) => key.trim().length > 0)
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+}
+
+function parseEnvText(raw: string): { env: Record<string, string>; invalidLine?: string } {
+  const env: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eqIndex = trimmed.indexOf("=");
+    if (eqIndex <= 0) return { env, invalidLine: trimmed };
+    const key = trimmed.slice(0, eqIndex).trim();
+    if (!key) return { env, invalidLine: trimmed };
+    env[key] = trimmed.slice(eqIndex + 1);
+  }
+  return { env };
+}
+
 export function AiCustomEngineDialog({ onDismiss }: AiCustomEngineDialogProps) {
   const t = useText();
   const engines = useAiAgentStore(s => s.engines);
@@ -34,6 +56,7 @@ export function AiCustomEngineDialog({ onDismiss }: AiCustomEngineDialogProps) {
   const [command, setCommand] = useState("");
   const [argsText, setArgsText] = useState("");
   const [promptArgMode, setPromptArgMode] = useState<"arg" | "stdin">("arg");
+  const [envText, setEnvText] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,16 +66,18 @@ export function AiCustomEngineDialog({ onDismiss }: AiCustomEngineDialogProps) {
     setCommand("");
     setArgsText("");
     setPromptArgMode("arg");
+    setEnvText("");
     setError(null);
   };
 
   const beginEdit = (eng: AiEngineInfo) => {
-    const cached = customProfilesById[eng.id];
+    const saved = eng.customProfile ?? customProfilesById[eng.id] ?? null;
     setEditingId(eng.id);
-    setName(cached?.name ?? eng.name);
-    setCommand(cached?.command ?? eng.binaryPath ?? "");
-    setArgsText(cached?.args?.join(" ") ?? "");
-    setPromptArgMode(cached?.promptArgMode ?? "arg");
+    setName(saved?.name ?? eng.name);
+    setCommand(saved?.command ?? eng.binaryPath ?? "");
+    setArgsText(saved?.args?.join(" ") ?? "");
+    setPromptArgMode(saved?.promptArgMode === "stdin" ? "stdin" : "arg");
+    setEnvText(formatEnvEntries(saved?.env));
     setError(null);
   };
 
@@ -62,6 +87,17 @@ export function AiCustomEngineDialog({ onDismiss }: AiCustomEngineDialogProps) {
     const trimmedCmd = command.trim();
     if (!trimmedName || !trimmedCmd) {
       setError(t("请填写引擎名称与可执行命令路径。", "Enter both a name and command path."));
+      return;
+    }
+
+    const parsedEnv = parseEnvText(envText);
+    if (parsedEnv.invalidLine) {
+      setError(
+        t(
+          `环境变量格式无效「${parsedEnv.invalidLine}」，请按每行 KEY=VALUE 填写。`,
+          `Invalid environment variable "${parsedEnv.invalidLine}". Use one KEY=VALUE per line.`,
+        ),
+      );
       return;
     }
 
@@ -92,6 +128,7 @@ export function AiCustomEngineDialog({ onDismiss }: AiCustomEngineDialogProps) {
         command: trimmedCmd,
         args,
         promptArgMode,
+        env: parsedEnv.env,
       };
       await saveCustomEngine(profile);
       await updateActiveEngine(id, null);
@@ -193,6 +230,20 @@ export function AiCustomEngineDialog({ onDismiss }: AiCustomEngineDialogProps) {
             ]}
           />
         </div>
+
+        <label className="ai-custom-field">
+          <span>{t("环境变量（每行 KEY=VALUE，可选）", "Environment variables (KEY=VALUE per line, optional)")}</span>
+          <textarea
+            rows={2}
+            data-control-id="ai.custom_env_input"
+            value={envText}
+            onChange={e => {
+              setEnvText(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder={"API_BASE_URL=https://example.invalid/v1\nMODEL_TIER=fast"}
+          />
+        </label>
 
         {customEngines.length > 0 && (
           <div className="ai-custom-existing">

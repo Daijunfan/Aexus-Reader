@@ -1,4 +1,6 @@
 import { useAiAgentStore } from "../../store/useAiAgentStore";
+import { readAiPreference } from "../../store/aiAgentStreamReducer";
+import { isMacPlatform } from "../../store/desktopCommands";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
 import { AexusAgentIcon, resolveActiveAiEngineId } from "./AexusAgentIcon";
@@ -20,10 +22,15 @@ export function AiSidebarToggleButton({
   const t = useText();
   const open = useAiAgentStore(s => s.open);
   const runningCount = useAiAgentStore(s => Object.keys(s.runningSessionIds).length);
-  const activeEngineId = useAiAgentStore(s => resolveActiveAiEngineId(s.sessions, s.activeSessionId, s.engines));
+  const defaultEngineSetting = useAexusStore(s => s.settings["ai.default-engine"]);
+  const preferredEngineId = defaultEngineSetting ?? readAiPreference("ai.default-engine");
+  const activeEngineId = useAiAgentStore(s =>
+    resolveActiveAiEngineId(s.sessions, s.activeSessionId, s.engines, preferredEngineId),
+  );
+  const activeEngineKind = useAiAgentStore(s => s.engines.find(e => e.id === activeEngineId)?.kind ?? null);
   const toggleOpen = useAiAgentStore(s => s.toggleOpen);
   const platform = useAexusStore(s => s.platform);
-  const shortcut = platform === "macos" ? "⌘J" : "Ctrl+J";
+  const shortcut = isMacPlatform(platform) ? "⌘J" : "Ctrl+J";
   const label = t(`AI 助手 (${shortcut})`, `AI Assistant (${shortcut})`);
   const pillText = compact ? "AI" : t("AI 助手", "AI");
   const isRunning = runningCount > 0;
@@ -41,7 +48,7 @@ export function AiSidebarToggleButton({
       aria-pressed={open}
       onClick={toggleOpen}
     >
-      <AexusAgentIcon engineId={activeEngineId} size={iconSize} />
+      <AexusAgentIcon engineId={activeEngineId} engineKind={activeEngineKind} size={iconSize} />
       <span className="ai-toggle-pill-label">{pillText}</span>
       {isRunning && <span className="ai-toggle-pulse" aria-hidden="true" />}
     </button>

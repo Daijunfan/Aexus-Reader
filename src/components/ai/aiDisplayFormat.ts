@@ -42,6 +42,16 @@ export function isDefaultSessionTitle(title?: string | null): boolean {
   return !normalized || normalized === "新对话" || normalized === "new chat" || normalized === "未命名对话";
 }
 
+export function formatSessionTitle(
+  title: string | null | undefined,
+  t: (zh: string, en: string) => string,
+): string {
+  if (isDefaultSessionTitle(title)) {
+    return t("新对话", "New chat");
+  }
+  return (title ?? "").trim();
+}
+
 export function classifyToolDomain(
   tool: Pick<AiToolCall, "name" | "command" | "summary" | "status">,
   t: (zh: string, en: string) => string,

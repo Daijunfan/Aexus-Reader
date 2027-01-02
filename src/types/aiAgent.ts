@@ -22,6 +22,7 @@ export interface AiEngineInfo {
   supportsStreaming: boolean;
   isCustom: boolean;
   defaultModels: string[];
+  customProfile?: AiCustomEngineProfile | null;
 }
 
 export interface AiCustomEngineProfile {
@@ -233,11 +234,13 @@ export interface AiStreamEvent {
 
 export type AiDataChangedDomain =
   | "library"
+  | "reader"
   | "excerpts"
   | "toc"
   | "annotations"
   | "notes"
   | "mindmap"
+  | "layout"
   | "review"
   | "settings";
 

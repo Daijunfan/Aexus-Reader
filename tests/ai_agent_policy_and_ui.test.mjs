@@ -21,6 +21,8 @@ function loadPureAiModules() {
   const { outputFiles } = buildSync({
     stdin: {
       contents: `
+        export * from './AexusAgentIcon';
+        export * from './aiContextEquality';
         export * from './aiDisplayFormat';
         export * from './aiPageRange';
         export * from './aiQuickActions';
@@ -42,10 +44,14 @@ function loadPureAiModules() {
 }
 
 const {
+  normalizeEngineKind,
+  resolveActiveAiEngineId,
+  isLiveContextEqual,
   formatEngineVersion,
   sanitizeToolSummary,
   sanitizeDeepLinkLabel,
   isDefaultSessionTitle,
+  formatSessionTitle,
   classifyToolDomain,
   formatContextMetaParts,
   formatSessionTimestamp,
@@ -1864,4 +1870,527 @@ test("AI Round 1 Blitz E2E in real Chromium: branded toggle pill, zero-rerender 
   assert.equal(deepLinkAndSync.pageCommands[1].val, "1");
   assert.equal(deepLinkAndSync.reviewEventSeen, true, "review data-changed must dispatch aexus-review-membership-changed");
   assert.equal(deepLinkAndSync.settingsReloadCalled, true, "settings data-changed must call reloadWorkspace()");
+});
+
+test("AI Round 3 pure contracts: engine normalization, cold-start resolution, review library actions, title localization & liveContext equality", () => {
+  const tZh = zh => zh;
+  const tEn = (_zh, en) => en;
+
+  assert.equal(normalizeEngineKind("custom-my-agent"), "custom");
+  assert.equal(normalizeEngineKind("custom:local-bot"), "custom");
+  assert.equal(normalizeEngineKind("custom-claude-wrapper"), "custom");
+  assert.equal(normalizeEngineKind("my-bot", "custom"), "custom");
+  assert.equal(normalizeEngineKind("claude"), "claude");
+  assert.equal(normalizeEngineKind("codex"), "codex");
+  assert.equal(normalizeEngineKind("default"), "default");
+
+  assert.equal(resolveActiveAiEngineId([], null, [], null), "default");
+  assert.equal(resolveActiveAiEngineId([], null, [], "codex"), "codex");
+  assert.equal(resolveActiveAiEngineId([], null, [
+    { id: "claude", status: "ready" },
+    { id: "codex", status: "ready" },
+  ], "codex"), "codex");
+  assert.equal(resolveActiveAiEngineId([{ id: "s1", engineId: "pi" }], "s1", [], "codex"), "pi");
+
+  assert.equal(formatSessionTitle("新对话", tEn), "New chat");
+  assert.equal(formatSessionTitle("New chat", tZh), "新对话");
+  assert.equal(formatSessionTitle("", tEn), "New chat");
+  assert.equal(formatSessionTitle("Custom Title", tEn), "Custom Title");
+
+  const libReviewIds = resolveQuickActions({ workspace: "library", librarySection: "review" }, DEFAULT_AI_PERMISSION_POLICY).map(a => a.id);
+  assert.equal(libReviewIds.includes("organize-folder"), false);
+  assert.equal(libReviewIds.includes("batch-tag-classify"), false);
+  assert.equal(libReviewIds.includes("inspect-review-decks"), true);
+  assert.equal(libReviewIds.includes("generate-deck-flashcards"), true);
+  assert.match(getHeroDescription({ workspace: "library", librarySection: "review" }, tZh), /复习卡片组|牌组/);
+  assert.match(getHeroDescription({ workspace: "library", librarySection: "review" }, tEn), /review flashcard decks/i);
+  assert.match(getComposerPlaceholder({ workspace: "library", librarySection: "review" }, tZh), /复习/);
+  assert.match(getComposerPlaceholder({ workspace: "library", librarySection: "review" }, tEn), /review decks/i);
+
+  for (const section of ["versions", "backup"]) {
+    const ids = resolveQuickActions({ workspace: "library", librarySection: section }, DEFAULT_AI_PERMISSION_POLICY).map(a => a.id);
+    assert.equal(ids.includes("organize-folder"), false, `${section} must exclude organize-folder`);
+    assert.equal(ids.includes("batch-tag-classify"), false, `${section} must exclude batch-tag-classify`);
+  }
+
+  const ctxA = {
+    workspace: "review",
+    selectedItems: [{ id: "d1", kind: "document", title: "Paper" }],
+    selectedNodeIds: ["n1"],
+    selectedNodeTitles: ["Node 1"],
+    activeCard: {
+      cardId: "c1", deckName: "Deck A", frontTitle: "Q", frontPrompt: "P",
+      backContent: "A", clozeMarkup: "", flipped: false, sourceNodeId: "n1",
+      documentId: "d1", pageIndex: 2,
+    },
+  };
+  const ctxB = {
+    ...ctxA,
+    selectedItems: [{ id: "d1", kind: "document", title: "Paper" }],
+    selectedNodeIds: ["n1"],
+    selectedNodeTitles: ["Node 1"],
+    activeCard: { ...ctxA.activeCard },
+  };
+  assert.equal(isLiveContextEqual(ctxA, ctxB), true);
+  assert.equal(isLiveContextEqual(ctxA, { ...ctxB, pageIndex: 3 }), false);
+});
+
+test("AI Round 3 E2E in real Chromium: 8x5 icon contrast >=3.5:1, 300px/380px zero truncation, Zen floating, fullscreen drag-rail, Windows drag spacer, model menu keyboard+IME, review context, custom CLI backfill, sync listener & backup restore", browserOptions, async t => {
+  const { outputFiles } = buildSync({
+    stdin: {
+      contents: `
+        import React from "react";
+        import { createRoot } from "react-dom/client";
+        import { AiAgentSidebar } from "./AiAgentSidebar";
+        import { AiSidebarToggleButton } from "./AiSidebarToggleButton";
+        import { AexusAgentIcon } from "./AexusAgentIcon";
+        import { AiWorkspaceContextObserver, publishAiReviewCard } from "./useAiWorkspaceContext";
+        import { useAiSyncListener } from "../../store/useAiSyncListener";
+        import { useAiAgentStore } from "../../store/useAiAgentStore";
+        import { useAexusStore } from "../../store/useAexusStore";
+        import { useLiveCommands } from "../../store/liveCommands";
+        import { deliverRouteAction } from "../../store/workspaceNavigation";
+
+        const ALL_ENGINES = ["claude", "codex", "agy", "deepseekharness", "pi", "cline", "kilocode", "custom-local"];
+        const liveCommandLog = [];
+        window.__liveCommandLog = liveCommandLog;
+
+        function Harness() {
+          const open = useAiAgentStore(s => s.open);
+          useAiSyncListener(true);
+          useLiveCommands(req => {
+            if (req.command === "reader.reload-data" || req.command === "study.reload-layout") {
+              liveCommandLog.push({
+                command: req.command,
+                documentID: req.documentID ?? null,
+                studySetID: req.studySetID ?? null,
+                args: req.args,
+              });
+              return { ok: true };
+            }
+            return undefined;
+          });
+          return (
+            <div className="aexus-shell">
+              <AiWorkspaceContextObserver enabled={true} />
+              <div className="aexus-workspace-host">
+                <div className="study-shell" data-study-set-id="study-1">
+                  <div className="study-primary">
+                    <div className="ar-reader" data-reader-document-id="doc-primary" />
+                  </div>
+                  <section className="study-reference" data-reference-document-id="doc-ref">
+                    <div className="ar-reader" data-reader-document-id="doc-ref" />
+                  </section>
+                </div>
+                <div id="toggle-host">
+                  <AiSidebarToggleButton />
+                  <AiSidebarToggleButton compact />
+                </div>
+                <div id="icon-matrix">
+                  {ALL_ENGINES.map(id => (
+                    <span key={id} data-matrix-engine={id}>
+                      <AexusAgentIcon engineId={id} size={18} />
+                      <AexusAgentIcon engineId={id} size={15} />
+                    </span>
+                  ))}
+                </div>
+              </div>
+              {open && <AiAgentSidebar />}
+            </div>
+          );
+        }
+
+        useAexusStore.setState({
+          ready: true,
+          platform: "macos",
+          settings: { language: "zh-CN" },
+          documents: [
+            { id: "doc-primary", title: "Primary Paper", format: "pdf", pageCount: 120, currentPage: 4, isTrashed: false },
+            { id: "doc-ref", title: "Reference Notes", format: "pdf", pageCount: 30, currentPage: 1, isTrashed: false },
+            { id: "doc-short", title: "Short Doc", format: "pdf", pageCount: 5, currentPage: 0, isTrashed: false },
+          ],
+          studySets: [
+            { id: "study-1", title: "Deep Reading Set", documentIDs: ["doc-primary", "doc-ref"], isTrashed: false },
+          ],
+          route: { kind: "document", documentId: "doc-primary", initialPage: 4 },
+        });
+
+        window.__aiStore = useAiAgentStore;
+        window.__aexusStore = useAexusStore;
+        window.__publishAiReviewCard = publishAiReviewCard;
+        window.__deliverRouteAction = deliverRouteAction;
+
+        createRoot(document.getElementById("root")).render(<Harness />);
+      `,
+      resolveDir: aiDir,
+      loader: "tsx",
+    },
+    bundle: true,
+    format: "iife",
+    platform: "browser",
+    jsx: "automatic",
+    loader: { ".css": "empty" },
+    define: { "process.env.NODE_ENV": '"development"' },
+    write: false,
+  });
+
+  const cssFiles = [
+    "contracts/themes.generated.css",
+    "src/styles/tokens.css",
+    "src/components/common/common.css",
+    "src/components/common/AxSelect.css",
+    "src/components/ai/AiSidebarToggleButton.css",
+    "src/components/ai/AiAgentSidebar.css",
+    "src/components/ai/AiPermissionPopover.css",
+    "src/components/ai/AiMessageFeed.css",
+    "src/components/ai/AiComposer.css",
+  ];
+  const combinedCss = cssFiles.map(rel => readFileSync(join(root, rel), "utf8")).join("\n");
+
+  const browser = await chromium.launch({ executablePath, headless: true, args: ["--mute-audio"] });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+
+  await page.setContent(`<!doctype html>
+    <html data-theme="lightWhite" data-headless-host="true">
+      <head><style>${combinedCss}</style></head>
+      <body><div id="root"></div></body>
+    </html>`);
+  await page.addScriptTag({ content: outputFiles[0].text });
+  await page.locator("#icon-matrix").waitFor({ state: "visible" });
+
+  // 1. Cold-start toggle button uses neutral "default" before engines load + SVG mask/bookmark/compact check
+  const coldStartKind = await page.locator('#toggle-host [data-control-id="ai.toggle_sidebar"] svg').first().getAttribute("data-agent-engine-kind");
+  assert.equal(coldStartKind, "default");
+
+  const svgAudit = await page.evaluate(() => {
+    const svg = document.querySelector("#icon-matrix [data-matrix-engine='custom-local'] svg");
+    const mask = svg?.querySelector("mask");
+    const paths = Array.from(svg?.querySelectorAll("g[mask] path") ?? []).map(p => p.getAttribute("d") || "");
+    const plate = svg?.querySelector("circle.aexus-agent-badge-plate");
+    const compactClaudeLines = document.querySelectorAll("#icon-matrix [data-matrix-engine='claude'] svg[width='15'] .aexus-agent-badge-emblem line").length;
+    const compactCodexLines = document.querySelectorAll("#icon-matrix [data-matrix-engine='codex'] svg[width='15'] .aexus-agent-badge-emblem line").length;
+    return {
+      kind: svg?.getAttribute("data-agent-engine-kind"),
+      maskId: mask?.getAttribute("id") || "",
+      hasBookmarkLeft: paths.some(d => d.includes("M9.6") && d.includes("11.8")),
+      hasPlate: Boolean(plate),
+      compactClaudeLines,
+      compactCodexLines,
+    };
+  });
+  assert.equal(svgAudit.kind, "custom");
+  assert.equal(svgAudit.maskId.includes(":"), false);
+  assert.equal(svgAudit.hasBookmarkLeft, true);
+  assert.equal(svgAudit.hasPlate, true);
+  assert.equal(svgAudit.compactClaudeLines, 3);
+  assert.equal(svgAudit.compactCodexLines, 0);
+
+  // 2. 8/8 engine emblem contrast >= 3.5:1 across ALL 5 themes
+  const themes = ["lightWhite", "warmParchment", "eyeCareGreen", "darkBlack", "softGray"];
+  const enginesList = ["claude", "codex", "agy", "deepseekharness", "pi", "cline", "kilocode", "custom-local"];
+  for (const theme of themes) {
+    await page.evaluate(th => { document.documentElement.dataset.theme = th; }, theme);
+    const ratios = await page.evaluate(engs => engs.map(id => {
+      const svg = document.querySelector(`#icon-matrix [data-matrix-engine="${id}"] svg`);
+      const plate = svg.querySelector("circle.aexus-agent-badge-plate");
+      const emblem = svg.querySelector(".aexus-agent-badge-emblem > *");
+      const plateFill = getComputedStyle(plate).fill;
+      const cs = getComputedStyle(emblem);
+      const fg = cs.stroke && cs.stroke !== "none" ? cs.stroke : cs.fill;
+      return { id, fg, plateFill };
+    }), enginesList);
+    for (const row of ratios) {
+      const cr = contrastRatio(row.fg, row.plateFill);
+      assert.ok(cr >= 3.5, `Theme ${theme} engine ${row.id} contrast ${cr.toFixed(2)} must be >= 3.5:1`);
+    }
+  }
+  await page.evaluate(() => { document.documentElement.dataset.theme = "lightWhite"; });
+
+  await page.locator('#toggle-host [data-control-id="ai.toggle_sidebar"]').first().click();
+  await page.locator(".ai-sidebar").waitFor({ state: "visible" });
+  await page.waitForFunction(() => window.__aiStore.getState().initialized === true);
+
+  // 3. MindMap Zen floating
+  assert.equal(await page.locator(".ai-sidebar").getAttribute("data-floating"), "false");
+  await page.evaluate(() => {
+    document.documentElement.dataset.mindmapZen = "true";
+    window.dispatchEvent(new CustomEvent("aexus:mindmap-zen", { detail: true }));
+  });
+  await page.waitForFunction(() => document.querySelector(".ai-sidebar")?.getAttribute("data-floating") === "true");
+  const zenZ = await page.evaluate(() => Number(getComputedStyle(document.querySelector(".ai-sidebar")).zIndex));
+  assert.ok(zenZ > 820);
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.mindmapZen;
+    window.dispatchEvent(new CustomEvent("aexus:mindmap-zen", { detail: false }));
+  });
+  await page.waitForFunction(() => document.querySelector(".ai-sidebar")?.getAttribute("data-floating") === "false");
+
+  // 4. Fullscreen collapses .ai-drag-rail; Windows drag spacer + isMacPlatform("darwin")
+  assert.equal(await page.evaluate(() => document.querySelector(".ai-drag-rail")?.getBoundingClientRect().height ?? 0), 32);
+  await page.evaluate(() => { document.documentElement.dataset.windowFullscreen = "true"; });
+  assert.equal(await page.evaluate(() => document.querySelector(".ai-drag-rail")?.getBoundingClientRect().height ?? 0), 0);
+  await page.evaluate(() => { delete document.documentElement.dataset.windowFullscreen; });
+
+  await page.evaluate(() => window.__aexusStore.setState({ platform: "windows" }));
+  const winHeaderAudit = await page.evaluate(() => {
+    const spacer = document.querySelector(".ai-header-drag-spacer");
+    const pill = document.querySelector(".ai-session-pill");
+    const toggleBtn = document.querySelector('#toggle-host [data-control-id="ai.toggle_sidebar"]');
+    return {
+      spacerHasAttr: spacer?.hasAttribute("data-tauri-drag-region"),
+      spacerWidth: spacer?.getBoundingClientRect().width ?? 0,
+      pillFlexGrow: getComputedStyle(pill).flexGrow,
+      toggleTitle: toggleBtn?.getAttribute("title") ?? "",
+    };
+  });
+  assert.equal(winHeaderAudit.spacerHasAttr, true);
+  assert.ok(winHeaderAudit.spacerWidth >= 8);
+  assert.equal(winHeaderAudit.pillFlexGrow, "0");
+  assert.match(winHeaderAudit.toggleTitle, /Ctrl\+J/);
+
+  await page.evaluate(() => window.__aexusStore.setState({ platform: "darwin" }));
+  assert.match((await page.locator('#toggle-host [data-control-id="ai.toggle_sidebar"]').first().getAttribute("title")) ?? "", /⌘J/);
+
+  // 5. Permission popover at 300px zero truncation + cross-doc boundDoc page count validation
+  await page.evaluate(() => window.__aiStore.getState().setWidth(300, false));
+  await page.locator('[data-control-id="ai.permission_shield"]').click();
+  await page.locator(".ai-perm-popover").waitFor({ state: "visible" });
+  const permAudit300 = await page.evaluate(() => Array.from(document.querySelectorAll(".ai-perm-popover .ax-segmented-btn")).map(btn => ({
+    text: btn.textContent?.trim(),
+    scrollWidth: btn.scrollWidth,
+    clientWidth: btn.clientWidth,
+  })));
+  assert.equal(permAudit300.length, 7);
+  for (const b of permAudit300) {
+    assert.ok(b.scrollWidth <= b.clientWidth + 1, `Button "${b.text}" truncated at 300px`);
+  }
+
+  await page.evaluate(() => {
+    const sid = window.__aiStore.getState().activeSessionId;
+    const sessions = window.__aiStore.getState().sessions.map(s => s.id !== sid ? s : {
+      ...s,
+      permission: {
+        preset: "scoped",
+        pageScope: { mode: "allowOnly", ranges: "1-50", documentId: "doc-primary" },
+        capabilities: { read: true, excerpt: true, outline: true, mindmap: true, studyset: true },
+      },
+    });
+    window.__aiStore.setState({ sessions });
+    window.__aexusStore.setState({ route: { kind: "document", documentId: "doc-short", initialPage: 0 } });
+  });
+  await page.waitForTimeout(180);
+  const crossDocValidation = await page.evaluate(() => ({
+    invalidClass: document.querySelector(".ai-perm-range-input")?.classList.contains("is-invalid") ?? false,
+    text: document.querySelector(".ai-perm-validation")?.textContent ?? "",
+  }));
+  assert.equal(crossDocValidation.invalidClass, false);
+  assert.match(crossDocValidation.text, /120/);
+  await page.keyboard.press("Escape");
+  await page.locator(".ai-perm-popover").waitFor({ state: "detached" });
+
+  // 6. English title localization + 380px Model (gpt-5.4) zero clip + no inline style
+  await page.evaluate(() => {
+    window.__aiStore.getState().setWidth(380, false);
+    window.__aexusStore.setState({ settings: { language: "en" } });
+    const sid = window.__aiStore.getState().activeSessionId;
+    window.__aiStore.setState({
+      sessions: window.__aiStore.getState().sessions.map(s => (
+        s.id === sid ? { ...s, title: "新对话", engineId: "codex", model: null } : s
+      )),
+    });
+  });
+  assert.equal(await page.locator(".ai-session-pill-label").textContent(), "New chat");
+  const composer380Audit = await page.evaluate(() => {
+    const input = document.querySelector(".ai-model-input");
+    const cs = getComputedStyle(input);
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const placeholderW = ctx.measureText(input.placeholder).width;
+    const innerW = input.getBoundingClientRect().width
+      - parseFloat(cs.borderLeftWidth) - parseFloat(cs.borderRightWidth)
+      - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    return {
+      placeholder: input.placeholder,
+      placeholderW,
+      innerW,
+      hasInlineStyle: document.querySelector(".ai-composer-engine-mark")?.hasAttribute("style") ?? false,
+    };
+  });
+  assert.equal(composer380Audit.placeholder, "Model (gpt-5.4)");
+  assert.ok(composer380Audit.innerW >= composer380Audit.placeholderW);
+  assert.equal(composer380Audit.hasInlineStyle, false);
+
+  // 7. Model menu IME guard + keyboard nav + focus return to .ai-model-picker-btn
+  await page.locator('[data-control-id="ai.model_presets"]').click();
+  await page.locator(".ai-model-menu").waitFor({ state: "visible" });
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true }));
+  });
+  assert.equal(await page.locator(".ai-model-menu").isVisible(), true);
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.locator(".ai-model-menu").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.querySelector(".ai-model-input")?.value), "o3");
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-control-id")), "ai.model_presets");
+
+  // 8. Custom CLI dialog backfills args/promptArgMode/env from engine.customProfile
+  await page.evaluate(() => {
+    const engines = [
+      ...window.__aiStore.getState().engines,
+      {
+        id: "custom-restarted", name: "Restarted CLI", kind: "custom",
+        binaryPath: "/opt/bin/restarted", status: "ready", version: "custom",
+        healthError: null, supportsResume: false, supportsStreaming: true, isCustom: true, defaultModels: [],
+        customProfile: {
+          id: "custom-restarted", name: "Restarted CLI", command: "/opt/bin/restarted",
+          args: ["--fast", "--json"], promptArgMode: "stdin", env: { API_KEY: "secret-123", MODE: "strict" },
+        },
+      },
+    ];
+    window.__aiStore.setState({ engines, customProfilesById: {} });
+  });
+  await page.locator('[data-control-id="ai.manage_custom_cli"]').click();
+  await page.locator("dialog.ax-dialog[open]").waitFor({ state: "visible" });
+  await page.locator('.ai-custom-existing-row button[aria-label="Edit Restarted CLI"]').click();
+  const backfilled = await page.evaluate(() => {
+    const inputs = document.querySelectorAll(".ai-custom-form input");
+    return {
+      name: inputs[0]?.value,
+      command: inputs[1]?.value,
+      args: inputs[2]?.value,
+      envVal: document.querySelector('[data-control-id="ai.custom_env_input"]')?.value,
+      stdinChecked: document.querySelector('.ai-custom-form .ax-segmented-btn[aria-checked="true"]')?.textContent,
+    };
+  });
+  assert.equal(backfilled.args, "--fast --json");
+  assert.match(backfilled.envVal ?? "", /API_KEY=secret-123/);
+  assert.match(backfilled.stdinChecked ?? "", /stdin/i);
+  await page.keyboard.press("Escape");
+  await page.locator("dialog.ax-dialog[open]").waitFor({ state: "detached" });
+
+  // 9. SessionPopover global group + EN title localization
+  await page.evaluate(() => {
+    const now = new Date().toISOString();
+    const base = window.__aiStore.getState().sessions[0];
+    window.__aiStore.setState({
+      sessions: [
+        { ...base, id: "s-doc", title: "Doc Chat", scopeKind: "document", scopeId: "doc-short", updatedAt: now },
+        { ...base, id: "s-global", title: "新对话", scopeKind: "global", scopeId: null, updatedAt: now },
+        { ...base, id: "s-other", title: "Other Doc", scopeKind: "document", scopeId: "doc-primary", updatedAt: now },
+      ],
+      activeSessionId: "s-doc",
+    });
+  });
+  await page.locator('[data-control-id="ai.session_switcher"]').click();
+  await page.locator(".ai-session-popover").waitFor({ state: "visible" });
+  const sessionGroups = await page.evaluate(() => ({
+    context: document.querySelectorAll('[data-ai-session-group="context"] .ai-session-row').length,
+    global: document.querySelectorAll('[data-ai-session-group="global"] .ai-session-row').length,
+    globalTitle: document.querySelector('[data-ai-session-group="global"] .ai-session-title')?.textContent,
+    other: document.querySelectorAll('[data-ai-session-group="other"] .ai-session-row').length,
+  }));
+  assert.equal(sessionGroups.context, 1);
+  assert.equal(sessionGroups.global, 1);
+  assert.equal(sessionGroups.globalTitle, "New chat");
+  assert.equal(sessionGroups.other, 1);
+  await page.keyboard.press("Escape");
+  await page.locator(".ai-session-popover").waitFor({ state: "detached" });
+
+  // 10. Review workspace syncWorkspaceContextFromStore preserves activeCard, reviewDeckName & document metadata on refresh
+  const reviewSync = await page.evaluate(() => {
+    window.__aexusStore.setState({ route: { kind: "review", studySetId: null, initialDeckName: "Initial Deck" } });
+    window.__publishAiReviewCard(
+      {
+        cardId: "card-99", deckName: "Switched Deck", frontTitle: "Eigenvalues",
+        frontPrompt: "Define eigenvalue", backContent: "Av = λv", clozeMarkup: "",
+        flipped: false, sourceNodeId: "n1", documentId: "doc-primary", pageIndex: 7,
+      },
+      { studySetId: "study-1", reviewDeckName: "Switched Deck" },
+    );
+    window.__aexusStore.setState({
+      documents: [...window.__aexusStore.getState().documents],
+      studySets: [...window.__aexusStore.getState().studySets],
+    });
+    return window.__aiStore.getState().liveContext;
+  });
+  assert.equal(reviewSync.activeCard?.cardId, "card-99");
+  assert.equal(reviewSync.reviewDeckName, "Switched Deck");
+  assert.equal(reviewSync.documentTitle, "Primary Paper");
+  assert.equal(reviewSync.documentFormat, "pdf");
+  assert.equal(reviewSync.pageCount, 120);
+
+  // 11. useAiSyncListener: study.reload-layout, referenceID comparison reload, doc smart-crop/ocr reader reload
+  const syncResults = await page.evaluate(async () => {
+    window.__liveCommandLog.length = 0;
+    const studyRoute = { kind: "study", studySetId: "study-1" };
+    window.__aexusStore.setState({ route: studyRoute });
+    window.__deliverRouteAction(studyRoute);
+    window.__aiStore.getState().setLiveContext({ workspace: "study", studySetId: "study-1", documentId: "doc-primary" });
+
+    window.dispatchEvent(new CustomEvent("aexus://data-changed", { detail: { domains: ["library", "mindmap"], studySetId: "study-1" } }));
+    window.dispatchEvent(new CustomEvent("aexus://data-changed", { detail: { domains: ["layout"], studySetId: "study-1" } }));
+    window.dispatchEvent(new CustomEvent("aexus://data-changed", { detail: { domains: ["excerpts"], documentId: "doc-ref", studySetId: "study-1" } }));
+    window.dispatchEvent(new CustomEvent("aexus://data-changed", { detail: { domains: ["library"], documentId: "doc-primary" } }));
+    await new Promise(r => setTimeout(r, 80));
+
+    const docRoute = { kind: "document", documentId: "doc-primary", initialPage: 0 };
+    window.__aexusStore.setState({ route: docRoute });
+    window.__deliverRouteAction(docRoute);
+    window.dispatchEvent(new CustomEvent("aexus://data-changed", { detail: { domains: ["library"], documentId: "doc-primary" } }));
+    await new Promise(r => setTimeout(r, 80));
+    return window.__liveCommandLog.slice();
+  });
+  assert.ok(syncResults.filter(c => c.command === "study.reload-layout" && c.args?.studySetID === "study-1").length >= 2);
+  assert.ok(syncResults.some(c => c.command === "reader.reload-data" && c.documentID === "doc-ref" && c.studySetID === "study-1"));
+  assert.ok(syncResults.some(c => c.command === "reader.reload-data" && c.documentID === "doc-primary" && c.studySetID === "study-1"));
+  assert.ok(syncResults.some(c => c.command === "reader.reload-data" && c.documentID === "doc-primary" && c.studySetID === null));
+
+  // 12. replaceLiveContext / setLiveContext shallow equality short-circuits redundant notifications
+  const perfAudit = await page.evaluate(() => {
+    const store = window.__aiStore;
+    let count = 0;
+    const unsub = store.subscribe((state, prev) => { if (state.liveContext !== prev.liveContext) count += 1; });
+    const snap = store.getState().liveContext;
+    store.getState().replaceLiveContext({ ...snap, selectedNodeIds: [...(snap.selectedNodeIds ?? [])], selectedNodeTitles: [...(snap.selectedNodeTitles ?? [])] });
+    store.getState().setLiveContext({ documentId: snap.documentId, pageIndex: snap.pageIndex });
+    unsub();
+    return count;
+  });
+  assert.equal(perfAudit, 0);
+
+  // 13. Pressed AiSidebarToggleButton keeps color locked to var(--accent-text) in all 5 themes
+  for (const theme of themes) {
+    await page.evaluate(th => { document.documentElement.dataset.theme = th; }, theme);
+    const pressed = await page.evaluate(() => {
+      const btn = document.querySelector('#toggle-host [data-control-id="ai.toggle_sidebar"]');
+      const probe = document.createElement("span");
+      probe.style.color = "var(--accent-text)";
+      document.body.appendChild(probe);
+      const expected = getComputedStyle(probe).color;
+      probe.remove();
+      return { pressed: btn?.getAttribute("aria-pressed"), actual: getComputedStyle(btn).color, expected };
+    });
+    assert.equal(pressed.pressed, "true");
+    assert.equal(pressed.actual, pressed.expected, `Pressed toggle color must match var(--accent-text) in ${theme}`);
+  }
+  await page.evaluate(() => { document.documentElement.dataset.theme = "lightWhite"; });
+
+  // 14. aexus:library-restored triggers resetAfterLibraryRestore
+  const restoreAudit = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    store.setState({ runningSessionIds: { "s-doc": "run-in-flight" }, draftBySession: { "s-doc": "unsaved draft" } });
+    window.dispatchEvent(new CustomEvent("aexus:library-restored"));
+    await new Promise(r => setTimeout(r, 100));
+    const after = store.getState();
+    return {
+      runningCount: Object.keys(after.runningSessionIds).length,
+      draftKeys: Object.keys(after.draftBySession).length,
+      sessionCount: after.sessions.length,
+    };
+  });
+  assert.equal(restoreAudit.runningCount, 0);
+  assert.equal(restoreAudit.draftKeys, 0);
+  assert.ok(restoreAudit.sessionCount >= 1);
 });

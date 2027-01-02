@@ -91,7 +91,7 @@ export const AI_QUICK_ACTIONS: readonly AiQuickActionSpec[] = [
     promptEn: "Review the documents and study sets in the current folder, suggest a clean hierarchy, and organize them.",
     requiredCapability: "studyset",
     workspaces: ["library"],
-    excludeLibrarySections: ["trash"],
+    excludeLibrarySections: ["trash", "review", "versions", "backup"],
   },
   {
     id: "batch-tag-classify",
@@ -101,7 +101,27 @@ export const AI_QUICK_ACTIONS: readonly AiQuickActionSpec[] = [
     promptEn: "Classify the selected or visible library items by topic and apply consistent tags in batch.",
     requiredCapability: "studyset",
     workspaces: ["library"],
-    excludeLibrarySections: ["trash"],
+    excludeLibrarySections: ["trash", "review", "versions", "backup"],
+  },
+  {
+    id: "inspect-review-decks",
+    labelZh: "盘点复习牌组",
+    labelEn: "Inspect review decks",
+    promptZh: "请盘点当前复习卡片组中的到期与薄弱牌组，总结易错知识点并规划今日复习顺序。",
+    promptEn: "Inspect my review flashcard decks for due and weak cards, summarize difficult topics, and plan today's review order.",
+    requiredCapability: "read",
+    workspaces: ["library"],
+    librarySections: ["review"],
+  },
+  {
+    id: "generate-deck-flashcards",
+    labelZh: "从学习集生成复习卡",
+    labelEn: "Generate deck cards",
+    promptZh: "请基于文库中的学习集与核心摘录，批量生成或补充高质量问答与填空复习卡到对应牌组。",
+    promptEn: "Generate or refresh high-value Q&A and cloze flashcards from my study sets into review decks.",
+    requiredCapability: "studyset",
+    workspaces: ["library"],
+    librarySections: ["review"],
   },
   {
     id: "search-library",
@@ -263,6 +283,12 @@ export function getHeroDescription(
         "Inspect trashed documents and study sets to restore important files or clean up unused items safely.",
       );
     }
+    if (context.librarySection === "review") {
+      return t(
+        "可盘点全部复习卡片组与到期队列、梳理薄弱知识点、从学习集批量生成复习卡并检索原文出处。",
+        "Inspect review flashcard decks and due queues, identify weak topics, generate cards from study sets, and search source materials.",
+      );
+    }
     return t(
       "可整理文库文件与文件夹、批量归类打标、全局检索出处、规划新建学习集并检查回收站。",
       "Organize library files and folders, batch-tag documents, search sources, create study sets, and inspect Trash.",
@@ -299,6 +325,9 @@ export function getComposerPlaceholder(
   if (context.workspace === "library") {
     if (context.librarySection === "trash") {
       return t("输入指令（如：检查回收站里有哪些可恢复的 PDF）…", "Give a command (e.g. list recoverable PDFs in Trash)…");
+    }
+    if (context.librarySection === "review") {
+      return t("输入复习卡组指令（如：盘点到期牌组并规划今日复习计划）…", "Ask about your review decks (e.g. prioritize due flashcards for today)…");
     }
     return t("输入文库整理指令（如：把当前文件夹按主题归类打标）…", "Ask AI to organize your library (e.g. group and tag this folder)…");
   }

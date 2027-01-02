@@ -354,9 +354,7 @@
   white-space: nowrap;
 }
 
-.ai-tool-status.is-running { color: var(--accent-text, #1D4ED8); }
-[data-theme="darkBlack"] .ai-tool-status.is-running { color: var(--accent-text, #8CC2FF); }
-[data-theme="softGray"] .ai-tool-status.is-running { color: var(--accent-text, #CCE3FF); }
+.ai-tool-status.is-running { color: var(--accent-text); }
 .ai-tool-status.is-success { color: var(--status-success); }
 .ai-tool-status.is-denied { color: var(--status-warning); }
 .ai-tool-status.is-error { color: var(--danger-text); }
@@ -523,15 +521,7 @@
 }
 
 .ai-msg-prose a {
-  color: var(--accent-text, #1D4ED8);
-}
-
-[data-theme="darkBlack"] .ai-msg-prose a {
-  color: var(--accent-text, #8CC2FF);
-}
-
-[data-theme="softGray"] .ai-msg-prose a {
-  color: var(--accent-text, #CCE3FF);
+  color: var(--accent-text);
 }
 
 .ai-msg-thinking {
@@ -580,18 +570,10 @@
   border-radius: 7px;
   font-size: 11.5px;
   font-weight: 550;
-  color: var(--accent-text, #1D4ED8);
+  color: var(--accent-text);
   background: var(--selection-fill);
   border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--divider));
   transition: background-color 110ms, border-color 110ms;
-}
-
-[data-theme="darkBlack"] .ai-deeplink-chip {
-  color: var(--accent-text, #8CC2FF);
-}
-
-[data-theme="softGray"] .ai-deeplink-chip {
-  color: var(--accent-text, #CCE3FF);
 }
 
 .ai-deeplink-chip:hover {

@@ -5,7 +5,7 @@ import { useAiAgentStore } from "../../store/useAiAgentStore";
 import { useText } from "../../store/i18n";
 import { hasOpenFloatingOverlay, isInsideFloatingOverlay } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
-import { formatSessionTimestamp } from "./aiDisplayFormat";
+import { formatSessionTimestamp, formatSessionTitle } from "./aiDisplayFormat";
 import type { AiSession } from "../../types/aiAgent";
 
 interface AiSessionPopoverProps {
@@ -78,33 +78,42 @@ export function AiSessionPopover({ onClose, onFocusComposer, restoreFocusTo }: A
     [engines],
   );
 
-  const { contextSessions, otherSessions } = useMemo(() => {
+  const { contextSessions, globalSessions, otherSessions } = useMemo(() => {
     const docId = liveContext.documentId;
     const studyId = liveContext.studySetId;
+    const hasScopedWorkspace = Boolean(studyId || docId);
     const matchesContext = (s: AiSession) =>
       (studyId && s.scopeKind === "study" && s.scopeId === studyId)
       || (docId && s.scopeKind === "document" && s.scopeId === docId);
 
     const ctx: AiSession[] = [];
+    const global: AiSession[] = [];
     const rest: AiSession[] = [];
     for (const s of sessions) {
-      if (matchesContext(s)) ctx.push(s);
-      else rest.push(s);
+      if (matchesContext(s)) {
+        ctx.push(s);
+      } else if (s.scopeKind === "global") {
+        if (!hasScopedWorkspace) ctx.push(s);
+        else global.push(s);
+      } else {
+        rest.push(s);
+      }
     }
-    return { contextSessions: ctx, otherSessions: rest };
+    return { contextSessions: ctx, globalSessions: global, otherSessions: rest };
   }, [sessions, liveContext.documentId, liveContext.studySetId]);
 
   const commitRename = async (session: AiSession) => {
     const trimmed = draftTitle.trim();
     setEditingId(null);
-    if (!trimmed || trimmed === session.title) return;
+    if (!trimmed || trimmed === session.title || trimmed === formatSessionTitle(session.title, t)) return;
     await updateSession(session.id, { title: trimmed });
   };
 
   const handleDelete = async (session: AiSession) => {
+    const displayTitle = formatSessionTitle(session.title, t);
     const ok = await confirmAction({
       title: t("删除对话", "Delete conversation"),
-      message: t(`确定要删除「${session.title}」及其全部消息记录吗？此操作无法撤销。`, `Delete "${session.title}" and all its messages? This cannot be undone.`),
+      message: t(`确定要删除「${displayTitle}」及其全部消息记录吗？此操作无法撤销。`, `Delete "${displayTitle}" and all its messages? This cannot be undone.`),
       okLabel: t("删除", "Delete"),
       cancelLabel: t("取消", "Cancel"),
       kind: "warning",
@@ -180,6 +189,7 @@ export function AiSessionPopover({ onClose, onFocusComposer, restoreFocusTo }: A
       );
     }
 
+    const displayTitle = formatSessionTitle(session.title, t);
     return (
       <div key={session.id} className={`ai-session-row${isActive ? " is-active" : ""}`}>
         <button
@@ -190,7 +200,7 @@ export function AiSessionPopover({ onClose, onFocusComposer, restoreFocusTo }: A
         >
           <MessageSquare size={13} className="ai-session-icon" aria-hidden="true" />
           <span className="ai-session-text">
-            <span className="ai-session-title">{session.title}</span>
+            <span className="ai-session-title">{displayTitle}</span>
             <span className="ai-session-meta">{metaItems.join(" · ")}</span>
           </span>
           {isRunning && <span className="ai-session-running-dot" aria-label={t("运行中", "Running")} />}
@@ -203,7 +213,7 @@ export function AiSessionPopover({ onClose, onFocusComposer, restoreFocusTo }: A
             aria-label={t("重命名", "Rename")}
             onClick={() => {
               setEditingId(session.id);
-              setDraftTitle(session.title);
+              setDraftTitle(displayTitle);
             }}
           >
             <Pencil size={12} />
@@ -245,21 +255,30 @@ export function AiSessionPopover({ onClose, onFocusComposer, restoreFocusTo }: A
       </div>
       <div className="ai-session-list">
         {contextSessions.length > 0 && (
-          <div className="ai-session-group">
+          <div className="ai-session-group" data-ai-session-group="context">
             <div className="ai-session-group-label">{t("当前上下文", "Current context")}</div>
             {contextSessions.map(renderRow)}
           </div>
         )}
-        <div className="ai-session-group">
-          <div className="ai-session-group-label">
-            {contextSessions.length > 0 ? t("全部会话", "All conversations") : t("会话记录", "Conversations")}
+        {globalSessions.length > 0 && (
+          <div className="ai-session-group" data-ai-session-group="global">
+            <div className="ai-session-group-label">{t("全局会话", "Global conversations")}</div>
+            {globalSessions.map(renderRow)}
           </div>
-          {otherSessions.length > 0
-            ? otherSessions.map(renderRow)
-            : contextSessions.length === 0 && (
-                <div className="ai-session-empty">{t("暂无历史会话", "No conversations yet")}</div>
-              )}
-        </div>
+        )}
+        {otherSessions.length > 0 && (
+          <div className="ai-session-group" data-ai-session-group="other">
+            <div className="ai-session-group-label">
+              {contextSessions.length > 0 || globalSessions.length > 0
+                ? t("其他会话", "Other conversations")
+                : t("会话记录", "Conversations")}
+            </div>
+            {otherSessions.map(renderRow)}
+          </div>
+        )}
+        {contextSessions.length === 0 && globalSessions.length === 0 && otherSessions.length === 0 && (
+          <div className="ai-session-empty">{t("暂无历史会话", "No conversations yet")}</div>
+        )}
       </div>
     </div>
   );
