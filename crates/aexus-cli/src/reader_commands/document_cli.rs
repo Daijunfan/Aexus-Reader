@@ -378,6 +378,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
         }
         DocAction::Info { id } => {
             let mut doc = document(db, &id, true)?;
+            super::ai_guard::check_document_allowed(&doc.id)?;
             super::ai_guard::sanitize_document(&mut doc);
             output.emit(&doc, || {
                 format!("{} ({}) · {} pages", doc.title, doc.id, doc.page_count)

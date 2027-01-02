@@ -33,6 +33,8 @@ pub struct AiEngineInfo {
     pub supports_streaming: bool,
     pub is_custom: bool,
     pub default_models: Vec<String>,
+    #[serde(rename = "customProfile", skip_serializing_if = "Option::is_none")]
+    pub custom_profile: Option<AiCustomEngineProfile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +226,7 @@ async fn probe_builtin(spec: &BuiltInEngineSpec) -> AiEngineInfo {
                     supports_streaming: true,
                     is_custom: false,
                     default_models: spec.default_models.iter().map(|s| (*s).to_owned()).collect(),
+                    custom_profile: None,
                 };
             }
             BinaryLookup::BrokenSymlink(path, reason) => {
@@ -247,6 +250,7 @@ async fn probe_builtin(spec: &BuiltInEngineSpec) -> AiEngineInfo {
             supports_streaming: true,
             is_custom: false,
             default_models: spec.default_models.iter().map(|s| (*s).to_owned()).collect(),
+            custom_profile: None,
         };
     }
     AiEngineInfo {
@@ -261,6 +265,7 @@ async fn probe_builtin(spec: &BuiltInEngineSpec) -> AiEngineInfo {
         supports_streaming: true,
         is_custom: false,
         default_models: spec.default_models.iter().map(|s| (*s).to_owned()).collect(),
+        custom_profile: None,
     }
 }
 
@@ -280,6 +285,7 @@ async fn probe_custom(profile: &AiCustomEngineProfile) -> AiEngineInfo {
                 supports_streaming: true,
                 is_custom: true,
                 default_models: Vec::new(),
+                custom_profile: Some(profile.clone()),
             }
         }
         BinaryLookup::BrokenSymlink(path, reason) => AiEngineInfo {
@@ -294,6 +300,7 @@ async fn probe_custom(profile: &AiCustomEngineProfile) -> AiEngineInfo {
             supports_streaming: true,
             is_custom: true,
             default_models: Vec::new(),
+            custom_profile: Some(profile.clone()),
         },
         BinaryLookup::Missing => AiEngineInfo {
             id: profile.id.clone(),
@@ -307,6 +314,7 @@ async fn probe_custom(profile: &AiCustomEngineProfile) -> AiEngineInfo {
             supports_streaming: true,
             is_custom: true,
             default_models: Vec::new(),
+            custom_profile: Some(profile.clone()),
         },
     }
 }
@@ -1133,5 +1141,33 @@ mod tests {
         assert_eq!(parse_version("--version\n"), None);
         assert_eq!(parse_version("收到指令: --version\n"), None);
         assert_eq!(parse_version(""), None);
+    }
+
+    #[tokio::test]
+    async fn probe_custom_engine_includes_custom_profile_and_builtin_omits_it() {
+        let mut env = HashMap::new();
+        env.insert("API_KEY".into(), "secret-token".into());
+        let profile = AiCustomEngineProfile {
+            id: "custom-demo".into(),
+            name: "My Custom CLI".into(),
+            command: "/nonexistent/custom-cli-binary".into(),
+            args: vec!["--flag".into(), "{{prompt}}".into()],
+            prompt_arg_mode: "stdin".into(),
+            env,
+        };
+        let custom_info = probe_custom(&profile).await;
+        assert_eq!(custom_info.custom_profile.as_ref(), Some(&profile));
+        let custom_json = serde_json::to_value(&custom_info).unwrap();
+        assert_eq!(custom_json["customProfile"]["args"][0], "--flag");
+        assert_eq!(custom_json["customProfile"]["promptArgMode"], "stdin");
+        assert_eq!(custom_json["customProfile"]["env"]["API_KEY"], "secret-token");
+
+        let builtin_info = probe_builtin(&BUILTIN_ENGINES[0]).await;
+        assert!(builtin_info.custom_profile.is_none());
+        let builtin_json = serde_json::to_value(&builtin_info).unwrap();
+        assert!(
+            builtin_json.get("customProfile").is_none(),
+            "builtin engine JSON must omit customProfile"
+        );
     }
 }

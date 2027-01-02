@@ -17,7 +17,7 @@ struct BrokerRequest {
     stdin: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BrokerResponse {
     exit_code: i32,
@@ -36,11 +36,18 @@ pub(super) fn run_broker_exec(raw_args: &[OsString]) -> i32 {
 }
 
 fn has_flag(args: &[String], flags: &[&str]) -> bool {
-    args.iter().any(|arg| {
-        flags
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if flags
             .iter()
             .any(|f| arg == f || arg.starts_with(&format!("{f}=")))
-    })
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_stdin_scan_value_flag(flag: &str) -> bool {
@@ -89,10 +96,14 @@ fn is_stdin_scan_value_flag(flag: &str) -> bool {
 }
 
 fn command_consumes_stdin(args: &[String]) -> bool {
-    if args.iter().any(|a| a == "--stdin") {
+    let flag_slice = match args.iter().position(|a| a == "--") {
+        Some(idx) => &args[..idx],
+        None => args,
+    };
+    if flag_slice.iter().any(|a| a == "--stdin") {
         return true;
     }
-    for pair in args.windows(2) {
+    for pair in flag_slice.windows(2) {
         if matches!(
             pair[0].as_str(),
             "--selections-file" | "--file" | "--text-file"
@@ -103,12 +114,18 @@ fn command_consumes_stdin(args: &[String]) -> bool {
     }
     let mut positional: Vec<&str> = Vec::new();
     let mut skip_next = false;
+    let mut after_double_dash = false;
     for arg in args {
+        if after_double_dash {
+            positional.push(arg.as_str());
+            continue;
+        }
         if skip_next {
             skip_next = false;
             continue;
         }
         if arg == "--" {
+            after_double_dash = true;
             continue;
         }
         if arg.starts_with('-') {
@@ -185,6 +202,57 @@ fn round_trip_broker<S: Read + Write>(
     serde_json::from_str(&line).map_err(|err| format!("invalid AI broker response: {err}"))
 }
 
+enum BrokerTransport {
+    #[cfg(unix)]
+    Unix(UnixStream),
+    Tcp(TcpStream),
+}
+
+fn connect_broker(unix_sock: Option<&str>, addr: Option<&str>) -> Result<BrokerTransport, String> {
+    #[cfg(unix)]
+    let unix_err = if let Some(path) = unix_sock {
+        match UnixStream::connect(path) {
+            Ok(stream) => {
+                let _ = stream.set_read_timeout(Some(BROKER_IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(BROKER_IO_TIMEOUT));
+                return Ok(BrokerTransport::Unix(stream));
+            }
+            Err(err) => Some(format!("cannot connect to AI broker socket {path}: {err}")),
+        }
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    let unix_err: Option<String> = {
+        let _ = unix_sock;
+        None
+    };
+
+    if let Some(addr) = addr {
+        let stream = TcpStream::connect(addr).map_err(|tcp_err| match unix_err {
+            Some(ref uerr) => format!("{uerr}; TCP fallback to {addr} failed: {tcp_err}"),
+            None => format!("cannot connect to AI broker at {addr}: {tcp_err}"),
+        })?;
+        let _ = stream.set_read_timeout(Some(BROKER_IO_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(BROKER_IO_TIMEOUT));
+        return Ok(BrokerTransport::Tcp(stream));
+    }
+
+    Err(unix_err.unwrap_or_else(|| "AI broker address is not configured".to_owned()))
+}
+
+fn send_broker_request(
+    unix_sock: Option<&str>,
+    addr: Option<&str>,
+    req: &BrokerRequest,
+) -> Result<BrokerResponse, String> {
+    match connect_broker(unix_sock, addr)? {
+        #[cfg(unix)]
+        BrokerTransport::Unix(mut stream) => round_trip_broker(&mut stream, req),
+        BrokerTransport::Tcp(mut stream) => round_trip_broker(&mut stream, req),
+    }
+}
+
 fn exec_inner(raw_args: &[OsString]) -> Result<i32, String> {
     let addr = std::env::var("AEXUS_AI_BROKER_ADDR")
         .ok()
@@ -233,44 +301,7 @@ fn exec_inner(raw_args: &[OsString]) -> Result<i32, String> {
         stdin: stdin_data,
     };
 
-    let resp = {
-        #[cfg(unix)]
-        let unix_attempt = unix_sock.as_deref().map(|path| {
-            let mut stream = UnixStream::connect(path)
-                .map_err(|err| format!("cannot connect to AI broker socket {path}: {err}"))?;
-            let _ = stream.set_read_timeout(Some(BROKER_IO_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(BROKER_IO_TIMEOUT));
-            round_trip_broker(&mut stream, &req)
-        });
-        #[cfg(not(unix))]
-        let unix_attempt: Option<Result<BrokerResponse, String>> = None;
-
-        match unix_attempt {
-            Some(Ok(resp)) => resp,
-            Some(Err(unix_err)) => {
-                if let Some(addr) = addr.as_deref() {
-                    let mut stream = TcpStream::connect(addr).map_err(|tcp_err| {
-                        format!("{unix_err}; TCP fallback to {addr} failed: {tcp_err}")
-                    })?;
-                    let _ = stream.set_read_timeout(Some(BROKER_IO_TIMEOUT));
-                    let _ = stream.set_write_timeout(Some(BROKER_IO_TIMEOUT));
-                    round_trip_broker(&mut stream, &req)?
-                } else {
-                    return Err(unix_err);
-                }
-            }
-            None => {
-                let addr = addr
-                    .as_deref()
-                    .ok_or_else(|| "AI broker address is not configured".to_owned())?;
-                let mut stream = TcpStream::connect(addr)
-                    .map_err(|err| format!("cannot connect to AI broker at {addr}: {err}"))?;
-                let _ = stream.set_read_timeout(Some(BROKER_IO_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(BROKER_IO_TIMEOUT));
-                round_trip_broker(&mut stream, &req)?
-            }
-        }
-    };
+    let resp = send_broker_request(unix_sock.as_deref(), addr.as_deref(), &req)?;
 
     if !resp.stdout.is_empty() {
         let _ = io::stdout().write_all(resp.stdout.as_bytes());
@@ -307,5 +338,95 @@ mod tests {
         assert!(command_consumes_stdin(&to_vec(&[
             "settings", "set", "theme", "--stdin"
         ])));
+        // Arguments after `--` must be treated strictly as positionals, never flags.
+        assert!(!command_consumes_stdin(&to_vec(&[
+            "library", "list", "--", "--stdin"
+        ])));
+        assert!(command_consumes_stdin(&to_vec(&[
+            "excerpt", "create", "--doc", "d1", "--", "--text"
+        ])));
+        assert!(!command_consumes_stdin(&to_vec(&[
+            "doc", "import", "--", "-dash-file.pdf"
+        ])));
+        assert!(!command_consumes_stdin(&to_vec(&[
+            "mindmap",
+            "comment-add",
+            "node-1",
+            "--",
+            "-leading-hyphen-comment"
+        ])));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_round_trip_error_never_falls_back_to_tcp_while_connect_error_does() {
+        use std::net::TcpListener;
+        use std::os::unix::net::UnixListener;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("broker.sock");
+        let unix_listener = UnixListener::bind(&sock_path).unwrap();
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp_addr = tcp_listener.local_addr().unwrap().to_string();
+        tcp_listener.set_nonblocking(true).unwrap();
+
+        let unix_thread = std::thread::spawn(move || {
+            let (mut stream, _) = unix_listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut req_line = String::new();
+            let _ = reader.read_line(&mut req_line);
+            // Simulate broker crash / disconnect after receiving a non-idempotent write request.
+            drop(stream);
+        });
+
+        let req = BrokerRequest {
+            token: "tok".into(),
+            args: vec!["excerpt".into(), "create".into()],
+            stdin: None,
+        };
+        let err = send_broker_request(
+            Some(sock_path.to_str().unwrap()),
+            Some(&tcp_addr),
+            &req,
+        )
+        .expect_err("closed unix round-trip must return error");
+        assert!(err.contains("closed connection"));
+        unix_thread.join().unwrap();
+        // TCP listener must NOT have received any fallback connection.
+        assert!(matches!(
+            tcp_listener.accept(),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock
+        ));
+
+        // Now test that an unreachable Unix socket DOES fall back to TCP.
+        let tcp_hits = Arc::new(AtomicUsize::new(0));
+        let tcp_hits_bg = Arc::clone(&tcp_hits);
+        tcp_listener.set_nonblocking(false).unwrap();
+        let tcp_thread = std::thread::spawn(move || {
+            let (mut stream, _) = tcp_listener.accept().unwrap();
+            tcp_hits_bg.fetch_add(1, Ordering::SeqCst);
+            let mut line = String::new();
+            {
+                let mut reader = BufReader::new(&mut stream);
+                let _ = reader.read_line(&mut line);
+            }
+            let _ = stream.write_all(b"{\"exitCode\":0,\"stdout\":\"ok\",\"stderr\":\"\"}\n");
+            let _ = stream.flush();
+        });
+        let missing_sock = dir.path().join("does-not-exist.sock");
+        let resp = send_broker_request(
+            Some(missing_sock.to_str().unwrap()),
+            Some(&tcp_addr),
+            &req,
+        )
+        .expect("connect error on unix socket must fall back to TCP");
+        assert_eq!(resp.exit_code, 0);
+        assert_eq!(resp.stdout, "ok");
+        tcp_thread.join().unwrap();
+        assert_eq!(tcp_hits.load(Ordering::SeqCst), 1);
     }
 }

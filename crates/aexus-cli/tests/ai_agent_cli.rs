@@ -1478,3 +1478,402 @@ fn round1_blitz_security_bypasses_receipts_and_cli_parity() {
         .status
         .success());
 }
+
+#[test]
+fn r3_scoped_guards_graph_annotations_legacy_updates_and_excerpt_cloze_reconciliation() {
+    let fx = setup_fixture();
+
+    // Seed a second document and a folder for Scoped document / folder guard checks.
+    let other_doc_path = fx._dir.path().join("other_doc.md");
+    std::fs::write(&other_doc_path, "# Other\n\nSecret doc.").unwrap();
+    let db = AexusDatabase::open(&fx.db_path).expect("open db");
+    let other_doc = AexusDocument::new(
+        "Secret Other Doc",
+        other_doc_path.to_string_lossy().as_ref(),
+        DocumentFormat::Markdown,
+        1,
+        32,
+    );
+    db.upsert_document(&other_doc).expect("upsert other doc");
+    let folder = aexus_core::models::CategoryFolder::new("Protected Folder", None);
+    db.upsert_folder(&folder).expect("upsert folder");
+    drop(db);
+
+    // Create allowed-page excerpt (page 0 -> 1-based page 1) and restricted-page excerpt (page 3 -> 1-based page 4)
+    let ex_allowed_out = run_cli(
+        &fx.db_path,
+        &[
+            "excerpt",
+            "create",
+            "--studyset",
+            &fx.study_id,
+            "--doc",
+            &fx.doc_id,
+            "--page",
+            "0",
+            "--text",
+            "Allowed alpha beta",
+            "--cloze",
+            "alpha",
+            "--add-to-map=true",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(ex_allowed_out.status.success(), "{}", String::from_utf8_lossy(&ex_allowed_out.stderr));
+    let ex_allowed: Value = serde_json::from_slice(&ex_allowed_out.stdout).unwrap();
+    let ex_allowed_id = ex_allowed["id"].as_str().unwrap().to_owned();
+    let allowed_node_id = ex_allowed["linkedNodeID"].as_str().unwrap().to_owned();
+
+    let ex_secret_out = run_cli(
+        &fx.db_path,
+        &[
+            "excerpt",
+            "create",
+            "--studyset",
+            &fx.study_id,
+            "--doc",
+            &fx.doc_id,
+            "--page",
+            "3",
+            "--text",
+            "Restricted secret text",
+            "--add-to-map=true",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(ex_secret_out.status.success(), "{}", String::from_utf8_lossy(&ex_secret_out.stderr));
+    let ex_secret: Value = serde_json::from_slice(&ex_secret_out.stdout).unwrap();
+    let secret_node_id = ex_secret["linkedNodeID"].as_str().unwrap().to_owned();
+
+    // 1. excerpt update --text clears/recomputes stale UTF-16 cloze_spans.
+    let upd_shift = run_cli(
+        &fx.db_path,
+        &[
+            "excerpt",
+            "update",
+            &ex_allowed_id,
+            "--text",
+            "Prefix: Allowed alpha beta",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(upd_shift.status.success(), "{}", String::from_utf8_lossy(&upd_shift.stderr));
+    let upd_shift_val: Value = serde_json::from_slice(&upd_shift.stdout).unwrap();
+    assert_eq!(upd_shift_val["clozeSpans"][0]["location"], 16);
+    assert_eq!(upd_shift_val["clozeSpans"][0]["length"], 5);
+
+    let upd_clear = run_cli(
+        &fx.db_path,
+        &[
+            "excerpt",
+            "update",
+            &ex_allowed_id,
+            "--text",
+            "Completely rewritten body",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(upd_clear.status.success(), "{}", String::from_utf8_lossy(&upd_clear.stderr));
+    let upd_clear_val: Value = serde_json::from_slice(&upd_clear.stdout).unwrap();
+    assert_eq!(upd_clear_val["clozeSpans"].as_array().unwrap().len(), 0);
+
+    // 2. Create frames & links: one on allowed node, one touching restricted node.
+    let fr_allowed = run_cli(
+        &fx.db_path,
+        &[
+            "frame",
+            "--studyset",
+            &fx.study_id,
+            "create",
+            "--title",
+            "Public Frame",
+            "--nodes",
+            &allowed_node_id,
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(fr_allowed.status.success());
+    let fr_secret = run_cli(
+        &fx.db_path,
+        &[
+            "frame",
+            "--studyset",
+            &fx.study_id,
+            "create",
+            "--title",
+            "Secret Frame",
+            "--nodes",
+            &secret_node_id,
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(fr_secret.status.success());
+    let fr_secret_id = serde_json::from_slice::<Value>(&fr_secret.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let lk_secret = run_cli(
+        &fx.db_path,
+        &[
+            "link",
+            "--studyset",
+            &fx.study_id,
+            "create",
+            "--from",
+            &allowed_node_id,
+            "--to",
+            &secret_node_id,
+            "--label",
+            "Secret Link",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(lk_secret.status.success());
+    let lk_secret_id = serde_json::from_slice::<Value>(&lk_secret.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 3. Seed an untagged XMind boundary & relationship directly in the workbook and ensure `update` succeeds (no QueryReturnedNoRows).
+    let db = AexusDatabase::open(&fx.db_path).expect("open db");
+    let (rev, mut wb) = db.load_or_create_workbook(&fx.study_id).unwrap();
+    let untagged_b = aexus_mind::Boundary::new(vec![allowed_node_id.clone()], "Raw XMind Frame");
+    let untagged_b_id = untagged_b.id.clone();
+    wb.sheets[0].boundaries.push(untagged_b);
+    let untagged_r = aexus_mind::Relationship::new(&wb.sheets[0].root.id, &allowed_node_id, "Raw Link");
+    let untagged_r_id = untagged_r.id.clone();
+    wb.sheets[0].relationships.push(untagged_r);
+    db.save_study_workbook(&fx.study_id, &wb, Some(rev)).unwrap();
+    drop(db);
+
+    let upd_untagged_frame = run_cli(
+        &fx.db_path,
+        &[
+            "frame",
+            "--studyset",
+            &fx.study_id,
+            "update",
+            &untagged_b_id,
+            "--title",
+            "Renamed XMind Frame",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(
+        upd_untagged_frame.status.success(),
+        "updating untagged XMind boundary must not fail with QueryReturnedNoRows: {}",
+        String::from_utf8_lossy(&upd_untagged_frame.stderr)
+    );
+    let upd_untagged_link = run_cli(
+        &fx.db_path,
+        &[
+            "link",
+            "--studyset",
+            &fx.study_id,
+            "update",
+            &untagged_r_id,
+            "--label",
+            "Renamed Raw Link",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(
+        upd_untagged_link.status.success(),
+        "updating untagged XMind relationship must not fail with QueryReturnedNoRows: {}",
+        String::from_utf8_lossy(&upd_untagged_link.stderr)
+    );
+
+    // 4. Scoped AllowOnly (doc_id, pages 1-2):
+    let scoped = AiPermissionPolicy {
+        preset: AiPermissionPreset::Scoped,
+        page_scope: AiPageScope {
+            mode: AiPageScopeMode::AllowOnly,
+            ranges: "1-2".into(),
+            document_id: Some(fx.doc_id.clone()),
+        },
+        capabilities: AiCapabilities::all(),
+    };
+    let scoped_json = serde_json::to_string(&scoped).unwrap();
+    let scoped_env = [("AEXUS_AI_POLICY", scoped_json.as_str())];
+
+    // frame list & link list must NEVER leak Secret Frame / Secret Link
+    let fl = run_cli(
+        &fx.db_path,
+        &["frame", "--studyset", &fx.study_id, "list", "--json"],
+        &scoped_env,
+        None,
+    );
+    assert!(fl.status.success(), "{}", String::from_utf8_lossy(&fl.stderr));
+    let fl_text = String::from_utf8_lossy(&fl.stdout);
+    assert!(fl_text.contains("Public Frame"));
+    assert!(!fl_text.contains("Secret Frame"));
+
+    let ll = run_cli(
+        &fx.db_path,
+        &["link", "--studyset", &fx.study_id, "list", "--json"],
+        &scoped_env,
+        None,
+    );
+    assert!(ll.status.success(), "{}", String::from_utf8_lossy(&ll.stderr));
+    let ll_text = String::from_utf8_lossy(&ll.stdout);
+    assert!(!ll_text.contains("Secret Link"));
+
+    // frame/link create/update/delete touching restricted topic must return exit code 3 (POLICY_DENIED)
+    for denied in [
+        vec!["frame", "--studyset", &fx.study_id, "create", "--title", "Bad", "--nodes", &secret_node_id],
+        vec!["frame", "--studyset", &fx.study_id, "update", &fr_secret_id, "--title", "Hacked"],
+        vec!["frame", "--studyset", &fx.study_id, "delete", &fr_secret_id],
+        vec!["link", "--studyset", &fx.study_id, "create", "--from", &allowed_node_id, "--to", &secret_node_id],
+        vec!["link", "--studyset", &fx.study_id, "update", &lk_secret_id, "--label", "Hacked"],
+        vec!["link", "--studyset", &fx.study_id, "delete", &lk_secret_id],
+        vec!["doc", "info", &other_doc.id],
+        vec!["study", "delete", &fx.study_id],
+        vec!["study", "detach-doc", &fx.study_id, "--doc", &fx.doc_id],
+        vec!["folder", "delete", &folder.id],
+        vec!["review", "create", "--studyset", &fx.study_id, "--front-title", "Manual"],
+        vec![
+            "excerpt",
+            "create",
+            "--studyset",
+            &fx.study_id,
+            "--doc",
+            &fx.doc_id,
+            "--page",
+            "0",
+            "--text",
+            "Sneaky child",
+            "--parent",
+            &secret_node_id,
+        ],
+    ] {
+        let out = run_cli(&fx.db_path, &denied, &scoped_env, None);
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "expected POLICY_DENIED (3) for {denied:?}, got {:?}, stderr={}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // excerpt attach --parent pointing to restricted node must also be POLICY_DENIED
+    let unattached = run_cli(
+        &fx.db_path,
+        &[
+            "excerpt",
+            "create",
+            "--studyset",
+            &fx.study_id,
+            "--doc",
+            &fx.doc_id,
+            "--page",
+            "0",
+            "--text",
+            "Unattached allowed",
+            "--add-to-map=false",
+            "--json",
+        ],
+        &scoped_env,
+        None,
+    );
+    assert!(unattached.status.success(), "{}", String::from_utf8_lossy(&unattached.stderr));
+    let unattached_id = serde_json::from_slice::<Value>(&unattached.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let attach_secret = run_cli(
+        &fx.db_path,
+        &["excerpt", "attach", &unattached_id, "--parent", &secret_node_id],
+        &scoped_env,
+        None,
+    );
+    assert_eq!(attach_secret.status.code(), Some(3));
+
+    // excerpt: true, mindmap: false denies excerpt attach & --add-to-map=true
+    let excerpt_only = AiPermissionPolicy {
+        preset: AiPermissionPreset::Custom,
+        page_scope: AiPageScope::default(),
+        capabilities: AiCapabilities {
+            read: true,
+            excerpt: true,
+            outline: false,
+            mindmap: false,
+            studyset: false,
+        },
+    };
+    let ex_only_json = serde_json::to_string(&excerpt_only).unwrap();
+    let ex_only_env = [("AEXUS_AI_POLICY", ex_only_json.as_str())];
+    assert_eq!(
+        run_cli(&fx.db_path, &["excerpt", "attach", &unattached_id], &ex_only_env, None)
+            .status
+            .code(),
+        Some(3)
+    );
+    assert_eq!(
+        run_cli(
+            &fx.db_path,
+            &[
+                "excerpt",
+                "create",
+                "--studyset",
+                &fx.study_id,
+                "--doc",
+                &fx.doc_id,
+                "--page",
+                "0",
+                "--text",
+                "No map cap",
+                "--add-to-map=true",
+            ],
+            &ex_only_env,
+            None,
+        )
+        .status
+        .code(),
+        Some(3)
+    );
+    // Plain excerpt create without --add-to-map succeeds and does NOT create a linked mindmap node
+    let plain_ex = run_cli(
+        &fx.db_path,
+        &[
+            "excerpt",
+            "create",
+            "--studyset",
+            &fx.study_id,
+            "--doc",
+            &fx.doc_id,
+            "--page",
+            "0",
+            "--text",
+            "Excerpt only no map node",
+            "--json",
+        ],
+        &ex_only_env,
+        None,
+    );
+    assert!(plain_ex.status.success(), "{}", String::from_utf8_lossy(&plain_ex.stderr));
+    let plain_val: Value = serde_json::from_slice(&plain_ex.stdout).unwrap();
+    assert!(
+        plain_val.get("linkedNodeID").is_none() || plain_val["linkedNodeID"].is_null(),
+        "mindmap:false must not auto-attach excerpt to mind map"
+    );
+}

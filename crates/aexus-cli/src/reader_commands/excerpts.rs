@@ -37,9 +37,18 @@ fn capture_selection(
         return Ok(fallback);
     }
     let (_, book) = db.load_or_create_workbook(study_id)?;
+    let caps = if ai_guard::is_page_restricted() {
+        Some(db.with_conn(|c| excerpt_merge::all_captures(c, study_id))?)
+    } else {
+        None
+    };
     for id in candidates.iter().flatten().filter(|id| !id.trim().is_empty()) {
         if let Some((sheet_index, id)) = excerpt_merge::locate(&book, id, false)? {
-            if sheet.is_none_or(|index| index == sheet_index) {
+            let allowed = !ai_guard::is_page_restricted()
+                || book.sheets[sheet_index]
+                    .find(&id)
+                    .is_some_and(|t| ai_guard::topic_allowed(t, caps.as_ref()));
+            if sheet.is_none_or(|index| index == sheet_index) && allowed {
                 return Ok(MindSelection { sheet_index, topic_id: Some(id) });
             }
         }
@@ -47,26 +56,108 @@ fn capture_selection(
     Ok(fallback)
 }
 
+fn check_parent_topic_allowed(
+    db: &AexusDatabase,
+    study_id: &str,
+    sheet_index: usize,
+    parent_id: &str,
+) -> Result<()> {
+    if !ai_guard::is_page_restricted() {
+        return Ok(());
+    }
+    let (_, book) = db.load_or_create_workbook(study_id)?;
+    let topic = book
+        .sheets
+        .get(sheet_index)
+        .and_then(|s| s.find(parent_id))
+        .or_else(|| {
+            excerpt_merge::locate(&book, parent_id, false)
+                .ok()
+                .flatten()
+                .and_then(|(si, tid)| book.sheets.get(si).and_then(|s| s.find(&tid)))
+        });
+    if let Some(topic) = topic {
+        let caps = db.with_conn(|c| excerpt_merge::all_captures(c, study_id))?;
+        ai_guard::check_topic_allowed(topic, Some(&caps))?;
+    }
+    Ok(())
+}
+
+fn reconcile_cloze_spans_for_updated_text(
+    old_text: &str,
+    new_text: &str,
+    spans: Vec<ClozeSpan>,
+) -> Vec<ClozeSpan> {
+    if spans.is_empty() || old_text == new_text {
+        return spans;
+    }
+    if aexus_review::cloze::has_cloze_markup(new_text) {
+        return Vec::new();
+    }
+    let mut ordered = spans;
+    ordered.sort_by_key(|s| (s.location, s.length));
+    let mut updated = Vec::with_capacity(ordered.len());
+    let mut search_from = 0usize;
+    for mut span in ordered {
+        if span.answer_text.is_empty() || search_from >= new_text.len() {
+            continue;
+        }
+        let Some(rel) = new_text[search_from..].find(span.answer_text.as_str()) else {
+            continue;
+        };
+        let abs_start = search_from + rel;
+        let abs_end = abs_start + span.answer_text.len();
+        let Ok(location) = i32::try_from(new_text[..abs_start].encode_utf16().count()) else {
+            continue;
+        };
+        let Ok(length) = i32::try_from(span.answer_text.encode_utf16().count()) else {
+            continue;
+        };
+        span.location = location;
+        span.length = length;
+        search_from = abs_end;
+        updated.push(span);
+    }
+    updated
+}
+
 /// Only an explicit --parent has legacy Child semantics.
 pub(super) fn capture(
     db: &AexusDatabase, study: Option<&StudySet>, excerpt: Excerpt, add: Option<bool>,
     sheet: Option<usize>, parent: Option<&str>, offline: bool,
 ) -> Result<Excerpt> {
+    if add == Some(true) || parent.is_some() {
+        ai_guard::check_capability(
+            aexus_core::ai_policy::AiCapability::Mindmap,
+            "excerpt create --add-to-map/--parent",
+        )?;
+    }
     let Some(study) = study else {
         return db.capture_excerpt(excerpt, add, sheet.unwrap_or_default(), parent);
     };
-    let saved = if parent.is_none() && add.unwrap_or(study.auto_add_to_mind_map) {
+    if let Some(parent_id) = parent {
+        check_parent_topic_allowed(db, &study.id, sheet.unwrap_or_default(), parent_id)?;
+    }
+    let effective_add = if add.is_none()
+        && parent.is_none()
+        && !ai_guard::allows_capability(aexus_core::ai_policy::AiCapability::Mindmap)
+    {
+        Some(false)
+    } else {
+        add
+    };
+    let saved = if parent.is_none() && effective_add.unwrap_or(study.auto_add_to_mind_map) {
         let mode = ExcerptInsertionMode::from_preference(
             PreferenceCatalog::get(db, "excerpt.default-insertion-mode")?,
         );
         let selection = capture_selection(db, &study.id, mode, sheet, offline)?;
-        db.capture_excerpt_with_mode(excerpt, add, ExcerptPlacement {
+        db.capture_excerpt_with_mode(excerpt, effective_add, ExcerptPlacement {
             sheet_index: selection.sheet_index,
             target_id: selection.topic_id.as_deref(),
             mode: Some(mode),
         })
     } else {
-        db.capture_excerpt(excerpt, add, sheet.unwrap_or_default(), parent)
+        db.capture_excerpt(excerpt, effective_add, sheet.unwrap_or_default(), parent)
     }?;
     // The write is committed. Never report it as failed if the editor closed or changed study.
     let _ = study_workspace::optional_live(
@@ -393,7 +484,13 @@ pub(super) fn run(
             ai_guard::check_page(&old.document_id, old.page_index)?;
             let mut ex = old.clone();
             if let Some(new_text) = text {
-                ex.text = nonempty(&new_text, "excerpt text")?.to_owned();
+                let next_text = nonempty(&new_text, "excerpt text")?.to_owned();
+                ex.cloze_spans = reconcile_cloze_spans_for_updated_text(
+                    &old.text,
+                    &next_text,
+                    ex.cloze_spans,
+                );
+                ex.text = next_text;
             }
             if let Some(c) = color {
                 ex.color_index = c;
@@ -429,6 +526,10 @@ pub(super) fn run(
             parent,
             mode,
         } => {
+            ai_guard::check_capability(
+                aexus_core::ai_policy::AiCapability::Mindmap,
+                "excerpt attach",
+            )?;
             let ex = excerpt(db, &id)?;
             ai_guard::check_page(&ex.document_id, ex.page_index)?;
             anyhow::ensure!(
@@ -438,6 +539,13 @@ pub(super) fn run(
             let (sheet_index, target_id) = if let Some(raw_parent) = parent.as_deref() {
                 let (_, book) = db.load_or_create_workbook(&ex.study_set_id)?;
                 let (si, tid) = resolve_topic(&book, raw_parent)?;
+                if ai_guard::is_page_restricted() {
+                    let topic = book.sheets[si]
+                        .find(&tid)
+                        .ok_or_else(|| anyhow!("parent topic disappeared"))?;
+                    let caps = db.with_conn(|c| excerpt_merge::all_captures(c, &ex.study_set_id))?;
+                    ai_guard::check_topic_allowed(topic, Some(&caps))?;
+                }
                 (si, Some(tid))
             } else {
                 (sheet, None)
@@ -480,4 +588,39 @@ pub(super) fn run(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_span(answer: &str, location: i32) -> ClozeSpan {
+        ClozeSpan {
+            id: "span-1".into(),
+            cloze_index: 1,
+            location,
+            length: i32::try_from(answer.encode_utf16().count()).unwrap(),
+            answer_text: answer.into(),
+            hint: Some("hint".into()),
+        }
+    }
+
+    #[test]
+    fn reconcile_cloze_spans_recomputes_utf16_offsets_and_drops_stale_spans() {
+        let old = "The quick brown fox";
+        let shifted = "🔥 Note: The quick brown fox";
+        let spans = vec![sample_span("brown", 10)];
+        let updated = reconcile_cloze_spans_for_updated_text(old, shifted, spans.clone());
+        assert_eq!(updated.len(), 1);
+        // "🔥" is 2 UTF-16 code units + " Note: The quick " (17) = 19
+        assert_eq!(updated[0].location, 19);
+        assert_eq!(updated[0].length, 5);
+
+        let cleared = reconcile_cloze_spans_for_updated_text(old, "Totally new sentence", spans.clone());
+        assert!(cleared.is_empty());
+
+        let inline_cleared =
+            reconcile_cloze_spans_for_updated_text(old, "The quick {{c1::brown}} fox", spans);
+        assert!(inline_cleared.is_empty());
+    }
 }

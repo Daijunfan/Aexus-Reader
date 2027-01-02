@@ -1387,7 +1387,7 @@ pub(crate) fn infer_data_changed(args: &[String], stdout: &str) -> Option<AiData
         .or_else(|| find_flag_value(args, &["--doc", "--document", "-d"]))
         .or_else(|| {
             if doc_positional_fallback {
-                cmd.positional.get(2).map(|s| (*s).to_owned())
+                positional_uuid(&cmd, 2)
             } else {
                 None
             }
@@ -1437,7 +1437,7 @@ pub(crate) fn extract_deep_links(args: &[String], stdout: &str) -> Vec<AiDeepLin
             if let Some(doc_id) = v["documentID"]
                 .as_str()
                 .map(str::to_owned)
-                .or_else(|| cmd.positional.get(2).map(|s| (*s).to_owned()))
+                .or_else(|| positional_uuid(&cmd, 2))
             {
                 links.push(AiDeepLink {
                     kind: "toc".into(),
@@ -1558,6 +1558,14 @@ pub(crate) fn extract_deep_links(args: &[String], stdout: &str) -> Vec<AiDeepLin
         _ => {}
     }
     links
+}
+
+fn positional_uuid(cmd: &ParsedAexusCommand<'_>, idx: usize) -> Option<String> {
+    cmd.positional
+        .get(idx)
+        .copied()
+        .filter(|raw| uuid::Uuid::parse_str(raw).is_ok())
+        .map(str::to_owned)
 }
 
 fn find_flag_value(args: &[String], flags: &[&str]) -> Option<String> {
@@ -1815,14 +1823,43 @@ mod tests {
         .unwrap();
         assert_eq!(ann_rm_no_doc.document_id, None);
 
-        // doc toc-add returns bare array, must fall back to positional[2]
-        let toc_add = infer_data_changed(
-            &to_vec(&["docs", "toc-add", "doc-99", "--title", "Ch1", "--page", "0"]),
+        // doc toc-add returns bare array: positional fallback accepts standard UUIDs only
+        let valid_uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let toc_add_uuid = infer_data_changed(
+            &to_vec(&["docs", "toc-add", valid_uuid, "--title", "Ch1", "--page", "0"]),
             "[]",
         )
         .unwrap();
-        assert_eq!(toc_add.domains, vec!["toc"]);
-        assert_eq!(toc_add.document_id.as_deref(), Some("doc-99"));
+        assert_eq!(toc_add_uuid.domains, vec!["toc"]);
+        assert_eq!(toc_add_uuid.document_id.as_deref(), Some(valid_uuid));
+
+        // Book titles or short prefixes must NEVER leak into documentId or deep links
+        let toc_add_title = infer_data_changed(
+            &to_vec(&["docs", "toc-add", "Attention Is All You Need", "--title", "Ch1", "--page", "0"]),
+            "[]",
+        )
+        .unwrap();
+        assert_eq!(toc_add_title.domains, vec!["toc"]);
+        assert_eq!(toc_add_title.document_id, None);
+
+        let toc_add_prefix = infer_data_changed(
+            &to_vec(&["docs", "toc-add", "550e8400", "--title", "Ch1", "--page", "0"]),
+            "[]",
+        )
+        .unwrap();
+        assert_eq!(toc_add_prefix.document_id, None);
+
+        assert!(extract_deep_links(
+            &to_vec(&["doc", "toc-add", "Attention Is All You Need", "--title", "Ch1", "--page", "0"]),
+            "[]",
+        )
+        .is_empty());
+        let uuid_links = extract_deep_links(
+            &to_vec(&["doc", "toc-add", valid_uuid, "--title", "Ch1", "--page", "0"]),
+            "[]",
+        );
+        assert_eq!(uuid_links.len(), 1);
+        assert_eq!(uuid_links[0].document_id.as_deref(), Some(valid_uuid));
 
         // doc import, top-level import, category, settings, undo/redo, review aliases
         assert_eq!(
