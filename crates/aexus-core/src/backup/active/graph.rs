@@ -18,6 +18,8 @@ fn table_kind(t: &str) -> &str {
         "cross_links" => "link",
         "flashcards" => "card",
         "review_logs" => "log",
+        "ai_sessions" => "ai_session",
+        "ai_messages" => "ai_message",
         _ => "",
     }
 }
@@ -38,12 +40,15 @@ fn record_kind(k: &str) -> Option<&'static str> {
 fn entity_field(k: &str) -> Option<&'static str> {
     Some(match k {
         "documentID" | "documentId" | "aexusDocumentID" | "aexus.margin.documentID" | "documentIDs" | "activeDocumentID"
-        | "sourceDocumentID" | "notebookDocumentID" | "sourceDocumentId" => "doc",
+        | "sourceDocumentID" | "notebookDocumentID" | "sourceDocumentId"
+        | "selectionDocumentId" | "selectionDocumentID" => "doc",
         "studySetID" | "studySetId" => "study",
         "folderID" | "folderId" => "folder",
         "excerptID"
         | "aexusExcerptID"
         | "excerptId"
+        | "activeExcerptId"
+        | "activeExcerptID"
         | "sourceExcerptID"
         | "mergedExcerptIDs"
         | "excerptIDs"
@@ -51,7 +56,10 @@ fn entity_field(k: &str) -> Option<&'static str> {
         | "aexus.margin.excerptIDs"
         | "aexus.margin.seenCaptures" => "excerpt",
         "nodeID"
+        | "nodeId"
         | "nodeIDs"
+        | "selectedNodeIds"
+        | "selectedNodeIDs"
         | "sourceNodeID"
         | "targetNodeID"
         | "linkedNodeID"
@@ -265,11 +273,16 @@ impl Copies {
         let doc = get("document_id");
         let entity = get("entity_kind");
         let marked = get("table_name");
+        let scope_kind = get("scope_kind");
         let old_key = get("key");
         let kind = table_kind(t);
         for (key, cell) in fields.iter().zip(values) {
-            let Value::Text(s) = cell else { continue };
             let col = key.as_str();
+            if t == "ai_sessions" && col == "native_session_id" {
+                *cell = Value::Null;
+                continue;
+            }
+            let Value::Text(s) = cell else { continue };
             let idkind = match col {
                 "id" => kind,
                 "parent_id" if t == "folders" => "folder",
@@ -277,6 +290,12 @@ impl Copies {
                 "folder_id" => "folder",
                 "document_id" | "source_doc" | "destination_doc" => "doc",
                 "study_set_id" => "study",
+                "session_id" if t == "ai_messages" => "ai_session",
+                "scope_id" if t == "ai_sessions" => match scope_kind.as_str() {
+                    "document" => "doc",
+                    "study" => "study",
+                    _ => "",
+                },
                 "excerpt_id" | "group_id" => "excerpt",
                 "linked_node_id" | "original_node_id" | "source_node_id" | "target_node_id" => {
                     "node"
@@ -313,13 +332,27 @@ impl Copies {
                 }
             } else if matches!(
                 col,
-                "payload_json" | "before_json" | "after_json" | "filters_json"
+                "payload_json"
+                    | "before_json"
+                    | "after_json"
+                    | "filters_json"
+                    | "permission_json"
+                    | "deep_links_json"
+                    | "context_json"
             ) {
+                if s.trim().is_empty() {
+                    continue;
+                }
                 let mut v: Json = serde_json::from_str(s)?;
                 let root_kind = if col == "filters_json" {
                     "filter"
                 } else if t == "review_undo" {
                     "card"
+                } else if matches!(
+                    col,
+                    "permission_json" | "deep_links_json" | "context_json"
+                ) {
+                    ""
                 } else {
                     kind
                 };

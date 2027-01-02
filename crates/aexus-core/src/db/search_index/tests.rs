@@ -30,9 +30,61 @@ fn cjk_prefix_ranks_before_literal_and_duplicate_rows_do_not_starve_results() ->
         assert!(hits[0].score > 0.0 && hits[0].snippet.contains('【'));
         assert_eq!(hits[1].score, 0.5);
         assert_eq!(search(conn, "精读", 1)?[0].entity_id, "z");
-        assert_eq!(search(conn, "精读 OR missing", 8)?.len(), 1);
-        assert!(search(conn, "\"精读\"", 8)?.is_empty());
+        assert_eq!(search(conn, "精读 OR missing", 8)?.len(), 3);
+        assert_eq!(search(conn, "\"精读\"", 8)?.len(), 3);
         assert!(search(conn, "%_", 8)?.is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn per_atom_cjk_uppercase_boolean_symbol_and_study_metadata_search() -> Result<()> {
+    use crate::models::{AexusDocument, DocumentFormat, StudySet};
+
+    let db = AexusDatabase::open_in_memory()?;
+    let doc = AexusDocument::new("PDF Guide", "guide.pdf", DocumentFormat::Pdf, 1, 0);
+    db.upsert_document(&doc)?;
+    let mut study = StudySet::new("系统架构学习集", vec![doc.id.clone()]);
+    study.tags = vec!["算法专题".into()];
+    db.upsert_study_set(&study)?;
+
+    db.with_conn(|conn| {
+        add_hit(conn, "documentPage", "p1", "", &doc.id, "高效PDF全文批注与FSRS间隔记忆")?;
+        add_hit(conn, "documentPage", "p2", "", &doc.id, "现代 AI 系统架构设计与遗忘曲线")?;
+        add_hit(conn, "documentPage", "p3", "", &doc.id, "Modern C++ 内存模型详解")?;
+        add_hit(conn, "documentPage", "p4", "", &doc.id, "Option C 内存模型")?;
+
+        let pdf_hits = search(conn, "PDF 批注", 10)?;
+        assert_eq!(pdf_hits.iter().map(|h| h.entity_id.as_str()).collect::<Vec<_>>(), ["p1"]);
+
+        let fsrs_hits = search(conn, "FSRS 记忆", 10)?;
+        assert_eq!(fsrs_hits.iter().map(|h| h.entity_id.as_str()).collect::<Vec<_>>(), ["p1"]);
+
+        let ai_hits = search(conn, "AI 架构", 10)?;
+        assert_eq!(ai_hits.iter().map(|h| h.entity_id.as_str()).collect::<Vec<_>>(), ["p2"]);
+
+        let or_hits = search(conn, "记忆 OR 遗忘", 10)?;
+        let mut or_ids: Vec<_> = or_hits.iter().map(|h| h.entity_id.as_str()).collect();
+        or_ids.sort_unstable();
+        assert_eq!(or_ids, ["p1", "p2"]);
+
+        let not_hits = search(conn, "记忆 NOT 遗忘", 10)?;
+        assert_eq!(not_hits.iter().map(|h| h.entity_id.as_str()).collect::<Vec<_>>(), ["p1"]);
+
+        let cpp_hits = search(conn, "C++", 10)?;
+        assert_eq!(cpp_hits.iter().map(|h| h.entity_id.as_str()).collect::<Vec<_>>(), ["p3"]);
+
+        let cpp_cjk = search(conn, "C++ 内存", 10)?;
+        assert_eq!(cpp_cjk.iter().map(|h| h.entity_id.as_str()).collect::<Vec<_>>(), ["p3"]);
+
+        // Study set title/tag metadata fallback when not yet in FTS.
+        let study_hits = search(conn, "算法专题", 10)?;
+        assert_eq!(study_hits.len(), 1);
+        assert_eq!(study_hits[0].study_set_id.as_deref(), Some(study.id.as_str()));
+
+        // Malformed queries degrade cleanly instead of returning errors.
+        assert_eq!(search(conn, "\"PDF 批注", 10)?.len(), 1);
+        assert_eq!(search(conn, "(AI 架构", 10)?.len(), 1);
         Ok(())
     })
 }

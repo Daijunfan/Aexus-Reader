@@ -50,7 +50,7 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
         .text("export.opkg", label("导出开放学习包 (.opkg)…", "Open Study Package (.opkg)…"))
         .build()?;
 
-    let file_submenu = SubmenuBuilder::new(app, label("文件", "File"))
+    let file_submenu_builder = SubmenuBuilder::new(app, label("文件", "File"))
         .text("file.new_study", label("新建脑图笔记本…", "New Study Set…"))
         .text("file.new_folder", label("新建文件夹…", "New Folder…"))
         .text("file.open_mindmap", label("打开独立脑图…", "Open Mind Map…"))
@@ -62,8 +62,10 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
         .item(&export_submenu)
         .text("file.export_document_pdf", label("导出文档批注 PDF…", "Export Annotated Document PDF…"))
         .separator()
-        .close_window()
-        .build()?;
+        .close_window();
+    #[cfg(target_os = "windows")]
+    let file_submenu_builder = file_submenu_builder.text("app.quit", label("退出", "Exit"));
+    let file_submenu = file_submenu_builder.build()?;
 
     let select_all = MenuItemBuilder::with_id(
         "edit.select_all",
@@ -93,6 +95,7 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
 
     #[cfg(target_os = "windows")]
     let fullscreen = MenuItemBuilder::with_id("window.fullscreen", label("切换全屏", "Toggle Full Screen"))
+        .accelerator("F11")
         .handler(|item: &tauri::menu::MenuItem<R>, _| {
             if let Some(window) = item.app_handle().get_webview_window("main") {
                 if let Err(error) = window.is_fullscreen().and_then(|active| window.set_fullscreen(!active)) {

@@ -333,15 +333,35 @@ impl Copier<'_> {
             .join("ManagedDocuments").join(id).join(name))
     }
 
-    fn relative(&self, path: &Path, kind: &str) -> Result<String> {
-        // Re-export a replacement at its original depth, without accumulating
-        // ManagedDocuments/RestoredLibraries/Library-… on every round trip.
+    fn relative(&self, path: &Path, normalized: &Path, kind: &str) -> Result<String> {
+        // Re-export a replacement or merged library asset at its original depth, without
+        // accumulating ManagedDocuments/RestoredLibraries/Library-… on every round trip.
         let base = self.replacement_root.as_deref().filter(|root| path.starts_with(root));
-        if let Ok(rel) = path.strip_prefix(base.unwrap_or(self.source)) {
+        if let Ok(mut rel) = path.strip_prefix(base.unwrap_or(self.source)) {
+            let mut from_restored = false;
+            while let Ok(after_restored) = rel.strip_prefix("ManagedDocuments/RestoredLibraries") {
+                let mut comps = after_restored.components();
+                let Some(std::path::Component::Normal(_)) = comps.next() else {
+                    break;
+                };
+                let inner = comps.as_path();
+                if inner.starts_with("ManagedDocuments") || inner.starts_with("Media") {
+                    rel = inner;
+                    from_restored = true;
+                } else {
+                    break;
+                }
+            }
             if rel.starts_with("ManagedDocuments") || rel.starts_with("Media") {
                 let name = portable_tail(rel)?;
                 checked_path(&name)?;
-                return Ok(name);
+                // Merged assets that collide with an existing live filename fall through to a
+                // flat hash-scoped External path rather than nesting or failing with a conflict.
+                let collides = from_restored
+                    && self.seen.get(&name).is_some_and(|old| old != normalized);
+                if !collides {
+                    return Ok(name);
+                }
             }
         }
         let hash = hex::encode(Sha256::digest(path.to_string_lossy().as_bytes()));
@@ -374,7 +394,7 @@ impl Copier<'_> {
         } else {
             canonical_locator(logical)?
         };
-        let rel = self.relative(&logical, kind)?;
+        let rel = self.relative(&logical, &normalized, kind)?;
         if copy {
             self.protected.check(path)?;
         }
@@ -651,9 +671,13 @@ pub(super) fn prepare(
         if copier.replacement_root.is_none() && enabled && dir.is_dir() {
             for item in fs::read_dir(&dir)? {
                 let item = item?;
-                if item.file_name() != ".DS_Store" {
-                    copier.add(&item.path(), kind, true)?;
+                let name = item.file_name();
+                if name == ".DS_Store"
+                    || (folder == "ManagedDocuments" && name == "RestoredLibraries")
+                {
+                    continue;
                 }
+                copier.add(&item.path(), kind, true)?;
             }
         }
     }

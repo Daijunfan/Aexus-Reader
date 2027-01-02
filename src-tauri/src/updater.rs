@@ -54,6 +54,44 @@ fn is_english<R: Runtime>(app: &AppHandle<R>) -> bool {
         .is_some_and(|lang| crate::native_menu::is_english_locale(&lang))
 }
 
+fn is_loopback_url(url: &tauri::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+    trimmed
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn validate_override_endpoint(raw: &str, release_mode: bool, en: bool) -> Result<tauri::Url, String> {
+    let url = tauri::Url::parse(raw).map_err(|e| {
+        if en {
+            format!("Invalid updater endpoint URL: {e}")
+        } else {
+            format!("更新地址格式无效：{e}")
+        }
+    })?;
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" if !release_mode || is_loopback_url(&url) => Ok(url),
+        "http" => Err(if en {
+            "Plain HTTP updater endpoints are restricted to loopback addresses in release builds."
+                .to_owned()
+        } else {
+            "正式版本中仅允许本机回环地址使用明文 HTTP 更新源，请改用 HTTPS。".to_owned()
+        }),
+        scheme => Err(if en {
+            format!("Unsupported updater URL scheme: {scheme}")
+        } else {
+            format!("不支持的更新协议：{scheme}")
+        }),
+    }
+}
+
 fn override_endpoint(en: bool) -> Result<Option<tauri::Url>, String> {
     let Some(raw) = std::env::var("AEXUS_UPDATER_ENDPOINT")
         .ok()
@@ -62,21 +100,7 @@ fn override_endpoint(en: bool) -> Result<Option<tauri::Url>, String> {
     else {
         return Ok(None);
     };
-    let url = tauri::Url::parse(&raw).map_err(|e| {
-        if en {
-            format!("Invalid updater endpoint URL: {e}")
-        } else {
-            format!("更新地址格式无效：{e}")
-        }
-    })?;
-    if !matches!(url.scheme(), "https" | "http") {
-        return Err(if en {
-            format!("Unsupported updater URL scheme: {}", url.scheme())
-        } else {
-            format!("不支持的更新协议：{}", url.scheme())
-        });
-    }
-    Ok(Some(url))
+    validate_override_endpoint(&raw, !cfg!(debug_assertions), en).map(Some)
 }
 
 fn build_updater<R: Runtime>(
@@ -193,8 +217,8 @@ fn validate_macos_install_path_with(
         .ancestors()
         .find(|p| p.extension().is_some_and(|ext| ext == "app"))
     {
-        if let Some(parent) = app_bundle.parent() {
-            let probe = parent.join(format!(".aexus-update-probe-{}", std::process::id()));
+        let probe_writable = |dir: &std::path::Path, is_bundle: bool| -> Result<(), String> {
+            let probe = dir.join(format!(".aexus-update-probe-{}", std::process::id()));
             match std::fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
@@ -202,24 +226,39 @@ fn validate_macos_install_path_with(
             {
                 Ok(_) => {
                     let _ = std::fs::remove_file(&probe);
+                    Ok(())
                 }
-                Err(err) if err.raw_os_error() == Some(EROFS) => {
-                    return Err(readonly_dmg_error(en));
-                }
-                Err(_) => {
-                    return Err(if en {
+                Err(err) if err.raw_os_error() == Some(EROFS) => Err(readonly_dmg_error(en)),
+                Err(_) => Err(if en {
+                    if is_bundle {
                         format!(
-                            "The installation folder ({}) is not writable. Move Aexus Reader to a writable Applications folder or update manually.",
-                            parent.display()
+                            "The application bundle ({}) is not writable or is locked. Move or reinstall Aexus Reader in a writable Applications folder.",
+                            dir.display()
                         )
                     } else {
                         format!(
-                            "当前安装目录（{}）缺少写入权限，无法直接覆盖更新。请移至可写的「应用程序」目录或手动下载覆盖安装。",
-                            parent.display()
+                            "The installation folder ({}) is not writable. Move Aexus Reader to a writable Applications folder or update manually.",
+                            dir.display()
                         )
-                    });
-                }
+                    }
+                } else if is_bundle {
+                    format!(
+                        "当前应用程序包（{}）缺少写入权限或已被锁定，无法覆盖更新。请重新安装到可写的「应用程序」目录后重试。",
+                        dir.display()
+                    )
+                } else {
+                    format!(
+                        "当前安装目录（{}）缺少写入权限，无法直接覆盖更新。请移至可写的「应用程序」目录或手动下载覆盖安装。",
+                        dir.display()
+                    )
+                }),
             }
+        };
+        if let Some(parent) = app_bundle.parent() {
+            probe_writable(parent, false)?;
+        }
+        if app_bundle.is_dir() {
+            probe_writable(app_bundle, true)?;
         }
     }
     Ok(())
@@ -236,14 +275,25 @@ pub async fn check_app_update<R: Runtime>(
 ) -> Result<UpdateCheckResult, String> {
     let en = is_english(&app);
     let current_version = env!("CARGO_PKG_VERSION").to_owned();
-    let updater = build_updater(&app, CHECK_TIMEOUT, en)?;
-    let found = updater.check().await.map_err(|e| {
-        if en {
-            format!("Update check failed. Check your network or proxy settings: {e}")
-        } else {
-            format!("检查更新失败，请确认网络连接或代理设置：{e}")
-        }
-    })?;
+    // Build the client with DOWNLOAD_TIMEOUT so a cached Update used as install fallback
+    // does not inherit the 30s check timeout during large archive downloads.
+    let updater = build_updater(&app, DOWNLOAD_TIMEOUT, en)?;
+    let found = tokio::time::timeout(CHECK_TIMEOUT, updater.check())
+        .await
+        .map_err(|_| {
+            if en {
+                "Update check timed out. Check your network or proxy settings.".to_owned()
+            } else {
+                "检查更新超时，请确认网络连接或代理设置。".to_owned()
+            }
+        })?
+        .map_err(|e| {
+            if en {
+                format!("Update check failed. Check your network or proxy settings: {e}")
+            } else {
+                format!("检查更新失败，请确认网络连接或代理设置：{e}")
+            }
+        })?;
 
     let state = app.state::<UpdaterState>();
     let result = match found {
@@ -293,32 +343,48 @@ pub async fn install_app_update<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
 
     #[cfg(target_os = "macos")]
     {
-        if let Ok(exe) = std::env::current_exe() {
-            validate_macos_install_path(&exe, en)?;
-        }
+        let exe = std::env::current_exe().map_err(|err| {
+            if en {
+                format!("Could not locate the running application bundle to verify update permissions: {err}")
+            } else {
+                format!("无法定位当前应用路径以校验更新权限：{err}")
+            }
+        })?;
+        validate_macos_install_path(&exe, en)?;
     }
 
     // Always query the latest release manifest fresh on install (falling back to cached
-    // metadata only if the fresh manifest check transiently fails) so users always jump
-    // directly to the newest published version regardless of intermediate releases.
+    // metadata only if the fresh manifest check transiently fails) and retain pending
+    // metadata until installation actually succeeds so retries keep their fallback.
     let cached = lock_pending(&state).take();
     let updater = build_updater(&app, DOWNLOAD_TIMEOUT, en)?;
-    let update = match updater.check().await {
-        Ok(Some(fresh)) => fresh,
-        Ok(None) => {
+    let fresh_check = tokio::time::timeout(CHECK_TIMEOUT, updater.check()).await;
+    let update = match fresh_check {
+        Ok(Ok(Some(fresh))) => fresh,
+        Ok(Ok(None)) => {
             return Err(if en {
                 "You are already on the latest version.".to_owned()
             } else {
                 "当前已是最新版本。".to_owned()
             });
         }
-        Err(fresh_err) => match cached {
+        Ok(Err(fresh_err)) => match cached {
             Some(fallback) => fallback,
             None => {
                 return Err(if en {
                     format!("Failed to fetch latest release metadata: {fresh_err}")
                 } else {
                     format!("获取最新版本信息失败：{fresh_err}")
+                });
+            }
+        },
+        Err(_) => match cached {
+            Some(fallback) => fallback,
+            None => {
+                return Err(if en {
+                    "Timed out fetching latest release metadata.".to_owned()
+                } else {
+                    "获取最新版本信息超时。".to_owned()
                 });
             }
         },
@@ -368,13 +434,9 @@ pub async fn install_app_update<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
                 }
             },
             move || {
-                // Flush SQLite WAL before platform install replaces or exits the process
-                // (especially on Windows NSIS passive installs where execution does not return).
-                if let Some(app_state) = app_for_finish.try_state::<crate::AppState>() {
-                    let _ = app_state
-                        .db
-                        .with_conn(|conn| Ok(conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?));
-                }
+                // Stop AI/OCR/export/presentation workers and flush SQLite WAL before platform
+                // install replaces binaries or exits (especially on Windows NSIS passive installs).
+                crate::shutdown_background_services(&app_for_finish);
                 let _ = app_for_finish.emit(
                     "aexus://update-progress",
                     UpdateProgressEvent {
@@ -389,6 +451,7 @@ pub async fn install_app_update<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
         .await;
 
     if let Err(err) = install_result {
+        *lock_pending(&state) = Some(update);
         return Err(if en {
             format!("Failed to download or verify update package: {err}")
         } else {
@@ -396,12 +459,8 @@ pub async fn install_app_update<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
         });
     }
 
-    // Flush SQLite WAL cleanly before restarting into the replaced binary so user data is intact.
-    if let Some(app_state) = app.try_state::<crate::AppState>() {
-        let _ = app_state
-            .db
-            .with_conn(|conn| Ok(conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?));
-    }
+    // Ensure background services are stopped and WAL is checkpointed before restarting.
+    crate::shutdown_background_services(&app);
 
     let _ = app.emit(
         "aexus://update-progress",
@@ -436,6 +495,17 @@ mod tests {
         assert_eq!(get_app_version(), env!("CARGO_PKG_VERSION"));
     }
 
+    #[test]
+    fn override_endpoint_restricts_plain_http_to_loopback_in_release() {
+        assert!(validate_override_endpoint("https://updates.example.com/latest.json", true, true).is_ok());
+        assert!(validate_override_endpoint("http://127.0.0.1:8080/latest.json", true, true).is_ok());
+        assert!(validate_override_endpoint("http://localhost:8080/latest.json", true, true).is_ok());
+        assert!(validate_override_endpoint("http://[::1]:8080/latest.json", true, true).is_ok());
+        assert!(validate_override_endpoint("http://evil.example.com/latest.json", true, true).is_err());
+        assert!(validate_override_endpoint("http://evil.example.com/latest.json", false, true).is_ok());
+        assert!(validate_override_endpoint("file:///tmp/latest.json", true, true).is_err());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_install_path_guard_rejects_readonly_volume_and_allows_writable_dir() {
@@ -456,6 +526,19 @@ mod tests {
         assert!(!is_path_on_readonly_volume(&fake_external_vol));
         assert!(validate_macos_install_path(&external_exe, false).is_ok());
         assert!(validate_macos_install_path(&external_exe, true).is_ok());
+
+        // Read-only .app bundle inside a writable parent must be rejected.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked_app = fake_external_vol.join("Locked.app");
+            let locked_bin_dir = locked_app.join("Contents/MacOS");
+            std::fs::create_dir_all(&locked_bin_dir).unwrap();
+            std::fs::set_permissions(&locked_app, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let locked_exe = locked_bin_dir.join("aexus-reader-app");
+            let res = validate_macos_install_path(&locked_exe, true);
+            std::fs::set_permissions(&locked_app, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(res.is_err(), "read-only .app bundle must fail writeability check");
+        }
 
         // Real macOS statvfs on read-only root system volume must report read-only when ST_RDONLY is set.
         if is_path_on_readonly_volume(std::path::Path::new("/")) {

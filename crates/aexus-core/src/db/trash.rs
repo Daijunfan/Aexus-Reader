@@ -57,6 +57,7 @@ pub(super) fn delete_document(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
+    let now = crate::models::now_millis();
     for (study_id, raw) in studies {
         let mut study: Value = serde_json::from_str(&raw)?;
         if let Some(ids) = study["documentIDs"].as_array_mut() {
@@ -72,9 +73,10 @@ pub(super) fn delete_document(
         {
             layers.remove(id);
         }
+        study["updatedAt"] = now.into();
         conn.execute(
-            "UPDATE study_sets SET payload_json=?1 WHERE id=?2",
-            params![study.to_string(), study_id],
+            "UPDATE study_sets SET updated_at=?1, payload_json=?2 WHERE id=?3",
+            params![now, study.to_string(), study_id],
         )?;
     }
     let mut q = conn.prepare("SELECT id FROM excerpts WHERE document_id=?1")?;
@@ -86,6 +88,10 @@ pub(super) fn delete_document(
         excerpt_ops::delete(conn, &eid)?;
     }
     for table in ["flashcards", "mindmap_nodes"] {
+        conn.execute(
+            &format!("DELETE FROM native_geometry WHERE table_name=?1 AND row_id IN(SELECT id FROM {table} WHERE json_extract(payload_json,'$.documentID')=?2)"),
+            params![table, id],
+        )?;
         conn.execute(&format!("UPDATE {table} SET payload_json=json_set(payload_json,'$.documentID',NULL,'$.pageIndex',NULL,'$.highlightRect',NULL) WHERE json_extract(payload_json,'$.documentID')=?1"),[id])?;
     }
     conn.execute("UPDATE aexus_fts SET document_id='',page_index=NULL WHERE document_id=?1 AND entity_kind IN ('flashcard','mindMapNode')",[id])?;
@@ -104,6 +110,23 @@ pub(super) fn delete_document(
         [id],
     )?;
     conn.execute("DELETE FROM aexus_fts WHERE document_id=? AND entity_kind IN ('documentPage','ocrText','excerpt')",[id])?;
+    conn.execute(
+        "DELETE FROM ai_sessions WHERE scope_kind='document' AND scope_id=?1",
+        [id],
+    )?;
+    for key in [
+        format!("virtual_toc.v1.{id}"),
+        format!("custom_toc.{id}"),
+        format!("reader.image.source.{id}"),
+        format!("notebook.restore/document/{id}"),
+    ] {
+        conn.execute("DELETE FROM app_kv WHERE key=?1", [key])?;
+    }
+    let bookmark_prefix = format!("bookmark_note.{id}.");
+    conn.execute(
+        "DELETE FROM app_kv WHERE substr(key, 1, length(?1)) = ?1",
+        [bookmark_prefix],
+    )?;
     conn.execute("DELETE FROM documents WHERE id=?", [id])?;
     Ok(doc_files(&old)
         .map(|path| ManagedFile {
@@ -145,16 +168,108 @@ pub(super) fn delete_study(conn: &Connection, id: &str) -> Result<()> {
     ] {
         conn.execute(&format!("DELETE FROM {table} WHERE study_set_id=?"), [id])?;
     }
+    conn.execute(
+        "DELETE FROM ai_sessions WHERE scope_kind='study' AND scope_id=?1",
+        [id],
+    )?;
+    for key in [
+        format!("reader.studySet.coverPaletteIndex.{id}"),
+        format!("study.map.revision-floor.{id}"),
+        format!("notebook.restore/study/{id}"),
+        format!("focused_branch_{id}"),
+        format!("focused_node_{id}"),
+        format!("excerpt_anchor_{id}"),
+    ] {
+        conn.execute("DELETE FROM app_kv WHERE key=?1", [key])?;
+    }
     conn.execute("DELETE FROM study_sets WHERE id=?", [id])?;
     Ok(())
+}
+
+fn is_safe_owner_segment(owner: &str) -> bool {
+    !owner.is_empty()
+        && owner != "."
+        && owner != ".."
+        && !owner.contains(['/', '\\', ':', '\0'])
+        && !owner.chars().any(char::is_control)
+}
+
+enum OwnedAssetLocation {
+    ManagedDoc {
+        owner_dir: PathBuf,
+        restored_lib_dir: Option<PathBuf>,
+    },
+    Cover {
+        restored_lib_dir: Option<PathBuf>,
+    },
+}
+
+fn classify_owned_asset(
+    actual: &std::path::Path,
+    owner: &str,
+    managed_root: Option<&std::path::Path>,
+    media_root: Option<&std::path::Path>,
+) -> Option<OwnedAssetLocation> {
+    let cover_name = format!("cover_{owner}.png");
+    let is_cover_name = actual
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name == cover_name);
+
+    if let Some(root) = managed_root {
+        let owner_dir = root.join(owner);
+        if actual.parent() == Some(owner_dir.as_path()) {
+            return Some(OwnedAssetLocation::ManagedDoc {
+                owner_dir,
+                restored_lib_dir: None,
+            });
+        }
+        let restored_root = root.join("RestoredLibraries");
+        if let Ok(rel) = actual.strip_prefix(&restored_root) {
+            let mut comps = rel.components();
+            if let Some(std::path::Component::Normal(lib_name)) = comps.next() {
+                let lib_dir = restored_root.join(lib_name);
+                let restored_managed_owner = lib_dir.join("ManagedDocuments").join(owner);
+                if actual.parent() == Some(restored_managed_owner.as_path()) {
+                    return Some(OwnedAssetLocation::ManagedDoc {
+                        owner_dir: restored_managed_owner,
+                        restored_lib_dir: Some(lib_dir),
+                    });
+                }
+                let restored_media = lib_dir.join("Media");
+                if is_cover_name && actual.parent() == Some(restored_media.as_path()) {
+                    return Some(OwnedAssetLocation::Cover {
+                        restored_lib_dir: Some(lib_dir),
+                    });
+                }
+            }
+        }
+    }
+    if let Some(media) = media_root {
+        if is_cover_name && actual.parent() == Some(media) {
+            return Some(OwnedAssetLocation::Cover {
+                restored_lib_dir: None,
+            });
+        }
+    }
+    None
+}
+
+fn prune_empty_restored_dirs(lib_dir: &std::path::Path) {
+    let _ = std::fs::remove_dir(lib_dir.join("ManagedDocuments"));
+    let _ = std::fs::remove_dir(lib_dir.join("Media"));
+    let _ = std::fs::remove_dir(lib_dir);
+    if let Some(restored_root) = lib_dir.parent() {
+        let _ = std::fs::remove_dir(restored_root);
+    }
 }
 
 pub(super) fn cleanup(db: &AexusDatabase, files: Vec<ManagedFile>) -> Result<()> {
     if files.is_empty() {
         return Ok(());
     }
-    let managed_root = db.managed_documents_dir().canonicalize().ok();
-    let media_root = db.media_dir().canonicalize().ok();
+    let managed_root = crate::portable_path::canonicalize_portable(&db.managed_documents_dir()).ok();
+    let media_root = crate::portable_path::canonicalize_portable(&db.media_dir()).ok();
     if managed_root.is_none() && media_root.is_none() {
         return Ok(());
     }
@@ -165,7 +280,10 @@ pub(super) fn cleanup(db: &AexusDatabase, files: Vec<ManagedFile>) -> Result<()>
         let mut q = conn.prepare("SELECT payload_json FROM documents")?;
         for raw in q.query_map([], |r| r.get::<_, String>(0))? {
             let doc: Value = serde_json::from_str(&raw?)?;
-            references.extend(doc_files(&doc).filter_map(|path| std::fs::canonicalize(path).ok()));
+            references.extend(
+                doc_files(&doc)
+                    .filter_map(|path| crate::portable_path::canonicalize_portable(std::path::Path::new(path)).ok()),
+            );
         }
         drop(q);
         // Document snapshots recover deleted owners from their managed source.
@@ -174,10 +292,10 @@ pub(super) fn cleanup(db: &AexusDatabase, files: Vec<ManagedFile>) -> Result<()>
             "SELECT EXISTS(SELECT 1 FROM notebook_versions WHERE owner_kind='document' AND owner_id=?)"
         )?;
         for file in files {
-            if uuid::Uuid::parse_str(&file.owner).is_err() {
+            if !is_safe_owner_segment(&file.owner) {
                 continue;
             }
-            let Ok(actual) = file.path.canonicalize() else {
+            let Ok(actual) = crate::portable_path::canonicalize_portable(&file.path) else {
                 continue;
             };
             if references.contains(&actual)
@@ -185,19 +303,15 @@ pub(super) fn cleanup(db: &AexusDatabase, files: Vec<ManagedFile>) -> Result<()>
             {
                 continue;
             }
-            let in_managed_doc = managed_root.as_ref().is_some_and(|root| {
-                actual.parent() == Some(root.join(&file.owner).as_path())
-            });
-            let is_owned_cover = media_root.as_ref().is_some_and(|media| {
-                actual.parent() == Some(media.as_path())
-                    && actual
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|name| name == format!("cover_{}.png", file.owner))
-            });
-            if !in_managed_doc && !is_owned_cover {
+            let Some(location) = classify_owned_asset(
+                &actual,
+                &file.owner,
+                managed_root.as_deref(),
+                media_root.as_deref(),
+            ) else {
                 continue;
-            }
+            };
+            let in_managed_doc = matches!(location, OwnedAssetLocation::ManagedDoc { .. });
             if let Ok(meta) = file.path.symlink_metadata() {
                 if meta.file_type().is_file() {
                     let _ = std::fs::remove_file(&actual);
@@ -206,9 +320,20 @@ pub(super) fn cleanup(db: &AexusDatabase, files: Vec<ManagedFile>) -> Result<()>
                 } else {
                     continue;
                 }
-                if in_managed_doc {
-                    if let Some(root) = &managed_root {
-                        let _ = std::fs::remove_dir(root.join(&file.owner));
+                match location {
+                    OwnedAssetLocation::ManagedDoc {
+                        owner_dir,
+                        restored_lib_dir,
+                    } => {
+                        let _ = std::fs::remove_dir(&owner_dir);
+                        if let Some(lib_dir) = restored_lib_dir {
+                            prune_empty_restored_dirs(&lib_dir);
+                        }
+                    }
+                    OwnedAssetLocation::Cover { restored_lib_dir } => {
+                        if let Some(lib_dir) = restored_lib_dir {
+                            prune_empty_restored_dirs(&lib_dir);
+                        }
                     }
                 }
             }
@@ -317,25 +442,44 @@ impl AexusDatabase {
             let mut files = Vec::new();
             let empty_set = BTreeSet::new();
 
-            for id in docs {
-                if selection.is_some_and(|s| !s.document_ids.contains(&id)) { continue; }
-                conn.execute_batch("SAVEPOINT empty_trash_item")?;
-                match delete_document(conn, &id, &empty_set) {
-                    Ok(item_files) => {
-                        conn.execute_batch("RELEASE SAVEPOINT empty_trash_item")?;
-                        result.deleted_document_ids.push(id);
-                        files.extend(item_files);
-                    }
-                    Err(err) => {
-                        conn.execute_batch(
-                            "ROLLBACK TO SAVEPOINT empty_trash_item; RELEASE SAVEPOINT empty_trash_item",
-                        )?;
-                        result.failed_count += 1;
-                        if result.first_failure.is_none() {
-                            result.first_failure = Some(err.to_string());
+            // Iterate fixed-point so arbitrarily deep chains of trashed virtual PDFs
+            // (virtual C -> virtual B -> source A) purge cleanly on the first attempt.
+            let mut remaining: Vec<String> = docs
+                .into_iter()
+                .filter(|id| selection.is_none_or(|s| s.document_ids.contains(id)))
+                .collect();
+            while !remaining.is_empty() {
+                let mut next_remaining = Vec::new();
+                let mut progressed = false;
+                let mut round_first_failure: Option<String> = None;
+                for id in remaining {
+                    conn.execute_batch("SAVEPOINT empty_trash_item")?;
+                    match delete_document(conn, &id, &empty_set) {
+                        Ok(item_files) => {
+                            conn.execute_batch("RELEASE SAVEPOINT empty_trash_item")?;
+                            progressed = true;
+                            result.deleted_document_ids.push(id);
+                            files.extend(item_files);
+                        }
+                        Err(err) => {
+                            conn.execute_batch(
+                                "ROLLBACK TO SAVEPOINT empty_trash_item; RELEASE SAVEPOINT empty_trash_item",
+                            )?;
+                            if round_first_failure.is_none() {
+                                round_first_failure = Some(err.to_string());
+                            }
+                            next_remaining.push(id);
                         }
                     }
                 }
+                if !progressed {
+                    result.failed_count += next_remaining.len();
+                    if result.first_failure.is_none() {
+                        result.first_failure = round_first_failure;
+                    }
+                    break;
+                }
+                remaining = next_remaining;
             }
             for id in studies {
                 if selection.is_some_and(|s| !s.study_set_ids.contains(&id)) { continue; }
@@ -473,6 +617,123 @@ mod tests {
         assert_eq!(res2.deleted_document_ids.len(), 2);
         assert!(db.get_document(&source.id)?.is_none());
         assert!(db.get_document(&live_virtual.id)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn purge_trash_handles_chained_virtual_pdfs_in_single_pass() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let mut source = AexusDocument::new("Source", "/tmp/s.pdf", DocumentFormat::Pdf, 2, 0);
+        source.is_trashed = true;
+        db.upsert_document(&source)?;
+
+        let mut mid = AexusDocument::new("Mid Virtual", "/tmp/m.pdf", DocumentFormat::Pdf, 1, 0);
+        mid.is_trashed = true;
+        mid.updated_at = 100.0;
+        mid.virtual_pdf = Some(VirtualPdfLayout {
+            pages: vec![VirtualPdfPage {
+                id: "p1".into(),
+                document_id: source.id.clone(),
+                page_index: 0,
+                source_excerpt_ids: Vec::new(),
+            }],
+        });
+        db.upsert_document(&mid)?;
+
+        // Older updated_at ensures `mid` is tried BEFORE `top` in the initial sort order.
+        let mut top = AexusDocument::new("Top Virtual", "/tmp/t.pdf", DocumentFormat::Pdf, 1, 0);
+        top.is_trashed = true;
+        top.updated_at = 50.0;
+        top.virtual_pdf = Some(VirtualPdfLayout {
+            pages: vec![VirtualPdfPage {
+                id: "p2".into(),
+                document_id: mid.id.clone(),
+                page_index: 0,
+                source_excerpt_ids: Vec::new(),
+            }],
+        });
+        db.upsert_document(&top)?;
+
+        let res = db.empty_trash_partial()?;
+        assert_eq!(res.failed_count, 0);
+        assert_eq!(res.deleted_document_ids.len(), 3);
+        assert!(db.get_document(&source.id)?.is_none());
+        assert!(db.get_document(&mid.id)?.is_none());
+        assert!(db.get_document(&top.id)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn permanent_delete_cleans_ai_sessions_kv_native_geometry_and_restored_files() -> Result<()> {
+        use crate::db::ai_sessions::CreateAiSessionInput;
+        let tmp = tempfile::tempdir()?;
+        let db = AexusDatabase::open(tmp.path().join("reader.sqlite"))?;
+
+        let owner_id = uuid::Uuid::new_v4().to_string().to_uppercase();
+        let restored_lib = db
+            .managed_documents_dir()
+            .join("RestoredLibraries")
+            .join("Library-test");
+        let doc_dir = restored_lib.join("ManagedDocuments").join(&owner_id);
+        let media_dir = restored_lib.join("Media");
+        std::fs::create_dir_all(&doc_dir)?;
+        std::fs::create_dir_all(&media_dir)?;
+        let doc_file = doc_dir.join("book.pdf");
+        let cover_file = media_dir.join(format!("cover_{owner_id}.png"));
+        std::fs::write(&doc_file, b"%PDF-1.4")?;
+        std::fs::write(&cover_file, b"png")?;
+
+        let mut doc = AexusDocument::new(
+            "Restored Book",
+            doc_file.to_string_lossy(),
+            DocumentFormat::Pdf,
+            2,
+            8,
+        );
+        doc.id = owner_id.clone();
+        doc.cover_image_path = Some(cover_file.to_string_lossy().into_owned());
+        db.upsert_document(&doc)?;
+
+        let mut study = db.create_study_set("Study".into(), vec![doc.id.clone()], None)?;
+        study.updated_at = 1.0;
+        db.upsert_study_set(&study)?;
+
+        let doc_ai = db.create_ai_session(
+            CreateAiSessionInput {
+                scope_kind: Some("document".into()),
+                scope_id: Some(doc.id.clone()),
+                ..Default::default()
+            },
+            "claude",
+        )?;
+        let study_ai = db.create_ai_session(
+            CreateAiSessionInput {
+                scope_kind: Some("study".into()),
+                scope_id: Some(study.id.clone()),
+                ..Default::default()
+            },
+            "claude",
+        )?;
+        db.set_kv(&format!("bookmark_note.{}.0", doc.id), "note")?;
+        db.set_kv(&format!("custom_toc.{}", doc.id), "[]")?;
+        db.set_kv(&format!("focused_node_{}", study.id), "n1")?;
+        db.set_kv(&format!("excerpt_anchor_{}", study.id), "n2")?;
+
+        db.delete_document_permanently(&doc.id)?;
+        assert!(!doc_file.exists(), "restored managed doc must be reclaimed");
+        assert!(!cover_file.exists(), "restored cover must be reclaimed");
+        assert!(!restored_lib.exists(), "empty restored library dir must be pruned");
+        assert!(db.get_ai_session(&doc_ai.id)?.is_none());
+        assert!(db.get_kv(&format!("bookmark_note.{}.0", doc.id))?.is_none());
+        assert!(db.get_kv(&format!("custom_toc.{}", doc.id))?.is_none());
+        let updated_study = db.get_study_set(&study.id)?.unwrap();
+        assert!(updated_study.updated_at > 1.0, "study updated_at must bump");
+        assert!(updated_study.document_ids.is_empty());
+
+        db.delete_study_set_permanently(&study.id)?;
+        assert!(db.get_ai_session(&study_ai.id)?.is_none());
+        assert!(db.get_kv(&format!("focused_node_{}", study.id))?.is_none());
+        assert!(db.get_kv(&format!("excerpt_anchor_{}", study.id))?.is_none());
         Ok(())
     }
 }

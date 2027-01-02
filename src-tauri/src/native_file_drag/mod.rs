@@ -16,8 +16,9 @@ use tauri::{Emitter, Runtime, State, WebviewWindow};
 use uuid::Uuid;
 
 const DRAG_STAGE_ROOT: &str = "aexus-reader-drag";
-const STALE_STAGE_AGE: Duration = Duration::from_secs(30 * 60);
-const COMPLETED_DRAG_CLEANUP_DELAY: Duration = Duration::from_secs(15);
+const STALE_STAGE_AGE: Duration = Duration::from_secs(2 * 60 * 60);
+const MAX_STAGE_SESSIONS: usize = 32;
+const MAX_STAGE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_STEM_CHARS: usize = 110;
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,44 +128,78 @@ fn remove_stage_session_dir(session_dir: &Path, root: &Path) -> bool {
     std::fs::remove_dir_all(session_dir).is_ok()
 }
 
-pub(super) fn schedule_stage_cleanup(session_dir: PathBuf, operation: &str) {
-    let root = drag_stage_root();
-    if !is_direct_child_of_stage_root(&session_dir, &root) {
-        return;
-    }
-    let delay = if operation == "none" {
-        Duration::ZERO
-    } else {
-        COMPLETED_DRAG_CLEANUP_DELAY
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
     };
-    let _ = std::thread::Builder::new()
-        .name("aexus-drag-cleanup".into())
-        .spawn(move || {
-            if !delay.is_zero() {
-                std::thread::sleep(delay);
-            }
-            let _ = remove_stage_session_dir(&session_dir, &root);
-        });
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&entry.path()));
+        }
+    }
+    total
+}
+
+pub(crate) fn cleanup_stale_drag_stages_default() {
+    cleanup_stale_drag_stages(&drag_stage_root());
 }
 
 fn cleanup_stale_drag_stages(root: &Path) {
+    cleanup_stale_drag_stages_with_limits(
+        root,
+        STALE_STAGE_AGE,
+        MAX_STAGE_SESSIONS,
+        MAX_STAGE_TOTAL_BYTES,
+    );
+}
+
+fn cleanup_stale_drag_stages_with_limits(
+    root: &Path,
+    max_age: Duration,
+    max_sessions: usize,
+    max_total_bytes: u64,
+) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
     let now = SystemTime::now();
+    let mut retained: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
             continue;
         }
-        let stale = entry
+        let modified = entry
             .metadata()
             .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let stale = now
+            .duration_since(modified)
             .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age > STALE_STAGE_AGE);
+            .is_some_and(|age| age > max_age);
         if stale {
             let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let bytes = dir_size_bytes(&path);
+            retained.push((path, modified, bytes));
+        }
+    }
+    retained.sort_by_key(|(_, modified, _)| *modified);
+    let mut total_bytes: u64 = retained.iter().map(|(_, _, b)| *b).sum();
+    let mut count = retained.len();
+    for (path, _, bytes) in retained {
+        if count <= max_sessions && total_bytes <= max_total_bytes {
+            break;
+        }
+        if std::fs::remove_dir_all(&path).is_ok() {
+            count = count.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(bytes);
         }
     }
 }
@@ -234,7 +269,8 @@ fn prepare_drag_files_with(
         bail!("未选择可拖出的文档");
     }
     cleanup_stale_drag_stages(root);
-    let session_dir = root.join(Uuid::new_v4().simple().to_string());
+    let short_id = &Uuid::new_v4().simple().to_string()[..12];
+    let session_dir = root.join(short_id);
     std::fs::create_dir_all(&session_dir).context("无法创建拖出临时目录")?;
     let stage_guard = StageDirGuard::new(session_dir.clone());
 
@@ -291,7 +327,7 @@ pub async fn start_native_file_drag<R: Runtime>(
     .map_err(|e| format!("{e:#}"))?;
 
     let stage_root_str = aexus_core::portable_path::canonicalize_portable(&stage_root)
-        .unwrap_or(stage_root)
+        .unwrap_or_else(|_| stage_root.clone())
         .to_string_lossy()
         .into_owned();
     let staged_strings: Vec<String> = staged_paths
@@ -311,9 +347,6 @@ pub async fn start_native_file_drag<R: Runtime>(
                 operation: "headless".into(),
             },
         );
-        if let Some(dir) = session_dir {
-            schedule_stage_cleanup(dir, "headless");
-        }
         return Ok(NativeDragOutcome {
             started: true,
             staged_paths: staged_strings,
@@ -325,7 +358,7 @@ pub async fn start_native_file_drag<R: Runtime>(
     {
         if let Err(err) = macos::start_drag(&window, &staged_paths) {
             if let Some(dir) = session_dir {
-                schedule_stage_cleanup(dir, "none");
+                let _ = remove_stage_session_dir(&dir, &stage_root);
             }
             return Err(format!("{err:#}"));
         }
@@ -340,7 +373,7 @@ pub async fn start_native_file_drag<R: Runtime>(
     {
         if let Err(err) = windows::start_drag(&window, &staged_paths) {
             if let Some(dir) = session_dir {
-                schedule_stage_cleanup(dir, "none");
+                let _ = remove_stage_session_dir(&dir, &stage_root);
             }
             return Err(format!("{err:#}"));
         }
@@ -354,7 +387,7 @@ pub async fn start_native_file_drag<R: Runtime>(
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         if let Some(dir) = session_dir {
-            schedule_stage_cleanup(dir, "none");
+            let _ = remove_stage_session_dir(&dir, &stage_root);
         }
         let _ = (window, staged_paths);
         Err("当前平台暂不支持系统级文件拖出".into())
@@ -468,5 +501,26 @@ mod tests {
             remaining.is_empty(),
             "partial stage_dir must be removed immediately on mid-batch error"
         );
+    }
+
+    #[test]
+    fn cleanup_stale_drag_stages_enforces_session_and_byte_caps() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("stages");
+        for i in 0..4 {
+            let dir = root.join(format!("s{i}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("file.bin"), vec![0u8; 64]).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        cleanup_stale_drag_stages_with_limits(&root, Duration::from_secs(7200), 2, 128);
+        let mut names: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names, vec!["s2", "s3"]);
     }
 }

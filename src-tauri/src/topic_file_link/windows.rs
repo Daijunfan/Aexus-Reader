@@ -17,7 +17,8 @@ fn open_on_thread<R: Runtime>(
 ) -> Result<(), String> {
     let _apartment = StaApartment::new()
         .map_err(|error| format!("无法初始化本地文件打开服务：{error}"))?;
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let clean = aexus_core::portable_path::strip_windows_verbatim(path);
+    let wide: Vec<u16> = clean.as_os_str().encode_wide().chain(Some(0)).collect();
     ensure_host(window, mode)?;
     let hwnd = window.hwnd().map_err(|error| format!("链接所属窗口已不可用：{error}"))?;
     // Recheck the native owner immediately before launch, after all queued preparation.

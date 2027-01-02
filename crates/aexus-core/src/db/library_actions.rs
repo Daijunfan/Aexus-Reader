@@ -17,9 +17,35 @@ impl AexusDatabase {
         name: String,
         parent_id: Option<String>,
     ) -> Result<CategoryFolder> {
-        let folder = CategoryFolder::new(name, parent_id);
-        self.upsert_folder(&folder)?;
-        Ok(folder)
+        let trimmed = name.trim().to_owned();
+        anyhow::ensure!(!trimmed.is_empty(), "文件夹名称不能为空");
+        let parent_id = parent_id.and_then(|id| {
+            let clean = id.trim().to_owned();
+            (!clean.is_empty()).then_some(clean)
+        });
+        self.with_transaction(|conn| {
+            if let Some(ref parent) = parent_id {
+                let exists: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM folders WHERE id=?1)",
+                    [parent],
+                    |r| r.get(0),
+                )?;
+                anyhow::ensure!(exists, "找不到上级文件夹");
+            }
+            let sort_order: i32 = conn.query_row(
+                "SELECT coalesce(max(sort_order),-1)+1 FROM folders WHERE parent_id IS ?1",
+                [parent_id.as_deref()],
+                |r| r.get(0),
+            )?;
+            let mut folder = CategoryFolder::new(trimmed, parent_id);
+            folder.sort_order = sort_order;
+            let json = serde_json::to_string(&folder)?;
+            conn.execute(
+                "INSERT INTO folders (id, parent_id, name, sort_order, payload_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![folder.id, folder.parent_id, folder.name, folder.sort_order, json],
+            )?;
+            Ok(folder)
+        })
     }
 
     pub fn rename_folder(&self, id: &str, name: String) -> Result<CategoryFolder> {

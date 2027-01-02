@@ -74,6 +74,7 @@ fn shortcut(id: &str) -> Option<&'static str> {
         "view.zoom_reset" => "CmdOrCtrl+0",
         "view.toggle_sidebar" => "CmdOrCtrl+\\",
         "view.toggle_ai_sidebar" => "CmdOrCtrl+J",
+        "window.fullscreen" if cfg!(target_os = "windows") => "F11",
         "study.toggle_card_inspector" => "CmdOrCtrl+Alt+I",
         "review.undo_rating" | "edit.undo" => "CmdOrCtrl+Z",
         "edit.redo" => "CmdOrCtrl+Shift+Z",
@@ -94,28 +95,28 @@ fn global_hud_command(id: &str) -> bool {
     matches!(id, "search.omni" | "search.advanced" | "help.shortcuts")
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_shortcut_caption(binding: &str) -> String {
+    binding.replace("CmdOrCtrl", "Ctrl")
+}
+
 fn apply_shortcut<R: Runtime>(item: &MenuItem<R>, binding: &str, active: bool) -> tauri::Result<()> {
     #[cfg(target_os = "windows")]
     {
         // Preserve each item's Win32 hint while its accelerator table entry is inactive.
-        let caption = match item.id().as_ref() {
-            "search.omni" => Some("Ctrl+K"),
-            "review.sync_current" => Some("Ctrl+Shift+R"),
-            _ => None,
-        };
-        if let Some(caption) = caption {
-            let text = item.text()?;
-            // The tab is Win32's structural shortcut column, independent of locale.
-            let base = text.split_once('\t').map_or(text.as_str(), |(base, _)| base);
-            if active {
-                // Muda caches set_text; remove our hint before it appends its own.
-                item.set_text(base)?;
-                return item.set_accelerator(Some(binding));
-            }
-            item.set_accelerator(None::<&str>)?;
-            return item.set_text(format!("{base}\t{caption}"));
+        let caption = windows_shortcut_caption(binding);
+        let text = item.text()?;
+        // The tab is Win32's structural shortcut column, independent of locale.
+        let base = text.split_once('\t').map_or(text.as_str(), |(base, _)| base);
+        if active {
+            // Muda caches set_text; remove our hint before it appends its own.
+            item.set_text(base)?;
+            return item.set_accelerator(Some(binding));
         }
+        item.set_accelerator(None::<&str>)?;
+        return item.set_text(format!("{base}\t{caption}"));
     }
+    #[cfg(not(target_os = "windows"))]
     item.set_accelerator(active.then_some(binding))
 }
 
@@ -125,7 +126,7 @@ impl Context {
             && matches!(id, "app.quit" | "review.sync_current" | "help.shortcuts" | "edit.select_all")
         {
             true // Disabled AppKit items retain their key-equivalent hint; Select All always stays active.
-        } else if id == "view.toggle_ai_sidebar" {
+        } else if id == "view.toggle_ai_sidebar" || id == "window.fullscreen" {
             enabled && !self.modal
         } else if id == "view.zoom_reset" {
             enabled && self.has_zoomable_document && !self.map_focused
@@ -230,10 +231,9 @@ impl Context {
     fn apply_items<R: Runtime>(
         &self,
         items: Vec<MenuItemKind<R>>,
-        parent: Option<&Submenu<R>>,
-        #[cfg(target_os = "macos")] keys: &mut macos::ShiftKeys,
+        #[cfg(target_os = "macos")] keys: &mut macos::MacOsKeyEquivalents,
     ) -> tauri::Result<()> {
-        for (position, entry) in items.into_iter().enumerate().rev() {
+        for entry in items.into_iter().rev() {
             match entry {
                 MenuItemKind::Submenu(sub) => {
                     let id: &str = sub.id().as_ref();
@@ -243,7 +243,6 @@ impl Context {
                     keys.enter(sub.text()?);
                     self.apply_items(
                         sub.items()?,
-                        Some(&sub),
                         #[cfg(target_os = "macos")]
                         keys,
                     )?;
@@ -259,14 +258,6 @@ impl Context {
                         #[cfg(target_os = "macos")]
                         if keys.collect(&item, binding, active)? { continue; }
                         apply_shortcut(&item, binding, active)?;
-                        // Muda 0.22 clears its stored accelerator but leaves the live AppKit
-                        // key equivalent intact. Reattach the enabled item to release Cmd+0.
-                        if cfg!(target_os = "macos") && id == "view.zoom_reset" && enabled && !active {
-                            if let Some(sub) = parent {
-                                sub.remove(&item)?;
-                                sub.insert(&item, position)?;
-                            }
-                        }
                     }
                 }
                 MenuItemKind::Check(item) => {
@@ -286,10 +277,9 @@ fn update<R: Runtime>(menu: &Menu<R>, installing: bool) -> tauri::Result<()> {
     let state = app.state::<MenuContext>();
     let context = state.inner().0.lock().unwrap_or_else(|e| e.into_inner()).clone();
     #[cfg(target_os = "macos")]
-    let mut keys = macos::ShiftKeys::new(installing);
+    let mut keys = macos::MacOsKeyEquivalents::new(installing);
     context.apply_items(
         menu.items()?,
-        None,
         #[cfg(target_os = "macos")]
         &mut keys,
     )?;
@@ -421,5 +411,13 @@ mod tests {
         }
         let context = Context { preserve_image_colors: Some(false), ..Context::default() };
         assert!(!context.checked("reader.preserve_image_colors"));
+    }
+
+    #[test]
+    fn windows_shortcut_caption_maps_cmd_or_ctrl_for_all_bindings() {
+        assert_eq!(windows_shortcut_caption("CmdOrCtrl+K"), "Ctrl+K");
+        assert_eq!(windows_shortcut_caption("CmdOrCtrl+Shift+N"), "Ctrl+Shift+N");
+        assert_eq!(windows_shortcut_caption("CmdOrCtrl+Alt+I"), "Ctrl+Alt+I");
+        assert_eq!(windows_shortcut_caption("F11"), "F11");
     }
 }
