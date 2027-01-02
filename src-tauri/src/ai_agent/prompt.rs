@@ -397,9 +397,11 @@ fn safe_unflipped_front_title(card: &aexus_core::ai_policy::AiActiveReviewCard) 
     let masked_title = mask_cloze_text(raw_title);
     let prompt_src = card.front_prompt.trim();
     let markup_src = card.cloze_markup.trim();
+    let back_src = card.back_content.trim();
     let prompt_tokens = aexus_review::cloze::parse_cloze_tokens(prompt_src);
     let markup_tokens = aexus_review::cloze::parse_cloze_tokens(markup_src);
-    if prompt_tokens.is_empty() && markup_tokens.is_empty() {
+    let back_tokens = aexus_review::cloze::parse_cloze_tokens(back_src);
+    if prompt_tokens.is_empty() && markup_tokens.is_empty() && back_tokens.is_empty() {
         return masked_title;
     }
 
@@ -407,14 +409,22 @@ fn safe_unflipped_front_title(card: &aexus_core::ai_policy::AiActiveReviewCard) 
     let masked_title_lower = title_stem.to_lowercase();
     let norm_title = normalize_for_leak_check(title_stem);
 
-    for token in prompt_tokens.iter().chain(markup_tokens.iter()) {
+    for token in prompt_tokens
+        .iter()
+        .chain(markup_tokens.iter())
+        .chain(back_tokens.iter())
+    {
         if masked_title_leaks_answer(&masked_title_lower, &norm_title, &token.answer) {
             return "[标题已隐藏以防剧透]".to_owned();
         }
     }
 
     if !norm_title.is_empty() {
-        for (src, tokens) in [(prompt_src, &prompt_tokens), (markup_src, &markup_tokens)] {
+        for (src, tokens) in [
+            (prompt_src, &prompt_tokens),
+            (markup_src, &markup_tokens),
+            (back_src, &back_tokens),
+        ] {
             if tokens.is_empty() {
                 continue;
             }

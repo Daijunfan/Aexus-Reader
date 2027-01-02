@@ -2559,10 +2559,10 @@ test("AI Round 3 E2E in real Chromium: 8x5 icon contrast >=3.5:1, 300px/380px ze
     const api = window.__aiApi;
     const origList = api.listSessions.bind(api);
     const origMsgs = api.getMessages.bind(api);
+    const origCreate = api.createSession.bind(api);
     const base = store.getState().sessions[0];
     const sessA = { ...base, id: "s-merge-a", title: "Session A" };
     const sessB = { ...base, id: "s-merge-b", title: "Session B" };
-    const sessC = { ...base, id: "s-merge-created-c", title: "Newly Created C" };
 
     let releaseAMsgs;
     api.listSessions = async () => [sessA, sessB];
@@ -2581,26 +2581,52 @@ test("AI Round 3 E2E in real Chromium: 8x5 icon contrast >=3.5:1, 300px/380px ze
     await mergePromise;
     const afterSwitchActive = store.getState().activeSessionId;
 
-    // Creating brand-new session C while Merge getMessages(A) is in-flight must preserve C in sessions and activeSessionId
+    let createdCount = 0;
+    api.createSession = async req => {
+      createdCount += 1;
+      return { ...base, id: `s-merge-created-${createdCount}`, title: req?.title ?? "New" };
+    };
+
     releaseAMsgs = null;
     store.setState({ sessions: [sessA], activeSessionId: sessA.id });
-    const mergeCreatePromise = store.getState().resetAfterLibraryRestore("merge");
+    const mergeDuringMsgs = store.getState().resetAfterLibraryRestore("merge");
     for (let i = 0; i < 40 && !releaseAMsgs; i++) await new Promise(r => setTimeout(r, 5));
-    store.setState(s => ({ sessions: [sessC, ...s.sessions], activeSessionId: sessC.id }));
+    const createdDuringMsgs = await store.getState().createSession({ title: "Created During Msgs" });
     releaseAMsgs?.();
-    await mergeCreatePromise;
+    await mergeDuringMsgs;
+    const afterCreateDuringMsgsActive = store.getState().activeSessionId;
+    const afterCreateDuringMsgsIds = store.getState().sessions.map(s => s.id);
+
+    let releaseList;
+    api.listSessions = () => new Promise(resolve => { releaseList = () => resolve([sessA, sessB]); });
+    api.getMessages = async () => [];
+    store.setState({ sessions: [sessA], activeSessionId: sessA.id });
+    const mergeDuringList = store.getState().resetAfterLibraryRestore("merge");
+    for (let i = 0; i < 40 && !releaseList; i++) await new Promise(r => setTimeout(r, 5));
+    const createdDuringList = await store.getState().createSession({ title: "Created During List" });
+    releaseList?.();
+    await mergeDuringList;
+    const afterCreateDuringListActive = store.getState().activeSessionId;
+    const afterCreateDuringListIds = store.getState().sessions.map(s => s.id);
 
     api.listSessions = origList;
     api.getMessages = origMsgs;
+    api.createSession = origCreate;
     return {
       afterSwitchActive,
-      afterCreateActive: store.getState().activeSessionId,
-      sessionIds: store.getState().sessions.map(s => s.id),
+      createdDuringMsgsId: createdDuringMsgs.id,
+      afterCreateDuringMsgsActive,
+      afterCreateDuringMsgsIds,
+      createdDuringListId: createdDuringList.id,
+      afterCreateDuringListActive,
+      afterCreateDuringListIds,
     };
   });
-  assert.equal(mergeSwitchAudit.afterSwitchActive, "s-merge-b", "Merge restore must preserve newer user session selection B made while getMessages(A) was in-flight");
-  assert.equal(mergeSwitchAudit.afterCreateActive, "s-merge-created-c", "Merge restore must preserve newly created session C made while getMessages(A) was in-flight");
-  assert.ok(mergeSwitchAudit.sessionIds.includes("s-merge-created-c"), "Merge restore must keep newly created session C in sessions list");
+  assert.equal(mergeSwitchAudit.afterSwitchActive, "s-merge-b");
+  assert.equal(mergeSwitchAudit.afterCreateDuringMsgsActive, mergeSwitchAudit.createdDuringMsgsId);
+  assert.ok(mergeSwitchAudit.afterCreateDuringMsgsIds.includes(mergeSwitchAudit.createdDuringMsgsId));
+  assert.equal(mergeSwitchAudit.afterCreateDuringListActive, mergeSwitchAudit.createdDuringListId);
+  assert.ok(mergeSwitchAudit.afterCreateDuringListIds.includes(mergeSwitchAudit.createdDuringListId));
 });
 
 test("P1-02 buildAiReviewCardPayload & sanitizeUnflippedCardTitle never leak unflipped cloze answers", () => {
@@ -2681,6 +2707,10 @@ test("P1-02 buildAiReviewCardPayload & sanitizeUnflippedCardTitle never leak unf
   assert.equal(
     sanitizeUnflippedCardTitle("使用 `SQLite` 存储", "使用 {{c1::`SQLite`}} 存储", "使用 {{c1::`SQLite`}} 存储"),
     "使用 […] 存储",
+  );
+  assert.equal(
+    sanitizeUnflippedCardTitle("地理：北京", "中国的首都是[…]", "", "中国的首都是{{c1::北京}}"),
+    "中国的首都是[…]",
   );
   // Safe custom title that does not leak answer is preserved
   assert.equal(sanitizeUnflippedCardTitle("地理常识", "中国的首都是{{c1::北京}}", "中国的首都是{{c1::北京}}"), "地理常识");

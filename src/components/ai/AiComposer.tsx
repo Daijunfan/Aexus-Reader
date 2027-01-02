@@ -57,7 +57,12 @@ function engineSwatch(status: AiEngineInfo["status"]): string {
 function safeActiveCardLabel(card: AiActiveReviewCard | null | undefined): string {
   if (!card) return "";
   if (card.flipped) return card.frontTitle?.trim() || card.frontPrompt?.trim() || "";
-  const sanitized = sanitizeUnflippedCardTitle(card.frontTitle ?? "", card.frontPrompt ?? "", card.clozeMarkup ?? "");
+  const sanitized = sanitizeUnflippedCardTitle(
+    card.frontTitle ?? "",
+    card.frontPrompt ?? "",
+    card.clozeMarkup ?? "",
+    card.backContent ?? "",
+  );
   if (sanitized) return sanitized;
   const promptMasked = splitClozes(card.frontPrompt ?? "")
     .map(part => (part.group === undefined ? part.text : part.hint ? `[${part.hint}]` : "[…]"))

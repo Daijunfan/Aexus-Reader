@@ -744,11 +744,11 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
           ? state.sessions.filter(s => !preMergeSessionIds.has(s.id) && !fetchedIds.has(s.id))
           : [];
         const finalSessions = newlyCreated.length > 0 ? [...newlyCreated, ...nextSessions] : nextSessions;
-        const preserveNewerSelection = isMerge
+        const finalActiveId = isMerge
           && state.activeSessionId
-          && state.activeSessionId !== curActive
-          && finalSessions.some(s => s.id === state.activeSessionId);
-        const finalActiveId = preserveNewerSelection ? state.activeSessionId : nextActiveId;
+          && finalSessions.some(s => s.id === state.activeSessionId)
+          ? state.activeSessionId
+          : nextActiveId;
         return {
           engines, customProfilesById: hydrateCustomProfiles(isMerge ? state.customProfilesById : {}, engines),
           sessions: finalSessions, activeSessionId: finalActiveId,

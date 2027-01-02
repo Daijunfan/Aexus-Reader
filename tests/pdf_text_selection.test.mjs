@@ -458,7 +458,6 @@ test('pdfHighlightRuns merges Chinese punctuation gaps into 1 seamless highlight
   );
   assert.equal(largeRuns.length, 1, 'pdfHighlightRuns must not cap intra-line gap at 0.06 when 2.5 * lineHeight = 0.075');
 
-  // Offset-baseline spans must use anchorHeight (not inflated row envelope height) to stay 1:1 with pdfTextSelection
   for (const [spanH, offset, gapVal] of [
     [0.025, 0.005, 0.065],
     [0.030, 0.005, 0.080],

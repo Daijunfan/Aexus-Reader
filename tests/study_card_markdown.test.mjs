@@ -445,6 +445,12 @@ test('R3 Wave B: ReviewMapNeighborhood cloze anti-spoiler + inline Markdown stri
           splitClozes(latexCloze),
           false,
         );
+        const backCloze = '中国的首都是{{c1::北京}}';
+        window.__clozeHeadingBackSource = clozeHeading(
+          { ...clozeCard, frontTitle: '地理：北京', frontPrompt: '中国的首都是[…]', clozeMarkup: '', backContent: backCloze },
+          splitClozes(backCloze),
+          false,
+        );
         window.__clozeHeadingSafe = clozeHeading(
           { ...clozeCard, frontTitle: '地理常识', frontPrompt: '中国的首都是[…]', clozeMarkup: boldCloze },
           splitClozes(boldCloze),
@@ -510,6 +516,7 @@ test('R3 Wave B: ReviewMapNeighborhood cloze anti-spoiler + inline Markdown stri
       clozeHeadingSuppressed: window.__clozeHeadingSuppressed,
       clozeHeadingBold: window.__clozeHeadingBold,
       clozeHeadingLatex: window.__clozeHeadingLatex,
+      clozeHeadingBackSource: window.__clozeHeadingBackSource,
       clozeHeadingSafe: window.__clozeHeadingSafe,
       unflippedText: unflipped?.textContent ?? '',
       unflippedHasBody: Boolean(unflipped?.querySelector('.rv-neighbor-body')),
@@ -528,6 +535,7 @@ test('R3 Wave B: ReviewMapNeighborhood cloze anti-spoiler + inline Markdown stri
   assert.equal(res.clozeHeadingSuppressed, '', 'clozeHeading must suppress flattened truncated prefix title');
   assert.equal(res.clozeHeadingBold, '', 'clozeHeading must suppress unflipped plain title leaking **bold** cloze answer');
   assert.equal(res.clozeHeadingLatex, '', 'clozeHeading must suppress unflipped plain title leaking \\(LaTeX\\) cloze answer');
+  assert.equal(res.clozeHeadingBackSource, '', 'clozeHeading must suppress unflipped title leaking backContent-sourced cloze answer');
   assert.equal(res.clozeHeadingSafe, '地理常识', 'clozeHeading must preserve safe non-leaking custom heading');
   assert.equal(res.unflippedHasBody, false, 'unflipped Cloze card must hide current card body in ReviewMapNeighborhood');
   assert.ok(!res.unflippedText.includes('主动回忆') && !res.unflippedText.includes('记忆稳定性方程'), `unflipped ReviewMapNeighborhood must not leak cloze answers: ${res.unflippedText}`);

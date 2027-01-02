@@ -55,7 +55,7 @@ export function clozeHeading(card: Flashcard, parts: ClozePart[], revealed: bool
   ) return "";
   if (!revealed) {
     const trimmed = card.frontTitle.trim();
-    const sanitized = sanitizeUnflippedCardTitle(card.frontTitle, card.frontPrompt, card.clozeMarkup);
+    const sanitized = sanitizeUnflippedCardTitle(card.frontTitle, card.frontPrompt, card.clozeMarkup, card.backContent);
     if (sanitized !== trimmed) return "";
     return card.frontTitle;
   }

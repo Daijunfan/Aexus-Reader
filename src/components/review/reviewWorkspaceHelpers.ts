@@ -72,12 +72,13 @@ export function sanitizeUnflippedCardTitle(
   frontTitle: string,
   frontPrompt: string,
   clozeMarkup: string,
+  backContent = "",
 ): string {
   const titleParts = splitClozes(frontTitle);
   const titleHasMarkup = titleParts.some(part => part.group !== undefined);
   const candidate = titleHasMarkup ? maskClozeParts(titleParts) : frontTitle.trim();
 
-  const clozeSources = [clozeMarkup, frontPrompt]
+  const clozeSources = [clozeMarkup, frontPrompt, backContent]
     .filter(Boolean)
     .map(source => splitClozes(source))
     .filter(parts => parts.some(part => part.group !== undefined));
@@ -186,7 +187,7 @@ export function buildAiReviewCardPayload(
     deckName: card.deckName || null,
     frontTitle: isFlipped
       ? card.frontTitle
-      : sanitizeUnflippedCardTitle(card.frontTitle, card.frontPrompt, card.clozeMarkup),
+      : sanitizeUnflippedCardTitle(card.frontTitle, card.frontPrompt, card.clozeMarkup, card.backContent),
     frontPrompt: card.frontPrompt,
     backContent: card.backContent,
     clozeMarkup: card.clozeMarkup,
