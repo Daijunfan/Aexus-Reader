@@ -36,7 +36,7 @@ import { useStudyFullscreenAutoHide } from "../reader/useFullscreenAutoHide";
 import { DocumentReaderPane, supportedReaderTools } from "../reader/DocumentReaderPane";
 import { StudyResearchDrawer, runResearchBrowser } from "./StudyResearchDrawer";
 import { AiSidebarToggleButton } from "../ai/AiSidebarToggleButton";
-import { publishAiReaderPage, publishAiStudySelection } from "../ai/useAiWorkspaceContext";
+import { publishAiReaderPage, publishAiStudySelection, useStudyAiBridge } from "../ai/useAiWorkspaceContext";
 
 import { chooseStudyReference, StudyComparison, type ReaderMapBindings } from "./StudyComparison";
 import { reloadPersistedLayout } from "./studyLayoutReload";
@@ -176,11 +176,6 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
   const [researchRequest,setResearchRequest] = useState<{id:string;text:string}|null>(null);
   const [research, showResearch] = useState(settings["reader.inspector-visible"] === "true");
   const setResearch = (next: boolean) => { showResearch(next); void setSetting("reader.inspector-visible", String(next)).catch(reason => showToast(String(reason))); };
-  useEffect(() => {
-    const onAiOpened = () => showResearch(false);
-    window.addEventListener("aexus-ai-sidebar-opened", onAiOpened);
-    return () => window.removeEventListener("aexus-ai-sidebar-opened", onAiOpened);
-  }, []);
   const hasDoc = immersive || (view !== "mindMapOnly" && view !== "outlineOnly");
   const organizer = useReaderOrganizer({host:stage, source:doc, tabs, study:study.id, available:hasDoc && !immersive});
   const applyRecordedStudy = useCallback((receipt: StudySet) => {
@@ -198,6 +193,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     void loadExcerptsRef.current();
     setResearchRevision(v => v + 1);
   }, []);
+  useStudyAiBridge(study.id, useCallback(() => showResearch(false), []), onHistoryAdopted);
   const { captureRecordedStudyHost, noteIntent, beginPending, studyChangePending } = useRecordedStudyHost(study.id, stage, drag, applyRecordedStudy, onHistoryAdopted);
   useLayoutEffect(() => { noteIntent(); }, [noteIntent, organizer.expanded, immersive]);
   async function trackIntent<T,>(work: () => Promise<T>): Promise<T> {

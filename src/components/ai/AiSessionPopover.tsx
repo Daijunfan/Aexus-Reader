@@ -27,9 +27,16 @@ export function AiSessionPopover({ onClose, restoreFocusTo }: AiSessionPopoverPr
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
   const panelRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const restoreRef = useRef(restoreFocusTo);
+  restoreRef.current = restoreFocusTo;
+  const editingIdRef = useRef(editingId);
+  editingIdRef.current = editingId;
+
   const closeWithRestore = () => {
-    onClose();
-    if (restoreFocusTo?.isConnected) restoreFocusTo.focus({ preventScroll: true });
+    onCloseRef.current();
+    if (restoreRef.current?.isConnected) restoreRef.current.focus({ preventScroll: true });
   };
   const ime = useDialogImeGuard(closeWithRestore);
   const imeRef = useRef(ime);
@@ -42,7 +49,7 @@ export function AiSessionPopover({ onClose, restoreFocusTo }: AiSessionPopoverPr
       if (panelRef.current?.contains(target)) return;
       if (target.closest("[data-ai-popover-trigger='session']")) return;
       if (target.closest(OUTSIDE_EXCLUDE)) return;
-      onClose();
+      onCloseRef.current();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || imeRef.current.isImeActive(event)) return;
@@ -51,7 +58,7 @@ export function AiSessionPopover({ onClose, restoreFocusTo }: AiSessionPopoverPr
       if (document.querySelector('dialog[open], [role="alertdialog"]')) return;
       event.preventDefault();
       event.stopPropagation();
-      if (editingId) {
+      if (editingIdRef.current) {
         setEditingId(null);
       } else {
         closeWithRestore();
@@ -63,7 +70,7 @@ export function AiSessionPopover({ onClose, restoreFocusTo }: AiSessionPopoverPr
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [editingId, onClose]);
+  }, []);
 
   const { contextSessions, otherSessions } = useMemo(() => {
     const docId = liveContext.documentId;

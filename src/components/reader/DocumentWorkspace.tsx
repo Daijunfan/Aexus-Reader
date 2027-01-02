@@ -117,6 +117,17 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     return () => { current = false; };
   },[research,immersive,documentId,excerptRevision,showToast]);
 
+  useEffect(() => {
+    const onAiData = (event: Event) => {
+      const detail = (event as CustomEvent<{ domains?: string[]; documentId?: string | null }>).detail;
+      if (detail?.domains?.some(d => d === "excerpts" || d === "annotations" || d === "notes") && (!detail.documentId || detail.documentId === documentId)) {
+        setExcerptRevision(v => v + 1);
+      }
+    };
+    window.addEventListener("aexus-ai-data-changed", onAiData);
+    return () => window.removeEventListener("aexus-ai-data-changed", onAiData);
+  }, [documentId]);
+
   const visibleIds = openIds.filter(id => byId.has(id));
   if (doc && !visibleIds.includes(doc.id)) visibleIds.push(doc.id);
   const tabCount=visibleIds.length;

@@ -47,6 +47,12 @@ function AiToolCallCard({ tool }: { tool: AiToolCall }) {
   const [expanded, setExpanded] = useState(tool.status === "denied" || tool.status === "error");
   const { icon, badge } = classifyToolDomain(tool, t);
 
+  useEffect(() => {
+    if (tool.status === "denied" || tool.status === "error") {
+      setExpanded(true);
+    }
+  }, [tool.status]);
+
   const statusLabel = tool.status === "running"
     ? t("执行中…", "Running…")
     : tool.status === "denied"
@@ -201,7 +207,10 @@ export function AiMessageFeed({
   const liveContext = useAiAgentStore(s => s.liveContext);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  const copyTimerRef = useRef<number | undefined>(undefined);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
 
   const hasHealthyEngine = engines.some(e => e.status === "ready");
   const starterActions = resolveQuickActions(liveContext, policy).slice(0, 4);
@@ -223,7 +232,8 @@ export function AiMessageFeed({
     if (!msg.content) return;
     void navigator.clipboard?.writeText(msg.content).then(() => {
       setCopiedId(msg.id);
-      window.setTimeout(() => setCopiedId(cur => (cur === msg.id ? null : cur)), 1600);
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedId(cur => (cur === msg.id ? null : cur)), 1600);
     }).catch(() => {});
   };
 
