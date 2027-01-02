@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { Check, ChevronDown, ChevronUp, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Trash2, X } from "lucide-react";
 import { useText } from "../../store/i18n";
 import { handleNativeDocumentPointerDown, wasNativeDragClickSuppressed } from "../../store/nativeFileDrag";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -13,10 +13,10 @@ import "./StudyDocumentList.css";
 
 const dragType = "application/x-aexus-study-tab";
 
-export function StudyDocumentList({ anchor, trigger, study, documents, activeID, closedIDs, onSelect, onOpenAll, onReorder, onSettings, close }: {
+export function StudyDocumentList({ anchor, trigger, study, documents, activeID, closedIDs, onSelect, onOpenAll, onReorder, onDetach, onSettings, close }: {
   anchor: DOMRect | null; trigger?: HTMLElement | null; study: StudySet; documents: AexusDocument[];
   activeID: string; closedIDs: string[]; onSelect: (id: string) => void; onOpenAll: () => void;
-  onReorder: (ids: string[]) => Promise<void>; onSettings: () => void; close: () => void;
+  onReorder: (ids: string[]) => Promise<void>; onDetach?: (id: string) => Promise<void>; onSettings: () => void; close: () => void;
 }) {
   const t = useText(), theme = useAexusStore(s => s.theme);
   const [query, setQuery] = useState(""), [managing, setManaging] = useState(false);
@@ -33,9 +33,18 @@ export function StudyDocumentList({ anchor, trigger, study, documents, activeID,
     catch (reason) { setError(String(reason)); }
     finally { setBusy(false); }
   }
+  async function detach(id: string) {
+    if (busy || !onDetach) return;
+    setBusy(true); setError("");
+    try { await onDetach(id); }
+    catch (reason) { setError(String(reason)); }
+    finally { setBusy(false); }
+  }
+  const openCount = Math.max(0, documents.length - closedIDs.filter(id => documents.some(d => d.id === id)).length);
   return <Popup anchor={anchor} trigger={trigger} close={close} label={t("学习集文档", "Study set documents")} className="study-document-popup">
     <div className="study-document-list" data-dark={isDarkTheme(theme)}>
       <header><strong title={study.title}>{t("学习集：", "Study set: ")}{study.title}</strong>
+        <small className="study-document-count">{t(`共 ${documents.length} 篇`, `${documents.length} docs`)}</small>
         <button type="button" aria-pressed={managing} onClick={() => setManaging(v => !v)}>{managing ? t("完成", "Done") : t("管理", "Manage")}</button></header>
       <form className="study-document-search" onSubmit={event => {event.preventDefault(); if (filtered[0]) select(filtered[0].id);}}>
         <ReaderGlyph kind="search" size={13}/><input autoFocus type="search" value={query} onChange={e => setQuery(e.target.value)}
@@ -47,6 +56,7 @@ export function StudyDocumentList({ anchor, trigger, study, documents, activeID,
         {!filtered.length && <p>{query.trim() ? t("没有找到匹配文档", "No matching documents") : t("学习集暂未关联文档", "No documents in this study set")}</p>}
         {filtered.map(document => {
           const index = documents.findIndex(d => d.id === document.id), active = document.id === activeID;
+          const isClosed = closedIDs.includes(document.id);
           const nativeRowDrag = isTauri() && !managing && !busy;
           return <div key={document.id} className="study-document-row" data-active={active} data-document-id={document.id} draggable={nativeRowDrag ? false : !busy}
             onPointerDown={nativeRowDrag ? e => handleNativeDocumentPointerDown(e, () => [document.id], { onNativeStart: close }) : undefined}
@@ -56,19 +66,21 @@ export function StudyDocumentList({ anchor, trigger, study, documents, activeID,
             <button type="button" className="study-document-select" aria-current={active ? "page" : undefined} title={document.title} onClick={() => { if (wasNativeDragClickSuppressed()) return; select(document.id); }}>
               <span className="study-document-cover" aria-hidden="true"><DocumentCover doc={document}/></span>
               <span className="study-document-title">{document.title}</span>
-              {closedIDs.includes(document.id) && <small className="study-document-closed">{t("已关闭", "Closed")}</small>}
+              <small className={isClosed ? "study-document-closed" : "study-document-open"}>{isClosed ? t("已关闭", "Closed") : t("已打开", "Open")}</small>
               <small aria-label={Math.max(1, document.pageCount) + " " + (document.format === "epub" ? t("章", "chapters") : t("页", "pages"))}>{Math.max(1, document.pageCount)}</small>
               <Check size={13} className="study-document-check" style={{ opacity: active ? 1 : 0 }}/>
             </button>
             {managing && <div className="study-document-order">
               <button type="button" disabled={busy || index === 0} aria-label={t("前移文档", "Move document earlier")} title={t("前移文档", "Move document earlier")} onClick={() => void reorder(document.id, index - 1)}><ChevronUp size={12}/></button>
               <button type="button" disabled={busy || index === documents.length - 1} aria-label={t("后移文档", "Move document later")} title={t("后移文档", "Move document later")} onClick={() => void reorder(document.id, index + 1)}><ChevronDown size={12}/></button>
+              {onDetach && <button type="button" className="study-document-detach" disabled={busy} aria-label={t("移出学习集", "Remove from study set")} title={t("移出当前学习集（保留主库文档）", "Remove from study set (keeps library document)")} onClick={() => void detach(document.id)}><Trash2 size={12}/></button>}
             </div>}
           </div>;
         })}
       </div>
       {error && <p role="alert">{error}</p>}
-      <footer><button type="button" disabled={!closedIDs.length} onClick={onOpenAll}>{t("打开全部标签页", "Open all tabs")}</button>
+      <footer><span>{t(`已打开 ${openCount} / ${documents.length}`, `${openCount} / ${documents.length} open`)}</span>
+        <button type="button" disabled={!closedIDs.length} onClick={onOpenAll}>{t("打开全部标签页", "Open all tabs")}</button>
         <button type="button" disabled={!activeID} aria-label={t("阅读设置", "Reader settings")} title={t("阅读设置", "Reader settings")} onClick={() => {close(); onSettings();}}><ReaderGlyph kind="gear" size={13}/></button></footer>
     </div>
   </Popup>;

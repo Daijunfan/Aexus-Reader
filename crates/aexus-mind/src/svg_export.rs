@@ -135,6 +135,29 @@ fn render_sheet(
         }
     }
     for s in &layout.summaries {
+        let horizontal = s.brace_shape.ends_with(":h");
+        let base_shape = s.brace_shape.strip_suffix(":h").unwrap_or(&s.brace_shape);
+        if horizontal {
+            let y = s.brace_x;
+            let left = s.brace_y1;
+            let right = s.brace_y2;
+            let mid = (left + right) / 2.0;
+            let step = if s.label_y >= y { 8.0 } else { -8.0 };
+            let a = y + step;
+            let b = a + step;
+            let path = match base_shape {
+                "square" | "bracket" => format!("M {left} {y} V {a} H {right} V {y} M {mid} {a} V {b}"),
+                "angled" | "angle" => format!("M {left} {y} L {mid} {b} L {right} {y}"),
+                "round" => format!("M {left} {y} Q {mid} {b} {right} {y}"),
+                _ => format!(
+                    "M {left} {y} Q {left} {a} {} {a} T {mid} {b} Q {mid} {a} {} {a} T {right} {y}",
+                    (left + mid) / 2.0,
+                    (mid + right) / 2.0
+                ),
+            };
+            svg.push_str(&format!("<path d=\"{path}\" fill=\"none\" stroke=\"{}\"/><text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"12\" fill=\"{ink}\">{}</text>\n",paint(&s.line_color,ink),s.label_x,s.label_y,escape_xml(&s.title)));
+            continue;
+        }
         let x = s.brace_x;
         let top = s.brace_y1;
         let bottom = s.brace_y2;
@@ -142,7 +165,7 @@ fn render_sheet(
         let step = if s.label_x >= x { 8.0 } else { -8.0 };
         let a = x + step;
         let b = a + step;
-        let path = match s.brace_shape.as_str() {
+        let path = match base_shape {
             "square" => format!("M {x} {top} H {a} V {bottom} H {x}"),
             "angled" => format!("M {x} {top} L {a} {mid} L {x} {bottom}"),
             "round" => format!("M {x} {top} Q {b} {mid} {x} {bottom}"),

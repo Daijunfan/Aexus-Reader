@@ -210,7 +210,13 @@ pub(super) fn collect<'a>(sheet: &'a Sheet, resources: Option<&HashMap<String, S
                 Left | LogicLeft | BracketLeft | TreeLeft | OrganizationUp => (mode, -1),
                 _ => (mode, 1),
             };
-            nodes[j].mode = nodes[j].topic.skeleton.unwrap_or(inherited);
+            let resolved = match (nodes[j].topic.skeleton, side) {
+                (Some(FishboneRight), s) if s > 0 => FishboneLeft,
+                (Some(FishboneLeft), s) if s < 0 => FishboneRight,
+                (Some(explicit), _) => explicit,
+                (None, _) => inherited,
+            };
+            nodes[j].mode = resolved;
             nodes[j].side = side;
             if matches!(mode, TreeTable | TreeTableVertical) && nodes[j].mode == mode {
                 nodes[j].table = nodes[i].table;

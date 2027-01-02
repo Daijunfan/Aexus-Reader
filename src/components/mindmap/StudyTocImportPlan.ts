@@ -6,7 +6,7 @@ import { entries, newTopic, type Entry } from "./workbookEditing";
 
 type ImportSource = { studySetID: string; documentID: string; pageCount: number };
 export type StudyTocImportRequest = ImportSource & (
-  | { mode: "single"; item: Pick<TocItem, "id" | "title" | "pageIndex">; colorIndex: number }
+  | { mode: "single"; item: Pick<TocItem, "id" | "title" | "pageIndex" | "anchor">; colorIndex: number }
   | {
     mode: "all";
     items: readonly TocItem[];
@@ -34,7 +34,7 @@ export interface StudyTocImportPlan {
   selectCreated: boolean;
 }
 interface SourceRow {
-  id: string; title: string; pageIndex: number; level: number; depth: number; order: number; parent: number | null;
+  id: string; title: string; pageIndex: number; anchor?: string; level: number; depth: number; order: number; parent: number | null;
 }
 interface Insertion {
   sheet: Sheet; parent: Topic | null; nativeParent: string | null;
@@ -66,6 +66,7 @@ export function normalizeTocTree(items: readonly TocItem[]): TocItem[] {
         id: node.id,
         title: node.title,
         pageIndex: node.pageIndex,
+        ...(text(node.anchor) ? { anchor: node.anchor } : {}),
         level: Number.isSafeInteger(node.level) && node.level >= 0 ? node.level : depth,
         children: Array.isArray(node.children) ? clone(node.children, depth + 1) : [],
       }));
@@ -77,6 +78,7 @@ export function normalizeTocTree(items: readonly TocItem[]): TocItem[] {
       id: node.id,
       title: node.title,
       pageIndex: node.pageIndex,
+      ...(text(node.anchor) ? { anchor: node.anchor } : {}),
       level: 0,
       children: [],
     }));
@@ -85,7 +87,14 @@ export function normalizeTocTree(items: readonly TocItem[]): TocItem[] {
   const stack: Array<{ level: number; node: TocItem }> = [];
   for (const raw of items) {
     const level = Number.isSafeInteger(raw.level) && raw.level >= 0 ? raw.level : 0;
-    const node: TocItem = { id: raw.id, title: raw.title, pageIndex: raw.pageIndex, level, children: [] };
+    const node: TocItem = {
+      id: raw.id,
+      title: raw.title,
+      pageIndex: raw.pageIndex,
+      ...(text(raw.anchor) ? { anchor: raw.anchor } : {}),
+      level,
+      children: [],
+    };
     while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
     if (stack.length) stack[stack.length - 1].node.children.push(node);
     else roots.push(node);
@@ -94,11 +103,14 @@ export function normalizeTocTree(items: readonly TocItem[]): TocItem[] {
   return roots;
 }
 
-export function tocImportIdentityKey(pageIndex: number, title: string): string {
-  return `${Math.max(0, pageIndex)}::${title.trim().toLowerCase()}`;
+export function tocImportIdentityKey(pageIndex: number, title: string, anchor?: string | null): string {
+  const normalizedAnchor = typeof anchor === "string" ? anchor.trim().toLowerCase() : "";
+  return normalizedAnchor
+    ? `${Math.max(0, pageIndex)}::${normalizedAnchor}::${title.trim().toLowerCase()}`
+    : `${Math.max(0, pageIndex)}::${title.trim().toLowerCase()}`;
 }
 
-/** Collect `(pageIndex, normalizedTitle)` keys already present on `sheet` for `documentID`. */
+/** Collect `(pageIndex, anchor?, normalizedTitle)` keys already present on `sheet` for `documentID`. */
 export function collectImportedTocKeys(sheet: Sheet | null | undefined, documentID: string): Set<string> {
   const keys = new Set<string>();
   if (!sheet || !documentID) return keys;
@@ -116,7 +128,12 @@ export function collectImportedTocKeys(sheet: Sheet | null | undefined, document
         ? detail.pageIndex
         : null;
     if (page !== null && Number.isFinite(page) && topic.title.trim()) {
-      keys.add(tocImportIdentityKey(page, topic.title));
+      const headingAnchor = text(topic.extras.aexusHeadingAnchor)
+        ? topic.extras.aexusHeadingAnchor
+        : text(topic.extras.aexusHeadingID)
+          ? topic.extras.aexusHeadingID
+          : undefined;
+      keys.add(tocImportIdentityKey(page, topic.title, headingAnchor));
     }
   }
   return keys;
@@ -128,10 +145,15 @@ function sourceRows(request: StudyTocImportRequest): SourceRow[] {
     throw new Error("The TOC import needs a document and a valid page count.");
   }
   const lastPage = Math.max(1, request.pageCount) - 1;
-  function item(value: Pick<TocItem, "id" | "title" | "pageIndex">) {
+  function item(value: Pick<TocItem, "id" | "title" | "pageIndex" | "anchor">) {
     if (!value || typeof value !== "object" || !text(value.id) || typeof value.title !== "string" ||
         !Number.isSafeInteger(value.pageIndex)) throw new Error("A TOC chapter has an invalid identity, title or page.");
-    return { id: value.id, title: value.title, pageIndex: Math.max(0, Math.min(lastPage, value.pageIndex)) };
+    return {
+      id: value.id,
+      title: value.title,
+      pageIndex: Math.max(0, Math.min(lastPage, value.pageIndex)),
+      ...(text(value.anchor) ? { anchor: value.anchor } : {}),
+    };
   }
   if (request.mode === "single") {
     if (!Number.isInteger(request.colorIndex) || !HIGHLIGHT_PALETTE[request.colorIndex]) {
@@ -167,11 +189,23 @@ export function snapshotStudyTocImportRequest(request: StudyTocImportRequest): S
   const source = { studySetID: request.studySetID, documentID: request.documentID, pageCount: request.pageCount };
   if (request.mode === "single") {
     return { ...source, mode: "single", colorIndex: request.colorIndex,
-      item: { id: request.item.id, title: request.item.title, pageIndex: request.item.pageIndex } };
+      item: {
+        id: request.item.id,
+        title: request.item.title,
+        pageIndex: request.item.pageIndex,
+        ...(text(request.item.anchor) ? { anchor: request.item.anchor } : {}),
+      } };
   }
   const copies: TocItem[] = [], roots: TocItem[] = [];
   for (const row of rows) {
-    const item: TocItem = { id: row.id, title: row.title, pageIndex: row.pageIndex, level: row.level, children: [] };
+    const item: TocItem = {
+      id: row.id,
+      title: row.title,
+      pageIndex: row.pageIndex,
+      ...(row.anchor ? { anchor: row.anchor } : {}),
+      level: row.level,
+      children: [],
+    };
     copies.push(item);
     if (row.parent === null) roots.push(item); else copies[row.parent].children.push(item);
   }
@@ -407,7 +441,12 @@ export function planStudyTocImport(book: Workbook, target: StudyTocImportTarget,
     topChapterIndices.push(chapterGroup);
     const xStep = item.depth + (wrapperTopic ? 2 : 1);
     const point = single ?? { x: base.x + xStep * geometry.allStepX, y: startY + index * geometry.allStepY };
-    topic.extras = { aexusDocumentID: request.documentID, aexusPageIndex: item.pageIndex };
+    topic.extras = {
+      aexusDocumentID: request.documentID,
+      aexusPageIndex: item.pageIndex,
+      ...(item.anchor ? { aexusHeadingAnchor: item.anchor } : {}),
+      aexusHeadingID: item.id,
+    };
     // Attached hierarchy children must stay unpinned so solver.rs lays them out cleanly under their skeleton.
     if (parent === null && destination.sheet.options.freePosition) {
       topic.position = point;

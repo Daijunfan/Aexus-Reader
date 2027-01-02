@@ -2,9 +2,10 @@
 
 use super::geometry::{finite, Rect};
 use super::callout_text::reservation as callout_reservation;
+use super::measure::text_width;
 use super::topology::Node;
 use crate::model::{Point2D, Sheet, Skeleton};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn level_gap(compact: bool) -> f64 {
     if compact { 32.0 } else { 54.0 }
@@ -73,8 +74,86 @@ const FRAME_PADDING: f64 = 14.0;
 const BORDER_RESERVE: f64 = 12.0;
 const HEADER_RESERVE: f64 = 18.0;
 
+#[derive(Clone, Copy, Default)]
+struct Padding {
+    top: f64,
+    bottom: f64,
+    left: f64,
+    right: f64,
+}
+
 fn top_reserve(title: &str) -> f64 {
     BORDER_RESERVE + if title.trim().is_empty() { 0.0 } else { HEADER_RESERVE }
+}
+
+fn is_horizontal_skeleton(mode: Skeleton) -> bool {
+    matches!(
+        mode,
+        Skeleton::Organization
+            | Skeleton::OrganizationUp
+            | Skeleton::TimelineHorizontal
+            | Skeleton::TimelineHorizontalDown
+            | Skeleton::TimelineHorizontalUp
+            | Skeleton::Matrix
+    )
+}
+
+fn apply_band_boundary_reserves(
+    nodes: &mut [Node<'_>],
+    ids: &[usize],
+    horizontal: bool,
+    sheet: &Sheet,
+    reserves: &mut HashMap<usize, Padding>,
+) {
+    if ids.is_empty() || sheet.boundaries.is_empty() {
+        return;
+    }
+    let pos_by_id: HashMap<&str, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(pos, &idx)| (nodes[idx].topic.id.as_str(), pos))
+        .collect();
+    for b in &sheet.boundaries {
+        if b.fixed_rect().is_some() {
+            continue;
+        }
+        let mut first = usize::MAX;
+        let mut last = 0usize;
+        let mut found = false;
+        for tid in &b.topics {
+            if let Some(&pos) = pos_by_id.get(tid.as_str()) {
+                first = first.min(pos);
+                last = last.max(pos);
+                found = true;
+            }
+        }
+        if !found {
+            continue;
+        }
+        let top_r = top_reserve(&b.title);
+        if horizontal {
+            let first_idx = ids[first];
+            let last_idx = ids[last];
+            let r_first = reserves.entry(first_idx).or_default();
+            r_first.left = r_first.left.max(FRAME_PADDING + BORDER_RESERVE);
+            r_first.top = r_first.top.max(top_r);
+            r_first.bottom = r_first.bottom.max(BORDER_RESERVE);
+            let r_last = reserves.entry(last_idx).or_default();
+            r_last.right = r_last.right.max(FRAME_PADDING + BORDER_RESERVE);
+            r_last.top = r_last.top.max(top_r);
+            r_last.bottom = r_last.bottom.max(BORDER_RESERVE);
+            for &idx in &ids[first..=last] {
+                let r = reserves.entry(idx).or_default();
+                r.top = r.top.max(top_r);
+                r.bottom = r.bottom.max(BORDER_RESERVE);
+            }
+        } else {
+            let r_first = reserves.entry(ids[first]).or_default();
+            r_first.top = r_first.top.max(top_r);
+            let r_last = reserves.entry(ids[last]).or_default();
+            r_last.bottom = r_last.bottom.max(BORDER_RESERVE);
+        }
+    }
 }
 
 // The boundary spans both radial bands. Move each contiguous outside group
@@ -84,9 +163,9 @@ fn clear_radial_boundaries(
     ids: &[usize],
     split: usize,
     sheet: &Sheet,
-    reserves: &HashMap<&str, (f64, f64)>,
+    reserves: &HashMap<usize, Padding>,
 ) {
-    if ids.len() < 2 || reserves.is_empty() {
+    if ids.len() < 2 || sheet.boundaries.is_empty() {
         return;
     }
     let order: HashMap<_, _> = ids.iter().enumerate()
@@ -105,9 +184,9 @@ fn clear_radial_boundaries(
             *first = (*first).min(pos);
             *last = (*last).max(pos);
             let n = &nodes[ids[pos]];
-            let (above, below) = reserves.get(id.as_str()).copied().unwrap_or_default();
-            top = top.min(n.offset.y + n.envelope.top + above);
-            bottom = bottom.max(n.offset.y + n.envelope.bottom - below);
+            let pad = reserves.get(&ids[pos]).copied().unwrap_or_default();
+            top = top.min(n.offset.y + n.envelope.top + pad.top);
+            bottom = bottom.max(n.offset.y + n.envelope.bottom - pad.bottom);
         }
         if top > bottom {
             continue;
@@ -218,6 +297,7 @@ fn table(
     vertical: bool,
     widths: &HashMap<(usize, usize), f64>,
     pad: f64,
+    reserves: &HashMap<usize, Padding>,
 ) {
     let n = &nodes[owner];
     let mode = n.mode;
@@ -227,22 +307,51 @@ fn table(
         .copied()
         .unwrap_or(width);
     let transverse = |b: Rect| if vertical { b.width() } else { b.height() };
-    let size = |n: &Node<'_>| transverse(n.envelope) + if n.mode == mode { 0.0 } else { pad * 2.0 };
+    let child_base = |n: &Node<'_>| {
+        if n.mode == mode {
+            n.cell.unwrap_or(n.frame).union(n.envelope)
+        } else {
+            n.envelope
+        }
+    };
+    let size = |n: &Node<'_>| transverse(child_base(n)) + if n.mode == mode { 0.0 } else { pad * 2.0 };
     let total: f64 = ids.iter().map(|&j| size(&nodes[j])).sum();
-    let span = (transverse(n.frame) + 2.0 * pad).max(total);
-    nodes[owner].cell = Some(if vertical {
-        Rect::centered(span, width)
+    let owner_reserve = reserves.get(&owner).copied().unwrap_or_default();
+    let owner_span = if vertical {
+        n.frame.width() + 2.0 * pad + owner_reserve.left + owner_reserve.right
     } else {
-        Rect::centered(width, span)
+        n.frame.height() + 2.0 * pad + owner_reserve.top + owner_reserve.bottom
+    };
+    let span = owner_span.max(total);
+    let owner_advance = if vertical {
+        width + owner_reserve.top
+    } else {
+        width
+    };
+    nodes[owner].cell = Some(if vertical {
+        Rect::centered(span, owner_advance)
+    } else {
+        Rect::centered(owner_advance, span)
     });
-    let mut cursor = -total / 2.0;
+    let extra = if ids.is_empty() {
+        0.0
+    } else {
+        (span - total).max(0.0) / ids.len() as f64
+    };
+    let mut cursor = -span / 2.0;
     for &j in ids {
         let n = &mut nodes[j];
-        let b = n.envelope;
-        let span = size(n);
+        let b = if n.mode == mode {
+            n.cell.unwrap_or(n.frame).union(n.envelope)
+        } else {
+            n.envelope
+        };
+        let raw_span = transverse(b) + if n.mode == mode { 0.0 } else { pad * 2.0 };
+        let slot = raw_span + extra;
         let nested = n.mode == mode;
+        let center_slack = extra * 0.5;
         let sideways =
-            cursor + if nested { 0.0 } else { pad } - if vertical { b.left } else { b.top };
+            cursor + center_slack + if nested { 0.0 } else { pad } - if vertical { b.left } else { b.top };
         let extent = if vertical { b.height() } else { b.width() };
         let step = if nested {
             next
@@ -250,9 +359,9 @@ fn table(
             next.max(extent + 2.0 * pad)
         };
         let advance = if nested {
-            (width + step) * 0.5
+            (owner_advance + step) * 0.5
         } else {
-            width * 0.5 + (step - extent) * 0.5 - if vertical { b.top } else { b.left }
+            owner_advance * 0.5 + (step - extent) * 0.5 - if vertical { b.top } else { b.left }
         };
         let p = if vertical {
             Point2D::new(sideways, advance)
@@ -260,25 +369,43 @@ fn table(
             Point2D::new(advance, sideways)
         };
         n.offset = p;
-        if !nested {
-            let cell = if vertical {
-                Rect {
-                    left: cursor,
-                    right: cursor + span,
-                    top: width / 2.0,
-                    bottom: width / 2.0 + step,
-                }
+        let cell = if vertical {
+            let top = if nested {
+                n.cell.map_or(owner_advance / 2.0, |c| c.top + p.y)
             } else {
-                Rect {
-                    left: width / 2.0,
-                    right: width / 2.0 + step,
-                    top: cursor,
-                    bottom: cursor + span,
-                }
+                owner_advance / 2.0
             };
-            n.cell = Some(cell.offset(Point2D::new(-p.x, -p.y)));
-        }
-        cursor += span;
+            let bottom = if nested {
+                n.cell.map_or(owner_advance / 2.0 + step, |c| c.bottom + p.y)
+            } else {
+                owner_advance / 2.0 + step
+            };
+            Rect {
+                left: cursor,
+                right: cursor + slot,
+                top,
+                bottom,
+            }
+        } else {
+            let left = if nested {
+                n.cell.map_or(owner_advance / 2.0, |c| c.left + p.x)
+            } else {
+                owner_advance / 2.0
+            };
+            let right = if nested {
+                n.cell.map_or(owner_advance / 2.0 + step, |c| c.right + p.x)
+            } else {
+                owner_advance / 2.0 + step
+            };
+            Rect {
+                left,
+                right,
+                top: cursor,
+                bottom: cursor + slot,
+            }
+        };
+        n.cell = Some(cell.offset(Point2D::new(-p.x, -p.y)));
+        cursor += slot;
     }
 }
 
@@ -286,22 +413,99 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
     use Skeleton::*;
     let gap: f64 = if sheet.options.compact { 13.0 } else { 24.0 };
     let level = level_gap(sheet.options.compact);
-    let mut reserves: HashMap<&str, (f64, f64)> = HashMap::new();
+    let mut reserves: HashMap<usize, Padding> = HashMap::new();
+    let idx_by_id: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.topic.id.as_str(), i))
+        .collect();
     for b in &sheet.boundaries {
         if b.fixed_rect().is_some() {
             continue;
         }
         let h = top_reserve(&b.title);
-        if let Some(first) = b.topics.first() {
-            let r = reserves.entry(first).or_default();
-            r.0 = r.0.max(h);
+        let member_indices: Vec<usize> = b
+            .topics
+            .iter()
+            .filter_map(|id| idx_by_id.get(id.as_str()).copied())
+            .collect();
+        if member_indices.is_empty() {
+            continue;
         }
-        if let Some(last) = b.topics.last() {
-            let r = reserves.entry(last).or_default();
-            r.1 = BORDER_RESERVE;
-            if b.topics.len() > 1 && sheet.root.children.iter().any(|child| child.id == *last) {
-                r.0 = r.0.max(h);
+        let same_parent = member_indices
+            .first()
+            .and_then(|&first| nodes[first].parent)
+            .filter(|&p| member_indices.iter().all(|&m| nodes[m].parent == Some(p)));
+        if same_parent.is_none() {
+            for &m in &member_indices {
+                let r = reserves.entry(m).or_default();
+                r.top = r.top.max(h);
+                r.bottom = r.bottom.max(BORDER_RESERVE);
             }
+        }
+    }
+    for s in &sheet.summaries {
+        let member_indices: Vec<usize> = s
+            .topics
+            .iter()
+            .filter_map(|id| idx_by_id.get(id.as_str()).copied())
+            .collect();
+        if member_indices.is_empty() {
+            continue;
+        }
+        let label_w = text_width(&s.title, 13.0) + 18.0;
+        let horiz_space = 16.0 + 24.0 + label_w + 10.0;
+        let vert_space = 16.0 + 24.0 + 28.0 + 10.0;
+        let parent_mode = member_indices
+            .first()
+            .and_then(|&m| nodes[m].parent)
+            .map(|p| nodes[p].mode)
+            .unwrap_or(sheet.skeleton);
+        if is_horizontal_skeleton(parent_mode) {
+            let above = matches!(parent_mode, OrganizationUp | TimelineHorizontalUp);
+            for &m in &member_indices {
+                let r = reserves.entry(m).or_default();
+                if above {
+                    r.top = r.top.max(vert_space);
+                } else {
+                    r.bottom = r.bottom.max(vert_space);
+                }
+            }
+        } else {
+            let seen: HashSet<usize> = member_indices.iter().copied().collect();
+            for &m in &seen {
+                let r = reserves.entry(m).or_default();
+                if nodes[m].side < 0 {
+                    r.left = r.left.max(horiz_space);
+                } else {
+                    r.right = r.right.max(horiz_space);
+                }
+            }
+        }
+    }
+    for i in 0..nodes.len() {
+        let mode = nodes[i].mode;
+        let ids = nodes[i].children.clone();
+        if ids.is_empty() {
+            continue;
+        }
+        if matches!(mode, Mindmap | Clockwise | Counterclockwise) {
+            let split = ids.partition_point(|&j| (nodes[j].side > 0) != (mode == Counterclockwise));
+            let reverse = i == 0 || mode != Mindmap;
+            let mut left_band = ids[split..].to_vec();
+            if reverse {
+                left_band.reverse();
+            }
+            apply_band_boundary_reserves(nodes, &ids[..split], false, sheet, &mut reserves);
+            apply_band_boundary_reserves(nodes, &left_band, false, sheet, &mut reserves);
+        } else {
+            apply_band_boundary_reserves(
+                nodes,
+                &ids,
+                is_horizontal_skeleton(mode) || mode == TreeTableVertical,
+                sheet,
+                &mut reserves,
+            );
         }
     }
     let pad = (gap * 0.55).max(8.0);
@@ -440,10 +644,17 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
             | TimelineHorizontalUp
             | TimelineVertical => {
                 let v = mode == TimelineVertical;
+                let left_dir = !v && nodes[i].side < 0;
                 let station = (gap * 1.5).max(level * 0.75);
                 let clearance =
                     (level * 0.75).max((if v { f.width() } else { f.height() }) * 0.5 + gap * 0.55);
-                let mut cursor = (if v { f.bottom } else { f.right }) + station;
+                let mut cursor = if v {
+                    f.bottom + station
+                } else if left_dir {
+                    f.left - station
+                } else {
+                    f.right + station
+                };
                 for (order, &j) in ids.iter().enumerate() {
                     let b = nodes[j].envelope;
                     let positive = match mode {
@@ -460,6 +671,15 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
                             },
                             cursor - b.top,
                         )
+                    } else if left_dir {
+                        Point2D::new(
+                            cursor - b.right,
+                            if positive {
+                                clearance - b.top
+                            } else {
+                                -clearance - b.bottom
+                            },
+                        )
                     } else {
                         Point2D::new(
                             cursor - b.left,
@@ -470,7 +690,13 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
                             },
                         )
                     };
-                    cursor += (if v { b.height() } else { b.width() }) + station;
+                    if v {
+                        cursor += b.height() + station;
+                    } else if left_dir {
+                        cursor -= b.width() + station;
+                    } else {
+                        cursor += b.width() + station;
+                    }
                 }
             }
             FishboneLeft | FishboneRight => {
@@ -504,7 +730,7 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
             }
             Matrix | MatrixColumn => grid(nodes, &ids, f, mode == MatrixColumn, gap, level),
             TreeTable | TreeTableVertical => {
-                table(nodes, i, &ids, mode == TreeTableVertical, &widths, pad)
+                table(nodes, i, &ids, mode == TreeTableVertical, &widths, pad, &reserves)
             }
         }
         let mut env = nodes[i].cell.unwrap_or(f).union(f);
@@ -518,9 +744,11 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
                 env = env.union(cell.offset(n.offset));
             }
         }
-        if let Some((above, below)) = reserves.get(nodes[i].topic.id.as_str()) {
-            env.top -= above;
-            env.bottom += below;
+        if let Some(pad_r) = reserves.get(&i) {
+            env.top -= pad_r.top;
+            env.bottom += pad_r.bottom;
+            env.left -= pad_r.left;
+            env.right += pad_r.right;
         }
         nodes[i].envelope = env;
         nodes[i].children = ids;

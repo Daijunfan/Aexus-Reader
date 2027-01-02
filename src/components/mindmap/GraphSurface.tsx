@@ -1,6 +1,7 @@
-import { memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent, MutableRefObject, PointerEvent } from "react";
 import { GraphCanvasControls } from "./GraphCanvasControls";
+import { GraphSurfaceMinimap } from "./GraphSurfaceMinimap";
 import { GraphContextMenu } from "./GraphContextMenu";
 import { buildGraphNodeNativeMenu, GraphNodeContextMenu, type GraphNodeMenuActions } from "./GraphNodeContextMenu";
 import { canUseNativeContextMenu, showNativeContextMenu, type NativeMenuSpec } from "../../api/nativeContextMenu";
@@ -20,7 +21,7 @@ import { createGraphFrame, startGraphSurfaceRenderer, type GraphSurfacePaintReco
 import { draggedSubtree, resolveDropTarget, type DropMode } from "./GraphSurfaceTransient";
 import type { LayoutNode, Sheet, SheetLayout, SkeletonDescriptor, Topic } from "../../types/aexus";
 import { between, buildIndex, clampZoom, collapseHandle, withBadgeCounts, widthHandles, resizedWidth, hitTopic, contains, quickAddRect, filterLayout, fitCamera, intersects, sceneBounds, screen, stops, world, MAX_ZOOM, MIN_ZOOM, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
-import { detailBadges, taskPoint, type HoverBadge } from "./GraphSurfacePaint";
+import { detailBadges, invalidateTopicWrapCache, taskPoint, type HoverBadge } from "./GraphSurfacePaint";
 import { topicIndex } from "./MapLayoutResources";
 import { entries } from "./workbookEditing";
 import { topicHasSource } from "./SourceMerge";
@@ -113,6 +114,7 @@ export interface GraphSurfaceProps {
   onDragTopicEnd?:()=>void;
   onContextMenuOpen?:()=>void;
   onCancelTool?:()=>boolean;
+  relationshipPickSource?:string|null;
   onRenameAnnotation?:(annotation:GraphAnnotationHit,value:string,original?:string,sheetID?:string)=>void;
   onAnnotationSelectionChange?:(annotation:GraphAnnotationHit|null)=>void;
   nodeMenuActions?:GraphNodeMenuActions;
@@ -162,11 +164,6 @@ const POINTER_DRAG_THRESHOLD=3;
 const SECONDARY_PAN_THRESHOLD=4;
 const emptyNodes:LayoutNode[]=[];
 
-const MinimapNodes=memo(function MinimapNodes({nodes}:{nodes:readonly LayoutNode[]}) {
-  return <>{nodes.map(node=><rect key={node.id} x={node.x} y={node.y} width={node.width} height={node.height}
-    rx={5} fill={node.effectiveFill} stroke={node.effectiveBorder} strokeWidth={1}/>)}</>;
-});
-
 function sameTopicIDs(previous:ReadonlySet<string>|null,ids:ReadonlySet<string>):boolean {
   if(previous===ids)return true;
   if(!previous||previous.size!==ids.size)return false;
@@ -196,6 +193,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
   const {images,mediaReady}=useTopicImages(sheet,props.resources,topics);
   const bounds=useMemo(()=>layout?sceneBounds(layout,sheet):null,[layout,sheet]);
   const canvas=useRef<HTMLCanvasElement>(null),host=useRef<HTMLDivElement>(null);
+  const canvasRect=useRef<{left:number;top:number}|null>(null);
   const rootInput=useRef<HTMLTextAreaElement>(null),caretAtEnd=useRef(false);
   const spaceKey=useRef({down:false,panned:false});
   const camera=useRef<Camera>(startCamera);
@@ -286,10 +284,12 @@ export function GraphSurface(props:GraphSurfaceProps) {
       dprQuery.addEventListener("change",onDprChange);
     }
     function onDprChange(){measure();watchDpr();}
-    function measure(){const box=element!.getBoundingClientRect();const next={width:Math.round(box.width),height:Math.round(box.height),dpr:window.devicePixelRatio||1};
+    function measure(){const box=element!.getBoundingClientRect();canvasRect.current={left:box.left,top:box.top};const next={width:Math.round(box.width),height:Math.round(box.height),dpr:window.devicePixelRatio||1};
       setSize(prev=>prev.width===next.width&&prev.height===next.height&&prev.dpr===next.dpr?prev:next);}
     measure();watchDpr();const resize=new ResizeObserver(measure);resize.observe(element);
     window.addEventListener("resize",measure);
+    const invalidateRect=()=>{canvasRect.current=null;};
+    window.addEventListener("scroll",invalidateRect,true);
     const observer=new MutationObserver(()=>setPaletteRev(r=>r+1));
     let ancestor:HTMLElement|null=element;
     while(ancestor){
@@ -297,11 +297,11 @@ export function GraphSurface(props:GraphSurfaceProps) {
       observer.observe(ancestor,{attributes:true,attributeFilter:attrs});
       ancestor=ancestor.parentElement;
     }
-    const invalidateFonts=()=>{invalidateCalloutTextCache();lastPaint.current=null;setPaletteRev(r=>r+1);};
+    const invalidateFonts=()=>{invalidateCalloutTextCache();invalidateTopicWrapCache();lastPaint.current=null;setPaletteRev(r=>r+1);};
     document.fonts.addEventListener("loading",invalidateFonts);
     document.fonts.addEventListener("loadingdone",invalidateFonts);
     document.fonts.addEventListener("loadingerror",invalidateFonts);
-    return ()=>{dprQuery?.removeEventListener("change",onDprChange);resize.disconnect();observer.disconnect();window.removeEventListener("resize",measure);
+    return ()=>{dprQuery?.removeEventListener("change",onDprChange);resize.disconnect();observer.disconnect();window.removeEventListener("resize",measure);window.removeEventListener("scroll",invalidateRect,true);
       document.fonts.removeEventListener("loading",invalidateFonts);document.fonts.removeEventListener("loadingdone",invalidateFonts);document.fonts.removeEventListener("loadingerror",invalidateFonts);};
   },[]);
   useLayoutEffect(()=>{
@@ -330,7 +330,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
     const key=sheet.id+"/"+sheet.skeleton,old=frame.current;
     const changedSheet=key!==old.key,changedSize=old.width!==usable||old.height!==size.height;
     const enteredCodeSplit=Boolean(props.codeSplit)&&!wasCodeSplit.current; wasCodeSplit.current=Boolean(props.codeSplit);
-    if(changedSheet){manual.current=false;updateDrag(null);pointers.current.clear();pinch.current=null;setMenu(null);setDetail(null);editing.current=null;setEdit(null);setExtra([]);}
+    if(changedSheet){if(editing.current&&!composing.current)finishEdit(true);composing.current=false;editing.current=null;setEdit(null);manual.current=false;updateDrag(null);pointers.current.clear();pinch.current=null;setMenu(null);setDetail(null);setExtra([]);}
     if(enteredCodeSplit)manual.current=false;
     if((enteredCodeSplit||changedSize||(changedSheet&&!excerptView.current))&&!excerptView.current?.pending){
       if(!manual.current){const anchor=props.codeSplit?undefined:(index.byId.get(selectedTopicId??sheet.root.id)??nodes[0]);changeCamera(fitCamera(bounds,usable,size.height,anchor,inspectorInset>0&&!props.codeSplit?0.45:0));}
@@ -563,7 +563,9 @@ export function GraphSurface(props:GraphSurfaceProps) {
     props.onTopicEditFinished?.(current.id,save);
   }
   function local(client:Point){
-    const r=canvas.current!.getBoundingClientRect();return {x:client.x-r.left,y:client.y-r.top};
+    let rect=canvasRect.current;
+    if(!rect&&canvas.current){const r=canvas.current.getBoundingClientRect();rect={left:r.left,top:r.top};canvasRect.current=rect;}
+    return {x:client.x-(rect?.left??0),y:client.y-(rect?.top??0)};
   }
   function canInteract(){
     const element=host.current;
@@ -609,9 +611,10 @@ export function GraphSurface(props:GraphSurfaceProps) {
       capabilities:{reparent:!!props.onReparentTopic,reorder:!!props.onReorderTopic},
     });
   }
+  const dragCamera=presentedCamera();
   const dragged=gesture?.mode==="topic"&&gesture.moved&&gesture.id&&gesture.offset?
-    {id:gesture.id,at:world(gesture.at,view),offset:gesture.offset}:null;
-  const drop=dragged?validDrop(dragged.id,dragged.at,view.scale,lastDrop.current).drop:null;
+    {id:gesture.id,at:world(gesture.at,dragCamera),offset:gesture.offset}:null;
+  const drop=dragged?validDrop(dragged.id,dragged.at,dragCamera.scale,lastDrop.current).drop:null;
   useLayoutEffect(()=>{lastDrop.current=drop?.target??null;},[drop?.target]);
   const collapsedDrop=drop?.side==="child"?index.byId.get(drop.target):undefined;
   useGraphDragMotion({
@@ -696,7 +699,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
     if(!el||!colors||!size.width||!size.height)return;
     return startGraphSurfaceRenderer({
       sceneKey,sheet,layout,relationshipPreview:relationshipDrag.preview,calloutPreview:calloutDrag.preview,topics,index,view,viewport:{...size,usable},
-      paint:{...colors,zh,images,grid:!!props.showGrid,quickAdd,selected,searchMatches,selectedAnnotation:annotations.selected,editingAnnotation:annotations.draft?.annotation,relationshipTarget:relationshipDrag.preview?.targetID,hover,hoverBadge,reviewNodeIds:props.reviewNodeIds,imageHandles,imagePreview,editing:edit?.id??null,resize,drag:dragged,marquee},
+      paint:{...colors,zh,images,grid:!!props.showGrid,quickAdd,selected,searchMatches,selectedAnnotation:annotations.selected,editingAnnotation:annotations.draft?.annotation,relationshipTarget:relationshipDrag.preview?.targetID??props.relationshipPickSource??null,hover,hoverBadge,reviewNodeIds:props.reviewNodeIds,imageHandles,imagePreview,editing:edit?.id??null,resize,drag:dragged,marquee},
       mediaReady,feedback:{dimmed,drop},
       resizing:gesture?.mode==="resize"&&gesture.id&&gesture.moved?{
         nodeId:gesture.id,start:gesture.start,at:gesture.at,leftEdge:!!gesture.leftEdge,
@@ -971,7 +974,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
     const pointerId=e.pointerId,at=local({x:e.clientX,y:e.clientY});
     if(pointers.current.has(pointerId))pointers.current.set(pointerId,at);
     const d=drag.current;
-    if(!pinch.current&&!d){applyMove(pointerId,at);return;}
+    if(!pinch.current&&!d){moves.schedule(()=>moveHandler.current(pointerId,at));return;}
     if(!pinch.current&&d?.pointer!==pointerId)return;
     // Remember a threshold crossing even if the pointer returns before rAF.
     if(d&&!d.moved&&Math.hypot(at.x-d.start.x,at.y-d.start.y)>(d.secondary?SECONDARY_PAN_THRESHOLD:POINTER_DRAG_THRESHOLD))
@@ -1425,13 +1428,10 @@ export function GraphSurface(props:GraphSurfaceProps) {
       onClose={()=>{setDetail(null);canvas.current?.focus({preventScroll:true});}}
       onSelectTopic={id=>{const target=index.byId.get(id);choose([id],id);if(target)centerOn(target);}}
       onJumpSource={props.onJumpSource&&hasSource(index.byId.get(detailTopic.id))?anchor=>props.onJumpSource?.(detailTopic.id,anchor):undefined}/>}
-    {mini&&miniBounds&&<svg className="gs-minimap" style={insetStyle} role="img" aria-label={tr("脑图导航，点击定位","Map overview, click to navigate")}
-      viewBox={[miniBounds.x,miniBounds.y,miniBounds.width,miniBounds.height].join(" ")}
-      onPointerDown={e=>{const svg=e.currentTarget,matrix=svg.getScreenCTM();if(!matrix)return;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(matrix.inverse()),c=camera.current;
-        manual.current=true;changeCamera({...c,x:usable/2-p.x*c.scale,y:size.height/2-p.y*c.scale});}}>
-      <MinimapNodes nodes={nodes}/>
-      <rect x={-view.x/view.scale} y={-view.y/view.scale} width={usable/view.scale} height={size.height/view.scale} fill="var(--selection-fill)" stroke="var(--accent)" strokeWidth={1.4} vectorEffect="non-scaling-stroke"/>
-    </svg>}
+    {mini&&miniBounds&&<GraphSurfaceMinimap nodes={nodes} bounds={miniBounds} view={view} usable={usable} height={size.height}
+      paper={palette.current?.paper??"var(--mindmap-bg, var(--card-elevated))"} accent={palette.current?.accent??"#458ff4"}
+      style={insetStyle} ariaLabel={tr("脑图导航，点击定位","Map overview, click to navigate")}
+      onNavigate={p=>{const c=camera.current;manual.current=true;changeCamera({...c,x:usable/2-p.x*c.scale,y:size.height/2-p.y*c.scale});}}/>}
     {sheet.showLegend && legendMarkers.length > 0 && <aside className="gs-marker-legend" aria-label={tr("图标图例","Marker legend")}>
       <strong>{tr("图例","Legend")}</strong>
       <ul>{legendMarkers.map(id => <li key={id}><LegendGlyph id={id}/><span>{id.replace(/^priority-/, tr("优先级 ","Priority ")).replace(/^task-/, tr("进度 · ","Task · ")).replace(/^flag-/, tr("旗帜 · ","Flag · ")).replace(/^star-?/, tr("星标 ","Star ")).replace(/^smiley-/, tr("表情 · ","Face · ")).replace(/^symbol-/, tr("符号 · ","Symbol · ")).replace(/^arrow-/, tr("箭头 · ","Arrow · "))}</span></li>)}</ul>

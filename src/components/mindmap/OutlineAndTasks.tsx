@@ -504,7 +504,7 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
         }} onKeyDown={e=>keyRow(e,row,index)}
         draggable={Boolean(onEdit&&!editing&&topic.id!==sheet.root.id)}
         onDragStart={e=>{e.dataTransfer.setData("application/x-aexus-topic",topic.id);e.dataTransfer.effectAllowed="move";}}
-        onDragOver={e=>{if(onEdit&&e.dataTransfer.types.includes("application/x-aexus-topic")){e.preventDefault();setDrop({id:topic.id,place:placement(e)});}}}
+        onDragOver={e=>{if(onEdit&&e.dataTransfer.types.includes("application/x-aexus-topic")){e.preventDefault();const place=placement(e);setDrop(prev=>prev?.id===topic.id&&prev.place===place?prev:{id:topic.id,place});}}}
         onDragEnd={()=>setDrop(null)} onDrop={e=>{
           const id=e.dataTransfer.getData("application/x-aexus-topic");
           setDrop(null);

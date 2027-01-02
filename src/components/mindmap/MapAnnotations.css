@@ -22,7 +22,7 @@
   padding: 12px 15px 8px;
 }
 .ma-dialog h2 { font: 650 15px/1.4 var(--font-sans); margin: 0; }
-.ma-dialog button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)) {
+:where(.ma-dialog) button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -36,7 +36,7 @@
   font: 500 12px/1.35 var(--font-sans);
   cursor: pointer;
 }
-.ma-dialog button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)):hover { background: var(--hover-fill); }
+:where(.ma-dialog) button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)):hover { background: var(--hover-fill); }
 .ma-dialog button:focus-visible, .ma-dialog input:focus-visible, .ma-dialog select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;

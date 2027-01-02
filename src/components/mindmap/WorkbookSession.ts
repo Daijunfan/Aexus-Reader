@@ -19,6 +19,19 @@ export interface WorkbookCanonicalPublication {
 export type WorkbookReplacementReceipt =
   | { committed: false }
   | { committed: true; revision: number; workbook: Workbook; adopted: boolean };
+export type SessionHealth =
+  | { kind: "healthy" }
+  | { kind: "transientError"; message: string }
+  | { kind: "conflict"; message: string; remote: Envelope }
+  | { kind: "blocked"; message: string; interruption: WorkbookInterruption };
+
+function deriveHealth(state: { error: string; conflict: Envelope | null; blocked: WorkbookInterruption | null }): SessionHealth {
+  if (state.blocked) return { kind: "blocked", message: state.error, interruption: state.blocked };
+  if (state.conflict) return { kind: "conflict", message: state.error, remote: state.conflict };
+  if (state.error) return { kind: "transientError", message: state.error };
+  return { kind: "healthy" };
+}
+
 interface SessionState {
   book: Workbook | null;
   revision: number;
@@ -28,6 +41,7 @@ interface SessionState {
   conflict: Envelope | null;
   publication: WorkbookCanonicalPublication | null;
   blocked: WorkbookInterruption | null;
+  health: SessionHealth;
   history: StudyHistorySummary;
 }
 
@@ -61,7 +75,7 @@ export class WorkbookSession {
   private edits = new WorkbookRecordedEdits();
   private state: SessionState = {
     book:null, revision:0, dirty:false, saving:false, error:"", conflict:null, publication:null,
-    blocked:null, history:this.ledger.snapshot(),
+    blocked:null, health:{kind:"healthy"}, history:this.ledger.snapshot(),
   };
   private readonly listeners = new Set<() => void>();
   private tail: Promise<void> = Promise.resolve();
@@ -102,7 +116,8 @@ export class WorkbookSession {
   };
 
   private update(patch:Partial<SessionState>) {
-    this.state = {...this.state, ...patch, history:this.ledger.snapshot(this.edits.intents)};
+    const next = {...this.state, ...patch};
+    this.state = {...next, health:deriveHealth(next), history:this.ledger.snapshot(this.edits.intents)};
     for (const listener of this.listeners) listener();
   }
 
@@ -177,9 +192,10 @@ export class WorkbookSession {
       throw new Error("The study changed before this edit could be recorded.");
     const key = this.edits.record(source, next, options);
     this.epoch++;
-    this.update({book:next, dirty:true, publication:null});
+    const clearTransient = this.state.health.kind === "transientError" ? {error:""} : {};
+    this.update({book:next, dirty:true, publication:null, ...clearTransient});
     this.cancelAutosave();
-    if (!this.state.blocked && !this.state.conflict && !this.state.error)
+    if (this.state.health.kind !== "blocked" && this.state.health.kind !== "conflict")
       this.scheduled = setTimeout(() => void this.flush(), autosaveDelay);
     return key;
   };
@@ -325,22 +341,26 @@ export class WorkbookSession {
   }
 
   private async savePending(lease:WorkbookHistoryLease|null):Promise<boolean> {
-    if (this.state.blocked || this.state.conflict || this.dbPath !== useAexusStore.getState().dbPath) return false;
+    if (this.state.health.kind === "blocked" || this.state.health.kind === "conflict" || this.dbPath !== useAexusStore.getState().dbPath) return false;
     if (!this.edits.pending) return !!this.state.book && !this.state.dirty;
     if (!lease?.active() || lease !== this.lease || !this.base || !lease.initialized) return false;
     this.update({saving:true, error:""});
+    let activeJob: typeof this.edits.head | null = null;
     try {
       const scope = await lease.open(this.id);
       while (this.edits.pending) {
         if (!lease.active() || this.state.blocked) return false;
         const job = this.edits.head;
+        activeJob = job;
         const startRevision = this.state.revision;
         let revision = startRevision;
+        let rebased = false;
         job.dispatched = true;
+        const savePlan = job.intent ? this.ledger.planSave(job.intent) : null;
         let saved: RecordedWorkbookCommit | null = null;
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
-            saved = await dispatchEdit(scope, this.ledger, revision, job);
+            saved = await dispatchEdit(scope, this.ledger, revision, job, undefined, savePlan);
             break;
           } catch (reason) {
             // If an in-app Reader action (e.g. excerpt capture/color/delete) advanced the
@@ -352,6 +372,7 @@ export class WorkbookSession {
                 throw reason;
               }
               revision = remote.revision;
+              rebased = true;
               continue;
             }
             throw reason;
@@ -362,7 +383,9 @@ export class WorkbookSession {
         try {
           if (!lease.active() || this.state.blocked || this.state.revision !== startRevision)
             throw new Error("The editor changed while saving the study.");
+          if (rebased) this.ledger.invalidatePastOnRebase();
           this.edits.confirm(job, this.ledger, saved);
+          activeJob = null;
         } catch (reason) {
           this.stop(reason, saved);
           return false;
@@ -378,6 +401,20 @@ export class WorkbookSession {
       }
       return !this.state.blocked && !this.state.dirty;
     } catch (reason) {
+      if (rejectedByCore(reason)) {
+        if (activeJob) activeJob.dispatched = false;
+        this.ledger.cancelDispatched();
+        this.cancelAutosave();
+        if (reason.code === "revisionConflict" || reason.code === "rowConflict") {
+          const remote = await api.getStudyWorkbook(this.id).catch(() => null);
+          if (remote && lease.active() && !this.state.blocked) {
+            this.update({conflict:remote, error:reason.message, publication:null});
+            return false;
+          }
+        }
+        this.update({error:reason.message});
+        return false;
+      }
       this.stop(reason);
       return false;
     } finally {

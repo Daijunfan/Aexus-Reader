@@ -94,14 +94,35 @@ export function resolveDropTarget(options:DropOptions):DropResolution {
   }
   const parent=index.byId.get(hit.parentId);
   const s=parent?.resolvedSkeleton??topics.get(hit.parentId)?.skeleton??sheet.skeleton;
+  const siblings=topics.get(hit.parentId)?.children;
+  const moving=siblings?.findIndex(c=>c.id===id)??-1, anchor=siblings?.findIndex(c=>c.id===target)??-1;
+  if((s==="fishboneLeft"||s==="fishboneRight") && parent && anchor>=0){
+    const spineY=parent.y+parent.height/2;
+    const hitBelow=hit.y+hit.height/2>=spineY;
+    const ptrBelow=at.y>=spineY;
+    const reverse=s==="fishboneRight";
+    const deltaX=at.x-hit.x-hit.width/2;
+    // Pairs are (0: below, 1: above), (2: below, 3: above). Crossing the spine switches pair slot.
+    let side:"before"|"after";
+    let horizontal=true;
+    let leading:boolean;
+    if(ptrBelow!==hitBelow){
+      side=ptrBelow?"before":"after";
+      horizontal=false;
+      leading=!ptrBelow;
+    }else{
+      side=Math.abs(deltaX)>1e-6 && (deltaX<0)!==reverse?"before":"after";
+      leading=(side==="before")!==reverse;
+    }
+    if(moving>=0 && moving===anchor+(side==="before"?-1:1))return suppressed;
+    return {inTargetHalo:true,drop:{target,side,horizontal,leading}};
+  }
   const horizontal=["organization","organizationUp","timelineHorizontal","timelineHorizontalUp","timelineHorizontalDown",
     "fishboneLeft","fishboneRight","matrix","treeTableVertical"].includes(s);
   const delta=horizontal?at.x-hit.x-hit.width/2:at.y-hit.y-hit.height/2;
   const reverse=s==="fishboneRight"||(s==="counterclockwise"?hit.side>0:
     (s==="clockwise"||s==="mindmap"&&hit.parentId===sheet.root.id)&&hit.side<0);
   const side=Math.abs(delta)>1e-6 && (delta<0)!==reverse?"before":"after";
-  const siblings=topics.get(hit.parentId)?.children;
-  const moving=siblings?.findIndex(c=>c.id===id)??-1, anchor=siblings?.findIndex(c=>c.id===target)??-1;
   if(moving>=0 && anchor>=0 && moving===anchor+(side==="before"?-1:1))return suppressed;
   return {inTargetHalo:true,drop:{target,side,horizontal,leading:(side==="before")!==reverse}};
 }

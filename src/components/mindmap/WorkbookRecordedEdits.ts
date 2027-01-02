@@ -3,7 +3,7 @@ import type { Workbook } from "../../types/aexus";
 import type {
   HistoryDirection, RecordedWorkbookCommit, StudyHistoryEdit, StudyHistoryScope,
 } from "../../types/studyHistory";
-import type { HistoryIntent, StudyHistoryLabel, StudyHistoryLedger } from "./StudyHistoryLedger";
+import type { HistoryIntent, SavePlan, StudyHistoryLabel, StudyHistoryLedger } from "./StudyHistoryLedger";
 
 export type CardTitleEdit = Extract<StudyHistoryEdit, {kind:"cardTitle"}>;
 export type HistoryOperation =
@@ -80,12 +80,13 @@ export class WorkbookRecordedEdits {
 export function dispatchEdit(
   scope:StudyHistoryScope, ledger:StudyHistoryLedger, revision:number,
   job:Pick<Job,"source"|"workbook"|"intent"|"activeSheetId">, title?:CardTitleEdit,
+  existingPlan?:SavePlan | null,
 ):Promise<RecordedWorkbookCommit> {
   if (!job.intent) {
     if (!job.activeSheetId) throw new Error("No active sheet was supplied.");
     return api.saveStudyWorkbookRecorded(scope, {kind:"setActiveSheet", sheetId:job.activeSheetId}, revision);
   }
-  const {historyGroupId, coalesceWith} = ledger.planSave(job.intent);
+  const {historyGroupId, coalesceWith} = existingPlan ?? ledger.planSave(job.intent);
   const edit:StudyHistoryEdit = title ?? {
     kind:"workbook", source:job.source, workbook:job.workbook, historyGroupId,
   };

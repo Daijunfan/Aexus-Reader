@@ -40,6 +40,7 @@ export function StudySplitDivider({ horizontal, drag, ratio, begin, save }: {
 }) {
   const t = useText();
   const reset=useRef<Animation|null>(null);
+  const lastTap=useRef<{time:number;pos:number}|null>(null);
   useLayoutEffect(() => () => {
     reset.current?.cancel();
     if (drag.current) clearPreview(drag.current);
@@ -85,7 +86,9 @@ export function StudySplitDivider({ horizontal, drag, ratio, begin, save }: {
     if (commit && Math.abs(active.ratio - ratio) > .000001) save(active.ratio);
   }
 
-  return <div role="separator" tabIndex={0} aria-label={t("调整分栏比例", "Resize split")}
+  return <div role="separator" tabIndex={0}
+    data-control-id={horizontal ? "study.split.verticalDivider" : "study.split.horizontalDivider"}
+    aria-label={t("调整分栏比例", "Resize split")}
     aria-orientation={horizontal ? "vertical" : "horizontal"} aria-valuemin={0} aria-valuemax={100}
     aria-valuenow={Math.round(ratio * 100)} className={"study-splitter " + (horizontal ? "vertical" : "horizontal")} style={{ order: 1 }}
     onPointerDown={e => {
@@ -109,13 +112,26 @@ export function StudySplitDivider({ horizontal, drag, ratio, begin, save }: {
       const active=drag.current;
       if(!active||active.id!==e.pointerId)return;
       const end=horizontal?e.clientX:e.clientY;
-      if(end!==active.start||active.position!==end){
+      const moved=Math.abs(end-active.start)>3||Math.abs(active.position-active.start)>3;
+      if(moved){
         if(active.frame!==null)cancelAnimationFrame(active.frame);
         active.position=end;
         active.snap=!e.altKey;
         preview(active);
       }
-      finish(e.pointerId,true);
+      const dividerEl=active.divider;
+      finish(e.pointerId,moved);
+      if(!moved){
+        const now=performance.now(), prev=lastTap.current;
+        if(prev && now-prev.time<400 && Math.abs(end-prev.pos)<10){
+          lastTap.current=null;
+          center(dividerEl);
+        }else{
+          lastTap.current={time:now,pos:end};
+        }
+      }else{
+        lastTap.current=null;
+      }
     }}
     onPointerCancel={e => finish(e.pointerId, false)}
     onLostPointerCapture={e => finish(e.pointerId, false)}

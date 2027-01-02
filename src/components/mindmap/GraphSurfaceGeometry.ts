@@ -12,7 +12,7 @@ export interface PresentedNode extends LayoutNode {
 }
 export const MIN_ZOOM = .002;
 export const MAX_ZOOM = 4;
-export const stops = [MIN_ZOOM, .005, .01, .02, .05, .1, .25, .5, .75, 1, 1.25, 1.5, 2, 3, MAX_ZOOM];
+export const stops = [.25, .5, .75, 1, 1.25, 1.5, 2, 3, MAX_ZOOM];
 export const world = (p: Point, c: Camera): Point => ({ x: (p.x-c.x)/c.scale, y: (p.y-c.y)/c.scale });
 export const screen = (p: Point, c: Camera): Point => ({ x: p.x*c.scale+c.x, y: p.y*c.scale+c.y });
 export const clampZoom = (value: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
@@ -56,7 +56,11 @@ export function sceneBounds(layout:SheetLayout,sheet?:Sheet): Box {
     if(r.title){const pill=relationshipAnchor(ctx,r,straight);extend(pill.x-1,pill.y-.5,pill.width+2,pill.height+1);}
   }
   for(const s of layout.summaries) {
-    const left=s.labelX<s.braceX;extend(s.braceX-(left?26:2),s.braceY1-2,28,s.braceY2-s.braceY1+4);
+    if(s.braceShape.endsWith(":h")){
+      const up=s.labelY<s.braceX;extend(s.braceY1-2,s.braceX-(up?26:2),s.braceY2-s.braceY1+4,28);
+    }else{
+      const left=s.labelX<s.braceX;extend(s.braceX-(left?26:2),s.braceY1-2,28,s.braceY2-s.braceY1+4);
+    }
     if(s.title){const b=annotationSummaryTextRect(ctx,s);extend(b.x-7,b.y-4,b.width+14,b.height+8);}
   }
   for(const item of layout.callouts??[]){const b=item.bounds;extend(b.x,b.y,b.width,b.height);}

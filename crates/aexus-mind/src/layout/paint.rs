@@ -38,14 +38,31 @@ fn luminance(rgb: [u8; 3]) -> f64 {
 }
 
 pub(super) fn readable_ink(fill: &str, preferred: &str, preserve_preferred: bool) -> String {
-    let Some(background) = rgb(fill).map(luminance) else {
+    readable_ink_with_saturation(fill, preferred, preserve_preferred, false)
+}
+
+fn readable_ink_with_saturation(
+    fill: &str,
+    preferred: &str,
+    preserve_preferred: bool,
+    prefer_white_on_saturated: bool,
+) -> String {
+    let Some(channels) = rgb(fill) else {
         return preferred.to_owned();
     };
+    let background = luminance(channels);
     let contrast = |foreground| contrast_ratio(background, foreground);
     if preserve_preferred
         && rgb(preferred).is_some_and(|color| contrast(luminance(color)) >= MIN_TEXT_CONTRAST)
     {
         return preferred.to_owned();
+    }
+    let white = contrast(1.0);
+    if prefer_white_on_saturated {
+        let chroma = channels.into_iter().max().unwrap_or(0) - channels.into_iter().min().unwrap_or(0);
+        if chroma >= 96 && background <= 0.31 && white >= 3.0 {
+            return "#FFFFFF".to_owned();
+        }
     }
     let (dark_hex, dark_rgb) = if preserve_preferred {
         ("#172033", [23, 32, 51])
@@ -53,7 +70,6 @@ pub(super) fn readable_ink(fill: &str, preferred: &str, preserve_preferred: bool
         ("#17171B", [23, 23, 27])
     };
     let dark = contrast(luminance(dark_rgb));
-    let white = contrast(1.0);
     if dark.max(white) >= MIN_TEXT_CONTRAST {
         if dark >= white {
             dark_hex
@@ -165,7 +181,7 @@ pub(super) fn render_node(
         if !contrast_fill && backdrop.as_ref() == paper && preferred == ink {
             paper_ink.to_owned()
         } else {
-            readable_ink(&backdrop, preferred, !contrast_fill)
+            readable_ink_with_saturation(&backdrop, preferred, !contrast_fill, !plain && s.fill.is_some())
         }
     };
     let (image_rect, text_content_rect) = n

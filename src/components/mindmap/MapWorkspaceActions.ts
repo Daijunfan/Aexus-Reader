@@ -141,6 +141,17 @@ function routeEscape(owner: Owner, host: HTMLElement): Receipt | null {
     key(canvas,"Escape");
     return {closed:() => !layer.isConnected};
   }
+  const lcMenu = visible(host, ".lc-menu");
+  if (lcMenu) {
+    const anchor = lcMenu.closest(".lc-menu-anchor");
+    const trigger = anchor?.querySelector<HTMLButtonElement>(":scope > button");
+    if (trigger && !trigger.disabled) {
+      trigger.click();
+      return {closed: () => !lcMenu.isConnected};
+    }
+    key(lcMenu, "Escape");
+    return {closed: () => !lcMenu.isConnected};
+  }
   const search = visible(host,".mm-searchbox");
   if (search) {
     const close = visible<HTMLButtonElement>(search,"button[aria-label]");

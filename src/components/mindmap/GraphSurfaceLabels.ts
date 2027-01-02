@@ -5,10 +5,18 @@ export const labelFont=(weight:number)=>weight+" 12px "+systemFont;
 let measureContext:CanvasRenderingContext2D|null=null;
 export function labelContext(){return measureContext??=document.createElement("canvas").getContext("2d");}
 function measure(ctx:CanvasRenderingContext2D|null,text:string,weight:number){
-  if(!ctx)return {width:[...text].length*12,height:14};
-  ctx.save();ctx.font=labelFont(weight);const m=ctx.measureText(text);ctx.restore();
-  const height=m.fontBoundingBoxAscent+m.fontBoundingBoxDescent;
-  return {width:m.width,height:Number.isFinite(height)&&height>0?height:14};
+  const lines=text.split(/\r?\n/);
+  if(!ctx){
+    const width=Math.max(0,...lines.map(line=>[...line].length*12));
+    return {width,height:14*lines.length,lineHeight:14,lines};
+  }
+  ctx.save();ctx.font=labelFont(weight);
+  const metrics=lines.map(line=>ctx.measureText(line));
+  ctx.restore();
+  const measured=metrics[0].fontBoundingBoxAscent+metrics[0].fontBoundingBoxDescent;
+  const lineHeight=Number.isFinite(measured)&&measured>0?measured:14;
+  const width=Math.max(0,...metrics.map(m=>m.width));
+  return {width,height:lineHeight*lines.length,lineHeight,lines};
 }
 export function labelRect(ctx:CanvasRenderingContext2D|null,text:string,p:Point,weight=550):Box {
   const size=measure(ctx,text,weight),width=size.width+16,height=size.height+7;

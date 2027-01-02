@@ -129,10 +129,9 @@ pub async fn create_excerpt_recorded(
     .await
 }
 
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn attach_excerpt_to_map_recorded(
-    state: State<'_, AppState>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachExcerptRecordedPayload {
     scope: StudyHistoryScope,
     expected_revision: i64,
     history_group_id: String,
@@ -142,14 +141,40 @@ pub async fn attach_excerpt_to_map_recorded(
     parent_topic_id: Option<String>,
     target_topic_id: Option<String>,
     insertion_mode: Option<ExcerptInsertionMode>,
+}
+
+#[tauri::command]
+pub async fn attach_excerpt_to_map_recorded(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
 ) -> HistoryCommandResult<RecordedExcerptCommit> {
+    let payload: AttachExcerptRecordedPayload = match request.body() {
+        tauri::ipc::InvokeBody::Json(value) => serde_json::from_value(value.clone())
+            .map_err(|error| HistoryCommandError {
+                detail: Failure::Host { code: "invalidArgs" },
+                display_message: error.to_string(),
+            })?,
+        tauri::ipc::InvokeBody::Raw(_) => {
+            return Err(HistoryCommandError {
+                detail: Failure::Host { code: "invalidArgs" },
+                display_message: "Expected JSON payload".into(),
+            });
+        }
+    };
     history_work(state, move |db| {
         db.attach_existing_excerpt_recorded(
-            &scope, expected_revision, &history_group_id, &id, expected_updated_at,
+            &payload.scope,
+            payload.expected_revision,
+            &payload.history_group_id,
+            &payload.id,
+            payload.expected_updated_at,
             ExcerptPlacement {
-                sheet_index,
-                target_id: target_topic_id.as_deref().or(parent_topic_id.as_deref()),
-                mode: insertion_mode,
+                sheet_index: payload.sheet_index,
+                target_id: payload
+                    .target_topic_id
+                    .as_deref()
+                    .or(payload.parent_topic_id.as_deref()),
+                mode: payload.insertion_mode,
             },
         )
     })

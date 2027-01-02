@@ -187,10 +187,17 @@ pub(super) fn place_callouts(
         }
     }
     for summary in summaries {
-        let left = summary.brace_x - if summary.label_x < summary.brace_x { 23.0 } else { 1.0 };
-        obstacles.insert(rectangle(
-            left, summary.brace_y1, SUMMARY_BRACE_WIDTH, summary.brace_y2 - summary.brace_y1,
-        ).pad(CLEARANCE));
+        if summary.brace_shape.ends_with(":h") {
+            let top = summary.brace_x - if summary.label_y < summary.brace_x { 23.0 } else { 1.0 };
+            obstacles.insert(rectangle(
+                summary.brace_y1, top, summary.brace_y2 - summary.brace_y1, SUMMARY_BRACE_WIDTH,
+            ).pad(CLEARANCE));
+        } else {
+            let left = summary.brace_x - if summary.label_x < summary.brace_x { 23.0 } else { 1.0 };
+            obstacles.insert(rectangle(
+                left, summary.brace_y1, SUMMARY_BRACE_WIDTH, summary.brace_y2 - summary.brace_y1,
+            ).pad(CLEARANCE));
+        }
     }
     let mut body_obstacles = obstacles.clone();
     if work.len() <= MAX_PATH_OBSTACLE_NODES {

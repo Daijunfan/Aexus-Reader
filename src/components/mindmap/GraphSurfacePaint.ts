@@ -6,7 +6,7 @@ import { frameOpacity, frameTransition } from "./GraphSurfaceMotion";
 import { paintCallout } from "./GraphCalloutPaint";
 import { taskProgressPercent } from "./TaskProgressValue";
 import type { GraphAnnotationHit } from "./GraphAnnotationHit";
-import { annotationSummaryFill, paintAnnotationArrow as arrow, paintAnnotationSelection, paintAnnotationSummaryLabel, traceAnnotationBoundary as boundaryPath, traceAnnotationSummary } from "./GraphAnnotationSelection";
+import { annotationSummaryFill, paintAnnotationArrow as arrow, paintAnnotationSelection, paintAnnotationSelectionHandles, paintAnnotationSummaryLabel, summaryIsHorizontal, traceAnnotationBoundary as boundaryPath, traceAnnotationSummary } from "./GraphAnnotationSelection";
 import { ghostOpacity, paintDropCue, type GraphSurfaceTransient, type HoverProgress } from "./GraphSurfaceTransient";
 import { imageCorners, placedImage, topicAttachment } from "./GraphSurfaceImages";
 import { collapseHandle, widthHandles, type PresentedNode, compareTopicLayers, quickAddRect, intersects, type buildIndex, type Box, type Camera, type Point } from "./GraphSurfaceGeometry";
@@ -77,7 +77,7 @@ function cubic(points:Point[],t:number):Point {
   const [a,b,c,d]=points,u=1-t;
   return {x:u*u*u*a.x+3*u*u*t*b.x+3*u*t*t*c.x+t*t*t*d.x,y:u*u*u*a.y+3*u*u*t*b.y+3*u*t*t*c.y+t*t*t*d.y};
 }
-function branch(ctx:Context,e:LayoutEdge,topic:Topic|undefined,dark:boolean,opacity=frameOpacity(e)) {
+function branch(ctx:Context,e:LayoutEdge,topic:Topic|undefined,dark:boolean,scale:number,opacity=frameOpacity(e)) {
   const points=e.points,style=topic?.style;
   if(points.length<2 || e.width<=0 || e.dash==="none")return;
   const first=points[0],last=points[points.length-1];
@@ -125,7 +125,7 @@ function branch(ctx:Context,e:LayoutEdge,topic:Topic|undefined,dark:boolean,opac
     if(e.kind==="matrix"){
       const header=e.fromId===e.toId;
       ctx.fillStyle=e.color;ctx.globalAlpha=opacity*(header?(dark ? .18 : .1):(dark ? .065 : .038));ctx.fill();
-      ctx.globalAlpha=opacity*(header ? .45 : .24);ctx.lineWidth=.8;
+      ctx.globalAlpha=opacity*(header ? .56 : .40);ctx.lineWidth=Math.max(.9/scale,1);
     }
     ctx.stroke();
   }
@@ -194,14 +194,18 @@ function branches(ctx:Context,{rails,strokes}:PaintGeometry,topics:Map<string,To
     ctx.globalAlpha=.72*rail.opacity;ctx.beginPath();ctx.moveTo(rail.x,rail.top);ctx.lineTo(rail.x,rail.bottom);ctx.strokeStyle=rail.color??o.ink;ctx.stroke();
   }
   ctx.restore();
-  for(const {edge,opacity,bounds} of strokes)if(opacity>0 && intersects(bounds,v))branch(ctx,edge,topics.get(edge.toId),o.dark,opacity);
+  for(const {edge,opacity,bounds} of strokes)if(opacity>0 && intersects(bounds,v))branch(ctx,edge,topics.get(edge.toId),o.dark,o.camera.scale,opacity);
 }
 function label(ctx:Context,text:string,x:number,y:number,bg:string,ink:string,stroke?:string,rect=labelRect(ctx,text,{x,y}),weight=550,shadowAlpha=0,strokeAlpha=1,lineWidth=.9) {
   ctx.font=labelFont(weight);round(ctx,rect,6);
   ctx.save();if(shadowAlpha){ctx.shadowColor="rgba(0,0,0,"+shadowAlpha+")";ctx.shadowBlur=3;ctx.shadowOffsetY=1;}
   ctx.fillStyle=bg;ctx.fill();ctx.restore();
   if(stroke){ctx.save();ctx.globalAlpha*=strokeAlpha;ctx.strokeStyle=stroke;ctx.lineWidth=lineWidth;ctx.stroke();ctx.restore();}
-  ctx.fillStyle=ink;ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(text,x,y);
+  ctx.fillStyle=ink;ctx.textAlign="center";ctx.textBaseline="middle";
+  const lines=text.split(/\r?\n/);
+  if(lines.length<=1){ctx.fillText(text,x,y);return;}
+  const padY=3.5,innerH=Math.max(1,rect.height-padY*2),lineH=innerH/lines.length;
+  lines.forEach((line,index)=>ctx.fillText(line,x,rect.y+padY+lineH*(index+.5)));
 }
 function relationship(ctx:Context,r:LayoutRelationship,o:PaintOptions,lineShape?:string){
   ctx.strokeStyle=r.lineColor;ctx.lineWidth=Math.max(.85/o.camera.scale,r.lineWidth);ctx.setLineDash(r.lineStyle==="solid"?[]:(r.lineStyle==="dot"||r.lineStyle==="dotted")?[1.5,4]:[6,4]);
@@ -211,8 +215,26 @@ function relationship(ctx:Context,r:LayoutRelationship,o:PaintOptions,lineShape?
   ctx.stroke();ctx.setLineDash([]);arrow(ctx,r.p0,straight?r.p3:r.c1,r.startArrow,r.lineColor,Math.max(.85/o.camera.scale,r.lineWidth));arrow(ctx,r.p3,straight?r.p0:r.c2,r.endArrow,r.lineColor,Math.max(.85/o.camera.scale,r.lineWidth));
   if(r.title&&!(o.editingAnnotation?.kind==="relationship"&&o.editingAnnotation.id===r.id)){const rect=relationshipAnchor(ctx,r,straight);label(ctx,r.title,rect.x+rect.width/2,rect.y+rect.height/2,o.paper,o.ink,r.lineColor,rect,500,o.dark ? .30 : .09,.42,Math.max(.75/o.camera.scale,1));}
 }
+const TOPIC_WRAP_CACHE_LIMIT = 512;
+const topicWrapCache = new Map<string, string[]>();
+export function invalidateTopicWrapCache(): void { topicWrapCache.clear(); }
 function wrap(ctx:Context,value:string,maxWidth:number,rows:number) {
-  return wrapCanvasText(text => ctx.measureText(text).width, value, maxWidth, rows);
+  const key = ctx.font + "\0" + Math.round(maxWidth * 2) + "\0" + rows + "\0" + value;
+  const cached = topicWrapCache.get(key);
+  if (cached) {
+    topicWrapCache.delete(key);
+    topicWrapCache.set(key, cached);
+    return cached;
+  }
+  const result = wrapCanvasText(text => ctx.measureText(text).width, value, maxWidth, rows);
+  if (value.length <= 2048) {
+    if (topicWrapCache.size >= TOPIC_WRAP_CACHE_LIMIT) {
+      const oldest = topicWrapCache.keys().next().value;
+      if (oldest !== undefined) topicWrapCache.delete(oldest);
+    }
+    topicWrapCache.set(key, result);
+  }
+  return result;
 }
 export type HoverBadge=BadgeKind|"collapse"|"quickAdd"|"resize"|"task";
 export type BadgeKind = "notes"|"link"|"topicLink"|"attachment"|"review";
@@ -254,11 +276,14 @@ export function taskPoint(n:LayoutNode,t?:Topic):Point {
 }
 function readableInk(fill:string,fallback:string) {
   if(!/^#[\da-f]{6}$/i.test(fill))return fallback;
-  const [r,g,b]=[1,3,5].map(i=>parseInt(fill.slice(i,i+2),16)/255).map(c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+  const raw=[1,3,5].map(i=>parseInt(fill.slice(i,i+2),16));
+  const [r,g,b]=raw.map(v=>v/255).map(c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
   const luminance=r*.2126+g*.7152+b*.0722;
+  const whiteContrast=1.05/(luminance+.05);
+  const chroma=Math.max(...raw)-Math.min(...raw);
+  if(chroma>=96&&luminance<=.31&&whiteContrast>=3)return "#fff";
   const darkL=.2126*((23/255+.055)/1.055)**2.4+.7152*((23/255+.055)/1.055)**2.4+.0722*((27/255+.055)/1.055)**2.4;
   const darkContrast=(Math.max(luminance,darkL)+.05)/(Math.min(luminance,darkL)+.05);
-  const whiteContrast=1.05/(luminance+.05);
   if(Math.max(darkContrast,whiteContrast)>=4.5)return darkContrast>=whiteContrast?"#17171b":"#fff";
   return (luminance+.05)/.05>=whiteContrast?"#000":"#fff";
 }
@@ -284,7 +309,7 @@ function badgeGlyph(ctx:Context,x:number,y:number,kind:BadgeKind,color:string) {
   ctx.stroke();ctx.restore();
 }
 function drawTopicBadges(ctx:Context,n:LayoutNode,t:Topic|undefined,o:PaintOptions) {
-  if(o.camera.scale<=.26&&!o.selected.has(n.id)&&!o.searchMatches?.has(n.id)&&n.depth!==0)return;
+  if(o.camera.scale<=.14&&!o.selected.has(n.id)&&!o.searchMatches?.has(n.id)&&n.depth!==0)return;
   const opacity=ctx.globalAlpha*frameOpacity(n)*(o.selected.has(n.id)?1:o.searchOpacity?.get(n.id)??1);if(opacity<=0)return;
   const ink=n.effectiveText,hovered=o.hover===n.id;
   for(const badge of detailBadges(n,t,o.reviewNodeIds)){
@@ -319,7 +344,7 @@ function drawTopic(ctx:Context,n:PresentedNode,t:Topic|undefined,defaultFont:str
   ctx.save();ctx.globalAlpha=opacity;topicPath(ctx,n,n.shape);
   if(!plain){
     ctx.save();ctx.globalAlpha=opacity*Math.max(0,Math.min(n.fillOpacity??1,1));
-    if(style?.shadow??(n.depth<2)){ctx.shadowColor=o.dark?"rgba(0,0,0,.22)":"rgba(0,0,0,.09)";ctx.shadowBlur=n.depth===0?8:4;ctx.shadowOffsetY=n.depth===0?2:1;}
+    if(scale>.35&&!o.drag&&(style?.shadow??(n.depth<2))){ctx.shadowColor=o.dark?"rgba(0,0,0,.22)":"rgba(0,0,0,.09)";ctx.shadowBlur=n.depth===0?8:4;ctx.shadowOffsetY=n.depth===0?2:1;}
     ctx.fillStyle=n.effectiveFill;ctx.fill();ctx.restore();
   }
   if(!/^(none|plain|text)$/.test(n.shape)&&n.borderWidth>0){
@@ -352,9 +377,9 @@ function drawTopic(ctx:Context,n:PresentedNode,t:Topic|undefined,defaultFont:str
       }
     }
   }
-  const details=scale>.26||selected||match||n.depth===0;
+  const details=scale>.14||selected||match||n.depth===0;
   const image=o.images?.get(n.id),rect=o.imagePreview?.id===n.id?o.imagePreview.rect:placedImage(n,image);
-  if(image&&rect&&o.editing!==n.id&&(details||scale>=.14&&Math.min(rect.width,rect.height)*scale>=16)){
+  if(image&&rect&&o.editing!==n.id&&(details||scale>=.10&&Math.min(rect.width,rect.height)*scale>=16)){
     ctx.drawImage(image,rect.x,rect.y,rect.width,rect.height);
     if(selected&&o.imageHandles){
       ctx.save();ctx.strokeStyle=o.accent;ctx.lineWidth=1/scale;ctx.strokeRect(rect.x,rect.y,rect.width,rect.height);
@@ -559,8 +584,11 @@ export function paintScene(ctx:Context,sheet:Sheet,layout:SheetLayout|null,topic
   branches(ctx,geometry,topics,o,branchViewport);
   for(const s of layout.summaries){
     const opacity=frameOpacity(s);if(!opacity)continue;
-    const minX=Math.min(s.braceX,s.labelX)-annPad-220,maxX=Math.max(s.braceX,s.labelX)+annPad+220;
-    const minY=Math.min(s.braceY1,s.braceY2,s.labelY)-annPad-24,maxY=Math.max(s.braceY1,s.braceY2,s.labelY)+annPad+24;
+    const horiz=summaryIsHorizontal(s);
+    const minX=horiz?Math.min(s.braceY1,s.braceY2,s.labelX)-annPad-220:Math.min(s.braceX,s.labelX)-annPad-220;
+    const maxX=horiz?Math.max(s.braceY1,s.braceY2,s.labelX)+annPad+220:Math.max(s.braceX,s.labelX)+annPad+220;
+    const minY=horiz?Math.min(s.braceX,s.labelY)-annPad-40:Math.min(s.braceY1,s.braceY2,s.labelY)-annPad-24;
+    const maxY=horiz?Math.max(s.braceX,s.labelY)+annPad+40:Math.max(s.braceY1,s.braceY2,s.labelY)+annPad+24;
     if(!intersects({x:minX,y:minY,width:maxX-minX,height:maxY-minY},o.viewport))continue;
     ctx.save();ctx.globalAlpha=opacity;
     ctx.strokeStyle=s.lineColor;ctx.lineWidth=Math.max(.85/scale,1.8);traceAnnotationSummary(ctx,s);ctx.stroke();
@@ -606,10 +634,11 @@ export function paintScene(ctx:Context,sheet:Sheet,layout:SheetLayout|null,topic
     if(callout)paintCallout(ctx,callout,node,topic,{palette:o,zoom:scale,viewport:o.viewport,accent:o.accent,dark:o.dark,
       selected:o.selectedAnnotation?.kind==="callout"&&o.selectedAnnotation.id===node.id,
       editing:o.editingAnnotation?.kind==="callout"&&o.editingAnnotation.id===node.id,
-      showDetails:scale>.26||node.id===sheet.root.id||o.selected.has(node.id)||!!o.searchMatches?.has(node.id),
+      showDetails:scale>.14||node.id===sheet.root.id||o.selected.has(node.id)||!!o.searchMatches?.has(node.id),
       opacity:Math.min(frameOpacity(node),frameOpacity(callout))*(o.searchOpacity?.get(node.id)??1)});
     drawTopicBadges(ctx,node,topic,o);
   }
+  if(o.selectedAnnotation)paintAnnotationSelectionHandles(ctx,o.selectedAnnotation,layout,sheet,topics,scale,o.accent,{paper:o.paper,ink:o.ink,dark:o.dark,editing:o.editingAnnotation});
   if(o.drag&&!o.drop)paintDragPreview(ctx,sheet,layout,topics,o);
   if(o.dropCue)paintDropCue(ctx,o.dropCue,scale,o.accent,o.paper);
   if(o.marquee){const b=o.marquee;ctx.fillStyle=o.accent;ctx.globalAlpha=.12;ctx.fillRect(b.x,b.y,b.width,b.height);

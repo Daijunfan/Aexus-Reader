@@ -24,15 +24,19 @@ export interface GraphCalloutPaintOptions {
 }
 
 /** Only the native canvasHex domain can override the resolved callout palette. */
-export function resolveCalloutPaint(topic: Topic | undefined, owner: LayoutNode, palette: CalloutPalette): ResolvedCalloutPaint {
+export function resolveCalloutPaint(topic: Topic | undefined, owner: LayoutNode, palette: CalloutPalette, dark?: boolean): ResolvedCalloutPaint {
   const style = topic?.calloutStyle, border = canvasHex(style?.border ?? "");
   const branch = canvasHex(owner.branchColor) ?? owner.branchColor;
+  const explicitFill = canvasHex(style?.fill ?? "");
+  const explicitText = canvasHex(style?.textColor ?? "");
+  const darkDefaultFill = dark && !explicitFill && palette.calloutFill.toUpperCase() === "#2E3340" ? "#3B4254" : palette.calloutFill;
+  const darkDefaultInk = dark && !explicitText && palette.calloutFill.toUpperCase() === "#2E3340" ? "#F8FAFC" : palette.calloutText;
   return {
-    fill: canvasHex(style?.fill ?? "") ?? palette.calloutFill,
-    ink: canvasHex(style?.textColor ?? "") ?? palette.calloutText,
+    fill: explicitFill ?? darkDefaultFill,
+    ink: explicitText ?? darkDefaultInk,
     // NSColor.withAlphaComponent replaces the branch alpha instead of multiplying it.
     border: border ?? branch.slice(0, 7),
-    borderAlpha: border ? 1 : .75,
+    borderAlpha: border ? 1 : (dark ? .92 : .75),
   };
 }
 
@@ -142,7 +146,7 @@ export function paintCallout(
   const padding = 6 / zoom, bounds = item.bounds;
   if (!intersects({ x: bounds.x - padding, y: bounds.y - padding,
     width: bounds.width + 2 * padding, height: bounds.height + 2 * padding }, options.viewport)) return;
-  const paint = resolveCalloutPaint(topic, owner, options.palette);
+  const paint = resolveCalloutPaint(topic, owner, options.palette, options.dark);
   ctx.save();
   ctx.globalAlpha *= Math.min(1, opacity);
   const alpha = ctx.globalAlpha;

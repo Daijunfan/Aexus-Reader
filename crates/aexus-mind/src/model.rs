@@ -491,6 +491,24 @@ impl Topic {
             c.collect_ids(out);
         }
     }
+
+    pub(crate) fn collect_normalized_ids(&self, out: &mut HashSet<String>) {
+        out.insert(self.id.to_ascii_lowercase());
+        if let Some(foreign) = self.foreign_id.as_deref().filter(|s| !s.is_empty()) {
+            out.insert(foreign.to_ascii_lowercase());
+        }
+        if let Some(legacy) = self
+            .extras
+            .get("aexus.margin.legacyNodeID")
+            .and_then(JsonValue::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            out.insert(legacy.to_ascii_lowercase());
+        }
+        for c in &self.children {
+            c.collect_normalized_ids(out);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -632,7 +650,7 @@ pub struct MapOptions {
     pub rainbow: bool,
     #[serde(default = "default_true")]
     pub auto_balance: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub free_position: bool,
     #[serde(default)]
     pub compact: bool,
@@ -653,7 +671,7 @@ impl Default for MapOptions {
             background: None,
             rainbow: true,
             auto_balance: true,
-            free_position: true,
+            free_position: false,
             compact: false,
             numbering: false,
         }
@@ -841,15 +859,16 @@ impl Sheet {
         });
         if let Some(ref topic) = removed {
             let mut gone = HashSet::new();
-            topic.collect_ids(&mut gone);
+            topic.collect_normalized_ids(&mut gone);
+            let is_gone = |tid: &str| gone.contains(&tid.to_ascii_lowercase());
             self.relationships
-                .retain(|r| !gone.contains(&r.source) && !gone.contains(&r.target));
+                .retain(|r| !is_gone(&r.source) && !is_gone(&r.target));
             self.boundaries.retain_mut(|b| {
-                b.topics.retain(|tid| !gone.contains(tid));
+                b.topics.retain(|tid| !is_gone(tid));
                 !b.topics.is_empty() || b.fixed_rect().is_some()
             });
             self.summaries.retain_mut(|s| {
-                s.topics.retain(|tid| !gone.contains(tid));
+                s.topics.retain(|tid| !is_gone(tid));
                 !s.topics.is_empty()
             });
         }

@@ -32,7 +32,7 @@ interface Entry extends HistoryHead {
   readonly hidden: boolean;
 }
 
-interface SavePlan {
+export interface SavePlan {
   readonly historyGroupId: string;
   readonly coalesceWith: StudyHistoryToken | null;
 }
@@ -97,6 +97,15 @@ export class StudyHistoryLedger {
     };
     this.dispatched = {...plan, key: intent.key, group: intent.group};
     return plan;
+  }
+
+  cancelDispatched(): void {
+    this.dispatched = null;
+  }
+
+  invalidatePastOnRebase(): void {
+    this.past.length = 0;
+    this.future.length = 0;
   }
 
   adoptSave(intent: HistoryIntent, history: StudyHistoryCommit | null): void {

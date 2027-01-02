@@ -300,7 +300,7 @@ export function StudySplitLayoutPopover({
               type="button"
               className="sp-ratio-pill"
               aria-pressed={Math.abs(ratio - val) < 0.015}
-              onClick={() => onSelectRatio(val)}
+              onClick={() => { onSelectRatio(val); onClose(); }}
             >
               {label}
             </button>

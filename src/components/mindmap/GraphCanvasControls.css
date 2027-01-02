@@ -52,7 +52,7 @@
   width: 208px;
   padding: 8px;
   border-radius: 10px;
-  background: var(--floating-bar-bg, var(--card-bg));
+  background: var(--card-elevated, var(--card-bg));
 }
 .gs-zoom > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 8px 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .gs-zoom > header strong { font-weight: 600; }
