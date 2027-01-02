@@ -1,7 +1,7 @@
 .ax-action-menu {
   box-sizing: border-box;
   position: fixed;
-  z-index: 1500;
+  z-index: var(--z-menu, 1600);
   display: flex;
   flex-direction: column;
   width: 208px;
@@ -44,7 +44,7 @@
 .ax-action-menu kbd,.ax-menu-next,.ax-menu-check { margin-left:auto; }
 .ax-action-menu kbd { color:var(--secondary-text); font:500 11px var(--font-sans); }
 .ax-menu-next { font-size:16px; }
-.ax-menu-check { color:var(--accent); font-weight:600; }
+.ax-menu-check { color:var(--accent-text); font-weight:600; }
 .ax-action-menu > strong { padding:2px 8px; color:var(--secondary-text); font-size:11px; font-weight:600; }
 .ax-action-menu:is([data-library-menu="library-creation"],[data-library-menu="library-review-options"]) {
   width:236px; padding:8px; border-radius:11px; font-size:12.5px;

@@ -43,7 +43,16 @@ export function AppUpdateControl({ autoCheck = false, compact = false, hideHeadi
   const [currentVersion, setCurrentVersion] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const aliveRef = useRef(true);
-  const busyRef = useRef(false);
+  const phaseRef = useRef<Phase>(phase);
+  phaseRef.current = phase;
+  const graceTimerRef = useRef<number | undefined>(undefined);
+
+  const clearGraceTimer = useCallback(() => {
+    if (graceTimerRef.current !== undefined) {
+      window.clearTimeout(graceTimerRef.current);
+      graceTimerRef.current = undefined;
+    }
+  }, []);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -52,17 +61,22 @@ export function AppUpdateControl({ autoCheck = false, compact = false, hideHeadi
         if (aliveRef.current) setCurrentVersion(v);
       }).catch(() => {});
     }
-    return () => { aliveRef.current = false; };
-  }, []);
+    return () => {
+      aliveRef.current = false;
+      clearGraceTimer();
+    };
+  }, [clearGraceTimer]);
 
   const checkForUpdates = useCallback(async () => {
-    if (busyRef.current) return;
+    if (phaseRef.current.kind === "checking" || phaseRef.current.kind === "installing") return;
     if (!isTauri()) {
       setPhase({ kind: "error", message: t("仅桌面端支持应用内一键更新。", "In-app updates are only available in the desktop app.") });
       return;
     }
-    busyRef.current = true;
-    setPhase({ kind: "checking" });
+    clearGraceTimer();
+    const checking: Phase = { kind: "checking" };
+    phaseRef.current = checking;
+    setPhase(checking);
     try {
       const info = await api.checkAppUpdate();
       if (!aliveRef.current) return;
@@ -75,10 +89,8 @@ export function AppUpdateControl({ autoCheck = false, compact = false, hideHeadi
     } catch (cause) {
       if (!aliveRef.current) return;
       setPhase({ kind: "error", message: cause instanceof Error ? cause.message : String(cause) });
-    } finally {
-      busyRef.current = false;
     }
-  }, [t]);
+  }, [t, clearGraceTimer]);
 
   useEffect(() => {
     onInstallingChange?.(phase.kind === "installing");
@@ -89,16 +101,18 @@ export function AppUpdateControl({ autoCheck = false, compact = false, hideHeadi
   }, [autoCheck, checkForUpdates]);
 
   const installUpdate = useCallback(async (info: UpdateInfo) => {
-    if (busyRef.current) return;
+    if (phaseRef.current.kind === "checking" || phaseRef.current.kind === "installing") return;
     // Software updates are intentionally decoupled from workspace/mindmap/editor state
     // so an editor error or pending state can never prevent installing the latest release.
     // Rust's updater safely checkpoints SQLite WAL before restarting.
-    busyRef.current = true;
-    setPhase({
+    clearGraceTimer();
+    const installing: Phase = {
       kind: "installing",
       info,
       progress: { stage: "downloading", downloaded: 0, total: null, percent: 0 },
-    });
+    };
+    phaseRef.current = installing;
+    setPhase(installing);
 
     let stopListening: (() => void) | undefined;
     try {
@@ -110,7 +124,8 @@ export function AppUpdateControl({ autoCheck = false, compact = false, hideHeadi
       // On Windows NSIS passive installs, installAppUpdate may return Ok(()) while NSIS takes over.
       // If the app stays alive after a short grace period (e.g. UAC cancelled), release the modal lock cleanly.
       if (aliveRef.current) {
-        window.setTimeout(() => {
+        graceTimerRef.current = window.setTimeout(() => {
+          graceTimerRef.current = undefined;
           if (!aliveRef.current) return;
           setPhase(prev => prev.kind === "installing"
             ? {
@@ -131,9 +146,8 @@ export function AppUpdateControl({ autoCheck = false, compact = false, hideHeadi
       }
     } finally {
       stopListening?.();
-      busyRef.current = false;
     }
-  }, [t]);
+  }, [t, clearGraceTimer]);
 
   const isWorking = phase.kind === "checking" || phase.kind === "installing";
 
@@ -187,6 +201,9 @@ export function AppUpdateControl({ autoCheck = false, compact = false, hideHeadi
           <p className="ax-updater-note">
             {t("将从 GitHub 拉取签名更新包并自动覆盖安装，所有笔记、脑图与复习数据均完整保留。", "Downloads the signed release from GitHub and updates in place. All local notes, mind maps, and review data stay intact.")}
           </p>
+          {phase.info.body?.trim() && (
+            <div className="ax-updater-release-notes">{phase.info.body.trim()}</div>
+          )}
           <div className="ax-updater-actions">
             <button
               type="button"

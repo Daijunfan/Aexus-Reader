@@ -45,7 +45,7 @@ export function CommonDialog({ title, variant, appearanceExpanded, position, res
       };
       const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
         if (event.defaultPrevented || event.key !== "Escape" || imeRef.current.isImeActive(event)) return;
-        if (hasOpenFloatingOverlay()) return;
+        if (hasOpenFloatingOverlay() || document.querySelector(".ai-popover")) return;
         const hasForegroundModal = Array.from(document.querySelectorAll('dialog[open],[aria-modal="true"]'))
           .some(modal => modal !== element && modal.getAttribute("aria-modal") !== "false");
         if (hasForegroundModal) return;

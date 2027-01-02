@@ -1,11 +1,11 @@
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { api } from "./api/tauri";
 import { useAexusStore, type AppRoute } from "./store/useAexusStore";
 import { useText } from "./store/i18n";
-import { desktopCommand, keyCommand, nativeAccelerator, nativeMenuCommandAllowed, openWorkbook } from "./store/desktopCommands";
+import { desktopCommand, isBlockedWebViewShortcut, keyCommand, nativeAccelerator, nativeMenuCommandAllowed, openWorkbook } from "./store/desktopCommands";
 import { LiveWindow } from "./components/common/LiveWindow";
 import { reportDesktopRootFailure, mountLiveControlBridge } from "./store/liveControlBridge";
 import { useNativeMenuContext } from "./store/menuContext";
@@ -92,6 +92,10 @@ function useDesktopEvents(ready: boolean, route: AppRoute, error: Error | null) 
       }, {target:{kind:"WebviewWindow",label:"main"}}));
     }
     const onKey = (event: KeyboardEvent) => {
+      if (isBlockedWebViewShortcut(event)) {
+        event.preventDefault();
+        return;
+      }
       const id = keyCommand(event);
       if (!id) return;
       if (isTauri() && nativeAccelerator(id)) return;
@@ -183,6 +187,35 @@ function ReaderApp() {
   const route = useAexusStore(s => s.route);
   const t = useText();
   useEffect(() => { document.documentElement.lang = t("zh-CN", "en"); }, [t]);
+  useEffect(() => {
+    let active = true;
+    let unlisten: UnlistenFn | undefined;
+    const applyFullscreen = (fullscreen: boolean) => {
+      if (fullscreen) document.documentElement.dataset.windowFullscreen = "true";
+      else delete document.documentElement.dataset.windowFullscreen;
+    };
+    const onDomFullscreen = () => {
+      if (document.fullscreenElement) applyFullscreen(true);
+      else if (!isTauri()) applyFullscreen(false);
+    };
+    document.addEventListener("fullscreenchange", onDomFullscreen);
+    if (isTauri()) {
+      void invoke<boolean>("get_window_fullscreen")
+        .then(fs => { if (active && fs) applyFullscreen(true); })
+        .catch(() => {});
+      void listen<boolean>("aexus://window-fullscreen", ({ payload }) => {
+        if (active) applyFullscreen(Boolean(payload));
+      }).then(stop => {
+        if (active) unlisten = stop;
+        else stop();
+      }).catch(() => {});
+    }
+    return () => {
+      active = false;
+      document.removeEventListener("fullscreenchange", onDomFullscreen);
+      unlisten?.();
+    };
+  }, []);
   useEffect(() => {
     const blockFileNavigation = (event: DragEvent) => {
       if (event.defaultPrevented) return;
@@ -280,7 +313,7 @@ function ReaderApp() {
         {route.kind === "workbook" && StandaloneWorkbook && <StandaloneWorkbook key={route.path} path={route.path} />}
       </>}
     </div>
-    {mounted && aiSidebarOpen && <Suspense fallback={null}><AiAgentSidebar /></Suspense>}
+    {mounted && aiSidebarOpen && route.kind !== "workbook" && <Suspense fallback={null}><AiAgentSidebar /></Suspense>}
     {ready && desktop.ready && <>
       <LiveWindow />
       <OmniSearchModal />

@@ -15,6 +15,7 @@ interface RecentNativeDrag {
   documentIds: string[];
   stagedPaths: Set<string>;
   stageRoot: string | null;
+  endedAt: number;
   expiresAt: number;
 }
 
@@ -29,16 +30,18 @@ function normalizePath(path: string): string {
 }
 
 function finishActiveDrag(operation: string) {
+  const now = performance.now();
   if (activeDrag) {
     recentDrag = {
       documentIds: [...activeDrag.documentIds],
       stagedPaths: new Set(activeDrag.stagedPaths),
       stageRoot: activeDrag.stageRoot,
-      expiresAt: performance.now() + 3000,
+      endedAt: now,
+      expiresAt: now + 3000,
     };
     activeDrag = null;
   }
-  suppressClickUntil = Math.max(suppressClickUntil, performance.now() + 300);
+  suppressClickUntil = Math.max(suppressClickUntil, now + 300);
   for (const fn of endSubscribers) fn(operation);
 }
 
@@ -101,11 +104,13 @@ export function resolveOwnNativeDragDrop(paths: string[]): { own: boolean; docum
 export function resolveOwnNativeDomDrop(fileNames: string[]): { own: boolean; documentIds: string[] } {
   const ownByState = isNativeDocumentDragActive();
   let ownByRecentName = false;
-  if (!ownByState && recentDrag && performance.now() <= recentDrag.expiresAt && fileNames.length > 0) {
+  if (!ownByState && recentDrag && performance.now() - recentDrag.endedAt <= 450 && fileNames.length > 0) {
     const stagedNames = new Set(
       Array.from(recentDrag.stagedPaths).map(p => p.split("/").pop() ?? ""),
     );
-    ownByRecentName = stagedNames.size > 0 && fileNames.every(name => stagedNames.has(name.toLowerCase()));
+    ownByRecentName = stagedNames.size > 0
+      && fileNames.length === stagedNames.size
+      && fileNames.every(name => stagedNames.has(name.toLowerCase()));
   }
   if (!ownByState && !ownByRecentName) return { own: false, documentIds: [] };
   const ids = getActiveNativeDragDocumentIds();

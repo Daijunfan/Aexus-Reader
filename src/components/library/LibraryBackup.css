@@ -10,13 +10,14 @@
 }
 .al-backup > header strong { font-size:15px; font-weight:600; color:var(--primary-text); }
 .al-backup > header span { text-overflow:ellipsis; overflow:hidden; }
-.al-backup > header .ab-header-progress { margin-left:auto; width:72px; flex:none; }
+.al-backup > header .ab-header-end { margin-left:auto; display:inline-flex; align-items:center; gap:6px; flex:none; }
+.al-backup > header .ab-header-progress { width:72px; flex:none; }
 .al-backup .ab-history-progress { width:100%; }
 .al-backup button.ab-icon {
   background:transparent; border:0; box-shadow:none; padding:0; width:28px; height:28px; display:grid; place-items:center; flex:none;
   color:var(--secondary-text);
 }
-.al-backup > header button.ab-icon:last-of-type { margin-left:-9px; width:24px; color:var(--muted-text); }
+.al-backup > header button.ab-reveal-btn { margin-left:-9px; width:24px; color:var(--muted-text); }
 .al-backup > nav {
   flex:none; gap:20px; padding-inline:max(20px, (100% - 920px)/2);
   background:color-mix(in srgb,var(--toolbar-bg) 55%,transparent); border-bottom:1px solid var(--divider);

@@ -1,7 +1,7 @@
 import type { CategoryFolder } from "../../types/aexus";
+import { compareLibraryFolders } from "./libraryFiltering";
 
 export interface FolderChoice { folder: CategoryFolder; depth: number; path: string }
-const folderOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 export function moveFolderChoices(folders: readonly CategoryFolder[], movingIDs: ReadonlySet<string>): FolderChoice[] {
   const children = new Map<string | null, CategoryFolder[]>();
@@ -10,8 +10,7 @@ export function moveFolderChoices(folders: readonly CategoryFolder[], movingIDs:
     const siblings = children.get(parent);
     if (siblings) siblings.push(folder); else children.set(parent, [folder]);
   }
-  for (const siblings of children.values()) siblings.sort((a, b) =>
-    a.sortOrder - b.sortOrder || folderOrder.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const siblings of children.values()) siblings.sort(compareLibraryFolders);
   const excluded = new Set<string>();
   const descendants = [...movingIDs];
   while (descendants.length) {

@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
 import { useAexusFields, useAexusStore } from "../../store/useAexusStore";
+import { isMacPlatform } from "../../store/desktopCommands";
 import { useText } from "../../store/i18n";
 import type { AexusDocument } from "../../types/aexus";
 import { LibraryDialog, LibraryDialogActions } from "./LibraryControls";
@@ -101,7 +102,7 @@ export function LibraryDocumentInfo({ documentID, signature, close }: {
     [t("所属文件夹", "Folder"), folders.find(folder => folder.id === doc.folderID)?.name ?? t("根目录", "Root")],
     [t("书签数量", "Bookmarks"), doc.bookmarks.length + t(" 个", "")],
   ];
-  const revealLabel = platform === "macos" || platform === "darwin" ? t("在 Finder 中显示", "Show in Finder") :
+  const revealLabel = isMacPlatform(platform) ? t("在 Finder 中显示", "Show in Finder") :
     t("在文件管理器中显示", "Show in file manager");
 
   return <LibraryDialog title={t("文档信息", "Document information")} close={close} locked={busy}

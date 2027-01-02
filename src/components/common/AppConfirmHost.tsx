@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { AlertTriangle, Info } from "lucide-react";
 import type { ConfirmOptions } from "../../api/confirmAction";
 import { useDialogImeGuard } from "./useDialogImeGuard";
-import { topLayerPortalHost } from "./AxSelect";
 import { trapTabFocus } from "./focusTrap";
 import "./AppConfirmHost.css";
 
@@ -31,6 +30,7 @@ export function openAppConfirm(options: ConfirmOptions): Promise<boolean> {
 
 export function AppConfirmHost() {
   const [request, setRequest] = useState<ConfirmRequest | null>(null);
+  const modalRef = useRef<HTMLDialogElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const okRef = useRef<HTMLButtonElement>(null);
@@ -67,10 +67,15 @@ export function AppConfirmHost() {
   }, []);
 
   useLayoutEffect(() => {
-    if (!request) return;
+    const modal = modalRef.current;
+    if (!request || !modal) return;
+    if (!modal.open) modal.showModal();
     const destructive = request.kind === "warning" || request.kind === "error";
     const target = destructive ? cancelRef.current : (okRef.current ?? cancelRef.current);
     (target ?? dialogRef.current)?.focus({ preventScroll: true });
+    return () => {
+      if (modal.open) modal.close();
+    };
   }, [request]);
 
   useEffect(() => {
@@ -97,8 +102,10 @@ export function AppConfirmHost() {
   const isDestructive = request.kind === "warning" || request.kind === "error";
 
   return createPortal(
-    <div
+    <dialog
+      ref={modalRef}
       className="ax-confirm-scrim"
+      onCancel={ime.onCancel}
       onMouseDown={e => { if (e.target === e.currentTarget) finish(false); }}
       onKeyDown={e => e.stopPropagation()}
     >
@@ -134,7 +141,7 @@ export function AppConfirmHost() {
           </button>
         </div>
       </div>
-    </div>,
-    topLayerPortalHost(),
+    </dialog>,
+    document.body,
   );
 }

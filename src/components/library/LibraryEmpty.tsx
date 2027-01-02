@@ -1,5 +1,6 @@
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
+import { isMacPlatform } from "../../store/desktopCommands";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { LibraryGlyph } from "./LibraryGlyph";
 
@@ -12,22 +13,22 @@ interface Props {
 
 export function LibraryEmpty({kind,folder,action,secondary}:Props) {
   const t = useText();
-  const mac = useAexusStore(state=>state.platform==="macos");
+  const mac = useAexusStore(state=>isMacPlatform(state.platform));
   const primary = mac ? "⌘" : "Ctrl+";
   const shift = mac ? "⇧⌘" : "Ctrl+Shift+";
-  const study = t("新建学习集","New study set"), back = t("返回学习集","Study sets"), search = t("全库检索","Search library");
+  const study = t("新建学习集","New study set"), back = t("返回学习集","Study sets"), search = t("全库检索","Search library"), ai = t("AI 助手","AI Assistant");
   const details = {
     documents: {
       title:folder?t("此文件夹暂无文档","No documents in this folder"):t("暂无文档","No documents yet"),
       subtitle:folder?t("导入 PDF、EPUB、Markdown 或图片到当前文件夹，\n或直接将文件拖入此处。","Import a PDF, EPUB, Markdown file or image into this folder, or drop it here."):
         t("导入 PDF、EPUB、Markdown 或图片开始阅读，\n亦可直接将文件拖入此处。","Import a PDF, EPUB, Markdown file or image to start reading, or drop it here."),
-      button:t("导入本地文档","Import documents"), hints:[["O",t("导入文档","Import")],["N",study],["F",t("搜索","Search")]],
+      button:t("导入本地文档","Import documents"), hints:[["O",t("导入文档","Import")],["N",study],["F",t("搜索","Search")],["J",ai]],
     },
     studySets: {
       title:folder?t("此文件夹暂无学习集","No study sets in this folder"):t("暂无学习集","No study sets yet"),
       subtitle:folder?t("可在此新建学习集，或将已有学习集拖入当前文件夹。","Create a study set or drag one into this folder."):
         t("新建学习集，将关联文档、摘录与脑图整理在一起。","Keep documents, excerpts and mind maps together in a study set."),
-      button:study+"…", hints:[["N",study],["S-N",t("新建文件夹","New folder")],...folder?[]:[["S-T",t("切换主题","Change theme")]]],
+      button:study+"…", hints:[["N",study],["S-N",t("新建文件夹","New folder")],["J",ai],...folder?[]:[["S-T",t("切换主题","Change theme")]]],
     },
     trash: {title:t("回收站为空","Trash is empty"),subtitle:t("移入回收站的文档与学习集会显示在这里。","Deleted documents and study sets appear here."),
       button:t("返回文档库","Back to documents"),hints:[["1",t("返回文档","Documents")],["2",back]]},

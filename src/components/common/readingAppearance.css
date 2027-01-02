@@ -9,7 +9,7 @@
 .ax-read-section { display:grid; gap:7px; min-width:0; }
 .ax-read-inline,.ax-read-switch,.ax-read-metric,.ax-read-zoom,.ax-read-more { display:flex; align-items:center; }
 .ax-read-inline,.ax-read-switch { justify-content:space-between; gap:10px; min-height:27px; }
-.ax-reading-panel .ax-read-inline select { min-width:110px; max-width:145px; height:26px; }
+.ax-reading-panel .ax-read-inline .ax-select { min-width:110px; max-width:145px; }
 .ax-read-switch { cursor:pointer; }
 .ax-read-switch span { display:grid; gap:1px; }
 .ax-reading-panel .ax-read-switch input { appearance:none; box-sizing:border-box; padding:0; flex:none; position:relative; width:30px; min-width:30px; height:17px; min-height:17px; margin:0; border:.5px solid var(--card-border); border-radius:12px; background:var(--segmented-track); cursor:pointer; }
@@ -25,11 +25,11 @@
 .ax-read-metric button,.ax-read-metric output { box-sizing:border-box; width:40px; flex:none; text-align:center; font-size:11px; font-variant-numeric:tabular-nums; color:var(--secondary-text); }
 .ax-read-metric button { min-height:28px; padding:0; }
 .ax-read-segments { display:flex; padding:2px; align-items:stretch; background:var(--segmented-track); border-radius:6.5px; }
-.ax-reading-panel .ax-read-segments button { position:relative; flex:1; min-width:0; min-height:26px; padding:2px; border:.5px solid transparent; border-radius:5px; white-space:nowrap; font-size:12px; }
+.ax-reading-panel .ax-read-segments button { position:relative; flex:1; min-width:0; min-height:26px; padding:2px; border:.5px solid transparent; border-radius:5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; }
 .ax-reading-panel .ax-read-segments button[aria-pressed="true"] { border-color:var(--card-border); background:var(--segmented-thumb); font-weight:500; }
 .ax-read-segments button:not([aria-pressed=true]) + button:not([aria-pressed=true]):before { content:""; position:absolute; inset-inline-start:-1.5px; top:50%; height:13px; border-inline-start:.5px solid var(--divider); transform:translateY(-50%); }
 .ax-read-splits button[aria-pressed="true"],.ax-read-maps button[aria-pressed="true"] { background:var(--selection-fill); border-color:color-mix(in srgb,var(--accent) 45%,transparent); color:var(--primary-text); font-weight:600; }
-.ax-read-splits button[aria-pressed="true"] svg,.ax-read-maps button[aria-pressed="true"] svg { color:var(--accent); }
+.ax-read-splits button[aria-pressed="true"] svg,.ax-read-maps button[aria-pressed="true"] svg { color:var(--accent-text); }
 .ax-reading-panel .ax-read-more { justify-content:center; min-height:26px; color:var(--secondary-text); gap:5px; }
 .ax-read-more[aria-expanded="true"] svg { transform:rotate(180deg); }
 .ax-reading-more-content { display:grid; align-content:start; gap:10px; padding:10px 4px 10px 0; border-top:.5px solid var(--divider); max-height:min(400px,calc(100dvh - 300px)); overflow-y:auto; scrollbar-width:thin; overscroll-behavior:contain; }
@@ -37,7 +37,7 @@
 .ax-reading-divider { border-top:.5px solid var(--divider); padding-top:9px; }
 .ax-read-zoom { gap:4px; }
 .ax-read-zoom button { display:grid; place-items:center; min-width:28px; min-height:28px; font-variant-numeric:tabular-nums; }
-.ax-reading-panel .ax-read-plain { color:var(--accent); min-height:26px; font-size:12px; }
+.ax-reading-panel .ax-read-plain { color:var(--accent-text); min-height:26px; font-size:12px; }
 .ax-read-splits { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
 .ax-read-maps { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; }
 .ax-read-splits button,.ax-read-maps button { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:28px; font-size:11px; border:.5px solid var(--divider); border-radius:6px; padding:2px 6px; color:var(--secondary-text); }

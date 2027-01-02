@@ -1,7 +1,7 @@
 import { invalidateRestoredWorkbooks } from "../mindmap/WorkbookSession";
 import { invalidateEpubAssetCache } from "../../api/epubAssetCache";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, ChevronLeft, CirclePlus, FileText, HardDrive, History, RefreshCw, Search, Trash2 } from "lucide-react";
+import { BookOpen, ChevronLeft, CirclePlus, FileText, HardDrive, History, RefreshCw, Search, Settings, Trash2 } from "lucide-react";
 import { api } from "../../api/tauri";
 import { useAexusFields } from "../../store/useAexusStore";
 import { pendingVersions } from "../../store/useNotebookSession";
@@ -9,6 +9,7 @@ import type { NotebookVersionInfo } from "../../types/aexus";
 import { LibraryDialog, LibraryDialogActions, useLibraryJob } from "./LibraryControls";
 import { LibraryGlyph } from "./LibraryGlyph";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
+import { AiSidebarToggleButton } from "../ai/AiSidebarToggleButton";
 import type { TextPair } from "../../store/i18n";
 import { formatBytes } from "../../utils/formatBytes";
 import "./VersionLibrary.css";
@@ -17,7 +18,7 @@ type Notebook = { kind: "document" | "study"; id:string; title:string; available
 const key = (item: Notebook) => item.kind + ":" + item.id;
 const order = new Intl.Collator(undefined,{numeric:true});
 
-export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar }: { t:TextPair; goBack:()=>void; sidebarCollapsed?: boolean; onExpandSidebar?: () => void }) {
+export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar, settingsOpen, onOpenSettings }: { t:TextPair; goBack:()=>void; sidebarCollapsed?: boolean; onExpandSidebar?: () => void; settingsOpen?: boolean; onOpenSettings?: () => void }) {
   const { documents, studySets, refreshLibrary, showToast, settings, setSetting, historyOrigin, setRoute, platform } =
     useAexusFields("documents", "studySets", "refreshLibrary", "showToast", "settings", "setSetting", "historyOrigin", "setRoute", "platform");
   const auto = settings["history.auto-versions"] === "true";
@@ -40,6 +41,11 @@ export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar }:
     setStorage(stats);
   },[]);
   useEffect(()=>{ void run(load); },[load,run]);
+  useEffect(() => {
+    const onAiDataChanged = () => { void load().catch(() => {}); };
+    window.addEventListener("aexus-ai-data-changed", onAiDataChanged);
+    return () => window.removeEventListener("aexus-ai-data-changed", onAiDataChanged);
+  }, [load]);
 
   const {notebooks,history} = useMemo(()=>{
     const items = new Map<string,Notebook>();
@@ -153,12 +159,14 @@ export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar }:
   return <div className="al-utility av-history" data-control-id="history.browser" data-ready={!!storage && !busy && !error && (!selected || !!current || !!previewError)}>
     <header data-tauri-drag-region>
       {sidebarCollapsed && onExpandSidebar && <button className="al-icon" data-control-id="reader.library.expandSidebarButton" aria-controls="library-sidebar" aria-expanded={false} aria-label={t("展开侧栏","Show sidebar")} disabled={busy} onClick={onExpandSidebar}><LibraryGlyph name="sidebar" size={18.5}/></button>}
+      {sidebarCollapsed && onOpenSettings && <button className="al-icon" data-control-id="reader.library.headerSettingsButton" aria-haspopup="dialog" aria-expanded={!!settingsOpen} aria-label={t("设置","Settings")} title={t("设置","Settings")} disabled={busy} onClick={onOpenSettings}><Settings size={17}/></button>}
       <button className="al-icon" onClick={back} disabled={busy} aria-label={historyOrigin?t("返回工作区","Back to workspace"):t("返回书库","Back to library")}><ChevronLeft size={16}/></button>
       <strong data-tauri-drag-region>{t("版本库","Version history")}</strong><small data-tauri-drag-region>·　{storageText}</small>
       <label>{t("自动记录版本","Automatic versions")}<input type="checkbox" role="switch" data-control-id="history.autoVersions"
         disabled={busy} checked={auto} onChange={()=>void run(()=>setSetting("history.auto-versions",String(!auto)))}/></label>
       <button className="al-icon" disabled={busy} data-control-id="history.storage" aria-label={t("存储空间","Storage")} onClick={()=>setDialog({action:"storage"})}><HardDrive size={16}/></button>
       <button className="al-icon" disabled={busy} aria-label={t("刷新","Refresh")} onClick={()=>void run(load)}><RefreshCw size={14}/></button>
+      <AiSidebarToggleButton className="al-icon al-ai-btn" size={16} />
     </header>
     {error && !dialog && <p role="alert" className="al-error">{error}</p>}
     <div className="av-columns">

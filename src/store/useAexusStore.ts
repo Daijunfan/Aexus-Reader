@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { GLOBAL_EXCERPT_INSERTION_MODE_KEY, NATIVE_EXCERPT_INSERTION_MODE_KEY, resolveGlobalInsertionMode } from "../components/study/excerptInsertionModes";
 import { api } from "../api/tauri";
 import { invalidateEpubAssetCache } from "../api/epubAssetCache";
+import { invalidateDocumentCovers } from "../components/library/libraryCoverCache";
 import { DEFAULT_THEME_PRESET, requireThemePreset } from "../types/themePresets";
 import type {
   AexusDocument,
@@ -104,6 +105,41 @@ function retainedFolder(state: AexusStore, folders: CategoryFolder[]) {
   if (!id || folders.some(f=>f.id===id)) return id;
   const parent = state.folders.find(f=>f.id===id)?.parentID;
   return parent && folders.some(f=>f.id===parent) ? parent : null;
+}
+
+function retainedTag(
+  state: AexusStore,
+  stats: LibraryStats | null,
+  documents: readonly AexusDocument[],
+  studySets: readonly StudySet[],
+): string | null {
+  const tag = state.activeTag;
+  if (!tag) return null;
+  if (stats?.tagCounts && Object.hasOwn(stats.tagCounts, tag)) return tag;
+  if (documents.some(d => d.tags.includes(tag)) || studySets.some(s => s.tags.includes(tag))) return tag;
+  return null;
+}
+
+function changedDocumentCoverIds(previous: readonly AexusDocument[], next: readonly AexusDocument[]): Set<string> {
+  const prevById = new Map(previous.map(doc => [doc.id, doc]));
+  const nextIds = new Set<string>();
+  const changed = new Set<string>();
+  for (const doc of next) {
+    nextIds.add(doc.id);
+    const old = prevById.get(doc.id);
+    if (old && (
+      old.coverImagePath !== doc.coverImagePath ||
+      old.filePath !== doc.filePath ||
+      old.updatedAt !== doc.updatedAt ||
+      old.pageCount !== doc.pageCount
+    )) {
+      changed.add(doc.id);
+    }
+  }
+  for (const old of previous) {
+    if (!nextIds.has(old.id)) changed.add(old.id);
+  }
+  return changed;
 }
 
 let bootstrapTask: Promise<void> | undefined;
@@ -216,11 +252,18 @@ function englishUI(settings: Record<string, string>) {
   return /^en(?:[-_]|$)/i.test(settings.language ?? settings["ui.language"] ?? "");
 }
 
-function applyDocumentTheme(theme: ThemePreset) {
+function isMacWebKit(platform?: string): boolean {
+  if (platform === "macos" || platform === "darwin") return true;
+  if (platform && platform !== "macos" && platform !== "darwin") return false;
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  return /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Edg/i.test(ua);
+}
+
+function applyDocumentTheme(theme: ThemePreset, platform?: string) {
   const root = document.documentElement;
   const previous = root.dataset.theme;
   root.dataset.theme = theme;
-  if (!previous || previous === theme) return;
+  if (!previous || previous === theme || !isMacWebKit(platform)) return;
   // WKWebView caches resolved custom-property styles on mounted buttons/selects across
   // dynamic [data-theme] changes. Flush synchronously in one turn while preserving scroll & focus.
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -278,7 +321,7 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
     const hostMode = api.hostWindowMode().catch(() => null);
     bootstrapTask = Promise.all([api.bootstrap(), hostMode]).then(([state, mode]) => {
       const { settings, theme } = state;
-      applyDocumentTheme(theme);
+      applyDocumentTheme(theme, state.platform);
       if (mode?.headless === true) document.documentElement.dataset.headlessHost = "true";
       else delete document.documentElement.dataset.headlessHost;
       const path = mode?.mindWorkbookPath;
@@ -316,14 +359,18 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
         if (readRevision !== libraryRevision || writeRevision !== settingWriteRevision) continue;
         const settings = reviewSettings(snapshot.settings);
         const theme = snapshot.theme;
-        applyDocumentTheme(theme);
+        applyDocumentTheme(theme, snapshot.platform);
         invalidateEpubAssetCache();
-        set(state => ({
-          ...snapshot, settings, theme, backupNeedsReload: false,
-          activeFolderId: retainedFolder(state, snapshot.folders),
-          studySets: snapshot.dbPath === state.dbPath
-            ? read.merge(snapshot.studySets, state.studySets) : snapshot.studySets,
-        }));
+        set(state => {
+          invalidateDocumentCovers(changedDocumentCoverIds(state.documents, snapshot.documents));
+          return {
+            ...snapshot, settings, theme, backupNeedsReload: false,
+            activeFolderId: retainedFolder(state, snapshot.folders),
+            activeTag: retainedTag(state, snapshot.stats, snapshot.documents, snapshot.studySets),
+            studySets: snapshot.dbPath === state.dbPath
+              ? read.merge(snapshot.studySets, state.studySets) : snapshot.studySets,
+          };
+        });
         return;
       } finally {
         read.finish();
@@ -341,9 +388,17 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
         api.listStudySets(true),
         api.libraryStats(),
       ]);
-      if (revision === libraryRevision) set(state => ({
-        folders, documents, activeFolderId: retainedFolder(state, folders), studySets: read.merge(studySets, state.studySets), stats,
-      }));
+      if (revision === libraryRevision) set(state => {
+        invalidateDocumentCovers(changedDocumentCoverIds(state.documents, documents));
+        return {
+          folders,
+          documents,
+          activeFolderId: retainedFolder(state, folders),
+          activeTag: retainedTag(state, stats, documents, studySets),
+          studySets: read.merge(studySets, state.studySets),
+          stats,
+        };
+      });
     } catch (error) {
       const label = englishUI(get().settings) ? "Could not refresh the library" : "文库刷新失败";
       if (revision === libraryRevision) get().showToast(`${label} · ${reason(error)}`);
@@ -430,7 +485,7 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
       const publicKey = themeSetting ? "theme" : languageSetting ? "language" : reviewKey?.key ?? key;
       const saved = await persistSetting(publicKey, themeSetting ? requireThemePreset(value) : value);
       const theme = themeSetting ? requireThemePreset(saved) : undefined;
-      if (theme) applyDocumentTheme(theme);
+      if (theme) applyDocumentTheme(theme, get().platform);
       set((state) => ({
         settings: {
           ...state.settings, [publicKey]: theme ?? saved,

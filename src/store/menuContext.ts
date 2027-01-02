@@ -5,7 +5,7 @@ import type { SplitOrientation } from "../types/aexus";
 import { useAexusStore } from "./useAexusStore";
 
 const editable = 'input:not([type=button]):not([type=submit]), textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
-const modal = 'dialog[open], [aria-modal="true"], .modal-backdrop, [role="menu"]:not([hidden])';
+const modal = 'dialog[open]:not([aria-modal="false"]), [aria-modal="true"], .modal-backdrop, [role="menu"]:not([hidden])';
 
 function visibleElement(element: HTMLElement): boolean {
   if (!element.isConnected || !element.getClientRects().length
@@ -14,8 +14,8 @@ function visibleElement(element: HTMLElement): boolean {
   if (style.visibility === "hidden" || style.visibility === "collapse") return false;
   for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
     if (Number((ancestor === element ? style : getComputedStyle(ancestor)).opacity) === 0) return false;
-    // All application dialogs use showModal; their top layer ignores ancestor opacity.
-    if (ancestor instanceof HTMLDialogElement && ancestor.open) break;
+    // Modal dialogs use showModal; their top layer ignores ancestor opacity.
+    if (ancestor instanceof HTMLDialogElement && ancestor.open && ancestor.getAttribute("aria-modal") !== "false") break;
   }
   return true;
 }
