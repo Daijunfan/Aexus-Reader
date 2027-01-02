@@ -43,6 +43,51 @@ fn has_flag(args: &[String], flags: &[&str]) -> bool {
     })
 }
 
+fn is_stdin_scan_value_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--db"
+            | "--database"
+            | "--sock"
+            | "--socket"
+            | "--studyset"
+            | "--study-set"
+            | "--studyset-id"
+            | "-s"
+            | "--folder"
+            | "--parent"
+            | "--doc"
+            | "--document"
+            | "-d"
+            | "--title"
+            | "-t"
+            | "--name"
+            | "--sheet"
+            | "--mode"
+            | "--color"
+            | "-c"
+            | "--page"
+            | "--pages"
+            | "--tag"
+            | "--tags"
+            | "--text"
+            | "--content"
+            | "--comment"
+            | "--latex"
+            | "--file"
+            | "--text-file"
+            | "--image"
+            | "--image-path"
+            | "--items"
+            | "--selections-file"
+            | "--if-revision"
+            | "--limit"
+            | "-n"
+            | "--sort"
+            | "--format"
+    )
+}
+
 fn command_consumes_stdin(args: &[String]) -> bool {
     if args.iter().any(|a| a == "--stdin") {
         return true;
@@ -56,11 +101,24 @@ fn command_consumes_stdin(args: &[String]) -> bool {
             return true;
         }
     }
-    let positional: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|a| !a.starts_with('-'))
-        .collect();
+    let mut positional: Vec<&str> = Vec::new();
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--" {
+            continue;
+        }
+        if arg.starts_with('-') {
+            if !arg.contains('=') && is_stdin_scan_value_flag(arg) {
+                skip_next = true;
+            }
+            continue;
+        }
+        positional.push(arg.as_str());
+    }
     let group = positional.first().copied().unwrap_or("");
     let sub = positional.get(1).copied().unwrap_or("");
     match (group, sub) {
@@ -77,8 +135,23 @@ fn command_consumes_stdin(args: &[String]) -> bool {
         (
             "excerpt" | "ex" | "excerpts" | "mindmap" | "node" | "nodes" | "map" | "card"
             | "outline" | "outlines",
-            "comment-add",
-        ) => !has_flag(args, &["--text", "--content", "--file", "--image-path"]),
+            "comment-add" | "comment",
+        ) => {
+            positional.len() <= 3
+                && !has_flag(
+                    args,
+                    &[
+                        "--text",
+                        "--content",
+                        "--comment",
+                        "--latex",
+                        "--file",
+                        "--text-file",
+                        "--image",
+                        "--image-path",
+                    ],
+                )
+        }
         ("doc" | "document" | "book" | "books" | "docs", "import" | "add") => {
             positional.len() <= 2
         }

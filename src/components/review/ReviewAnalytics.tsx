@@ -80,11 +80,13 @@ function ActivityCalendar({ stats: s, t }: { stats: ReviewStats; t: Translate })
         }}>
         {months.map((m, idx) => {
           const showYear = idx === 0 || m.month === 1 || (idx > 0 && months[idx - 1].year !== m.year);
+          const isLast = idx === months.length - 1;
           const enMonth = new Date(Date.UTC(2024, m.month - 1)).toLocaleString("en", { month: "short", timeZone: "UTC" });
           const label = showYear
             ? t(`${m.year}/${m.month}月`, `${enMonth} '${String(m.year).slice(-2)}`)
             : t(m.month + "月", enMonth);
-          return <text key={m.column} x={Math.min(26 + m.column * step, 26 + gridWidth - (showYear ? 44 : 28))} y={11} fill="var(--muted-text)">{label}</text>;
+          const x = isLast ? 26 + gridWidth - 1 : Math.min(26 + m.column * step, 26 + gridWidth - (showYear ? 52 : 28));
+          return <text key={m.column} x={x} y={11} textAnchor={isLast ? "end" : "start"} fill="var(--muted-text)">{label}</text>;
         })}
         {[1, 3, 5].map((row, i) => <text key={row} x={20} y={20 + row * step + size / 2 + 3.5} textAnchor="end" fill="var(--muted-text)">{t(["一", "三", "五"][i], ["M", "W", "F"][i])}</text>)}
         {s.heatmap.map((d, index) => <rect key={d.date} data-review-day={d.date} x={26 + Math.floor(index / 7) * step} y={20 + index % 7 * step}

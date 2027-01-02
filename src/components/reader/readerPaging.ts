@@ -322,16 +322,28 @@ export function useReadingProgress(port: Port, input: PagingStepInput, outline?:
         ? old : {local:quantizedLocal,pages,index,previous,next});
     }
     let raf = 0;
+    let fallbackTimer = 0;
+    let lastMeasured = 0;
+    const flushMeasure = (event?: Event) => {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (fallbackTimer) { window.clearTimeout(fallbackTimer); fallbackTimer = 0; }
+      lastMeasured = performance.now();
+      measure(event);
+    };
     const onScroll = (event: Event) => {
-      if (raf) return;
-      raf = requestAnimationFrame(() => { raf = 0; measure(event); });
+      if (document.hidden || performance.now() - lastMeasured >= 16) {
+        flushMeasure(event);
+        return;
+      }
+      if (!raf) raf = requestAnimationFrame(() => flushMeasure(event));
+      if (!fallbackTimer) fallbackTimer = window.setTimeout(() => flushMeasure(event), 32);
     };
     measure();
     size.observe(host);
     const changes = new MutationObserver(() => measure());
     changes.observe(host,{childList:true,subtree:true,attributes:true,attributeFilter:["data-epub-leaves","data-epub-stride"]});
     host.addEventListener("scroll",onScroll,{passive:true});
-    return () => { if (raf) cancelAnimationFrame(raf); size.disconnect(); changes.disconnect(); host.removeEventListener("scroll",onScroll); };
+    return () => { if (raf) cancelAnimationFrame(raf); if (fallbackTimer) window.clearTimeout(fallbackTimer); size.disconnect(); changes.disconnect(); host.removeEventListener("scroll",onScroll); };
   },[port,mode,page,format,reflow,outline,layout]);
   return { ...position, headingID, headingPages, reflow, canPrev:reflow && position.previous || canStepReaderPage(input,false),
     canNext:reflow && position.next || canStepReaderPage(input,true) };

@@ -117,6 +117,8 @@
   .study-toolbar > .study-control:has(> svg:only-child) { width:26px; min-width:26px; }
   .study-toolbar .study-control.study-name { max-width:clamp(88px, 11vw, 144px); }
   .study-toolbar .study-name b { max-width:100%; }
+  .study-toolbar button.ai-toggle-btn.ai-toggle-pill { padding:0 6px; min-width:28px; }
+  .study-toolbar button.ai-toggle-btn.ai-toggle-pill .ai-toggle-pill-label { display:none; }
 }
 @media(max-width:760px) { .study-side { position:absolute; z-index:8; inset-block:0; min-width:220px; max-width:78%; box-shadow:var(--shadow-popover); } .study-cards { inset-inline-end:0; } .study-name { max-width:120px; } }
 

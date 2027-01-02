@@ -868,6 +868,26 @@ fn is_value_taking_flag(flag: &str) -> bool {
             | "--position"
             | "--index"
             | "--insertion-mode"
+            | "--opacity"
+            | "--layer"
+            | "--x"
+            | "--y"
+            | "--height"
+            | "--collapsed"
+            | "--child-mindmap"
+            | "--add-tag"
+            | "--remove-tag"
+            | "--text-file"
+            | "--max-depth"
+            | "--in-days"
+            | "--pin"
+            | "--pinned"
+            | "--enable"
+            | "--enabled"
+            | "--tag-add"
+            | "--tag-remove"
+            | "--preset"
+            | "--bidirectional"
     )
 }
 
@@ -1259,6 +1279,19 @@ pub(crate) fn infer_data_changed(args: &[String], stdout: &str) -> Option<AiData
         ("settings", "set" | "reset") => {
             domains.push("settings".into());
             domains.push("library".into());
+        }
+        ("study", "theme" | "set-theme" | "appearance") => {
+            let mutates = cmd.positional.len() > 2
+                || args.iter().any(|a| {
+                    matches!(a.as_str(), "--theme" | "--preset")
+                        || a.starts_with("--theme=")
+                        || a.starts_with("--preset=")
+                });
+            if mutates {
+                domains.push("settings".into());
+            } else {
+                return None;
+            }
         }
         ("versions", s) if !matches!(s, "" | "list" | "ls" | "inspect" | "preview") => {
             domains.push("library".into());

@@ -94,7 +94,7 @@ export function CommonDialog({ title, variant, appearanceExpanded, position, res
       }
     }}
     onKeyDown={event => {
-      event.stopPropagation();
+      if (!(nonModal && (event.metaKey || event.ctrlKey))) event.stopPropagation();
       if (ime.isImeActive(event)) return;
       onKeyDown?.(event);
       if (event.defaultPrevented || event.key !== "Tab" || event.ctrlKey || event.metaKey || event.altKey) return;

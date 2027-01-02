@@ -44,17 +44,15 @@
 .ar-note-inline-bar {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-  gap: 5px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 5px;
   padding: 4px 8px;
   background: var(--toolbar-bg);
   border-bottom: 1px solid var(--divider);
   font: 11.5px/1.2 var(--font-sans);
   user-select: none;
 }
-.ar-note-inline-bar::-webkit-scrollbar { display: none; }
 .ar-note-bar-group,
 .ar-note-bar-actions,
 .ar-note-swatches,
@@ -65,6 +63,11 @@
   gap: 3px;
 }
 .ar-note-bar-actions { margin-left: auto; }
+.ar-note-segment { flex-shrink: 0; }
+.ar-note-segment > button { white-space: nowrap; flex-shrink: 0; }
+.ar-note-save-btn { white-space: nowrap; flex-shrink: 0; }
+.ar-note-pen-options { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.ar-note-pen-options::-webkit-scrollbar { display: none; }
 .ar-note-paper-unit[data-mode="margin"] .ar-note-inline-bar {
   flex-wrap: wrap;
   row-gap: 3px;

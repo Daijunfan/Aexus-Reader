@@ -79,7 +79,12 @@
   .mm-bar button{min-width:22px;padding:2px 3px}
 }
 @container mindmap-workspace (max-width:290px){
+  .mm-bar{gap:0;padding-inline:3px}
+  .mm-bar button{min-width:20px;padding:2px}
   .mm-bar .mm-excerpt-controls,.mm-bar [data-control-id="mindmap.toolbar.tocImport"],.mm-bar [data-control-id="mindmap.toolbar.addToReview"]{display:none}
+}
+@container mindmap-workspace (max-width:260px){
+  .mm-bar .mm-placement-segments{display:none}
 }
 .mm-rel-banner{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:18;display:inline-flex;align-items:center;gap:8px;padding:5px 10px 5px 12px;border-radius:999px;background:var(--card-elevated);color:var(--primary-text);border:1px solid color-mix(in srgb,var(--accent) 55%,var(--card-border));box-shadow:var(--shadow-popover,0 4px 16px #0002);font-size:12px;font-weight:500;white-space:nowrap;max-width:calc(100% - 24px)}
 .mm-rel-banner span{overflow:hidden;text-overflow:ellipsis}

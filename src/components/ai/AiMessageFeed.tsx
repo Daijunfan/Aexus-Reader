@@ -9,11 +9,11 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
-  Sparkles,
   Terminal,
   Wrench,
 } from "lucide-react";
 import { useAiAgentStore, navigateAiDeepLink } from "../../store/useAiAgentStore";
+import { AexusAgentIcon } from "./AexusAgentIcon";
 import { useText } from "../../store/i18n";
 import {
   classifyToolDomain,
@@ -275,7 +275,7 @@ export function AiMessageFeed({
       <div ref={scrollRef} className="ai-feed ai-feed-empty" onScroll={handleScroll}>
         <div className="ai-hero">
           <div className="ai-hero-badge">
-            <Sparkles size={15} aria-hidden="true" />
+            <AexusAgentIcon engineId={activeEngine?.id ?? engines.find(e => e.status === "ready")?.id ?? "claude"} size={22} />
             <span>{t("上下文感知 AI 助手", "Context-Aware AI Agent")}</span>
           </div>
           {activeEngine && (

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   AlertTriangle,
   ArrowUp,
@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { draftKeyForSession, useAiAgentStore } from "../../store/useAiAgentStore";
+import { AiEngineGlyph } from "./AexusAgentIcon";
 import { useText } from "../../store/i18n";
 import { AxSelect, type AxSelectOption } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
@@ -66,7 +67,6 @@ export function AiComposer({
   onOpenCustomEngine,
 }: AiComposerProps) {
   const t = useText();
-  const modelListId = useId();
   const enginesLoading = useAiAgentStore(s => s.enginesLoading);
   const liveContext = useAiAgentStore(s => s.liveContext);
   const attachContext = useAiAgentStore(s => s.attachContext);
@@ -403,6 +403,9 @@ export function AiComposer({
 
         <div className="ai-composer-footer">
           <div className="ai-composer-engine-group">
+            <span className="ai-composer-engine-mark" style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }} aria-hidden="true">
+              <AiEngineGlyph engineId={resolvedEngineId} size={13} />
+            </span>
             <AxSelect
               size="sm"
               className="ai-engine-select"
@@ -433,7 +436,6 @@ export function AiComposer({
             <div ref={modelComboRef} className="ai-model-combo">
               <input
                 type="text"
-                list={defaultModels.length > 0 ? modelListId : undefined}
                 className="ai-model-input"
                 data-control-id="ai.model_input"
                 aria-label={t("指定模型（可选）", "Model override (optional)")}
@@ -443,11 +445,6 @@ export function AiComposer({
               />
               {defaultModels.length > 0 && (
                 <>
-                  <datalist id={modelListId}>
-                    {defaultModels.map(preset => (
-                      <option key={preset} value={preset} />
-                    ))}
-                  </datalist>
                   <button
                     type="button"
                     className="ai-model-picker-btn"

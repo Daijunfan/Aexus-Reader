@@ -343,7 +343,7 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
       <button className="ab-icon ab-reveal-btn" title={t("显示当前文库位置","Show library in file manager")} disabled={busy||needsReload} onClick={()=>void run(backup.reveal)}><Folder size={13}/></button>
       <div className="ab-header-end">
         {busy && <div className="ax-progress-track ab-header-progress" role="progressbar" aria-label={t("处理中","Working")}><div className="ax-progress-bar is-indeterminate"/></div>}
-        <AiSidebarToggleButton className="ab-icon al-ai-btn" size={16} />
+        <AiSidebarToggleButton className="al-ai-btn" size={16} />
       </div>
     </header>
     <nav data-control-id="backup.tabs">{tabs.map(([id,Icon,label])=><button key={id} disabled={busy||needsReload} aria-pressed={tab===id}

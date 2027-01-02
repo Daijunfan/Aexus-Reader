@@ -71,16 +71,19 @@ export function useEpubColumns(ref:RefObject<HTMLDivElement|null>,enabled:boolea
       for(const table of tables)table.style.removeProperty("--epub-table-fit");
       const previewing=Boolean(port.dataset.readerWheelZoom);
       const widths=tables.map(table=>{
-        let maxRow=0;
+        const prevWidth=table.style.width;
+        const prevMaxWidth=table.style.maxWidth;
+        table.style.width="max-content";
+        table.style.maxWidth="none";
+        let maxRow=Math.max(table.scrollWidth,table.offsetWidth);
         for(const row of Array.from(table.rows)){
           const rw=Math.max(row.scrollWidth,row.offsetWidth);
           if(rw>maxRow)maxRow=rw;
         }
+        table.style.width=prevWidth;
+        table.style.maxWidth=prevMaxWidth;
         if(previewing)return maxRow||Math.max(table.scrollWidth,table.offsetWidth);
-        const rects=Array.from(table.getClientRects()).filter(r=>r.width>0&&r.height>0);
-        if(rects.length>1&&maxRow>0)return maxRow+2;
-        const maxRect=rects.reduce((m,r)=>Math.max(m,r.width),0);
-        return Math.max(maxRow,maxRect||table.scrollWidth||table.offsetWidth);
+        return maxRow;
       });
       tables.forEach((table,i)=>{
         const measured=widths[i];
@@ -136,10 +139,14 @@ export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabl
     const stack = article.closest<HTMLElement>(".ar-mode-single");
     if (!port || !stack || article.closest(".ar-epub-flow")) return;
     let raf = 0;
+    let fallbackTimer = 0;
     const update = () => {
-      raf = 0;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (fallbackTimer) { window.clearTimeout(fallbackTimer); fallbackTimer = 0; }
       const portRect = port.getBoundingClientRect();
       if (portRect.height < 120) return;
+      const computedLine = parseFloat(getComputedStyle(article).lineHeight);
+      const maxMask = Math.max(68, Math.min(148, Number.isFinite(computedLine) ? Math.ceil(computedLine * 1.75) : 96));
       const safeTop = portRect.top + 20;
       const safeBottom = portRect.bottom - 14;
       const scrolled = port.scrollTop > 2;
@@ -147,29 +154,33 @@ export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabl
       let topStraddleBottom: number | null = null;
       const range = document.createRange();
       if (scrolled) {
-        for (const r of collectBoundaryRects(article, portRect.top - 4, portRect.top + 68, range)) {
-          if (r.bottom > portRect.top && r.top < safeTop && r.bottom < portRect.top + 68) {
+        for (const r of collectBoundaryRects(article, portRect.top - 4, portRect.top + maxMask, range)) {
+          if (r.bottom > portRect.top && r.top < safeTop && r.bottom < portRect.top + maxMask) {
             topStraddleBottom = topStraddleBottom === null ? r.bottom : Math.max(topStraddleBottom, r.bottom);
           }
         }
       }
-      for (const r of collectBoundaryRects(article, portRect.bottom - 72, portRect.bottom + 4, range)) {
-        if (r.bottom > safeBottom && r.top < portRect.bottom && r.top > portRect.bottom - 72) {
+      for (const r of collectBoundaryRects(article, portRect.bottom - maxMask - 4, portRect.bottom + 4, range)) {
+        if (r.bottom > safeBottom && r.top < portRect.bottom && r.top > portRect.bottom - maxMask - 4) {
           straddleTop = straddleTop === null ? r.top : Math.min(straddleTop, r.top);
         }
       }
       const topMask = scrolled
-        ? (topStraddleBottom !== null ? Math.max(20, Math.min(68, Math.ceil(topStraddleBottom - portRect.top) + 2)) : 20)
+        ? (topStraddleBottom !== null ? Math.max(20, Math.min(maxMask, Math.ceil(topStraddleBottom - portRect.top) + 3)) : 20)
         : 0;
       const mask = straddleTop !== null
-        ? Math.max(14, Math.min(68, Math.ceil(portRect.bottom - straddleTop) + 2))
+        ? Math.max(14, Math.min(maxMask, Math.ceil(portRect.bottom - straddleTop) + 3))
         : 14;
       port.style.setProperty("--epub-single-top-mask", topMask + "px");
       port.style.setProperty("--epub-single-bottom-mask", mask + "px");
       port.dataset.epubSingleTopMask = String(topMask);
       port.dataset.epubSingleMask = String(mask);
     };
-    const schedule = () => { if (!raf) raf = requestAnimationFrame(update); };
+    const schedule = () => {
+      if (document.hidden) { update(); return; }
+      if (!raf) raf = requestAnimationFrame(update);
+      if (!fallbackTimer) fallbackTimer = window.setTimeout(update, 32);
+    };
     update();
     const ro = new ResizeObserver(schedule);
     ro.observe(port);
@@ -178,6 +189,7 @@ export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabl
     void document.fonts.ready.then(schedule);
     return () => {
       if (raf) cancelAnimationFrame(raf);
+      if (fallbackTimer) window.clearTimeout(fallbackTimer);
       ro.disconnect();
       port.removeEventListener("scroll", schedule);
       port.style.removeProperty("--epub-single-top-mask");

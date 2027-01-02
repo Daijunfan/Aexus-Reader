@@ -447,8 +447,9 @@ pub(super) fn run(
                 .map(|m| match m.trim().to_ascii_lowercase().as_str() {
                     "child" => Ok(ExcerptInsertionMode::Child),
                     "sibling" => Ok(ExcerptInsertionMode::Sibling),
+                    "root" => Ok(ExcerptInsertionMode::Root),
                     "floating" => Ok(ExcerptInsertionMode::Floating),
-                    _ => Err(anyhow!("unknown insertion mode: {m} (expected child, sibling, floating)")),
+                    _ => Err(anyhow!("unknown insertion mode: {m} (expected child, sibling, root, floating)")),
                 })
                 .transpose()?;
             let attached = db.attach_existing_excerpt_with_mode(

@@ -22,23 +22,25 @@
 /* One document strip spans both readers. Keep the same mounted reader when
    entering comparison so selection, zoom, and the current page are retained. */
 .study-shell[data-organizer-expanded=false] .study-comparison.has-reference:has(.ar-study-header) {
-  container-type:inline-size;
   padding-top:34px;
-  --reference-picker-width:clamp(132px, 34cqw, 224px);
   & > :is(.study-primary,.study-reference), & > * > .ar-reader { overflow:visible; }
   & > .study-primary .ar-study-header {
     position:absolute;
     bottom:100%;
     left:0;
-    width:100cqw;
-    padding-right:calc(var(--reference-picker-width) + 12px);
+    width:100%;
+    padding-right:4px;
     box-sizing:border-box;
   }
   & > .study-reference > .ar-reader > .ar-reader-header {
     position:absolute;
-    bottom:calc(100% + 4px);
-    right:6px;
-    width:var(--reference-picker-width);
+    bottom:100%;
+    left:0;
+    right:0;
+    width:100%;
+    padding:4px 6px;
+    box-sizing:border-box;
+    border-bottom:.5px solid var(--divider);
     z-index:3;
   }
 }

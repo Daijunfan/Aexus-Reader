@@ -159,6 +159,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     setView(receipt.viewMode === "reviewMode" ? "splitDocAndMindMap" : receipt.viewMode);
   }, []);
   const [researchRevision, setResearchRevision] = useState(0);
+  const readerNavOpen = useRef(false);
   const loadExcerptsRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));
   const onHistoryAdopted = useCallback(() => {
     void loadExcerptsRef.current();
@@ -478,6 +479,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     const applied = await setMode(mode, () => true, { splitOrientation: o, splitRatio: nextRatio });
     if (applied && (o === "topDocBottomMap" || o === "topMapBottomDoc")) {
       requestAnimationFrame(() => requestAnimationFrame(() => { mind.current?.fit(); }));
+      window.setTimeout(() => { mind.current?.fit(); }, 100);
     }
   };
   const swap = () => void setSplit(orientation === "leftMapRightDoc" ? "leftDocRightMap" : orientation === "leftDocRightMap" ? "leftMapRightDoc" : orientation === "topMapBottomDoc" ? "topDocBottomMap" : "topMapBottomDoc").catch(report);
@@ -1403,7 +1405,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
             tool={currentTool} color={color} committedExcerpts={committedExcerpts} committedExcerptsReady={excerptsLoaded} onToolChange={setTool} onSelectColor={setColor}
             mapBindings={readerMapBindings} onNavigateTopic={navigateFromDoc} onExcerptChanged={refreshReaderExcerpts}
             onDocumentUpdated={()=>{void refreshLibrary().catch(report);}}>
-            {restoredPage => <DocumentReaderPane initialPage={restoredPage} key={doc.id} organizer={organizer} document={doc} studySetId={study.id} committedExcerpts={committedExcerpts} committedExcerptsReady={excerptsLoaded} toolMode={currentTool} onToolChange={setTool} immersive={immersive} activeColorIndex={color}
+            {restoredPage => <DocumentReaderPane initialPage={restoredPage} key={doc.id} organizer={organizer} document={doc} studySetId={study.id} committedExcerpts={committedExcerpts} committedExcerptsReady={excerptsLoaded} toolMode={currentTool} onToolChange={setTool} immersive={immersive} initialNavigatorOpen={readerNavOpen.current} onNavigatorOpenChange={open => { readerNavOpen.current = open; }} activeColorIndex={color}
             {...readerMapBindings}
             onRequestTocImportDialog={() => openTocImportDialog(doc.id)}
             onPageCommitted={publishAiReaderPage}

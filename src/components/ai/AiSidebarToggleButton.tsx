@@ -1,7 +1,7 @@
-import { Sparkles } from "lucide-react";
 import { useAiAgentStore } from "../../store/useAiAgentStore";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
+import { AexusAgentIcon, resolveActiveAiEngineId } from "./AexusAgentIcon";
 import "./AiSidebarToggleButton.css";
 
 export interface AiSidebarToggleButtonProps {
@@ -13,20 +13,21 @@ export interface AiSidebarToggleButtonProps {
 
 export function AiSidebarToggleButton({
   className,
-  size = 14,
+  size = 18,
   variant = "icon",
   compact = false,
 }: AiSidebarToggleButtonProps) {
   const t = useText();
   const open = useAiAgentStore(s => s.open);
   const runningCount = useAiAgentStore(s => Object.keys(s.runningSessionIds).length);
+  const activeEngineId = useAiAgentStore(s => resolveActiveAiEngineId(s.sessions, s.activeSessionId, s.engines));
   const toggleOpen = useAiAgentStore(s => s.toggleOpen);
   const platform = useAexusStore(s => s.platform);
   const shortcut = platform === "macos" ? "⌘J" : "Ctrl+J";
   const label = t(`AI 助手 (${shortcut})`, `AI Assistant (${shortcut})`);
   const pillText = compact ? "AI" : t("AI 助手", "AI");
   const isRunning = runningCount > 0;
-  const iconSize = compact ? Math.min(size, 12) : Math.min(size, 14);
+  const iconSize = compact ? Math.min(size, 16) : Math.min(size, 18);
 
   return (
     <button
@@ -40,7 +41,7 @@ export function AiSidebarToggleButton({
       aria-pressed={open}
       onClick={toggleOpen}
     >
-      <Sparkles size={iconSize} strokeWidth={1.85} aria-hidden="true" />
+      <AexusAgentIcon engineId={activeEngineId} size={iconSize} />
       <span className="ai-toggle-pill-label">{pillText}</span>
       {isRunning && <span className="ai-toggle-pulse" aria-hidden="true" />}
     </button>

@@ -93,12 +93,24 @@ export function StudySplitDivider({ horizontal, drag, ratio, begin, save }: {
     aria-valuenow={Math.round(ratio * 100)} className={"study-splitter " + (horizontal ? "vertical" : "horizontal")} style={{ order: 1 }}
     onPointerDown={e => {
       const host = e.currentTarget.parentElement;
-      if (e.button !== 0 || drag.current || !host) return;
+      if (e.button !== 0 || !host) return;
       e.preventDefault();
+      const start = horizontal ? e.clientX : e.clientY;
+      const now = performance.now();
+      const prev = lastTap.current;
+      if (e.detail >= 2 || (prev && now - prev.time < 450 && Math.abs(start - prev.pos) < 12)) {
+        lastTap.current = null;
+        if (drag.current) {
+          clearPreview(drag.current);
+          drag.current = null;
+        }
+        center(e.currentTarget);
+        return;
+      }
+      if (drag.current) return;
       reset.current?.cancel();
-      e.currentTarget.setPointerCapture(e.pointerId);
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
       begin();
-      const start=horizontal?e.clientX:e.clientY;
       drag.current = { id: e.pointerId, host, divider: e.currentTarget, frame: null, ratio, position:start, start, snap:false };
     }}
     onPointerMove={e => {
@@ -109,23 +121,25 @@ export function StudySplitDivider({ horizontal, drag, ratio, begin, save }: {
       if (active.frame === null) active.frame = requestAnimationFrame(() => preview(active));
     }}
     onPointerUp={e => {
-      const active=drag.current;
-      if(!active||active.id!==e.pointerId)return;
       const end=horizontal?e.clientX:e.clientY;
-      const moved=Math.abs(end-active.start)>3||Math.abs(active.position-active.start)>3;
-      if(moved){
-        if(active.frame!==null)cancelAnimationFrame(active.frame);
-        active.position=end;
-        active.snap=!e.altKey;
-        preview(active);
+      const active=drag.current;
+      const moved=active && active.id===e.pointerId
+        ? Math.abs(end-active.start)>3||Math.abs(active.position-active.start)>3
+        : false;
+      if(active && active.id===e.pointerId){
+        if(moved){
+          if(active.frame!==null)cancelAnimationFrame(active.frame);
+          active.position=end;
+          active.snap=!e.altKey;
+          preview(active);
+        }
+        finish(e.pointerId,moved);
       }
-      const dividerEl=active.divider;
-      finish(e.pointerId,moved);
       if(!moved){
         const now=performance.now(), prev=lastTap.current;
-        if(prev && now-prev.time<400 && Math.abs(end-prev.pos)<10){
+        if(prev && now-prev.time<450 && Math.abs(end-prev.pos)<12){
           lastTap.current=null;
-          center(dividerEl);
+          center(e.currentTarget);
         }else{
           lastTap.current={time:now,pos:end};
         }

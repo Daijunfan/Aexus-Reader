@@ -41,15 +41,15 @@ button.ai-toggle-btn.ai-toggle-pill.is-compact {
 }
 
 button.ai-toggle-btn.ai-toggle-pill > svg {
-  width: 13px;
-  height: 13px;
+  width: 17px;
+  height: 17px;
   flex: none;
   color: currentColor;
 }
 
 button.ai-toggle-btn.ai-toggle-pill.is-compact > svg {
-  width: 12px;
-  height: 12px;
+  width: 15px;
+  height: 15px;
 }
 
 button.ai-toggle-btn.ai-toggle-pill:hover {

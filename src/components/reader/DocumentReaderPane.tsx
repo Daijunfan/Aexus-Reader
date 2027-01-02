@@ -107,6 +107,8 @@ interface Props {
   headerToolbar?:(actions:DirectReaderActions)=>ReactNode;
   directMoreItems?:(dismiss:()=>void)=>ReactNode;
   immersive?:boolean;
+  initialNavigatorOpen?:boolean;
+  onNavigatorOpenChange?:(open:boolean)=>void;
   onNavigateTopic?:(nodeID:string,edit?:boolean,ownsSelection?:()=>boolean)=>void | Promise<void>;
   onImportTOC?:(request:StudyTocImportRequest,options:StudyTocImportOptions)=>Promise<StudyTocImportReceipt>;
   onRequestTocImportDialog?:()=>void;
@@ -133,7 +135,9 @@ function ReaderSession(props:Props){
   const [paperWidth,setPaperWidth]=useState<number>(0),[viewportWidth,setViewportWidth]=useState(0);
   const pendingBox=useRef<{id:string;open:boolean}|null>(null);
   const [boxVersion,refreshBox]=useState(0);
-  const [menu,setMenu]=useState<Menu>(null),[nav,setNav]=useState(false);
+  const [menu,setMenu]=useState<Menu>(null),[nav,setNav]=useState(()=>Boolean(props.initialNavigatorOpen) && !props.immersive);
+  const onNavigatorOpenChange=props.onNavigatorOpenChange;
+  useEffect(()=>{onNavigatorOpenChange?.(nav);},[nav,onNavigatorOpenChange]);
   const ocr=useReaderOcr(doc,page),reviewBridge=useReaderReviewBridge(study,props.beforeCreateExcerpt);
   useReaderPopover(menu!==null,()=>setMenu(null));
   const [error,setError]=useState(""),[reload,setReload]=useState(0),[contentReady,setContentReady]=useState(doc.format==="pdf");

@@ -517,7 +517,7 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
             moved=place==="into"?moveTopic(s,id,topic.id):reorderTopic(s,id,topic.id,place);
             return moved;
           });
-          if(moved)showRow(id,"move");
+          if(moved){onSelect(id);showRow(id,"move");}
         }}>
         {!!depth&&<i className="mm-tree-guides" style={{width:Math.min(depth,16)*20}}/>}
         {(topic.id!==sheet.root.id||topic.collapsed)&&(topic.children.length?<button className="mm-tree-fold" disabled={modelFiltered} aria-label={t("展开或折叠","Expand or collapse")} onClick={()=>fold(topic.id)}><ChevronRight size={13}/></button>:<span className="mm-leaf">•</span>)}

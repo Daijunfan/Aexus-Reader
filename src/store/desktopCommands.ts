@@ -242,7 +242,7 @@ export function hasModalFocus() {
 
 export function hasInputFocus(target: EventTarget | null = document.activeElement) {
   return Boolean(target instanceof Element && target.closest(
-    'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="menu"]'
+    'input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]), textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="menu"]'
   )) || hasModalFocus();
 }
 
