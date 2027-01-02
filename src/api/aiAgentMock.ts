@@ -125,6 +125,23 @@ function clearMockRun(sessionId: string, expectedRunId?: string | null): string 
 }
 
 export function createMockAiAgentApi(streamEventName: string) {
+  const cancelActiveMockRun = (sessionId: string, runId?: string | null): boolean => {
+    const cancelledRunId = clearMockRun(sessionId, runId);
+    if (!cancelledRunId) return false;
+    const list = ensureMockState().messages.get(sessionId) ?? [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const msg = list[i];
+      if (msg.role === "assistant" && msg.status === "streaming") {
+        msg.status = "cancelled";
+        emitBrowserStream(streamEventName, {
+          runId: cancelledRunId, sessionId, messageId: msg.id, seq: 9999, kind: "turnCancelled",
+        });
+        break;
+      }
+    }
+    return true;
+  };
+
   return {
     listEngines(): AiEngineInfo[] {
       return ensureMockState().engines.map(e => ({ ...e, defaultModels: [...e.defaultModels] }));
@@ -228,7 +245,7 @@ export function createMockAiAgentApi(streamEventName: string) {
 
     sendMessage(request: AiSendMessageRequest): AiSendMessageResponse {
       const state = ensureMockState();
-      clearMockRun(request.sessionId);
+      cancelActiveMockRun(request.sessionId);
       const now = new Date().toISOString();
       const runId = request.clientRunId?.trim() || makeId("run");
       const userMessage: AiMessage = {
@@ -318,17 +335,7 @@ export function createMockAiAgentApi(streamEventName: string) {
     },
 
     cancelRun(sessionId: string, runId?: string | null): boolean {
-      const cancelledRunId = clearMockRun(sessionId, runId);
-      if (!cancelledRunId) return false;
-      const list = ensureMockState().messages.get(sessionId) ?? [];
-      const last = list[list.length - 1];
-      if (last && last.role === "assistant" && last.status === "streaming") {
-        last.status = "cancelled";
-        emitBrowserStream(streamEventName, {
-          runId: cancelledRunId, sessionId, messageId: last.id, seq: 9999, kind: "turnCancelled",
-        });
-      }
-      return true;
+      return cancelActiveMockRun(sessionId, runId);
     },
 
     validatePageScope(ranges: string, totalPages?: number | null): AiPageScopeValidation {

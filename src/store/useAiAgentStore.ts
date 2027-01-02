@@ -496,6 +496,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     }
     const clientRunId = createClientRunId();
     let boundSessionId: string | null = requestedSessionId ?? null;
+    let handedOffToStream = false;
     let prevTitle: string | undefined;
     let autoTitle: string | null = null;
     const restoreSessionDraft = (key: string) => (drafts: Record<string, string>) => (
@@ -579,7 +580,10 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         const nextRunning = { ...state.runningSessionIds };
         const ownsSlot = nextRunning[sessionId] === clientRunId || nextRunning[sessionId] === response.runId || !nextRunning[sessionId];
         if (mergedAssistant.status === "streaming" && !isCancelled()) {
-          if (ownsSlot) nextRunning[sessionId] = response.runId;
+          if (ownsSlot) {
+            nextRunning[sessionId] = response.runId;
+            handedOffToStream = true;
+          }
         } else if (nextRunning[sessionId] === clientRunId || nextRunning[sessionId] === response.runId) {
           delete nextRunning[sessionId];
         }
@@ -651,7 +655,9 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         if (pendingSendRunBySession.get(boundSessionId) === clientRunId) {
           pendingSendRunBySession.delete(boundSessionId);
         }
-        if (get().runningSessionIds[boundSessionId] === clientRunId) {
+        // Only clear runningSessionIds on pre-handoff abort/failure; once handed off to the
+        // live stream, terminal stream events or explicit cancelRun own clearing the slot.
+        if (!handedOffToStream && get().runningSessionIds[boundSessionId] === clientRunId) {
           set(state => {
             const nextRunning = { ...state.runningSessionIds };
             if (nextRunning[boundSessionId!] === clientRunId) delete nextRunning[boundSessionId!];

@@ -758,8 +758,20 @@ pub(crate) fn infer_data_changed(args: &[String], stdout: &str) -> Option<AiData
         (
             "doc" | "document" | "book",
             "rename" | "move" | "pin" | "unpin" | "smart-crop" | "restore" | "delete" | "notebook"
-            | "bookmark" | "tags",
+            | "tag" | "tags" | "tag-add" | "tag-remove" | "tag-set" | "tag-clear",
         ) => {
+            domains.push("library".into());
+        }
+        ("doc" | "document" | "book", "bookmark") => {
+            domains.push("library".into());
+            domains.push("toc".into());
+        }
+        ("doc" | "document" | "book", "fold")
+            if !matches!(positional.get(2).copied(), Some("list" | "export")) =>
+        {
+            domains.push("toc".into());
+        }
+        ("library" | "lib" | "shelf", "restore-trash" | "empty-trash" | "purge-trash" | "clean-trash") => {
             domains.push("library".into());
         }
         ("excerpt" | "ex" | "excerpts", s) if !matches!(s, "list" | "get" | "jump-source") => {
