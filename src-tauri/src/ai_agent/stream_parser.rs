@@ -54,12 +54,24 @@ impl StreamParser {
         }
     }
 
+    fn is_structured_json_protocol(&self) -> bool {
+        matches!(
+            self.engine_kind.as_str(),
+            "codex" | "claude" | "agy" | "pi" | "kilocode" | "cline" | "deepseekharness"
+        )
+    }
+
     pub(crate) fn parse_line(&mut self, raw_line: &str) -> Vec<ParsedStreamEvent> {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             return Vec::new();
         }
         let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            if self.is_structured_json_protocol() && trimmed.starts_with('{') {
+                return vec![ParsedStreamEvent::Error(
+                    "AI 协议输出被截断或 JSON 格式不完整".into(),
+                )];
+            }
             return vec![ParsedStreamEvent::TextDelta(format!("{raw_line}\n"))];
         };
         match self.engine_kind.as_str() {
@@ -655,6 +667,10 @@ fn truncate_inline(text: &str, max_chars: usize) -> String {
     out
 }
 
+fn is_help_query(args: &[String], positional: &[&str]) -> bool {
+    args.iter().any(|a| a == "--help" || a == "-h") || positional.first() == Some(&"help")
+}
+
 pub(crate) fn summarize_aexus_command(args: &[String]) -> (String, String) {
     let positional: Vec<&str> = args
         .iter()
@@ -668,6 +684,9 @@ pub(crate) fn summarize_aexus_command(args: &[String]) -> (String, String) {
     } else {
         format!("{group} {sub}")
     };
+    if is_help_query(args, &positional) {
+        return (tool_name.clone(), format!("查看 {tool_name} 帮助"));
+    }
     let summary = match (group, sub) {
         ("doc" | "document" | "book", "page-text" | "text" | "pages") => {
             if let Some(range) = positional.get(3) {
@@ -728,6 +747,9 @@ pub(crate) fn infer_data_changed(args: &[String], stdout: &str) -> Option<AiData
         .map(String::as_str)
         .filter(|a| !a.starts_with('-'))
         .collect();
+    if is_help_query(args, &positional) {
+        return None;
+    }
     let group = positional.first().copied().unwrap_or("");
     let sub = positional.get(1).copied().unwrap_or("");
 
@@ -1189,5 +1211,24 @@ mod tests {
         assert_eq!(toc_changed.document_id.as_deref(), Some("doc-5"));
         let toc_links = extract_deep_links(&toc_args, toc_out);
         assert_eq!(toc_links[0].kind, "toc");
+
+        let help_args: Vec<String> = vec!["doc".into(), "toc-add".into(), "--help".into()];
+        assert!(infer_data_changed(&help_args, "Usage: ...").is_none());
+        let (_, help_summary) = summarize_aexus_command(&help_args);
+        assert!(help_summary.contains("帮助"), "got {help_summary}");
+    }
+
+    #[test]
+    fn malformed_json_object_from_structured_engine_emits_error_while_custom_keeps_text() {
+        let mut codex = StreamParser::new("codex");
+        let events = codex.parse_line(r#"{"type":"item.completed","item":{"aggregated_output":"xxx"#);
+        assert!(matches!(events.as_slice(), [ParsedStreamEvent::Error(_)]));
+
+        let mut custom = StreamParser::new("custom");
+        let custom_events = custom.parse_line(r#"{"unclosed"#);
+        assert_eq!(
+            custom_events,
+            vec![ParsedStreamEvent::TextDelta("{\"unclosed\n".into())]
+        );
     }
 }

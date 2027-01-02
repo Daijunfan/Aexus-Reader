@@ -888,16 +888,34 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         res = child.wait() => res,
     };
 
-    let (stderr_text, parse_error) = drain_pipes_and_reap_group(
+    let drain_outcome = drain_pipes_and_reap_group(
         pid_slot.load(Ordering::SeqCst),
         stdout_reader,
         stderr_handle,
         &parent_exited_tx,
+        &mut cancel_rx,
         &emitter,
     )
     .await;
 
     broker.shutdown();
+
+    let (stderr_text, parse_error) = match drain_outcome {
+        DrainOutcome::Cancelled => {
+            finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
+            return;
+        }
+        DrainOutcome::Finished {
+            stderr_text,
+            parse_error,
+        } => {
+            if cancel_rx.try_recv().is_ok() {
+                finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
+                return;
+            }
+            (stderr_text, parse_error)
+        }
+    };
 
     let exit_ok = status.as_ref().is_ok_and(|s| s.success());
     let (final_msg, native_sid) = if let Some(parse_err) = parse_error {
@@ -1193,20 +1211,38 @@ fn spawn_stdout_reader<R: Runtime>(
     }
 }
 
+enum DrainOutcome {
+    Cancelled,
+    Finished {
+        stderr_text: String,
+        parse_error: Option<String>,
+    },
+}
+
 async fn drain_pipes_and_reap_group<R: Runtime>(
     pid: u32,
     stdout_reader: Option<StdoutReaderHandles>,
-    stderr_handle: Option<tokio::task::JoinHandle<String>>,
+    mut stderr_handle: Option<tokio::task::JoinHandle<String>>,
     parent_exited_tx: &watch::Sender<bool>,
+    cancel_rx: &mut oneshot::Receiver<()>,
     emitter: &AiStreamEmitter<R>,
-) -> (String, Option<String>) {
-    // Parent already exited via child.wait(). Immediately terminate any in-group grandchildren
-    // holding inherited pipes, then broadcast persistent watch exit state so pipe readers drain
-    // only already-buffered kernel bytes and drop OS FDs independent of JSON parse duration.
+) -> DrainOutcome {
     if pid != 0 {
         kill_process_group(pid);
     }
     let _ = parent_exited_tx.send(true);
+    if cancel_rx.try_recv().is_ok() {
+        emitter.close_streaming();
+        if let Some(reader) = stdout_reader {
+            reader.abort_and_wait().await;
+        }
+        if let Some(h) = stderr_handle.take() {
+            h.abort();
+            let _ = h.await;
+        }
+        return DrainOutcome::Cancelled;
+    }
+
     let pipe_cap = std::time::Duration::from_millis(500);
     let parse_cap = std::time::Duration::from_secs(15);
     let mut parse_error: Option<String> = None;
@@ -1216,18 +1252,55 @@ async fn drain_pipes_and_reap_group<R: Runtime>(
         cancelled,
     }) = stdout_reader
     {
-        if tokio::time::timeout(pipe_cap, &mut pipe_handle).await.is_err() {
+        let pipe_wait = tokio::select! {
+            biased;
+            _ = &mut *cancel_rx => {
+                cancelled.store(true, Ordering::SeqCst);
+                emitter.close_streaming();
+                pipe_handle.abort();
+                let _ = pipe_handle.await;
+                let _ = tokio::task::spawn_blocking(move || { let _ = parser_thread.join(); }).await;
+                if let Some(h) = stderr_handle.take() {
+                    h.abort();
+                    let _ = h.await;
+                }
+                return DrainOutcome::Cancelled;
+            }
+            res = tokio::time::timeout(pipe_cap, &mut pipe_handle) => res,
+        };
+        if pipe_wait.is_err() {
             pipe_handle.abort();
             let _ = pipe_handle.await;
+            parse_error = Some("AI 标准输出管道排空超时".into());
         }
-        let mut join_handle = tokio::task::spawn_blocking(move || {
-            let _ = parser_thread.join();
-        });
-        if tokio::time::timeout(parse_cap, &mut join_handle).await.is_err() {
-            cancelled.store(true, Ordering::SeqCst);
-            emitter.close_streaming();
-            let _ = join_handle.await;
-            parse_error = Some("AI 输出流解析超时，响应已被中止".into());
+        let mut join_handle = tokio::task::spawn_blocking(move || parser_thread.join().is_ok());
+        let parse_wait = tokio::select! {
+            biased;
+            _ = &mut *cancel_rx => {
+                cancelled.store(true, Ordering::SeqCst);
+                emitter.close_streaming();
+                let _ = join_handle.await;
+                if let Some(h) = stderr_handle.take() {
+                    h.abort();
+                    let _ = h.await;
+                }
+                return DrainOutcome::Cancelled;
+            }
+            res = tokio::time::timeout(parse_cap, &mut join_handle) => res,
+        };
+        match parse_wait {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) | Ok(Err(_)) => {
+                if parse_error.is_none() {
+                    parse_error = Some("AI 输出流解析线程异常中止".into());
+                }
+            }
+            Err(_) => {
+                cancelled.store(true, Ordering::SeqCst);
+                emitter.close_streaming();
+                let _ = join_handle.await;
+                parse_error = Some("AI 输出流解析超时，响应已被中止".into());
+            }
         }
     }
     emitter.close_streaming();
@@ -1243,7 +1316,13 @@ async fn drain_pipes_and_reap_group<R: Runtime>(
         },
         None => String::new(),
     };
-    (stderr_text, parse_error)
+    if cancel_rx.try_recv().is_ok() {
+        return DrainOutcome::Cancelled;
+    }
+    DrainOutcome::Finished {
+        stderr_text,
+        parse_error,
+    }
 }
 
 async fn finish_cancelled<R: Runtime>(
@@ -1511,11 +1590,13 @@ mod tests {
 
             let status = child.wait().await?;
             assert!(status.success());
+            let (_cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
             let _ = drain_pipes_and_reap_group(
                 pgid,
                 stdout_reader,
                 stderr_handle,
                 &parent_exited_tx,
+                &mut cancel_rx,
                 &emitter,
             )
             .await;
@@ -1626,15 +1707,20 @@ sys.stdout.flush()
 
             let status = child.wait().await?;
             assert!(status.success());
-            let (_, parse_err) = drain_pipes_and_reap_group(
+            let (_cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+            let drain = drain_pipes_and_reap_group(
                 pgid,
                 stdout_reader,
                 stderr_handle,
                 &parent_exited_tx,
+                &mut cancel_rx,
                 &emitter,
             )
             .await;
-            assert!(parse_err.is_none());
+            match drain {
+                DrainOutcome::Finished { parse_error, .. } => assert!(parse_error.is_none()),
+                DrainOutcome::Cancelled => panic!("unexpected cancel"),
+            }
 
             let (final_msg, _) =
                 accumulator.finalize_into_message(sample_assistant_template(), "completed", None);
@@ -1728,15 +1814,20 @@ sys.stdout.flush()
             let status = child.wait().await?;
             assert!(status.success());
             let drain_started = std::time::Instant::now();
-            let (_, parse_err) = drain_pipes_and_reap_group(
+            let (_cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+            let drain = drain_pipes_and_reap_group(
                 pgid,
                 stdout_reader,
                 stderr_handle,
                 &parent_exited_tx,
+                &mut cancel_rx,
                 &emitter,
             )
             .await;
-            assert!(parse_err.is_none());
+            match drain {
+                DrainOutcome::Finished { parse_error, .. } => assert!(parse_error.is_none()),
+                DrainOutcome::Cancelled => panic!("unexpected cancel"),
+            }
             assert!(
                 drain_started.elapsed() < std::time::Duration::from_millis(60),
                 "non-blocking drain must complete immediately instead of waiting 300ms for detached helper EOF (elapsed={:?})",
@@ -1818,15 +1909,20 @@ sys.stdout.flush()
             let status = child.wait().await?;
             assert!(status.success());
             let drain_started = std::time::Instant::now();
-            let (_, parse_err) = drain_pipes_and_reap_group(
+            let (_cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+            let drain = drain_pipes_and_reap_group(
                 pgid,
                 stdout_reader,
                 stderr_handle,
                 &parent_exited_tx,
+                &mut cancel_rx,
                 &emitter,
             )
             .await;
-            assert!(parse_err.is_none());
+            match drain {
+                DrainOutcome::Finished { parse_error, .. } => assert!(parse_error.is_none()),
+                DrainOutcome::Cancelled => panic!("unexpected cancel"),
+            }
             let drain_elapsed = drain_started.elapsed();
             assert!(
                 drain_elapsed < std::time::Duration::from_millis(180),
@@ -1911,15 +2007,28 @@ sys.stdout.flush()
 
             let status = child.wait().await?;
             assert!(status.success());
-            let (_, parse_err) = drain_pipes_and_reap_group(
+            let drain_started = std::time::Instant::now();
+            let (_cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+            let drain = drain_pipes_and_reap_group(
                 pgid,
                 stdout_reader,
                 stderr_handle,
                 &parent_exited_tx,
+                &mut cancel_rx,
                 &emitter,
             )
             .await;
-            assert!(parse_err.is_none(), "unexpected parse error: {parse_err:?}");
+            match drain {
+                DrainOutcome::Finished { parse_error, .. } => {
+                    assert!(parse_error.is_none(), "unexpected parse error: {parse_error:?}");
+                }
+                DrainOutcome::Cancelled => panic!("unexpected cancel"),
+            }
+            assert!(
+                drain_started.elapsed() < std::time::Duration::from_millis(1500),
+                "O(N) 4 MiB + 16x640 KiB parse must stay well under quadratic stall threshold (elapsed={:?})",
+                drain_started.elapsed()
+            );
 
             let (final_msg, _) =
                 accumulator.finalize_into_message(sample_assistant_template(), "completed", None);
@@ -1932,6 +2041,144 @@ sys.stdout.flush()
                 final_msg.tool_calls.iter().all(|tc| tc.status == "success"),
                 "all 17 tool calls must settle to success"
             );
+            Ok(())
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_during_post_exit_parse_settles_as_cancelled() -> Result<()> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        rt.block_on(async {
+            let app = tauri::test::mock_app();
+            let emitter = AiStreamEmitter::new(
+                app.handle().clone(),
+                "run-post-cancel".into(),
+                "sess-post-cancel".into(),
+                "msg-post-cancel".into(),
+            );
+            let accumulator = Arc::new(RunAccumulator::default());
+
+            let mut cmd = Command::new("/usr/bin/python3");
+            cmd.args([
+                "-c",
+                r#"import json, sys
+for i in range(8):
+    sys.stdout.write(json.dumps({"type": "item.completed", "item": {"id": f"t{i}", "type": "command_execution", "command": "echo", "aggregated_output": "x" * (640 * 1024), "status": "completed"}}) + "\n")
+sys.stdout.write(json.dumps({"type": "item.completed", "item": {"id": "final", "type": "agent_message", "text": "Early"}}) + "\n")
+sys.stdout.flush()
+"#,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+
+            let mut child = cmd.spawn()?;
+            let pgid = child.id().expect("child pid");
+            let (parent_exited_tx, parent_exited_rx) = watch::channel(false);
+            let stdout_reader = child.stdout.take().map(|stdout| {
+                spawn_stdout_reader(
+                    stdout,
+                    StreamParser::new("codex"),
+                    Arc::clone(&accumulator),
+                    emitter.clone(),
+                    parent_exited_rx.clone(),
+                )
+            });
+            let stderr_handle = child
+                .stderr
+                .take()
+                .map(|stderr| spawn_stderr_reader(stderr, parent_exited_rx));
+
+            let status = child.wait().await?;
+            assert!(status.success());
+
+            let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+            let _ = cancel_tx.send(());
+            let drain = drain_pipes_and_reap_group(
+                pgid,
+                stdout_reader,
+                stderr_handle,
+                &parent_exited_tx,
+                &mut cancel_rx,
+                &emitter,
+            )
+            .await;
+            assert!(matches!(drain, DrainOutcome::Cancelled));
+            Ok(())
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn truncated_structured_codex_json_on_exit_zero_fails_as_error_not_raw_text() -> Result<()> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        rt.block_on(async {
+            let app = tauri::test::mock_app();
+            let emitter = AiStreamEmitter::new(
+                app.handle().clone(),
+                "run-trunc-json".into(),
+                "sess-trunc-json".into(),
+                "msg-trunc-json".into(),
+            );
+            let accumulator = Arc::new(RunAccumulator::default());
+
+            let mut cmd = Command::new("/usr/bin/python3");
+            cmd.args([
+                "-c",
+                r#"import sys
+sys.stdout.write('{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"xxx')
+sys.stdout.flush()
+"#,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+
+            let mut child = cmd.spawn()?;
+            let pgid = child.id().expect("child pid");
+            let (parent_exited_tx, parent_exited_rx) = watch::channel(false);
+            let stdout_reader = child.stdout.take().map(|stdout| {
+                spawn_stdout_reader(
+                    stdout,
+                    StreamParser::new("codex"),
+                    Arc::clone(&accumulator),
+                    emitter.clone(),
+                    parent_exited_rx.clone(),
+                )
+            });
+            let stderr_handle = child
+                .stderr
+                .take()
+                .map(|stderr| spawn_stderr_reader(stderr, parent_exited_rx));
+
+            let status = child.wait().await?;
+            assert!(status.success());
+            let (_cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+            let drain = drain_pipes_and_reap_group(
+                pgid,
+                stdout_reader,
+                stderr_handle,
+                &parent_exited_tx,
+                &mut cancel_rx,
+                &emitter,
+            )
+            .await;
+            assert!(matches!(drain, DrainOutcome::Finished { parse_error: None, .. }));
+
+            let (final_msg, _) =
+                accumulator.finalize_into_message(sample_assistant_template(), "completed", None);
+            assert_eq!(final_msg.status, "error");
+            assert!(final_msg.content.is_empty(), "truncated JSON fragment must never leak into content: {:?}", final_msg.content);
+            assert!(final_msg.error.as_deref().is_some_and(|e| e.contains("JSON")));
             Ok(())
         })
     }

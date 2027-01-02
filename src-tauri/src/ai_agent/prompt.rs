@@ -21,7 +21,7 @@ pub(crate) fn build_prompt(
          - 文库与文件夹：`aexus-reader library list|stats|tags|folders|studysets --json`；`aexus-reader folder create|rename|move|delete ... --json`\n\
          - 文档与页面：`aexus-reader doc info <doc_id> --json`；`aexus-reader doc page-text <doc_id> <start-end> --json`（0-based 页码）；`aexus-reader doc tag-add|tag-remove|tag-set|pin|unpin|rename|move|bookmark|fold ... --json`\n\
          - 批注与扩展笔记：`aexus-reader doc annotation list|add|update|remove ... --json`；`aexus-reader doc note list|add|update|remove ... --json`\n\
-         - 目录大纲：`aexus-reader doc toc <doc_id> [--import-to-mindmap] --json`；`aexus-reader doc toc-add|toc-rename|toc-delete|toc-indent|toc-outdent|toc-replace <doc_id> --one-based --items '[{\"title\":\"第一章\",\"page\":1,\"children\":[]}]' --json`\n\
+         - 目录大纲：`aexus-reader doc toc <doc_id> [--import-to-mindmap] --json`；单项编辑：`aexus-reader doc toc-add|toc-rename|toc-delete|toc-indent|toc-outdent ... --json`；批量替换：`aexus-reader doc toc-replace <doc_id> --one-based --items '[{\"title\":\"第一章\",\"page\":1,\"children\":[]}]' --json`\n\
          - 全文检索：`aexus-reader search \"<query>\" [--doc <id>] [--studyset <sid>] --json`\n\
          - 摘录卡片：`aexus-reader excerpt create --doc <doc_id> --page <0-based> --text \"...\" [--studyset <sid>] --json`；`aexus-reader excerpt list|get|color|comment-add|cloze|merge|delete ... --json`\n\
          - 学习集管理：`aexus-reader study create --title \"...\" --doc <doc_id> --json`；`aexus-reader study list|info|attach-doc|detach-doc|rename|tag-add|clone|merge|delete ... --json`\n\

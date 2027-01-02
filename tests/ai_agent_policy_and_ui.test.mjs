@@ -1049,11 +1049,18 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
     const origUpdate = window.__aiApi.updateSession.bind(window.__aiApi);
     const origSend = window.__aiApi.sendMessage.bind(window.__aiApi);
     const origCancel = window.__aiApi.cancelRun.bind(window.__aiApi);
+    const origGetMessages = window.__aiApi.getMessages.bind(window.__aiApi);
     const s = await store.getState().createSession({ title: "Run Ownership Test", model: "m0" });
     await store.getState().selectSession(s.id);
+    const isStopVisible = () => {
+      const btn = document.querySelector('[data-control-id="ai.stop_run"]');
+      if (!btn) return false;
+      const rect = btn.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && !btn.hasAttribute("disabled");
+    };
 
     // P1 + P2-A: Drive REAL sendMessage() in BOTH IPC resolution orders (turnStarted BEFORE and AFTER sendMessage resolves)
-    // while cancelled run #1 emits late turnStarted + turnCancelled -> Stop button MUST remain visible for run #2!
+    // while cancelled run #1 emits late turnStarted + turnCancelled -> Stop button MUST remain visible & clickable for run #2!
     let resolveRun1, resolveRun2;
     const cancelledIds = [];
     window.__aiApi.sendMessage = async req => {
@@ -1081,8 +1088,9 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
 
     let orderAStopAfterResolve = false;
     let orderAStopAfterDelta = false;
-    let orderARunIdAfterResolve = null;
+    let orderAExactRunMatch = false;
     let orderBStopAfterResolve = false;
+    let orderBStopAfterLateStart = false;
     let orderBCancelledId = null;
     try {
       // Order A: Cancel #1 while IPC blocked -> send #2 -> #1 emits late turnStarted & turnCancelled -> #2 emits turnStarted BEFORE resolve -> #2 resolves -> Stop MUST stay visible!
@@ -1106,15 +1114,15 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       resolveRun2();
       await p2;
       await new Promise(r => setTimeout(r, 10));
-      orderARunIdAfterResolve = store.getState().runningSessionIds[s.id] ?? null;
-      orderAStopAfterResolve = Boolean(document.querySelector('[data-control-id="ai.stop_run"]'));
+      orderAExactRunMatch = store.getState().runningSessionIds[s.id] === r2Id;
+      orderAStopAfterResolve = isStopVisible();
       store.getState().applyStreamEvent({ runId: r2Id, sessionId: s.id, messageId: `a-${r2Id}`, seq: 2, kind: "textDelta", text: "Running" });
       await new Promise(r => setTimeout(r, 10));
-      orderAStopAfterDelta = Boolean(document.querySelector('[data-control-id="ai.stop_run"]'));
+      orderAStopAfterDelta = isStopVisible();
       await store.getState().cancelRun(s.id);
       store.getState().applyStreamEvent({ runId: r2Id, sessionId: s.id, messageId: `a-${r2Id}`, seq: 3, kind: "turnCancelled" });
 
-      // Order B: send #2 resolves BEFORE turnStarted arrives -> Stop MUST stay visible immediately after resolve!
+      // Order B: send #3 resolves BEFORE turnStarted arrives, then late turnStarted arrives -> Stop MUST stay visible throughout!
       resolveRun2 = null;
       const p3 = store.getState().sendMessage("resend-2", { sessionId: s.id, attachContext: false });
       for (let i = 0; i < 40 && !resolveRun2; i++) await new Promise(r => setTimeout(r, 5));
@@ -1123,7 +1131,10 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       resolveRun2();
       await p3;
       await new Promise(r => setTimeout(r, 10));
-      orderBStopAfterResolve = Boolean(document.querySelector('[data-control-id="ai.stop_run"]'));
+      orderBStopAfterResolve = isStopVisible();
+      store.getState().applyStreamEvent({ runId: r3Id, sessionId: s.id, messageId: `a-${r3Id}`, seq: 1, kind: "turnStarted" });
+      await new Promise(r => setTimeout(r, 10));
+      orderBStopAfterLateStart = isStopVisible() && store.getState().runningSessionIds[s.id] === r3Id;
       cancelledIds.length = 0;
       await store.getState().cancelRun(s.id);
       orderBCancelledId = cancelledIds[0] === r3Id ? "matched" : `${cancelledIds[0]}!=${r3Id}`;
@@ -1133,7 +1144,7 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       window.__aiApi.cancelRun = origCancel;
     }
 
-    // P3: Mock cancelRun ignores stale runId with zero emitted events AND direct replacement settles prior streaming msg
+    // P3: Mock cancelRun ignores stale runId with zero emitted events AND direct replacement settles prior streaming msg in state + events
     const mockEvents = [];
     const onStream = ev => mockEvents.push(ev.detail);
     window.addEventListener("aexus://ai-stream", onStream);
@@ -1141,7 +1152,10 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
     const staleMockCancel = await origCancel(s.id, "mock-r-stale");
     const eventsAfterStale = mockEvents.filter(e => e.kind === "turnCancelled").length;
     const sentMock2 = await origSend({ sessionId: s.id, prompt: "mock live 2", attachContext: false, clientRunId: "mock-r-live-2" });
-    const oldMockSettled = mockEvents.some(e => e.runId === "mock-r-live-1" && e.kind === "turnCancelled");
+    const mockMsgsAfterReplace = await origGetMessages(s.id);
+    const oldMockMsgStatus = mockMsgsAfterReplace.find(m => m.id === sentMock1.assistantMessage.id)?.status ?? null;
+    const newMockMsgStatus = mockMsgsAfterReplace.find(m => m.id === sentMock2.assistantMessage.id)?.status ?? null;
+    const oldCancelEvents = mockEvents.filter(e => e.runId === "mock-r-live-1" && e.messageId === sentMock1.assistantMessage.id && e.kind === "turnCancelled").length;
     const realMockCancel = await origCancel(s.id, sentMock2.runId);
     const newMockCancelled = mockEvents.some(e => e.runId === "mock-r-live-2" && e.kind === "turnCancelled");
     window.removeEventListener("aexus://ai-stream", onStream);
@@ -1180,13 +1194,16 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       return {
         orderAStopAfterResolve,
         orderAStopAfterDelta,
-        orderARunIdAfterResolve,
+        orderAExactRunMatch,
         orderBStopAfterResolve,
+        orderBStopAfterLateStart,
         orderBCancelledId,
         echoedRunId: sentMock1.runId,
         staleMockCancel,
         eventsAfterStale,
-        oldMockSettled,
+        oldMockMsgStatus,
+        newMockMsgStatus,
+        oldCancelEvents,
         realMockCancel,
         newMockCancelled,
         rejectInstalled,
@@ -1201,15 +1218,18 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       window.__aiApi.cancelRun = origCancel;
     }
   });
-  assert.ok(runOwnershipResult.orderARunIdAfterResolve, "Order A: runningSessionIds must survive sendMessage resolve after early turnStarted");
-  assert.equal(runOwnershipResult.orderAStopAfterResolve, true, "Order A: Stop button must remain visible after sendMessage resolves");
-  assert.equal(runOwnershipResult.orderAStopAfterDelta, true, "Order A: Stop button must remain visible after textDelta");
+  assert.equal(runOwnershipResult.orderAExactRunMatch, true, "Order A: runningSessionIds must equal exact r2Id after sendMessage resolve");
+  assert.equal(runOwnershipResult.orderAStopAfterResolve, true, "Order A: Stop button must remain visible & clickable after sendMessage resolves");
+  assert.equal(runOwnershipResult.orderAStopAfterDelta, true, "Order A: Stop button must remain visible & clickable after textDelta");
   assert.equal(runOwnershipResult.orderBStopAfterResolve, true, "Order B: Stop button must remain visible when sendMessage resolves before turnStarted");
+  assert.equal(runOwnershipResult.orderBStopAfterLateStart, true, "Order B: Stop button & exact r3Id must remain intact after late turnStarted");
   assert.equal(runOwnershipResult.orderBCancelledId, "matched", "Order B: clicking Stop must cancel exact run #3 clientRunId");
   assert.equal(runOwnershipResult.echoedRunId, "mock-r-live-1", "Mock sendMessage must honor clientRunId");
   assert.equal(runOwnershipResult.staleMockCancel, false, "Mock cancelRun with stale runId must return false");
   assert.equal(runOwnershipResult.eventsAfterStale, 0, "Stale mock cancelRun must emit zero turnCancelled events");
-  assert.equal(runOwnershipResult.oldMockSettled, true, "Direct mock run replacement must settle previous streaming run as cancelled");
+  assert.equal(runOwnershipResult.oldMockMsgStatus, "cancelled", "Direct mock run replacement must persist prior assistant message status=cancelled");
+  assert.equal(runOwnershipResult.newMockMsgStatus, "streaming", "Direct mock run replacement must keep new assistant message status=streaming");
+  assert.equal(runOwnershipResult.oldCancelEvents, 1, "Direct mock run replacement must emit exactly one turnCancelled for old runId+messageId");
   assert.equal(runOwnershipResult.realMockCancel, true, "Mock cancelRun with matching runId must cancel active run");
   assert.equal(runOwnershipResult.newMockCancelled, true, "Matching mock cancelRun must emit turnCancelled for that runId");
   assert.equal(runOwnershipResult.rejectInstalled, true, "Simulated model-save rejection hook must actually run");
