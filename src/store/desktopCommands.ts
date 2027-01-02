@@ -6,6 +6,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { nextThemePreset, requireThemePreset } from "../types/themePresets";
 import { textFor } from "./i18n";
 import { useAexusStore, type AppRoute } from "./useAexusStore";
+import { useAiAgentStore } from "./useAiAgentStore";
 
 type LibrarySection = Extract<AppRoute, {kind: "library"}>["section"];
 const sections: Record<string, LibrarySection> = {
@@ -151,6 +152,7 @@ export async function desktopCommand(id: string) {
     return;
   }
   if (id === "search.omni" || id === "search.advanced") { state.setShowOmniSearch(id === "search.advanced" || !state.showOmniSearch); return; }
+  if (id === "view.toggle_ai_sidebar") { useAiAgentStore.getState().toggleOpen(); return; }
   if (id === "help.shortcuts") { state.setShowShortcuts(!state.showShortcuts); return; }
   if (id === "help.check_updates") { state.setShowUpdater(true); return; }
   if (id === "review.start_all") { state.setRoute({kind: "review", studySetId: null}); return; }
@@ -188,7 +190,7 @@ export async function desktopCommand(id: string) {
 const sharedAccelerators = new Set([
   "theme.cycle", "file.new_study", "file.new_folder", "file.import_docs", "file.import_pkg",
   "view.zoom_in", "view.zoom_out", "view.zoom_reset",
-  "view.toggle_sidebar", "search.omni", "search.advanced",
+  "view.toggle_sidebar", "view.toggle_ai_sidebar", "search.omni", "search.advanced",
   "study.toggle_card_inspector", "review.sync_current", "review.undo_rating", "edit.undo", "edit.redo",
 ]);
 
@@ -243,6 +245,7 @@ export function keyCommand(event: KeyboardEvent): string | undefined {
     }
   }
   if (hasModalFocus()) return;
+  if (!event.altKey && !event.shiftKey && key === "j") return "view.toggle_ai_sidebar";
   // Study search also works inside an editor, where native accelerators are suspended.
   if (route.kind === "study" && !event.altKey) {
     if (!event.shiftKey && key === "k") return "search.omni";

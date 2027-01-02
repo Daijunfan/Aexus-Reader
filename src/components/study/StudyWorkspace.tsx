@@ -35,6 +35,8 @@ import { DocumentPdfExport } from "../reader/DocumentPdfExport";
 import { useStudyFullscreenAutoHide } from "../reader/useFullscreenAutoHide";
 import { DocumentReaderPane, supportedReaderTools } from "../reader/DocumentReaderPane";
 import { StudyResearchDrawer, runResearchBrowser } from "./StudyResearchDrawer";
+import { AiSidebarToggleButton } from "../ai/AiSidebarToggleButton";
+import { publishAiReaderPage, publishAiStudySelection } from "../ai/useAiWorkspaceContext";
 
 import { chooseStudyReference, StudyComparison, type ReaderMapBindings } from "./StudyComparison";
 import { reloadPersistedLayout } from "./studyLayoutReload";
@@ -172,6 +174,11 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
   const immersive = settings["reader.immersive"] === "true" && !!doc;
   const [researchRequest,setResearchRequest] = useState<{id:string;text:string}|null>(null);
   const [research, showResearch] = useState(settings["reader.inspector-visible"] === "true");
+  useEffect(() => {
+    const onAiOpened = () => showResearch(false);
+    window.addEventListener("aexus-ai-sidebar-opened", onAiOpened);
+    return () => window.removeEventListener("aexus-ai-sidebar-opened", onAiOpened);
+  }, []);
   const hasDoc = immersive || (view !== "mindMapOnly" && view !== "outlineOnly");
   const organizer = useReaderOrganizer({host:stage, source:doc, tabs, study:study.id, available:hasDoc && !immersive});
   const applyRecordedStudy = useCallback((receipt: StudySet) => {
@@ -407,6 +414,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     setSelected(id);
     setSelectedTopic(topic);
     setTopicTitle(topic?.title ?? "");
+    publishAiStudySelection(study.id, id ? [id] : [], topic ? [topic.title] : [], doc?.id ?? null);
     if (origin === "recorded" || origin === "projection") return;
     if (id) updateExcerptAnchor(id);
     if (!locatingFromDoc.current && (link === "both" || link === "mapToDoc") && hasDoc && topic && id) {
@@ -1376,6 +1384,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       <Control label={t("卡片","Cards")} active={cards} onClick={() => { setCardRequest(undefined); setCardTarget(selected ?? undefined); showCards(!cards); }}>{t("卡片","Cards")}</Control>
       <Control label={t("复习","Review")} onClick={() => action(() => routeAway({kind:"review",studySetId:study.id}))}>{t("复习","Review")}</Control>
       <Control label={t("研究资料","Research resources")} active={research} onClick={() => action(toggleResearch)}><ReaderGlyph kind="pageFinder"/></Control>
+      <AiSidebarToggleButton variant="study" size={16} />
       {layoutChoice}
       <Control label={t("搜索","Search")} onClick={() => setShowOmniSearch(true)}><ReaderGlyph kind="search"/></Control>
       {trigger("more",t("更多","More"),<ReaderGlyph kind="ellipsis" size={18}/>)}
@@ -1414,6 +1423,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
             {restoredPage => <DocumentReaderPane initialPage={restoredPage} key={doc.id} organizer={organizer} document={doc} studySetId={study.id} committedExcerpts={committedExcerpts} committedExcerptsReady={excerptsLoaded} toolMode={currentTool} onToolChange={setTool} immersive={immersive} activeColorIndex={color}
             {...readerMapBindings}
             onRequestTocImportDialog={() => openTocImportDialog(doc.id)}
+            onPageCommitted={publishAiReaderPage}
             headerToolbar={actions => organizer.expanded ? <div className="study-docbar">{docTabs}{docExtras}</div> : <StudyDocumentStrip document={doc} study={study} tabs={docTabs} extra={docExtras} actions={actions}
               referenceID={referenceID} toggleComparison={()=>action(toggleComparison)} closeComparison={()=>selectReference(null)}
               onShowNotebook={(source,notebook)=>{if (activate(source)) selectReference(notebook);}}/>} onSelectColor={setColor}

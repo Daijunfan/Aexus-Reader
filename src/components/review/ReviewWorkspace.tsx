@@ -6,6 +6,7 @@ import { confirmAction } from "../../api/confirmAction";
 import { AxSegmented, AxSelect } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import { StudyCardGlyph } from "../study/StudyCardGlyph";
+import { AiSidebarToggleButton } from "../ai/AiSidebarToggleButton";
 import { LibraryGlyph } from "../library/LibraryGlyph";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { MiddleEllipsis } from "../common/MiddleEllipsis";
@@ -1010,6 +1011,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
           onClick={()=>{setAddingNote(false);setScratchOpen(!scratchOpen);}}><ReviewToolbarGlyph kind="pencil"/></button>
         <button title={t("查看原卡片、脑图与文档上下文 (C)","Source context (C)")} aria-pressed={contextOpen} disabled={!card} onClick={toggleContext}><StudyCardGlyph kind="mindMapTree" size={17}/></button>
         </>}<button title={names.stats} data-review-anchor="stats" aria-haspopup="dialog" aria-expanded={pane==="stats"} onClick={() => togglePane("stats")}><ReviewToolbarGlyph kind="stats"/></button>
+        <AiSidebarToggleButton size={16} />
         <button title={names.settings} data-review-anchor="settings" aria-haspopup="dialog" aria-expanded={pane==="settings"} onClick={() => togglePane("settings")}><StudyCardGlyph kind="ellipsis" size={17}/></button>
       </div></div>
       {alternative && <div className="rv-view-switcher" role="tablist" aria-label={t("复习视图","Review views")}>

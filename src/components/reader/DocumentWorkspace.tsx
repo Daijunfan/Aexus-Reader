@@ -31,6 +31,7 @@ import { DocumentBrowser } from "./DocumentBrowser";
 import { DocumentTabContent, DocumentTabCloseGlyph } from "./DocumentTabContent";
 import { AxSelect } from "../common/AxSelect";
 import { ReaderGlyph } from "../common/ReaderGlyph";
+import { publishAiReaderPage } from "../ai/useAiWorkspaceContext";
 import "./DocumentWorkspace.css";
 
 interface Props { documentId: string; initialPage?: number }
@@ -44,7 +45,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   useNotebookSession("document",doc?.id,flushReaderPositions);
   // A fast A → B → A switch can beat the asynchronous progress write and the next library refresh.
   const tabPages = useRef(new Map<string,number>());
-  const rememberPage = useCallback((id:string, page:number) => { tabPages.current.set(id,page); }, []);
+  const rememberPage = useCallback((id:string, page:number) => { tabPages.current.set(id,page); publishAiReaderPage(id, page); }, []);
   const openIds = useStandaloneReaderTabs();
   const sidebar = useAexusStore(s => (s.settings["reader.library-visible"] ?? s.settings["reader.library_visible"]) === "true");
   const immersive = useAexusStore(s => s.settings["reader.immersive"] === "true");

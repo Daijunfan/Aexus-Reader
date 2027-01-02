@@ -38,6 +38,7 @@ import {
   shelfEntryNeedsUpdate, type DropChange, type ShelfChange,
 } from "./libraryDragDrop";
 import { libraryPackageExtensions as packageExtensions, libraryDocumentExtensions as documentExtensions } from "./libraryDocumentImport";
+import { AiSidebarToggleButton } from "../ai/AiSidebarToggleButton";
 import "./library.css";
 
 const DocumentPdfExport=lazy(()=>import("../common/DocumentPdfExport").then(module=>({default:module.DocumentPdfExport})));
@@ -1244,7 +1245,7 @@ export function LibraryWorkspace() {
           </div>
           {itemCount>0 && <small data-tauri-drag-region>{itemCount}</small>}
         </nav> : <h1 data-tauri-drag-region title={t(`${title}，${itemCount} 项`,`${title}, ${itemCount} items`)}>{title}</h1>}
-        <div data-tauri-drag-region><button className="al-icon" data-control-id="reader.library.displayOptions" ref={headMenu} aria-haspopup="menu" aria-expanded={menu?.surface === "library-display" || menu?.surface === "library-sort"} aria-label={t("显示与操作","Display and actions")} onClick={e=>toggleMenu("library-display",rect(e),viewItems(),e.currentTarget)}><LibraryGlyph name="more" size={18.5}/></button>
+        <div data-tauri-drag-region><AiSidebarToggleButton className="al-icon" size={17} /><button className="al-icon" data-control-id="reader.library.displayOptions" ref={headMenu} aria-haspopup="menu" aria-expanded={menu?.surface === "library-display" || menu?.surface === "library-sort"} aria-label={t("显示与操作","Display and actions")} onClick={e=>toggleMenu("library-display",rect(e),viewItems(),e.currentTarget)}><LibraryGlyph name="more" size={18.5}/></button>
           <button className="al-icon" data-control-id="reader.library.help" aria-label={t("快捷键帮助","Keyboard shortcuts")} onClick={()=>setShowShortcuts(true)}><LibraryGlyph name="help" size={18.5}/></button></div>
       </header>}
       {!utility && <div className="al-actions">

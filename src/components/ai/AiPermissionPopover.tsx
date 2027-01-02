@@ -1,0 +1,314 @@
+import { useEffect, useRef, useState } from "react";
+import { Shield, ShieldAlert, ShieldCheck, Lock } from "lucide-react";
+import { aiAgentApi } from "../../api/aiAgent";
+import { useAiAgentStore } from "../../store/useAiAgentStore";
+import { useText } from "../../store/i18n";
+import {
+  createPolicyForPreset,
+  inferPolicyPreset,
+  type AiCapabilities,
+  type AiPageScopeMode,
+  type AiPageScopeValidation,
+  type AiPermissionPolicy,
+  type AiPermissionPreset,
+} from "../../types/aiAgent";
+import { AxSegmented } from "../common/AxSelect";
+import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { formatQuickPageRange, parsePageRanges } from "./aiPageRange";
+import "./AiPermissionPopover.css";
+
+const OUTSIDE_EXCLUDE = '.ax-select-menu, [role="listbox"], .ax-ctx-menu, [role="menu"], .ax-confirm-scrim, dialog[open], [role="alertdialog"]';
+
+interface AiPermissionPopoverProps {
+  policy: AiPermissionPolicy;
+  onChange: (next: AiPermissionPolicy) => void;
+  onClose: () => void;
+  restoreFocusTo?: HTMLElement | null;
+}
+
+const CAPABILITY_ITEMS: ReadonlyArray<{
+  key: keyof AiCapabilities;
+  zh: string;
+  en: string;
+  descZh: string;
+  descEn: string;
+}> = [
+  { key: "read", zh: "读取文档与检索", en: "Read & search", descZh: "读取允许页码的文本与搜索结果", descEn: "Read allowed pages and search matches" },
+  { key: "excerpt", zh: "摘录与标注", en: "Excerpts & notes", descZh: "创建/修改摘录、高亮批注与笔记", descEn: "Create/edit excerpts, annotations, notes" },
+  { key: "outline", zh: "目录大纲", en: "Table of contents", descZh: "生成、优化或替换文档分级目录", descEn: "Generate or replace hierarchical TOC" },
+  { key: "mindmap", zh: "思维导图", en: "Mind map", descZh: "创建节点、导入树结构与整理分支", descEn: "Create nodes, import trees, organize branches" },
+  { key: "studyset", zh: "学习集与复习卡", en: "Study sets & review", descZh: "新建/关联学习集并生成 FSRS 复习卡", descEn: "Manage study sets and generate flashcards" },
+];
+
+export function AiPermissionPopover({
+  policy,
+  onChange,
+  onClose,
+  restoreFocusTo,
+}: AiPermissionPopoverProps) {
+  const t = useText();
+  const liveContext = useAiAgentStore(s => s.liveContext);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [rangeDraft, setRangeDraft] = useState(policy.pageScope.ranges);
+  const [validation, setValidation] = useState<AiPageScopeValidation>(() =>
+    parsePageRanges(policy.pageScope.ranges, liveContext.pageCount),
+  );
+
+  const closeWithRestore = () => {
+    onClose();
+    if (restoreFocusTo?.isConnected) restoreFocusTo.focus({ preventScroll: true });
+  };
+  const ime = useDialogImeGuard(closeWithRestore);
+  const imeRef = useRef(ime);
+  imeRef.current = ime;
+
+  useEffect(() => {
+    setRangeDraft(policy.pageScope.ranges);
+  }, [policy.pageScope.ranges]);
+
+  useEffect(() => {
+    const local = parsePageRanges(rangeDraft, liveContext.pageCount);
+    setValidation({
+      valid: local.valid,
+      normalized: local.normalized,
+      pageCount: local.pageCount,
+      error: local.error,
+    });
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void aiAgentApi.validatePageScope(rangeDraft, liveContext.pageCount).then(res => {
+        if (!cancelled) setValidation(res);
+      }).catch(() => {});
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [rangeDraft, liveContext.pageCount]);
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      if (panelRef.current?.contains(target)) return;
+      if (target.closest("[data-ai-popover-trigger='permission']")) return;
+      if (target.closest(OUTSIDE_EXCLUDE)) return;
+      onClose();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || imeRef.current.isImeActive(event)) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest(OUTSIDE_EXCLUDE)) return;
+      if (document.querySelector('dialog[open], [role="alertdialog"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeWithRestore();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [onClose]);
+
+  const currentOneBasedPage = (liveContext.pageIndex ?? 0) + 1;
+  const totalPages = liveContext.pageCount ?? null;
+
+  const commitPolicy = (next: AiPermissionPolicy) => {
+    onChange({ ...next, preset: next.preset === "custom" ? inferPolicyPreset(next) : next.preset });
+  };
+
+  const handlePresetChange = (preset: AiPermissionPreset) => {
+    const fallbackRange = formatQuickPageRange("first20", currentOneBasedPage, totalPages);
+    const next = createPolicyForPreset(preset, policy, fallbackRange, liveContext.documentId);
+    setRangeDraft(next.pageScope.ranges);
+    onChange(next);
+  };
+
+  const handleScopeModeChange = (mode: AiPageScopeMode) => {
+    const nextRanges = mode === "all"
+      ? ""
+      : (rangeDraft.trim() || formatQuickPageRange("first20", currentOneBasedPage, totalPages));
+    setRangeDraft(nextRanges);
+    const next: AiPermissionPolicy = {
+      ...policy,
+      pageScope: {
+        mode,
+        ranges: nextRanges,
+        documentId: mode === "all" ? null : (policy.pageScope.documentId ?? liveContext.documentId ?? null),
+      },
+    };
+    commitPolicy({ ...next, preset: inferPolicyPreset(next) });
+  };
+
+  const applyRangeText = (text: string) => {
+    setRangeDraft(text);
+    const next: AiPermissionPolicy = {
+      ...policy,
+      pageScope: {
+        ...policy.pageScope,
+        ranges: text,
+      },
+    };
+    onChange({ ...next, preset: inferPolicyPreset(next) });
+  };
+
+  const toggleCapability = (key: keyof AiCapabilities) => {
+    const nextCaps: AiCapabilities = { ...policy.capabilities, [key]: !policy.capabilities[key] };
+    const next: AiPermissionPolicy = {
+      ...policy,
+      capabilities: nextCaps,
+    };
+    onChange({ ...next, preset: inferPolicyPreset(next) });
+  };
+
+  const presetIcon = policy.preset === "full"
+    ? <ShieldCheck size={14} className="ai-perm-icon-full" />
+    : policy.preset === "readOnly"
+      ? <Shield size={14} className="ai-perm-icon-readonly" />
+      : <ShieldAlert size={14} className="ai-perm-icon-scoped" />;
+
+  return (
+    <div
+      ref={panelRef}
+      className="ai-popover ai-perm-popover"
+      role="dialog"
+      aria-modal="false"
+      aria-label={t("AI 权限与页码范围", "AI permissions and page scope")}
+      onCompositionStartCapture={ime.onCompositionStart}
+      onCompositionEndCapture={ime.onCompositionEnd}
+    >
+      <div className="ai-popover-head">
+        <span className="ai-perm-title">
+          {presetIcon}
+          <strong>{t("权限策略", "Permission policy")}</strong>
+        </span>
+        <span className="ai-perm-scope-tag">
+          {policy.preset === "full" ? t("默认全开", "Full default") : t("受控沙箱", "Restricted")}
+        </span>
+      </div>
+
+      <div className="ai-perm-section">
+        <label className="ai-perm-label">{t("预设模式", "Preset")}</label>
+        <AxSegmented<AiPermissionPreset>
+          aria-label={t("权限预设", "Permission preset")}
+          value={policy.preset}
+          onChange={handlePresetChange}
+          options={[
+            { value: "full", label: t("完全权限", "Full") },
+            { value: "scoped", label: t("限定页码", "Scoped") },
+            { value: "readOnly", label: t("只读导师", "Read-only") },
+            { value: "custom", label: t("自定义", "Custom") },
+          ]}
+        />
+      </div>
+
+      <div className="ai-perm-section">
+        <label className="ai-perm-label">{t("页码访问范围 (1-based)", "Page visibility scope")}</label>
+        <AxSegmented<AiPageScopeMode>
+          aria-label={t("页码访问模式", "Page scope mode")}
+          value={policy.pageScope.mode}
+          onChange={handleScopeModeChange}
+          options={[
+            { value: "all", label: t("全部页面", "All pages") },
+            { value: "allowOnly", label: t("仅允许指定页", "Allow only") },
+            { value: "deny", label: t("屏蔽指定页", "Deny pages") },
+          ]}
+        />
+
+        {policy.pageScope.mode !== "all" && (
+          <div className="ai-perm-range-box">
+            <input
+              type="text"
+              className={`ai-perm-range-input${validation.valid ? "" : " is-invalid"}`}
+              aria-label={t("页码范围表达式", "Page range expression")}
+              placeholder={t("例如：1-20, 25", "e.g. 1-20, 25")}
+              value={rangeDraft}
+              onChange={e => applyRangeText(e.target.value)}
+            />
+            <div className="ai-perm-quick-chips">
+              <button
+                type="button"
+                className="ai-perm-chip"
+                onClick={() => applyRangeText(formatQuickPageRange("current", currentOneBasedPage, totalPages))}
+              >
+                {t(`仅当前页 (P.${currentOneBasedPage})`, `Current (P.${currentOneBasedPage})`)}
+              </button>
+              <button
+                type="button"
+                className="ai-perm-chip"
+                onClick={() => applyRangeText(formatQuickPageRange("around5", currentOneBasedPage, totalPages))}
+              >
+                {t("当前页 ±5", "Current ±5")}
+              </button>
+              <button
+                type="button"
+                className="ai-perm-chip"
+                onClick={() => applyRangeText(formatQuickPageRange("first20", currentOneBasedPage, totalPages))}
+              >
+                {t("前 20 页", "First 20")}
+              </button>
+            </div>
+            <div
+              className={`ai-perm-validation${validation.valid ? "" : " is-error"}`}
+              role={validation.valid ? "status" : "alert"}
+            >
+              {!validation.valid
+                ? validation.error || t("页码范围格式无效", "Invalid page range")
+                : validation.pageCount
+                  ? policy.pageScope.mode === "allowOnly"
+                    ? t(
+                        `仅允许 ${validation.pageCount}${totalPages ? ` / ${totalPages}` : ""} 页 (${validation.normalized})`,
+                        `Allowing ${validation.pageCount}${totalPages ? ` / ${totalPages}` : ""} pages (${validation.normalized})`,
+                      )
+                    : t(
+                        `已屏蔽 ${validation.pageCount}${totalPages ? ` / ${totalPages}` : ""} 页 (${validation.normalized})`,
+                        `Blocking ${validation.pageCount}${totalPages ? ` / ${totalPages}` : ""} pages (${validation.normalized})`,
+                      )
+                  : t("请输入要限制的页码区间（从 1 开始）", "Enter 1-based page ranges")}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="ai-perm-section">
+        <label className="ai-perm-label">{t("能力开关", "Capabilities")}</label>
+        <div className="ai-perm-cap-list">
+          {CAPABILITY_ITEMS.map(item => {
+            const checked = policy.capabilities[item.key];
+            return (
+              <button
+                key={item.key}
+                type="button"
+                role="switch"
+                aria-checked={checked}
+                data-ai-capability={item.key}
+                className="ai-perm-cap-row"
+                onClick={() => toggleCapability(item.key)}
+              >
+                <span className="ai-perm-cap-text">
+                  <b>{t(item.zh, item.en)}</b>
+                  <small>{t(item.descZh, item.descEn)}</small>
+                </span>
+                <span className={`ai-switch-pill${checked ? " is-on" : ""}`} aria-hidden="true">
+                  <span className="ai-switch-thumb" />
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="ai-perm-trust">
+        <Lock size={12} aria-hidden="true" />
+        <span>
+          {t(
+            "由 Rust 宿主机代理在 CLI 边界强制执行；屏蔽页不会发送正文，且本地检索结果会自动过滤。",
+            "Deterministically enforced at the Rust broker boundary; blocked pages are withheld from context and filtered from search.",
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}
