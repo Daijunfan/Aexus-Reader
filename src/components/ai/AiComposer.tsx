@@ -1,9 +1,10 @@
 import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
-import { ArrowUp, BookOpen, Brain, FileText, Lock, Paperclip, Scissors, Square, X } from "lucide-react";
+import { ArrowUp, BookOpen, Brain, FileText, Lock, Paperclip, Scissors, Square, Terminal, X } from "lucide-react";
 import { useAiAgentStore } from "../../store/useAiAgentStore";
 import { useText } from "../../store/i18n";
 import { AxSelect, type AxSelectOption } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { formatEngineVersion } from "./aiDisplayFormat";
 import { isZeroBasedPageAllowed } from "./aiPageRange";
 import { resolveQuickActions } from "./aiQuickActions";
 import type { AiEngineInfo, AiPermissionPolicy } from "../../types/aiAgent";
@@ -45,6 +46,7 @@ export function AiComposer({
   onOpenCustomEngine,
 }: AiComposerProps) {
   const t = useText();
+  const enginesLoading = useAiAgentStore(s => s.enginesLoading);
   const liveContext = useAiAgentStore(s => s.liveContext);
   const attachContext = useAiAgentStore(s => s.attachContext);
   const setAttachContext = useAiAgentStore(s => s.setAttachContext);
@@ -72,8 +74,9 @@ export function AiComposer({
 
   const engineOptions = useMemo<AxSelectOption[]>(() => {
     const list: AxSelectOption[] = engines.map(eng => {
+      const formattedVer = formatEngineVersion(eng.version);
       const suffix = eng.status === "ready"
-        ? (eng.version ? ` · v${eng.version}` : "")
+        ? (formattedVer ? ` · ${formattedVer}` : "")
         : eng.status === "broken"
           ? t(" · 异常", " · Broken")
           : t(" · 未安装", " · Missing");
@@ -92,7 +95,10 @@ export function AiComposer({
     return list;
   }, [engines, t]);
 
-  const activeEngine = engines.find(e => e.id === engineId);
+  const resolvedEngineId = engines.some(e => e.id === engineId)
+    ? engineId
+    : (engines.find(e => e.status === "ready")?.id ?? engines[0]?.id ?? "");
+  const activeEngine = engines.find(e => e.id === resolvedEngineId);
   const canSend = !isRunning && draftPrompt.trim().length > 0;
 
   const submitCurrent = () => {
@@ -235,7 +241,8 @@ export function AiComposer({
               className="ai-engine-select"
               data-control-id="ai.engine_select"
               aria-label={t("选择 AI CLI 引擎", "Select AI CLI engine")}
-              value={engineId}
+              placeholder={enginesLoading || engines.length === 0 ? t("检测引擎中…", "Detecting CLIs…") : t("选择引擎", "Select CLI")}
+              value={resolvedEngineId}
               options={engineOptions}
               onChange={next => {
                 if (next === CUSTOM_ENGINE_OPTION) {
@@ -245,6 +252,16 @@ export function AiComposer({
                 onSelectEngine(next);
               }}
             />
+            <button
+              type="button"
+              className="ai-custom-cli-btn"
+              data-control-id="ai.manage_custom_cli"
+              aria-label={t("管理自定义 CLI", "Manage custom CLIs")}
+              title={t("管理自定义 CLI", "Manage custom CLIs")}
+              onClick={onOpenCustomEngine}
+            >
+              <Terminal size={12} aria-hidden="true" />
+            </button>
             <input
               type="text"
               className="ai-model-input"

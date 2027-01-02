@@ -333,9 +333,7 @@ async fn probe_binary_version(path: &Path) -> (String, Option<String>, Option<St
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
             if output.status.success() {
-                let version = first_nonempty_line(&stdout)
-                    .or_else(|| first_nonempty_line(&stderr))
-                    .map(|s| truncate_chars(s, 120));
+                let version = parse_version(&stdout).or_else(|| parse_version(&stderr));
                 ("ready".into(), version, None)
             } else {
                 let detail = first_nonempty_line(&stderr)
@@ -356,6 +354,45 @@ async fn probe_binary_version(path: &Path) -> (String, Option<String>, Option<St
 
 fn first_nonempty_line(text: &str) -> Option<&str> {
     text.lines().map(str::trim).find(|line| !line.is_empty())
+}
+
+pub(crate) fn parse_version(text: &str) -> Option<String> {
+    for line in text.lines().take(5) {
+        for raw_token in line.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | '[' | ']' | ';')) {
+            let trimmed = raw_token.trim_matches(|c: char| matches!(c, '"' | '\'' | ':' | '.'));
+            let candidate = trimmed
+                .strip_prefix('v')
+                .or_else(|| trimmed.strip_prefix('V'))
+                .unwrap_or(trimmed);
+            if is_clean_semver(candidate) {
+                return Some(candidate.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn is_clean_semver(candidate: &str) -> bool {
+    let core = candidate
+        .split_once(['-', '+'])
+        .map(|(head, _)| head)
+        .unwrap_or(candidate);
+    let mut parts = core.split('.');
+    let (Some(major), Some(minor), Some(patch)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    let digits_ok = [major, minor, patch]
+        .iter()
+        .all(|p| !p.is_empty() && p.len() <= 8 && p.bytes().all(|b| b.is_ascii_digit()));
+    if !digits_ok {
+        return false;
+    }
+    candidate
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -936,5 +973,21 @@ mod tests {
         let (node, script) = parse_windows_npm_cmd_shim(&cmd_path).expect("resolved npm shim");
         assert_eq!(node, node_stub);
         assert_eq!(script, js_path);
+    }
+
+    #[test]
+    fn parse_version_extracts_clean_semver_and_rejects_echo_garbage() {
+        assert_eq!(parse_version("codex-cli 0.177.3\n").as_deref(), Some("0.177.3"));
+        assert_eq!(
+            parse_version("2.1.335 (Claude Code)\n").as_deref(),
+            Some("2.1.335")
+        );
+        assert_eq!(
+            parse_version("tool v1.2.3-beta.4+build9").as_deref(),
+            Some("1.2.3-beta.4+build9")
+        );
+        assert_eq!(parse_version("--version\n"), None);
+        assert_eq!(parse_version("收到指令: --version\n"), None);
+        assert_eq!(parse_version(""), None);
     }
 }

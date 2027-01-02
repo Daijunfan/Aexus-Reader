@@ -5,6 +5,7 @@ import { cleanOcrText } from "./ocrTextCleanup";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { readerIconLineWidth } from "../common/readerIconMetrics";
 import { useText } from "../../store/i18n";
+import { useAiAgentStore } from "../../store/useAiAgentStore";
 import { useAexusFields } from "../../store/useAexusStore";
 import { HIGHLIGHT_PALETTE, type Excerpt } from "../../types/aexus";
 import { ReaderExcerptMenu, type ExcerptMenuItem, type ExcerptPageMargin } from "./ReaderExcerptMenu";
@@ -125,6 +126,13 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
   const clozeBody = excerpt ? savedClozeBody(excerpt) : text;
   const textPanelDirty = Boolean(textPanel?.edited);
   const confirming = useRef(false);
+  useEffect(() => {
+    const normalized = text.replace(/\s+/g, " ").trim();
+    if (!normalized) return;
+    const clipped = normalized.length > 1200 ? `${normalized.slice(0, 1200)}…` : normalized;
+    useAiAgentStore.getState().setLiveContext({ selectionText: clipped });
+  }, [text]);
+
   useEffect(() => {
     onPending(composerDirty || textPanelDirty);
     return () => onPending(false);
@@ -277,7 +285,10 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
   ];
   const finalActions = [
     ...(excerpt ? [{ ...row("delete", "删除摘录", "Delete excerpt", onRemove), destructive: true }] : []),
-    row("clear", "清除选区", "Clear selection", onClose),
+    row("clear", "清除选区", "Clear selection", () => {
+      useAiAgentStore.getState().clearPinnedSelection();
+      onClose();
+    }),
   ];
 
   return <div className="ar-excerpt-content" data-existing={Boolean(excerpt)} data-headless={store.headlessHost || undefined}>

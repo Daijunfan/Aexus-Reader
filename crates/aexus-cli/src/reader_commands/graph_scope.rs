@@ -336,18 +336,36 @@ fn props(c: &Connection, g: &mut Graph, k: &Key, p: &Properties) -> Result<()> {
     }
     Ok(())
 }
-fn fold(t: &mut Topic, state: bool, recursive: bool, branches_only: bool) -> usize {
+fn fold(
+    t: &mut Topic,
+    state: bool,
+    recursive: bool,
+    branches_only: bool,
+    caps: Option<&ex::Captures>,
+) -> usize {
     let mut count = 0;
-    if (!branches_only || !t.children.is_empty()) && t.collapsed != state {
+    if caps.is_none_or(|c| crate::ai_guard::topic_allowed(t, Some(c)))
+        && (!branches_only || !t.children.is_empty())
+        && t.collapsed != state
+    {
         t.collapsed = state;
         count += 1;
     }
     if recursive {
         for c in &mut t.children {
-            count += fold(c, state, true, branches_only);
+            count += fold(c, state, true, branches_only, caps);
         }
     }
     count
+}
+fn check_nodes(c: &Connection, g: &Graph, keys: &[&Key]) -> Result<()> {
+    if crate::ai_guard::is_page_restricted() {
+        let caps = ex::all_captures(c, &g.study.id)?;
+        for k in keys {
+            crate::ai_guard::check_topic_allowed(g.get(k)?, Some(&caps))?;
+        }
+    }
+    Ok(())
 }
 pub(super) fn clean_annotations(s: &mut Sheet, removed: &HashSet<String>) {
     s.relationships
@@ -374,6 +392,9 @@ pub(super) fn apply(c: &Connection, g: &mut Graph, a: &GraphExtras) -> Result<Va
                     Some((i, g.book.sheets[i].root.id.clone()))
                 }
             };
+            if let Some(ref pk) = parent {
+                check_nodes(c, g, &[pk])?;
+            }
             let si = parent.as_ref().map(|p| p.0).unwrap_or_else(|| roots(g));
             let name = fields
                 .title
@@ -389,6 +410,7 @@ pub(super) fn apply(c: &Connection, g: &mut Graph, a: &GraphExtras) -> Result<Va
         ImportTree { parent, items, .. } => import_tree(c, g, parent.as_deref(), items.as_deref()),
         NodeEdit { target, fields } => {
             let k = g.resolve(&target.id)?;
+            check_nodes(c, g, &[&k])?;
             props(c, g, &k, fields)?;
             Ok(json!({"id":k.1}))
         }
@@ -404,6 +426,11 @@ pub(super) fn apply(c: &Connection, g: &mut Graph, a: &GraphExtras) -> Result<Va
                 .filter(|s| !matches!(*s, "root" | "none"))
                 .map(|s| g.resolve(s).and_then(|k| target_parent(g, &k)))
                 .transpose()?;
+            if let Some(ref pk) = p {
+                check_nodes(c, g, &[&k, pk])?;
+            } else {
+                check_nodes(c, g, &[&k])?;
+            }
             reposition(g, &k, p.clone(), *order)?;
             Ok(json!({"id":k.1,"parentID":p.map(|v|v.1),"sortOrder":order}))
         }
@@ -428,11 +455,17 @@ pub(super) fn apply(c: &Connection, g: &mut Graph, a: &GraphExtras) -> Result<Va
                 let at = peers.iter().position(|t| t.id == p.1).map(|i| i + 1);
                 (grand, at)
             };
+            if let Some(ref dk) = dest {
+                check_nodes(c, g, &[&k, dk])?;
+            } else {
+                check_nodes(c, g, &[&k])?;
+            }
             reposition(g, &k, dest.clone(), at)?;
             Ok(json!({"id":k.1,"parentID":dest.map(|p|p.1)}))
         }
         CommentAdd(args) => {
             let k = g.resolve(&args.target.id)?;
+            check_nodes(c, g, &[&k])?;
             let block = args.block()?;
             comment(g.edit(&k)?, &block);
             Ok(json!({"id":block["id"],"nodeID":k.1,"comment":block}))
@@ -445,6 +478,7 @@ pub(super) fn apply(c: &Connection, g: &mut Graph, a: &GraphExtras) -> Result<Va
             positional,
         } => {
             let k = g.resolve(&target.id)?;
+            check_nodes(c, g, &[&k])?;
             let t = g.edit(&k)?;
             let mut tags = tag.clone();
             tags.extend(positional.iter().filter(|v| v.as_str() != "clear").cloned());
@@ -462,6 +496,7 @@ pub(super) fn apply(c: &Connection, g: &mut Graph, a: &GraphExtras) -> Result<Va
         }
         ChildMap(t) => {
             let k = g.resolve(&t.id)?;
+            check_nodes(c, g, &[&k])?;
             let sheet = child_sheet(g, &k, true)?;
             Ok(json!({"id":k.1,"childSheetID":sheet}))
         }
@@ -473,6 +508,7 @@ pub(super) fn apply(c: &Connection, g: &mut Graph, a: &GraphExtras) -> Result<Va
                 return Ok(json!({"focusedNodeID":null,"ipcSynced":false}));
             }
             let k = g.resolve(id.as_deref().context("provide node ID or --clear")?)?;
+            check_nodes(c, g, &[&k])?;
             let mut p = logical_parent(g, &k)?;
             let mut seen = HashSet::new();
             let mut unfolded = Vec::new();
@@ -518,37 +554,50 @@ pub(super) fn apply(c: &Connection, g: &mut Graph, a: &GraphExtras) -> Result<Va
             recursive,
             ..
         } => {
+            let caps = if crate::ai_guard::is_page_restricted() {
+                Some(ex::all_captures(c, &g.study.id)?)
+            } else {
+                None
+            };
             let mut count = 0;
             if *all {
                 let state = !matches!(state.as_deref(), Some("unfold" | "expand"));
                 for s in &mut g.book.sheets {
                     for t in std::iter::once(&mut s.root).chain(&mut s.floating) {
-                        count += fold(t, state, true, state);
+                        count += fold(t, state, true, state, caps.as_ref());
                     }
                 }
             } else {
                 let k = g.resolve(id.as_deref().context("--all or a node is required")?)?;
+                if let Some(ref caps) = caps {
+                    crate::ai_guard::check_topic_allowed(g.get(&k)?, Some(caps))?;
+                }
                 let t = g.edit(&k)?;
                 let value = match state.as_deref() {
                     Some("toggle") => !t.collapsed,
                     Some("unfold" | "expand") => false,
                     _ => true,
                 };
-                count = fold(t, value, *recursive, false);
+                count = fold(t, value, *recursive, false, caps.as_ref());
             }
             Ok(json!({"updatedCount":count}))
         }
         Clone { target, parent } => {
             let k = g.resolve(&target.id)?;
-            let mut t = g.get(&k)?.clone();
-            t.children.clear();
-            t.id = uuid::Uuid::new_v4().to_string().to_uppercase();
-            t.foreign_id = None;
             let p = match parent.as_deref() {
                 Some("root" | "none") => None,
                 Some(s) => Some(target_parent(g, &g.resolve(s)?)?),
                 None => self::parent(g, &k),
             };
+            if let Some(ref pk) = p {
+                check_nodes(c, g, &[&k, pk])?;
+            } else {
+                check_nodes(c, g, &[&k])?;
+            }
+            let mut t = g.get(&k)?.clone();
+            t.children.clear();
+            t.id = uuid::Uuid::new_v4().to_string().to_uppercase();
+            t.foreign_id = None;
             let si = p.as_ref().map(|p| p.0).unwrap_or(k.0);
             let old = t.position.unwrap_or_else(|| {
                 Point2D::new(

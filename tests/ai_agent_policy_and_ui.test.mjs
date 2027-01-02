@@ -21,6 +21,7 @@ function loadPureAiModules() {
   const { outputFiles } = buildSync({
     stdin: {
       contents: `
+        export * from './aiDisplayFormat';
         export * from './aiPageRange';
         export * from './aiQuickActions';
         export * from '../../types/aiAgent';
@@ -41,6 +42,10 @@ function loadPureAiModules() {
 }
 
 const {
+  formatEngineVersion,
+  sanitizeToolSummary,
+  sanitizeDeepLinkLabel,
+  isDefaultSessionTitle,
   parsePageRanges,
   isPageNumberAllowed,
   isZeroBasedPageAllowed,
@@ -80,6 +85,30 @@ function contrastRatio(fg, bg) {
   const l2 = relativeLuminance(parseRgba(bg));
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
+
+test("AI display formatters: normalize CLI version, deduplicate tool emoji/status, strip duplicate deep-link arrows, detect default session titles", () => {
+  assert.equal(formatEngineVersion("2.1.335"), "v2.1.335");
+  assert.equal(formatEngineVersion("codex-cli 0.118.0"), "v0.118.0");
+  assert.equal(formatEngineVersion("v1.6.3 (agy)"), "v1.6.3");
+  assert.equal(formatEngineVersion("--version"), "");
+  assert.equal(formatEngineVersion("codex-cli"), "");
+  assert.equal(formatEngineVersion("custom"), "");
+  assert.equal(formatEngineVersion(null), "");
+
+  assert.equal(sanitizeToolSummary("🚫 已由权限策略拦截", "denied", "已由权限策略拦截", "doc.page-text"), "doc.page-text");
+  assert.equal(sanitizeToolSummary("🚫 已由权限策略拦截：P.15", "denied", "已由权限策略拦截", "doc.page-text"), "P.15");
+  assert.equal(sanitizeToolSummary("📖 读取第 15 页", "running", "执行中…", "doc.page-text"), "读取第 15 页");
+
+  assert.equal(sanitizeDeepLinkLabel("跳至 P.15 →"), "跳至 P.15");
+  assert.equal(sanitizeDeepLinkLabel("查看脑图 → ↗"), "查看脑图");
+  assert.equal(sanitizeDeepLinkLabel("跳至 P.15"), "跳至 P.15");
+
+  assert.equal(isDefaultSessionTitle("新对话"), true);
+  assert.equal(isDefaultSessionTitle("New chat"), true);
+  assert.equal(isDefaultSessionTitle("New Chat"), true);
+  assert.equal(isDefaultSessionTitle("  "), true);
+  assert.equal(isDefaultSessionTitle("总结第 15 页"), false);
+});
 
 test("AI page range parser: normalizes intervals, rejects invalid ranges, and enforces allowOnly / deny policies", () => {
   const merged = parsePageRanges("1-5, 4-8， 9, 25", 100);
@@ -544,7 +573,13 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
   });
   await page.locator(".ai-msg-prose").first().waitFor({ state: "visible" });
 
-  // 7. Resize sash + double-click reset + narrow viewport floating overlay
+  // 7. Resize sash (>= 8px hit target) + double-click reset + manage custom CLI button + narrow viewport floating overlay
+  const sashBox = await page.locator(".ai-sash").boundingBox();
+  assert.ok(sashBox && sashBox.width >= 8, `expected .ai-sash hit width >= 8px, got ${sashBox?.width}`);
+  const engineTriggerText = (await page.locator('[data-control-id="ai.engine_select"]').textContent())?.trim() ?? "";
+  assert.ok(engineTriggerText.length > 0, "ai.engine_select trigger must never render blank");
+  assert.equal(await page.locator('[data-control-id="ai.manage_custom_cli"]').isVisible(), true, "Dedicated manage custom CLI button must be visible");
+
   const initialBox = await page.locator(".ai-sidebar").boundingBox();
   assert.ok(initialBox && Math.abs(initialBox.width - 380) <= 2, `expected 380px default width, got ${initialBox?.width}`);
   await page.evaluate(() => window.__aiStore.getState().setWidth(460, false));
@@ -576,6 +611,7 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       const bStyle = getComputedStyle(sendBtn);
       const pStyle = getComputedStyle(prose);
       const dStyle = deepLink ? getComputedStyle(deepLink) : null;
+      const chipText = deepLink?.textContent?.trim() ?? "";
       return {
         sidebarBg: sStyle.backgroundColor,
         backdropFilter: sStyle.backdropFilter,
@@ -585,6 +621,8 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
         sendBg: bStyle.backgroundColor,
         proseFg: pStyle.color,
         deepLinkFg: dStyle?.color ?? null,
+        deepLinkBg: dStyle?.backgroundColor ?? null,
+        chipText,
         overflow: sidebar.scrollWidth - sidebar.clientWidth,
       };
     });
@@ -594,7 +632,12 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
     assert.ok(contrastRatio(metrics.proseFg, metrics.sidebarBg) >= 4.5, `${theme}: assistant prose contrast >= 4.5:1`);
     assert.ok(contrastRatio(metrics.sendFg, metrics.sendBg) >= 4.5, `${theme}: send button contrast >= 4.5:1`);
     if (metrics.deepLinkFg) {
-      assert.ok(contrastRatio(metrics.deepLinkFg, metrics.sidebarBg) >= 4.5, `${theme}: deep-link chip text contrast >= 4.5:1`);
+      assert.ok(!/[→↗]/.test(metrics.chipText), `${theme}: deep-link label must not duplicate arrow glyphs (${metrics.chipText})`);
+      const [fr, fg, fb] = parseRgba(metrics.deepLinkFg);
+      const [br, bg, bb, ba] = parseRgba(metrics.deepLinkBg);
+      const [sr, sg, sb] = parseRgba(metrics.sidebarBg);
+      const blended = `rgb(${Math.round(br * ba + sr * (1 - ba))}, ${Math.round(bg * ba + sg * (1 - ba))}, ${Math.round(bb * ba + sb * (1 - ba))})`;
+      assert.ok(contrastRatio(`rgb(${fr}, ${fg}, ${fb})`, blended) >= 4.5, `${theme}: deep-link chip text contrast over composited chip bg >= 4.5:1`);
     }
   }
 });

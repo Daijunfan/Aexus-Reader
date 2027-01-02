@@ -32,6 +32,7 @@ pub(super) fn documents(db: &AexusDatabase, args: &DocumentList) -> Result<Vec<A
         .transpose()?;
     let term = args.search.as_deref().unwrap_or("").to_lowercase();
     let tag = args.tag.as_deref().map(|t| t.trim_start_matches('#'));
+    let redact_paths = ai_guard::should_redact_paths();
     let mut docs = db.list_documents(args.trash || args.trashed)?;
     docs.retain(|d| {
         (!args.trash || d.is_trashed)
@@ -48,10 +49,11 @@ pub(super) fn documents(db: &AexusDatabase, args: &DocumentList) -> Result<Vec<A
             })
             && (term.is_empty()
                 || d.title.to_lowercase().contains(&term)
-                || d.file_path.to_lowercase().contains(&term)
-                || d.original_file_path
-                    .as_ref()
-                    .is_some_and(|p| p.to_lowercase().contains(&term))
+                || (!redact_paths
+                    && (d.file_path.to_lowercase().contains(&term)
+                        || d.original_file_path
+                            .as_ref()
+                            .is_some_and(|p| p.to_lowercase().contains(&term))))
                 || d.tags.iter().any(|t| t.to_lowercase().contains(&term)))
     });
     docs.sort_by(|a, b| {
@@ -76,11 +78,14 @@ pub(super) fn documents(db: &AexusDatabase, args: &DocumentList) -> Result<Vec<A
 }
 
 pub(super) fn trash(db: &AexusDatabase, out: &Output) -> Result<()> {
-    let docs: Vec<_> = db
+    let mut docs: Vec<_> = db
         .list_documents(true)?
         .into_iter()
         .filter(|d| d.is_trashed)
         .collect();
+    for d in &mut docs {
+        ai_guard::sanitize_document(d);
+    }
     let studies: Vec<_> = db
         .list_study_sets(true)?
         .into_iter()

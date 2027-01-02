@@ -12,12 +12,10 @@ import {
   type AiPermissionPolicy,
   type AiPermissionPreset,
 } from "../../types/aiAgent";
-import { AxSegmented } from "../common/AxSelect";
+import { AxSegmented, hasOpenFloatingOverlay, isInsideFloatingOverlay } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import { formatQuickPageRange, parsePageRanges } from "./aiPageRange";
 import "./AiPermissionPopover.css";
-
-const OUTSIDE_EXCLUDE = '.ax-select-menu, [role="listbox"], .ax-ctx-menu, [role="menu"], .ax-confirm-scrim, dialog[open], [role="alertdialog"]';
 
 interface AiPermissionPopoverProps {
   policy: AiPermissionPolicy;
@@ -107,14 +105,12 @@ export function AiPermissionPopover({
       if (!target) return;
       if (panelRef.current?.contains(target)) return;
       if (target.closest("[data-ai-popover-trigger='permission']")) return;
-      if (target.closest(OUTSIDE_EXCLUDE)) return;
+      if (isInsideFloatingOverlay(target)) return;
       onCloseRef.current();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || imeRef.current.isImeActive(event)) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest(OUTSIDE_EXCLUDE)) return;
-      if (document.querySelector('dialog[open], [role="alertdialog"]')) return;
+      if (hasOpenFloatingOverlay() || isInsideFloatingOverlay(event.target) || document.querySelector("dialog[open]")) return;
       event.preventDefault();
       event.stopPropagation();
       closeWithRestore();

@@ -140,13 +140,24 @@ export function AxDateInput({
 
   useEffect(() => {
     if (!open) return;
+    const raf = requestAnimationFrame(() => {
+      const target = menuRef.current?.querySelector<HTMLButtonElement>(
+        '.ax-date-day.is-selected:not(:disabled), .ax-date-day.is-today:not(:disabled), .ax-date-day:not(:disabled)',
+      );
+      (target ?? menuRef.current)?.focus({ preventScroll: true });
+    });
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && (menuRef.current?.contains(target) || wrapRef.current?.contains(target))) return;
       close(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229 || event.key !== "Escape") return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Tab") {
+        close(false);
+        return;
+      }
+      if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
       close(true);
@@ -162,6 +173,7 @@ export function AxDateInput({
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onResize);
     return () => {
+      cancelAnimationFrame(raf);
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("scroll", onScroll, true);

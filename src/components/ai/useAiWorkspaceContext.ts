@@ -189,10 +189,14 @@ export function useStudyAiBridge(studyId: string, onCollapseResearch: () => void
         onDataRefresh();
       }
     };
-    window.addEventListener("aexus-ai-sidebar-opened", onCollapseResearch);
+    const onSidebarOpened = (event: Event) => {
+      const detail = (event as CustomEvent<{ narrow?: boolean }>).detail;
+      if (detail?.narrow !== false) onCollapseResearch();
+    };
+    window.addEventListener("aexus-ai-sidebar-opened", onSidebarOpened);
     window.addEventListener("aexus-ai-data-changed", onAiData);
     return () => {
-      window.removeEventListener("aexus-ai-sidebar-opened", onCollapseResearch);
+      window.removeEventListener("aexus-ai-sidebar-opened", onSidebarOpened);
       window.removeEventListener("aexus-ai-data-changed", onAiData);
     };
   }, [studyId, onCollapseResearch, onDataRefresh]);

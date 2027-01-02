@@ -13,6 +13,7 @@ import {
   type AiUpdateSessionPatch,
 } from "../types/aiAgent";
 import { useAexusStore } from "./useAexusStore";
+import { isDefaultSessionTitle } from "../components/ai/aiDisplayFormat";
 import {
   AI_SIDEBAR_DEFAULT_WIDTH,
   AI_SIDEBAR_MIN_WIDTH,
@@ -137,17 +138,21 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
           aiAgentApi.listSessions(),
         ]);
         let nextSessions = sessions;
+        const preferredEngine = (stored => (stored && engines.some(e => e.id === stored) ? stored : null))(readStoredPreference("ai.default-engine"))
+          ?? engines.find(e => e.status === "ready")?.id
+          ?? engines[0]?.id
+          ?? "claude";
         if (nextSessions.length === 0) {
-          const defaultEngine = readStoredPreference("ai.default-engine")
-            || engines.find(e => e.status === "ready")?.id
-            || engines[0]?.id
-            || "claude";
           const created = await aiAgentApi.createSession({
-            engineId: defaultEngine,
+            engineId: preferredEngine,
             model: readStoredPreference("ai.default-model") || null,
             permission: DEFAULT_AI_PERMISSION_POLICY,
           });
           nextSessions = [created];
+        } else if (engines.length > 0) {
+          nextSessions = nextSessions.map(s => (
+            engines.some(e => e.id === s.engineId) ? s : { ...s, engineId: preferredEngine }
+          ));
         }
         const activeId = get().activeSessionId && nextSessions.some(s => s.id === get().activeSessionId)
           ? get().activeSessionId!
@@ -182,11 +187,12 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       const captured = active && !active.closest(".ai-sidebar") ? active : get().priorFocus;
       set({ open: true, priorFocus: captured, popover: null });
       persistPreference("ai.sidebar-open", "true");
-      if (typeof window !== "undefined" && window.innerWidth < 1280) {
-        if (useAexusStore.getState().settings["reader.inspector-visible"] === "true") {
+      if (typeof window !== "undefined") {
+        const narrow = window.innerWidth < 1280;
+        if (narrow && useAexusStore.getState().settings["reader.inspector-visible"] === "true") {
           void useAexusStore.getState().setSetting("reader.inspector-visible", "false").catch(() => {});
         }
-        window.dispatchEvent(new CustomEvent("aexus-ai-sidebar-opened"));
+        window.dispatchEvent(new CustomEvent("aexus-ai-sidebar-opened", { detail: { narrow } }));
       }
       if (!get().initialized) void get().initialize();
     } else {
@@ -259,7 +265,12 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     set({ error: null });
     try {
       const engines = await aiAgentApi.deleteCustomEngine(id);
+      const fallbackId = engines.find(e => e.status === "ready")?.id ?? engines[0]?.id;
+      const active = get().sessions.find(s => s.id === get().activeSessionId);
       set({ engines });
+      if (active && active.engineId === id && fallbackId) {
+        await get().updateActiveEngine(fallbackId, null);
+      }
       return engines;
     } catch (err) {
       set({ error: errMsg(err) });
@@ -408,9 +419,14 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
 
     const attachContext = options?.attachContext ?? get().attachContext;
     const context = attachContext ? { ...get().liveContext } : null;
+    const prevTitle = get().sessions.find(s => s.id === sessionId)?.title;
+    const autoTitle = isDefaultSessionTitle(prevTitle) ? trimmed.replace(/\s+/g, " ").slice(0, 28) : null;
     pendingSendSessions.add(sessionId);
     set(state => ({
       error: null, draftPrompt: "",
+      sessions: autoTitle
+        ? state.sessions.map(s => (s.id === sessionId && isDefaultSessionTitle(s.title) ? { ...s, title: autoTitle } : s))
+        : state.sessions,
       runningSessionIds: { ...state.runningSessionIds, [sessionId!]: "__pending__" },
     }));
 
@@ -431,7 +447,8 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         const nextSessions = state.sessions.map(s =>
           s.id !== sessionId ? s : {
             ...s,
-            title: (s.title === "新对话" || s.title === "New Chat") ? trimmed.slice(0, 28) : s.title,
+            title: response.sessionTitle?.trim()
+              || (isDefaultSessionTitle(s.title) ? trimmed.replace(/\s+/g, " ").slice(0, 28) : s.title),
             updatedAt: response.userMessage.createdAt,
           },
         );
@@ -448,7 +465,10 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       set(state => {
         const nextRunning = { ...state.runningSessionIds };
         if (nextRunning[sessionId!] === "__pending__") delete nextRunning[sessionId!];
-        return { draftPrompt: trimmed, error: errMsg(err), runningSessionIds: nextRunning };
+        const nextSessions = autoTitle && prevTitle !== undefined
+          ? state.sessions.map(s => (s.id === sessionId && s.title === autoTitle ? { ...s, title: prevTitle } : s))
+          : state.sessions;
+        return { draftPrompt: trimmed, error: errMsg(err), sessions: nextSessions, runningSessionIds: nextRunning };
       });
     } finally {
       pendingSendSessions.delete(sessionId);

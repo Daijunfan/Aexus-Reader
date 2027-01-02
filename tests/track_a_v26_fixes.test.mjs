@@ -41,8 +41,28 @@ test("Track A L2 structural guard: zero native date/color inputs in mindmap, zer
   const ocrPanel = fs.readFileSync(path.join(rootDir, "src/components/reader/ReaderOcrPanel.tsx"), "utf8");
   assert.doesNotMatch(ocrPanel, /role="switch"/);
 
+  assert.equal(fs.existsSync(path.join(rootDir, "src/components/reader/ReaderOcrBanner.tsx")), false, "Dead ReaderOcrBanner.tsx must stay deleted");
+
   const tokensCss = fs.readFileSync(path.join(rootDir, "src/styles/tokens.css"), "utf8");
-  assert.match(tokensCss, /\.aexus-toast\s*\{[^}]*inset:\s*auto\s+auto\s+22px\s+50%/);
+  assert.match(tokensCss, /\.aexus-toast\s*\{[^}]*inset:\s*auto\s+auto\s+74px\s+50%/);
+
+  const notePaperCss = fs.readFileSync(path.join(rootDir, "src/components/reader/NotePaper.css"), "utf8");
+  assert.match(notePaperCss, /\[data-mode="margin"\]\s+\.ar-note-inline-bar\s*\{[^}]*flex-wrap:\s*wrap/);
+
+  for (const rel of ["src/components/ai/AiPermissionPopover.tsx", "src/components/ai/AiSessionPopover.tsx"]) {
+    const src = fs.readFileSync(path.join(rootDir, rel), "utf8");
+    assert.doesNotMatch(src, /const OUTSIDE_EXCLUDE\s*=/, `${rel} must reuse shared AxSelect overlay helpers`);
+  }
+
+  for (const rel of [
+    "src/components/reader/DocumentBrowser.tsx",
+    "src/components/reader/ReaderNavigator.tsx",
+    "src/components/study/StudyCardRich.tsx",
+    "src/components/study/StudyWorkspace.tsx",
+  ]) {
+    const src = fs.readFileSync(path.join(rootDir, rel), "utf8");
+    assert.match(src, /destructive:\s*true/, `${rel} must explicitly mark destructive menu items`);
+  }
 });
 
 test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating popovers, AxDateInput, AppConfirmHost Tab trap, AppContextMenu destructive flag, toast clear on setRoute, focusout auto-hide", {
@@ -59,7 +79,10 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
   const axDateCss = fs.readFileSync(path.join(rootDir, "src/components/common/AxDateInput.css"), "utf8");
   const confirmCss = fs.readFileSync(path.join(rootDir, "src/components/common/AppConfirmHost.css"), "utf8");
   const ctxCss = fs.readFileSync(path.join(rootDir, "src/components/common/AppContextMenu.css"), "utf8");
+  const commonCss = fs.readFileSync(path.join(rootDir, "src/components/common/common.css"), "utf8");
   const docWsCss = fs.readFileSync(path.join(rootDir, "src/components/reader/DocumentWorkspace.css"), "utf8");
+  const rvHostCss = fs.readFileSync(path.join(rootDir, "src/components/review/ReviewPanelHost.css"), "utf8");
+  const rvFormsCss = fs.readFileSync(path.join(rootDir, "src/components/review/reviewPanelForms.css"), "utf8");
 
   const bundle = buildSync({
     bundle: true,
@@ -77,6 +100,7 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
         import { createRoot } from 'react-dom/client';
         import { AxSelect, isInsideFloatingOverlay } from './AxSelect';
         import { AxDateInput } from './AxDateInput';
+        import { CommonDialog } from './CommonDialog';
         import { AppConfirmHost } from './AppConfirmHost';
         import { AppContextMenuHost, openAppContextMenu } from './AppContextMenu';
         import { confirmAction } from '../../api/confirmAction';
@@ -85,7 +109,9 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
 
         function PopoverHarness() {
           const [popOpen, setPopOpen] = useState(true);
+          const [dlgOpen, setDlgOpen] = useState(false);
           const [sel, setSel] = useState('s1');
+          const [dlgSel, setDlgSel] = useState('d1');
           const [date, setDate] = useState('2026-05-10');
           const [confirmState, setConfirmState] = useState('idle');
           const popRef = useRef(null);
@@ -106,6 +132,22 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
             openConfirm: () => {
               void confirmAction({ title: 'Delete?', message: 'Proceed?', okLabel: 'Delete', cancelLabel: 'Cancel', kind: 'warning' })
                 .then(ok => setConfirmState(ok ? 'ok' : 'cancel'));
+            },
+            openDialog: () => setDlgOpen(true),
+            openNestedContextMenu: () => {
+              void openAppContextMenu([
+                {
+                  kind: 'submenu',
+                  label: 'Level 1',
+                  items: [
+                    {
+                      kind: 'submenu',
+                      label: 'Level 2',
+                      items: [{ kind: 'item', id: 'leaf', label: 'Leaf Action' }],
+                    },
+                  ],
+                },
+              ], { x: 120, y: 120 });
             },
             openContextMenu: () => {
               void openAppContextMenu([
@@ -153,7 +195,36 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
                   <AxDateInput aria-label="Due date" value={date} onChange={setDate} />
                 </div>
               )}
+              {dlgOpen && (
+                <CommonDialog title="Modal with Select" variant="theme-left" onDismiss={() => setDlgOpen(false)}>
+                  <div id="dlg-body" style={{ padding: 12 }}>
+                    <AxSelect
+                      data-control-id="test.dlgSelect"
+                      aria-label="Modal Choice"
+                      value={dlgSel}
+                      options={[{ value: 'd1', label: 'Alpha' }, { value: 'd2', label: 'Beta' }]}
+                      onChange={setDlgSel}
+                    />
+                  </div>
+                </CommonDialog>
+              )}
+              <div className="rv-shade" style={{ position: 'fixed', right: 16, top: 16, width: 320, height: 260 }}>
+                <div className="rv-panel" data-review-surface="edit" id="rv-cloze-probe" style={{ width: '100%', maxHeight: 260 }}>
+                  <header><strong>编辑卡片</strong></header>
+                  <form className="rv-form-fields">
+                    <div className="rv-form-scroll">
+                      <fieldset><div style={{ height: 340 }}>Tall cloze fields</div></fieldset>
+                    </div>
+                    <div className="rv-form-footer" id="rv-cloze-footer">
+                      <button type="button" className="rv-danger">删除</button>
+                      <button type="button">取消</button>
+                      <button type="button" className="rv-primary">保存</button>
+                    </div>
+                  </form>
+                </div>
+              </div>
               <div id="pop-open">{String(popOpen)}</div>
+              <div id="dlg-open">{String(dlgOpen)}</div>
               <div id="sel-val">{sel}</div>
               <div id="date-val">{date}</div>
               <div id="confirm-state">{confirmState}</div>
@@ -170,7 +241,7 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
   });
 
   await page.setContent(`<!doctype html><html data-theme="lightWhite"><head><style>
-    ${themesCss}\n${tokensCss}\n${axSelectCss}\n${axDateCss}\n${confirmCss}\n${ctxCss}\n${docWsCss}
+    ${themesCss}\n${tokensCss}\n${commonCss}\n${axSelectCss}\n${axDateCss}\n${confirmCss}\n${ctxCss}\n${docWsCss}\n${rvHostCss}\n${rvFormsCss}
   </style></head><body><div id="root"></div></body></html>`);
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   await page.waitForSelector('[data-control-id="test.popSelect"]');
@@ -183,13 +254,21 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
   assert.equal(await page.textContent("#pop-open"), "true", "Selecting AxSelect option must not close parent popover");
   assert.equal(await page.textContent("#sel-val"), "s2", "AxSelect click must commit new value");
 
-  // 2. AxDateInput opens calendar popover inside floating popover without closing it, and Escape closes calendar only
+  // 2. AxDateInput opens calendar popover inside floating popover, focuses calendar day, closes on Escape or Tab without closing parent
   await page.click("#floating-pop .ax-date-trigger");
   await page.waitForSelector(".ax-date-menu");
+  await page.waitForTimeout(30);
+  const dateFocusedInMenu = await page.evaluate(() => Boolean(document.activeElement?.closest(".ax-date-menu")));
+  assert.equal(dateFocusedInMenu, true, "Opening AxDateInput calendar must focus a day inside the calendar");
   await page.keyboard.press("Escape");
   await page.waitForTimeout(40);
   assert.equal(await page.locator(".ax-date-menu").count(), 0, "Escape must close AxDateInput calendar");
   assert.equal(await page.textContent("#pop-open"), "true", "Escape on AxDateInput must not close parent popover");
+  await page.click("#floating-pop .ax-date-trigger");
+  await page.waitForSelector(".ax-date-menu");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator(".ax-date-menu").count(), 0, "Tab must dismiss AxDateInput calendar");
 
   // 3. Multi-tab open-tabs switcher trigger has opacity 1 and is hit-testable
   const tabSwitcher = await page.evaluate(() => {
@@ -208,7 +287,7 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
     const routeClear = window.__ta.testToastRouteClear();
     return { bottomGap: window.innerHeight - rect.bottom, top: rect.top, routeClear };
   });
-  assert.ok(toastCheck.top > 400 && toastCheck.bottomGap <= 30, `Toast must sit at bottom (top=${toastCheck.top})`);
+  assert.ok(toastCheck.top > 400 && toastCheck.bottomGap >= 64 && toastCheck.bottomGap <= 84, `Toast must sit cleanly above bottom rating bar (top=${toastCheck.top}, bottomGap=${toastCheck.bottomGap})`);
   assert.equal(toastCheck.routeClear.before, "Transient reader toast");
   assert.equal(toastCheck.routeClear.after, null, "setRoute must clear stale toastMessage");
 
@@ -244,4 +323,45 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
   assert.equal(await page.getAttribute("[data-top-visible]", "data-top-visible"), "true");
   await page.click("#body-focus-btn");
   await page.waitForFunction(() => document.querySelector("[data-top-visible]")?.getAttribute("data-top-visible") === "false", null, { timeout: 1500 });
+
+  // 8. CommonDialog Escape while AxSelect is open closes ONLY the listbox, not the modal
+  await page.evaluate(() => window.__ta.openDialog());
+  await page.waitForSelector('[data-control-id="test.dlgSelect"]');
+  await page.click('[data-control-id="test.dlgSelect"]');
+  await page.waitForSelector('[role="listbox"]');
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator('[role="listbox"]').count(), 0, "Escape must close AxSelect listbox");
+  assert.equal(await page.textContent("#dlg-open"), "true", "Escape on open AxSelect must NOT dismiss parent CommonDialog");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(40);
+  assert.equal(await page.textContent("#dlg-open"), "false", "Second Escape must dismiss CommonDialog");
+
+  // 9. AppContextMenu nested submenu ArrowRight/ArrowLeft steps one level at a time
+  await page.evaluate(() => window.__ta.openNestedContextMenu());
+  await page.waitForSelector('.ax-ctx-menu button:has-text("Level 1")');
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForSelector('.ax-ctx-submenu button:has-text("Level 2")');
+  await page.waitForTimeout(40);
+  await page.keyboard.press("ArrowRight");
+  await page.waitForSelector('.ax-ctx-submenu button:has-text("Leaf Action")');
+  await page.waitForTimeout(40);
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator('.ax-ctx-submenu button:has-text("Leaf Action")').count(), 0, "First ArrowLeft must close level-2 submenu");
+  assert.equal(await page.locator('.ax-ctx-submenu button:has-text("Level 2")').count(), 1, "First ArrowLeft must keep level-1 submenu open");
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator('.ax-ctx-submenu button:has-text("Level 2")').count(), 0, "Second ArrowLeft must close level-1 submenu");
+  assert.equal(await page.locator('.ax-ctx-menu button:has-text("Level 1")').count(), 1, "Root menu must stay open");
+  await page.keyboard.press("Escape");
+
+  // 10. Review card editor sticky footer stays 100% visible inside constrained cloze popover height
+  const footerBounds = await page.evaluate(() => {
+    const panel = document.getElementById("rv-cloze-probe").getBoundingClientRect();
+    const footer = document.getElementById("rv-cloze-footer").getBoundingClientRect();
+    return { panelBottom: panel.bottom, footerTop: footer.top, footerBottom: footer.bottom, footerHeight: footer.height };
+  });
+  assert.ok(footerBounds.footerHeight >= 24 && footerBounds.footerBottom <= footerBounds.panelBottom + 1, "Sticky review form footer must stay completely visible inside constrained panel");
 });

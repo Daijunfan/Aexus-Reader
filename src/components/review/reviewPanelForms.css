@@ -1,10 +1,14 @@
 .rv-shade > .rv-panel[data-review-surface=deck] { position: absolute; }
 .rv-shade > .rv-panel:is([data-review-surface=newCard], [data-review-surface=edit], [data-review-surface=rename], [data-review-surface=generate]) {
-  position: relative; gap: 10px; padding: 15px; border-radius: 10px; max-height: 100%; overflow: auto;
+  position: relative; display: flex; flex-direction: column; gap: 10px; padding: 15px 15px 0; border-radius: 10px; max-height: 100%; overflow: hidden;
 }
 .rv-panel:is([data-review-surface=newCard], [data-review-surface=edit], [data-review-surface=rename], [data-review-surface=generate]) > header {
-  min-height: 16px; justify-content: flex-start; gap: 7px;
+  flex: none; min-height: 16px; justify-content: flex-start; gap: 7px;
 }
+.rv-panel:is([data-review-surface=newCard], [data-review-surface=edit], [data-review-surface=rename], [data-review-surface=generate]) > :is(.rv-panel-placement-error, p) {
+  flex: none;
+}
+.rv-panel[data-review-surface=edit] > p:last-child { padding-bottom: 15px; }
 .rv-panel:is([data-review-surface=newCard], [data-review-surface=edit], [data-review-surface=rename], [data-review-surface=generate]) > header strong { font-size: 13px; line-height: 16px; }
 .rv-panel > header > svg, .rv-quick-stats header > svg { color: var(--accent); }
 .rv-shade > .rv-panel[data-review-surface=stats] { padding: 11px; gap: 0; border-radius: 10px; }
@@ -26,12 +30,18 @@
 .rv-workspace .rv-expand-stats { min-height: 28px; justify-content: center; border: 1px solid color-mix(in srgb,var(--accent) 30%,transparent); background-clip: padding-box; color: var(--primary-text); background: var(--selection-fill); font-size: 12px; font-weight: 600; }
 .rv-workspace .rv-expand-stats svg { color: var(--accent); }
 .rv-form-fields .rv-form-row, .rv-form-footer, .rv-swatch-title { display: flex; align-items: center; gap: 6px; }
-.rv-panel .rv-form-fields, .rv-panel .rv-form-fields fieldset { display: grid; gap: 9px; min-width: 0; font-size: 12px; }
+.rv-panel .rv-form-fields { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; gap: 0; font-size: 12px; }
+.rv-panel .rv-form-fields > .rv-form-scroll { flex: 1 1 auto; min-height: 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain; margin-inline: -3px; padding: 2px 3px 10px; }
+.rv-panel .rv-form-fields fieldset { display: grid; gap: 9px; min-width: 0; font-size: 12px; }
 .rv-panel .rv-form-fields :is(input:not([type=checkbox]),textarea) { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--card-border); background-clip: padding-box; border-radius: 6px; color: var(--primary-text); background: var(--subtle-surface); font: inherit; }
 .rv-panel .rv-form-fields input:not([type=checkbox]) { height: 28px; padding: 0 9px; }
 .rv-panel .rv-form-fields textarea { resize: vertical; padding: 7px 9px; }
 .rv-form-fields input::placeholder, .rv-form-fields textarea::placeholder { color: var(--muted-text); }
-.rv-form-fields .rv-form-footer { justify-content: flex-end; gap: 8px; padding-top: 2px; }
+.rv-form-fields .rv-form-footer {
+  flex-shrink: 0; position: sticky; bottom: 0; z-index: 1;
+  justify-content: flex-end; gap: 8px; padding: 10px 0 12px;
+  background: var(--card-elevated); border-top: 1px solid var(--divider);
+}
 .rv-form-fields .rv-form-footer button {
   min-height: 28px; padding: 0 12px; white-space: nowrap;
   border-radius: 6px; border: 1px solid var(--card-border);

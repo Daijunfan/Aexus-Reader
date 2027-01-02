@@ -36,6 +36,7 @@ pub struct AiDataChangedEvent {
 pub(crate) struct StreamParser {
     engine_kind: String,
     emitted_partial_text: bool,
+    emitted_any_text: bool,
     emitted_partial_reasoning: bool,
     codex_item_texts: HashMap<String, String>,
     tool_names: HashMap<String, (String, String)>,
@@ -46,6 +47,7 @@ impl StreamParser {
         Self {
             engine_kind: engine_kind.into(),
             emitted_partial_text: false,
+            emitted_any_text: false,
             emitted_partial_reasoning: false,
             codex_item_texts: HashMap::new(),
             tool_names: HashMap::new(),
@@ -193,6 +195,9 @@ impl StreamParser {
                         "text_delta" => {
                             if let Some(text) = delta["text"].as_str() {
                                 self.emitted_partial_text = true;
+                                if !text.is_empty() {
+                                    self.emitted_any_text = true;
+                                }
                                 out.push(ParsedStreamEvent::TextDelta(text.to_owned()));
                             }
                         }
@@ -230,6 +235,9 @@ impl StreamParser {
                         match block["type"].as_str().unwrap_or("") {
                             "text" if !self.emitted_partial_text => {
                                 if let Some(text) = block["text"].as_str() {
+                                    if !text.is_empty() {
+                                        self.emitted_any_text = true;
+                                    }
                                     out.push(ParsedStreamEvent::TextDelta(text.to_owned()));
                                 }
                             }
@@ -296,9 +304,10 @@ impl StreamParser {
                         .or_else(|| v["error"].as_str())
                         .unwrap_or("执行失败");
                     out.push(ParsedStreamEvent::Error(msg.to_owned()));
-                } else if !self.emitted_partial_text {
+                } else if !self.emitted_any_text {
                     if let Some(res) = v["result"].as_str().filter(|s| !s.is_empty()) {
                         self.emitted_partial_text = true;
+                        self.emitted_any_text = true;
                         out.push(ParsedStreamEvent::TextDelta(res.to_owned()));
                     }
                 }
@@ -306,6 +315,9 @@ impl StreamParser {
             "text_delta" | "content_delta" => {
                 if let Some(text) = v["delta"].as_str().or_else(|| v["text"].as_str()) {
                     self.emitted_partial_text = true;
+                    if !text.is_empty() {
+                        self.emitted_any_text = true;
+                    }
                     out.push(ParsedStreamEvent::TextDelta(text.to_owned()));
                 }
             }
@@ -656,53 +668,53 @@ pub(crate) fn summarize_aexus_command(args: &[String]) -> (String, String) {
     let summary = match (group, sub) {
         ("doc" | "document" | "book", "page-text" | "text" | "pages") => {
             if let Some(range) = positional.get(3) {
-                format!("📖 读取页面 ({range})")
+                format!("读取页面 ({range})")
             } else {
-                "📖 读取文档页面文本".into()
+                "读取文档页面文本".into()
             }
         }
-        ("doc" | "document" | "book", "info") => "📄 获取文档信息".into(),
-        ("doc" | "document" | "book", "list") => "📚 列出文库文档".into(),
+        ("doc" | "document" | "book", "info") => "获取文档信息".into(),
+        ("doc" | "document" | "book", "list") => "列出文库文档".into(),
         ("doc" | "document" | "book", "toc") => {
             if args.iter().any(|a| a == "--import-to-mindmap" || a == "--import-map") {
-                "🧠 将文档目录导入脑图".into()
+                "将文档目录导入脑图".into()
             } else {
-                "📑 读取文档目录".into()
+                "读取文档目录".into()
             }
         }
         ("doc" | "document" | "book", "toc-replace" | "toc-add" | "toc-rename" | "toc-delete" | "toc-indent" | "toc-outdent" | "toc-reset") => {
-            "📑 更新文档目录".into()
+            "更新文档目录".into()
         }
-        ("doc" | "document" | "book", "annotation") => "🖍️ 操作文档批注".into(),
-        ("doc" | "document" | "book", "note") => "📝 操作扩展笔记".into(),
-        ("doc" | "document" | "book", "ocr" | "render-page") => "🔍 渲染 / OCR 文档页面".into(),
-        ("search" | "find", _) => "🔎 检索文库内容".into(),
+        ("doc" | "document" | "book", "annotation") => "操作文档批注".into(),
+        ("doc" | "document" | "book", "note") => "操作扩展笔记".into(),
+        ("doc" | "document" | "book", "ocr" | "render-page") => "渲染 / OCR 文档页面".into(),
+        ("search" | "find", _) => "检索文库内容".into(),
         ("excerpt" | "ex" | "excerpts", "create" | "create-text" | "create-rect" | "create-clip") => {
-            "✂️ 创建摘录".into()
+            "创建摘录".into()
         }
-        ("excerpt" | "ex" | "excerpts", "list" | "get") => "✂️ 查看摘录".into(),
-        ("excerpt" | "ex" | "excerpts", _) => "✂️ 更新摘录".into(),
+        ("excerpt" | "ex" | "excerpts", "list" | "get") => "查看摘录".into(),
+        ("excerpt" | "ex" | "excerpts", _) => "更新摘录".into(),
         ("mindmap" | "node" | "map" | "card" | "outline", "import-tree" | "import") => {
-            "🧠 批量导入脑图树".into()
+            "批量导入脑图树".into()
         }
         ("mindmap" | "node" | "map" | "card" | "outline", "node-create" | "create" | "add") => {
-            "🧠 创建脑图节点".into()
+            "创建脑图节点".into()
         }
         ("mindmap" | "node" | "map" | "card" | "outline", "tree" | "list" | "get" | "stats" | "filter") => {
-            "🧠 读取脑图结构".into()
+            "读取脑图结构".into()
         }
         ("mindmap" | "node" | "map" | "card" | "outline" | "frame" | "link", _) => {
-            "🧠 编辑脑图结构".into()
+            "编辑脑图结构".into()
         }
-        ("study" | "studyset" | "ss", "create") => "📚 创建学习集".into(),
-        ("study" | "studyset" | "ss", "attach-doc" | "detach-doc") => "📚 调整学习集文档".into(),
-        ("study" | "studyset" | "ss", "list" | "info") => "📚 查看学习集".into(),
-        ("study" | "studyset" | "ss", _) => "📚 更新学习集".into(),
+        ("study" | "studyset" | "ss", "create") => "创建学习集".into(),
+        ("study" | "studyset" | "ss", "attach-doc" | "detach-doc") => "调整学习集文档".into(),
+        ("study" | "studyset" | "ss", "list" | "info") => "查看学习集".into(),
+        ("study" | "studyset" | "ss", _) => "更新学习集".into(),
         ("review" | "srs" | "flashcard", "sync" | "generate-from-study" | "rate") => {
-            "🗂️ 更新复习卡片".into()
+            "更新复习卡片".into()
         }
-        ("review" | "srs" | "flashcard", _) => "🗂️ 查看复习状态".into(),
-        _ => format!("🔧 执行 {tool_name}"),
+        ("review" | "srs" | "flashcard", _) => "查看复习状态".into(),
+        _ => format!("执行 {tool_name}"),
     };
     (tool_name, summary)
 }
@@ -854,7 +866,7 @@ pub(crate) fn extract_deep_links(args: &[String], stdout: &str) -> Vec<AiDeepLin
             {
                 links.push(AiDeepLink {
                     kind: "toc".into(),
-                    label: "查看目录 →".into(),
+                    label: "查看目录".into(),
                     document_id: Some(doc_id),
                     page_index: None,
                     study_set_id: None,
@@ -913,7 +925,7 @@ pub(crate) fn extract_deep_links(args: &[String], stdout: &str) -> Vec<AiDeepLin
             if let Some(sid) = sid {
                 links.push(AiDeepLink {
                     kind: "study".into(),
-                    label: "打开学习集 →".into(),
+                    label: "打开学习集".into(),
                     document_id: None,
                     page_index: None,
                     study_set_id: Some(sid),
@@ -935,7 +947,7 @@ pub(crate) fn extract_deep_links(args: &[String], stdout: &str) -> Vec<AiDeepLin
             if sid.is_some() {
                 links.push(AiDeepLink {
                     kind: "mindmap".into(),
-                    label: "定位脑图 →".into(),
+                    label: "定位脑图".into(),
                     document_id: None,
                     page_index: None,
                     study_set_id: sid,
@@ -1013,6 +1025,39 @@ mod tests {
         assert_eq!(
             turn2,
             vec![ParsedStreamEvent::TextDelta("Second turn after tool".into())]
+        );
+        let trailing_result = p.parse_line(
+            r#"{"type":"result","is_error":false,"result":"Second turn after tool"}"#,
+        );
+        assert!(
+            trailing_result.is_empty(),
+            "trailing result event must never duplicate already-emitted Claude text"
+        );
+    }
+
+    #[test]
+    fn claude_single_turn_stream_plus_assistant_plus_result_emits_pong_once() {
+        let mut p = StreamParser::new("claude");
+        let mut collected = String::new();
+        for line in [
+            r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"PONG"}}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"PONG"}]}}"#,
+            r#"{"type":"result","is_error":false,"result":"PONG"}"#,
+        ] {
+            for ev in p.parse_line(line) {
+                if let ParsedStreamEvent::TextDelta(t) = ev {
+                    collected.push_str(&t);
+                }
+            }
+        }
+        assert_eq!(collected, "PONG");
+
+        // Fallback when only a trailing result event is received (no prior deltas/assistant text).
+        let mut fallback = StreamParser::new("claude");
+        assert_eq!(
+            fallback.parse_line(r#"{"type":"result","is_error":false,"result":"ONLY_RESULT"}"#),
+            vec![ParsedStreamEvent::TextDelta("ONLY_RESULT".into())]
         );
     }
 

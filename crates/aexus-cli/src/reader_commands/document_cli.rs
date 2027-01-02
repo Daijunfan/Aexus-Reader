@@ -248,10 +248,15 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
             if changed {
                 patch_document(db, &doc, json!({"bookmarks":pages}))?;
             }
-            let updated = db
+            let mut updated = db
                 .get_document(&doc.id)?
                 .ok_or_else(|| anyhow!("document disappeared"))?;
-            output.emit(&updated, || format!("{}: {pages:?}", doc.title))?;
+            super::ai_guard::sanitize_document(&mut updated);
+            let visible_pages: Vec<i32> = pages
+                .into_iter()
+                .filter(|&p| super::ai_guard::allows_page(Some(&doc.id), p))
+                .collect();
+            output.emit(&updated, || format!("{}: {visible_pages:?}", doc.title))?;
         }
         DocAction::Toc {
             id,
@@ -267,14 +272,22 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
             let doc = document(db, &id, false)?;
             let pin = pin.unwrap_or(!doc.is_pinned);
             patch_document(db, &doc, json!({"isPinned":pin}))?;
-            output.emit(&db.get_document(&doc.id)?, || {
+            let mut updated = db.get_document(&doc.id)?;
+            if let Some(ref mut d) = updated {
+                super::ai_guard::sanitize_document(d);
+            }
+            output.emit(&updated, || {
                 format!("{} pinned={pin}", doc.title)
             })?;
         }
         DocAction::Unpin { id } => {
             let doc = document(db, &id, false)?;
             patch_document(db, &doc, json!({"isPinned":false}))?;
-            output.emit(&db.get_document(&doc.id)?, || {
+            let mut updated = db.get_document(&doc.id)?;
+            if let Some(ref mut d) = updated {
+                super::ai_guard::sanitize_document(d);
+            }
+            output.emit(&updated, || {
                 format!("{} unpinned", doc.title)
             })?;
         }
@@ -282,7 +295,11 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
             let doc = document(db, &id, false)?;
             let enabled = enable.unwrap_or(!doc.smart_crop_enabled);
             patch_document(db, &doc, json!({"smartCropEnabled":enabled}))?;
-            output.emit(&db.get_document(&doc.id)?, || {
+            let mut updated = db.get_document(&doc.id)?;
+            if let Some(ref mut d) = updated {
+                super::ai_guard::sanitize_document(d);
+            }
+            output.emit(&updated, || {
                 format!("Smart crop {enabled}")
             })?;
         }
@@ -347,7 +364,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
                 .map(|id| destination(db, id))
                 .transpose()?
                 .flatten();
-            let doc = aexus_core::import::import_local_document_with_options(
+            let mut doc = aexus_core::import::import_local_document_with_options(
                 db,
                 &tmp,
                 folder,
@@ -355,6 +372,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
                 &tags,
                 None,
             )?;
+            super::ai_guard::sanitize_document(&mut doc);
             output.emit(&doc, || {
                 format!(
                     "Created notebook '{}' ({}) [{} pages]",

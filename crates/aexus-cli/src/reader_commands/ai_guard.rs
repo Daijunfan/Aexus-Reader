@@ -211,6 +211,20 @@ pub(super) fn topic_allowed(
     true
 }
 
+pub(super) fn check_topic_allowed(
+    topic: &aexus_mind::Topic,
+    caps: Option<&super::excerpt_merge::Captures>,
+) -> Result<()> {
+    if !topic_allowed(topic, caps) {
+        return Err(PolicyDenied(format!(
+            "topic '{}' references a page outside the allowed AI page scope",
+            topic.id
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 pub(super) fn check_page_with_policy(
     policy: &AiPermissionPolicy,
     document_id: &str,

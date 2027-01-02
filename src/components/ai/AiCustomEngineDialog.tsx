@@ -14,8 +14,10 @@ interface AiCustomEngineDialogProps {
 export function AiCustomEngineDialog({ onDismiss }: AiCustomEngineDialogProps) {
   const t = useText();
   const engines = useAiAgentStore(s => s.engines);
+  const testingEngineId = useAiAgentStore(s => s.testingEngineId);
   const saveCustomEngine = useAiAgentStore(s => s.saveCustomEngine);
   const deleteCustomEngine = useAiAgentStore(s => s.deleteCustomEngine);
+  const testEngine = useAiAgentStore(s => s.testEngine);
   const updateActiveEngine = useAiAgentStore(s => s.updateActiveEngine);
 
   const customEngines = engines.filter(e => e.isCustom);
@@ -142,18 +144,31 @@ export function AiCustomEngineDialog({ onDismiss }: AiCustomEngineDialogProps) {
             <span className="ai-perm-label">{t("已保存的自定义引擎", "Saved custom engines")}</span>
             {customEngines.map(eng => (
               <div key={eng.id} className="ai-custom-existing-row">
-                <div>
-                  <strong>{eng.name}</strong>
-                  <small>{eng.binaryPath || eng.id}</small>
+                <div className="ai-custom-existing-info">
+                  <span className={`ai-status-dot is-${eng.status}`} aria-hidden="true" />
+                  <div>
+                    <strong>{eng.name}</strong>
+                    <small>{eng.healthError || eng.binaryPath || eng.id}</small>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  className="ai-icon-btn is-danger"
-                  aria-label={t(`删除 ${eng.name}`, `Delete ${eng.name}`)}
-                  onClick={() => void handleDelete(eng.id, eng.name)}
-                >
-                  <Trash2 size={13} />
-                </button>
+                <div className="ai-custom-existing-actions">
+                  <button
+                    type="button"
+                    className="ai-diag-test-btn"
+                    disabled={testingEngineId === eng.id}
+                    onClick={() => void testEngine(eng.id)}
+                  >
+                    {testingEngineId === eng.id ? t("检测中…", "Testing…") : t("检测", "Test")}
+                  </button>
+                  <button
+                    type="button"
+                    className="ai-icon-btn is-danger"
+                    aria-label={t(`删除 ${eng.name}`, `Delete ${eng.name}`)}
+                    onClick={() => void handleDelete(eng.id, eng.name)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
               </div>
             ))}
           </div>

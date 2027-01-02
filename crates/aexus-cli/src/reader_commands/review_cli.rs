@@ -242,15 +242,34 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: boo
         Action::Logs { scope, card, limit } => {
             let scope = study(db, scope)?;
             let mut logs = db.list_review_logs(scope.as_deref())?;
+            let restricted = ai_guard::is_page_restricted();
+            let cards = if card.is_some() || restricted {
+                Some(db.list_flashcards(scope.as_deref(), None)?)
+            } else {
+                None
+            };
             if let Some(raw) = card {
-                let cards = db.list_flashcards(scope.as_deref(), None)?;
-                match pick(&cards, &raw) {
-                    Ok(card) => logs.retain(|l| l.card_id == card.id),
+                let cards_ref = cards.as_deref().unwrap_or_default();
+                match pick(cards_ref, &raw) {
+                    Ok(card) => {
+                        check_flashcard_allowed(card)?;
+                        logs.retain(|l| l.card_id == card.id);
+                    }
                     Err(_) => {
                         let prefix = nonempty(&raw, "card prefix")?.to_ascii_lowercase();
                         logs.retain(|l| l.card_id.to_ascii_lowercase().starts_with(&prefix));
                     }
                 }
+            }
+            if restricted {
+                let allowed_ids: HashSet<&str> = cards
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|c| flashcard_allowed(c))
+                    .map(|c| c.id.as_str())
+                    .collect();
+                logs.retain(|l| allowed_ids.contains(l.card_id.as_str()));
             }
             logs.truncate(limit.clamp(1, 1000) as usize);
             let human = logs
@@ -403,6 +422,16 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: boo
                 all != explicit,
                 "Use --all alone, or select a study set, deck or cards"
             );
+            if ai_guard::is_page_restricted() {
+                let existing = db.list_flashcards(scope.as_deref(), None)?;
+                let id_filter: HashSet<&str> = ids.iter().map(String::as_str).collect();
+                for c in existing.iter().filter(|c| {
+                    deck.as_deref().is_none_or(|d| c.deck_name == d)
+                        && (id_filter.is_empty() || id_filter.contains(c.id.as_str()))
+                }) {
+                    check_flashcard_allowed(c)?;
+                }
+            }
             let result =
                 db.refresh_existing_review_cards(scope.as_deref(), deck.as_deref(), &ids)?;
             let quiet = result["updatedCardIDs"]
@@ -440,7 +469,8 @@ fn decks(
         .into_iter()
         .map(|s| (s.id, s.title))
         .collect();
-    let cards = db.list_flashcards(scope, None)?;
+    let mut cards = db.list_flashcards(scope, None)?;
+    cards.retain(flashcard_allowed);
     let mut histories = HashMap::<String, (usize, usize)>::new();
     for l in db.list_review_logs(scope)? {
         let e = histories.entry(l.card_id).or_default();
@@ -594,6 +624,17 @@ fn generate_selected(
             .context("Missing study set")?,
         false,
     )?;
+    if ai_guard::is_page_restricted() {
+        for ex in db.list_excerpts(Some(&study.id), None)? {
+            ai_guard::check_page(&ex.document_id, ex.page_index)?;
+        }
+        if let Some((_, wb)) = db.get_study_workbook(&study.id)? {
+            let caps = db.with_conn(|c| excerpt_merge::all_captures(c, &study.id))?;
+            for (_, topic) in wb.topics() {
+                ai_guard::check_topic_allowed(topic, Some(&caps))?;
+            }
+        }
+    }
     let options = ReviewDeckGenerationOptions {
         deck_name: args.deck,
         branch_node_id: args.branch,
@@ -603,7 +644,8 @@ fn generate_selected(
         color: args.color,
         tags: args.tag,
     };
-    let cards = db.generate_review_deck(&study.id, &options)?;
+    let mut cards = db.generate_review_deck(&study.id, &options)?;
+    cards.retain(flashcard_allowed);
     let count = cards.len();
     let description = match cards
         .first()

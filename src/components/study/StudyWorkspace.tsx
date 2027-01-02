@@ -1083,7 +1083,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       }] : []),
       ...(study.documentIDs.includes(d.id) ? [
         { kind: "separator" as const },
-        { kind: "item" as const, id: "detach", label: t("移出当前学习集（保留主库文档）", "Remove from Study Set"), enabled: true },
+        { kind: "item" as const, id: "detach", label: t("移出当前学习集（保留主库文档）", "Remove from Study Set"), enabled: true, destructive: true },
       ] : []),
     ];
     const intent = excerptIntent.current;

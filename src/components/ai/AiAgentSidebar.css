@@ -34,8 +34,8 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -2px;
-  width: 4px;
+  left: -5px;
+  width: 10px;
   cursor: col-resize;
   touch-action: none;
   z-index: 30;
@@ -44,7 +44,7 @@
 .ai-sash::after {
   content: "";
   position: absolute;
-  inset: 0 1px;
+  inset: 0 4px;
   border-radius: 999px;
   background: transparent;
   transition: background-color 110ms ease;
@@ -378,6 +378,25 @@
   padding: 5px 8px;
   border-radius: 7px;
   background: var(--subtle-surface);
+}
+
+.ai-custom-existing-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ai-custom-existing-info > div {
+  min-width: 0;
+}
+
+.ai-custom-existing-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
 }
 
 .ai-custom-existing-row strong {

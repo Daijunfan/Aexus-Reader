@@ -104,13 +104,7 @@ pub(super) fn outline(
                 .ok_or_else(|| anyhow!("topic disappeared"))?;
             if ai_guard::is_page_restricted() {
                 let caps = db.with_conn(|c| excerpt_merge::all_captures(c, &study.id))?;
-                if !ai_guard::topic_allowed(topic, Some(&caps)) {
-                    return Err(ai_guard::PolicyDenied(format!(
-                        "topic '{}' references a page outside the allowed AI page scope",
-                        topic.id
-                    ))
-                    .into());
-                }
+                ai_guard::check_topic_allowed(topic, Some(&caps))?;
             }
             return output.emit(topic, || format!("{}  {}", topic.id, topic.title));
         }
@@ -119,29 +113,36 @@ pub(super) fn outline(
             let topic = wb.sheets[i]
                 .find_mut(&id)
                 .ok_or_else(|| anyhow!("topic disappeared"))?;
-            if ai_guard::is_page_restricted() && !ai_guard::topic_allowed(topic, None) {
-                return Err(ai_guard::PolicyDenied(format!(
-                    "topic '{}' references a page outside the allowed AI page scope",
-                    topic.id
-                ))
-                .into());
+            if ai_guard::is_page_restricted() {
+                let caps = db.with_conn(|c| excerpt_merge::all_captures(c, &study.id))?;
+                ai_guard::check_topic_allowed(topic, Some(&caps))?;
             }
             topic.title = nonempty(&title, "title")?.into();
             json!({"id":id,"title":topic.title})
         }
-        OutlineAction::Collapse { id } => set_collapsed(&mut wb, &id, true)?,
-        OutlineAction::Expand { id } => set_collapsed(&mut wb, &id, false)?,
+        OutlineAction::Collapse { id } => set_collapsed(db, &study.id, &mut wb, &id, true)?,
+        OutlineAction::Expand { id } => set_collapsed(db, &study.id, &mut wb, &id, false)?,
     };
     result["revision"] = json!(db.save_study_workbook(&study.id, &wb, Some(revision))?);
     output.emit(&result, || result.to_string())
 }
 
-fn set_collapsed(workbook: &mut Workbook, token: &str, collapsed: bool) -> Result<serde_json::Value> {
+fn set_collapsed(
+    db: &AexusDatabase,
+    study_id: &str,
+    workbook: &mut Workbook,
+    token: &str,
+    collapsed: bool,
+) -> Result<serde_json::Value> {
     let (sheet, id) = resolve_topic(workbook, token)?;
-    workbook.sheets[sheet]
+    let topic = workbook.sheets[sheet]
         .find_mut(&id)
-        .ok_or_else(|| anyhow!("topic disappeared"))?
-        .collapsed = collapsed;
+        .ok_or_else(|| anyhow!("topic disappeared"))?;
+    if ai_guard::is_page_restricted() {
+        let caps = db.with_conn(|c| excerpt_merge::all_captures(c, study_id))?;
+        ai_guard::check_topic_allowed(topic, Some(&caps))?;
+    }
+    topic.collapsed = collapsed;
     Ok(json!({"id":id,"collapsed":collapsed}))
 }
 

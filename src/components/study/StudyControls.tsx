@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { createPortal } from "react-dom";
 import { MoveUpRight, Square, TextCursorInput } from "lucide-react";
 import { ReaderGlyph } from "../common/ReaderGlyph";
-import { isInsideFloatingOverlay } from "../common/AxSelect";
+import { hasOpenFloatingOverlay, isInsideFloatingOverlay } from "../common/AxSelect";
 import { useReaderPopover } from "../common/useReaderPopover";
 import type { ReaderToolMode, SplitOrientation, StudySet, StudyViewMode } from "../../types/aexus";
 import { api } from "../../api/tauri";
@@ -164,7 +164,7 @@ export function Popup({ anchor, close, children, label, trigger, centerOnToolbar
     };
     const esc = (e: KeyboardEvent) => {
       if(e.key==="Escape" && !e.defaultPrevented && !e.isComposing && e.keyCode!==229){
-        if(document.querySelector('dialog[open],[aria-modal="true"]'))return;
+        if(hasOpenFloatingOverlay() || document.querySelector('dialog[open],[aria-modal="true"]'))return;
         e.preventDefault();e.stopPropagation();close();
       }
     };

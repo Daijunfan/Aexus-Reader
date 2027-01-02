@@ -1,4 +1,5 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { hasOpenFloatingOverlay, isInsideFloatingOverlay } from "./AxSelect";
 import { useDialogImeGuard } from "./useDialogImeGuard";
 import "./common.css";
 
@@ -39,11 +40,12 @@ export function CommonDialog({ title, variant, appearanceExpanded, position, res
       const onOutsidePointerDown = (event: PointerEvent) => {
         const target = event.target;
         if (!(target instanceof Element)) return;
-        if (element.contains(target) || target.closest("[data-doc-popover-toggle], [data-study-theme-toggle]")) return;
+        if (element.contains(target) || target.closest("[data-doc-popover-toggle], [data-study-theme-toggle]") || isInsideFloatingOverlay(target)) return;
         dismissRef.current();
       };
       const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
         if (event.defaultPrevented || event.key !== "Escape" || imeRef.current.isImeActive(event)) return;
+        if (hasOpenFloatingOverlay()) return;
         const hasForegroundModal = Array.from(document.querySelectorAll('dialog[open],[aria-modal="true"]'))
           .some(modal => modal !== element && modal.getAttribute("aria-modal") !== "false");
         if (hasForegroundModal) return;
@@ -85,7 +87,7 @@ export function CommonDialog({ title, variant, appearanceExpanded, position, res
     }}
     onKeyDownCapture={event => {
       if (event.key === "Escape" && !ime.isImeActive(event)) {
-        if (event.target instanceof Element && event.target.closest('[role="menu"],[role="listbox"]')) return;
+        if (hasOpenFloatingOverlay() || isInsideFloatingOverlay(event.target)) return;
         event.preventDefault();
         event.stopPropagation();
         onDismiss();

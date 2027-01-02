@@ -162,6 +162,7 @@ export function useReaderOcr(
       job.current = null;
       setBusy(false);
       setProgress("");
+      void Promise.resolve().then(() => api.cancelDocumentOcr(doc.id)).catch(() => undefined);
     }
   }, [batch?.status, doc.id]);
 

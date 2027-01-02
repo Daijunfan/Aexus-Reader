@@ -44,13 +44,14 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
                 .is_none_or(|s| s.document_ids.iter().any(|d| d == id))
     };
     let page_restricted = ai_guard::is_page_restricted();
+    let redact_paths = ai_guard::should_redact_paths();
     if names {
         let needle = query.trim().to_lowercase();
         let mut docs: Vec<_> = documents
             .iter()
             .filter(|d| in_scope(&d.id))
             .filter(|d| {
-                let filename = if page_restricted {
+                let filename = if redact_paths {
                     ""
                 } else {
                     d.original_file_path

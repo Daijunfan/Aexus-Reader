@@ -100,6 +100,7 @@ export function LibraryWorkspace() {
   const [sheet,setSheet] = useState<SheetRequest | null>(null);
   const [appearance,setAppearance] = useState(false);
   useEffect(() => { if (sheet || appearance) setMenu(null); }, [sheet, appearance]);
+  useEffect(() => { window.addEventListener("aexus-ai-sidebar-opened", closeMenu); return () => window.removeEventListener("aexus-ai-sidebar-opened", closeMenu); }, [closeMenu]);
   const [packageOwner, setPackageOwner] = useState<PackageOwner | null>(null);
   const [pdfOwner, setPdfOwner] = useState<PackageOwner | null>(null);
   const [coverRevision, setCoverRevision] = useState(0);
@@ -1348,7 +1349,6 @@ export function LibraryWorkspace() {
     {menu?.surface === "library-filter"
       ? <LibraryFilterPopover anchor={menu.anchor} trigger={filterButton} groups={filterGroups()} reset={hasFilters ? resetFilters : undefined} close={closeMenu}/>
       : menu && <ActionMenu key={menu.nonce} {...menu} close={closeMenu}/>}
-
     {sheet && <LibrarySheet key={JSON.stringify(sheet)} request={sheet} close={()=>setSheet(null)} completed={()=>{setSheet(null);setSelect(false);selectOne([]);}}/>}
     <Suspense fallback={null}>{packageOwner && <LibraryPackageExport owner={packageOwner} onClose={() => setPackageOwner(null)}/>}
     {pdfOwner && <DocumentPdfExport title={pdfOwner.title} documentId={pdfOwner.kind === "document" ? pdfOwner.id : undefined}

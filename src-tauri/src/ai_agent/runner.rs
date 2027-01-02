@@ -42,6 +42,8 @@ fn default_true() -> bool {
 pub struct AiSendMessageResponse {
     pub run_id: String,
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
     pub user_message: AiMessage,
     pub assistant_message: AiMessage,
 }
@@ -439,11 +441,16 @@ impl AiAgentManager {
         let req_attach_context = request.attach_context;
         let prompt_for_prep = prompt_trimmed.clone();
 
-        let (session, customs, prompt_bundle, user_message, assistant_message) =
+        let (session, customs, prompt_bundle, user_message, assistant_message, updated_title) =
             tokio::task::spawn_blocking(move || -> Result<_> {
-                let session = db_prep
+                let mut session = db_prep
                     .get_ai_session(&req_session_id)?
                     .ok_or_else(|| anyhow!("AI 会话不存在: {req_session_id}"))?;
+                let updated_title = db_prep
+                    .auto_title_ai_session_if_default(&session.id, &prompt_for_prep)?;
+                if let Some(ref title) = updated_title {
+                    session.title = title.clone();
+                }
                 let customs = load_custom_engines(&db_prep)?;
                 let prompt_bundle = build_prompt(
                     &prompt_for_prep,
@@ -481,7 +488,14 @@ impl AiAgentManager {
                 };
                 db_prep.insert_ai_message(&user_message)?;
                 db_prep.insert_ai_message(&assistant_message)?;
-                Ok((session, customs, prompt_bundle, user_message, assistant_message))
+                Ok((
+                    session,
+                    customs,
+                    prompt_bundle,
+                    user_message,
+                    assistant_message,
+                    updated_title,
+                ))
             })
             .await??;
 
@@ -538,6 +552,7 @@ impl AiAgentManager {
         Ok(AiSendMessageResponse {
             run_id,
             session_id: request.session_id,
+            session_title: updated_title,
             user_message,
             assistant_message,
         })
@@ -625,6 +640,28 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         return;
     }
 
+    let shim_bin_path = broker.shim_dir.path().join(if cfg!(target_os = "windows") {
+        "aexus-reader.exe"
+    } else {
+        "aexus-reader"
+    });
+    #[cfg(unix)]
+    let zsh_guard_dir = match create_zsh_guard_dir(broker.shim_dir.path()) {
+        Ok(dir) => dir,
+        Err(err) => {
+            broker.shutdown();
+            finish_with_error(
+                &db,
+                &accumulator,
+                assistant_template,
+                &emitter,
+                format!("创建 zsh 环境隔离目录失败: {err}"),
+            )
+            .await;
+            return;
+        }
+    };
+
     let mut cmd = Command::new(&invocation.program);
     // Apply custom engine env BEFORE security-critical PATH & broker env vars so custom
     // profiles can never override the broker shim PATH or smuggle DB/policy env vars.
@@ -636,6 +673,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("PATH", prepend_path(broker.shim_dir.path()))
+        .env("AEXUS_READER_BIN", &shim_bin_path)
         .env("AEXUS_AI_BROKER_ADDR", broker.addr.to_string())
         .env("AEXUS_AI_BROKER_TOKEN", &broker.token)
         .env_remove("AEXUS_READER_DB")
@@ -644,6 +682,15 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         .env_remove("AEXUS_AI_POLICY_FILE")
         .env_remove("AEXUS_AI_POLICY_KEY")
         .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        if let Some(orig_zdotdir) = std::env::var_os("ZDOTDIR").filter(|v| !v.is_empty()) {
+            cmd.env("AEXUS_ORIG_ZDOTDIR", orig_zdotdir);
+        } else {
+            cmd.env_remove("AEXUS_ORIG_ZDOTDIR");
+        }
+        cmd.env("ZDOTDIR", zsh_guard_dir.path());
+    }
     if invocation.stdin_payload.is_some() {
         cmd.stdin(Stdio::piped());
     } else {
@@ -910,6 +957,29 @@ fn prepend_path(dir: &std::path::Path) -> std::ffi::OsString {
     std::env::join_paths(paths).unwrap_or_else(|_| dir.as_os_str().to_os_string())
 }
 
+#[cfg(unix)]
+fn create_zsh_guard_dir(shim_dir: &std::path::Path) -> Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new()
+        .prefix("aexus-ai-zdotdir-")
+        .tempdir()?;
+    let escaped = shim_dir.display().to_string().replace('\'', "'\\''");
+    for rc_file in [".zshenv", ".zprofile", ".zshrc"] {
+        let script = format!(
+            "_aexus_orig=\"${{AEXUS_ORIG_ZDOTDIR:-$HOME}}\"\n\
+             if [ -f \"$_aexus_orig/{rc_file}\" ]; then\n\
+             \x20 . \"$_aexus_orig/{rc_file}\"\n\
+             fi\n\
+             unset _aexus_orig\n\
+             export PATH='{escaped}':\"$PATH\"\n"
+        );
+        let path = dir.path().join(rc_file);
+        std::fs::write(&path, script)?;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(dir)
+}
+
 pub(crate) fn kill_process_group(pid: u32) {
     #[cfg(unix)]
     {
@@ -936,5 +1006,70 @@ pub(crate) fn kill_process_group(pid: u32) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn zsh_guard_zdotdir_prevents_zshenv_path_preemption_while_preserving_user_path() -> Result<()> {
+        let zsh = std::path::Path::new("/bin/zsh");
+        if !zsh.is_file() {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let fake_home = temp.path().join("home");
+        let user_bin = temp.path().join("user-local-bin");
+        let shim_dir = temp.path().join("aexus-ai-shim-test");
+        std::fs::create_dir_all(&fake_home)?;
+        std::fs::create_dir_all(&user_bin)?;
+        std::fs::create_dir_all(&shim_dir)?;
+
+        let user_cli = user_bin.join("aexus-reader");
+        std::fs::write(&user_cli, "#!/bin/sh\necho USER_BIN\n")?;
+        std::fs::set_permissions(&user_cli, std::fs::Permissions::from_mode(0o755))?;
+
+        let user_tool = user_bin.join("custom-node-tool");
+        std::fs::write(&user_tool, "#!/bin/sh\necho OK\n")?;
+        std::fs::set_permissions(&user_tool, std::fs::Permissions::from_mode(0o755))?;
+
+        let shim_cli = shim_dir.join("aexus-reader");
+        std::fs::write(&shim_cli, "#!/bin/sh\necho SHIM_BIN\n")?;
+        std::fs::set_permissions(&shim_cli, std::fs::Permissions::from_mode(0o755))?;
+
+        // Simulate ~/.zshenv prepending ~/.local/bin ahead of PATH.
+        std::fs::write(
+            fake_home.join(".zshenv"),
+            format!("export PATH=\"{}:$PATH\"\n", user_bin.display()),
+        )?;
+
+        let zdotdir = create_zsh_guard_dir(&shim_dir)?;
+        let out = std::process::Command::new(zsh)
+            .args([
+                "-c",
+                "printf '%s|%s' \"$(command -v aexus-reader)\" \"$(command -v custom-node-tool)\"",
+            ])
+            .env("HOME", &fake_home)
+            .env("ZDOTDIR", zdotdir.path())
+            .env_remove("AEXUS_ORIG_ZDOTDIR")
+            .env("PATH", prepend_path(&shim_dir))
+            .output()?;
+        assert!(out.status.success(), "zsh failed: {:?}", out);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let (resolved_cli, resolved_tool) = stdout.split_once('|').expect("two paths");
+        assert_eq!(
+            std::path::Path::new(resolved_cli),
+            shim_cli.as_path(),
+            "broker shim must win over ~/.zshenv PATH preemption"
+        );
+        assert_eq!(
+            std::path::Path::new(resolved_tool),
+            user_tool.as_path(),
+            "user PATH entries from ~/.zshenv must still be preserved"
+        );
+        Ok(())
     }
 }

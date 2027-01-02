@@ -63,7 +63,10 @@ export function AiAgentSidebar() {
 
   const activeSession = sessions.find(s => s.id === activeSessionId) ?? sessions[0] ?? null;
   const effectivePolicy = activeSession?.permission ?? DEFAULT_AI_PERMISSION_POLICY;
-  const activeEngineId = activeSession?.engineId ?? engines.find(e => e.status === "ready")?.id ?? engines[0]?.id ?? "claude";
+  const rawEngineId = activeSession?.engineId ?? engines.find(e => e.status === "ready")?.id ?? engines[0]?.id ?? "claude";
+  const activeEngineId = engines.length > 0 && !engines.some(e => e.id === rawEngineId)
+    ? (engines.find(e => e.status === "ready")?.id ?? engines[0].id)
+    : rawEngineId;
   const activeEngine = engines.find(e => e.id === activeEngineId);
   const messages = activeSession ? (messagesBySession[activeSession.id] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES;
   const isRunning = Boolean(activeSession && runningSessionIds[activeSession.id]);

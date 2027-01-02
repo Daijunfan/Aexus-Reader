@@ -242,7 +242,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
           { kind: "item", id: "copy", label: t("复制摘录正文", "Copy Excerpt Text"), enabled: !!body.trim() },
           ...(doc && source ? [{ kind: "separator" as const }, { kind: "item" as const, id: "source", label: t("返回原文 · 第 " + (source.page + 1) + " 页", "Open Source · p. " + (source.page + 1)) }] : []),
           { kind: "separator" },
-          { kind: "item", id: "delete", label: t("删除此卡片", "Delete Card"), enabled: !isRoot && mapVisible() },
+          { kind: "item", id: "delete", label: t("删除此卡片", "Delete Card"), enabled: !isRoot && mapVisible(), destructive: true },
         ], null).then(res => {
           if (!res.handled || !res.selectedId) return;
           if (res.selectedId === "edit") setBodyEditing(true);
@@ -281,7 +281,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
                   { kind: "item" as const, id: "merge", label: t("合并入摘录正文", "Merge into body"), enabled: b.kind !== "image" && b.kind !== "drawing" },
                 ] : []),
                 { kind: "separator" },
-                { kind: "item", id: "remove", label: t("删除此条批注", "Delete comment") },
+                { kind: "item", id: "remove", label: t("删除此条批注", "Delete comment"), destructive: true },
               ];
               void showNativeContextMenu(specs, null).then(res => {
                 if (!res.handled || !res.selectedId) return;
@@ -312,7 +312,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
             void showNativeContextMenu([
               { kind: "item", id: "edit", label: t("编辑标签…", "Edit tags…") },
               { kind: "separator" },
-              { kind: "item", id: "remove", label: t("移除标签 ", "Remove tag ") + (v.startsWith("#") ? v : "#" + v) },
+              { kind: "item", id: "remove", label: t("移除标签 ", "Remove tag ") + (v.startsWith("#") ? v : "#" + v), destructive: true },
             ], null).then(res => {
               if (!res.handled || !res.selectedId) return;
               if (res.selectedId === "edit") setTags(true);

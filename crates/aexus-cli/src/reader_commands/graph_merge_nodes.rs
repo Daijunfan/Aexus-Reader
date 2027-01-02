@@ -109,6 +109,13 @@ pub(super) fn delete(c: &Connection, g: &mut Graph, token: &str, cascade: bool) 
     } else {
         HashSet::from([id.clone()])
     };
+    if crate::ai_guard::is_page_restricted() {
+        let caps = ex::all_captures(c, &g.study.id)?;
+        for node_id in &ids {
+            let nk = g.resolve(node_id)?;
+            crate::ai_guard::check_topic_allowed(g.get(&nk)?, Some(&caps))?;
+        }
+    }
     let mut aliases = HashSet::new();
     for id in &ids {
         let k = g.resolve(id)?;
@@ -181,6 +188,11 @@ pub(super) fn merge<'a>(
     let caps = ex::all_captures(c, &g.study.id)?;
     let tk = g.resolve(&target)?;
     let t = g.get(&tk)?;
+    crate::ai_guard::check_topic_allowed(t, Some(&caps))?;
+    for id in &ids {
+        let sk = g.resolve(id)?;
+        crate::ai_guard::check_topic_allowed(g.get(&sk)?, Some(&caps))?;
+    }
     let hue = t.color_index().unwrap_or(0);
     let mut cap_ids = ex::source_ids(t);
     let mut addr = ex::addresses(t);

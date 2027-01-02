@@ -112,7 +112,7 @@ export function ReaderNavigator({doc,toc,tocBusy,tocScope,collapseScope,tocEditi
                   { kind: "item", id: "copy", label: t("复制摘录文本", "Copy Excerpt Text"), enabled: !!plain },
                   ...(doc.format === "pdf" ? [{ kind: "item" as const, id: "reorg", label: t("将摘录原页加入重组清单", "Add Page to Organizer") }] : []),
                   { kind: "separator" },
-                  { kind: "item", id: "delete", label: t("删除摘录", "Delete Excerpt") },
+                  { kind: "item", id: "delete", label: t("删除摘录", "Delete Excerpt"), destructive: true },
                 ], null).then(res => {
                   if (!res.handled || !res.selectedId) return;
                   if (res.selectedId === "jump") pick(excerpt);

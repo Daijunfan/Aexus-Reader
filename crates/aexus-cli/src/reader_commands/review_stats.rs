@@ -4,8 +4,15 @@ fn analytics_snapshot(
     deck: Option<&str>,
 ) -> Result<(Vec<Flashcard>, Vec<aexus_review::ReviewLog>)> {
     let (mut cards, mut logs) = db.review_stats_snapshot(scope)?;
-    if let Some(deck) = deck.filter(|d| !d.is_empty()) {
+    let restricted = ai_guard::is_page_restricted();
+    if restricted {
+        cards.retain(flashcard_allowed);
+    }
+    let deck_filtered = deck.filter(|d| !d.is_empty());
+    if let Some(deck) = deck_filtered {
         cards.retain(|c| c.deck_name == deck);
+    }
+    if restricted || deck_filtered.is_some() {
         let ids = cards.iter().map(|c| c.id.as_str()).collect::<HashSet<_>>();
         logs.retain(|l| ids.contains(l.card_id.as_str()));
     }

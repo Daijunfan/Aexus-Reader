@@ -336,11 +336,7 @@ async fn handle_connection_ctx<R: Runtime>(
         let links = extract_deep_links(&safe_args, &stdout);
         ("success".to_owned(), tool_summary, links)
     } else if exit_code == 3 || stderr.contains("POLICY_DENIED") {
-        (
-            "denied".to_owned(),
-            format!("🚫 已由权限策略拦截 ({tool_name})"),
-            Vec::new(),
-        )
+        ("denied".to_owned(), tool_summary, Vec::new())
     } else {
         ("error".to_owned(), tool_summary, Vec::new())
     };

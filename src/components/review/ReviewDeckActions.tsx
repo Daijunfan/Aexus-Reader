@@ -86,7 +86,7 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
   const sourceError = workbook?.error || queriedCards?.error;
   const showScopeRow = !isGenerate && (sets.length > 1 || (action === "rename" && (available.length > 0 || scope !== initial)));
   return <form className="rv-form-fields" onSubmit={submit} data-review-deck-action={action}>
-    <fieldset disabled={pending}>
+    <div className="rv-form-scroll"><fieldset disabled={pending}>
       {isGenerate ? scopeSelect : showScopeRow && <div className="rv-scope-row">
         {sets.length > 1 && scopeSelect}
         {action === "rename" && (available.length > 0 ? <div className="rv-field-group"><span>{t("复习卡片组","Review deck")}</span>
@@ -123,8 +123,8 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
         <textarea className="rv-back-text" aria-label={t("背面答案","Back answer")} placeholder={t("输入背面完整答案、公式推导或批注…","Enter the full answer, derivation or notes…")} value={back} onChange={e=>setBack(e.target.value)}/>
         <CardColors value={color} change={setColor} t={t}/></>}
       {sourceError && <p role="alert">{sourceError}</p>}
-      <footer className="rv-form-footer">{onCancel && <button type="button" onClick={onCancel}>{t("取消","Cancel")}</button>}
-        <button className="rv-primary" disabled={!valid||pending}>{action==="rename"?t("确定","Rename"):isNew?t("创建卡片","Create card"):t("添加到复习卡片组","Add to review deck")}</button></footer>
-    </fieldset>
+    </fieldset></div>
+    <footer className="rv-form-footer">{onCancel && <button type="button" disabled={pending} onClick={onCancel}>{t("取消","Cancel")}</button>}
+      <button className="rv-primary" disabled={!valid||pending}>{action==="rename"?t("确定","Rename"):isNew?t("创建卡片","Create card"):t("添加到复习卡片组","Add to review deck")}</button></footer>
   </form>;
 }

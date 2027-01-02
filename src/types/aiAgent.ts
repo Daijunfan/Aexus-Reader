@@ -157,6 +157,7 @@ export interface AiSendMessageRequest {
 export interface AiSendMessageResponse {
   runId: string;
   sessionId: string;
+  sessionTitle?: string | null;
   userMessage: AiMessage;
   assistantMessage: AiMessage;
 }

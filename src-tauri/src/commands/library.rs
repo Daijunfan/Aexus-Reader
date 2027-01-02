@@ -51,14 +51,11 @@ pub async fn get_bootstrap_state(state: State<'_, AppState>) -> CmdResult<Bootst
         let (study_sets, active_study_count) = db.list_study_sets_with_active_count().map_err(map_err)?;
         let stats = db.library_stats_for_loaded_shelf(&documents, active_study_count, folders.len())
             .map_err(map_err)?;
-        let is_en = settings
-            .get("language")
-            .is_some_and(|lang| crate::native_menu::is_english_locale(lang));
         let skeletons = Skeleton::ALL
             .iter()
             .map(|s| SkeletonDescriptor {
                 key: s.as_key(),
-                title: if is_en { s.title_en() } else { s.title_zh() },
+                title: s.title_zh(),
                 title_en: s.title_en(),
                 supports_tapered: s.supports_tapered_branches(),
             })

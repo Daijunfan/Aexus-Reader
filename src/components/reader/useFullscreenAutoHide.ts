@@ -138,6 +138,7 @@ export function useTopEdgeAutoHide({
     }
 
     // Default hidden on entering fullscreen/immersive unless a menu/popover is already open.
+    let alive = true;
     const initiallyPinned = pinnedRef.current || hasOpenTopChromeSurface(host.current);
     setVisible(initiallyPinned);
 
@@ -197,7 +198,7 @@ export function useTopEdgeAutoHide({
       const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
       if (next && host.current && next.closest(".doc-ws-title, .study-toolbar, .ar-reader-header, .doc-ws-tools, .study-docbar")) return;
       queueMicrotask(() => {
-        if (visibleRef.current && lastClientY.current > holdZonePx) {
+        if (alive && visibleRef.current && lastClientY.current > holdZonePx) {
           scheduleHide();
         }
       });
@@ -211,7 +212,7 @@ export function useTopEdgeAutoHide({
           setVisible(false);
         } else {
           queueMicrotask(() => {
-            if (visibleRef.current && lastClientY.current > holdZonePx && !shouldHold()) {
+            if (alive && visibleRef.current && lastClientY.current > holdZonePx && !shouldHold()) {
               scheduleHide();
             }
           });
@@ -227,6 +228,7 @@ export function useTopEdgeAutoHide({
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
+      alive = false;
       clearTimer();
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("wheel", onWheel);

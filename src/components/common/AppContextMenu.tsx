@@ -139,6 +139,10 @@ function SubmenuPanel({
                   e.preventDefault();
                   e.stopPropagation();
                   setOpenNested({ index, rect: e.currentTarget.getBoundingClientRect(), trigger: e.currentTarget });
+                  requestAnimationFrame(() => {
+                    const sub = ref.current?.querySelector<HTMLButtonElement>(":scope > .ax-ctx-submenu > button:not(:disabled)");
+                    sub?.focus({ preventScroll: true });
+                  });
                 }
               }}
             >
@@ -256,17 +260,26 @@ export function AppContextMenuHost() {
       }
       if (event.key === "ArrowRight") {
         const active = document.activeElement;
-        if (active instanceof HTMLButtonElement && active.getAttribute("aria-haspopup") === "menu" && menuRef.current?.contains(active)) {
+        if (
+          active instanceof HTMLButtonElement
+          && active.getAttribute("aria-haspopup") === "menu"
+          && active.closest(".ax-ctx-menu") === menuRef.current
+        ) {
           event.preventDefault();
           active.click();
           requestAnimationFrame(() => {
-            const sub = menuRef.current?.querySelector<HTMLButtonElement>(".ax-ctx-submenu > button:not(:disabled)");
+            const sub = menuRef.current?.querySelector<HTMLButtonElement>(":scope > .ax-ctx-submenu > button:not(:disabled)");
             sub?.focus({ preventScroll: true });
           });
         }
         return;
       }
       if (event.key === "ArrowLeft" && openSub) {
+        const activeMenu = document.activeElement instanceof Element ? document.activeElement.closest(".ax-ctx-menu") : null;
+        const topSub = menuRef.current?.querySelector(":scope > .ax-ctx-submenu");
+        if (activeMenu && activeMenu !== menuRef.current && activeMenu !== topSub) {
+          return;
+        }
         event.preventDefault();
         const trigger = openSub.trigger;
         setOpenSub(null);

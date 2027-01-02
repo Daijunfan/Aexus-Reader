@@ -114,7 +114,7 @@ export function Editor({ card, onSave, onCancel, onDelete, onDirtyChange, t }: {
     finally { setPending(false); }
   }
   const modeName = (m:Flashcard["questionMode"]) => t(modeNames[m][0],modeNames[m][1]);
-  return <form ref={form} className="rv-form-fields" data-card-id={card.id} onSubmit={submit}><fieldset disabled={pending}>
+  return <form ref={form} className="rv-form-fields" data-card-id={card.id} onSubmit={submit}><div className="rv-form-scroll"><fieldset disabled={pending}>
     {(card.sourceExcerptID || card.sourceNodeID) && <p className="rv-source-sync-hint" role="note">{t(
       "已关联原书摘录 / 导图卡片：修改答案、颜色或标签会同步更新关联的源摘录与导图卡片。",
       "Linked to source excerpt / map card: editing answer, color, or tags also updates the linked source excerpt and map card."
@@ -138,10 +138,11 @@ export function Editor({ card, onSave, onCancel, onDelete, onDirtyChange, t }: {
       <p>{[card.frontTitle,card.clozeMarkup||card.frontPrompt,card.backContent].join("\n\n")}</p>
       {hidesDraft ? <p role="alert">{t("新题型不显示当前题面。请先复制草稿，再取消并重新编辑。","The new question type hides your draft. Copy it before cancelling and reopening the editor.")}</p>
         : <button type="button" onClick={mergeLatest}>{t("合并最新版本并保留草稿","Merge latest version and keep draft")}</button>}</details>}
-    <footer className="rv-form-footer">{onDelete && <button className="rv-danger" type="button" disabled={hasExternalChange} onClick={()=>void remove()}><Trash2 size={12}/>{t("删除","Delete")}</button>}
-      {onCancel && <button type="button" onClick={onCancel}>{t("取消","Cancel")}</button>}
-      <button className="rv-primary" disabled={hasExternalChange}>{t("保存","Save")}</button></footer>
-  </fieldset></form>;
+  </fieldset></div>
+    <footer className="rv-form-footer">{onDelete && <button className="rv-danger" type="button" disabled={pending || hasExternalChange} onClick={()=>void remove()}><Trash2 size={12}/>{t("删除","Delete")}</button>}
+      {onCancel && <button type="button" disabled={pending} onClick={onCancel}>{t("取消","Cancel")}</button>}
+      <button className="rv-primary" disabled={pending || hasExternalChange}>{t("保存","Save")}</button></footer>
+  </form>;
 }
 
 function Heatmap({ days, compact, t }: { days: ReviewStats["heatmap"]; compact?: boolean; t: Translate }) {

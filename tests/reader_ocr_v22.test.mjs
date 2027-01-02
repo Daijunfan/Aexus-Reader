@@ -75,7 +75,7 @@ test('parseOcrLanguageSetting handles auto, comma-separated, plus-separated, and
   assert.equal(resolveOcrLanguagePreset('auto'), 'auto');
 });
 
-test('ReaderOcrBanner, ReaderOcrPanel, and ReaderOcrProgressPill work end-to-end in headless Chromium', browserOptions, async (t) => {
+test('ReaderOcrPanel and ReaderOcrProgressPill work end-to-end in headless Chromium', browserOptions, async (t) => {
   const browser = await chromium.launch({
     executablePath,
     headless: true,
@@ -101,7 +101,6 @@ test('ReaderOcrBanner, ReaderOcrPanel, and ReaderOcrProgressPill work end-to-end
         import { api } from '../../api/tauri';
         import { useAexusStore } from '../../store/useAexusStore';
         import { useReaderOcr, OCR_UPDATED_EVENT } from './useReaderOcr';
-        import { ReaderOcrBanner } from './ReaderOcrBanner';
         import { ReaderOcrPanel, ReaderOcrProgressPill } from './ReaderOcrPanel';
 
         const calls = { listLangs: 0, status: 0, pageText: 0, index: [], batch: [], cancel: [], updatedEvents: [], updatedCallbacks: 0 };
@@ -169,15 +168,6 @@ test('ReaderOcrBanner, ReaderOcrPanel, and ReaderOcrProgressPill work end-to-end
           return (
             <div style={{ position: 'relative', width: '900px', height: '600px' }}>
               <button type="button" data-test-open-panel onClick={() => setPanelOpen(true)}>Open</button>
-              {ocr.scannedBannerVisible && (
-                <ReaderOcrBanner
-                  busy={ocr.busy}
-                  onScanCurrentPage={() => void ocr.start(false)}
-                  onScanDocument={() => void ocr.start(true)}
-                  onOpenPanel={() => setPanelOpen(true)}
-                  onDismiss={ocr.dismissScannedBanner}
-                />
-              )}
               {panelOpen && (
                 <ReaderOcrPanel ocr={ocr} page={2} onClose={() => setPanelOpen(false)} />
               )}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowUpRight,
+  ArrowRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -15,6 +15,7 @@ import {
 import { useAiAgentStore, navigateAiDeepLink } from "../../store/useAiAgentStore";
 import { useText } from "../../store/i18n";
 import { RichMarkdown } from "../review/ReviewContent";
+import { formatEngineVersion, sanitizeDeepLinkLabel, sanitizeToolSummary } from "./aiDisplayFormat";
 import { resolveQuickActions } from "./aiQuickActions";
 import type { AiEngineInfo, AiMessage, AiPermissionPolicy, AiToolCall } from "../../types/aiAgent";
 import "./AiMessageFeed.css";
@@ -60,6 +61,7 @@ function AiToolCallCard({ tool }: { tool: AiToolCall }) {
       : tool.status === "error"
         ? t("执行失败", "Failed")
         : t("已完成", "Done");
+  const displaySummary = sanitizeToolSummary(tool.summary, tool.status, statusLabel, tool.name);
 
   return (
     <div
@@ -77,7 +79,7 @@ function AiToolCallCard({ tool }: { tool: AiToolCall }) {
           <span aria-hidden="true">{icon}</span>
           <span>{badge}</span>
         </span>
-        <span className="ai-tool-summary">{tool.summary || tool.name}</span>
+        <span className="ai-tool-summary">{displaySummary}</span>
         <span className={`ai-tool-status is-${tool.status}`}>
           {tool.status === "denied" && <ShieldAlert size={11} aria-hidden="true" />}
           {statusLabel}
@@ -146,13 +148,15 @@ function AiEngineDiagnosticCard({
       </div>
 
       <div className="ai-diag-list">
-        {engines.map(eng => (
+        {engines.map(eng => {
+          const ver = formatEngineVersion(eng.version);
+          return (
           <div key={eng.id} className="ai-diag-row" data-engine-status={eng.status}>
             <span className={`ai-status-dot is-${eng.status}`} aria-hidden="true" />
             <div className="ai-diag-info">
               <div className="ai-diag-name">
                 <span>{eng.name}</span>
-                {eng.version && <small>v{eng.version}</small>}
+                {ver && <small>{ver}</small>}
               </div>
               {eng.healthError && <div className="ai-diag-error">{eng.healthError}</div>}
               {!eng.healthError && eng.status === "missing" && (
@@ -168,7 +172,8 @@ function AiEngineDiagnosticCard({
               {testingEngineId === eng.id ? t("检测中…", "Testing…") : t("检测", "Test")}
             </button>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       <div className="ai-diag-actions">
@@ -249,7 +254,7 @@ export function AiMessageFeed({
             <div className="ai-hero-engine" data-engine-status={activeEngine.status}>
               <span className={`ai-status-dot is-${activeEngine.status}`} aria-hidden="true" />
               <span>{activeEngine.name}</span>
-              {activeEngine.version && <small>v{activeEngine.version}</small>}
+              {formatEngineVersion(activeEngine.version) && <small>{formatEngineVersion(activeEngine.version)}</small>}
               {activeEngine.status === "broken" && (
                 <small className="ai-hero-engine-warn">{t("状态异常", "Broken")}</small>
               )}
@@ -360,8 +365,8 @@ export function AiMessageFeed({
                     className="ai-deeplink-chip"
                     onClick={() => void navigateAiDeepLink(link)}
                   >
-                    <span>{link.label}</span>
-                    <ArrowUpRight size={12} aria-hidden="true" />
+                    <span>{sanitizeDeepLinkLabel(link.label)}</span>
+                    <ArrowRight size={12} aria-hidden="true" />
                   </button>
                 ))}
               </div>

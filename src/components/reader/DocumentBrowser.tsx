@@ -75,8 +75,8 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
       ...(isOpen && onCloseTab ? [{ kind: "item" as const, id: "close-tab", label: t("关闭标签页", "Close Tab") }] : []),
       { kind: "item", id: "reveal", label: mac ? t("在访达中显示原文件", "Reveal in Finder") : t("在文件资源管理器中显示原文件", "Reveal in File Explorer") },
       { kind: "separator" },
-      { kind: "item", id: "trash", label: t("移入回收站", "Move to Trash") },
-      { kind: "item", id: "delete", label: t("直接删除…", "Delete Permanently…") },
+      { kind: "item", id: "trash", label: t("移入回收站", "Move to Trash"), destructive: true },
+      { kind: "item", id: "delete", label: t("直接删除…", "Delete Permanently…"), destructive: true },
     ], null).then(res => {
       if (!res.handled || !res.selectedId) return;
       const st = useAexusStore.getState();

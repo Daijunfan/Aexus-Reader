@@ -591,6 +591,7 @@ fn merge(c: &Connection, args: &MergeArgs, hue: Option<i32>) -> Result<Value> {
     let target_ref = book.sheets[target.0]
         .find(&target.1)
         .context("target disappeared")?;
+    super::ai_guard::check_topic_allowed(target_ref, Some(&captures))?;
     let target_legacy = row_key(target_ref).to_owned();
     let mut combined_ids = source_ids(target_ref);
     for (ex, _) in captures.values() {
@@ -628,6 +629,7 @@ fn merge(c: &Connection, args: &MergeArgs, hue: Option<i32>) -> Result<Value> {
         let source = book.sheets[si]
             .find(&id)
             .context("source node disappeared")?;
+        super::ai_guard::check_topic_allowed(source, Some(&captures))?;
         let old_key = row_key(source).to_owned();
         let mut other = source_ids(source);
         for (ex, _) in captures.values() {

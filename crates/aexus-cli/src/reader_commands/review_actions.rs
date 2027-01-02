@@ -214,9 +214,22 @@ fn reset_deck(db: &AexusDatabase, out: &Output, a: ResetArgs, offline: bool) -> 
         .as_deref()
         .map(|s| -> Result<String> {
             let cards = db.list_flashcards(sid.as_deref(), None)?;
-            Ok(pick(&cards, s)?.id.clone())
+            let picked = pick(&cards, s)?;
+            check_flashcard_allowed(picked)?;
+            Ok(picked.id.clone())
         })
         .transpose()?;
+    if id.is_none() && ai_guard::is_page_restricted() {
+        let cards = db.list_flashcards(sid.as_deref(), None)?;
+        for c in cards.iter().filter(|c| {
+            a.deck
+                .as_deref()
+                .filter(|d| !d.is_empty())
+                .is_none_or(|d| c.deck_name == d)
+        }) {
+            check_flashcard_allowed(c)?;
+        }
+    }
     let count = db.reset_review_progress(sid.as_deref(), a.deck.as_deref(), id.as_deref())?;
     optional_reload(db, offline);
     write_output(
@@ -233,6 +246,7 @@ fn remove_card(db: &AexusDatabase, out: &Output, a: CardArgs, offline: bool) -> 
         &cards,
         a.card.or(a.id).as_deref().context("Missing card ID")?,
     )?;
+    check_flashcard_allowed(c)?;
     db.delete_flashcard(&c.id)?;
     optional_reload(db, offline);
     write_output(

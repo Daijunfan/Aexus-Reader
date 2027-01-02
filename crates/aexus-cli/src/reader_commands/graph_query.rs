@@ -7,7 +7,7 @@ struct Row<'a> {
     visible: bool,
     path: String,
 }
-fn rows<'a>(g: &'a Graph) -> Vec<Row<'a>> {
+fn rows<'a>(g: &'a Graph, caps: &ex::Captures) -> Vec<Row<'a>> {
     let mut rows = Vec::new();
     for s in &g.book.sheets {
         let owner = s.extras.get(OWNER).and_then(Value::as_str);
@@ -20,10 +20,15 @@ fn rows<'a>(g: &'a Graph) -> Vec<Row<'a>> {
         );
         stack.push((&s.root, owner, 0, true, String::new()));
         while let Some((t, p, depth, vis, before)) = stack.pop() {
-            let path = if before.is_empty() {
-                t.title.clone()
+            let label = if crate::ai_guard::topic_allowed(t, Some(caps)) {
+                t.title.as_str()
             } else {
-                format!("{before} › {}", t.title)
+                "[redacted]"
+            };
+            let path = if before.is_empty() {
+                label.to_owned()
+            } else {
+                format!("{before} › {label}")
             };
             for child in t.children.iter().rev() {
                 stack.push((
@@ -181,7 +186,7 @@ fn stats(
 }
 pub(super) fn run(c: &Connection, g: &Graph, a: &GraphExtras, outline: bool) -> Result<Value> {
     let caps = ex::all_captures(c, &g.study.id)?;
-    let rows: Vec<Row<'_>> = rows(g)
+    let rows: Vec<Row<'_>> = rows(g, &caps)
         .into_iter()
         .filter(|r| crate::ai_guard::topic_allowed(r.topic, Some(&caps)))
         .collect();

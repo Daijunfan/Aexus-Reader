@@ -475,3 +475,300 @@ fn audit_remediation_closes_file_exfil_ocr_fallback_and_page_scope_bypasses() {
     );
     assert_eq!(toc_import_denied.status.code(), Some(3));
 }
+
+#[test]
+fn r2_cli_page_scope_and_path_redaction_guards_hold() {
+    let fx = setup_fixture();
+
+    // Seed TOC with allowed page 1 and blocked page 5
+    let toc_payload = r#"[
+        {"title":"Allowed Chapter","page":1,"children":[
+            {"title":"Blocked Subchapter","page":5,"children":[]}
+        ]}
+    ]"#;
+    assert!(run_cli(
+        &fx.db_path,
+        &["doc", "toc-replace", &fx.doc_id, "--one-based", "--items", toc_payload, "--json"],
+        &[],
+        None,
+    )
+    .status
+    .success());
+
+    // Seed bookmarks on page 0 (allowed) and page 4 (blocked)
+    assert!(run_cli(&fx.db_path, &["doc", "bookmark", &fx.doc_id, "--page", "0"], &[], None)
+        .status
+        .success());
+    assert!(run_cli(&fx.db_path, &["doc", "bookmark", &fx.doc_id, "--page", "4"], &[], None)
+        .status
+        .success());
+
+    // Seed mindmap nodes: Allowed Node (page 0), Blocked Ancestor P5 (page 4) with Allowed Child P2 (page 1)
+    let mm_tree = serde_json::json!([
+        {"title": "Allowed Node", "documentId": fx.doc_id, "pageIndex": 0},
+        {
+            "title": "Blocked Ancestor P5",
+            "documentId": fx.doc_id,
+            "pageIndex": 4,
+            "children": [
+                {"title": "Allowed Child P2", "documentId": fx.doc_id, "pageIndex": 1}
+            ]
+        }
+    ])
+    .to_string();
+    let mm_import = run_cli(
+        &fx.db_path,
+        &["mindmap", "import-tree", "--studyset", &fx.study_id, "--items", &mm_tree, "--json"],
+        &[],
+        None,
+    );
+    assert!(mm_import.status.success());
+    let mm_val: Value = serde_json::from_slice(&mm_import.stdout).unwrap();
+    let allowed_node_id = mm_val["rootNodeIDs"][0].as_str().unwrap().to_owned();
+    let blocked_node_id = mm_val["rootNodeIDs"][1].as_str().unwrap().to_owned();
+
+    // Generate flashcards unrestricted (creates cards for both allowed P2 and blocked P5) and rate both
+    let gen_unrestricted = run_cli(
+        &fx.db_path,
+        &["review", "generate-from-study", "--studyset", &fx.study_id, "--json"],
+        &[],
+        None,
+    );
+    assert!(
+        gen_unrestricted.status.success(),
+        "unrestricted generate failed: {}",
+        String::from_utf8_lossy(&gen_unrestricted.stderr)
+    );
+    let cards: Vec<Value> = serde_json::from_slice(&gen_unrestricted.stdout).unwrap();
+    let allowed_card_id = cards
+        .iter()
+        .find(|c| c["pageIndex"] == 1 || c["pageIndex"] == 0)
+        .expect("allowed card")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let blocked_card_id = cards
+        .iter()
+        .find(|c| c["pageIndex"] == 4)
+        .expect("blocked card")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(run_cli(&fx.db_path, &["review", "rate", &allowed_card_id, "good", "--json"], &[], None)
+        .status
+        .success());
+    assert!(run_cli(&fx.db_path, &["review", "rate", &blocked_card_id, "good", "--json"], &[], None)
+        .status
+        .success());
+
+    // Fetch allowed excerpt ID for excerpt merge test
+    let ex_list = run_cli(
+        &fx.db_path,
+        &["excerpt", "list", "--studyset", &fx.study_id, "--json"],
+        &[],
+        None,
+    );
+    let excerpts: Vec<Value> = serde_json::from_slice(&ex_list.stdout).unwrap();
+    let allowed_excerpt_id = excerpts
+        .iter()
+        .find(|e| e["pageIndex"] == 1)
+        .expect("allowed excerpt")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Scoped policy allowing pages 1-2 with all capabilities enabled
+    let scoped_all_caps = AiPermissionPolicy {
+        preset: AiPermissionPreset::Scoped,
+        page_scope: AiPageScope {
+            mode: AiPageScopeMode::AllowOnly,
+            ranges: "1-2".into(),
+            document_id: Some(fx.doc_id.clone()),
+        },
+        capabilities: AiCapabilities::all(),
+    };
+    let policy_json = serde_json::to_string(&scoped_all_caps).unwrap();
+    let envs = [("AEXUS_AI_POLICY", policy_json.as_str())];
+
+    // R2-P0-1: review generate-from-study, remove-card, reset-deck reject blocked-page scope; decks/logs filter
+    let gen_denied = run_cli(
+        &fx.db_path,
+        &["review", "generate-from-study", "--studyset", &fx.study_id, "--json"],
+        &envs,
+        None,
+    );
+    assert_eq!(gen_denied.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&gen_denied.stderr).contains("POLICY_DENIED"));
+
+    let rm_denied = run_cli(
+        &fx.db_path,
+        &["review", "delete", &blocked_card_id, "--json"],
+        &envs,
+        None,
+    );
+    assert_eq!(rm_denied.status.code(), Some(3));
+    assert!(!String::from_utf8_lossy(&rm_denied.stdout).contains("Blocked"));
+
+    let reset_denied = run_cli(
+        &fx.db_path,
+        &["review", "reset-deck", "--studyset", &fx.study_id, "--json"],
+        &envs,
+        None,
+    );
+    assert_eq!(reset_denied.status.code(), Some(3));
+
+    let logs_out = run_cli(
+        &fx.db_path,
+        &["review", "logs", "--studyset", &fx.study_id, "--json"],
+        &envs,
+        None,
+    );
+    assert!(logs_out.status.success());
+    let logs_arr: Vec<Value> = serde_json::from_slice(&logs_out.stdout).unwrap();
+    assert!(logs_arr.iter().all(|l| l["cardID"] != blocked_card_id));
+    assert!(logs_arr.iter().any(|l| l["cardID"] == allowed_card_id));
+
+    let decks_out = run_cli(
+        &fx.db_path,
+        &["review", "decks", "--studyset", &fx.study_id, "--json"],
+        &envs,
+        None,
+    );
+    assert!(decks_out.status.success());
+    let decks_arr: Vec<Value> = serde_json::from_slice(&decks_out.stdout).unwrap();
+    let total_visible: u64 = decks_arr
+        .iter()
+        .map(|d| d["totalCards"].as_u64().unwrap_or(0))
+        .sum();
+    assert!(total_visible < cards.len() as u64);
+
+    // R2-P0-2: mindmap node-merge, node-clone, node-edit, node-focus, node-reparent, delete, rename, excerpt merge --into-node
+    for args in [
+        vec!["mindmap", "node-merge", &allowed_node_id, "--from", &blocked_node_id, "--studyset", &fx.study_id, "--json"],
+        vec!["mindmap", "clone", &blocked_node_id, "--studyset", &fx.study_id, "--json"],
+        vec!["mindmap", "edit", &blocked_node_id, "--title", "Hacked", "--studyset", &fx.study_id, "--json"],
+        vec!["mindmap", "focus", &blocked_node_id, "--studyset", &fx.study_id, "--json"],
+        vec!["mindmap", "reparent", &allowed_node_id, "--parent", &blocked_node_id, "--studyset", &fx.study_id, "--json"],
+        vec!["mindmap", "delete", &blocked_node_id, "--studyset", &fx.study_id, "--json"],
+        vec!["mindmap", "rename", &blocked_node_id, "Hacked", "--studyset", &fx.study_id, "--json"],
+        vec!["excerpt", "merge", &allowed_excerpt_id, "--into-node", &blocked_node_id, "--json"],
+    ] {
+        let res = run_cli(&fx.db_path, &args, &envs, None);
+        assert_eq!(
+            res.status.code(),
+            Some(3),
+            "expected POLICY_DENIED for {args:?}, got stdout={} stderr={}",
+            String::from_utf8_lossy(&res.stdout),
+            String::from_utf8_lossy(&res.stderr)
+        );
+    }
+
+    // R2-P0-3: doc toc-replace --items '[]' rejected when blocked TOC exists; toc-add filters output
+    let toc_wipe = run_cli(
+        &fx.db_path,
+        &["doc", "toc-replace", &fx.doc_id, "--items", "[]", "--json"],
+        &envs,
+        None,
+    );
+    assert_eq!(toc_wipe.status.code(), Some(3));
+
+    let toc_add = run_cli(
+        &fx.db_path,
+        &["doc", "toc-add", &fx.doc_id, "--title", "Allowed Added", "--page", "1", "--json"],
+        &envs,
+        None,
+    );
+    assert!(toc_add.status.success());
+    let toc_add_str = String::from_utf8_lossy(&toc_add.stdout);
+    assert!(toc_add_str.contains("Allowed Added"));
+    assert!(!toc_add_str.contains("Blocked Subchapter"));
+
+    // R2-P0-4: doc bookmark, pin, smart-crop, library trash sanitize document & filter bookmarks
+    let bm_json = run_cli(
+        &fx.db_path,
+        &["doc", "bookmark", &fx.doc_id, "--page", "1", "--json"],
+        &envs,
+        None,
+    );
+    assert!(bm_json.status.success());
+    let bm_val: Value = serde_json::from_slice(&bm_json.stdout).unwrap();
+    assert_eq!(bm_val["filePath"], REDACTED_PATH_MARKER);
+    assert_eq!(bm_val["originalFilePath"], REDACTED_PATH_MARKER);
+    assert!(!bm_val["bookmarks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p == 4));
+
+    let bm_human = run_cli(
+        &fx.db_path,
+        &["doc", "bookmark", &fx.doc_id, "--page", "1"],
+        &envs,
+        None,
+    );
+    assert!(bm_human.status.success());
+    assert!(!String::from_utf8_lossy(&bm_human.stdout).contains('4'));
+
+    let pin_out = run_cli(&fx.db_path, &["doc", "pin", &fx.doc_id, "--json"], &envs, None);
+    assert!(pin_out.status.success());
+    let pin_val: Value = serde_json::from_slice(&pin_out.stdout).unwrap();
+    assert_eq!(pin_val["filePath"], REDACTED_PATH_MARKER);
+    assert_eq!(pin_val["originalFilePath"], REDACTED_PATH_MARKER);
+
+    // R2-P2-1: breadcrumb redacts blocked ancestor title
+    let mm_list = run_cli(
+        &fx.db_path,
+        &["mindmap", "list", "--studyset", &fx.study_id, "--json"],
+        &envs,
+        None,
+    );
+    assert!(mm_list.status.success());
+    let mm_rows: Vec<Value> = serde_json::from_slice(&mm_list.stdout).unwrap();
+    let child_row = mm_rows
+        .iter()
+        .find(|r| r["title"] == "Allowed Child P2")
+        .expect("allowed child row");
+    let crumb = child_row["breadcrumb"].as_str().unwrap();
+    assert!(crumb.contains("[redacted]"), "expected [redacted] in {crumb}");
+    assert!(
+        !crumb.contains("Blocked Ancestor P5"),
+        "blocked ancestor leaked in {crumb}"
+    );
+
+    // R2-P2-1: filename matching gated on should_redact_paths (even under read_only without page restriction)
+    let ro_json = serde_json::to_string(&AiPermissionPolicy::read_only()).unwrap();
+    let ro_envs = [("AEXUS_AI_POLICY", ro_json.as_str())];
+
+    let search_names = run_cli(
+        &fx.db_path,
+        &["search", "--names", "original", "--json"],
+        &ro_envs,
+        None,
+    );
+    assert!(search_names.status.success());
+    let sn_arr: Vec<Value> = serde_json::from_slice(&search_names.stdout).unwrap();
+    assert_eq!(sn_arr.len(), 0);
+
+    let list_search = run_cli(
+        &fx.db_path,
+        &["doc", "list", "--search", "original", "--json"],
+        &ro_envs,
+        None,
+    );
+    assert!(list_search.status.success());
+    let ls_arr: Vec<Value> = serde_json::from_slice(&list_search.stdout).unwrap();
+    assert_eq!(ls_arr.len(), 0);
+
+    // Trash doc and verify library trash sanitizes paths
+    assert!(run_cli(&fx.db_path, &["doc", "delete", &fx.doc_id], &[], None)
+        .status
+        .success());
+    let trash_out = run_cli(&fx.db_path, &["library", "trash", "--json"], &ro_envs, None);
+    assert!(trash_out.status.success());
+    let trash_val: Value = serde_json::from_slice(&trash_out.stdout).unwrap();
+    assert_eq!(trash_val["trashedDocuments"][0]["filePath"], REDACTED_PATH_MARKER);
+    assert_eq!(
+        trash_val["trashedDocuments"][0]["originalFilePath"],
+        REDACTED_PATH_MARKER
+    );
+}

@@ -126,7 +126,7 @@ test('Library reversible Trash skips confirm modal, Escape clears then collapses
   assert.ok(coverBounds.previewBottom <= coverBounds.stageBottom + 0.5, `preview (${coverBounds.previewBottom}) must stay within cover stage (${coverBounds.stageBottom})`);
   assert.ok(coverBounds.previewBottom <= coverBounds.titleTop, `preview (${coverBounds.previewBottom}) must not collide with title (${coverBounds.titleTop})`);
 
-  // 4. Toast positioning at bottom-center (never obscures top tab bar or nav chrome)
+  // 4. Toast positioning at bottom-center above Review rating buttons (never obscures top tabs or bottom ratings)
   const tokensCss = readFileSync(join(import.meta.dirname, '../src/styles/tokens.css'), 'utf8');
-  assert.match(tokensCss, /\.aexus-toast\s*\{[^}]*inset:\s*auto auto 22px 50%/);
+  assert.match(tokensCss, /\.aexus-toast\s*\{[^}]*inset:\s*auto auto 74px 50%/);
 });

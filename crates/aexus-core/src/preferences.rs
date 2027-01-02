@@ -106,6 +106,9 @@ catalog! {
     ("ai.default-engine", "ai.default_engine", "ai", "auto", "Default external AI CLI engine id", Rule::Text(128)),
     ("ai.default-model", "ai.default_model", "ai", "", "Default AI model override", Rule::Text(256)),
     ("ai.custom-engines", "ai.custom_engines", "ai", "[]", "Custom external AI CLI engine profiles (JSON array)", Rule::JsonArray),
+    ("library.sort", "library.sort", "library", "recent", "Library shelf sort field", Rule::Choice(&["recent", "created", "name", "updated", "progress", "size", "pages"])),
+    ("library.sort-asc", "library.sort_asc", "library", "false", "Sort library shelf in ascending order", Rule::Bool),
+    ("library.show-tags", "library.show_tags", "library", "true", "Show document tags on library shelf cards", Rule::Bool),
 }
 
 impl ExcerptInsertionMode {
@@ -360,6 +363,34 @@ impl PreferenceCatalog {
         save(storage, stored)?;
         if key != storage { save(key, value)?; }
         save(&format!("settings.revision.{key}"), &uuid::Uuid::new_v4().to_string())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_sort_and_show_tags_preferences_validate_and_persist() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        for field in ["recent", "created", "name", "updated", "progress", "size", "pages"] {
+            let saved = PreferenceCatalog::set(&db, "library.sort", field)?;
+            assert_eq!(saved, field);
+            assert_eq!(PreferenceCatalog::get(&db, "library.sort")?.as_deref(), Some(field));
+        }
+        assert!(PreferenceCatalog::validate("library.sort", "invalid").is_err());
+
+        assert_eq!(PreferenceCatalog::set(&db, "library.sort-asc", "true")?, "true");
+        assert_eq!(PreferenceCatalog::set(&db, "library.show-tags", "false")?, "false");
+
+        let values = PreferenceCatalog::values(&db)?;
+        assert_eq!(values.get("library.sort").map(String::as_str), Some("pages"));
+        assert_eq!(values.get("library.sort-asc").map(String::as_str), Some("true"));
+        assert_eq!(values.get("library.show-tags").map(String::as_str), Some("false"));
+        assert!(PreferenceCatalog::records(&db)?
+            .iter()
+            .any(|rec| rec["key"] == "library.sort" && rec["value"] == "pages"));
         Ok(())
     }
 }

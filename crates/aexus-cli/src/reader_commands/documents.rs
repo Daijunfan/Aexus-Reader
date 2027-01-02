@@ -244,7 +244,7 @@ fn edit_toc(db: &AexusDatabase, token: &str, edit: TocEdit) -> Result<Vec<TocIte
             ai_guard::check_toc_tree(&doc.id, snap.items())?;
         }
         let result = aexus_core::toc::reset_toc(db, &doc.id, doc.updated_at)?;
-        return Ok(result.items);
+        return Ok(ai_guard::filter_toc_items(&doc.id, result.items));
     }
     let snapshot = aexus_core::toc::capture_toc_snapshot(db, &doc.id)?;
     let doc = snapshot.document();
@@ -314,8 +314,9 @@ fn edit_toc(db: &AexusDatabase, token: &str, edit: TocEdit) -> Result<Vec<TocIte
         }
         TocEdit::Reset => unreachable!(),
     }
+    let doc_id = doc.id.clone();
     let result = aexus_core::toc::replace_toc_items(db, snapshot, items)?;
-    Ok(result.items)
+    Ok(ai_guard::filter_toc_items(&doc_id, result.items))
 }
 
 pub(super) fn toc(db: &AexusDatabase, output: &Output, token: &str, edit: TocEdit) -> Result<()> {
@@ -441,6 +442,9 @@ pub(super) fn toc_replace(
         live_doc.format == DocumentFormat::Pdf && !live_doc.is_trashed,
         "select an available PDF document"
     );
+    if ai_guard::is_page_restricted() {
+        ai_guard::check_toc_tree(&live_doc.id, snapshot.items())?;
+    }
     let toc_items = convert_toc_entries(live_doc, entries, one_based, 0)?;
     let result = aexus_core::toc::replace_toc_items(db, snapshot, toc_items).map_err(|error| {
         if error.downcast_ref::<aexus_core::toc::TocConflict>().is_some() {
@@ -449,12 +453,13 @@ pub(super) fn toc_replace(
             error
         }
     })?;
-    let count = count_toc_items(&result.items);
+    let visible_items = ai_guard::filter_toc_items(&result.document.id, result.items);
+    let count = count_toc_items(&visible_items);
     output.emit(
         &json!({
             "documentID": result.document.id,
             "count": count,
-            "items": result.items,
+            "items": visible_items,
         }),
         || format!("Replaced TOC with {count} entries"),
     )

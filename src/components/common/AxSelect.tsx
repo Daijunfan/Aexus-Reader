@@ -35,6 +35,12 @@ export function isInsideFloatingOverlay(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(FLOATING_OVERLAY_SELECTOR));
 }
 
+export function hasOpenFloatingOverlay(): boolean {
+  return typeof document !== "undefined" && Boolean(
+    document.querySelector('.ax-select-menu,[role="listbox"],.ax-ctx-menu,[role="menu"],.ax-confirm-scrim,.ax-date-menu,[role="alertdialog"]'),
+  );
+}
+
 export function topLayerPortalHost(): HTMLElement {
   const openDialogs = document.querySelectorAll<HTMLElement>("dialog[open]");
   return openDialogs.length ? openDialogs[openDialogs.length - 1] : document.body;

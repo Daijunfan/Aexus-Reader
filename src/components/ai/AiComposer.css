@@ -176,8 +176,28 @@
 }
 
 .ai-engine-select {
-  flex: 0 1 156px;
-  min-width: 96px;
+  flex: 0 1 148px;
+  min-width: 92px;
+}
+
+.ai-custom-cli-btn {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  color: var(--secondary-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 110ms, color 110ms, border-color 110ms;
+}
+
+.ai-custom-cli-btn:hover {
+  background: var(--hover-fill);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--card-border));
+  color: var(--primary-text);
 }
 
 .ai-model-input {

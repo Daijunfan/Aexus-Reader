@@ -3,10 +3,9 @@ import { Check, MessageSquare, Pencil, Plus, Trash2, X } from "lucide-react";
 import { confirmAction } from "../../api/confirmAction";
 import { useAiAgentStore } from "../../store/useAiAgentStore";
 import { useText } from "../../store/i18n";
+import { hasOpenFloatingOverlay, isInsideFloatingOverlay } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import type { AiSession } from "../../types/aiAgent";
-
-const OUTSIDE_EXCLUDE = '.ax-select-menu, [role="listbox"], .ax-ctx-menu, [role="menu"], .ax-confirm-scrim, dialog[open], [role="alertdialog"]';
 
 interface AiSessionPopoverProps {
   onClose: () => void;
@@ -48,14 +47,12 @@ export function AiSessionPopover({ onClose, restoreFocusTo }: AiSessionPopoverPr
       if (!target) return;
       if (panelRef.current?.contains(target)) return;
       if (target.closest("[data-ai-popover-trigger='session']")) return;
-      if (target.closest(OUTSIDE_EXCLUDE)) return;
+      if (isInsideFloatingOverlay(target)) return;
       onCloseRef.current();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || imeRef.current.isImeActive(event)) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest(OUTSIDE_EXCLUDE)) return;
-      if (document.querySelector('dialog[open], [role="alertdialog"]')) return;
+      if (hasOpenFloatingOverlay() || isInsideFloatingOverlay(event.target) || document.querySelector("dialog[open]")) return;
       event.preventDefault();
       event.stopPropagation();
       if (editingIdRef.current) {

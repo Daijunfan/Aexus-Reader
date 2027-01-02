@@ -109,6 +109,22 @@ pub fn now_iso8601_utc() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+pub fn is_default_ai_session_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.is_empty() || trimmed == "新对话" || trimmed.eq_ignore_ascii_case("New Chat")
+}
+
+pub fn derive_auto_session_title(prompt: &str) -> Option<String> {
+    let collapsed = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title: String = collapsed.chars().take(28).collect();
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
 fn validate_scope_kind(kind: &str) -> Result<&str> {
     match kind {
         "global" | "document" | "study" => Ok(kind),
@@ -368,6 +384,37 @@ impl AexusDatabase {
                 params![session_id, native_session_id, now],
             )?;
             Ok(())
+        })
+    }
+
+    pub fn auto_title_ai_session_if_default(
+        &self,
+        session_id: &str,
+        prompt: &str,
+    ) -> Result<Option<String>> {
+        let Some(candidate) = derive_auto_session_title(prompt) else {
+            return Ok(None);
+        };
+        let now = now_iso8601_utc();
+        self.with_transaction(|conn| {
+            let current: Option<String> = conn
+                .query_row(
+                    "SELECT title FROM ai_sessions WHERE id = ?1",
+                    [session_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(current_title) = current else {
+                return Ok(None);
+            };
+            if !is_default_ai_session_title(&current_title) {
+                return Ok(None);
+            }
+            conn.execute(
+                "UPDATE ai_sessions SET title = ?2, updated_at = ?3 WHERE id = ?1",
+                params![session_id, candidate, now],
+            )?;
+            Ok(Some(candidate))
         })
     }
 
@@ -631,6 +678,45 @@ mod tests {
         assert!(
             db.get_ai_session(&session.id).is_err(),
             "corrupt permission_json must fail closed, never escalate to Full"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn auto_title_persists_only_for_default_session_titles() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let default_zh = db.create_ai_session(CreateAiSessionInput::default(), "claude")?;
+        assert_eq!(default_zh.title, "新对话");
+
+        let updated = db.auto_title_ai_session_if_default(
+            &default_zh.id,
+            "  Reply with ONLY\n one word PONG  ",
+        )?;
+        assert_eq!(updated.as_deref(), Some("Reply with ONLY one word PON"));
+        assert_eq!(
+            db.get_ai_session(&default_zh.id)?.unwrap().title,
+            "Reply with ONLY one word PON"
+        );
+
+        let unchanged = db.auto_title_ai_session_if_default(&default_zh.id, "Second prompt")?;
+        assert!(unchanged.is_none());
+        assert_eq!(
+            db.get_ai_session(&default_zh.id)?.unwrap().title,
+            "Reply with ONLY one word PON"
+        );
+
+        let default_en = db.create_ai_session(
+            CreateAiSessionInput {
+                title: Some("New chat".into()),
+                ..Default::default()
+            },
+            "claude",
+        )?;
+        let updated_en = db.auto_title_ai_session_if_default(&default_en.id, "HelloSessionTwo")?;
+        assert_eq!(updated_en.as_deref(), Some("HelloSessionTwo"));
+        assert_eq!(
+            db.get_ai_session(&default_en.id)?.unwrap().title,
+            "HelloSessionTwo"
         );
         Ok(())
     }
