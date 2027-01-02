@@ -348,7 +348,7 @@ export function splitProtectedMathSegments(
 }
 
 export function renderMathHtml(tex: string, displayMode: boolean): string {
-  return katex.renderToString(tex, { displayMode, throwOnError: false, trust: false, errorColor: "var(--katex-error-color, var(--status-danger, #cc0000))" });
+  return katex.renderToString(tex, { displayMode, throwOnError: false, trust: false, errorColor: "var(--katex-error-color, var(--danger-text))" });
 }
 
 export function appendProtectedMathNodes(
@@ -364,7 +364,7 @@ export function appendProtectedMathNodes(
     }
     const math = document.createElement("span");
     math.dataset.readerMathSource = segment.raw;
-    katex.render(segment.tex, math, { displayMode: segment.display, throwOnError: false, trust: false, errorColor: "var(--katex-error-color, var(--status-danger, #cc0000))" });
+    katex.render(segment.tex, math, { displayMode: segment.display, throwOnError: false, trust: false, errorColor: "var(--katex-error-color, var(--danger-text))" });
     to.appendChild(math);
   }
 }

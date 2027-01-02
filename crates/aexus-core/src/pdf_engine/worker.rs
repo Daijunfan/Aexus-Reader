@@ -11,18 +11,86 @@ pub(super) const PREFETCH_LIMIT: usize = 48;
 const MAX_CACHED_DOCS: usize = 3;
 const DOC_IDLE_TTL: Duration = Duration::from_secs(30);
 
+struct CachedEntry<D> {
+    stamp: SourceStamp,
+    doc: D,
+    last_used: Instant,
+}
+
+struct DocumentCache<D> {
+    entries: VecDeque<CachedEntry<D>>,
+}
+
+impl<D> DocumentCache<D> {
+    fn new() -> Self {
+        Self {
+            entries: VecDeque::with_capacity(MAX_CACHED_DOCS),
+        }
+    }
+
+    fn with_document<T>(
+        &mut self,
+        path: &Path,
+        now: Instant,
+        load: impl FnOnce() -> Result<D>,
+        work: impl FnOnce(&D) -> Result<T>,
+    ) -> Result<T> {
+        self.evict_expired(now);
+        let Some(stamp) = SourceStamp::read(path) else {
+            self.evict_path(path);
+            let doc = load()?;
+            return work(&doc);
+        };
+        if let Some(pos) = self.entries.iter().position(|entry| entry.stamp == stamp) {
+            let mut entry = self.entries.remove(pos).expect("valid cached PDF index");
+            entry.last_used = now;
+            self.entries.push_back(entry);
+            return work(&self.entries.back().expect("just pushed PDF").doc);
+        }
+        self.entries.retain(|entry| entry.stamp.path() != stamp.path());
+        while self.entries.len() >= MAX_CACHED_DOCS {
+            self.entries.pop_front();
+        }
+        let doc = load()?;
+        self.entries.push_back(CachedEntry {
+            stamp,
+            doc,
+            last_used: now,
+        });
+        work(&self.entries.back().expect("just cached PDF").doc)
+    }
+
+    fn evict_path(&mut self, path: &Path) {
+        let canonical = path.canonicalize().ok();
+        self.entries.retain(|entry| {
+            entry.stamp.path() != path && canonical.as_deref() != Some(entry.stamp.path())
+        });
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn evict_expired(&mut self, now: Instant) -> Option<Duration> {
+        self.entries
+            .retain(|entry| now.saturating_duration_since(entry.last_used) < DOC_IDLE_TTL);
+        self.entries
+            .iter()
+            .map(|entry| DOC_IDLE_TTL.saturating_sub(now.saturating_duration_since(entry.last_used)))
+            .min()
+    }
+}
+
 pub(super) struct PdfWorker<'a> {
     pdfium: &'a Pdfium,
-    docs: VecDeque<(SourceStamp, PdfDocument<'a>)>,
-    last_doc_use: Option<Instant>,
+    docs: DocumentCache<PdfDocument<'a>>,
 }
 
 impl<'a> PdfWorker<'a> {
     fn new(pdfium: &'a Pdfium) -> Self {
         Self {
             pdfium,
-            docs: VecDeque::with_capacity(MAX_CACHED_DOCS),
-            last_doc_use: None,
+            docs: DocumentCache::new(),
         }
     }
 
@@ -33,45 +101,31 @@ impl<'a> PdfWorker<'a> {
     pub(super) fn with_document<T>(
         &mut self,
         path: &Path,
-        known_stamp: Option<&SourceStamp>,
         work: impl FnOnce(&PdfDocument<'a>) -> Result<T>,
     ) -> Result<T> {
-        let stamp = known_stamp.cloned().or_else(|| SourceStamp::read(path));
-        let Some(stamp) = stamp else {
-            let doc = self
-                .pdfium
-                .load_pdf_from_file(path, None)
-                .map_err(|e| anyhow!("open PDF {}: {e}", path.display()))?;
-            return work(&doc);
-        };
-        if let Some(pos) = self.docs.iter().position(|(cached, _)| *cached == stamp) {
-            let entry = self.docs.remove(pos).expect("valid cached PDF index");
-            self.docs.push_back(entry);
-            self.last_doc_use = Some(Instant::now());
-            return work(&self.docs.back().expect("just pushed PDF").1);
-        }
-        self.docs.retain(|(cached, _)| cached.path() != stamp.path());
-        while self.docs.len() >= MAX_CACHED_DOCS {
-            self.docs.pop_front();
-        }
-        let doc = self
-            .pdfium
-            .load_pdf_from_file(path, None)
-            .map_err(|e| anyhow!("open PDF {}: {e}", path.display()))?;
-        self.docs.push_back((stamp, doc));
-        self.last_doc_use = Some(Instant::now());
-        work(&self.docs.back().expect("just cached PDF").1)
+        let pdfium = self.pdfium;
+        self.docs.with_document(
+            path,
+            Instant::now(),
+            || {
+                pdfium
+                    .load_pdf_from_file(path, None)
+                    .map_err(|e| anyhow!("open PDF {}: {e}", path.display()))
+            },
+            work,
+        )
+    }
+
+    pub(super) fn evict_document(&mut self, path: &Path) {
+        self.docs.evict_path(path);
+    }
+
+    pub(super) fn clear_documents(&mut self) {
+        self.docs.clear();
     }
 
     fn idle_wait(&mut self, now: Instant) -> Option<Duration> {
-        let last = self.last_doc_use?;
-        let idle = now.saturating_duration_since(last);
-        if idle >= DOC_IDLE_TTL {
-            self.docs.clear();
-            self.last_doc_use = None;
-            return None;
-        }
-        Some(DOC_IDLE_TTL.saturating_sub(idle))
+        self.docs.evict_expired(now)
     }
 }
 
@@ -207,6 +261,41 @@ pub(super) fn wake_idle() {
     }
 }
 
+fn running_queue() -> Option<Arc<Queue>> {
+    let worker = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    let queue = worker.value.as_ref()?;
+    if queue.state.lock().unwrap_or_else(|e| e.into_inner()).closed {
+        return None;
+    }
+    Some(Arc::clone(queue))
+}
+
+fn run_if_started(work: impl FnOnce(&mut PdfWorker<'_>) + Send + 'static) {
+    let Some(queue) = running_queue() else { return };
+    let (reply, done) = mpsc::sync_channel(1);
+    let job = Job {
+        foreground: Arc::new(AtomicBool::new(true)),
+        work: Box::new(move |worker| {
+            if let Ok(worker) = worker {
+                work(worker);
+            }
+            let _ = reply.send(());
+        }),
+    };
+    if queue.push(job).is_ok() {
+        let _ = done.recv();
+    }
+}
+
+pub fn evict_document(path: &Path) {
+    let owned = path.to_owned();
+    run_if_started(move |worker| worker.evict_document(&owned));
+}
+
+pub fn clear_documents() {
+    run_if_started(|worker| worker.clear_documents());
+}
+
 pub(super) fn with_pdfium<T: Send + 'static>(work: impl FnOnce(&Pdfium) -> Result<T> + Send + 'static) -> Result<T> {
     with_priority(Arc::new(AtomicBool::new(true)), work)
 }
@@ -272,6 +361,79 @@ mod tests {
         drop(Owner(Arc::clone(&queue)));
         assert!(received.recv().is_err());
         assert!(queue.push(job()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn document_cache_evicts_entries_independently_and_by_path() -> Result<()> {
+        let file_a = tempfile::NamedTempFile::new()?;
+        let file_b = tempfile::NamedTempFile::new()?;
+        let mut cache = DocumentCache::<u32>::new();
+        let t0 = Instant::now();
+        let mut loads = 0u32;
+
+        let val_a = cache.with_document(
+            file_a.path(),
+            t0,
+            || { loads += 1; Ok(loads) },
+            |v| Ok(*v),
+        )?;
+        assert_eq!(val_a, 1);
+
+        let t1 = t0 + Duration::from_secs(20);
+        let val_b = cache.with_document(
+            file_b.path(),
+            t1,
+            || { loads += 1; Ok(loads) },
+            |v| Ok(*v),
+        )?;
+        assert_eq!(val_b, 2);
+
+        // At t0 + 31s, file_a has expired (>30s idle), while file_b is only 11s idle.
+        let t2 = t0 + Duration::from_secs(31);
+        let next_wait = cache.evict_expired(t2);
+        assert!(next_wait.is_some());
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.entries[0].doc, 2);
+
+        // Explicit path eviction removes file_b immediately.
+        cache.evict_path(file_b.path());
+        assert!(cache.entries.is_empty());
+        assert_eq!(cache.evict_expired(t2), None);
+        Ok(())
+    }
+
+    #[test]
+    fn document_cache_reloads_when_file_stamp_changes() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(file.path(), b"v1")?;
+        let mut cache = DocumentCache::<u32>::new();
+        let t0 = Instant::now();
+        let mut loads = 0u32;
+
+        let first = cache.with_document(
+            file.path(),
+            t0,
+            || { loads += 1; Ok(loads) },
+            |v| Ok(*v),
+        )?;
+        let hit = cache.with_document(
+            file.path(),
+            t0 + Duration::from_secs(1),
+            || { loads += 1; Ok(loads) },
+            |v| Ok(*v),
+        )?;
+        assert_eq!((first, hit), (1, 1));
+
+        std::fs::write(file.path(), b"version-2-longer")?;
+        let reloaded = cache.with_document(
+            file.path(),
+            t0 + Duration::from_secs(2),
+            || { loads += 1; Ok(loads) },
+            |v| Ok(*v),
+        )?;
+        assert_eq!(reloaded, 2);
+        assert_eq!(cache.entries.len(), 1);
         Ok(())
     }
 }

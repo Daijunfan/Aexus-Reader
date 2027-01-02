@@ -69,8 +69,9 @@ export function computeReaderProgressFraction(
 ): number {
   if (count <= 1) return 1;
   if (pairedPdf) {
-    const spreadSteps = Math.max(1, Math.ceil(count / 2) - 1);
-    return Math.max(0, Math.min(1, Math.floor(page / 2) / spreadSteps));
+    const spreadCount = Math.ceil(count / 2);
+    if (spreadCount <= 1) return 1;
+    return Math.max(0, Math.min(1, Math.floor(page / 2) / (spreadCount - 1)));
   }
   return Math.max(0, Math.min(1, page / (count - 1)));
 }

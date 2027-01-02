@@ -247,6 +247,7 @@ pub(crate) fn export_document_pdf_with_work(
     execution.check()?;
     summary.byte_size = stage.as_file().metadata()?.len();
     ensure!(summary.byte_size > 0, "PDF writer produced no data");
+    super::evict_document(&out);
     stage
         .persist(&out)
         .with_context(|| format!("publish {}", out.display()))?;

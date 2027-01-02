@@ -93,12 +93,14 @@ export function NotePaper({
   editor,
   onOpen,
   disabled = false,
+  allowPlacement = true,
 }: {
   note: PaperNote;
   widthPt?: number;
   editor?: InlineNoteEditorProps;
   onOpen?: () => void;
   disabled?: boolean;
+  allowPlacement?: boolean;
 }) {
   const t = useText();
   const platform = useAexusStore(s => s.platform);
@@ -168,7 +170,7 @@ export function NotePaper({
     if (!editing || !editor) return;
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (document.querySelector(".ax-confirm-scrim, dialog[open], [aria-modal='true']")) return;
+      if (document.querySelector('.ax-confirm-scrim, dialog[open], [aria-modal="true"], [role="menu"], .ax-select-menu, .ar-reader-pop')) return;
       e.preventDefault();
       e.stopPropagation();
       editor.onClose();
@@ -458,19 +460,21 @@ export function NotePaper({
             </div>
           )}
 
-          <div className="ar-note-segment" role="group" aria-label={t("笔记位置", "Note placement")}>
-            {placementOptions.map(([mode, zh, en]) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={note.displayMode === mode}
-                disabled={isDisabled}
-                onClick={() => editor.onUpdate(n => ({ ...n, displayMode: mode }))}
-              >
-                {t(zh, en)}
-              </button>
-            ))}
-          </div>
+          {allowPlacement && (
+            <div className="ar-note-segment" role="group" aria-label={t("笔记位置", "Note placement")}>
+              {placementOptions.map(([mode, zh, en]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={note.displayMode === mode}
+                  disabled={isDisabled}
+                  onClick={() => editor.onUpdate(n => ({ ...n, displayMode: mode }))}
+                >
+                  {t(zh, en)}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="ar-note-bar-actions">
             {editor.canDelete && editor.onDelete && (

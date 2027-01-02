@@ -333,10 +333,13 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
     if (!writable || !ids.length) return;
     if (kind === "delete") {
       const targetRoots = selectedReaderTocRoots(expected.items, new Set(ids));
-      const countText = targetRoots.length > 1 ? `${targetRoots.length}` : `${ids.length}`;
+      const totalItems = targetRoots.reduce((sum, root) => sum + flattenReaderToc([root.item]).length, 0);
       void confirmAction({
         title: t("删除目录项", "Delete TOC items"),
-        message: t(`确定要删除选中的 ${countText} 个目录项及其子目录吗？`, `Delete ${countText} selected chapter(s) and any sub-chapters?`),
+        message: t(
+          `确定要删除选中的 ${targetRoots.length} 个章节（共 ${totalItems} 项）吗？`,
+          `Delete ${targetRoots.length} selected chapter(s) (${totalItems} items total)?`,
+        ),
         kind: "warning",
         okLabel: t("删除", "Delete"),
         cancelLabel: t("取消", "Cancel"),
@@ -468,9 +471,14 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
         }}><ReaderGlyph kind="mindMapTree" size={11}/>{t("入脑图", "To map")}</button>}
     </footer>
     {editing && <div className="ar-toc-batch" role="group" aria-label={t("目录批量编辑", "Batch chapter editing")}>
-      <button type="button" disabled={!writable || changed || !visible.length} data-control-id="reader.drawer.toc.selectAll" onClick={() => { const next = allVisibleSelected ? new Set<string>() : new Set(visible.map(row => row.item.id)); setSelected(next); setSelectionBase(next.size ? base : null); }}>{allVisibleSelected ? t("取消全选", "Deselect all") : t("全选", "Select all")}</button>
-      <span>{t("已选 ", "Selected ")}{selected.size}</span>
-      <button type="button" disabled={!canBatch || selected.size !== 1} aria-label={t("重命名所选目录项", "Rename selected chapter")} data-control-id="reader.drawer.toc.rename" onClick={() => { const id = [...selected][0]; const row = id ? rowsByID.get(id) : undefined; if (row) rename(row, selectionBase ?? base); }}>{t("重命名", "Rename")}</button>
+      <button type="button" disabled={!writable || changed || !visible.length} data-control-id="reader.drawer.toc.selectAll" onClick={() => {
+        const next = allVisibleSelected
+          ? new Set<string>()
+          : new Set(visible.flatMap(row => flattenReaderToc([row.item]).map(entry => entry.item.id)));
+        setSelected(next); setSelectionBase(next.size ? base : null);
+      }}>{allVisibleSelected ? t("取消全选", "None") : t("全选", "All")}</button>
+      <span>{t("已选 ", "")}{selected.size}</span>
+      <button type="button" disabled={!canBatch || roots.length !== 1} aria-label={t("重命名所选目录项", "Rename selected chapter")} data-control-id="reader.drawer.toc.rename" onClick={() => { const row = roots[0]; if (row) rename(row, selectionBase ?? base); }}>{t("重命名", "Rename")}</button>
       <button type="button" disabled={!canBatch || roots.some(row => row.siblingIndex === 0)} aria-label={t("增加所选目录缩进", "Indent selected chapters")} data-control-id="reader.drawer.toc.indent" onClick={() => apply("indent", [...selected], selectionBase ?? base)}>{t("缩进", "Indent")}</button>
       <button type="button" disabled={!canBatch || roots.some(row => row.depth === 0)} aria-label={t("减少所选目录缩进", "Outdent selected chapters")} data-control-id="reader.drawer.toc.outdent" onClick={() => apply("outdent", [...selected], selectionBase ?? base)}>{t("反缩进", "Outdent")}</button>
       <button type="button" className="ar-toc-delete" disabled={!canBatch} aria-label={t("删除所选目录及子目录", "Delete selected chapters and descendants")} data-control-id="reader.drawer.toc.delete" onClick={() => apply("delete", [...selected], selectionBase ?? base)}><ReaderGlyph kind="trash" size={13}/></button>

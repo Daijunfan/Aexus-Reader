@@ -29,7 +29,7 @@ export function ReaderImmersiveChrome({ documents, document, actions, tool, supp
   const closeMenu = useCallback(() => setMenu(null), []);
   const topBar = useRef<HTMLDivElement>(null), topHover = useRef(false), topTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dock = useRef<HTMLDivElement>(null), hover = useRef(false), timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const guarded = useRef(false); guarded.current = !!menu || appearanceOpen || actions.navigatorOpen || actions.findOpen || actions.penOpen;
+  const guarded = useRef(false); guarded.current = !!menu || appearanceOpen || actions.navigatorOpen || actions.findOpen || actions.penOpen || Boolean(actions.jumpOpen);
   const stop = () => {if (timer.current) clearTimeout(timer.current); timer.current = undefined;};
   const stopTop = () => {if (topTimer.current) clearTimeout(topTimer.current); topTimer.current = undefined;};
   const schedule = useRef(() => {});
@@ -50,8 +50,8 @@ export function ReaderImmersiveChrome({ documents, document, actions, tool, supp
     if (!autoHideTop) { stopTop(); setTopVisible(true); return; }
     if (guarded.current) { stopTop(); setTopVisible(true); }
     else if (!topHover.current && !topBar.current?.contains(window.document.activeElement)) setTopVisible(false);
-  }, [autoHideTop, menu, appearanceOpen, actions.navigatorOpen, actions.findOpen, actions.penOpen]);
-  useEffect(() => {if (guarded.current) {stop(); setVisible(true);} else schedule.current();}, [menu, appearanceOpen, actions.navigatorOpen, actions.findOpen, actions.penOpen, store.headlessHost]);
+  }, [autoHideTop, menu, appearanceOpen, actions.navigatorOpen, actions.findOpen, actions.penOpen, actions.jumpOpen]);
+  useEffect(() => {if (guarded.current) {stop(); setVisible(true);} else schedule.current();}, [menu, appearanceOpen, actions.navigatorOpen, actions.findOpen, actions.penOpen, actions.jumpOpen, store.headlessHost]);
   useEffect(() => {
     const move = (event: PointerEvent) => {
       const near = event.clientY >= window.innerHeight - 72;
@@ -117,7 +117,7 @@ export function ReaderImmersiveChrome({ documents, document, actions, tool, supp
         ...documents.map(doc => ({title:doc.title,checked:doc.id===document.id,run:()=>onOpen(doc.id)})),
         ...finderLabels.map(([zh,en,index],i) => ({title:t(zh,en),separatorBefore:i===0&&documents.length>0,run:()=>actions.selectNavigatorTab(index)}))
       ])}><FileText size={19}/><ChevronDown size={8}/></button>{divider}
-      {actions.pageIndicator && <><span className="reader-immersive-page-pill" data-control-id="document.immersive.pageIndicator" aria-live="polite">{actions.pageIndicator}</span>{divider}</>}
+      {actions.pageIndicator && <><button type="button" className="reader-immersive-page-pill ar-menu-trigger" data-control-id="document.immersive.pageIndicator" aria-label={t("页码或百分比跳转", "Go to page or percentage")} title={t("点击跳转页码", "Click to jump to page")} aria-expanded={Boolean(actions.jumpOpen)} aria-live="polite" onClick={actions.openPageJump}>{actions.pageIndicator}</button>{divider}</>}
       {button(t("加入学习集", "Add to study set"), "document.immersive.studySet", <Network size={20}/>, onAttach)}{divider}
       <AiSidebarToggleButton compact />{divider}
       <button type="button" disabled={document.format === "media"} aria-label={t("文档内查找", "Find in document")} title={t("文档内查找", "Find in document")} data-control-id="document.immersive.search" onClick={actions.openFind}

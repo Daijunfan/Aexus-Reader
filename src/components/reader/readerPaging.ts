@@ -313,7 +313,7 @@ export function useReadingProgress(port: Port, input: PagingStepInput, outline?:
       const top = continuous ? host.getBoundingClientRect().top - continuous.getBoundingClientRect().top : host.scrollTop;
       const max = continuous ? Math.max(0, continuous.getBoundingClientRect().height - host.clientHeight) : view.maximum;
       const local = continuous ? (max > 1 ? Math.max(0,Math.min(1,top/max)) : 0) : view.fraction;
-      const quantizedLocal = Math.round(local * 1000) / 1000;
+      const quantizedLocal = Math.round(local * 200) / 200;
       const index = continuous ? Math.min(Math.floor(max/view.stride), Math.max(0,Math.floor(top/view.stride))) : view.index;
       const pages = continuous ? Math.ceil(max/view.stride)+1 : view.pages;
       const previous = continuous ? top > 1 : view.step > 0;
@@ -321,6 +321,7 @@ export function useReadingProgress(port: Port, input: PagingStepInput, outline?:
       setPosition(old => old.local===quantizedLocal && old.pages===pages && old.index===index && old.previous===previous && old.next===next
         ? old : {local:quantizedLocal,pages,index,previous,next});
     }
+    const SCROLL_THROTTLE_MS = 96;
     let raf = 0;
     let fallbackTimer = 0;
     let lastMeasured = 0;
@@ -331,12 +332,18 @@ export function useReadingProgress(port: Port, input: PagingStepInput, outline?:
       measure(event);
     };
     const onScroll = (event: Event) => {
-      if (document.hidden || performance.now() - lastMeasured >= 16) {
+      const now = performance.now();
+      if (document.hidden) {
         flushMeasure(event);
         return;
       }
-      if (!raf) raf = requestAnimationFrame(() => flushMeasure(event));
-      if (!fallbackTimer) fallbackTimer = window.setTimeout(() => flushMeasure(event), 32);
+      const elapsed = now - lastMeasured;
+      if (elapsed >= SCROLL_THROTTLE_MS) {
+        if (!raf) raf = requestAnimationFrame(() => flushMeasure(event));
+      }
+      if (!fallbackTimer) {
+        fallbackTimer = window.setTimeout(() => flushMeasure(event), Math.max(32, SCROLL_THROTTLE_MS - elapsed + 16));
+      }
     };
     measure();
     size.observe(host);

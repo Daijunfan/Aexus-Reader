@@ -172,7 +172,7 @@ export const ReaderSheet = memo(function ReaderSheet({continuous,activePage,onEx
   const ratio=metrics?metrics.h/metrics.w:1.4142;
   const geometryRequest=useRef<{key:string;result:Promise<Omit<SheetMetrics,"key">>;reported:boolean}|null>(null);
   function measured(aspect:number,w:number,h:number,matrix?:readonly number[]){
-    props.onRatio?.(aspect,w,h,matrix);
+    props.onRatio?.(aspect,w,h,matrix,props.index);
     if(props.doc.format==="pdf")pdfGeometryCache.set(sourceKey,{w,h,matrix});
     setMetrics(prev=>prev?.key===cropKey && prev.w===w && prev.h===h && prev.matrix?.join(",")===matrix?.join(",")?prev:{key:cropKey,w,h,matrix});
   }

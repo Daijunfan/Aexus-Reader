@@ -96,6 +96,7 @@ export function createOfflineReaderTranslator(signal: AbortSignal) {
   const backing = new ReaderTranslationBacking(workerUrl, signal);
   let rejectWorker!: (reason: unknown) => void;
   const workerFailure = new Promise<never>((_, reject) => { rejectWorker = reject; });
+  void workerFailure.catch(() => undefined);
   const abort = () => rejectWorker(signal.reason);
   backing.onerror = rejectWorker;
   const translator = new BatchTranslator({ workers: 1, onerror: rejectWorker }, backing);
@@ -110,6 +111,9 @@ export function createOfflineReaderTranslator(signal: AbortSignal) {
         signal.removeEventListener("abort", abort);
       }
     },
-    close: () => { void translator.delete().catch(() => undefined); },
+    close: () => {
+      backing.onerror = () => undefined;
+      void translator.delete().catch(() => undefined);
+    },
   };
 }

@@ -44,6 +44,10 @@ interface Options {
 interface ZoomState { owner: object; multiplier: number; target: number | null }
 interface Controller { owner: object; apply: (value: number) => void; sync: () => void; cancelWheel: () => void }
 const SAME_SCALE = .0005;
+const sessionZoomByDocument = new Map<string, number | null>();
+useAexusStore.subscribe((state, previous) => {
+  if (state.dbPath !== previous.dbPath) sessionZoomByDocument.clear();
+});
 
 // One real preference write at a time, including manual zoom and a reader that just left.
 // A late write can reach storage even if its owner left. The next settled value must then be sent.
@@ -75,8 +79,16 @@ function publishZoom(scale: number, valid: () => boolean, manual?: (scale: numbe
 export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: requestedPrimary, port, page, paperWidth, allowWheel }: Options) {
   const settings = useAexusStore(state => state.settings), dbPath = useAexusStore(state => state.dbPath), route = useAexusStore(state => state.route);
   const primary = requestedPrimary && (route.kind === "document" ? route.documentId === doc.id : route.kind === "study" && route.studySetId === studySetID);
+  const docSessionKey = `${dbPath}|${doc.id}`;
   const preference = readerZoomPreference(settings), owner = useMemo(() => ({}), [scopeKey, dbPath, route, requestedPrimary]);
-  const initial = (): ZoomState => ({ owner, multiplier: doc.format === "pdf" ? 1 : preference, target: doc.format === "pdf" ? null : preference });
+  const initialTarget = (): number | null => {
+    if (sessionZoomByDocument.has(docSessionKey)) return sessionZoomByDocument.get(docSessionKey) ?? null;
+    return doc.format === "pdf" ? null : preference;
+  };
+  const initial = (): ZoomState => {
+    const saved = initialTarget();
+    return { owner, multiplier: doc.format === "pdf" ? 1 : (saved ?? preference), target: saved };
+  };
   const [state, setState] = useState<ZoomState>(initial), value = state.owner === owner ? state : initial();
   const current = useRef({ owner, doc, primary, page, paperWidth, zoom: value.multiplier, preference, allowWheel });
   const controller = useRef<Controller | null>(null);
@@ -88,7 +100,7 @@ export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: re
     const host = port.current;
     if (!host) return;
     let wheel: ReturnType<typeof installReaderWheelZoom> | undefined;
-    let live = true, frame = 0, target = doc.format === "pdf" ? null : preference, lastPreference = preference;
+    let live = true, frame = 0, target = initialTarget(), lastPreference = preference;
     setState(previous => previous.owner === owner ? previous : initial());
     const valid = () => live && current.current.owner === owner && host.isConnected && port.current === host
       && useAexusStore.getState().dbPath === dbPath && useAexusStore.getState().route === route;
@@ -111,7 +123,7 @@ export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: re
       const latest = current.current;
       if (latest.preference !== lastPreference) {
         lastPreference = latest.preference;
-        if (latest.primary) { wheel?.cancel(); target = latest.preference; }
+        if (latest.primary) { wheel?.cancel(); target = latest.preference; sessionZoomByDocument.set(docSessionKey, latest.preference); }
       }
       if (!wheel?.active()) align();
     }
@@ -119,7 +131,7 @@ export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: re
       if (!live || frame) return;
       frame = requestAnimationFrame(() => { frame = 0; sync(); });
     }
-    const owned: Controller = { owner, sync, cancelWheel: () => wheel?.cancel(), apply: requested => { target = requested; align(); } };
+    const owned: Controller = { owner, sync, cancelWheel: () => wheel?.cancel(), apply: requested => { target = requested; sessionZoomByDocument.set(docSessionKey, requested); align(); } };
     if (doc.format !== "media") wheel = installReaderWheelZoom(host, {
       mode: doc.format === "pdf" || doc.format === "image" ? "raster" : "reflow",
       primary: requestedPrimary,
@@ -131,6 +143,7 @@ export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: re
       apply: (scale,fit) => {
         if (!fit) return owned.apply(scale);
         target = null;
+        sessionZoomByDocument.set(docSessionKey, null);
         setState({owner,multiplier:1,target:null});
       },
       publish: async (scale, owns) => {

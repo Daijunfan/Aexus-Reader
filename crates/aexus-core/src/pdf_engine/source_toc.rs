@@ -1,9 +1,9 @@
 //! Source extraction caches stamped derived trees; fallbacks read the current file.
 
-use super::{outline, pdfium_available, render_cache::SourceStamp, text_lines, toc_cache, with_pdfium};
+use super::{outline, pdfium_available, render_cache::SourceStamp, text_lines, toc_cache, worker};
 use crate::models::TocItem;
 use crate::toc::heuristic::{source_lines, PdfHeadings, MAX_SCAN_LINES, MAX_SCAN_PAGES};
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result};
 use pdfium_render::prelude::{PdfPage, PdfPageText};
 use std::path::Path;
 
@@ -31,47 +31,47 @@ fn check_source(path: &Path, stamp: Option<&SourceStamp>) -> Result<()> {
 
 fn probe(path: &Path, include_heuristic: bool) -> Result<Probe> {
     let path = path.to_owned();
-    with_pdfium(move |engine| {
+    worker::with_worker(move |pdf_worker| {
         let stamp = SourceStamp::read(&path);
         if include_heuristic {
             if let Some(items) = toc_cache::get(stamp.as_ref()) {
                 return Ok(Probe::Ready(items));
             }
         }
-        let document = engine.load_pdf_from_file(&path, None)
-            .map_err(|error| anyhow!("open PDF {}: {error}", path.display()))?;
-        let native = outline::pdfium_outline(&document)?;
-        if !include_heuristic || !native.is_empty() {
-            check_source(&path, stamp.as_ref())?;
-            if include_heuristic {
-                toc_cache::remember(&path, stamp, &native)?;
+        pdf_worker.with_document(&path, |document| {
+            let native = outline::pdfium_outline(document)?;
+            if !include_heuristic || !native.is_empty() {
+                check_source(&path, stamp.as_ref())?;
+                if include_heuristic {
+                    toc_cache::remember(&path, stamp, &native)?;
+                }
+                return Ok(Probe::Ready(native));
             }
-            return Ok(Probe::Ready(native));
-        }
-        check_source(&path, stamp.as_ref())?;
-        Ok(Probe::Scan { count: document.pages().len(), stamp })
+            check_source(&path, stamp.as_ref())?;
+            Ok(Probe::Scan { count: document.pages().len(), stamp })
+        })
     })
 }
 
 fn read_batch(path: &Path, stamp: Option<SourceStamp>, start: u16, end: u16) -> Result<Batch> {
     let path = path.to_owned();
-    with_pdfium(move |engine| {
+    worker::with_worker(move |pdf_worker| {
         check_source(&path, stamp.as_ref())?;
         // Another queued outline/import request may already have finished.
         if let Some(items) = toc_cache::get(stamp.as_ref()) {
             return Ok(Batch::Ready(items));
         }
-        let document = engine.load_pdf_from_file(&path, None)
-            .map_err(|error| anyhow!("open PDF {}: {error}", path.display()))?;
-        let mut pages = Vec::with_capacity(usize::from(end - start));
-        for index in start..end {
-            let Ok(page) = document.pages().get(index) else { continue };
-            let Ok(text) = page.text() else { continue };
-            let raw = text.all();
-            pages.push((i32::from(index), heading_lines(&page, &text, &raw)));
-        }
-        check_source(&path, stamp.as_ref())?;
-        Ok(Batch::Lines(pages))
+        pdf_worker.with_document(&path, |document| {
+            let mut pages = Vec::with_capacity(usize::from(end - start));
+            for index in start..end {
+                let Ok(page) = document.pages().get(index) else { continue };
+                let Ok(text) = page.text() else { continue };
+                let raw = text.all();
+                pages.push((i32::from(index), heading_lines(&page, &text, &raw)));
+            }
+            check_source(&path, stamp.as_ref())?;
+            Ok(Batch::Lines(pages))
+        })
     })
 }
 

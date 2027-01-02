@@ -64,6 +64,51 @@ export function markdownHeadings(port: HTMLElement | null) {
   return Array.from(port?.querySelectorAll<HTMLElement>(".ar-reader-article :is(h1,h2,h3,h4,h5,h6)") ?? []);
 }
 
+export function markdownHeadingText(heading: Element): string {
+  let out = "";
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      out += node.textContent ?? "";
+      return;
+    }
+    if (!(node instanceof Element)) return;
+    const mathSource = node.getAttribute("data-reader-math-source");
+    if (mathSource !== null) {
+      out += mathSource;
+      return;
+    }
+    if (node.classList.contains("katex-html")) return;
+    node.childNodes.forEach(walk);
+  };
+  heading.childNodes.forEach(walk);
+  return out;
+}
+
+export interface MarkdownHeadingJumpTarget {
+  headingId?: string;
+  anchor?: string;
+  title?: string;
+}
+
+export function resolveMarkdownHeadingDestination(items: TocItem[], target: MarkdownHeadingJumpTarget): TocItem | string | null {
+  const rows = flattenReaderToc(items);
+  if (target.headingId) {
+    const byId = rows.find(row => row.item.id === target.headingId);
+    if (byId) return byId.item;
+  }
+  if (target.anchor) {
+    const normalized = target.anchor.replace(/^#/, "");
+    const byAnchor = rows.find(row => row.item.anchor?.replace(/^#/, "") === normalized);
+    if (byAnchor) return byAnchor.item;
+    return normalized;
+  }
+  if (target.title) {
+    const byTitle = rows.find(row => row.item.title.trim() === target.title!.trim());
+    if (byTitle) return byTitle.item;
+  }
+  return null;
+}
+
 export function jumpToMarkdownHeading(port:HTMLElement|null,items:TocItem[],destination:TocItem|string,beforeJump:()=>void) {
   const rows=flattenReaderToc(items);
   const headings=markdownHeadings(port);
@@ -72,7 +117,7 @@ export function jumpToMarkdownHeading(port:HTMLElement|null,items:TocItem[],dest
     target=port?.querySelector<HTMLElement>(".ar-reader-article #"+CSS.escape("reader-anchor-"+destination));
   }else{
     const index=rows.findIndex(row=>row.item.id===destination.id);
-    const matches=(h:HTMLElement)=>h.textContent?.trim()===destination.title;
+    const matches=(h:HTMLElement)=>markdownHeadingText(h).trim()===destination.title || h.textContent?.trim()===destination.title;
     target=headings[index];
     if(!target||!matches(target))target=headings.find(matches)??target;
   }

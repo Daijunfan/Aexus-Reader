@@ -41,6 +41,7 @@ export function useEpubColumns(ref:RefObject<HTMLDivElement|null>,enabled:boolea
     let alive=true;
     function measure(){
       if(!alive||!surface||!port||!article)return;
+      if(port.dataset.readerWheelZoom)return;
       const bounds=port.getBoundingClientRect(),width=bounds.width,height=bounds.height;
       if(width<=0||height<=0)return;
       surface.style.setProperty("--epub-port-width",width+"px");
@@ -68,24 +69,23 @@ export function useEpubColumns(ref:RefObject<HTMLDivElement|null>,enabled:boolea
       surface.style.setProperty("--epub-text-top",(verticalMargin+vertical+topMargin)+"px");
       if(article.querySelector("img"))scaleArticleImages(article,Number(style.getPropertyValue("--ar-zoom"))||1);
       const tables=Array.from(article.querySelectorAll("table"));
-      for(const table of tables)table.style.removeProperty("--epub-table-fit");
-      const previewing=Boolean(port.dataset.readerWheelZoom);
-      const widths=tables.map(table=>{
-        const prevWidth=table.style.width;
-        const prevMaxWidth=table.style.maxWidth;
+      const savedTables=tables.map(table=>({table,width:table.style.width,maxWidth:table.style.maxWidth}));
+      for(const {table} of savedTables){
+        table.style.removeProperty("--epub-table-fit");
         table.style.width="max-content";
         table.style.maxWidth="none";
+      }
+      const widths=savedTables.map(({table})=>{
         let maxRow=Math.max(table.scrollWidth,table.offsetWidth);
         for(const row of Array.from(table.rows)){
           const rw=Math.max(row.scrollWidth,row.offsetWidth);
           if(rw>maxRow)maxRow=rw;
         }
-        table.style.width=prevWidth;
-        table.style.maxWidth=prevMaxWidth;
-        if(previewing)return maxRow||Math.max(table.scrollWidth,table.offsetWidth);
         return maxRow;
       });
-      tables.forEach((table,i)=>{
+      savedTables.forEach(({table,width:prevWidth,maxWidth:prevMaxWidth},i)=>{
+        table.style.width=prevWidth;
+        table.style.maxWidth=prevMaxWidth;
         const measured=widths[i];
         if(measured>column+.5 && column>0){
           const fit=Math.min(1,column/measured);
@@ -150,6 +150,7 @@ export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabl
       const safeTop = portRect.top + 20;
       const safeBottom = portRect.bottom - 14;
       const scrolled = port.scrollTop > 2;
+      const atBottom = port.scrollHeight - port.clientHeight - port.scrollTop <= 2;
       let straddleTop: number | null = null;
       let topStraddleBottom: number | null = null;
       const range = document.createRange();
@@ -160,17 +161,21 @@ export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabl
           }
         }
       }
-      for (const r of collectBoundaryRects(article, portRect.bottom - maxMask - 4, portRect.bottom + 4, range)) {
-        if (r.bottom > safeBottom && r.top < portRect.bottom && r.top > portRect.bottom - maxMask - 4) {
-          straddleTop = straddleTop === null ? r.top : Math.min(straddleTop, r.top);
+      if (!atBottom) {
+        for (const r of collectBoundaryRects(article, portRect.bottom - maxMask - 4, portRect.bottom + 4, range)) {
+          if (r.bottom > safeBottom && r.top < portRect.bottom && r.top > portRect.bottom - maxMask - 4) {
+            straddleTop = straddleTop === null ? r.top : Math.min(straddleTop, r.top);
+          }
         }
       }
       const topMask = scrolled
         ? (topStraddleBottom !== null ? Math.max(20, Math.min(maxMask, Math.ceil(topStraddleBottom - portRect.top) + 3)) : 20)
         : 0;
-      const mask = straddleTop !== null
-        ? Math.max(14, Math.min(maxMask, Math.ceil(portRect.bottom - straddleTop) + 3))
-        : 14;
+      const mask = atBottom
+        ? 0
+        : straddleTop !== null
+          ? Math.max(14, Math.min(maxMask, Math.ceil(portRect.bottom - straddleTop) + 3))
+          : 14;
       port.style.setProperty("--epub-single-top-mask", topMask + "px");
       port.style.setProperty("--epub-single-bottom-mask", mask + "px");
       port.dataset.epubSingleTopMask = String(topMask);
