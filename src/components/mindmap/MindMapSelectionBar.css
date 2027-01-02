@@ -1,6 +1,6 @@
 .mm-sel-bar {
   position: absolute;
-  left: 50%;
+  left: calc((100% - var(--mm-sel-right-inset, 0px)) / 2);
   bottom: 62px;
   transform: translateX(-50%);
   z-index: 40;
@@ -11,7 +11,7 @@
   row-gap: 4px;
   column-gap: 4px;
   width: max-content;
-  max-width: calc(100% - 16px);
+  max-width: calc(100% - var(--mm-sel-right-inset, 0px) - 16px);
   min-height: 36px;
   height: auto;
   padding: 4px 8px;
@@ -25,6 +25,11 @@
   font-size: 12px;
   -webkit-user-select: none;
   user-select: none;
+}
+
+.mm-sel-bar[data-anchor="top"] {
+  top: 10px;
+  bottom: auto;
 }
 
 .mm-sel-count {
@@ -120,6 +125,11 @@
   border-radius: 10px;
   box-shadow: var(--shadow-popover, 0 6px 20px rgb(0 0 0 / 16%));
   z-index: 42;
+}
+
+.mm-sel-bar[data-anchor="top"] .mm-sel-popover {
+  top: calc(100% + 8px);
+  bottom: auto;
 }
 
 .mm-sel-palette-grid {

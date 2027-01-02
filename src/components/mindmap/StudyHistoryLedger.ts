@@ -87,9 +87,10 @@ export class StudyHistoryLedger {
     };
   }
 
-  planSave(intent: HistoryIntent): SavePlan {
-    const top = this.future.length ? undefined : this.past.at(-1);
-    const previous = canJoin(top, intent) ? top : undefined;
+  planSave(intent: HistoryIntent, options?: { allowCoalesce?: boolean }): SavePlan {
+    const allowCoalesce = options?.allowCoalesce !== false;
+    const top = allowCoalesce && !this.future.length ? this.past.at(-1) : undefined;
+    const previous = top && canJoin(top, intent) ? top : undefined;
     // A group ID is local to this scope. Only Core supplies history tokens.
     const plan = {
       historyGroupId: previous?.historyGroupId ?? String(this.nextGroup++),

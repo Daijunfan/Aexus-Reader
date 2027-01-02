@@ -1,11 +1,11 @@
 .mm-rev-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: var(--z-popover, 1400);
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.24);
+  background: var(--modal-scrim, rgb(0 0 0 / 24%));
 }
 .mm-rev-backdrop.mm-rev-anchored { background: transparent; }
 .mm-rev-popover {
@@ -23,6 +23,20 @@
   overflow: hidden;
   font-size: 12px;
   line-height: 1.4;
+}
+dialog.mm-rev-dialog {
+  margin: auto;
+  padding: 0;
+}
+dialog.mm-rev-dialog::backdrop {
+  background: var(--modal-scrim, rgb(0 0 0 / 24%));
+}
+.mm-rev-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc(100vh - 26px);
+  width: 100%;
 }
 .mm-rev-backdrop.mm-rev-anchored .mm-rev-popover { position: fixed; }
 .mm-rev-popover *, .mm-rev-popover *::before, .mm-rev-popover *::after { box-sizing: border-box; }
@@ -124,7 +138,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .mm-rev-new-deck { display: flex; align-items: center; gap: 6px; }
 .mm-rev-new-deck input {

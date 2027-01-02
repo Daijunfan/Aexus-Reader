@@ -148,14 +148,17 @@ export function TocToMindMapDialog({
       : null),
     [activeSheet, hasNonRootSelected, selectedTopic],
   );
-  const [targetRoot, setTargetRoot] = useState<"selected" | "sheetRoot">(() => {
-    if (!hasNonRootSelected) return "sheetRoot";
-    const extraDoc = selectedFullTopic?.extras.aexusDocumentID;
-    if (typeof extraDoc === "string" && doc && extraDoc.toLowerCase() !== doc.id.toLowerCase()) {
+  const defaultTargetRootFor = (targetDoc: AexusDocument | null, nonRoot: boolean, fullTopic: typeof selectedFullTopic): "selected" | "sheetRoot" => {
+    if (!nonRoot) return "sheetRoot";
+    const extraDoc = fullTopic?.extras.aexusDocumentID;
+    if (typeof extraDoc === "string" && targetDoc && extraDoc.toLowerCase() !== targetDoc.id.toLowerCase()) {
       return "sheetRoot";
     }
     return "selected";
-  });
+  };
+  const [targetRoot, setTargetRoot] = useState<"selected" | "sheetRoot">(
+    () => defaultTargetRootFor(doc, hasNonRootSelected, selectedFullTopic),
+  );
   const sheetHasContent = Boolean(activeSheet && (activeSheet.root.children.length > 0 || activeSheet.floating.length > 0));
   const [wrapWithBookTitle, setWrapWithBookTitle] = useState<boolean>(() => {
     if (!doc) return false;
@@ -176,6 +179,8 @@ export function TocToMindMapDialog({
     eligibleCount: eligibleDocs.length,
     sheetHasContent,
     studyTitle,
+    hasNonRootSelected,
+    selectedFullTopic,
   });
   loadContextRef.current = {
     doc,
@@ -183,11 +188,16 @@ export function TocToMindMapDialog({
     eligibleCount: eligibleDocs.length,
     sheetHasContent,
     studyTitle,
+    hasNonRootSelected,
+    selectedFullTopic,
   };
 
   // Load effective TOC strictly when the chosen document ID changes so background activeSheet updates never reset selections.
   useEffect(() => {
-    const currentDoc = loadContextRef.current.doc;
+    const ctx = loadContextRef.current;
+    const currentDoc = ctx.doc;
+    setQuery("");
+    setTargetRoot(defaultTargetRootFor(currentDoc, ctx.hasNonRootSelected, ctx.selectedFullTopic));
     if (!currentDoc) {
       setRawTree([]);
       return;
@@ -315,12 +325,22 @@ export function TocToMindMapDialog({
     });
   };
 
+  const targetSelectionPool = () => {
+    if (!trimmedQuery) return flatNodes;
+    const ids = new Set<string>();
+    for (const node of visibleNodes) {
+      ids.add(node.item.id);
+      for (const childId of node.descendantIds) ids.add(childId);
+    }
+    return flatNodes.filter(n => ids.has(n.item.id));
+  };
+
   const selectAllVisible = () => {
-    setSelected(new Set(visibleNodes.map(n => n.item.id)));
+    setSelected(new Set(targetSelectionPool().map(n => n.item.id)));
   };
 
   const selectOnlyFresh = () => {
-    setSelected(new Set(visibleNodes.filter(n => !n.alreadyImported).map(n => n.item.id)));
+    setSelected(new Set(targetSelectionPool().filter(n => !n.alreadyImported).map(n => n.item.id)));
   };
 
   const clearSelection = () => {
@@ -424,13 +444,13 @@ export function TocToMindMapDialog({
   };
   const emptyTocHint = doc?.format === "markdown"
     ? t(
-        "当前 Markdown 文档暂无标题层级；添加 # / ## 标题或在阅读器「目录」侧栏补充章节后，即可一键生成脑图框架。",
-        "This Markdown document has no headings yet. Add # / ## headings or chapters in the Contents drawer to generate a mind map.",
+        "当前 Markdown 文档暂无标题层级；请在原文档中添加 # / ## 等 Markdown 标题，保存后重新打开即可一键生成脑图框架。",
+        "This Markdown document has no headings yet. Add # / ## headings to the document, save, and reopen to generate a mind map.",
       )
     : doc?.format === "epub"
       ? t(
-          "当前 EPUB 文档未包含可用目录；你可以先在阅读器「目录」侧栏添加章节，再一键生成脑图框架。",
-          "This EPUB has no embedded table of contents. Add chapters in the Contents drawer, then generate your mind map.",
+          "当前 EPUB 电子书未包含内置目录（NCX/NAV），暂不支持自动提取章节框架；你可以直接在阅读中划词摘录构建脑图。",
+          "This EPUB has no embedded table of contents (NCX/NAV). You can still build your mind map with text excerpts while reading.",
         )
       : t(
           "部分扫描版 PDF 未自带书签目录；你可以先在阅读器「目录」侧栏快速添加几个大章，再一键生成脑图框架。",
@@ -516,7 +536,7 @@ export function TocToMindMapDialog({
             <ReaderGlyph kind="contents" size={28} />
             <strong>{t("当前文档暂无内置目录", "No table of contents found")}</strong>
             <p>{emptyTocHint}</p>
-            {doc && onOpenManualToc && (
+            {doc?.format === "pdf" && onOpenManualToc && (
               <button
                 type="button"
                 className="toc-map-secondary-btn"
@@ -597,9 +617,6 @@ export function TocToMindMapDialog({
                       if ((e.target as Element).closest("input,label,button")) return;
                       toggleCollapseNode(node.item.id);
                     }}
-                    onDoubleClick={() => {
-                      if (hasKids && !trimmedQuery) toggleCollapseNode(node.item.id);
-                    }}
                   >
                     {hasKids && !trimmedQuery ? (
                       <button
@@ -614,9 +631,14 @@ export function TocToMindMapDialog({
                     ) : (
                       <span className="toc-map-chevron-spacer" />
                     )}
-                    <label className="toc-map-check-label">
+                    <label
+                      className="toc-map-check-hit"
+                      onClick={e => e.stopPropagation()}
+                      onDoubleClick={e => e.stopPropagation()}
+                    >
                       <input
                         type="checkbox"
+                        aria-label={node.item.title}
                         checked={isChecked}
                         ref={el => {
                           if (el) el.indeterminate = indeterminate;
@@ -624,10 +646,10 @@ export function TocToMindMapDialog({
                         disabled={submitting}
                         onChange={() => toggleNode(node.item.id)}
                       />
-                      <span className="toc-map-row-title" title={node.item.title}>
-                        {node.item.title}
-                      </span>
                     </label>
+                    <span className="toc-map-row-title" title={node.item.title}>
+                      {node.item.title}
+                    </span>
                     {node.alreadyImported && (
                       <span className="toc-map-badge">{t("已在脑图", "In map")}</span>
                     )}

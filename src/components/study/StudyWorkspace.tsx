@@ -19,7 +19,9 @@ import { useText } from "../../store/i18n";
 import { finishPresentation } from "../../store/presentationAck";
 import { dispatchLiveCommand, useLiveCommands } from "../../store/liveCommands";
 import { guardLiveDeparture } from "../../store/liveReaderActions";
-import { hasInputFocus } from "../../store/desktopCommands";
+import { hasInputFocus, hasModalFocus, isMacPlatform } from "../../store/desktopCommands";
+import { hasOpenFloatingOverlay } from "../common/AxSelect";
+import { useAiAgentStore } from "../../store/useAiAgentStore";
 import { adoptCommittedStudy, pendingSettingUpdate, useAexusStore, useAexusFields } from "../../store/useAexusStore";
 import type { AexusDocument, Excerpt, ExcerptInsertionMode, ExcerptPlacement, ReaderToolMode, SplitOrientation, StudySet, StudyViewMode, Topic, Workbook } from "../../types/aexus";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
@@ -82,6 +84,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
   const t = useText();
   const route = useAexusStore(state => state.route);
   const { documents, studySets, folders, setSetting, refreshLibrary, platform, setShowOmniSearch, showToast, setShowShortcuts, theme } = useAexusFields("documents", "studySets", "folders", "setSetting", "refreshLibrary", "platform", "setShowOmniSearch", "showToast", "setShowShortcuts", "theme");
+  const aiSidebarOpen = useAiAgentStore(s => s.open);
   const readerToolSetting = useAexusStore(s => s.settings["reader.tool-mode"] ?? s.settings["reader.tool_mode"] ?? "selectText");
   const storedLink = useAexusStore(s => s.settings["study.link-mode"] ?? s.settings["study.link_mode"]);
   const immersiveSetting = useAexusStore(s => s.settings["reader.immersive"] === "true");
@@ -366,13 +369,16 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     const exact = ex && ex.documentID === id && ex.pageIndex === pageIndex ? ex : undefined;
     const format = libraryDocs.get(id)?.format;
     const reflow = excerptId && (format === "epub" || format === "markdown");
-    setJump({documentId: id, pageIndex: Math.max(0, pageIndex), excerptId, nonce: ++seq.current,
-      rects: reflow ? undefined : exact?.rects.length ? exact.rects : source?.rects,
-      mediaRange: exact?.mediaRange ?? source?.mediaRange});
+    const markdownHeadingJump = !excerptId && format === "markdown" && Boolean(source?.headingId || source?.anchor);
+    if (!markdownHeadingJump) {
+      setJump({documentId: id, pageIndex: Math.max(0, pageIndex), excerptId, nonce: ++seq.current,
+        rects: reflow ? undefined : exact?.rects.length ? exact.rects : source?.rects,
+        mediaRange: exact?.mediaRange ?? source?.mediaRange});
+    }
     headingScrollCleanup.current?.();
     headingScrollCleanup.current = null;
-    if (!excerptId && (format === "markdown" || format === "epub") && (source?.anchor || source?.headingTitle)) {
-      headingScrollCleanup.current = scrollReaderHeadingAnchor(stage.current, id, source.anchor, source.headingTitle);
+    if (!excerptId && (format === "markdown" || format === "epub") && (source?.headingId || source?.anchor || source?.headingTitle)) {
+      headingScrollCleanup.current = scrollReaderHeadingAnchor(stage.current, id, source.anchor, source.headingTitle, source.headingId);
     }
     return true;
   };
@@ -383,11 +389,13 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     else if (list[0]) goTo(list[0].doc,list[0].page,list[0].ex,list[0]);
     else showToast(t("该主题没有原文位置", "This topic has no source location"));
   };
-  const onSelected = (id: string | null, topic: Topic | null, origin?: "recorded" | "projection") => {
+  const onSelected = (id: string | null, topic: Topic | null, origin?: "recorded" | "projection", selectedIds?: string[], selectedTitles?: string[]) => {
     setSelected(id);
     setSelectedTopic(topic);
     setTopicTitle(topic?.title ?? "");
-    publishAiStudySelection(study.id, id ? [id] : [], topic ? [topic.title] : [], doc?.id ?? null);
+    const allIds = selectedIds?.length ? selectedIds : (id ? [id] : []);
+    const allTitles = selectedTitles?.length ? selectedTitles : (topic ? [topic.title] : []);
+    publishAiStudySelection(study.id, allIds, allTitles, doc?.id ?? null);
     if (origin === "recorded" || origin === "projection") return;
     if (id) updateExcerptAnchor(id);
     if (!locatingFromDoc.current && (link === "both" || link === "mapToDoc") && hasDoc && topic && id) {
@@ -577,18 +585,17 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     [linkedDocs],
   );
   const tocCtaDoc = doc && doc.format !== "media" && doc.format !== "image" ? doc : tocEligibleDocs[0] ?? null;
+  const tocCheckKey = tocCtaDoc ? `${tocCtaDoc.id}:${tocCtaDoc.updatedAt ?? 0}` : "";
   const [tocAvailableByDoc, setTocAvailableByDoc] = useState<Record<string, boolean>>({});
   useEffect(() => {
     const id = tocCtaDoc?.id;
-    if (!id || id in tocAvailableByDoc) return;
+    if (!id || !tocCheckKey || tocAvailableByDoc[tocCheckKey] === true) return;
     let alive = true;
     void api.getEffectiveToc(id).then(items => {
-      if (alive) setTocAvailableByDoc(prev => ({ ...prev, [id]: items.length > 0 }));
-    }).catch(() => {
-      if (alive) setTocAvailableByDoc(prev => ({ ...prev, [id]: false }));
-    });
+      if (alive && items.length > 0) setTocAvailableByDoc(prev => ({ ...prev, [tocCheckKey]: true }));
+    }).catch(() => { /* Transient IPC error must not lock TOC CTA off permanently. */ });
     return () => { alive = false; };
-  }, [tocCtaDoc?.id, tocAvailableByDoc]);
+  }, [tocCtaDoc?.id, tocCheckKey, tocAvailableByDoc]);
   const openTocImportDialog = useCallback((preferredDocId?: string | null) => {
     const pick = (preferredDocId && tocEligibleDocs.some(d => d.id === preferredDocId) ? preferredDocId : null)
       ?? (doc && doc.format !== "media" && doc.format !== "image" ? doc.id : null)
@@ -905,9 +912,11 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       const el=event.target instanceof Element?event.target:document.activeElement;
       const state=useAexusStore.getState();
       if(organizer.expanded || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode===229 || event.getModifierState("AltGraph") ||
-        menu || themeOpen || exportPanel || pageJump || tocDialogDocId || state.showOmniSearch || state.showShortcuts || !ownsStudy() ||
+        menu || themeOpen || exportPanel || pageJump || tocDialogDocId || state.showOmniSearch || state.showShortcuts || state.showUpdater ||
+        hasModalFocus() || hasOpenFloatingOverlay() || Boolean(document.querySelector(".ai-popover")) || !ownsStudy() ||
         hasInputFocus(el) || (el!==document.activeElement && hasInputFocus()) || el?.closest('dialog,[role="dialog"]'))return;
-      const mod=platform==="macos" ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      const mac = isMacPlatform(platform);
+      const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       const shiftOnly=event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
       const key=event.key.toLowerCase();
       const mapOwnsFocus=graphHasFocus(el);
@@ -937,7 +946,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
         consume();action(toggleRecallMask);return;
       }
       if (doc && (key==="t" || event.code==="KeyT") && !event.shiftKey && (
-        platform==="macos" ? (event.ctrlKey && event.metaKey && !event.altKey) : (event.ctrlKey && event.altKey && !event.metaKey)
+        mac ? (event.ctrlKey && event.metaKey && !event.altKey) : (event.ctrlKey && event.altKey && !event.metaKey)
       )) {
         consume();action(()=>setImmersive(!immersive));return;
       }
@@ -1137,10 +1146,13 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
   const mapStyle: CSSProperties = {display:hasMap ? undefined : "none", order:mapFirst?0:2};
   const docStyle: CSSProperties = {display:hasDoc ? undefined : "none", order:mapFirst?2:0};
   const minPane = "min(220px, calc((100% - "+dividerThickness+"px) / 2))";
+  const dualCompareHorizontal = horizontal && hasDoc && hasMap && Boolean(referenceID);
+  const displayRatio = dualCompareHorizontal ? Math.min(ratio, aiSidebarOpen ? .34 : .42) : ratio;
+  const docMin = dualCompareHorizontal ? "min(560px, calc(100% - min(240px, 34%) - "+dividerThickness+"px))" : minPane;
   const mapMin = horizontal && minimumMapWidth
-    ? "max("+minPane+",min(calc(100% - "+minPane+" - "+dividerThickness+"px),var(--study-map-min,min(calc(100% - min(300px,45%) - "+dividerThickness+"px),"+Math.min(minimumMapWidth, 420)+"px))))"
+    ? "max("+minPane+",min(calc(100% - "+docMin+" - "+dividerThickness+"px),var(--study-map-min,min(calc(100% - min(300px,45%) - "+dividerThickness+"px),"+Math.min(minimumMapWidth, 420)+"px))))"
     : minPane;
-  const gridTrack = "minmax("+(mapFirst?mapMin:minPane)+", var(--study-first, "+ratio+"fr)) "+dividerThickness+"px minmax("+(mapFirst?minPane:mapMin)+", var(--study-second, "+(1-ratio)+"fr))";
+  const gridTrack = "minmax("+(mapFirst?mapMin:docMin)+", var(--study-first, "+displayRatio+"fr)) "+dividerThickness+"px minmax("+(mapFirst?docMin:mapMin)+", var(--study-second, "+(1-displayRatio)+"fr))";
   const exportMenuItems = ([
     ["pdf","带批注 PDF (.pdf)","Annotated PDF (.pdf)","singleDocument"],
     ["md","Markdown 笔记 (.md)","Markdown notes (.md)","singleDocument"],
@@ -1270,7 +1282,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     ],
   }];
   const otherStudies = useMemo(() => studySets.filter(s => !s.isTrashed && s.id !== study.id), [studySets, study.id]), studyFullscreen = useStudyFullscreenAutoHide(doc?.format, immersive, view, organizer.expanded, stage, Boolean(menu), useAexusStore(s => s.headlessHost));
-  return <section className="study-shell" data-study-view={view} data-organizer-expanded={organizer.expanded} data-fullscreen-autohide={studyFullscreen.autoHide?"true":undefined} data-fullscreen-chrome-visible={studyFullscreen.autoHide?String(studyFullscreen.visible):undefined} data-study-set-id={study.id} data-active-document-id={doc?.id} data-reference-document-id={referenceID??undefined} data-has-selected-topic={hasMap && hasSelectedTopic} data-split-orientation={orientation} data-research-enabled={research}>
+  return <section className="study-shell" data-study-view={view} data-immersive={immersive?"true":undefined} data-organizer-expanded={organizer.expanded} data-fullscreen-autohide={studyFullscreen.autoHide?"true":undefined} data-fullscreen-chrome-visible={studyFullscreen.autoHide?String(studyFullscreen.visible):undefined} data-study-set-id={study.id} data-active-document-id={doc?.id} data-reference-document-id={referenceID??undefined} data-has-selected-topic={hasMap && hasSelectedTopic} data-split-orientation={orientation} data-research-enabled={research}>
     {platform === "macos" && <div className="study-title-rail" data-tauri-drag-region/>}
     {immersive && <div className="study-immersive-pill" role="toolbar" aria-label={t("沉浸阅读悬浮栏","Immersive study controls")}>
       <button type="button" title={t("返回文库","Library")} onClick={() => action(() => routeAway({kind:"library",section:"studySets"}))}><ReaderGlyph kind="home" size={16}/></button>
@@ -1303,7 +1315,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       <button type="button" className="study-exit-immersive study-exit-immersive-btn" onClick={()=>action(()=>setImmersive(false))}>{t("退出沉浸","Exit immersive")}</button>
     </div>}
     <div className="study-toolbar" data-tauri-drag-region style={immersive||organizer.expanded?{display:"none"}:undefined} role="toolbar" aria-label={t("学习集工具","Study tools")}>
-      <span onContextMenu={e => {
+      <span className="study-name-wrap" onContextMenu={e => {
         if (!canUseNativeContextMenu() || !doc) return;
         e.preventDefault();
         void showNativeContextMenu([
@@ -1346,7 +1358,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
           <ReaderGlyph kind="appearance" size={16}/>
         </Control>
       )}
-      <span onContextMenu={e => {
+      <span className="study-name-wrap" onContextMenu={e => {
         if (!canUseNativeContextMenu()) return;
         e.preventDefault();
         const triggerEl = e.currentTarget.querySelector("button");
@@ -1369,7 +1381,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       <Control label={t("卡片","Cards")} active={cards} onClick={() => { setCardRequest(undefined); setCardTarget(selected ?? undefined); showCards(!cards); }}>{t("卡片","Cards")}</Control>
       <Control label={t("复习","Review")} onClick={() => action(() => routeAway({kind:"review",studySetId:study.id}))}>{t("复习","Review")}</Control>
       <Control label={t("研究资料","Research resources")} active={research} onClick={() => action(toggleResearch)}><ReaderGlyph kind="pageFinder"/></Control>
-      <AiSidebarToggleButton variant="study" size={16} />
+      <AiSidebarToggleButton variant="study" size={16} compact={aiSidebarOpen} />
       {layoutChoice}
       <Control label={t("搜索","Search")} onClick={() => setShowOmniSearch(true)}><ReaderGlyph kind="search"/></Control>
       {trigger("more",t("更多","More"),<ReaderGlyph kind="ellipsis" size={18}/>)}
@@ -1397,9 +1409,9 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
               closeMenu();
               if(mode!==insertionMode)void changeGlobalInsertionMode(mode).catch(report);
             }} onPickPlacement={(trigger, anchor) => openMenu("placement", trigger, anchor)} placementOpen={menu?.kind==="placement"}
-            onOpenTocImport={tocEligibleDocs.length ? () => openTocImportDialog() : undefined} tocImportDocTitle={tocCtaDoc && tocAvailableByDoc[tocCtaDoc.id] === true ? tocCtaDoc.title : null} onSwapPanes={hasDoc&&hasMap?swap:undefined} onJumpSource={onJump} onSelectionChange={onSelected}/>
+            onOpenTocImport={tocEligibleDocs.length ? () => openTocImportDialog() : undefined} tocImportDocTitle={tocCtaDoc && tocAvailableByDoc[tocCheckKey] === true ? tocCtaDoc.title : null} onSwapPanes={hasDoc&&hasMap?swap:undefined} onJumpSource={onJump} onSelectionChange={onSelected}/>
         </div>
-        {hasDoc && hasMap && <StudySplitDivider key={orientation} horizontal={horizontal} drag={drag} ratio={ratio} begin={noteIntent} save={saveRatio}/>}
+        {!immersive && hasDoc && hasMap && <StudySplitDivider key={orientation} horizontal={horizontal} drag={drag} ratio={ratio} begin={noteIntent} save={saveRatio}/>}
         <div className="study-doc" style={docStyle}>
           {doc ? <StudyComparison study={study} documents={linkedDocs} primary={doc} referenceID={referenceID} onReferenceChange={selectReference}
             tool={currentTool} color={color} committedExcerpts={committedExcerpts} committedExcerptsReady={excerptsLoaded} onToolChange={setTool} onSelectColor={setColor}

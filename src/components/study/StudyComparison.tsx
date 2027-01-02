@@ -43,7 +43,7 @@ export function StudyComparison({study,documents,primary,referenceID,onReference
   const [ratio,setRatio]=useState(.5);
   const host=useRef<HTMLDivElement>(null),drag=useRef<number|null>(null);
   const available=useMemo(()=>candidates(study,documents,primary.id),[study,documents,primary.id]);
-  const reference=available.find(d=>d.id===referenceID);
+  const reference=immersive ? undefined : available.find(d=>d.id===referenceID);
   const allowed=reference?supportedReaderTools(reference.format):[];
   const pair=study.attachedNotebooks?.find(item=>reference && (
     (item.sourceDocumentID===primary.id && item.notebookDocumentID===reference.id) ||
@@ -85,9 +85,10 @@ export function StudyComparison({study,documents,primary,referenceID,onReference
   };
   const bound=(value:number)=>{
     const width=(host.current?.clientWidth??0)-1;
-    return width>=500?Math.max(260/width,Math.min(1-240/width,value)):Math.max(.25,Math.min(.75,value));
+    return width>=560?Math.max(300/width,Math.min(1-240/width,value)):width>=480?Math.max(260/width,Math.min(1-220/width,value)):Math.max(.35,Math.min(.72,value));
   };
-  return <ReaderComparisonContext.Provider value={comparison}><div ref={host} className={"study-comparison"+(reference?" has-reference":"")} style={{"--comparison-width":ratio*100+"%"} as CSSProperties}>
+  const effectiveRatio=reference?bound(ratio):ratio;
+  return <ReaderComparisonContext.Provider value={comparison}><div ref={host} className={"study-comparison"+(reference?" has-reference":"")} style={{"--comparison-width":effectiveRatio*100+"%"} as CSSProperties}>
     <div className="study-primary">{children(pair ? undefined : positions.current.get(primary.id))}</div>
     {reference && <><div className="study-reference-divider" role="separator" aria-label={t("调整双文对照比例","Resize document comparison")}
       aria-orientation="vertical" aria-valuenow={Math.round(ratio*100)} tabIndex={0}

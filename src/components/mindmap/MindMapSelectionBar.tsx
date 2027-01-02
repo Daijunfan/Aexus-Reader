@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Braces, ChevronDown, Combine, GraduationCap, SquareDashed, Tag, X } from "lucide-react";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { useText } from "../../store/i18n";
@@ -10,6 +10,8 @@ const QUICK_COLOR_INDICES = [0, 1, 2, 3, 15] as const;
 export interface MindMapSelectionBarProps {
   selectedCount: number;
   visible: boolean;
+  rightInset?: number;
+  minimapOpen?: boolean;
   studyMode: boolean;
   canMerge: boolean;
   onRecolor: (colorIndex: number) => void;
@@ -22,18 +24,33 @@ export interface MindMapSelectionBarProps {
 }
 
 export function MindMapSelectionBar({
-  selectedCount, visible, studyMode, canMerge,
+  selectedCount, visible, rightInset = 0, minimapOpen = false, studyMode, canMerge,
   onRecolor, onMerge, onBatchAddTag, onAddToReview, onBoundary, onSummary, onRestoreCanvasFocus,
 }: MindMapSelectionBarProps) {
   const t = useText();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [tagOpen, setTagOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
+  const [surfaceWidth, setSurfaceWidth] = useState(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const tagInputRef = useRef<HTMLInputElement>(null);
 
   const closeTagPopover = () => { setTagOpen(false); setTagDraft(""); onRestoreCanvasFocus(); };
   const ime = useDialogImeGuard(closeTagPopover);
+
+  useLayoutEffect(() => {
+    if (!visible || selectedCount < 2) return;
+    const parent = hostRef.current?.parentElement;
+    if (!parent) return;
+    const measure = () => {
+      const next = Math.round(parent.clientWidth);
+      setSurfaceWidth(prev => (prev === next ? prev : next));
+    };
+    measure();
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    ro?.observe(parent);
+    return () => { ro?.disconnect(); };
+  }, [visible, selectedCount]);
 
   useEffect(() => {
     if (!visible || selectedCount < 2) { setPaletteOpen(false); setTagOpen(false); setTagDraft(""); }
@@ -55,6 +72,9 @@ export function MindMapSelectionBar({
   }, [paletteOpen, tagOpen]);
 
   if (!visible || selectedCount < 2) return null;
+
+  const usableWidth = surfaceWidth > 0 ? Math.max(0, surfaceWidth - rightInset) : 0;
+  const anchorTop = minimapOpen || (usableWidth > 0 && usableWidth < 520);
 
   const runDirect = (fn: () => void) => {
     setPaletteOpen(false);
@@ -79,6 +99,8 @@ export function MindMapSelectionBar({
       role="toolbar"
       aria-label={t("多选操作栏", "Multi-selection actions")}
       data-control-id="mindmap.selectionBar"
+      data-anchor={anchorTop ? "top" : "bottom"}
+      style={{ "--mm-sel-right-inset": `${rightInset}px` } as CSSProperties}
       onPointerDown={event => event.stopPropagation()}
       onMouseDown={event => {
         if (!(event.target instanceof Element && event.target.closest("input,textarea"))) event.preventDefault();

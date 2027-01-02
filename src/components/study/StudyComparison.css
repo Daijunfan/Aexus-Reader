@@ -7,7 +7,7 @@
 }
 .study-comparison.has-reference {
   display:grid;
-  grid-template-columns:minmax(0,calc(var(--comparison-width) - .5px)) 1px minmax(0,1fr);
+  grid-template-columns:minmax(min(280px, 52%),calc(var(--comparison-width) - .5px)) 1px minmax(min(220px, 44%),1fr);
   grid-template-rows:minmax(0,1fr);
 }
 .study-primary,.study-reference {

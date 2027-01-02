@@ -148,6 +148,7 @@ export interface GraphSurfaceProps {
   reviewBadgeTitle?:(id:string)=>string|undefined;
   onOpenReview?:(id:string,anchor:DOMRect)=>void;
   onCanvasBusyChange?:(busy:boolean)=>void;
+  onMinimapChange?:(open:boolean)=>void;
   canvasRefOut?:MutableRefObject<HTMLCanvasElement|null>;
 }
 type TopicEdit={id:string;text:string;original:string;sheetID:string};
@@ -157,7 +158,7 @@ type Gesture = {
   mode:"pan"|"topic"|"marquee"|"resize"|"image"|"relationship"|"callout";
   image?:{rect:Box;corner:number;sheet:Sheet};
   pointer:number; start:Point; at:Point; camera:Camera; offset?:Point;
-  id?:string; leftEdge?:boolean; moved:boolean; secondary?:boolean;
+  id?:string; leftEdge?:boolean; moved:boolean; secondary?:boolean; panActive?:boolean;
 };
 const startCamera:Camera={x:0,y:0,scale:1};
 const POINTER_DRAG_THRESHOLD=3;
@@ -193,7 +194,6 @@ export function GraphSurface(props:GraphSurfaceProps) {
   const {images,mediaReady}=useTopicImages(sheet,props.resources,topics);
   const bounds=useMemo(()=>layout?sceneBounds(layout,sheet):null,[layout,sheet]);
   const canvas=useRef<HTMLCanvasElement>(null),host=useRef<HTMLDivElement>(null);
-  const canvasRect=useRef<{left:number;top:number}|null>(null);
   const rootInput=useRef<HTMLTextAreaElement>(null),caretAtEnd=useRef(false);
   const spaceKey=useRef({down:false,panned:false});
   const camera=useRef<Camera>(startCamera);
@@ -284,12 +284,10 @@ export function GraphSurface(props:GraphSurfaceProps) {
       dprQuery.addEventListener("change",onDprChange);
     }
     function onDprChange(){measure();watchDpr();}
-    function measure(){const box=element!.getBoundingClientRect();canvasRect.current={left:box.left,top:box.top};const next={width:Math.round(box.width),height:Math.round(box.height),dpr:window.devicePixelRatio||1};
+    function measure(){const box=element!.getBoundingClientRect();const next={width:Math.round(box.width),height:Math.round(box.height),dpr:window.devicePixelRatio||1};
       setSize(prev=>prev.width===next.width&&prev.height===next.height&&prev.dpr===next.dpr?prev:next);}
     measure();watchDpr();const resize=new ResizeObserver(measure);resize.observe(element);
     window.addEventListener("resize",measure);
-    const invalidateRect=()=>{canvasRect.current=null;};
-    window.addEventListener("scroll",invalidateRect,true);
     const observer=new MutationObserver(()=>setPaletteRev(r=>r+1));
     let ancestor:HTMLElement|null=element;
     while(ancestor){
@@ -301,7 +299,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
     document.fonts.addEventListener("loading",invalidateFonts);
     document.fonts.addEventListener("loadingdone",invalidateFonts);
     document.fonts.addEventListener("loadingerror",invalidateFonts);
-    return ()=>{dprQuery?.removeEventListener("change",onDprChange);resize.disconnect();observer.disconnect();window.removeEventListener("resize",measure);window.removeEventListener("scroll",invalidateRect,true);
+    return ()=>{dprQuery?.removeEventListener("change",onDprChange);resize.disconnect();observer.disconnect();window.removeEventListener("resize",measure);
       document.fonts.removeEventListener("loading",invalidateFonts);document.fonts.removeEventListener("loadingdone",invalidateFonts);document.fonts.removeEventListener("loadingerror",invalidateFonts);};
   },[]);
   useLayoutEffect(()=>{
@@ -563,8 +561,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
     props.onTopicEditFinished?.(current.id,save);
   }
   function local(client:Point){
-    let rect=canvasRect.current;
-    if(!rect&&canvas.current){const r=canvas.current.getBoundingClientRect();rect={left:r.left,top:r.top};canvasRect.current=rect;}
+    const rect=canvas.current?.getBoundingClientRect();
     return {x:client.x-(rect?.left??0),y:client.y-(rect?.top??0)};
   }
   function canInteract(){
@@ -1013,7 +1010,12 @@ export function GraphSurface(props:GraphSurfaceProps) {
     }
     const dx=at.x-d.start.x,dy=at.y-d.start.y;
     const moved=d.moved||Math.hypot(dx,dy)>(d.secondary?SECONDARY_PAN_THRESHOLD:POINTER_DRAG_THRESHOLD);if(!moved)return;
-    if(d.mode==="pan"){if(spaceKey.current.down)spaceKey.current.panned=true;manual.current=true;changeCamera({...d.camera,x:d.camera.x+dx,y:d.camera.y+dy});}
+    if(d.mode==="pan"){
+      if(spaceKey.current.down)spaceKey.current.panned=true;
+      manual.current=true;changeCamera({...d.camera,x:d.camera.x+dx,y:d.camera.y+dy});
+      if(!d.panActive)updateDrag({...d,at,moved:true,panActive:true});else drag.current={...d,at,moved:true};
+      return;
+    }
     updateDrag({...d,at,moved});
   }
   function up(e:PointerEvent<HTMLCanvasElement>,cancelled=false){
@@ -1344,6 +1346,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
   const modifyingWorkbook=!!edit || !!annotationDraft || (!!gesture?.moved && (gesture.mode==="topic"||gesture.mode==="resize"||gesture.mode==="image"||gesture.mode==="relationship"||gesture.mode==="callout"));
   const canvasTitle=hover&&hoverBadge==="review"?props.reviewBadgeTitle?.(hover):undefined;
   useEffect(()=>{props.onCanvasBusyChange?.(Boolean(gesture?.moved||pinch.current||edit));},[gesture?.moved,edit,props.onCanvasBusyChange]);
+  useEffect(()=>{props.onMinimapChange?.(mini);},[mini,props.onMinimapChange]);
   return <div ref={host} className="gs-surface" data-graph-surface="" data-selected-annotation-kind={annotations.selected?.kind} data-selected-annotation-id={annotations.selected?.id} data-workbook-editing={modifyingWorkbook?"true":undefined}>
     <canvas ref={canvas} tabIndex={0} className="gs-canvas" title={canvasTitle} style={{cursor:gesture?.mode==="image"?(gesture.image?.corner===0||gesture.image?.corner===2?"nwse-resize":"nesw-resize"):gesture?.mode==="resize"?"ew-resize":gesture?.mode==="pan"&&gesture.moved?"grabbing":dragged?"grabbing":hoverBadge==="resize"?"ew-resize":hoverBadge?"pointer":"default"}}
       aria-label={tr("脑图画布","Mind map canvas")+(selectedNode?" · "+selectedNode.title:"")}

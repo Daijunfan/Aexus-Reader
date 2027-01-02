@@ -356,7 +356,7 @@ export class WorkbookSession {
         let revision = startRevision;
         let rebased = false;
         job.dispatched = true;
-        const savePlan = job.intent ? this.ledger.planSave(job.intent) : null;
+        let savePlan = job.intent ? this.ledger.planSave(job.intent) : null;
         let saved: RecordedWorkbookCommit | null = null;
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
@@ -373,6 +373,7 @@ export class WorkbookSession {
               }
               revision = remote.revision;
               rebased = true;
+              if (job.intent) savePlan = this.ledger.planSave(job.intent, { allowCoalesce: false });
               continue;
             }
             throw reason;

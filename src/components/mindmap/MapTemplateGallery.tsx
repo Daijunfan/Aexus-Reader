@@ -9,6 +9,7 @@ import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import type { MindMapTemplateInfo, Workbook } from "../../types/aexus";
 import { isSkeletonKey, skeletonEnglish } from "../../types/mapSkeletons";
 import { entries, newSheet } from "./workbookEditing";
+import { localizedTemplateTitle } from "./templateLocalization";
 import "./MapTemplateGallery.css";
 
 interface Props {
@@ -122,6 +123,9 @@ export function MapTemplateGallery({variant,documentHome=false,onClose,onChoose}
     const en = isSkeletonKey(key) ? skeletonEnglish[key] : zh;
     return t(zh, en);
   };
+  const isZh = t("zh", "en") === "zh";
+  const templateTitle = (item: Pick<MindMapTemplateInfo, "id" | "name" | "skeleton">) =>
+    localizedTemplateTitle(item, isZh, structureName);
   const categoryKeys = useMemo(() => {
     const found = [...new Set(catalog.map(item=>item.category))];
     return [...Object.keys(categories).filter(cat=>found.includes(cat)),...found.filter(cat=>!(cat in categories)).sort()];
@@ -134,7 +138,7 @@ export function MapTemplateGallery({variant,documentHome=false,onClose,onChoose}
       if (section === "recent" && !recent.includes(item.id)) return false;
       if (section.startsWith("category:") && section.slice(9) !== item.category) return false;
       if (structure && item.skeleton !== structure) return false;
-      const haystack = fold([item.name,item.id,item.category,categories[item.category],item.subtitle,item.skeleton,
+      const haystack = fold([item.name,localizedTemplateTitle(item,true,structureName),item.id,item.category,categories[item.category],item.subtitle,item.skeleton,
         skeletons.find(s=>s.key===item.skeleton)?.title,isSkeletonKey(item.skeleton)?skeletonEnglish[item.skeleton]:undefined,item.theme,item.searchIndex].filter(Boolean).join(" "));
       return terms.every(term=>haystack.includes(term));
     });
@@ -241,7 +245,7 @@ export function MapTemplateGallery({variant,documentHome=false,onClose,onChoose}
           !items.length?<p data-scene-element="gallery.empty">{t("没有匹配的模板","No matching templates")}</p>:
           <div className={"mtg-grid"+(large?" mtg-large":"")}>{items.map(item=>
             <div key={item.id+"-"+reload} className={documentHome?"mtg-tile mtg-home-tile":"mtg-tile"}>
-            <button type="button" data-template-id={item.id} disabled={pending} aria-label={item.name} data-scene-element={"gallery.card."+item.id}
+            <button type="button" data-template-id={item.id} disabled={pending} aria-label={templateTitle(item)} data-scene-element={"gallery.card."+item.id}
               className="mtg-card" aria-pressed={chosenID===item.id} onClick={e=>{choose(item);if(documentHome && e.detail<=1)void create(item.id);}} onDoubleClick={documentHome?undefined:()=>void create(item.id)}
               onKeyDown={e=>{
                 if(e.key==="Enter"){e.preventDefault();void create(item.id);return;}
@@ -253,28 +257,28 @@ export function MapTemplateGallery({variant,documentHome=false,onClose,onChoose}
                 const target=cards[cards.indexOf(e.currentTarget)+[-1,1,-columns,columns][direction]];
                 if(target){e.preventDefault();target.focus();setSelection(target.dataset.templateId ?? "");}
               }}>
-              <Thumbnail id={item.id} index={0} render={render} dark={dark} onFailure={setActionError}/><strong>{item.name}</strong><small>{categoryName(item.category)} · {structureName(item.skeleton)}</small>
+              <Thumbnail id={item.id} index={0} render={render} dark={dark} onFailure={setActionError}/><strong>{templateTitle(item)}</strong><small>{categoryName(item.category)} · {structureName(item.skeleton)}</small>
             </button>
             {documentHome&&<button type="button" className="mtg-card-eye" disabled={pending} data-scene-element={"gallery.card.preview."+item.id}
-              title={t("预览","Preview")+" "+item.name} aria-label={t("预览","Preview")+" "+item.name}
+              title={t("预览","Preview")+" "+templateTitle(item)} aria-label={t("预览","Preview")+" "+templateTitle(item)}
               onClick={()=>{choose(item);setPreview(true);}}><Eye size={15}/></button>}
             </div>)}</div>}
         </div>
       </main>
-      {details&&selected&&<aside data-scene-element="gallery.details"><h2>{selected.name}</h2><p>{selected.subtitle}</p><dl><dt>{t("分类","Category")}</dt><dd>{categoryName(selected.category)}</dd>
+      {details&&selected&&<aside data-scene-element="gallery.details"><h2>{templateTitle(selected)}</h2><p>{selected.subtitle}</p><dl><dt>{t("分类","Category")}</dt><dd>{categoryName(selected.category)}</dd>
         <dt>{t("结构","Structure")}</dt><dd>{structureName(selected.skeleton)}</dd><dt>{t("主题样式","Theme")}</dt><dd>{selected.theme}</dd></dl>
         {selectedBook&&<><h3>{t("工作表","Sheets")}</h3>{selectedBook.sheets.map((s,i)=><button key={s.id} aria-pressed={i===index} onClick={()=>setIndex(i)}><Layers size={14}/>{s.title}</button>)}
           {sheet&&<><h3>{sheet.root.title}</h3><small>{entries(sheet).length} {t("个主题","topics")}</small><ul>{sheet.root.children.map(c=><li key={c.id}>{c.title}</li>)}</ul></>}</>}</aside>}
     </div>
     {actionError&&<div className="mtg-error" role="alert">{actionError} <button onClick={()=>{pictures.current.clear();models.current.clear();setReload(n=>n+1);}}>{t("重试","Retry")}</button></div>}
-    <footer data-scene-element="gallery.footer"><div><strong>{selected?.name || t("选择一个模板","Select a template")}</strong>
+    <footer data-scene-element="gallery.footer"><div><strong>{selected ? templateTitle(selected) : t("选择一个模板","Select a template")}</strong>
       {selected&&<small>{selected.topicCount} {t("个主题","topics")} · {selected.sheetCount} {t("张画布",selected.sheetCount===1?"sheet":"sheets")}</small>}</div>
       <button disabled={!selectedBook} onClick={()=>setPreview(true)} data-scene-element="gallery.preview"><Maximize size={14}/>{t("预览","Preview")}</button>
       <button disabled={!selected} aria-label={t("收藏模板","Favorite template")} aria-pressed={!!chosenID&&favorites.includes(chosenID)} onClick={toggleFavorite} data-scene-element="gallery.favorite"><Star size={15}/></button>
       <i/><button disabled={pending} onClick={()=>void create()} data-scene-element="gallery.footer.blank">{t("空白脑图","Blank map")}</button>
       <button className="mtg-create" disabled={!selected||pending} onClick={()=>void create(chosenID)} data-scene-element="gallery.create">{pending?t("创建中…","Creating…"):t("创建思维导图","Create mind map")}<ChevronRight size={14}/></button></footer>
     {preview&&selected&&<div className="mtg-preview" role="dialog" aria-label={t("模板预览","Template preview")} data-scene-element="gallery.overlay">
-      <header><strong>{selected.name}</strong>{selectedBook&&<AxSelect size="sm" aria-label={t("预览工作表","Preview sheet")} value={String(index)}
+      <header><strong>{templateTitle(selected)}</strong>{selectedBook&&<AxSelect size="sm" aria-label={t("预览工作表","Preview sheet")} value={String(index)}
         options={selectedBook.sheets.map((s,i)=>({value:String(i),label:s.title}))} onChange={v=>setIndex(Number(v))}/>}<button aria-label={t("关闭预览","Close preview")} onClick={()=>setPreview(false)}><X size={16}/></button></header>
       <Thumbnail key={chosenID+":"+index} id={selected.id} index={index} render={render} dark={dark} onFailure={setActionError} eager/></div>}
   </section>;

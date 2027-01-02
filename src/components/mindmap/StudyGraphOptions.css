@@ -56,7 +56,7 @@
 .sgo-command > span { flex: 1; }
 .sgo-command > svg { flex: none; }
 .sgo-command > svg:first-child { box-sizing: content-box; padding-inline: 1px; }
-.sgo-command[aria-pressed=true] > svg:last-child { color: var(--accent); }
+.sgo-command[aria-pressed=true] > svg:last-child { color: var(--accent-text); }
 .sgo-panel hr { height: 1px; border: 0; margin: 0; background: var(--divider); }
 .sgo-panel p { margin: 7px 12px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .sgo-panel [role=alert] { color: var(--primary-text); border-inline-start: 2px solid var(--accent); padding-inline-start: 8px; }
@@ -65,7 +65,7 @@
 .sgo-hierarchy-list { max-height: 320px; overflow-y: auto; padding-block: 4px; }
 .sgo-hierarchy-row { display: flex; min-height: 36px; align-items: center; padding: 0 8px; gap: 2px; }
 .sgo-hierarchy-row button:first-child { flex: 1; gap: 8px; justify-content: flex-start; min-height: 34px; padding: 0 4px; }
-.sgo-hierarchy-row button[aria-current=page] { color: var(--accent); }
+.sgo-hierarchy-row button[aria-current=page] { color: var(--accent-text); }
 .sgo-hierarchy-row button:last-child { width: 28px; height: 28px; color: var(--secondary-text); }
 .sgo-hierarchy-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sgo-row-options { width: min(220px, calc(100vw - 8px)); padding: 6px 0; }
