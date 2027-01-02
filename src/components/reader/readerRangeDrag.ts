@@ -3,6 +3,8 @@ import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from
 export function useRangeDrag(commit: (fraction: number) => void, maximum = 1) {
   const [scrub, setScrub] = useState<number | null>(null);
   const drag = useRef<AbortController | null>(null);
+  const latest = useRef({ commit, maximum });
+  latest.current = { commit, maximum };
   useEffect(() => () => drag.current?.abort(), []);
 
   function onPointerDown(event: PointerEvent<HTMLInputElement>) {
@@ -11,21 +13,25 @@ export function useRangeDrag(commit: (fraction: number) => void, maximum = 1) {
     const controller = new AbortController();
     drag.current = controller;
     const options = { capture: true, signal: controller.signal };
-    function release(end: Event) {
+    function finish(end: Event, shouldCommit: boolean) {
       if (end instanceof window.PointerEvent && end.pointerId !== pointerId) return;
       controller.abort();
       drag.current = null;
       setScrub(null);
-      commit(input.valueAsNumber / maximum);
+      if (shouldCommit) {
+        const { commit: runCommit, maximum: max } = latest.current;
+        runCommit(input.valueAsNumber / Math.max(1e-9, max));
+      }
     }
-    window.addEventListener("pointerup", release, options);
-    window.addEventListener("pointercancel", release, options);
-    window.addEventListener("blur", release, { signal: controller.signal });
+    window.addEventListener("pointerup", end => finish(end, true), options);
+    window.addEventListener("pointercancel", end => finish(end, true), options);
+    window.addEventListener("blur", end => finish(end, true), { signal: controller.signal });
   }
   function onChange(event: ChangeEvent<HTMLInputElement>) {
-    const value = event.currentTarget.valueAsNumber / maximum;
+    const { commit: runCommit, maximum: max } = latest.current;
+    const value = event.currentTarget.valueAsNumber / Math.max(1e-9, max);
     if (drag.current) setScrub(value);
-    else commit(value);
+    else runCommit(value);
   }
   return {scrub, onPointerDown, onChange};
 }

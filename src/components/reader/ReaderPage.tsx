@@ -33,7 +33,7 @@ export interface ExcerptDraft {
   mediaRange?: { startMs: number; endMs: number };
 }
 type Point = CodablePoint;
-type Gesture = { id: number; tool: ReaderToolMode; points: Point[]; client: Point; scroll: Point; selection: ReaderSelectionToken };
+type Gesture = { id: number; tool: ReaderToolMode; points: Point[]; client: Point; scroll: Point; selection?: ReaderSelectionToken; moved?: boolean; erased?: Set<string> };
 interface PageProps {
   selectionLines:PdfSelectionLines;
   selectionOwner:ReaderSelectionOwner;
@@ -104,7 +104,7 @@ function nearestInk(items: PageAnnotation[], point: Point, box: DOMRect, w:numbe
     return visible.some((p,i)=>dist(p,visible[i+1]??p)<=tolerance);
   });
 }
-export function ReaderPage(props: PageProps) {
+export const ReaderPage = memo(function ReaderPage(props: PageProps) {
   const { doc,index,tool,onError } = props;
   const t=useText();
   const theme = useAexusStore(s=>s.theme);
@@ -159,6 +159,8 @@ export function ReaderPage(props: PageProps) {
       value=>props.onRatio?.(value.pageHeightPt/value.pageWidthPt,value.pageWidthPt,value.pageHeightPt,tileAffine(value)),onError);
   const [hoveredPdfLink,setHoveredPdfLink]=useState<PdfPageLink|null>(null);
   const pendingPdfLink=useRef<{pointerId:number;x:number;y:number;link:PdfPageLink}|null>(null);
+  const pendingClickRef=useRef<{pointerId:number;x:number;y:number;hadSelection:boolean}|null>(null);
+  const suppressNextClickRef=useRef(false);
   const activatePdfLink=(link:PdfPageLink)=>{
     if(link.uri){void openSafeExternalUrl(link.uri).catch(onError);return;}
     if(typeof link.targetPage==="number"&&props.onNavigatePage){
@@ -204,7 +206,7 @@ export function ReaderPage(props: PageProps) {
     const img=image.current;
     if(!isPdf||!src||!paintKey||!img)return;
     const controller=new AbortController(),{signal}=controller;
-    let pending=false;
+    let pending=false, retryFrame=0;
     const matches=()=>!signal.aborted&&image.current===img&&img.isConnected&&img.dataset.pdfPaintKey===paintKey&&
       (img.currentSrc||img.src)===src&&img.naturalWidth>0&&img.naturalHeight>0;
     async function present(){
@@ -217,13 +219,17 @@ export function ReaderPage(props: PageProps) {
         pending=false;return;
       }
       try{
-        if(!matches())return;
-        // A decoded continuous page can move into view in this same update.
-        // Publish the paint receipt only once that update has actually finished.
+        if(!matches()){
+          if(!signal.aborted&&!retryFrame)retryFrame=requestAnimationFrame(()=>{retryFrame=0;void present();});
+          return;
+        }
         const painting=afterPdfPaint(img!,signal,performance.now()+8000);
         img!.dataset.pdfDecoded=paintKey;
         await painting;
-        if(!matches()||!img!.getBoundingClientRect().width)return;
+        if(!matches()||!img!.getBoundingClientRect().width){
+          if(!signal.aborted&&!retryFrame)retryFrame=requestAnimationFrame(()=>{retryFrame=0;void present();});
+          return;
+        }
         img!.dataset.pdfPaintReady=paintKey;
         img!.dispatchEvent(new Event("aexus-pdf-painted",{bubbles:true}));
       }catch{
@@ -232,10 +238,14 @@ export function ReaderPage(props: PageProps) {
     }
     delete img.dataset.pdfDecoded;delete img.dataset.pdfPaintReady;
     void present();
+    const ro=typeof ResizeObserver==="function"?new ResizeObserver(()=>{if(!img.dataset.pdfPaintReady)void present();}):null;
+    ro?.observe(img);
     img.addEventListener("load",present);
     document.addEventListener("visibilitychange",present);
     window.addEventListener("pageshow",present);
     return()=>{
+      if(retryFrame)cancelAnimationFrame(retryFrame);
+      ro?.disconnect();
       controller.abort();delete img.dataset.pdfDecoded;delete img.dataset.pdfPaintReady;
       img.removeEventListener("load",present);
       document.removeEventListener("visibilitychange",present);
@@ -306,15 +316,42 @@ export function ReaderPage(props: PageProps) {
     const layer = a.inkLayerID ?? (a.kind === "textbox" ? null : "default");
     return layer === null || layer === activeLayer;
   };
+  function eraseAt(p: Point, box: DOMRect, erased: Set<string>) {
+    if (!annotationsVisible) return;
+    const candidates = projectedInk.filter(a => isEditableAnnotation(a) && !erased.has(a.id));
+    const hit = nearestInk(candidates, p, box, w, h, displayToPage);
+    if (hit) {
+      erased.add(hit.id);
+      props.onErase(hit.id);
+    }
+  }
+  function hitExcerptAt(p: Point) {
+    for (let i = excerptRows.length - 1; i >= 0; i--) {
+      const { ex, box } = excerptRows[i];
+      const bx = parseFloat(String(box.left)) / 100;
+      const by = parseFloat(String(box.top)) / 100;
+      const bw = parseFloat(String(box.width)) / 100;
+      const bh = parseFloat(String(box.height)) / 100;
+      if (p.x >= bx && p.x <= bx + bw && p.y >= by && p.y <= by + bh) return ex;
+    }
+    return null;
+  }
   function start(e:Pointer<HTMLDivElement>) {
     if (e.button!==0 || !e.isPrimary) return;
     press.current=null;
     pendingPdfLink.current=null;
-    const selection=beginSelection();
+    pendingClickRef.current=null;
+    suppressNextClickRef.current=false;
     const action=isPdf&&tool==="selectText"&&e.altKey?(e.shiftKey?"ocrBox":"rectExcerpt"):interaction;
     const targetEl=e.target as HTMLElement;
+    if (action==="hand") {
+      if (targetEl.closest("input,textarea,.ar-note-pin,.ar-fold-band")) return;
+    } else if (action==="selectText") {
+      if (targetEl.closest("button:not(.ar-highlight),a,input,textarea")) return;
+    } else if (targetEl.closest("button,input,textarea") && action===interaction) {
+      return;
+    }
     const linkFriendly=action==="selectText"||action==="hand";
-    if (targetEl.closest(linkFriendly?"button,a,input,textarea":"button,input,textarea") && action===interaction) return;
     if (isPdf && linkFriendly && links.length>0 && !e.currentTarget.closest("[data-space-pan]")) {
       const hit=hitTestPdfLink(links,atPointer(e.clientX,e.clientY,e.currentTarget.getBoundingClientRect()));
       if (hit) pendingPdfLink.current={pointerId:e.pointerId,x:e.clientX,y:e.clientY,link:hit};
@@ -322,7 +359,10 @@ export function ReaderPage(props: PageProps) {
     if (isPdf&&(action==="hand"||action==="selectText")&&!e.currentTarget.closest("[data-space-pan]"))press.current=e.nativeEvent;
     const scroll=e.currentTarget.closest<HTMLElement>(".ar-reader-scroll");
     if(action!=="selectText")scroll?.focus({preventScroll:true});
-    if (action==="selectText") return;
+    if (action==="selectText") {
+      pendingClickRef.current={pointerId:e.pointerId,x:e.clientX,y:e.clientY,hadSelection:Boolean(window.getSelection()?.toString().trim())};
+      return;
+    }
     if (raster && !image.current?.naturalWidth) return;
     const box=e.currentTarget.getBoundingClientRect();
     const p=atPointer(e.clientX,e.clientY,box);
@@ -330,11 +370,21 @@ export function ReaderPage(props: PageProps) {
     if(tool==="extendNote"){props.onNote(index,p.y,p.x);return;}
     if(tool==="eraser"){
       if(!annotationsVisible)return;
-      const hit=nearestInk(projectedInk.filter(isEditableAnnotation),p,box,w,h,displayToPage);
-      if(hit) props.onErase(hit.id);
+      const erased=new Set<string>();
+      gesture.current={id:e.pointerId,tool:"eraser",points:[p],client:{x:e.clientX,y:e.clientY},scroll:{x:scroll?.scrollLeft||0,y:scroll?.scrollTop||0},erased};
+      e.currentTarget.setPointerCapture(e.pointerId); e.preventDefault();
+      eraseAt(p,box,erased);
       return;
     }
     if(!raster && tool==="ocrBox") return;
+    if(action==="hand"){
+      gesture.current={id:e.pointerId,tool:"hand",points:[p],client:{x:e.clientX,y:e.clientY},scroll:{x:scroll?.scrollLeft||0,y:scroll?.scrollTop||0},moved:false};
+      if(!targetEl.closest("a,.ar-highlight")){
+        e.currentTarget.setPointerCapture(e.pointerId); e.preventDefault();
+      }
+      return;
+    }
+    const selection=beginSelection();
     gesture.current={id:e.pointerId,tool:action,points:[p],client:{x:e.clientX,y:e.clientY},scroll:{x:scroll?.scrollLeft||0,y:scroll?.scrollTop||0},selection};
     e.currentTarget.setPointerCapture(e.pointerId); e.preventDefault();
     updateLivePreview([p], action);
@@ -354,9 +404,32 @@ export function ReaderPage(props: PageProps) {
     }
     if(g.id!==e.pointerId) return;
     if(g.tool==="hand"){
-      e.currentTarget.closest(".ar-reader-scroll")?.scrollTo(g.scroll.x+g.client.x-e.clientX,g.scroll.y+g.client.y-e.clientY);return;
+      if(!g.moved && Math.hypot(e.clientX-g.client.x,e.clientY-g.client.y)>4){
+        g.moved=true;
+        suppressNextClickRef.current=true;
+        if(!e.currentTarget.hasPointerCapture(e.pointerId)){
+          try{e.currentTarget.setPointerCapture(e.pointerId);}catch{ /* synthetic pointer */ }
+        }
+      }
+      if(g.moved){
+        e.currentTarget.closest(".ar-reader-scroll")?.scrollTo(g.scroll.x+g.client.x-e.clientX,g.scroll.y+g.client.y-e.clientY);
+      }
+      return;
     }
     const el=e.currentTarget.getBoundingClientRect(), point=atPointer(e.clientX,e.clientY,el);
+    if(g.tool==="eraser"){
+      const erased=g.erased??(g.erased=new Set<string>());
+      const samples=e.nativeEvent.getCoalescedEvents?.()??[];
+      for(const sample of samples.length?samples:[e.nativeEvent]){
+        const next=atPointer(sample.clientX,sample.clientY,el),prev=g.points[g.points.length-1];
+        const steps=Math.max(1,Math.ceil(Math.hypot((next.x-prev.x)*el.width,(next.y-prev.y)*el.height)/6));
+        for(let s=1;s<=steps;s++){
+          eraseAt({x:prev.x+(next.x-prev.x)*s/steps,y:prev.y+(next.y-prev.y)*s/steps},el,erased);
+        }
+        g.points[g.points.length-1]=next;
+      }
+      return;
+    }
     if(["rectExcerpt","ocrBox","shapeRect","shapeArrow","textbox"].includes(g.tool))g.points=[g.points[0],point];
     else {
       const samples = e.nativeEvent.getCoalescedEvents?.() ?? [];
@@ -386,22 +459,43 @@ export function ReaderPage(props: PageProps) {
   async function end(e:Pointer<HTMLDivElement>) {
     const hold=press.current;press.current=null;
     const pendingLink=pendingPdfLink.current;pendingPdfLink.current=null;
+    const clickDown=pendingClickRef.current;pendingClickRef.current=null;
     if(hold&&hold.pointerId===e.pointerId&&e.timeStamp-hold.timeStamp>=600&&Math.hypot(e.clientX-hold.clientX,e.clientY-hold.clientY)<=4){
       const point=atPointer(hold.clientX,hold.clientY,e.currentTarget.getBoundingClientRect());
       cancelSelection();props.onNote(index,point.y,point.x);return;
     }
     const g=gesture.current;
-    if(pendingLink&&pendingLink.pointerId===e.pointerId&&Math.hypot(e.clientX-pendingLink.x,e.clientY-pendingLink.y)<=4&&!window.getSelection()?.toString().trim()){
+    if(g&&g.id===e.pointerId&&(g.tool==="eraser"||g.tool==="hand")){
+      gesture.current=null;
+      if(g.tool==="hand"&&!g.moved&&pendingLink&&pendingLink.pointerId===e.pointerId&&!(e.target as Element).closest("a.ar-pdf-link")){
+        activatePdfLink(pendingLink.link);
+      }
+      return;
+    }
+    const shortClick=clickDown&&clickDown.pointerId===e.pointerId&&Math.hypot(e.clientX-clickDown.x,e.clientY-clickDown.y)<=4;
+    if(pendingLink&&pendingLink.pointerId===e.pointerId&&Math.hypot(e.clientX-pendingLink.x,e.clientY-pendingLink.y)<=4){
       if(g&&g.id===e.pointerId){gesture.current=null;updateLivePreview([]);}
+      window.getSelection()?.removeAllRanges();
       activatePdfLink(pendingLink.link);
       return;
     }
-    if(!g && interaction==="selectText"){ pickText(); return; }
+    if(!g && interaction==="selectText"){
+      if(shortClick){
+        const p=atPointer(e.clientX,e.clientY,e.currentTarget.getBoundingClientRect());
+        const hit=hitExcerptAt(p);
+        if(hit){
+          if(!recall){ props.onPick(hit); return; }
+          setRevealed(previous=>{const next=new Set(previous);if(next.has(hit.id))next.delete(hit.id);else next.add(hit.id);return next;});
+          return;
+        }
+      }
+      pickText();
+      return;
+    }
     if(!g || g.id!==e.pointerId) return;
     gesture.current=null;
     const isDraftRegionTool = g.tool==="rectExcerpt" || g.tool==="lassoExcerpt" || g.tool==="ocrBox";
     if (!isDraftRegionTool) updateLivePreview([]);
-    if(g.tool==="hand")return;
     const p=atPointer(e.clientX,e.clientY,e.currentTarget.getBoundingClientRect());
     const last=g.points[g.points.length-1],points=last.x===p.x&&last.y===p.y?g.points:[...g.points,p];let rect=bounds(points);
     const strokeLayerID = activeLayer === "default" ? null : activeLayer;
@@ -413,17 +507,29 @@ export function ReaderPage(props: PageProps) {
       writeMark({...base,kind:g.tool==="pen"?"inkPen":"highlighterStroke",points,rect,opacity:g.tool==="pen"?opacity:0.36});
       return;
     }
-    if(rect.width*size.w<3 || rect.height*size.h<3){ updateLivePreview([]); return; }
+    const selToken=g.selection;
+    if(!selToken){ updateLivePreview([]); return; }
+    let degradedLassoToRect=false;
+    if(g.tool==="lassoExcerpt" && !hasUsableOutline(points)){
+      if(Math.hypot(rect.width*size.w,rect.height*size.h)>=12){
+        degradedLassoToRect=true;
+        const minW=Math.min(1,14/Math.max(1,size.w)),minH=Math.min(1,14/Math.max(1,size.h));
+        if(rect.width<minW)rect={...rect,x:Math.max(0,Math.min(1-minW,rect.x-(minW-rect.width)/2)),width:minW};
+        if(rect.height<minH)rect={...rect,y:Math.max(0,Math.min(1-minH,rect.y-(minH-rect.height)/2)),height:minH};
+      } else {
+        updateLivePreview([]);
+        useAexusStore.getState().showToast(t("自由套索区域过窄，请绕出闭合区域或切换矩形套索","Lasso area is too narrow — draw a closed loop or switch to rectangle lasso"));
+        return;
+      }
+    }
+    if(!degradedLassoToRect && (rect.width*size.w<3 || rect.height*size.h<3)){ updateLivePreview([]); return; }
     const autoOcr=useAexusStore.getState().studySets.find(study=>study.id===props.study)?.autoOcr ?? false;
-    const owns=()=>life.current&&props.selectionOwner.isCurrent(g.selection);
+    const owns=()=>life.current&&props.selectionOwner.isCurrent(selToken);
     if(!owns()){ updateLivePreview([]); return; }
-    // Keep the drawn region/lasso visible across mouse release while cropping or OCR runs,
-    // until React mounts the persistent draft overlay (or cleans up on error/cancel).
-    if (g.tool === "lassoExcerpt") {
-      if (!hasUsableOutline(points)) { updateLivePreview([]); return; }
+    if (g.tool === "lassoExcerpt" && !degradedLassoToRect) {
       updateLivePreview(points, g.tool, true);
     } else {
-      updateLivePreview([{ x: rect.x, y: rect.y }, { x: rect.x + rect.width, y: rect.y + rect.height }], g.tool);
+      updateLivePreview([{ x: rect.x, y: rect.y }, { x: rect.x + rect.width, y: rect.y + rect.height }], "rectExcerpt");
     }
     let accepted = false;
     try {
@@ -431,11 +537,9 @@ export function ReaderPage(props: PageProps) {
         const result=await api.runOcrOnRegion(sourceId,sourcePage,rect);
         if(!owns())return;
         if(!result.text.trim())throw new Error(t("所选区域没有识别出文字","No text was found in this region"));
-        accepted = Boolean(draftSink.current({kind:"ocrText",rects:[rect],text:result.text,page:index},g.selection));
+        accepted = Boolean(draftSink.current({kind:"ocrText",rects:[rect],text:result.text,page:index},selToken));
       } else if(image.current || paper.current) {
-        // Freehand lasso preserves the exact freehand contour shape (transparent outside the curve)
-        // inside a rectangular mind map card; rectangle lasso crops the exact rectangle.
-        const isLasso = g.tool === "lassoExcerpt";
+        const isLasso = g.tool === "lassoExcerpt" && !degradedLassoToRect;
         const label = isLasso ? t("套索摘录","Lasso excerpt") : t("区域摘录","Region excerpt");
         const outline = isLasso ? points : undefined;
         const textGeometryAnchor=geometry.tryCapture(rect,outline);
@@ -445,14 +549,17 @@ export function ReaderPage(props: PageProps) {
         if (!owns()) return;
         let text = label+" · "+doc.title+" · p."+(index+1);
         if(raster && autoOcr && (g.tool==="lassoExcerpt"||g.tool==="rectExcerpt")){
-          const result=await api.runOcrOnRegion(sourceId,sourcePage,rect).catch(()=>null);
+          const result=await api.runOcrOnRegion(sourceId,sourcePage,rect).catch(err=>{
+            if(owns())useAexusStore.getState().showToast(t("自动 OCR 识别失败，已保留原图摘录：","Auto OCR failed; saved image excerpt: ")+(err instanceof Error?err.message:String(err)));
+            return null;
+          });
           if(!owns())return;
           if(result?.text.trim()) text=result.text.trim();
         }
-        accepted = Boolean(draftSink.current({kind:isLasso?"lassoImage":"rectImage",rects:[rect],outline,text,page:index,imagePngBase64,textGeometryAnchor},g.selection));
+        accepted = Boolean(draftSink.current({kind:isLasso?"lassoImage":"rectImage",rects:[rect],outline,text,page:index,imagePngBase64,textGeometryAnchor},selToken));
       }
     }catch(error){if(owns())onError(error);}
-    finally{if(!accepted && !gesture.current && draftToken.current===g.selection)updateLivePreview([]);}
+    finally{if(!accepted && !gesture.current && draftToken.current===selToken)updateLivePreview([]);}
   }
   const canvas=useRef<CanvasRenderingContext2D | null>(null);
   const selectionText = useMemo(() => {
@@ -592,8 +699,10 @@ export function ReaderPage(props: PageProps) {
       props.onNote(index,point.y,point.x);
     }}
     onContextMenu={handlePageContextMenu}
+    onClickCapture={e=>{if(suppressNextClickRef.current){suppressNextClickRef.current=false;e.preventDefault();e.stopPropagation();}}}
     onPointerDown={start} onPointerMove={move} onPointerUp={end} onPointerLeave={()=>{if(hoveredPdfLink)setHoveredPdfLink(null);}}
     onPointerCancel={cancelSelection} onLostPointerCapture={()=>{if(gesture.current)cancelSelection();}} onKeyUp={e=>{if(e.shiftKey)pickText();}}>
+    {doc.bookmarks?.includes(index) && <span className="ar-page-bookmark-ribbon" aria-label={t("已添加书签","Bookmarked")} title={t("已添加书签","Bookmarked")}><svg viewBox="0 0 16 22" width="14" height="20" aria-hidden="true"><path d="M1 0h14v21l-7-5-7 5V0Z" fill="currentColor"/></svg></span>}
     {src && <img key={isPdf?doc.id+":"+index:retry} decoding="sync" data-pdf-paint-key={isPdf?paintKey:undefined} ref={image} crossOrigin={doc.format==="image"?"anonymous":undefined} draggable={false} src={src} onLoad={measurePaper} alt={doc.title+" · "+(index+1)} onError={()=>setDecodeError({src,retry,message:t("无法解码此页图像","This image could not be decoded")})} />}
     {isPdf && !src && !loadError && <div role="status" className="ar-reader-message ar-reader-message-delayed">{t("正在读取第 ","Loading page ")}{index+1}{t(" 页…","…")}</div>}
     {loadError && <div role="alert" className="ar-reader-message">{loadError}<button onClick={()=>setRetry(v=>v+1)}>{t("重新读取","Retry")}</button></div>}
@@ -607,7 +716,7 @@ export function ReaderPage(props: PageProps) {
         return <a key={i} className={"ar-pdf-link"+(hoveredPdfLink===link?" is-hovered":"")} href={link.uri??"#"} draggable={false} rel={link.uri?"noopener noreferrer":undefined}
           aria-label={label} title={label} data-pdf-link-uri={link.uri} data-pdf-link-page={link.targetPage}
           style={{...position(link),pointerEvents:tool==="hand"?"auto":"none"}}
-          onClick={e=>{e.preventDefault();e.stopPropagation();if(!window.getSelection()?.toString().trim())activatePdfLink(link);}}/>;
+          onClick={e=>{e.preventDefault();e.stopPropagation();if(suppressNextClickRef.current){suppressNextClickRef.current=false;return;}if(!window.getSelection()?.toString().trim())activatePdfLink(link);}}/>;
       })}
     </div>}
     {fillStyle!=="borderOnly" && <span className="ar-excerpt-fills" aria-hidden="true">
@@ -623,8 +732,9 @@ export function ReaderPage(props: PageProps) {
       return <button key={ex.id+"-"+index} type="button" tabIndex={index===0?0:-1} aria-label={label} title={label}
         data-excerpt-id={ex.id} data-excerpt-kind={ex.kind} data-fill-style={fillStyle} data-recall-masked={masked}
         className={"ar-highlight"+(ex.id===props.activeExcerpt?" ar-highlight-current":"")}
-        style={{...box,"--excerpt-stroke":palette(ex.colorIndex).cardHeader,pointerEvents:tool==="selectText" || tool==="hand" || recall ? "auto":"none"} as CSSProperties}
+        style={{...box,"--excerpt-stroke":palette(ex.colorIndex).cardHeader,pointerEvents:tool==="hand" || (recall && masked) ? "auto":"none"} as CSSProperties}
         onClick={()=>{
+          if (suppressNextClickRef.current) { suppressNextClickRef.current = false; return; }
           if (!recall) { props.onPick(ex); return; }
           setRevealed(previous=>{
             const next=new Set(previous);
@@ -681,5 +791,5 @@ export function ReaderPage(props: PageProps) {
       })}
     </div>}
   </div>;
-}
+});
 function svgRect(r:CodableRect) { return {x:r.x*1000,y:r.y*1000,width:r.width*1000,height:r.height*1000}; }

@@ -116,6 +116,9 @@ pub struct DocumentOcrBatchSummary {
     pub completed: usize,
     pub indexed: usize,
     pub skipped: usize,
+    pub skipped_cached: usize,
+    pub skipped_embedded: usize,
+    pub empty_pages: usize,
     pub failed: usize,
     pub status: &'static str,
     pub last_error: Option<String>,
@@ -130,6 +133,9 @@ struct OcrProgressEvent {
     completed: usize,
     indexed: usize,
     skipped: usize,
+    skipped_cached: usize,
+    skipped_embedded: usize,
+    empty_pages: usize,
     failed: usize,
     status: &'static str,
     last_error: Option<String>,
@@ -289,6 +295,9 @@ pub async fn start_document_ocr<R: tauri::Runtime>(
         let mut completed = 0usize;
         let mut indexed = 0usize;
         let mut skipped = 0usize;
+        let mut skipped_cached = 0usize;
+        let mut skipped_embedded = 0usize;
+        let mut empty_pages = 0usize;
         let mut failed = 0usize;
         let mut last_error: Option<String> = None;
         let mut cancelled = false;
@@ -309,6 +318,9 @@ pub async fn start_document_ocr<R: tauri::Runtime>(
                     completed,
                     indexed,
                     skipped,
+                    skipped_cached,
+                    skipped_embedded,
+                    empty_pages,
                     failed,
                     status: "running",
                     last_error: last_error.clone(),
@@ -327,9 +339,14 @@ pub async fn start_document_ocr<R: tauri::Runtime>(
             let has_cached_ocr = !previous.trim().is_empty();
             let has_embedded_text =
                 raw.chars().filter(|c| !c.is_whitespace()).count() >= MIN_EMBEDDED_TEXT_CHARS;
-            if (!options.force_reocr && has_cached_ocr)
-                || (options.skip_pages_with_text && has_embedded_text && !options.force_reocr)
-            {
+            if !options.force_reocr && has_cached_ocr {
+                skipped_cached += 1;
+                skipped += 1;
+                completed += 1;
+                continue;
+            }
+            if options.skip_pages_with_text && has_embedded_text && !options.force_reocr {
+                skipped_embedded += 1;
                 skipped += 1;
                 completed += 1;
                 continue;
@@ -361,7 +378,7 @@ pub async fn start_document_ocr<R: tauri::Runtime>(
             match recognize_res {
                 Ok(result) => {
                     if result.text.trim().is_empty() {
-                        skipped += 1;
+                        empty_pages += 1;
                     } else if ocr_source_stamp(path).map_err(map_err).ok() != Some(before) {
                         failed += 1;
                         last_error = Some("Document file changed during OCR".into());
@@ -403,6 +420,9 @@ pub async fn start_document_ocr<R: tauri::Runtime>(
                 completed,
                 indexed,
                 skipped,
+                skipped_cached,
+                skipped_embedded,
+                empty_pages,
                 failed,
                 status,
                 last_error: last_error.clone(),
@@ -414,6 +434,9 @@ pub async fn start_document_ocr<R: tauri::Runtime>(
             completed,
             indexed,
             skipped,
+            skipped_cached,
+            skipped_embedded,
+            empty_pages,
             failed,
             status,
             last_error,

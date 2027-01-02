@@ -42,19 +42,28 @@ export function ReaderProgressRail({doc,epub,toc:contents,page,count,display,con
   const lengths=useMemo(()=>chapters?.map(c=>Math.max(1,c.plainText.length))??[],[chapters]);
   const prefix=useMemo(()=>{const values=[0];for(const n of lengths)values.push(values[values.length-1]+n);return values;},[lengths]);
   const total=prefix.at(-1)||1,book=doc.format==="epub";
-  const maximum=scroll.reflow?1:Math.max(1,count-1);
+  const pairedPdf=isSpreadPairMode({format:doc.format,mode:display,continuousSpread});
+  const spreadSteps=Math.max(1,Math.ceil(count/2)-1);
+  const maximum=scroll.reflow?1:pairedPdf?spreadSteps:Math.max(1,count-1);
   const enabled=count>1||scroll.reflow&&scroll.pages>1;
   const {scrub,onPointerDown,onChange}=useRangeDrag(commit,maximum);
-  const fraction=markdown?scroll.local:book&&lengths.length?clamp(((prefix[page]??0)+scroll.local*(lengths[page]??1))/total):page/Math.max(1,count-1);
+  const epubLocal=book && page>=count-1 && scroll.pages<=1 ? 1 : scroll.local;
+  const fraction=markdown?scroll.local:book&&lengths.length?clamp(((prefix[page]??0)+epubLocal*(lengths[page]??1))/total):pairedPdf?clamp(Math.floor(page/2)/spreadSteps):page/Math.max(1,count-1);
   const preview=scrub??hover,shown=preview??fraction;
   function sectionAt(f:number){
+    if(pairedPdf)return Math.min(count-1,Math.round(clamp(f)*spreadSteps)*2);
     if(!book||!lengths.length)return Math.round(f*Math.max(0,count-1));
     const index=prefix.findIndex((sum,i)=>i>0 && sum>f*total);return index<0?lengths.length-1:index-1;
   }
   const displayed=preview===null?page:sectionAt(shown),spreadStart=Math.floor(displayed/2)*2;
-  const pairedPdf=isSpreadPairMode({format:doc.format,mode:display,continuousSpread});
-  const range=preview===null && pairedPdf && spreadStart+1<count?(spreadStart+1)+"-"+(spreadStart+2):String(displayed+1);
-  const bookRange=book&&display==="spread"&&preview===null ? String(scroll.index+1)+(scroll.index+1<scroll.pages?"-"+(scroll.index+2):"")+" / "+scroll.pages:null;
+  const range=pairedPdf && spreadStart+1<count?(spreadStart+1)+"-"+(spreadStart+2):String(displayed+1);
+  const bookRange=book&&preview===null
+    ? (display==="spread"
+      ? String(scroll.index+1)+(scroll.index+1<scroll.pages?"-"+(scroll.index+2):"")+" / "+scroll.pages
+      : display==="single" && scroll.pages>1
+        ? `${page+1}/${count} · P.${scroll.index+1}/${scroll.pages}`
+        : null)
+    : null;
   const textProgress=(f:number,index=Math.round(f*(scroll.pages-1)))=>(index+1)+" / "+scroll.pages+" · "+Math.round(f*100)+"%";
   const label=markdown?textProgress(shown,preview===null?scroll.index:undefined):(bookRange??(range+" / "+count))+(book?" · "+Math.round(shown*100)+"%":"");
   const toc=useMemo(()=>tocList(contents.items),[contents.items]);
@@ -82,6 +91,7 @@ export function ReaderProgressRail({doc,epub,toc:contents,page,count,display,con
   function commit(f:number){
     setHover(null);
     if(scroll.reflow)send("seek",String(clamp(f)));
+    else if(pairedPdf)send("page",String(Math.min(count-1,Math.round(clamp(f)*spreadSteps)*2)));
     else send("page",String(Math.round(clamp(f)*(count-1))));
   }
   const hoverPosition=()=>{

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { readerSourcePulse } from "./readerSourcePulse";
 import type { ComponentProps, RefObject, ReactElement } from "react";
 import { useText } from "../../store/i18n";
@@ -28,6 +28,15 @@ function spacer(index:number,ratio=1.4142){
 type Range = { first: number; end: number };
 const EMPTY_SHEET_KEYS: readonly string[] = [];
 
+type EpubLayoutEstimate = { aspect: number; width: number; fontSize: number; leading: number };
+function parseEpubLayoutMetrics(layoutKey?: string): { width: number; fontSize: number; leading: number } | null {
+  if (!layoutKey) return null;
+  const parts = layoutKey.split("|");
+  const width = Number(parts[0]), zoom = Number(parts[1]), fontSize = Number(parts[2]), leading = Number(parts[3]);
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(fontSize) || fontSize <= 0 || !Number.isFinite(leading) || leading <= 0) return null;
+  return { width, fontSize: fontSize * (Number.isFinite(zoom) && zoom > 0 ? zoom : 1), leading };
+}
+
 export function useContinuousSheets(port:RefObject<HTMLElement|null>, count:number, onView:(page:number)=>void,
   doc:AexusDocument, pageMargin:string, previewed:ReadonlySet<string>, notes:ReadonlyMap<number,PdfExtendedNote[]>, spread:boolean, epubLayoutKey?:string) {
   const focus=useEffectEvent(onView);
@@ -35,7 +44,11 @@ export function useContinuousSheets(port:RefObject<HTMLElement|null>, count:numb
   const noteMode=useAexusStore(s=>s.settings["reader.extended-note-mode"]??s.settings["reader.extended_note_mode"]);
   const noteWidth=useAexusStore(s=>s.settings["reader.extended-note-margin-width"]??s.settings["reader.extended_note_margin_width"]);
   const keys=useMemo(()=>{
-    if(!count||doc.format!=="pdf")return EMPTY_SHEET_KEYS;
+    if(!count)return EMPTY_SHEET_KEYS;
+    if(doc.format==="epub"){
+      return Array.from({length:count},(_,i)=>JSON.stringify(["epub",db,doc.id,i,epubLayoutKey??""]));
+    }
+    if(doc.format!=="pdf")return EMPTY_SHEET_KEYS;
     const bands=new Map<number,string[]>();
     for(const fold of doc.pdfReadingFolds??[]){
       if(previewed.has(fold.id))continue;
@@ -51,8 +64,31 @@ export function useContinuousSheets(port:RefObject<HTMLElement|null>, count:numb
       return JSON.stringify([source,doc.smartCropEnabled,bands.get(i),pageMargin,[noteMode,noteWidth,noteKey]]);
     });
   },[count,db,doc.id,doc.format,doc.filePath,doc.fileSize,doc.virtualPDF,doc.smartCropEnabled,doc.pdfReadingFolds,
-    previewed,pageMargin,notes,noteMode,noteWidth]);
-  const blanks=useMemo(()=>Array.from({length:count},(_,i)=>spacer(i,keys[i]?sheetAspectCache.get(keys[i]):undefined)),[count,keys,epubLayoutKey]);
+    previewed,pageMargin,notes,noteMode,noteWidth,epubLayoutKey]);
+  const epubEstimates=useRef(new Map<number,EpubLayoutEstimate>());
+  const epubDocKey=useRef("");
+  const currentDocKey=db+"|"+doc.id;
+  if(epubDocKey.current!==currentDocKey){epubDocKey.current=currentDocKey;epubEstimates.current.clear();}
+  const blanksState=useRef<{keys:readonly string[];els:ReactElement[]}>({keys:EMPTY_SHEET_KEYS,els:[]});
+  const blanks=useMemo(()=>{
+    const prev=blanksState.current;
+    const layoutMetrics=doc.format==="epub"?parseEpubLayoutMetrics(epubLayoutKey):null;
+    const next=Array.from({length:count},(_,i)=>{
+      const key=keys[i];
+      if(key && prev.keys[i]===key && prev.els[i])return prev.els[i];
+      let ratio=key?sheetAspectCache.get(key):undefined;
+      if(ratio===undefined && doc.format==="epub" && layoutMetrics){
+        const prior=epubEstimates.current.get(i);
+        if(prior && prior.width>0 && prior.fontSize>0 && prior.leading>0){
+          const scale=(prior.width/layoutMetrics.width)*((layoutMetrics.fontSize*layoutMetrics.leading)/(prior.fontSize*prior.leading));
+          ratio=Math.max(0.5,Math.min(60,prior.aspect*scale));
+        }
+      }
+      return spacer(i,ratio);
+    });
+    blanksState.current={keys,els:next};
+    return next;
+  },[count,keys,doc.format,epubLayoutKey]);
   const [range,setRange]=useState<Range>({first:0,end:0});
   const [destination,setDestination]=useState<Range|null>(null);
   const pinStack=useEffectEvent(()=>{
@@ -68,6 +104,10 @@ export function useContinuousSheets(port:RefObject<HTMLElement|null>, count:numb
     if(!width||!height)return;
     const ratio=height/width;
     if(keys[index])sheetAspectCache.set(keys[index],ratio);
+    if(doc.format==="epub"){
+      const metrics=parseEpubLayoutMetrics(epubLayoutKey);
+      if(metrics)epubEstimates.current.set(index,{aspect:ratio,...metrics});
+    }
     blanks[index]=spacer(index,ratio);
   });
   useLayoutEffect(()=>{
@@ -105,7 +145,7 @@ export function useContinuousSheets(port:RefObject<HTMLElement|null>, count:numb
   };
 }
 
-export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration,previewedFolds,activeNote,noteEditor,...props}:Omit<ComponentProps<typeof ReaderPage>,"selectionLines">&{
+export const ReaderSheet = memo(function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration,previewedFolds,activeNote,noteEditor,...props}:Omit<ComponentProps<typeof ReaderPage>,"selectionLines">&{
   rowsGeneration:number;
   previewedFolds?:ReadonlySet<string>;
   activeNote?:PdfExtendedNote|null;
@@ -287,4 +327,4 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
       paddingBottom:percent(margin.bottom),paddingLeft:percent(margin.left),
     }}>{content}</div>:content}
   </div>;
-}
+});

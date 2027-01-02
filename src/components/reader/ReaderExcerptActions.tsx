@@ -258,6 +258,19 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
     }
   }
   useEffect(() => {
+    if (!composer) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
+      if (confirming.current || document.querySelector(".ax-confirm-dialog")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void toggleComposer();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [composer, composerDirty]);
+
+  useEffect(() => {
     if (!textPanel) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
@@ -306,7 +319,7 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
   return <div ref={rootRef} className="ar-excerpt-content" data-existing={Boolean(excerpt)} data-headless={store.headlessHost || undefined}>
     <div className="ar-hud-primary" role="toolbar" aria-label={t("摘录操作", "Excerpt actions")}>
       {action("copy", t("复制", "Copy"), <Copy size={18} strokeWidth={1.5}/>, onCopy)}
-      {action("excerpt", t("摘录", "Save excerpt"), <ReaderGlyph kind={direct ? "highlighter" : "childMap"} size={18}/>, onExcerpt)}
+      {action("excerpt", !direct && excerpt?.linkedNodeID ? t("定位", "Locate") : t("摘录", "Save excerpt"), <ReaderGlyph kind={direct ? "highlighter" : "childMap"} size={18}/>, onExcerpt)}
       {action("extend", pdf ? t("留白", "Extend note") : t("笔记", "Note"), <PanelRight size={18} strokeWidth={1.5}/>, onExtend)}
       {action("comment", t("评论", "Comment"), <MessageSquare size={18} strokeWidth={1.5}/>, () => void toggleComposer())}
       {!direct && <button type="button" className="ar-hud-quick-icon" data-excerpt-action="title" data-control-id="reader.excerpt.quickTitle"
@@ -340,7 +353,7 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
     </div>}
     {composer && <div className="ar-hud-composer">
       <form onSubmit={event => { event.preventDefault(); void saveComment(); }}>
-        <input autoFocus readOnly={busy} value={comment} aria-label={t("摘录评论", "Excerpt comment")} placeholder={direct ? t("文档备注…", "Document note…") : t("添加批注（支持 Markdown / $公式$）…", "Add a comment…")} onChange={event => setComment(event.target.value)}/>
+        <input autoFocus readOnly={busy} value={comment} aria-label={t("摘录评论", "Excerpt comment")} placeholder={direct ? t("文档备注…", "Document note…") : t("添加批注（Markdown / $公式$）", "Add a comment…")} onChange={event => setComment(event.target.value)}/>
         <input className="ar-hud-tag" readOnly={busy} value={tags} aria-label={t("摘录标签", "Excerpt tags")} placeholder={t("#标签", "#tags")} onChange={event => setTags(event.target.value)}/>
         <button type="submit" disabled={busy || !commentDirty}>{t("保存", "Save")}</button>
       </form>

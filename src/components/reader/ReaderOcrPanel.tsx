@@ -84,7 +84,7 @@ export function ReaderOcrPanel({ ocr, page, onClose }: ReaderOcrPanelProps) {
 
   const isRunning = ocr.busy || ocr.batch?.status === "running";
   const indexedCount = ocr.status?.indexedOcrPages ?? 0;
-  const totalPages = ocr.status?.totalPages ?? 0;
+  const totalPages = ocr.status?.totalPages ?? ocr.totalPages ?? 0;
 
   return (
     <section

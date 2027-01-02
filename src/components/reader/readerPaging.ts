@@ -61,7 +61,8 @@ export function createWheelTurnController({gestureGapMs = 250, turnThresholdPx =
   function feed({delta, now, discreteNotch, overflows, atBoundary}: WheelSample) {
     const gap = now - previous, reverse = direction * delta < 0;
     const tail = !reverse && Math.abs(delta) < 12 && now - Math.max(lastTurn, boundary) < 400;
-    const notch = discreteNotch && gap >= notchCooldownMs;
+    const panningHold = phase === "panning" && now - boundary < gestureGapMs;
+    const notch = discreteNotch && gap >= notchCooldownMs && !panningHold;
     if (notch || (gap > gestureGapMs && !tail) || (reverse && now - lastTurn >= 180)) {
       travel = 0;
       phase = "tracking";
@@ -190,8 +191,17 @@ export function useSpacePanTurn(input: PagingStepInput, turn: Turn, go: (page:nu
     if (key === "ArrowUp" || key === "ArrowDown") {
       if (!pdf && (paged || selected)) return;
       e.preventDefault();
-      if (pdf) turn(key === "ArrowDown");
-      else e.currentTarget.querySelector(".ar-reader-scroll")?.scrollBy({top:key === "ArrowDown" ? 56 : -56,behavior:"instant"});
+      const scrollHost = e.currentTarget.querySelector<HTMLElement>(".ar-reader-scroll");
+      if (pdf) {
+        const down = key === "ArrowDown";
+        if (scrollHost && (input.mode === "continuous" || (scrollHost.scrollHeight - scrollHost.clientHeight > 1.5 && (down ? scrollHost.scrollTop < scrollHost.scrollHeight - scrollHost.clientHeight - 1.5 : scrollHost.scrollTop > 1.5)))) {
+          scrollHost.scrollBy({ top: down ? 56 : -56, behavior: "smooth" });
+        } else {
+          turn(down);
+        }
+      } else {
+        scrollHost?.scrollBy({top:key === "ArrowDown" ? 56 : -56,behavior:"instant"});
+      }
       return;
     }
     if (key === "PageDown" || key === "PageUp" || ((pdf || paged && !selected) && (key === "ArrowLeft" || key === "ArrowRight"))) {
@@ -302,20 +312,26 @@ export function useReadingProgress(port: Port, input: PagingStepInput, outline?:
       const continuous = format === "epub" && mode === "continuous" && active;
       const top = continuous ? host.getBoundingClientRect().top - continuous.getBoundingClientRect().top : host.scrollTop;
       const max = continuous ? Math.max(0, continuous.getBoundingClientRect().height - host.clientHeight) : view.maximum;
-      const local = continuous ? max ? Math.max(0,Math.min(1,top/max)) : 0 : view.fraction;
+      const local = continuous ? (max > 1 ? Math.max(0,Math.min(1,top/max)) : 0) : view.fraction;
+      const quantizedLocal = Math.round(local * 1000) / 1000;
       const index = continuous ? Math.min(Math.floor(max/view.stride), Math.max(0,Math.floor(top/view.stride))) : view.index;
       const pages = continuous ? Math.ceil(max/view.stride)+1 : view.pages;
       const previous = continuous ? top > 1 : view.step > 0;
       const next = continuous ? top < max-1 : view.step+1 < view.views;
-      setPosition(old => old.local===local && old.pages===pages && old.index===index && old.previous===previous && old.next===next
-        ? old : {local,pages,index,previous,next});
+      setPosition(old => old.local===quantizedLocal && old.pages===pages && old.index===index && old.previous===previous && old.next===next
+        ? old : {local:quantizedLocal,pages,index,previous,next});
     }
+    let raf = 0;
+    const onScroll = (event: Event) => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => { raf = 0; measure(event); });
+    };
     measure();
     size.observe(host);
     const changes = new MutationObserver(() => measure());
     changes.observe(host,{childList:true,subtree:true,attributes:true,attributeFilter:["data-epub-leaves","data-epub-stride"]});
-    host.addEventListener("scroll",measure,{passive:true});
-    return () => { size.disconnect(); changes.disconnect(); host.removeEventListener("scroll",measure); };
+    host.addEventListener("scroll",onScroll,{passive:true});
+    return () => { if (raf) cancelAnimationFrame(raf); size.disconnect(); changes.disconnect(); host.removeEventListener("scroll",onScroll); };
   },[port,mode,page,format,reflow,outline,layout]);
   return { ...position, headingID, headingPages, reflow, canPrev:reflow && position.previous || canStepReaderPage(input,false),
     canNext:reflow && position.next || canStepReaderPage(input,true) };

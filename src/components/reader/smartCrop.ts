@@ -1,9 +1,11 @@
 import { api } from "../../api/tauri";
 import { acquirePdfTileUrl } from "../../api/pdfRaster";
+import { useAexusStore } from "../../store/useAexusStore";
 import type { CodableRect } from "../../types/aexus";
 
 export const fullPage:CodableRect={x:0,y:0,width:1,height:1,isNormalized:true};
 const regions=new Map<string,Promise<CodableRect>>();
+useAexusStore.subscribe((state,previous)=>{if(state.dbPath!==previous.dbPath)regions.clear();});
 // Analyze the unthemed physical tile so paper colors never affect crop geometry.
 export function smartCrop(documentId:string,page:number,fileIdentity:string){
   const key=JSON.stringify([documentId,page,fileIdentity]), cached=regions.get(key);

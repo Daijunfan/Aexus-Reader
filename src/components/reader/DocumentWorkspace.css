@@ -18,7 +18,9 @@
 .doc-ws-stage { container-type:inline-size; position:relative; min-height:0; min-width:0; flex:1; }
 .doc-ws-tools { display:flex; align-items:center; gap:6px; height:38px; padding:0 10px; background:var(--toolbar-bg); border-bottom:.5px solid var(--divider); flex-shrink:0; }
 .doc-flex-space { flex:1; min-width:6px; align-self:stretch; }
-.doc-primary-tools,.doc-page-finder { display:flex; align-items:center; flex:none; }
+.doc-primary-tools,.doc-page-finder,.doc-history-nav { display:flex; align-items:center; flex:none; }
+.doc-history-nav { gap:1px; padding-inline-start:4px; border-inline-start:.5px solid var(--divider); }
+.doc-ws-tools .doc-history-nav .doc-icon { width:24px; height:26px; }
 .doc-primary-tools { gap:4px; }
 .doc-ws-tools .doc-icon { width:30px; height:28px; border-radius:6px; }
 .doc-ws-tools .doc-lasso-trigger { width:auto; min-width:36px; padding:0 5px; gap:2px; }

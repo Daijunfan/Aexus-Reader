@@ -3,7 +3,7 @@ import { useLayoutEffect } from "react";
 import type { RefObject } from "react";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument } from "../../types/aexus";
-import { epubViewport, scrollEpubView } from "./epubPagination";
+import { stepEpubView } from "./epubPagination";
 
 export type ReaderDisplay="single"|"spread"|"continuous";
 const nativeModes={single:"singlePage",spread:"twoPage",continuous:"continuous"} as const;
@@ -25,8 +25,7 @@ export function useTextPageWheel(port:RefObject<HTMLDivElement|null>,paged:boole
 }
 
 export function moveTextViewport(port:HTMLElement,direction:number) {
-  const view=epubViewport(port);
-  void scrollEpubView(port,Math.max(0,Math.min(view.views-1,view.step+direction)));
+  void stepEpubView(port,direction);
 }
 
 export function readerStackWidth(doc:AexusDocument,viewportWidth:number,mode:ReaderDisplay,

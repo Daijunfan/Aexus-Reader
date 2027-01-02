@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { api } from "../../api/tauri";
+import { useAexusStore } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
 import type { AexusDocument, ParsedEpub } from "../../types/aexus";
 import { ReaderGlyph } from "../common/ReaderGlyph";
@@ -20,6 +21,12 @@ interface Props {
 const empty:Result={query:"",hits:[],limited:false};
 const sessionQueries = new Map<string, string>();
 const pendingAutoJump = new Set<string>();
+useAexusStore.subscribe((state, previous) => {
+  if (state.dbPath !== previous.dbPath) {
+    sessionQueries.clear();
+    pendingAutoJump.clear();
+  }
+});
 
 export function seedReaderFindQuery(docId: string, query: string) {
   sessionQueries.set(docId, query);
@@ -293,7 +300,9 @@ export function ReaderFindBar({doc,epub,source,generation,port,onLocate,onClose}
       for(const record of records) {
         if(record.type==="attributes"){
           if(record.target instanceof Element){
-            if(record.target.matches(".ar-reader-article")||record.attributeName==="data-epub-stride"||record.attributeName==="data-epub-leaves"){
+            if(record.attributeName==="style"){
+              if(record.target.matches(".ar-reader-article")) layout=true;
+            }else if(record.attributeName==="data-epub-stride"||record.attributeName==="data-epub-leaves"){
               layout=true;
             }else if(record.attributeName==="data-text-status"){
               const root=record.target.querySelector<HTMLElement>(".ar-pdf-text,.ar-reader-article");

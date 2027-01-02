@@ -108,16 +108,27 @@ export class PdfPageTransition extends Component<PdfTransitionProps> {
       if(this.canvas)this.hold();
     }
     this.onFrame();
+    if(this.canvas&&!this.pending)this.scheduleRetry();
   }
   private holdTimer: number | null = null;
+  private retryFrame = 0;
+  private scheduleRetry(){
+    if(!this.canvas||this.retryFrame)return;
+    this.retryFrame=window.requestAnimationFrame(()=>{
+      this.retryFrame=0;
+      this.onFrame();
+    });
+  }
   private hold(){
     if(!this.canvas||!this.port||!this.host.current)return;
     this.canvas.hidden=false;this.canvas.dataset.pdfTransition="holding";
     this.port.dataset.pdfTransition="holding";this.host.current.inert=true;
     if(this.holdTimer!==null)window.clearTimeout(this.holdTimer);
-    this.holdTimer=window.setTimeout(()=>{this.holdTimer=null;this.clear();},9000);
+    this.holdTimer=window.setTimeout(()=>{this.holdTimer=null;this.clear();},1500);
+    this.scheduleRetry();
   }
   private clear(){
+    if(this.retryFrame){window.cancelAnimationFrame(this.retryFrame);this.retryFrame=0;}
     if(this.holdTimer!==null){window.clearTimeout(this.holdTimer);this.holdTimer=null;}
     this.pending?.abort();this.pending=null;
     if(this.canvas){this.canvas.remove();this.canvas.width=0;this.canvas.height=0;this.canvas=null;}

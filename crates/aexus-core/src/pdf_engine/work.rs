@@ -80,6 +80,22 @@ impl PdfExportWork {
         self.check()?;
         result
     }
+
+    pub(super) fn with_worker<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&mut worker::PdfWorker<'_>, &Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.check()?;
+        let work = self.clone();
+        let result = worker::with_worker_priority(self.foreground(), move |pdf_worker| {
+            work.check()?;
+            let result = run(pdf_worker, &work);
+            work.check()?;
+            result
+        });
+        self.check()?;
+        result
+    }
 }
 
 #[cfg(test)]

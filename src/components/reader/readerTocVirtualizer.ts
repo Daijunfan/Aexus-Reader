@@ -64,7 +64,8 @@ export interface TocVirtualWindow {
 
 export function tocIndent(depth: number, width: number, editing: boolean) {
   const step = width < 240 ? 10 : 14;
-  return Math.min(6 + Math.min(12, depth) * step, Math.max(26, width - 96 - 80 - (editing ? 27 : 0)));
+  const cap = width >= 240 ? Math.max(48, width - 140 - (editing ? 27 : 0)) : Math.max(26, width - 96 - 80 - (editing ? 27 : 0));
+  return Math.min(6 + Math.min(12, depth) * step, cap);
 }
 
 const margins = 2;
@@ -109,7 +110,7 @@ export class TocHeightIndex {
     let start = this.heights.length, delta = 0;
     for (const [i, height] of rows) {
       const slot = height + margins;
-      if (slot === this.heights[i]) continue;
+      if (Math.abs(slot - this.heights[i]) < 0.5) continue;
       if (i < firstVisible) delta += slot - this.heights[i];
       this.heights[i] = slot;
       start = Math.min(start, i);

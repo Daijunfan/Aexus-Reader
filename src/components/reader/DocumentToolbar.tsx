@@ -1,5 +1,5 @@
 import { useReaderPopover } from "../common/useReaderPopover";
-import { ArrowUpDown, BookOpen, ChevronDown, FileText, StickyNote } from "lucide-react";
+import { ArrowUpDown, BookOpen, ChevronDown, ChevronLeft, ChevronRight, FileText, StickyNote } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ActionMenu } from "../common/ActionMenu";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
@@ -40,14 +40,19 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
   const handNote=(settings["reader.hand-double-click-note"]??settings["reader.hand_double_click_note"])==="true";
   const mode=displayForFormat(format,settings["reader.display-mode"]??settings["reader.display_mode"]);
   const paired=(settings["reader.two-page-continuous"]??settings["reader.two_page_continuous"])==="true";
-  const modeName=mode==="continuous"?t("竖向阅读","Continuous"):mode==="spread"?t("双页阅读","Facing pages"):t("翻页阅读","Paged");
+  const modeName=mode==="continuous"?(format==="pdf"&&paired?t("竖向双页","Vertical spread"):t("竖向阅读","Continuous")):mode==="spread"?t("双页阅读","Facing pages"):t("翻页阅读","Paged");
   const hasLayout=format==="pdf"||format==="epub"||format==="markdown";
   function selectMode(value:string) {
     restoreTrigger.current=false;
     closePop();
     const save=value==="spread" && mode==="continuous" && format==="pdf"
       ? setSetting("reader.two-page-continuous",String(!paired))
-      : persistReaderDisplay(value==="spread"?(mode==="spread"?"single":"spread"):value==="continuous"?"continuous":"single");
+      : value==="continuous"
+        ? Promise.all([
+            persistReaderDisplay("continuous"),
+            paired ? setSetting("reader.two-page-continuous","false") : Promise.resolve(),
+          ])
+        : persistReaderDisplay(value==="spread"?(mode==="spread"?"single":"spread"):"single");
     void save.catch(error=>showToast(String(error)));
   }
   return <div className="doc-ws-tools" data-tauri-drag-region role="toolbar" aria-label={t("阅读工具","Reading tools")}>
@@ -67,6 +72,10 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
       </div>
       <button className="doc-icon ar-menu-trigger" title={t("笔盒","Pen box")} aria-label={t("笔盒","Pen box")} aria-pressed={actions.penOpen} aria-expanded={actions.penOpen} onClick={actions.togglePen}><ReaderGlyph kind="pen" size={18}/></button>
     </>}
+    {(actions.canGoBack || actions.canGoForward) && <div className="doc-history-nav" role="group" aria-label={t("阅读历史导航","Reading jump history")}>
+      <button type="button" className="doc-icon" data-control-id="reader.history.back" disabled={!actions.canGoBack} title={t("返回上一阅读位置 (⌘[)","Go back to previous location (⌘[)")} aria-label={t("返回上一阅读位置","Go back")} onClick={actions.goBack}><ChevronLeft size={15}/></button>
+      <button type="button" className="doc-icon" data-control-id="reader.history.forward" disabled={!actions.canGoForward} title={t("前进到下一阅读位置 (⌘])","Go forward to next location (⌘])")} aria-label={t("前进到下一阅读位置","Go forward")} onClick={actions.goForward}><ChevronRight size={15}/></button>
+    </div>}
     <span className="doc-flex-space" data-tauri-drag-region/>
     {hasLayout && <button type="button" className="doc-reading-mode" title={t("阅读模式","Reading mode")} aria-label={t("阅读模式","Reading mode")} aria-haspopup="dialog" aria-expanded={pop?.kind==="mode"} onClick={e=>openPop("mode",e.currentTarget)}>
       {mode==="continuous"?<ArrowUpDown size={15}/>:<BookOpen size={15}/>}<span>{modeName}</span><ChevronDown size={10}/>
