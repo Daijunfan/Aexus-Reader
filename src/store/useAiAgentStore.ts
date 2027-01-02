@@ -505,6 +505,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         const currentStoredModel = get().sessions.find(s => s.id === sessionId)?.model ?? null;
         if (currentStoredModel !== (modelSnapshot ?? null)) {
           const updated = await get().updateSession(sessionId, { model: modelSnapshot ?? null });
+          if (isCancelled()) return;
           if (!updated) {
             set(state => {
               const nextRunning = { ...state.runningSessionIds };
@@ -538,7 +539,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         ...(hasModelOverride ? { model: modelSnapshot ?? null } : {}),
       });
       if (isCancelled()) {
-        void aiAgentApi.cancelRun(sessionId).catch(() => {});
+        void aiAgentApi.cancelRun(sessionId, response.runId).catch(() => {});
       }
       set(state => {
         if (!state.sessions.some(s => s.id === sessionId)) {
@@ -559,8 +560,12 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
           },
         );
         const nextRunning = { ...state.runningSessionIds };
-        if (mergedAssistant.status === "streaming" && !isCancelled()) nextRunning[sessionId] = response.runId;
-        else if (nextRunning[sessionId] === sendToken || nextRunning[sessionId] === response.runId) delete nextRunning[sessionId];
+        const ownsSlot = nextRunning[sessionId] === sendToken || nextRunning[sessionId] === response.runId || !nextRunning[sessionId];
+        if (mergedAssistant.status === "streaming" && !isCancelled()) {
+          if (ownsSlot) nextRunning[sessionId] = response.runId;
+        } else if (nextRunning[sessionId] === sendToken || nextRunning[sessionId] === response.runId) {
+          delete nextRunning[sessionId];
+        }
         return {
           sessions: nextSessions,
           messagesBySession: { ...state.messagesBySession, [sessionId]: [...deduped, response.userMessage, mergedAssistant] },
@@ -604,6 +609,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         await runQueuedTurn(sessionId);
       }
     } catch (err) {
+      if (isCancelled()) return;
       const rollbackTitle = prevTitle;
       const rollbackAuto = autoTitle;
       const rollbackId = boundSessionId;
@@ -654,7 +660,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     });
     if (isPendingRunId(currentRunId)) return;
     try {
-      await aiAgentApi.cancelRun(targetId);
+      await aiAgentApi.cancelRun(targetId, currentRunId ?? null);
     } catch (err) {
       set({ error: errMsg(err) });
     }

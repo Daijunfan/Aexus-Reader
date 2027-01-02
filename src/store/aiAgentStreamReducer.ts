@@ -170,10 +170,14 @@ export function reduceAiStreamEvent<T extends AiStreamSlice>(state: T, event: Ai
   let terminal = false;
 
   switch (event.kind) {
-    case "turnStarted":
-      nextRunning[event.sessionId] = event.runId;
+    case "turnStarted": {
+      const currentRun = nextRunning[event.sessionId];
+      if (!currentRun || currentRun.startsWith("__pending__:") || currentRun === event.runId) {
+        nextRunning[event.sessionId] = event.runId;
+      }
       updated = { ...current, status: "streaming" };
       break;
+    }
     case "textDelta":
       updated = { ...current, content: current.content + (event.text ?? "") };
       break;
@@ -217,7 +221,7 @@ export function reduceAiStreamEvent<T extends AiStreamSlice>(state: T, event: Ai
     }
     case "turnCompleted":
       terminal = true;
-      delete nextRunning[event.sessionId];
+      if (nextRunning[event.sessionId] === event.runId) delete nextRunning[event.sessionId];
       updated = { ...current, status: "completed", deepLinks: mergeDeepLinks(current.deepLinks, event.deepLinks) };
       if (event.nativeSessionId) {
         nextSessions = state.sessions.map(s =>
@@ -227,12 +231,12 @@ export function reduceAiStreamEvent<T extends AiStreamSlice>(state: T, event: Ai
       break;
     case "turnError":
       terminal = true;
-      delete nextRunning[event.sessionId];
+      if (nextRunning[event.sessionId] === event.runId) delete nextRunning[event.sessionId];
       updated = { ...current, status: "error", error: event.error || event.text || "执行失败" };
       break;
     case "turnCancelled":
       terminal = true;
-      delete nextRunning[event.sessionId];
+      if (nextRunning[event.sessionId] === event.runId) delete nextRunning[event.sessionId];
       updated = { ...current, status: "cancelled" };
       break;
   }

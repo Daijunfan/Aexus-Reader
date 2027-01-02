@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Runtime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 
 fn deserialize_some_option<'de, D, T>(
     deserializer: D,
@@ -475,8 +475,16 @@ impl AiAgentManager {
             .contains_key(session_id)
     }
 
-    pub fn cancel_run(&self, session_id: &str) -> bool {
+    pub fn cancel_run(&self, session_id: &str, expected_run_id: Option<&str>) -> bool {
         let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(expected) = expected_run_id {
+            if runs
+                .get(session_id)
+                .is_none_or(|handle| handle.run_id != expected)
+            {
+                return false;
+            }
+        }
         if let Some(mut handle) = runs.remove(session_id) {
             handle.terminate();
             true
@@ -503,7 +511,7 @@ impl AiAgentManager {
 
         // Reserve active run ownership BEFORE inserting any `status = 'streaming'` row
         // in SQLite so concurrent `ai_get_messages` calls can never mis-reconcile a live turn.
-        let _ = self.cancel_run(&request.session_id);
+        let _ = self.cancel_run(&request.session_id, None);
         let run_id = uuid::Uuid::new_v4().to_string();
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
         let pid_slot = Arc::new(AtomicU32::new(0));
@@ -825,25 +833,11 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         });
     }
 
-    let stderr_handle = child.stderr.take().map(|mut stderr| {
-        tokio::spawn(async move {
-            const MAX_STDERR_BYTES: usize = 65_536;
-            let mut retained = Vec::new();
-            let mut chunk = [0u8; 4096];
-            loop {
-                match stderr.read(&mut chunk).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if retained.len() < MAX_STDERR_BYTES {
-                            let take = (MAX_STDERR_BYTES - retained.len()).min(n);
-                            retained.extend_from_slice(&chunk[..take]);
-                        }
-                    }
-                }
-            }
-            String::from_utf8_lossy(&retained).into_owned()
-        })
-    });
+    let parent_exited = Arc::new(Notify::new());
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|stderr| spawn_stderr_reader(stderr, Arc::clone(&parent_exited)));
 
     let mut stdout_reader = child.stdout.take().map(|stdout| {
         spawn_stdout_reader(
@@ -851,6 +845,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
             StreamParser::new(invocation.kind),
             Arc::clone(&accumulator),
             emitter.clone(),
+            Arc::clone(&parent_exited),
         )
     });
 
@@ -884,6 +879,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         pid_slot.load(Ordering::SeqCst),
         stdout_reader,
         stderr_handle,
+        &parent_exited,
         &accumulator,
         &emitter,
     )
@@ -987,11 +983,83 @@ fn flush_stdout_trailing<R: Runtime>(
     }
 }
 
+const MAX_POST_EXIT_DRAIN_BYTES: usize = 256 * 1024;
+
+fn feed_stdout_chunk<R: Runtime>(
+    state: &Arc<Mutex<StdoutPipeState>>,
+    bytes: &[u8],
+    acc: &RunAccumulator,
+    em: &AiStreamEmitter<R>,
+) {
+    let events = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.pending.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        while let Some(pos) = guard.pending.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = guard.pending.drain(..=pos).collect();
+            let decoded = String::from_utf8_lossy(&line_bytes);
+            let stripped = decoded.trim_end_matches(['\r', '\n']);
+            out.extend(guard.parser.parse_line(stripped));
+        }
+        out
+    };
+    for ev in events {
+        apply_parsed_event(ev, acc, em);
+    }
+}
+
+fn spawn_stderr_reader(
+    mut stderr: tokio::process::ChildStderr,
+    parent_exited: Arc<Notify>,
+) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        const MAX_STDERR_BYTES: usize = 65_536;
+        let mut retained = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            tokio::select! {
+                biased;
+                res = stderr.read(&mut chunk) => match res {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if retained.len() < MAX_STDERR_BYTES {
+                            let take = (MAX_STDERR_BYTES - retained.len()).min(n);
+                            retained.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                },
+                _ = parent_exited.notified() => {
+                    let mut drained = 0usize;
+                    while drained < MAX_POST_EXIT_DRAIN_BYTES {
+                        tokio::select! {
+                            biased;
+                            res = stderr.read(&mut chunk) => match res {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    drained += n;
+                                    if retained.len() < MAX_STDERR_BYTES {
+                                        let take = (MAX_STDERR_BYTES - retained.len()).min(n);
+                                        retained.extend_from_slice(&chunk[..take]);
+                                    }
+                                }
+                            },
+                            _ = tokio::task::yield_now() => break,
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&retained).into_owned()
+    })
+}
+
 fn spawn_stdout_reader<R: Runtime>(
     mut stdout: tokio::process::ChildStdout,
     parser: StreamParser,
     acc: Arc<RunAccumulator>,
     em: AiStreamEmitter<R>,
+    parent_exited: Arc<Notify>,
 ) -> (tokio::task::JoinHandle<()>, Arc<Mutex<StdoutPipeState>>) {
     let state = Arc::new(Mutex::new(StdoutPipeState {
         parser,
@@ -1001,24 +1069,30 @@ fn spawn_stdout_reader<R: Runtime>(
     let handle = tokio::spawn(async move {
         let mut chunk = [0u8; 4096];
         loop {
-            match stdout.read(&mut chunk).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let events = {
-                        let mut guard = state_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.pending.extend_from_slice(&chunk[..n]);
-                        let mut out = Vec::new();
-                        while let Some(pos) = guard.pending.iter().position(|&b| b == b'\n') {
-                            let line_bytes: Vec<u8> = guard.pending.drain(..=pos).collect();
-                            let decoded = String::from_utf8_lossy(&line_bytes);
-                            let stripped = decoded.trim_end_matches(['\r', '\n']);
-                            out.extend(guard.parser.parse_line(stripped));
+            tokio::select! {
+                biased;
+                res = stdout.read(&mut chunk) => match res {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => feed_stdout_chunk(&state_bg, &chunk[..n], &acc, &em),
+                },
+                _ = parent_exited.notified() => {
+                    // Parent already exited & process group killed: drain ONLY bytes already
+                    // buffered in the OS kernel pipe without waiting on future detached-helper writes.
+                    let mut drained = 0usize;
+                    while drained < MAX_POST_EXIT_DRAIN_BYTES {
+                        tokio::select! {
+                            biased;
+                            res = stdout.read(&mut chunk) => match res {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    drained += n;
+                                    feed_stdout_chunk(&state_bg, &chunk[..n], &acc, &em);
+                                }
+                            },
+                            _ = tokio::task::yield_now() => break,
                         }
-                        out
-                    };
-                    for ev in events {
-                        apply_parsed_event(ev, &acc, &em);
                     }
+                    break;
                 }
             }
         }
@@ -1031,17 +1105,20 @@ async fn drain_pipes_and_reap_group<R: Runtime>(
     pid: u32,
     stdout_reader: Option<(tokio::task::JoinHandle<()>, Arc<Mutex<StdoutPipeState>>)>,
     stderr_handle: Option<tokio::task::JoinHandle<String>>,
+    parent_exited: &Notify,
     accumulator: &RunAccumulator,
     emitter: &AiStreamEmitter<R>,
 ) -> String {
     // Parent already exited via child.wait(). Immediately terminate any in-group grandchildren
-    // holding inherited pipes, then drain only bytes already buffered in the OS kernel pipe.
+    // holding inherited pipes, then notify both pipe readers to drain already-buffered kernel bytes
+    // and close pipe FDs immediately without sleeping on detached helpers.
     if pid != 0 {
         kill_process_group(pid);
     }
-    let drain_cap = std::time::Duration::from_millis(50);
+    parent_exited.notify_waiters();
+    let safety_cap = std::time::Duration::from_millis(500);
     if let Some((mut handle, state)) = stdout_reader {
-        if tokio::time::timeout(drain_cap, &mut handle).await.is_err() {
+        if tokio::time::timeout(safety_cap, &mut handle).await.is_err() {
             handle.abort();
             let _ = handle.await;
             flush_stdout_trailing(&state, accumulator, emitter);
@@ -1049,7 +1126,7 @@ async fn drain_pipes_and_reap_group<R: Runtime>(
     }
     emitter.close_streaming();
     match stderr_handle {
-        Some(mut handle) => match tokio::time::timeout(drain_cap, &mut handle).await {
+        Some(mut handle) => match tokio::time::timeout(safety_cap, &mut handle).await {
             Ok(Ok(text)) => text,
             Ok(Err(_)) => String::new(),
             Err(_) => {
@@ -1310,21 +1387,20 @@ mod tests {
                 "msg-reap".into(),
             );
             let accumulator = Arc::new(RunAccumulator::default());
+            let parent_exited = Arc::new(Notify::new());
             let stdout_reader = child.stdout.take().map(|stdout| {
                 spawn_stdout_reader(
                     stdout,
                     StreamParser::new("custom"),
                     Arc::clone(&accumulator),
                     emitter.clone(),
+                    Arc::clone(&parent_exited),
                 )
             });
-            let stderr_handle = child.stderr.take().map(|mut stderr| {
-                tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let _ = stderr.read_to_end(&mut buf).await;
-                    String::from_utf8_lossy(&buf).into_owned()
-                })
-            });
+            let stderr_handle = child
+                .stderr
+                .take()
+                .map(|stderr| spawn_stderr_reader(stderr, Arc::clone(&parent_exited)));
 
             let status = child.wait().await?;
             assert!(status.success());
@@ -1332,6 +1408,7 @@ mod tests {
                 pgid,
                 stdout_reader,
                 stderr_handle,
+                &parent_exited,
                 &accumulator,
                 &emitter,
             )
@@ -1405,13 +1482,13 @@ mod tests {
             let marker_str = marker.to_string_lossy().to_string();
 
             // Spawn a parent that creates a detached (new-session) helper holding stdout open,
-            // writing a marker file to prove valid execution, then writing "Late\n" at 125ms.
+            // sleeps 20ms, attempts to write "Late\n", and records 'epipe' vs 'wrote' AFTER the attempt.
             let mut cmd = Command::new("/usr/bin/python3");
             cmd.args([
                 "-c",
                 r#"import subprocess, sys
 marker = sys.argv[1]
-child_code = "import pathlib, time, sys\npathlib.Path(sys.argv[1]).write_text('ran')\ntime.sleep(0.125)\ntry:\n    sys.stdout.write('Late\\n')\n    sys.stdout.flush()\nexcept BrokenPipeError:\n    pass\n"
+child_code = "import pathlib, time, sys\ntime.sleep(0.02)\ntry:\n    sys.stdout.write('Late\\n')\n    sys.stdout.flush()\n    pathlib.Path(sys.argv[1]).write_text('wrote')\nexcept BrokenPipeError:\n    pathlib.Path(sys.argv[1]).write_text('epipe')\n"
 subprocess.Popen([sys.executable, "-c", child_code, marker], start_new_session=True)
 sys.stdout.write("Early\n")
 sys.stdout.flush()
@@ -1425,21 +1502,20 @@ sys.stdout.flush()
 
             let mut child = cmd.spawn()?;
             let pgid = child.id().expect("child pid");
+            let parent_exited = Arc::new(Notify::new());
             let stdout_reader = child.stdout.take().map(|stdout| {
                 spawn_stdout_reader(
                     stdout,
                     StreamParser::new("custom"),
                     Arc::clone(&accumulator),
                     emitter.clone(),
+                    Arc::clone(&parent_exited),
                 )
             });
-            let stderr_handle = child.stderr.take().map(|mut stderr| {
-                tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let _ = stderr.read_to_end(&mut buf).await;
-                    String::from_utf8_lossy(&buf).into_owned()
-                })
-            });
+            let stderr_handle = child
+                .stderr
+                .take()
+                .map(|stderr| spawn_stderr_reader(stderr, Arc::clone(&parent_exited)));
 
             let status = child.wait().await?;
             assert!(status.success());
@@ -1447,6 +1523,7 @@ sys.stdout.flush()
                 pgid,
                 stdout_reader,
                 stderr_handle,
+                &parent_exited,
                 &accumulator,
                 &emitter,
             )
@@ -1456,19 +1533,19 @@ sys.stdout.flush()
                 accumulator.finalize_into_message(sample_assistant_template(), "completed", None);
             assert!(
                 !final_msg.content.contains("Late"),
-                "detached helper output at 125ms must not pollute final answer: {:?}",
+                "detached helper output at 20ms must not pollute final answer: {:?}",
                 final_msg.content
             );
             emit_final_turn_outcome(&emitter, &final_msg, None);
 
-            // Wait past the detached helper's 125ms write to prove it actually executed (marker exists)
-            // yet emitted zero late events after turnCompleted.
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            let helper_ran = marker.exists();
+            // Wait past the detached helper's 20ms write attempt and verify it actually ran and got EPIPE.
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            let helper_outcome = std::fs::read_to_string(&marker).ok();
             let _ = std::fs::remove_file(&marker);
-            assert!(
-                helper_ran,
-                "detached helper script must actually execute without SyntaxError"
+            assert_eq!(
+                helper_outcome.as_deref(),
+                Some("epipe"),
+                "detached helper must actually attempt writing Late at 20ms and hit BrokenPipeError"
             );
 
             let snapshot = events.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1526,38 +1603,44 @@ sys.stdout.flush()
 
             let mut child = cmd.spawn()?;
             let pgid = child.id().expect("child pid");
+            let parent_exited = Arc::new(Notify::new());
             let stdout_reader = child.stdout.take().map(|stdout| {
                 spawn_stdout_reader(
                     stdout,
                     StreamParser::new("codex"),
                     Arc::clone(&accumulator),
                     emitter.clone(),
+                    Arc::clone(&parent_exited),
                 )
             });
-            let stderr_handle = child.stderr.take().map(|mut stderr| {
-                tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let _ = stderr.read_to_end(&mut buf).await;
-                    String::from_utf8_lossy(&buf).into_owned()
-                })
-            });
+            let stderr_handle = child
+                .stderr
+                .take()
+                .map(|stderr| spawn_stderr_reader(stderr, Arc::clone(&parent_exited)));
 
             let status = child.wait().await?;
             assert!(status.success());
+            let drain_started = std::time::Instant::now();
             let _ = drain_pipes_and_reap_group(
                 pgid,
                 stdout_reader,
                 stderr_handle,
+                &parent_exited,
                 &accumulator,
                 &emitter,
             )
             .await;
+            assert!(
+                drain_started.elapsed() < std::time::Duration::from_millis(120),
+                "non-blocking drain must complete immediately instead of waiting 300ms for detached helper EOF (elapsed={:?})",
+                drain_started.elapsed()
+            );
 
             let (final_msg, _) =
                 accumulator.finalize_into_message(sample_assistant_template(), "completed", None);
             assert_eq!(
                 final_msg.content, "Early",
-                "non-newline-terminated parent JSON output must be flushed on timeout"
+                "non-newline-terminated parent JSON output must be flushed on parent exit"
             );
             Ok(())
         })

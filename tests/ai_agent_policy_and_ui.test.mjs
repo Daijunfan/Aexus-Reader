@@ -1042,6 +1042,64 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
   const flushedModel = await page.evaluate(sid => window.__aiStore.getState().sessions.find(s => s.id === sid)?.model ?? null, fifoResult.sid);
   assert.equal(flushedModel, "flushed-on-close", "Closing sidebar before 280ms debounce must flush pending model edit");
 
+  // (g) P2-A: Stale turnCancelled from older run-1 must NOT clear runningSessionIds owned by active run-2
+  // (h) P2-C: Cancelled send whose model update subsequently fails must NOT restore stale draft "cancelme"
+  const runOwnershipResult = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    const origUpdate = window.__aiApi.updateSession.bind(window.__aiApi);
+    const origSend = window.__aiApi.sendMessage.bind(window.__aiApi);
+    const s = await store.getState().createSession({ title: "Run Ownership Test", model: "m0" });
+    await store.getState().selectSession(s.id);
+
+    // P2-A: Simulate run-2 actively running, then stale run-1 emits turnCancelled -> run-2 must stay running!
+    store.setState(st => ({ runningSessionIds: { ...st.runningSessionIds, [s.id]: "run-2" } }));
+    store.getState().applyStreamEvent({
+      runId: "run-1",
+      sessionId: s.id,
+      messageId: "msg-run-1",
+      seq: 5,
+      kind: "turnCancelled",
+    });
+    const stillRun2 = store.getState().runningSessionIds[s.id];
+    store.setState(st => {
+      const next = { ...st.runningSessionIds };
+      delete next[s.id];
+      return { runningSessionIds: next };
+    });
+
+    // P2-C: Send "cancelme" with failing delayed model save -> cancel -> resend "resend" -> fail #1 -> draft stays empty!
+    let rejectFirst;
+    window.__aiApi.updateSession = async (id, patch) => {
+      if (id === s.id && patch.model === "fail-m1") {
+        return await new Promise((_, rej) => { rejectFirst = () => rej(new Error("simulated SQLite fail")); });
+      }
+      return origUpdate(id, patch);
+    };
+    try {
+      const p1 = store.getState().sendMessage("cancelme", {
+        sessionId: s.id,
+        model: "fail-m1",
+        hasModelOverride: true,
+      });
+      await new Promise(r => setTimeout(r, 15));
+      await store.getState().cancelRun(s.id);
+      const p2 = store.getState().sendMessage("resend", {
+        sessionId: s.id,
+        model: "ok-m2",
+        hasModelOverride: true,
+      });
+      rejectFirst?.();
+      await Promise.all([p1, p2]);
+      const finalDraft = store.getState().draftBySession[s.id] ?? "";
+      return { stillRun2, finalDraft };
+    } finally {
+      window.__aiApi.updateSession = origUpdate;
+      window.__aiApi.sendMessage = origSend;
+    }
+  });
+  assert.equal(runOwnershipResult.stillRun2, "run-2", "Stale turnCancelled for run-1 must NEVER clear running state owned by run-2");
+  assert.equal(runOwnershipResult.finalDraft, "", "Cancelled send whose model save fails must NEVER restore stale 'cancelme' draft");
+
   // Restore session with deep-links for 5-theme checks
   await page.evaluate(async () => {
     const s = window.__aiStore.getState();

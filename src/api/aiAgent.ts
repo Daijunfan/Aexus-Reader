@@ -67,8 +67,10 @@ export const aiAgentApi = {
     return isTauri() ? invoke<AiSendMessageResponse>("ai_send_message", { request }) : mockApi.sendMessage(request);
   },
 
-  async cancelRun(sessionId: string): Promise<boolean> {
-    return isTauri() ? invoke<boolean>("ai_cancel_run", { sessionId }) : mockApi.cancelRun(sessionId);
+  async cancelRun(sessionId: string, runId?: string | null): Promise<boolean> {
+    return isTauri()
+      ? invoke<boolean>("ai_cancel_run", { sessionId, runId: runId ?? null })
+      : mockApi.cancelRun(sessionId, runId ?? null);
   },
 
   async validatePageScope(ranges: string, totalPages?: number | null): Promise<AiPageScopeValidation> {

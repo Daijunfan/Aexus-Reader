@@ -109,7 +109,7 @@ pub async fn ai_delete_session(
     manager: State<'_, Arc<AiAgentManager>>,
     id: String,
 ) -> CmdResult<()> {
-    let _ = manager.cancel_run(&id);
+    let _ = manager.cancel_run(&id, None);
     db_work(state, move |db| {
         db.delete_ai_session(&id).map_err(map_err)?;
         Ok(())
@@ -152,8 +152,9 @@ pub async fn ai_send_message<R: Runtime>(
 pub fn ai_cancel_run(
     manager: State<'_, Arc<AiAgentManager>>,
     session_id: String,
+    run_id: Option<String>,
 ) -> bool {
-    manager.cancel_run(&session_id)
+    manager.cancel_run(&session_id, run_id.as_deref())
 }
 
 #[tauri::command]
