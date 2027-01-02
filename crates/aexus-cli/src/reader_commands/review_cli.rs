@@ -1,8 +1,12 @@
 use super::*;
+use aexus_core::db::{
+    ManualReviewCardInput, MindMapReviewAddRequest, MindMapReviewRemoveRequest, ReviewBatch,
+};
 use aexus_core::db::review_deck::{masked_cloze_text, pick_review_card, ReviewDeckGenerationOptions};
-use aexus_review::{Flashcard, FlashcardState};
+use aexus_review::{Flashcard, FlashcardQuestionMode, FlashcardState};
 use anyhow::{ensure, Context};
 use chrono::{Duration, Local, TimeZone};
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -109,6 +113,117 @@ pub(super) enum Action {
         #[arg(long, short = 'd', visible_alias = "document")]
         doc: Option<String>,
     },
+    Create {
+        #[command(flatten)]
+        scope: Scope,
+        #[arg(long, default_value = "")]
+        deck: String,
+        #[arg(long, default_value = "frontBack")]
+        mode: String,
+        #[arg(long, default_value = "")]
+        front_title: String,
+        #[arg(long, default_value = "")]
+        front_prompt: String,
+        #[arg(long = "back", alias = "back-content", default_value = "")]
+        back_content: String,
+        #[arg(long, default_value = "")]
+        cloze_markup: String,
+        #[arg(long, short = 'c', default_value_t = 0, value_parser = clap::value_parser!(i32).range(0..=15))]
+        color: i32,
+    },
+    Edit {
+        #[command(flatten)]
+        scope: Scope,
+        #[arg(required_unless_present = "card", conflicts_with = "card")]
+        id: Option<String>,
+        #[arg(long, alias = "id")]
+        card: Option<String>,
+        #[arg(long)]
+        front_title: Option<String>,
+        #[arg(long)]
+        front_prompt: Option<String>,
+        #[arg(long = "back", alias = "back-content")]
+        back_content: Option<String>,
+        #[arg(long)]
+        cloze_markup: Option<String>,
+        #[arg(long)]
+        deck: Option<String>,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long, short = 'c', value_parser = clap::value_parser!(i32).range(0..=15))]
+        color: Option<i32>,
+        #[arg(long, value_delimiter = ',')]
+        tags: Option<Vec<String>>,
+    },
+    Star {
+        #[command(flatten)]
+        scope: Scope,
+        #[arg(value_name = "CARD")]
+        ids: Vec<String>,
+        #[arg(long, alias = "id")]
+        card: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        cards: Vec<String>,
+        #[arg(long)]
+        unstar: bool,
+    },
+    Reschedule {
+        #[command(flatten)]
+        scope: Scope,
+        #[arg(value_name = "CARD", conflicts_with = "card")]
+        id: Option<String>,
+        #[arg(long, alias = "id")]
+        card: Option<String>,
+        #[arg(long)]
+        deck: Option<String>,
+        #[arg(long)]
+        due_today: bool,
+        #[arg(long, alias = "due")]
+        due_date: Option<i64>,
+        #[arg(long)]
+        in_days: Option<f64>,
+    },
+    DeckRename {
+        #[command(flatten)]
+        scope: Scope,
+        old_name: String,
+        new_name: String,
+    },
+    DeckDelete {
+        #[command(flatten)]
+        scope: Scope,
+        deck: String,
+    },
+    NodeAdd {
+        #[command(flatten)]
+        scope: Scope,
+        #[arg(long = "node", alias = "nodes", required = true, value_delimiter = ',')]
+        nodes: Vec<String>,
+        #[arg(long)]
+        include_descendants: bool,
+        #[arg(long)]
+        deck: Option<String>,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long)]
+        split_cloze: bool,
+        #[arg(long)]
+        only_marked: bool,
+    },
+    NodeRemove {
+        #[command(flatten)]
+        scope: Scope,
+        #[arg(long = "node", alias = "nodes", required = true, value_delimiter = ',')]
+        nodes: Vec<String>,
+        #[arg(long)]
+        include_descendants: bool,
+        #[arg(long)]
+        deck: Option<String>,
+    },
+    Membership {
+        #[command(flatten)]
+        scope: Scope,
+    },
 }
 
 fn study(db: &AexusDatabase, scope: Scope) -> Result<Option<String>> {
@@ -156,10 +271,51 @@ fn check_flashcard_allowed(card: &Flashcard) -> Result<()> {
     Ok(())
 }
 
+fn parse_question_mode(raw: &str) -> Result<FlashcardQuestionMode> {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', '_'], "")
+        .as_str()
+    {
+        "frontback" | "basic" => Ok(FlashcardQuestionMode::FrontBack),
+        "cloze" => Ok(FlashcardQuestionMode::Cloze),
+        "titletocontent" | "title" => Ok(FlashcardQuestionMode::TitleToContent),
+        "excerpttocomment" | "comment" => Ok(FlashcardQuestionMode::ExcerptToComment),
+        other => Err(anyhow!("Unknown question mode: {other}")),
+    }
+}
+
 pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: bool) -> Result<()> {
     let now = now_millis();
     match action {
         Action::Undo { log_id } => {
+            if ai_guard::is_page_restricted() {
+                let target_card_id: Option<String> = db.with_conn(|conn| {
+                    let from_undo: Option<String> = conn
+                        .query_row(
+                            "SELECT card_id FROM review_undo WHERE log_id = ?1",
+                            [&log_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if from_undo.is_some() {
+                        return Ok(from_undo);
+                    }
+                    conn.query_row(
+                        "SELECT card_id FROM review_logs WHERE id = ?1",
+                        [&log_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(Into::into)
+                })?;
+                if let Some(cid) = target_card_id {
+                    if let Some(card) = db.get_flashcard(&cid)? {
+                        check_flashcard_allowed(&card)?;
+                    }
+                }
+            }
             let card = db.undo_flashcard_rating(&log_id)?;
             out.emit(&card, || format!("Restored {}", card.id))
         }
@@ -445,6 +601,340 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: boo
                 result["updatedCount"], result["unchangedCount"], result["skippedCount"]
             );
             write_output(out, result, quiet, human)
+        }
+        Action::Create {
+            scope,
+            deck,
+            mode,
+            front_title,
+            front_prompt,
+            back_content,
+            cloze_markup,
+            color,
+        } => {
+            let study_set_id = study(db, scope)?;
+            let question_mode = parse_question_mode(&mode)?;
+            let card = db.create_manual_review_card(&ManualReviewCardInput {
+                study_set_id,
+                deck_name: deck,
+                question_mode,
+                front_title,
+                front_prompt,
+                back_content,
+                cloze_markup,
+                color_index: color,
+            })?;
+            optional_reload(db, offline);
+            write_output(
+                out,
+                json!(card),
+                vec![card.id.clone()],
+                format!("Created card {} ({})", card.front_title, card.id),
+            )
+        }
+        Action::Edit {
+            scope,
+            id,
+            card,
+            front_title,
+            front_prompt,
+            back_content,
+            cloze_markup,
+            deck,
+            mode,
+            color,
+            tags,
+        } => {
+            let sid = study(db, scope)?;
+            let cards = db.list_flashcards(sid.as_deref(), None)?;
+            let current = pick(&cards, id.or(card).as_deref().context("Missing card ID")?)?;
+            check_flashcard_allowed(current)?;
+            let current_val = serde_json::to_value(current)?;
+            let mut expected = serde_json::Map::new();
+            let mut changes = serde_json::Map::new();
+            let mut record_change = |key: &str, val: Value| {
+                if let Some(prev) = current_val.get(key) {
+                    expected.insert(key.to_owned(), prev.clone());
+                }
+                changes.insert(key.to_owned(), val);
+            };
+            if let Some(v) = front_title {
+                record_change("frontTitle", json!(v));
+            }
+            if let Some(v) = front_prompt {
+                record_change("frontPrompt", json!(v));
+            }
+            if let Some(v) = back_content {
+                record_change("backContent", json!(v));
+            }
+            if let Some(v) = cloze_markup {
+                record_change("clozeMarkup", json!(v));
+            }
+            if let Some(v) = deck {
+                record_change("deckName", json!(v));
+            }
+            if let Some(v) = mode {
+                record_change("questionMode", json!(parse_question_mode(&v)?));
+            }
+            if let Some(v) = color {
+                record_change("colorIndex", json!(v));
+            }
+            if let Some(v) = tags {
+                record_change("tags", json!(v));
+            }
+            ensure!(!changes.is_empty(), "Supply at least one field to edit");
+            for q_key in ["frontTitle", "frontPrompt", "questionMode", "clozeMarkup"] {
+                if changes.contains_key(q_key) {
+                    for req in ["frontTitle", "frontPrompt", "questionMode", "clozeMarkup"] {
+                        if let Some(prev) = current_val.get(req) {
+                            expected.entry(req.to_owned()).or_insert_with(|| prev.clone());
+                        }
+                    }
+                    break;
+                }
+            }
+            let updated = db.patch_flashcard_text(&current.id, &expected, &changes)?;
+            optional_reload(db, offline);
+            write_output(
+                out,
+                json!(updated),
+                vec![updated.id.clone()],
+                format!("Updated card {}", updated.id),
+            )
+        }
+        Action::Star {
+            scope,
+            mut ids,
+            card,
+            cards,
+            unstar,
+        } => {
+            let sid = study(db, scope)?;
+            ids.extend(card);
+            ids.extend(cards);
+            ensure!(!ids.is_empty(), "Supply at least one card ID");
+            let available = db.list_flashcards(sid.as_deref(), None)?;
+            let starred = !unstar;
+            let mut to_update = Vec::new();
+            let mut all_ids = Vec::new();
+            for token in &ids {
+                let c = pick(&available, token)?;
+                check_flashcard_allowed(c)?;
+                if !all_ids.contains(&c.id) {
+                    all_ids.push(c.id.clone());
+                    if c.is_starred != starred {
+                        to_update.push(c.id.clone());
+                    }
+                }
+            }
+            if !to_update.is_empty() {
+                db.apply_review_batch(&ReviewBatch::Star {
+                    ids: to_update.clone(),
+                    starred,
+                })?;
+                optional_reload(db, offline);
+            }
+            write_output(
+                out,
+                json!({"cardIDs": all_ids, "updatedCount": to_update.len(), "isStarred": starred}),
+                all_ids,
+                format!("Updated star={} for {} cards", starred, to_update.len()),
+            )
+        }
+        Action::Reschedule {
+            scope,
+            id,
+            card,
+            deck,
+            due_today,
+            due_date,
+            in_days,
+        } => {
+            let sid = study(db, scope)?;
+            let selector = id.or(card);
+            if let Some(deck_name) = deck.as_deref().filter(|_| selector.is_none()) {
+                ensure!(due_today, "Deck rescheduling requires --due-today");
+                let study_id = sid
+                    .or_else(|| selected_study(db, None).ok().map(|s| s.id))
+                    .context("Select a study set with --studyset")?;
+                if ai_guard::is_page_restricted() {
+                    for c in db
+                        .list_flashcards(Some(&study_id), None)?
+                        .iter()
+                        .filter(|c| c.deck_name == deck_name)
+                    {
+                        check_flashcard_allowed(c)?;
+                    }
+                }
+                let count = db.schedule_review_deck_due_today(&study_id, deck_name)?;
+                optional_reload(db, offline);
+                return write_output(
+                    out,
+                    json!({"studySetID": study_id, "deckName": deck_name, "rescheduledCount": count}),
+                    vec![count.to_string()],
+                    format!("Scheduled {count} cards in {deck_name} due today"),
+                );
+            }
+            let cards = db.list_flashcards(sid.as_deref(), None)?;
+            let c = pick(&cards, selector.as_deref().context("Missing card ID or --deck")?)?;
+            check_flashcard_allowed(c)?;
+            let target_ms = if due_today {
+                now as i64
+            } else if let Some(ms) = due_date {
+                ms
+            } else if let Some(days) = in_days {
+                ensure!(days.is_finite() && days >= 0.0, "--in-days must be non-negative");
+                (now + days * 86_400_000.0) as i64
+            } else {
+                anyhow::bail!("Supply --due-today, --due-date <epoch_ms>, or --in-days <days>");
+            };
+            let updated = db.set_flashcard_due_date(&c.id, target_ms)?;
+            optional_reload(db, offline);
+            write_output(
+                out,
+                json!(updated),
+                vec![updated.id.clone()],
+                format!("Rescheduled card {}", updated.id),
+            )
+        }
+        Action::DeckRename {
+            scope,
+            old_name,
+            new_name,
+        } => {
+            let study = selected_study(db, scope.studyset.as_deref())?;
+            if ai_guard::is_page_restricted() {
+                for c in db
+                    .list_flashcards(Some(&study.id), None)?
+                    .iter()
+                    .filter(|c| c.deck_name == old_name)
+                {
+                    check_flashcard_allowed(c)?;
+                }
+            }
+            let updated = db.rename_review_deck(&study.id, &old_name, &new_name)?;
+            optional_reload(db, offline);
+            write_output(
+                out,
+                json!({"studySetID": study.id, "oldName": old_name, "newName": new_name, "updatedCount": updated}),
+                vec![new_name.clone()],
+                format!("Renamed deck '{old_name}' to '{new_name}' ({updated} cards)"),
+            )
+        }
+        Action::DeckDelete { scope, deck } => {
+            let study = selected_study(db, scope.studyset.as_deref())?;
+            let cards: Vec<Flashcard> = db
+                .list_flashcards(Some(&study.id), None)?
+                .into_iter()
+                .filter(|c| c.deck_name == deck)
+                .collect();
+            for c in &cards {
+                check_flashcard_allowed(c)?;
+            }
+            let expected_ids: Vec<String> = cards.iter().map(|c| c.id.clone()).collect();
+            let deleted = db.delete_review_deck(&study.id, &deck, &expected_ids)?;
+            optional_reload(db, offline);
+            write_output(
+                out,
+                json!({"studySetID": study.id, "deckName": deck, "deletedCount": deleted}),
+                vec![deleted.to_string()],
+                format!("Deleted deck '{deck}' ({deleted} cards)"),
+            )
+        }
+        Action::NodeAdd {
+            scope,
+            nodes,
+            include_descendants,
+            deck,
+            mode,
+            split_cloze,
+            only_marked,
+        } => {
+            let study = selected_study(db, scope.studyset.as_deref())?;
+            if ai_guard::is_page_restricted() {
+                if let Some((_, wb)) = db.get_study_workbook(&study.id)? {
+                    let caps = db.with_conn(|c| excerpt_merge::all_captures(c, &study.id))?;
+                    for (_, topic) in wb.topics() {
+                        ai_guard::check_topic_allowed(topic, Some(&caps))?;
+                    }
+                }
+            }
+            let result = db.add_mindmap_nodes_to_review(&MindMapReviewAddRequest {
+                study_set_id: study.id.clone(),
+                node_ids: nodes,
+                include_descendants,
+                deck_name: deck,
+                preferred_mode: mode,
+                split_cloze,
+                only_marked,
+            })?;
+            optional_reload(db, offline);
+            let ids = result.cards.iter().map(|c| c.id.clone()).collect();
+            write_output(
+                out,
+                json!(result),
+                ids,
+                format!(
+                    "Added nodes to deck '{}': {} created, {} updated, {} skipped",
+                    result.deck_name, result.created_count, result.updated_count, result.skipped_count
+                ),
+            )
+        }
+        Action::NodeRemove {
+            scope,
+            nodes,
+            include_descendants,
+            deck,
+        } => {
+            let study = selected_study(db, scope.studyset.as_deref())?;
+            if ai_guard::is_page_restricted() {
+                for c in db.list_flashcards(Some(&study.id), None)? {
+                    check_flashcard_allowed(&c)?;
+                }
+            }
+            let result = db.remove_mindmap_nodes_from_review(&MindMapReviewRemoveRequest {
+                study_set_id: study.id.clone(),
+                node_ids: nodes,
+                include_descendants,
+                deck_name: deck,
+            })?;
+            optional_reload(db, offline);
+            let ids = result.removed_card_ids.clone();
+            write_output(
+                out,
+                json!(result),
+                ids,
+                format!("Removed {} cards from review", result.removed_count),
+            )
+        }
+        Action::Membership { scope } => {
+            let study = selected_study(db, scope.studyset.as_deref())?;
+            let mut membership = db.get_study_review_membership(&study.id, Some(now))?;
+            if ai_guard::is_page_restricted() {
+                let allowed_cards: HashSet<String> = db
+                    .list_flashcards(Some(&study.id), None)?
+                    .into_iter()
+                    .filter(flashcard_allowed)
+                    .map(|c| c.id)
+                    .collect();
+                for node in &mut membership.nodes {
+                    node.card_ids.retain(|cid| allowed_cards.contains(cid));
+                    node.card_count = node.card_ids.len();
+                    node.due_count = node.due_count.min(node.card_count);
+                }
+                membership.nodes.retain(|n| n.card_count > 0);
+            }
+            let ids = membership.nodes.iter().map(|n| n.node_id.clone()).collect();
+            write_output(
+                out,
+                json!(membership),
+                ids,
+                format!(
+                    "{} decks, {} nodes in review",
+                    membership.decks.len(),
+                    membership.nodes.len()
+                ),
+            )
         }
     }
 }

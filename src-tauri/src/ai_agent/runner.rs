@@ -325,6 +325,14 @@ impl RunAccumulator {
         }
     }
 
+    pub(crate) fn stream_error(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stream_error
+            .clone()
+    }
+
     fn finalize_into_message(&self, mut msg: AiMessage, status: &str, error: Option<String>) -> (AiMessage, Option<String>) {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         msg.content = guard.content.clone();
@@ -478,16 +486,19 @@ impl AiAgentManager {
     }
 
     pub fn cancel_run(&self, session_id: &str, expected_run_id: Option<&str>) -> bool {
-        let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(expected) = expected_run_id {
-            if runs
-                .get(session_id)
-                .is_none_or(|handle| handle.run_id != expected)
-            {
-                return false;
+        let handle = {
+            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(expected) = expected_run_id {
+                if runs
+                    .get(session_id)
+                    .is_none_or(|handle| handle.run_id != expected)
+                {
+                    return false;
+                }
             }
-        }
-        if let Some(mut handle) = runs.remove(session_id) {
+            runs.remove(session_id)
+        };
+        if let Some(mut handle) = handle {
             handle.terminate();
             true
         } else {
@@ -496,8 +507,11 @@ impl AiAgentManager {
     }
 
     pub fn cancel_all(&self) {
-        let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-        for (_, mut handle) in runs.drain() {
+        let handles: Vec<ActiveRunHandle> = {
+            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            runs.drain().map(|(_, h)| h).collect()
+        };
+        for mut handle in handles {
             handle.terminate();
         }
     }
@@ -705,6 +719,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
     let mut broker = match AiCliBroker::start(
         db.db_path.clone(),
         session.permission.clone(),
+        sandbox_dir.path(),
         emitter.clone(),
         Arc::clone(&accumulator),
     )
@@ -774,7 +789,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         .current_dir(sandbox_dir.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .env("PATH", prepend_path(broker.shim_dir.path()))
+        .env("PATH", super::engines::augmented_path(Some(broker.shim_dir.path())))
         .env("AEXUS_READER_BIN", &shim_bin_path)
         .env("AEXUS_AI_BROKER_ADDR", broker.addr.to_string())
         .env("AEXUS_AI_BROKER_TOKEN", &broker.token)
@@ -784,6 +799,11 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         .env_remove("AEXUS_AI_POLICY_FILE")
         .env_remove("AEXUS_AI_POLICY_KEY")
         .kill_on_drop(true);
+    if let Some(ref unix_sock) = broker.unix_sock_path {
+        cmd.env("AEXUS_AI_BROKER_SOCK", unix_sock);
+    } else {
+        cmd.env_remove("AEXUS_AI_BROKER_SOCK");
+    }
     #[cfg(unix)]
     {
         if let Some(orig_zdotdir) = std::env::var_os("ZDOTDIR").filter(|v| !v.is_empty()) {
@@ -922,6 +942,8 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         accumulator.finalize_into_message(assistant_template, "error", Some(parse_err))
     } else if exit_ok {
         accumulator.finalize_into_message(assistant_template, "completed", None)
+    } else if accumulator.stream_error().is_some() {
+        accumulator.finalize_into_message(assistant_template, "error", None)
     } else {
         let code = status
             .ok()
@@ -1424,14 +1446,6 @@ fn apply_parsed_event<R: Runtime>(
     }
 }
 
-fn prepend_path(dir: &std::path::Path) -> std::ffi::OsString {
-    let mut paths = vec![dir.to_path_buf()];
-    if let Some(existing) = std::env::var_os("PATH") {
-        paths.extend(std::env::split_paths(&existing));
-    }
-    std::env::join_paths(paths).unwrap_or_else(|_| dir.as_os_str().to_os_string())
-}
-
 #[cfg(unix)]
 fn create_zsh_guard_dir(shim_dir: &std::path::Path) -> Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
@@ -1665,23 +1679,35 @@ mod tests {
                 "aexus-detached-helper-{}.marker",
                 uuid::Uuid::new_v4()
             ));
+            let ready = std::env::temp_dir().join(format!(
+                "aexus-detached-helper-{}.ready",
+                uuid::Uuid::new_v4()
+            ));
             let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_file(&ready);
             let marker_str = marker.to_string_lossy().to_string();
+            let ready_str = ready.to_string_lossy().to_string();
 
             // Spawn a parent that creates a detached (new-session) helper holding stdout open,
-            // waits until parent actually exits, sleeps 20ms, attempts to write "Late\n", and records outcome.
+            // waits for the helper's ready handshake before exiting so nested python3 cold-start
+            // on slow CI VMs completes before parent exit, then helper sleeps 20ms and writes "Late\n".
             let mut cmd = Command::new("/usr/bin/python3");
             cmd.args([
                 "-c",
-                r#"import os, subprocess, sys
+                r#"import os, pathlib, subprocess, sys, time
 marker = sys.argv[1]
+ready = sys.argv[2]
 ppid = str(os.getpid())
-child_code = "import os, pathlib, time, sys\nppid = int(sys.argv[2])\nwhile os.getppid() == ppid:\n    time.sleep(0.002)\ntime.sleep(0.02)\ntry:\n    sys.stdout.write('Late\\n')\n    sys.stdout.flush()\n    pathlib.Path(sys.argv[1]).write_text('wrote')\nexcept BrokenPipeError:\n    pathlib.Path(sys.argv[1]).write_text('epipe')\n"
-subprocess.Popen([sys.executable, "-c", child_code, marker, ppid], start_new_session=True)
+child_code = "import os, pathlib, time, sys\npathlib.Path(sys.argv[3]).write_text('ready')\nppid = int(sys.argv[2])\nwhile os.getppid() == ppid:\n    time.sleep(0.002)\ntime.sleep(0.02)\ntry:\n    sys.stdout.write('Late\\n')\n    sys.stdout.flush()\n    pathlib.Path(sys.argv[1]).write_text('wrote')\nexcept BrokenPipeError:\n    pathlib.Path(sys.argv[1]).write_text('epipe')\n"
+subprocess.Popen([sys.executable, "-c", child_code, marker, ppid, ready], start_new_session=True)
+deadline = time.monotonic() + 2.0
+while not pathlib.Path(ready).exists() and time.monotonic() < deadline:
+    time.sleep(0.005)
 sys.stdout.write("Early\n")
 sys.stdout.flush()
 "#,
                 &marker_str,
+                &ready_str,
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1731,10 +1757,19 @@ sys.stdout.flush()
             );
             emit_final_turn_outcome(&emitter, &final_msg, None);
 
-            // Wait past the detached helper's 20ms write attempt and verify it actually ran and got EPIPE.
-            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-            let helper_outcome = std::fs::read_to_string(&marker).ok();
+            // Poll past the detached helper's 20ms write attempt and verify it actually ran and got EPIPE.
+            let mut helper_outcome = None;
+            for _ in 0..100 {
+                if let Ok(content) = std::fs::read_to_string(&marker) {
+                    if !content.is_empty() {
+                        helper_outcome = Some(content);
+                        break;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
             let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_file(&ready);
             assert_eq!(
                 helper_outcome.as_deref(),
                 Some("epipe"),
@@ -1864,25 +1899,36 @@ sys.stdout.flush()
                 "aexus_detached_bulk_marker_{}.txt",
                 uuid::Uuid::new_v4()
             ));
+            let ready = std::env::temp_dir().join(format!(
+                "aexus_detached_bulk_ready_{}.txt",
+                uuid::Uuid::new_v4()
+            ));
             let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_file(&ready);
             let marker_str = marker.to_string_lossy().to_string();
+            let ready_str = ready.to_string_lossy().to_string();
 
             // Parent emits a 640 KiB valid Codex tool-result JSON line followed by Early,
-            // while a detached helper waits until parent actually exits, sleeps 20ms, and tries to write Late.
+            // while a detached helper signals ready before parent exits, sleeps 20ms, and tries to write Late.
             let mut cmd = Command::new("/usr/bin/python3");
             cmd.args([
                 "-c",
-                r#"import json, os, subprocess, sys
+                r#"import json, os, pathlib, subprocess, sys, time
 marker = sys.argv[1]
+ready = sys.argv[2]
 ppid = str(os.getpid())
-child_code = "import json, os, pathlib, time, sys\nppid = int(sys.argv[2])\nwhile os.getppid() == ppid:\n    time.sleep(0.002)\ntime.sleep(0.02)\ntry:\n    sys.stdout.write(json.dumps({'type':'item.completed','item':{'id':'i2','type':'agent_message','text':'Late'}}) + '\\n')\n    sys.stdout.flush()\n    pathlib.Path(sys.argv[1]).write_text('wrote')\nexcept BrokenPipeError:\n    pathlib.Path(sys.argv[1]).write_text('epipe')\n"
-subprocess.Popen([sys.executable, "-c", child_code, marker, ppid], start_new_session=True)
+child_code = "import json, os, pathlib, time, sys\npathlib.Path(sys.argv[3]).write_text('ready')\nppid = int(sys.argv[2])\nwhile os.getppid() == ppid:\n    time.sleep(0.002)\ntime.sleep(0.02)\ntry:\n    sys.stdout.write(json.dumps({'type':'item.completed','item':{'id':'i2','type':'agent_message','text':'Late'}}) + '\\n')\n    sys.stdout.flush()\n    pathlib.Path(sys.argv[1]).write_text('wrote')\nexcept BrokenPipeError:\n    pathlib.Path(sys.argv[1]).write_text('epipe')\n"
+subprocess.Popen([sys.executable, "-c", child_code, marker, ppid, ready], start_new_session=True)
+deadline = time.monotonic() + 2.0
+while not pathlib.Path(ready).exists() and time.monotonic() < deadline:
+    time.sleep(0.005)
 big_line = json.dumps({"type": "item.completed", "item": {"id": "t1", "type": "command_execution", "command": "echo big", "aggregated_output": "x" * (640 * 1024), "status": "completed"}})
 early_line = json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "Early"}})
 sys.stdout.write(big_line + "\n" + early_line + "\n")
 sys.stdout.flush()
 "#,
                 &marker_str,
+                &ready_str,
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1936,9 +1982,18 @@ sys.stdout.flush()
                 "final message must contain only Early and zero Late pollution"
             );
 
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let helper_outcome = std::fs::read_to_string(&marker).ok();
+            let mut helper_outcome = None;
+            for _ in 0..100 {
+                if let Ok(content) = std::fs::read_to_string(&marker) {
+                    if !content.is_empty() {
+                        helper_outcome = Some(content);
+                        break;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
             let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_file(&ready);
             assert_eq!(
                 helper_outcome.as_deref(),
                 Some("epipe"),
@@ -2334,7 +2389,7 @@ sys.stdout.flush()
             .env("HOME", &fake_home)
             .env("ZDOTDIR", zdotdir.path())
             .env_remove("AEXUS_ORIG_ZDOTDIR")
-            .env("PATH", prepend_path(&shim_dir))
+            .env("PATH", crate::ai_agent::engines::augmented_path(Some(&shim_dir)))
             .output()?;
         assert!(out.status.success(), "zsh failed: {:?}", out);
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2350,5 +2405,30 @@ sys.stdout.flush()
             "user PATH entries from ~/.zshenv must still be preserved"
         );
         Ok(())
+    }
+
+    #[test]
+    fn non_zero_exit_prefers_stream_error_while_parse_error_overrides() {
+        let acc = RunAccumulator::default();
+        acc.set_error("Invalid API key".into());
+
+        // Non-zero exit without parse_error preserves stream_error
+        let err_for_nonzero = if acc.stream_error().is_some() {
+            None
+        } else {
+            Some("AI CLI 执行失败 (exit code 1)".to_owned())
+        };
+        let (msg, _) =
+            acc.finalize_into_message(sample_assistant_template(), "error", err_for_nonzero);
+        assert_eq!(msg.status, "error");
+        assert_eq!(msg.error.as_deref(), Some("Invalid API key"));
+
+        // Host parse_error still overrides stream_error
+        let (msg_parse, _) = acc.finalize_into_message(
+            sample_assistant_template(),
+            "error",
+            Some("AI 输出流解析超时".into()),
+        );
+        assert_eq!(msg_parse.error.as_deref(), Some("AI 输出流解析超时"));
     }
 }

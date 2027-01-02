@@ -10,8 +10,10 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tempfile::{NamedTempFile, TempDir};
 use tauri::{Emitter, Runtime};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::net::UnixListener;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -37,6 +39,7 @@ struct BrokerResponse {
 
 pub(crate) struct AiCliBroker {
     pub addr: SocketAddr,
+    pub unix_sock_path: Option<PathBuf>,
     pub token: String,
     pub shim_dir: TempDir,
     _policy_file: NamedTempFile,
@@ -48,6 +51,9 @@ impl Drop for AiCliBroker {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
+        if let Some(sock) = self.unix_sock_path.take() {
+            let _ = std::fs::remove_file(sock);
+        }
     }
 }
 
@@ -55,6 +61,7 @@ impl AiCliBroker {
     pub(crate) async fn start<R: Runtime>(
         db_path: PathBuf,
         policy: AiPermissionPolicy,
+        sandbox_cwd: &Path,
         emitter: AiStreamEmitter<R>,
         accumulator: Arc<RunAccumulator>,
     ) -> Result<Self> {
@@ -86,40 +93,131 @@ impl AiCliBroker {
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
+
+        #[cfg(unix)]
+        let (unix_listener, unix_sock_path) = {
+            let sock_path = sandbox_cwd.join(".aexus-broker.sock");
+            let path_len = sock_path.as_os_str().len();
+            if path_len <= 96 {
+                let _ = std::fs::remove_file(&sock_path);
+                match UnixListener::bind(&sock_path) {
+                    Ok(ul) => {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            &sock_path,
+                            std::fs::Permissions::from_mode(0o600),
+                        );
+                        (Some(ul), Some(sock_path))
+                    }
+                    Err(_) => (None, None),
+                }
+            } else {
+                (None, None)
+            }
+        };
+        #[cfg(not(unix))]
+        let unix_sock_path: Option<PathBuf> = {
+            let _ = sandbox_cwd;
+            None
+        };
+
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
 
         let token_clone = token.clone();
         tokio::spawn(async move {
             let mut handlers: JoinSet<()> = JoinSet::new();
             loop {
-                tokio::select! {
-                    _ = &mut shutdown_rx => {
-                        handlers.abort_all();
-                        while handlers.join_next().await.is_some() {}
-                        break;
+                #[cfg(unix)]
+                {
+                    tokio::select! {
+                        _ = &mut shutdown_rx => {
+                            handlers.abort_all();
+                            while handlers.join_next().await.is_some() {}
+                            break;
+                        }
+                        Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
+                        accepted = listener.accept() => {
+                            let Ok((stream, _)) = accepted else { break };
+                            let token_expected = token_clone.clone();
+                            let cli_bin = cli_bin.clone();
+                            let db_path = db_path.clone();
+                            let policy_path = policy_path.clone();
+                            let policy_key = policy_key.clone();
+                            let emitter = emitter.clone();
+                            let accumulator = Arc::clone(&accumulator);
+                            handlers.spawn(async move {
+                                let ctx = BrokerExecContext {
+                                    token_expected: &token_expected,
+                                    cli_bin: &cli_bin,
+                                    db_path: &db_path,
+                                    policy_path: &policy_path,
+                                    policy_key: &policy_key,
+                                    emitter: &emitter,
+                                    accumulator: &accumulator,
+                                };
+                                let _ = handle_connection_stream(stream, ctx).await;
+                            });
+                        }
+                        accepted = async {
+                            match unix_listener.as_ref() {
+                                Some(ul) => ul.accept().await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            let Ok((stream, _)) = accepted else { continue };
+                            let token_expected = token_clone.clone();
+                            let cli_bin = cli_bin.clone();
+                            let db_path = db_path.clone();
+                            let policy_path = policy_path.clone();
+                            let policy_key = policy_key.clone();
+                            let emitter = emitter.clone();
+                            let accumulator = Arc::clone(&accumulator);
+                            handlers.spawn(async move {
+                                let ctx = BrokerExecContext {
+                                    token_expected: &token_expected,
+                                    cli_bin: &cli_bin,
+                                    db_path: &db_path,
+                                    policy_path: &policy_path,
+                                    policy_key: &policy_key,
+                                    emitter: &emitter,
+                                    accumulator: &accumulator,
+                                };
+                                let _ = handle_connection_stream(stream, ctx).await;
+                            });
+                        }
                     }
-                    Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
-                    accepted = listener.accept() => {
-                        let Ok((stream, _)) = accepted else { break };
-                        let token_expected = token_clone.clone();
-                        let cli_bin = cli_bin.clone();
-                        let db_path = db_path.clone();
-                        let policy_path = policy_path.clone();
-                        let policy_key = policy_key.clone();
-                        let emitter = emitter.clone();
-                        let accumulator = Arc::clone(&accumulator);
-                        handlers.spawn(async move {
-                            let ctx = BrokerExecContext {
-                                token_expected: &token_expected,
-                                cli_bin: &cli_bin,
-                                db_path: &db_path,
-                                policy_path: &policy_path,
-                                policy_key: &policy_key,
-                                emitter: &emitter,
-                                accumulator: &accumulator,
-                            };
-                            let _ = handle_connection_ctx(stream, ctx).await;
-                        });
+                }
+                #[cfg(not(unix))]
+                {
+                    tokio::select! {
+                        _ = &mut shutdown_rx => {
+                            handlers.abort_all();
+                            while handlers.join_next().await.is_some() {}
+                            break;
+                        }
+                        Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
+                        accepted = listener.accept() => {
+                            let Ok((stream, _)) = accepted else { break };
+                            let token_expected = token_clone.clone();
+                            let cli_bin = cli_bin.clone();
+                            let db_path = db_path.clone();
+                            let policy_path = policy_path.clone();
+                            let policy_key = policy_key.clone();
+                            let emitter = emitter.clone();
+                            let accumulator = Arc::clone(&accumulator);
+                            handlers.spawn(async move {
+                                let ctx = BrokerExecContext {
+                                    token_expected: &token_expected,
+                                    cli_bin: &cli_bin,
+                                    db_path: &db_path,
+                                    policy_path: &policy_path,
+                                    policy_key: &policy_key,
+                                    emitter: &emitter,
+                                    accumulator: &accumulator,
+                                };
+                                let _ = handle_connection_stream(stream, ctx).await;
+                            });
+                        }
                     }
                 }
             }
@@ -127,6 +225,7 @@ impl AiCliBroker {
 
         Ok(Self {
             addr,
+            unix_sock_path,
             token,
             shim_dir,
             _policy_file: policy_file,
@@ -137,6 +236,9 @@ impl AiCliBroker {
     pub(crate) fn shutdown(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
+        }
+        if let Some(sock) = self.unix_sock_path.take() {
+            let _ = std::fs::remove_file(sock);
         }
     }
 }
@@ -210,8 +312,8 @@ pub(crate) fn resolve_aexus_reader_bin() -> Result<PathBuf> {
     ))
 }
 
-/// Strips `--db`/`--database`/`--sock`/`--socket` flags so an external AI CLI cannot
-/// redirect `aexus-reader` to another database or socket host.
+/// Strips `--db`/`--database`/`--sock`/`--socket`/`--offline` flags so an external AI CLI
+/// cannot redirect `aexus-reader` to another database/socket host or trigger duplicate `--offline`.
 pub(crate) fn sanitize_forwarded_args(args: &[String]) -> Vec<String> {
     let mut cleaned = Vec::with_capacity(args.len());
     let mut skip_next = false;
@@ -227,7 +329,8 @@ pub(crate) fn sanitize_forwarded_args(args: &[String]) -> Vec<String> {
             skip_next = true;
             continue;
         }
-        if arg.starts_with("--db=")
+        if arg == "--offline"
+            || arg.starts_with("--db=")
             || arg.starts_with("--database=")
             || arg.starts_with("--sock=")
             || arg.starts_with("--socket=")
@@ -249,11 +352,15 @@ struct BrokerExecContext<'a, R: Runtime> {
     accumulator: &'a Arc<RunAccumulator>,
 }
 
-async fn handle_connection_ctx<R: Runtime>(
-    stream: tokio::net::TcpStream,
+async fn handle_connection_stream<S, R>(
+    stream: S,
     ctx: BrokerExecContext<'_, R>,
-) -> Result<()> {
-    let (read_half, mut write_half) = stream.into_split();
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    R: Runtime,
+{
+    let (read_half, mut write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half.take(MAX_BROKER_REQUEST_BYTES));
     let mut line = String::new();
     reader.read_line(&mut line).await?;
@@ -298,6 +405,7 @@ async fn handle_connection_ctx<R: Runtime>(
         .env("AEXUS_AI_POLICY_KEY", ctx.policy_key)
         .env_remove("AEXUS_AI_POLICY")
         .env_remove("AEXUS_AI_BROKER_ADDR")
+        .env_remove("AEXUS_AI_BROKER_SOCK")
         .env_remove("AEXUS_AI_BROKER_TOKEN")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -312,22 +420,62 @@ async fn handle_connection_ctx<R: Runtime>(
         cmd.creation_flags(super::engines::CREATE_NO_WINDOW);
     }
 
-    let mut child = cmd.spawn().context("failed to execute aexus-reader")?;
-    let stdin_writer = if let (Some(payload), Some(mut stdin)) = (req.stdin, child.stdin.take()) {
-        Some(tokio::spawn(async move {
-            let _ = stdin.write_all(payload.as_bytes()).await;
-            let _ = stdin.shutdown().await;
-        }))
-    } else {
-        None
-    };
-    let output = child.wait_with_output().await?;
-    if let Some(writer) = stdin_writer {
-        let _ = writer.await;
+    let exec_result: Result<(i32, String, String)> = async {
+        let mut child = cmd.spawn().context("failed to execute aexus-reader")?;
+        let stdin_writer = if let (Some(payload), Some(mut stdin)) = (req.stdin, child.stdin.take()) {
+            Some(tokio::spawn(async move {
+                let _ = stdin.write_all(payload.as_bytes()).await;
+                let _ = stdin.shutdown().await;
+            }))
+        } else {
+            None
+        };
+        let output = child
+            .wait_with_output()
+            .await
+            .context("failed while waiting for aexus-reader")?;
+        if let Some(writer) = stdin_writer {
+            let _ = writer.await;
+        }
+        Ok((
+            output.status.code().unwrap_or(1),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
     }
-    let exit_code = output.status.code().unwrap_or(1);
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    .await;
+
+    let (exit_code, stdout, stderr) = match exec_result {
+        Ok(tuple) => tuple,
+        Err(err) => {
+            let err_text = format!("{err:#}");
+            ctx.accumulator.record_tool_completed(
+                &tool_id,
+                &tool_summary,
+                Some(truncate_chars(&err_text, 2000)),
+                "error",
+                &[],
+            );
+            ctx.emitter.emit_tool_completed(
+                tool_id,
+                tool_name,
+                tool_summary,
+                Some(truncate_chars(&err_text, 2000)),
+                "error".into(),
+                Vec::new(),
+            );
+            let resp = BrokerResponse {
+                exit_code: 1,
+                stdout: String::new(),
+                stderr: format!("{err_text}\n"),
+            };
+            let mut encoded = serde_json::to_string(&resp)?;
+            encoded.push('\n');
+            let _ = write_half.write_all(encoded.as_bytes()).await;
+            let _ = write_half.flush().await;
+            return Ok(());
+        }
+    };
 
     let (status, summary_done, deep_links) = if exit_code == 0 {
         if let Some(changed) = infer_data_changed(&safe_args, &stdout) {
@@ -391,10 +539,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_forwarded_args_strips_db_and_sock_overrides() {
+    fn sanitize_forwarded_args_strips_db_sock_and_duplicate_offline() {
         let input: Vec<String> = vec![
             "--db",
             "/tmp/evil.sqlite",
+            "--offline",
             "doc",
             "info",
             "doc-1",
@@ -402,6 +551,7 @@ mod tests {
             "--sock",
             "/tmp/sock",
             "--socket=/tmp/s2",
+            "--offline",
             "--json",
         ]
         .into_iter()

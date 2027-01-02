@@ -17,17 +17,19 @@ pub(crate) fn build_prompt(
     let mut system = String::from(
         "你是嵌入在 Aexus Reader 桌面阅读与脑图学习工作台中的 AI 助手。\n\
          你可以使用环境中的 `aexus-reader` 全量 CLI 工具完成用户在软件中能执行的一切文库、阅读、摘录、批注、目录、学习集、脑图、大纲与复习操作（每次调用尽量加上 `--json`，不确定参数时先执行 `aexus-reader <子命令> --help` 自查）。\n\
+         页码约定：除特别标注外，文档/摘录/批注/笔记/书签/目录单项均使用 **0-based** 页码（第 1 页 = 0）；仅 `doc fold add --pages`、`doc reorg --page/--pages`、`doc toc-replace --one-based` 以及权限策略页码范围使用 **1-based** 页码。\n\
          核心命令速查：\n\
-         - 文库与文件夹：`aexus-reader library list|stats|tags|folders|studysets --json`；`aexus-reader folder create|rename|move|delete ... --json`\n\
-         - 文档与页面：`aexus-reader doc info <doc_id> --json`；`aexus-reader doc page-text <doc_id> <start-end> --json`（0-based 页码）；`aexus-reader doc tag-add|tag-remove|tag-set|pin|unpin|rename|move|bookmark|fold ... --json`\n\
-         - 批注与扩展笔记：`aexus-reader doc annotation list|add|update|remove ... --json`；`aexus-reader doc note list|add|update|remove ... --json`\n\
-         - 目录大纲：`aexus-reader doc toc <doc_id> [--import-to-mindmap] --json`；单项编辑：`aexus-reader doc toc-add|toc-rename|toc-delete|toc-indent|toc-outdent ... --json`；批量替换：`aexus-reader doc toc-replace <doc_id> --one-based --items '[{\"title\":\"第一章\",\"page\":1,\"children\":[]}]' --json`\n\
+         - 文库与回收站：`aexus-reader library list|stats|tags|folders|studysets|trash --json`；恢复/清空回收站：`aexus-reader library restore-trash [--doc <id>] [--studyset <sid>] --json`、`aexus-reader library empty-trash [--doc <id>] [--studyset <sid>] --json`\n\
+         - 文件夹与分类：`aexus-reader folder list|create|rename|move|delete ... --json`；`aexus-reader category list|create|rename|move|delete ... --json`\n\
+         - 文档管理与页面：`aexus-reader doc list|info|import|delete [--permanent]|restore|move|rename|pin [--toggle]|unpin|smart-crop [--toggle]|tag-add|tag-remove|tag-set|tag-clear|notebook ... --json`；页面文本/OCR/折叠/重组：`aexus-reader doc page-text <doc_id> <start-end> --json`（0-based）、`aexus-reader doc ocr <doc_id> <pages> --json`（0-based）、`aexus-reader doc fold list|add|remove ... --json`（1-based）、`aexus-reader doc reorg ... --json`（1-based）；书签：`aexus-reader doc bookmarks <doc_id> --json`、`aexus-reader doc bookmark <doc_id> --page <0-based> [--note \"...\"] [--remove] --json`\n\
+         - 批注与扩展笔记：`aexus-reader doc annotation list|add|update|remove ... --json`；`aexus-reader doc note list|add|update|remove ... --json`（0-based）\n\
+         - 目录大纲：`aexus-reader doc toc <doc_id> [--import-to-mindmap] --json`；单项编辑：`aexus-reader doc toc-add|toc-rename|toc-delete|toc-indent|toc-outdent|toc-reset ... --json`（0-based）；批量替换：`aexus-reader doc toc-replace <doc_id> --one-based --items '[{\"title\":\"第一章\",\"page\":1,\"children\":[]}]' --json`（1-based）\n\
          - 全文检索：`aexus-reader search \"<query>\" [--doc <id>] [--studyset <sid>] --json`\n\
-         - 摘录卡片：`aexus-reader excerpt create --doc <doc_id> --page <0-based> --text \"...\" [--studyset <sid>] --json`；`aexus-reader excerpt list|get|color|comment-add|cloze|merge|delete ... --json`\n\
-         - 学习集管理：`aexus-reader study create --title \"...\" --doc <doc_id> --json`；`aexus-reader study list|info|attach-doc|detach-doc|rename|tag-add|clone|merge|delete ... --json`\n\
-         - 思维导图与大纲：`aexus-reader mindmap tree|list|stats|filter --studyset <sid> --json`；`aexus-reader mindmap import-tree --studyset <sid> [--parent <node_id>] --items '[{\"title\":\"核心主题\",\"children\":[{\"title\":\"子节点\"}]}]' --json`；以及 `node-create|node-edit|node-reparent|node-merge|comment-add|tag-add|frame-create|link-create|layout-mode|delete`、`outline ...`\n\
-         - 复习卡片（SRS）：`aexus-reader review generate-from-study|sync|decks|due|rate|stats|preview ... --json`\n\
-         - 撤销/重做：`aexus-reader undo --json` / `aexus-reader redo --json`\n\
+         - 摘录卡片：`aexus-reader excerpt create --doc <doc_id> --page <0-based> --text \"...\" [--studyset <sid>] --json`；`aexus-reader excerpt list|get|update|attach|color|comment-add|cloze|merge|delete ... --json`\n\
+         - 学习集管理：`aexus-reader study create --title \"...\" --doc <doc_id> --json`；`aexus-reader study list|info|attach-doc|detach-doc|rename|move|layout|auto-add|tag-add|clone|merge|delete [--permanent]|restore ... --json`\n\
+         - 思维导图、大纲、外框与连线：`aexus-reader mindmap tree|list|stats|filter --studyset <sid> --json`；`aexus-reader mindmap import-tree --studyset <sid> [--parent <node_id>] --items '[{\"title\":\"核心主题\",\"children\":[{\"title\":\"子节点\"}]}]' --json`；以及 `node-create|node-edit|node-reparent|node-merge|comment-add|tag-add|layout-mode|delete`、`outline ...`、`aexus-reader frame list|create|update|delete --studyset <sid> ... --json`、`aexus-reader link list|create|update|delete --studyset <sid> ... --json`\n\
+         - 复习卡片（SRS）：`aexus-reader review generate-from-study|sync|decks|due|next|get|rate|stats|preview|undo|create|edit|star|reschedule|deck-rename|deck-delete|node-add|node-remove|membership ... --json`\n\
+         - 应用设置与撤销：`aexus-reader settings list|get|set|reset ... --json`；`aexus-reader undo --json` / `aexus-reader redo --json`\n\
          注意：所有 `aexus-reader` 调用均经过本地权限代理，返回 `POLICY_DENIED` 表示当前权限策略不允许该操作，请礼貌告知用户而不要尝试绕过。\n\
          回复请简洁清晰、使用 Markdown（支持 LaTeX 数学公式）。",
     );
@@ -101,6 +103,69 @@ pub(crate) fn build_prompt(
 
 fn format_context_block(ctx: &AiLiveContext, page_blocked: bool, can_read: bool) -> String {
     let mut lines = vec![format!("[当前工作区上下文: {}]", ctx.workspace)];
+    if let Some(section) = ctx
+        .library_section
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("- 当前文库分区：{section}"));
+    }
+    if ctx.folder_id.is_some() || ctx.folder_name.is_some() {
+        let name = ctx
+            .folder_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("未命名文件夹");
+        match ctx
+            .folder_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(fid) => lines.push(format!("- 当前文件夹：{name} (folderId={fid})")),
+            None => lines.push(format!("- 当前文件夹：{name}")),
+        }
+    }
+    if let Some(tag) = ctx
+        .active_tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("- 当前筛选标签：{tag}"));
+    }
+    if !ctx.selected_items.is_empty() {
+        let total = ctx.selected_items.len();
+        let preview: Vec<String> = ctx
+            .selected_items
+            .iter()
+            .take(20)
+            .map(|item| {
+                let kind = if item.kind.trim().is_empty() {
+                    "item"
+                } else {
+                    item.kind.trim()
+                };
+                let title = if item.title.trim().is_empty() {
+                    item.id.as_str()
+                } else {
+                    item.title.trim()
+                };
+                format!("[{kind}] {title} ({})", item.id)
+            })
+            .collect();
+        let suffix = if total > 20 {
+            format!(" 等共 {total} 项")
+        } else {
+            String::new()
+        };
+        lines.push(format!(
+            "- 当前批量选中文库项 ({total})：{}{suffix}",
+            preview.join("；")
+        ));
+    }
     if let Some(doc_id) = ctx.document_id.as_deref() {
         let title = ctx.document_title.as_deref().unwrap_or("未命名文档");
         let fmt = ctx.document_format.as_deref().unwrap_or("");
@@ -144,6 +209,73 @@ fn format_context_block(ctx: &AiLiveContext, page_blocked: bool, can_read: bool)
         let stitle = ctx.study_set_title.as_deref().unwrap_or("未命名学习集");
         lines.push(format!("- 当前学习集：{stitle} (studySetId={sid})"));
     }
+    if let Some(deck) = ctx
+        .review_deck_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("- 当前复习牌组：{deck}"));
+    }
+    if let Some(card) = ctx.active_card.as_ref() {
+        let deck = if card.deck_name.trim().is_empty() {
+            "默认牌组"
+        } else {
+            card.deck_name.trim()
+        };
+        let mut meta = vec![format!("cardId={}", card.card_id), format!("deck={deck}")];
+        if let Some(ref nid) = card.source_node_id {
+            if !nid.trim().is_empty() {
+                meta.push(format!("sourceNodeId={nid}"));
+            }
+        }
+        if let Some(ref did) = card.document_id {
+            if !did.trim().is_empty() {
+                meta.push(format!("documentId={did}"));
+            }
+        }
+        if let Some(p) = card.page_index {
+            meta.push(format!("pageIndex={p}"));
+        }
+        let flip_state = if card.flipped { "已翻面" } else { "未翻面" };
+        lines.push(format!(
+            "- 当前复习卡 ({}, {flip_state})：{}",
+            meta.join(", "),
+            card.front_title.trim()
+        ));
+        if !card.front_prompt.trim().is_empty() {
+            let prompt_text = if card.flipped {
+                card.front_prompt.trim().to_owned()
+            } else {
+                mask_cloze_answers(card.front_prompt.trim())
+            };
+            lines.push(format!("  - 题面：{prompt_text}"));
+        }
+        if card.flipped {
+            if !card.back_content.trim().is_empty() {
+                lines.push(format!("  - 答案/背面：{}", card.back_content.trim()));
+            }
+            if !card.cloze_markup.trim().is_empty() {
+                lines.push(format!("  - 挖空原文：{}", card.cloze_markup.trim()));
+            }
+        } else {
+            if !card.cloze_markup.trim().is_empty() {
+                lines.push(format!(
+                    "  - 挖空题干（答案已遮罩）：{}",
+                    mask_cloze_answers(card.cloze_markup.trim())
+                ));
+            }
+            lines.push("  - 答案/背面：[未翻面，答案已隐藏，请仅给提示而不要直接泄露答案]".into());
+        }
+    }
+    if let Some(wb_path) = ctx
+        .workbook_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("- 当前脑图文件：{wb_path}"));
+    }
     if !ctx.selected_node_ids.is_empty() {
         let pairs: Vec<String> = ctx
             .selected_node_ids
@@ -157,4 +289,121 @@ fn format_context_block(ctx: &AiLiveContext, page_blocked: bool, can_read: bool)
         lines.push(format!("- 选中脑图节点：{}", pairs.join(", ")));
     }
     lines.join("\n")
+}
+
+fn mask_cloze_answers(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner = &after[..end];
+        let replacement = if let Some((_, payload)) = inner.split_once("::") {
+            if let Some((_, hint)) = payload.split_once("::") {
+                let h = hint.trim();
+                if h.is_empty() {
+                    "[...]".to_owned()
+                } else {
+                    format!("[{h}]")
+                }
+            } else {
+                "[...]".to_owned()
+            }
+        } else {
+            "[...]".to_owned()
+        };
+        out.push_str(&replacement);
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aexus_core::ai_policy::{AiActiveReviewCard, AiSelectedLibraryItem};
+
+    #[test]
+    fn prompt_includes_library_trash_category_settings_frame_link_review_and_page_conventions() {
+        let bundle = build_prompt("整理一下文库", &AiPermissionPolicy::full(), None, None, false);
+        for required in [
+            "library trash",
+            "restore-trash",
+            "empty-trash",
+            "folder list|create|rename|move|delete",
+            "category list|create|rename|move|delete",
+            "doc list|info|import|delete",
+            "doc bookmarks",
+            "doc bookmark",
+            "study restore",
+            "frame list|create|update|delete",
+            "link list|create|update|delete",
+            "settings list|get|set|reset",
+            "0-based",
+            "1-based",
+        ] {
+            let needle = if required == "library trash" {
+                "trash"
+            } else if required == "study restore" {
+                "restore"
+            } else {
+                required
+            };
+            assert!(
+                bundle.system_prompt.contains(needle),
+                "system prompt missing CLI reference `{needle}`"
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_renders_library_and_masks_unflipped_review_card_answers() {
+        let ctx = AiLiveContext {
+            workspace: "review".into(),
+            library_section: Some("folder".into()),
+            folder_id: Some("f-1".into()),
+            folder_name: Some("AI Papers".into()),
+            active_tag: Some("LLM".into()),
+            selected_items: vec![AiSelectedLibraryItem {
+                id: "doc-1".into(),
+                kind: "document".into(),
+                title: "Attention".into(),
+            }],
+            review_deck_name: Some("Transformer Deck".into()),
+            active_card: Some(AiActiveReviewCard {
+                card_id: "card-1".into(),
+                deck_name: "Transformer Deck".into(),
+                front_title: "Self-Attention".into(),
+                front_prompt: "What is {{c1::scaled dot-product::formula}}?".into(),
+                back_content: "SUPER_SECRET_ANSWER".into(),
+                cloze_markup: "Attention uses {{c1::softmax(QK^T/sqrt(d_k))V}}.".into(),
+                flipped: false,
+                source_node_id: Some("n-1".into()),
+                document_id: Some("doc-1".into()),
+                page_index: Some(2),
+            }),
+            ..Default::default()
+        };
+        let bundle = build_prompt("给我个提示", &AiPermissionPolicy::full(), Some(&ctx), None, true);
+        assert!(bundle.user_prompt.contains("AI Papers (folderId=f-1)"));
+        assert!(bundle.user_prompt.contains("Attention (doc-1)"));
+        assert!(bundle.user_prompt.contains("Transformer Deck"));
+        assert!(bundle.user_prompt.contains("[formula]"));
+        assert!(bundle.user_prompt.contains("[...]"));
+        assert!(!bundle.user_prompt.contains("SUPER_SECRET_ANSWER"));
+        assert!(!bundle.user_prompt.contains("scaled dot-product"));
+        assert!(!bundle.user_prompt.contains("softmax(QK^T/sqrt(d_k))V"));
+
+        let mut flipped_ctx = ctx.clone();
+        flipped_ctx.active_card.as_mut().unwrap().flipped = true;
+        let bundle_flipped =
+            build_prompt("解析一下", &AiPermissionPolicy::full(), Some(&flipped_ctx), None, true);
+        assert!(bundle_flipped.user_prompt.contains("SUPER_SECRET_ANSWER"));
+        assert!(bundle_flipped.user_prompt.contains("softmax(QK^T/sqrt(d_k))V"));
+    }
 }

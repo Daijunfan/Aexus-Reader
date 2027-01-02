@@ -896,3 +896,585 @@ fn mindmap_import_tree_blocks_restricted_parent_and_cross_doc_allow_only() {
         String::from_utf8_lossy(&cross_doc_create.stderr)
     );
 }
+
+#[test]
+fn round1_blitz_security_bypasses_receipts_and_cli_parity() {
+    let fx = setup_fixture();
+    let other_pdf = fx._dir.path().join("other.pdf");
+    generate_blank_notebook_pdf(&other_pdf, "blank", 3).expect("generate other pdf");
+    let db = AexusDatabase::open(&fx.db_path).expect("open db");
+    let other_doc = AexusDocument::new(
+        "Other Book",
+        other_pdf.to_string_lossy().as_ref(),
+        DocumentFormat::Pdf,
+        3,
+        512,
+    );
+    db.upsert_document(&other_doc).expect("upsert other doc");
+    let other_doc_id = other_doc.id.clone();
+
+    // Seed a flashcard on blocked page 4 (1-based P.5) and rate it so review_undo exists
+    let mut blocked_card = aexus_review::Flashcard::new(
+        &fx.study_id,
+        "DeckA",
+        "Blocked Card",
+        "Secret Front",
+        "Secret Back",
+    );
+    blocked_card.document_id = Some(fx.doc_id.clone());
+    blocked_card.page_index = Some(4);
+    db.upsert_flashcard(&blocked_card).expect("upsert card");
+    let rated = db
+        .rate_flashcard(&blocked_card.id, aexus_review::ReviewRating::Good, 500)
+        .expect("rate card");
+    let blocked_log_id = rated.review_log.id.clone();
+    drop(db);
+
+    // 1. ReadOnly blocks category mutations, allows category list and doc/study read queries
+    let ro_json = serde_json::to_string(&AiPermissionPolicy::read_only()).unwrap();
+    let ro_envs = [("AEXUS_AI_POLICY", ro_json.as_str())];
+    assert_eq!(
+        run_cli(&fx.db_path, &["category", "create", "BlockedCat"], &ro_envs, None)
+            .status
+            .code(),
+        Some(3)
+    );
+    assert!(run_cli(&fx.db_path, &["category", "list", "--json"], &ro_envs, None)
+        .status
+        .success());
+    assert!(run_cli(&fx.db_path, &["doc", "tag", &fx.doc_id, "list", "--json"], &ro_envs, None)
+        .status
+        .success());
+    assert!(run_cli(&fx.db_path, &["study", "auto-add", &fx.study_id, "--json"], &ro_envs, None)
+        .status
+        .success());
+    assert!(run_cli(&fx.db_path, &["study", "layout", &fx.study_id, "--json"], &ro_envs, None)
+        .status
+        .success());
+
+    // 2. doc tag-add registers category and does not swallow "list" as a verb
+    let tag_add = run_cli(
+        &fx.db_path,
+        &["doc", "tag-add", &fx.doc_id, "list,Physics", "--json"],
+        &[],
+        None,
+    );
+    assert!(
+        tag_add.status.success(),
+        "doc tag-add failed: {}",
+        String::from_utf8_lossy(&tag_add.stderr)
+    );
+    let tag_val: Value = serde_json::from_slice(&tag_add.stdout).unwrap();
+    let tags: Vec<&str> = tag_val["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(tags.contains(&"list"), "tag 'list' must not be swallowed: {tags:?}");
+    assert!(tags.contains(&"Physics"));
+
+    let cat_list = run_cli(&fx.db_path, &["category", "list", "--json"], &[], None);
+    assert!(cat_list.status.success());
+    assert!(String::from_utf8_lossy(&cat_list.stdout).contains("Physics"));
+
+    // 3. Scoped page restriction blocks clone/merge/undo/redo/doc delete/doc rename on other_doc/review undo/review ui
+    let scoped = AiPermissionPolicy {
+        preset: AiPermissionPreset::Scoped,
+        page_scope: AiPageScope {
+            mode: AiPageScopeMode::AllowOnly,
+            ranges: "1-2".into(),
+            document_id: Some(fx.doc_id.clone()),
+        },
+        capabilities: AiCapabilities::all(),
+    };
+    let scoped_json = serde_json::to_string(&scoped).unwrap();
+    let scoped_envs = [("AEXUS_AI_POLICY", scoped_json.as_str())];
+
+    for blocked in [
+        vec!["study", "clone", &fx.study_id],
+        vec!["undo"],
+        vec!["redo"],
+        vec!["doc", "delete", &fx.doc_id],
+        vec!["doc", "rename", &other_doc_id, "Hijacked"],
+        vec!["doc", "pin", &other_doc_id],
+        vec!["doc", "tag-add", &other_doc_id, "Evil"],
+        vec!["review", "undo", &blocked_log_id],
+        vec!["review", "ui", "--persisted", "--card", &blocked_card.id],
+        vec!["review", "ui", "--persisted", "--doc", &other_doc_id],
+    ] {
+        let out = run_cli(&fx.db_path, &blocked, &scoped_envs, None);
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "expected POLICY_DENIED for {blocked:?}, got stderr={} stdout={}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("Secret Back"),
+            "blocked card leaked for {blocked:?}"
+        );
+    }
+
+    // 4. Annotation & note remove receipts include documentID and studySetID
+    let ann_add = run_cli(
+        &fx.db_path,
+        &[
+            "doc",
+            "annotation",
+            "--studyset",
+            &fx.study_id,
+            "add",
+            &fx.doc_id,
+            "--page",
+            "0",
+            "--kind",
+            "rect",
+            "--rect",
+            "0.1,0.1,0.2,0.05",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(ann_add.status.success(), "{}", String::from_utf8_lossy(&ann_add.stderr));
+    let ann_id = serde_json::from_slice::<Value>(&ann_add.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ann_rm = run_cli(
+        &fx.db_path,
+        &[
+            "doc",
+            "annotation",
+            "--studyset",
+            &fx.study_id,
+            "remove",
+            &fx.doc_id,
+            &ann_id,
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(ann_rm.status.success(), "{}", String::from_utf8_lossy(&ann_rm.stderr));
+    let ann_rm_val: Value = serde_json::from_slice(&ann_rm.stdout).unwrap();
+    assert_eq!(ann_rm_val["documentID"], fx.doc_id);
+    assert_eq!(ann_rm_val["studySetID"], fx.study_id);
+
+    let md_path = fx._dir.path().join("notes.md");
+    std::fs::write(&md_path, "# Title\n\nSingle page markdown.").unwrap();
+    let db = AexusDatabase::open(&fx.db_path).expect("open db");
+    let md_doc = AexusDocument::new(
+        "Markdown Note",
+        md_path.to_string_lossy().as_ref(),
+        DocumentFormat::Markdown,
+        1,
+        32,
+    );
+    db.upsert_document(&md_doc).expect("upsert md doc");
+    drop(db);
+    assert!(run_cli(
+        &fx.db_path,
+        &["study", "attach-doc", &fx.study_id, "--doc", &md_doc.id, "--json"],
+        &[],
+        None,
+    )
+    .status
+    .success());
+
+    let note_id = "note-rm-test-1".to_owned();
+    let note_payload = serde_json::json!({
+        "id": note_id,
+        "documentID": fx.doc_id,
+        "studySetID": fx.study_id,
+        "pageIndex": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "displayMode": "margin",
+        "blocks": [],
+        "strokes": [],
+        "revision": 1,
+        "createdAt": 1.0,
+        "updatedAt": 1.0
+    })
+    .to_string();
+    let db = AexusDatabase::open(&fx.db_path).expect("open db");
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO pdf_extended_notes (id, document_id, study_set_id, page_index, revision, payload_json) VALUES (?1, ?2, ?3, 0, 1, ?4)",
+            rusqlite::params![note_id, fx.doc_id, fx.study_id, note_payload],
+        )?;
+        Ok(())
+    })
+    .expect("seed extended note");
+    drop(db);
+    let note_rm = run_cli(
+        &fx.db_path,
+        &[
+            "doc",
+            "note",
+            "--studyset",
+            &fx.study_id,
+            "remove",
+            &fx.doc_id,
+            &note_id,
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(note_rm.status.success(), "{}", String::from_utf8_lossy(&note_rm.stderr));
+    let note_rm_val: Value = serde_json::from_slice(&note_rm.stdout).unwrap();
+    assert_eq!(note_rm_val["documentID"], fx.doc_id);
+    assert_eq!(note_rm_val["studySetID"], fx.study_id);
+
+    // 5. doc pin / smart-crop idempotent default true + --toggle, doc bookmark --note
+    let pin1 = run_cli(&fx.db_path, &["doc", "pin", &fx.doc_id, "--json"], &[], None);
+    let pin2 = run_cli(&fx.db_path, &["doc", "pin", &fx.doc_id, "--json"], &[], None);
+    assert_eq!(serde_json::from_slice::<Value>(&pin1.stdout).unwrap()["isPinned"], true);
+    assert_eq!(serde_json::from_slice::<Value>(&pin2.stdout).unwrap()["isPinned"], true);
+    let pin_toggle = run_cli(
+        &fx.db_path,
+        &["doc", "pin", &fx.doc_id, "--toggle", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(serde_json::from_slice::<Value>(&pin_toggle.stdout).unwrap()["isPinned"], false);
+
+    let bm_note = run_cli(
+        &fx.db_path,
+        &["doc", "bookmark", &fx.doc_id, "--page", "1", "--note", "Important proof", "--json"],
+        &[],
+        None,
+    );
+    assert!(bm_note.status.success(), "{}", String::from_utf8_lossy(&bm_note.stderr));
+    let bms = run_cli(&fx.db_path, &["doc", "bookmarks", &fx.doc_id, "--json"], &[], None);
+    let bm_arr: Value = serde_json::from_slice(&bms.stdout).unwrap();
+    assert_eq!(bm_arr[0]["note"], "Important proof");
+
+    // 6. Silent clamps rejected: excerpt create-rect --page 99 and review due --color 99
+    let rect_oob = run_cli(
+        &fx.db_path,
+        &[
+            "excerpt",
+            "create-rect",
+            &md_doc.id,
+            "--page",
+            "99",
+            "--rect",
+            "0.1,0.1,0.2,0.2",
+        ],
+        &[],
+        None,
+    );
+    assert!(!rect_oob.status.success());
+    assert!(
+        String::from_utf8_lossy(&rect_oob.stderr).contains("outside document"),
+        "expected out-of-bounds page error, got: {}",
+        String::from_utf8_lossy(&rect_oob.stderr)
+    );
+    assert!(!run_cli(&fx.db_path, &["review", "due", "--color", "99"], &[], None)
+        .status
+        .success());
+
+    // 7. Review parity: create, edit, star, reschedule, deck-rename, membership, deck-delete
+    let created_card = run_cli(
+        &fx.db_path,
+        &[
+            "review",
+            "create",
+            "--studyset",
+            &fx.study_id,
+            "--deck",
+            "ManualDeck",
+            "--front-title",
+            "Q1",
+            "--front-prompt",
+            "What is FSRS?",
+            "--back",
+            "Spaced repetition",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(created_card.status.success(), "{}", String::from_utf8_lossy(&created_card.stderr));
+    let card_id = serde_json::from_slice::<Value>(&created_card.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(run_cli(
+        &fx.db_path,
+        &["review", "edit", &card_id, "--back", "Free Spaced Repetition Scheduler", "--json"],
+        &[],
+        None,
+    )
+    .status
+    .success());
+    assert!(run_cli(&fx.db_path, &["review", "star", &card_id, "--json"], &[], None)
+        .status
+        .success());
+    assert!(run_cli(
+        &fx.db_path,
+        &["review", "reschedule", &card_id, "--due-today", "--json"],
+        &[],
+        None,
+    )
+    .status
+    .success());
+    assert!(run_cli(
+        &fx.db_path,
+        &["review", "deck-rename", "--studyset", &fx.study_id, "ManualDeck", "RenamedDeck", "--json"],
+        &[],
+        None,
+    )
+    .status
+    .success());
+    assert!(run_cli(
+        &fx.db_path,
+        &["review", "membership", "--studyset", &fx.study_id, "--json"],
+        &[],
+        None,
+    )
+    .status
+    .success());
+    assert!(run_cli(
+        &fx.db_path,
+        &["review", "deck-delete", "--studyset", &fx.study_id, "RenamedDeck", "--json"],
+        &[],
+        None,
+    )
+    .status
+    .success());
+
+    // 7b. Excerpt update/attach + frame update + link update + review node-add/node-remove
+    let ex_created = run_cli(
+        &fx.db_path,
+        &[
+            "excerpt",
+            "create",
+            "--studyset",
+            &fx.study_id,
+            "--doc",
+            &fx.doc_id,
+            "--page",
+            "0",
+            "--text",
+            "Initial excerpt",
+            "--add-to-map=false",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(ex_created.status.success(), "{}", String::from_utf8_lossy(&ex_created.stderr));
+    let ex_id = serde_json::from_slice::<Value>(&ex_created.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ex_upd = run_cli(
+        &fx.db_path,
+        &[
+            "excerpt",
+            "update",
+            &ex_id,
+            "--text",
+            "Updated excerpt text",
+            "--tag-add",
+            "Key",
+            "--color",
+            "3",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(ex_upd.status.success(), "{}", String::from_utf8_lossy(&ex_upd.stderr));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&ex_upd.stdout).unwrap()["text"],
+        "Updated excerpt text"
+    );
+    let ex_att = run_cli(
+        &fx.db_path,
+        &["excerpt", "attach", &ex_id, "--json"],
+        &[],
+        None,
+    );
+    assert!(ex_att.status.success(), "{}", String::from_utf8_lossy(&ex_att.stderr));
+    let attached_node_id = serde_json::from_slice::<Value>(&ex_att.stdout).unwrap()["linkedNodeID"]
+        .as_str()
+        .expect("attached excerpt linkedNodeID")
+        .to_owned();
+
+    let n2 = run_cli(
+        &fx.db_path,
+        &[
+            "mindmap",
+            "node-create",
+            "--studyset",
+            &fx.study_id,
+            "--title",
+            "Second Node",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(n2.status.success(), "{}", String::from_utf8_lossy(&n2.stderr));
+    let n2_id = serde_json::from_slice::<Value>(&n2.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let fr_create = run_cli(
+        &fx.db_path,
+        &[
+            "frame",
+            "--studyset",
+            &fx.study_id,
+            "create",
+            "--title",
+            "Group A",
+            "--nodes",
+            &attached_node_id,
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(fr_create.status.success(), "{}", String::from_utf8_lossy(&fr_create.stderr));
+    let fr_id = serde_json::from_slice::<Value>(&fr_create.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let fr_upd = run_cli(
+        &fx.db_path,
+        &[
+            "frame",
+            "--studyset",
+            &fx.study_id,
+            "update",
+            &fr_id,
+            "--title",
+            "Group B",
+            "--color",
+            "2",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(fr_upd.status.success(), "{}", String::from_utf8_lossy(&fr_upd.stderr));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fr_upd.stdout).unwrap()["title"],
+        "Group B"
+    );
+
+    let lk_create = run_cli(
+        &fx.db_path,
+        &[
+            "link",
+            "--studyset",
+            &fx.study_id,
+            "create",
+            "--from",
+            &attached_node_id,
+            "--to",
+            &n2_id,
+            "--label",
+            "relates",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(lk_create.status.success(), "{}", String::from_utf8_lossy(&lk_create.stderr));
+    let lk_id = serde_json::from_slice::<Value>(&lk_create.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let lk_upd = run_cli(
+        &fx.db_path,
+        &[
+            "link",
+            "--studyset",
+            &fx.study_id,
+            "update",
+            &lk_id,
+            "--label",
+            "causes",
+            "--style",
+            "dashed",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(lk_upd.status.success(), "{}", String::from_utf8_lossy(&lk_upd.stderr));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&lk_upd.stdout).unwrap()["label"],
+        "causes"
+    );
+
+    assert!(run_cli(
+        &fx.db_path,
+        &[
+            "review",
+            "node-add",
+            "--studyset",
+            &fx.study_id,
+            "--node",
+            &attached_node_id,
+            "--deck",
+            "NodeDeck",
+            "--json",
+        ],
+        &[],
+        None,
+    )
+    .status
+    .success());
+    assert!(run_cli(
+        &fx.db_path,
+        &[
+            "review",
+            "node-remove",
+            "--studyset",
+            &fx.study_id,
+            "--node",
+            &attached_node_id,
+            "--deck",
+            "NodeDeck",
+            "--json",
+        ],
+        &[],
+        None,
+    )
+    .status
+    .success());
+
+    // 8. Selective restore-trash & empty-trash
+    assert!(run_cli(&fx.db_path, &["doc", "delete", &fx.doc_id], &[], None).status.success());
+    assert!(run_cli(&fx.db_path, &["doc", "delete", &other_doc_id], &[], None).status.success());
+    let restore_one = run_cli(
+        &fx.db_path,
+        &["library", "restore-trash", "--doc", &fx.doc_id, "--json"],
+        &[],
+        None,
+    );
+    assert!(restore_one.status.success(), "{}", String::from_utf8_lossy(&restore_one.stderr));
+    let purge_other = run_cli(
+        &fx.db_path,
+        &["library", "empty-trash", "--doc", &other_doc_id, "--json"],
+        &[],
+        None,
+    );
+    assert!(purge_other.status.success(), "{}", String::from_utf8_lossy(&purge_other.stderr));
+    let purge_val: Value = serde_json::from_slice(&purge_other.stdout).unwrap();
+    assert_eq!(purge_val["purgedDocumentCount"], 1);
+    assert!(run_cli(&fx.db_path, &["doc", "info", &fx.doc_id, "--json"], &[], None)
+        .status
+        .success());
+}

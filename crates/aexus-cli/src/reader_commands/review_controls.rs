@@ -146,6 +146,7 @@ fn review_controls(
     if let Some(card) = a.card {
         let cards = db.list_flashcards(scope.as_deref(), None)?;
         let c = pick(&cards, &card)?;
+        check_flashcard_allowed(c)?;
         scope = Some(c.study_set_id.clone());
         patch.insert("cardID".into(), c.id.clone().into());
     }
@@ -180,6 +181,7 @@ fn review_controls(
         {
             for s in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 let c = pick(&available, s)?;
+                check_flashcard_allowed(c)?;
                 ensure!(
                     scope.as_deref().is_none_or(|sid| sid == c.study_set_id),
                     "Selected cards must belong to one study"
@@ -234,11 +236,13 @@ fn review_controls(
             String::new()
         } else {
             let d = document(db, target, false)?;
+            ai_guard::check_document_allowed(&d.id)?;
             let cards = db.list_flashcards(scope.as_deref(), None)?;
             ensure!(
                 cards
                     .iter()
-                    .any(|c| c.document_id.as_deref() == Some(d.id.as_str())
+                    .any(|c| flashcard_allowed(c)
+                        && c.document_id.as_deref() == Some(d.id.as_str())
                         && a.deck
                             .as_deref()
                             .map(cleared)

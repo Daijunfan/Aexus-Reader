@@ -91,6 +91,28 @@ pub(super) enum ExcerptAction {
         #[arg(long, default_value_t = 1)]
         color: i32,
     },
+    Update {
+        id: String,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(i32).range(0..=15))]
+        color: Option<i32>,
+        #[arg(long, value_delimiter = ',')]
+        tag_add: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        tag_remove: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        tags: Option<Vec<String>>,
+    },
+    Attach {
+        id: String,
+        #[arg(long, default_value_t = 0)]
+        sheet: usize,
+        #[arg(long)]
+        parent: Option<String>,
+        #[arg(long)]
+        mode: Option<String>,
+    },
     Delete {
         id: String,
     },
@@ -122,6 +144,7 @@ pub(super) enum FrameAction {
     List,
     #[command(visible_alias = "add")]
     Create(graph_annotations::FrameCreate),
+    Update(graph_annotations::FrameUpdate),
     #[command(visible_alias = "rm")]
     Delete { id: String },
 }
@@ -131,6 +154,7 @@ pub(super) enum LinkAction {
     List,
     #[command(visible_alias = "add")]
     Create(graph_annotations::LinkCreate),
+    Update(graph_annotations::LinkUpdate),
     #[command(visible_alias = "rm")]
     Delete { id: String },
 }

@@ -6,7 +6,7 @@ pub(super) struct DueArgs {
     deck: Option<String>,
     #[arg(long)]
     state: Option<String>,
-    #[arg(long, short = 'c', allow_hyphen_values = true)]
+    #[arg(long, short = 'c', value_parser = clap::value_parser!(i32).range(0..=15))]
     color: Option<i32>,
     #[arg(long, alias = "tags", value_delimiter = ',')]
     tag: Vec<String>,
@@ -86,6 +86,14 @@ impl Action {
                 | Self::Delete(_)
                 | Self::Rate(_)
                 | Self::Ui(_)
+                | Self::Create { .. }
+                | Self::Edit { .. }
+                | Self::Star { .. }
+                | Self::Reschedule { .. }
+                | Self::DeckRename { .. }
+                | Self::DeckDelete { .. }
+                | Self::NodeAdd { .. }
+                | Self::NodeRemove { .. }
         )
     }
 }
@@ -141,8 +149,7 @@ fn due_filtered(db: &AexusDatabase, out: &Output, a: DueArgs) -> Result<()> {
                 .filter(|d| !d.is_empty())
                 .is_none_or(|d| c.deck_name == d)
             && state.is_none_or(|s| c.state == s)
-            && a.color
-                .is_none_or(|color| c.color_index == color.clamp(0, 15))
+            && a.color.is_none_or(|color| c.color_index == color)
             && (tags.is_empty() || c.tags.iter().any(|t| tags.contains(t.as_str())))
     });
     if let Some(n) = a.limit.filter(|n| *n > 0) {

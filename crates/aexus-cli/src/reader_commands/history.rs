@@ -15,7 +15,7 @@ pub(super) fn edit_label(command: &Commands) -> Option<&'static str> {
             DocAction::Pin { .. } | DocAction::Unpin { .. } | DocAction::SmartCrop { .. } => {
                 Some("Edit document options")
             }
-            DocAction::Tags(_) => Some("Edit document tags"),
+            DocAction::Tags(tags) if tags.mutates() => Some("Edit document tags"),
             DocAction::Rename { .. } => Some("Rename document"),
             DocAction::Move { .. } => Some("Move document"),
             DocAction::Delete {
@@ -63,11 +63,15 @@ pub(super) fn edit_label(command: &Commands) -> Option<&'static str> {
             _ => None,
         },
         Commands::Library {
-            action: LibraryAction::RestoreTrash,
+            action: LibraryAction::RestoreTrash { .. },
         } => Some("Restore items from trash"),
         Commands::Folder { action } => match action {
             FolderAction::List { .. } => None,
             _ => Some("Edit library folders"),
+        },
+        Commands::Category { action } => match action {
+            categories::Action::List => None,
+            _ => Some("Edit library categories"),
         },
         Commands::Study { action } => match action {
             StudyAction::Layout(args) if args.mutates_history() => Some("Change study layout"),
@@ -75,14 +79,18 @@ pub(super) fn edit_label(command: &Commands) -> Option<&'static str> {
             StudyAction::Workspace(action) if action.mutates() => {
                 Some("Edit active study or theme")
             }
-            StudyAction::Tags(_) => Some("Edit study tags"),
+            StudyAction::Tags(tags) if tags.mutates() => Some("Edit study tags"),
             StudyAction::Rename(_) => Some("Rename study"),
             StudyAction::Create { .. } => Some("Create study set"),
             StudyAction::AttachDoc { .. } | StudyAction::DetachDoc { .. } => {
                 Some("Change mounted documents")
             }
             StudyAction::Move { .. } => Some("Move study set"),
-            StudyAction::AutoAdd { .. } => Some("Change study auto-add"),
+            StudyAction::AutoAdd { id, value, .. }
+                if StudyAction::auto_add_mutates(id.as_deref(), value.as_deref()) =>
+            {
+                Some("Change study auto-add")
+            }
             StudyAction::Delete {
                 permanent: false, ..
             } => Some("Move study set to trash"),
@@ -94,6 +102,8 @@ pub(super) fn edit_label(command: &Commands) -> Option<&'static str> {
             ExcerptAction::Create { .. } | ExcerptAction::CreateClip { .. } => {
                 Some("Create excerpt")
             }
+            ExcerptAction::Update { .. } => Some("Edit excerpt"),
+            ExcerptAction::Attach { .. } => Some("Attach excerpt to mind map"),
             ExcerptAction::Color { .. } => Some("Recolor excerpt"),
             ExcerptAction::CommentAdd(_) => Some("Append excerpt comment"),
             ExcerptAction::Merge(_) => Some("Merge study excerpts"),
