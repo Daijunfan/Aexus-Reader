@@ -266,7 +266,7 @@ test("R1-17, R1-18, R1-13, R1-28: opaque floating FormatInspector, padding-box r
 
   assert.equal(light.editor.wordBreak, "normal");
   assert.equal(light.editor.overflowWrap, "break-word");
-  assert.ok(light.toast.top <= 64 && light.toast.bottom < 200, "toast must sit at top below toolbar, not overlapping bottom HUD");
+  assert.ok(light.toast.top > 400, `toast must sit at bottom-center without obscuring top chrome (got top=${light.toast.top})`);
   assert.notEqual(light.tocToggleActive.bg, light.tocToggleInactive.bg, "active toggle must be visually distinct");
 
   for (const theme of ["lightWhite", "warmParchment", "eyeCareGreen", "softGray", "darkBlack"]) {

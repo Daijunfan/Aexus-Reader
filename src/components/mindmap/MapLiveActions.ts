@@ -22,10 +22,14 @@ type Active = {sheetId:string; ids:readonly string[]; checkRemoval?(ids:string[]
 type Args = Readonly<Record<string, string>>;
 type Theme = {id:string; nameZh:string; nameEn:string};
 
+function localizedDefaultLabel(zh: string, en: string): string {
+  return typeof document !== "undefined" && /^en(?:[-_]|$)/i.test(document.documentElement.lang ?? "") ? en : zh;
+}
+
 const parameters: Record<MapActionName, readonly string[]> = {
   child:["value"], sibling:["value"], parent:[], rename:["value"], delete:["topics"],
   sheet:["value"], "sheet-add":["value"], callout:["value"], relationship:["source","target","title"],
-  boundary:["topics"], summary:["topics"], skeleton:["value"], "branch-skeleton":["value"],
+  boundary:["topics"], summary:["topics","title"], skeleton:["value"], "branch-skeleton":["value"],
   "map-skeleton":["value"], theme:["value"], "merge-sources":["topics"], "child-map":["value"],
 };
 
@@ -170,7 +174,7 @@ export function planMapAction(book: Workbook, active: Active, command: MapAction
     }
     case "callout": {
       const topic = primary().topic;
-      const text = args.value ?? "Callout";
+      const text = args.value ?? localizedDefaultLabel("标注", "Callout");
       changed = topic.callout !== text;
       topic.callout = text;
       break;
@@ -196,7 +200,7 @@ export function planMapAction(book: Workbook, active: Active, command: MapAction
     case "boundary":
     case "summary": {
       if (!ordered.length) throw new Error("Select at least one topic for " + command);
-      const entry = {id:crypto.randomUUID(),topics:ordered,title:command === "summary" ? "Summary" : ""};
+      const entry = {id:crypto.randomUUID(),topics:ordered,title:command === "summary" ? (args.title ?? localizedDefaultLabel("概要", "Summary")) : ""};
       if (command === "summary") sheet.summaries.push(entry);
       else sheet.boundaries.push(entry);
       break;

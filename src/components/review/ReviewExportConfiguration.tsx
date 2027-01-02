@@ -93,7 +93,7 @@ export function ReviewExportConfiguration({initial,initialFormat="md",initialDec
   const [citation,setCitation]=useState(true);
   const [progress,setProgress]=useState(true),[media,setMedia]=useState(true);
   const [source,setSource]=useState(false),[history,setHistory]=useState(true),[transparent,setTransparent]=useState(false);
-  const [picker,setPicker]=useState(false),[pdf,setPdf]=useState(false),[busy,setBusy]=useState(false);
+  const [pdf,setPdf]=useState(false),[busy,setBusy]=useState(false);
   const [error,setError]=useState(""),[receipt,setReceipt]=useState("");const locked=useRef(false),host=useRef<HTMLDivElement>(null),alive=useRef(true);
   useLayoutEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   const isAnki=format==="apkg"||format==="anki-opkg";
@@ -111,46 +111,16 @@ export function ReviewExportConfiguration({initial,initialFormat="md",initialDec
   const linked=documents.filter(d=>!d.isTrashed && study?.documentIDs.includes(d.id));
   const isPackage=format==="opkg"||format==="marginpkg";
   const blocked=!study||busy||(format==="pdf"&&!linked.some(d=>d.format==="pdf"))||(isAnki&&(!available||unavailableDeck));
-  const anchor = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!picker || !anchor.current || !list.current) return;
-    const button = anchor.current, menu = list.current;
-    function place() {
-      const r = button.getBoundingClientRect(), gap=4;
-      const below=innerHeight-r.bottom-8, above=r.top-8;
-      const up = below < Math.min(menu.scrollHeight,180) && above > below;
-      menu.style.maxHeight=Math.max(28,(up?above:below)-gap)+"px";
-      menu.style.top=(up?Math.max(8,r.top-menu.offsetHeight-gap):r.bottom+gap)+"px";
-      menu.style.left=Math.max(8,Math.min(r.left,innerWidth-menu.offsetWidth-8))+"px";
-    }
-    place();
-    const selected=menu.querySelector<HTMLButtonElement>('[aria-selected="true"]');
-    (selected??menu.querySelector<HTMLButtonElement>('[role="option"]'))?.focus({preventScroll:true});
-    function outside(event:PointerEvent) { if (event.target instanceof Node && !button.contains(event.target) && !menu.contains(event.target)) setPicker(false); }
-    function keys(event:KeyboardEvent) {
-      if (event.isComposing || event.keyCode===229) return;
-      if (event.key==="Escape") {event.preventDefault();event.stopPropagation();setPicker(false);button.focus();return;}
-      if (!menu.contains(document.activeElement)) return;
-      const rows=Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="option"]'));
-      const current=rows.indexOf(document.activeElement as HTMLButtonElement);
-      const index=event.key==="ArrowDown"?current+1:event.key==="ArrowUp"?current-1:event.key==="Home"?0:event.key==="End"?rows.length-1:null;
-      if (index!==null && rows.length) {event.preventDefault();rows[(index+rows.length)%rows.length]?.focus();}
-      if (event.key==="Tab") setPicker(false);
-    }
-    document.addEventListener("pointerdown",outside,true);document.addEventListener("keydown",keys,true);
-    window.addEventListener("resize",place);document.addEventListener("scroll",place,true);
-    return ()=>{document.removeEventListener("pointerdown",outside,true);document.removeEventListener("keydown",keys,true);window.removeEventListener("resize",place);document.removeEventListener("scroll",place,true);};
-  }, [picker]);
-  function selectFormat(next:Format) {setFormat(next);setPicker(false);setReceipt("");setError("");}
+  function selectFormat(next:Format) {setFormat(next);setReceipt("");setError("");}
   const deckLabel = (filter: string) => filter ? deckDisplayLabel(filter, t) : t("全部复习卡片组", "All review decks");
-  const deckOption = (name:string) => <button type="button" role="option" key={name} data-review-export-deck={name ? deckNameFromFilter(name) : ""}
-    aria-selected={deck===name} onClick={()=>{
-      setDeck(name);setPicker(false);setReceipt("");setError("");
-      const target=!name&&names.length<=1 ? host.current?.querySelector<HTMLButtonElement>('[data-review-export-format][aria-pressed="true"]') : anchor.current;
-      target?.focus({preventScroll:true});
-    }}>
-    <span>{deckLabel(name)}</span>{deck===name && <ExportGlyph kind="check" size={11}/>}
-  </button>;
+  const deckOptions = useMemo(() => {
+    const opts: Array<{ value: string; label: string; disabled?: boolean }> = [
+      { value: "", label: t("全部复习卡片组", "All review decks") },
+      ...names.map(name => ({ value: name, label: deckLabel(name) })),
+    ];
+    if (deck && !names.includes(deck)) opts.push({ value: deck, label: deckLabel(deck), disabled: true });
+    return opts;
+  }, [names, deck, t]);
   async function exportFile() {
     if(!study||blocked||locked.current||useAexusStore.getState().dbPath!==dbPath)return;
     if(format==="pdf"){setPdf(true);return;}
@@ -226,7 +196,7 @@ export function ReviewExportConfiguration({initial,initialFormat="md",initialDec
   const checkbox=(key:string,label:string,checked:boolean,change:(value:boolean)=>void,detail?:string)=>
     <label key={key} title={detail} className="rv-export-check"><span><input type="checkbox" aria-description={detail} checked={checked} onChange={event=>change(event.target.checked)}/>
       <ExportGlyph kind="check" size={9.5} lineWidth={1.5}/></span><span>{label}</span></label>;
-  const selectStudy=(value:string)=>{setID(value);setDeck("");setRoot("");setPicker(false);setReceipt("");setError("");};
+  const selectStudy=(value:string)=>{setID(value);setDeck("");setRoot("");setReceipt("");setError("");};
   return <div ref={host} className="rv-export-config" data-review-export-config={format}>
     <header className="rv-export-header">
       <span className="rv-export-heading-icon"><ExportGlyph kind="share" size={15}/></span>
@@ -264,11 +234,8 @@ export function ReviewExportConfiguration({initial,initialFormat="md",initialDec
             {!!decks?.error&&<p role="alert">{decks.error}</p>}
             {(names.length>1||deck)&&<div className="rv-export-decks">
               <span className="rv-export-deck-label">{t("复习卡片组","Review decks")}</span>
-              <button ref={anchor} type="button" data-review-export-decks aria-label={t("复习卡片组","Review decks")+": "+deckLabel(deck)}
-                aria-haspopup="listbox" aria-expanded={picker} aria-invalid={unavailableDeck} disabled={!available} onClick={()=>setPicker(!picker)}><span>{deckLabel(deck)}</span><ExportGlyph kind="chevron" size={10}/></button>
-              {picker&&<div ref={list} role="listbox" data-review-export-deck-list aria-label={t("复习卡片组","Review decks")}>
-                {deckOption("")}<hr aria-hidden="true"/>{names.map(deckOption)}
-              </div>}
+              <AxSelect size="sm" className="rv-export-select" aria-label={t("复习卡片组","Review decks")} value={deck} disabled={!available}
+                options={deckOptions} onChange={next=>{setDeck(next);setReceipt("");setError("");}}/>
             </div>}
             {unavailableDeck&&<p role="alert">{t("所选复习卡片组已不可用，请重新选择导出卡组。","The selected review deck is no longer available. Choose a deck again.")}</p>}
             {checkbox("progress",t("保留复习调度间隔与记忆记录","Keep scheduling intervals and review history"),progress,setProgress)}

@@ -171,9 +171,11 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedTopic, setSelectedTopic] = useState<Topic | null>(null);
   const [nav, showNav] = useState(settings["reader.library-visible"] === "true");
+  const setNav = (next: boolean) => { showNav(next); void setSetting("reader.library-visible", String(next)).catch(reason => showToast(String(reason))); };
   const immersive = settings["reader.immersive"] === "true" && !!doc;
   const [researchRequest,setResearchRequest] = useState<{id:string;text:string}|null>(null);
   const [research, showResearch] = useState(settings["reader.inspector-visible"] === "true");
+  const setResearch = (next: boolean) => { showResearch(next); void setSetting("reader.inspector-visible", String(next)).catch(reason => showToast(String(reason))); };
   useEffect(() => {
     const onAiOpened = () => showResearch(false);
     window.addEventListener("aexus-ai-sidebar-opened", onAiOpened);
@@ -466,7 +468,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     const next=immersive || !research;
     closeMenu();
     if (immersive && !await setImmersive(false)) return;
-    if (ownsStudy()) showResearch(next);
+    if (ownsStudy()) setResearch(next);
   };
   const toggleRecallMask = async () => {
     const enabled=useAexusStore.getState().settings["excerpt.recall-mask"]!=="true";
@@ -625,7 +627,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     }
     const receipt = await target.importTOC(request, { ownsSource: () => ownsStudy() });
     showToast(t(
-      `已从目录生成 ${receipt.createdCount} 个脑图节点（点击章节可直达原页，⌘Z 可撤销）`,
+      `已从目录生成 ${receipt.createdCount} 个脑图节点（点击章节可直达原页，${shortcutKeyLabel("Mod+Z", platform === "macos")} 可撤销）`,
       `Created ${receipt.createdCount} mind map nodes from contents (click any chapter to jump to page)`,
     ));
     return receipt.createdCount;
@@ -962,8 +964,8 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       if (organizer.expanded) return;
       const id = (event as CustomEvent<string>).detail;
       if (id === "view.toggle_sidebar") {
-        if (immersive) action(async () => { if (await setImmersive(false) && ownsStudy()) showNav(true); });
-        else showNav(v => !v);
+        if (immersive) action(async () => { if (await setImmersive(false) && ownsStudy()) setNav(true); });
+        else setNav(!nav);
       }
       else if (id === "study.cycle_split") swap();
       else if (id === "study.toggle_card_inspector" && hasMap) {
@@ -1263,7 +1265,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       id: "nav",
       title: t("检视与导航", "Inspection & Navigation"),
       items: [
-        { id: "nav-sidebar", title: nav ? t("收起学习集导航侧栏", "Hide study navigator") : t("显示学习集导航侧栏", "Show study navigator"), icon: "sidebar", onClick: () => showNav(!nav) },
+        { id: "nav-sidebar", title: nav ? t("收起学习集导航侧栏", "Hide study navigator") : t("显示学习集导航侧栏", "Show study navigator"), icon: "sidebar", onClick: () => setNav(!nav) },
         { id: "page-finder", title: t("书页查找与目录", "Page finder & contents"), icon: "contents", shortcut: shortcutKeyLabel("Mod+Alt+0", platform === "macos"), disabled: !doc, onClick: () => action(requestNavigator) },
         { id: "research", title: t("研究与智能词典侧栏", "Research & dictionary"), icon: "pageFinder", shortcut: shortcutKeyLabel("Mod+Shift+D", platform === "macos"), selected: research, onClick: () => action(toggleResearch) },
         ...(doc ? [{ id: "immersive", title: t("沉浸阅读", "Immersive reading"), icon: "immersive" as const, shortcut: shortcutKeyLabel(platform === "macos" ? "Ctrl+Mod+T" : "Mod+Alt+T", platform === "macos"), onClick: () => action(() => setImmersive(true)) }] : []),
@@ -1301,7 +1303,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     {platform === "macos" && <div className="study-title-rail" data-tauri-drag-region/>}
     {immersive && <div className="study-immersive-pill" role="toolbar" aria-label={t("沉浸阅读悬浮栏","Immersive study controls")}>
       <button type="button" title={t("返回文库","Library")} onClick={() => action(() => routeAway({kind:"library",section:"studySets"}))}><ReaderGlyph kind="home" size={16}/></button>
-      <button type="button" title={t("学习集导航","Study navigator")} aria-pressed={nav} onClick={() => action(async () => { if (await setImmersive(false)) showNav(true); })}><ReaderGlyph kind="sidebar" size={16}/></button>
+      <button type="button" title={t("学习集导航","Study navigator")} aria-pressed={nav} onClick={() => action(async () => { if (await setImmersive(false)) setNav(true); })}><ReaderGlyph kind="sidebar" size={16}/></button>
       {doc && <button type="button" title={t("书页查找与目录","Page finder")} onClick={() => action(requestNavigator)}><ReaderGlyph kind="contents" size={16}/></button>}
       {doc && allowedTools.includes("selectText") && <button type="button" title={t("选择 / 划词摘录","Select / Text excerpt")} aria-label={t("选择 / 划词摘录","Select / Text excerpt")} aria-pressed={currentTool === "selectText"} onClick={() => activateTool("selectText")}><StudyReaderGlyph kind="mousePointer"/></button>}
       {doc && (allowedTools.includes("lassoExcerpt") || allowedTools.includes("rectExcerpt")) && (
@@ -1338,10 +1340,10 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
           { kind: "item", id: "finder", label: t("书页查找与目录", "Page Finder & Contents") + " (" + shortcutKeyLabel("Mod+Alt+0", platform === "macos") + ")" },
         ], null).then(res => {
           if (!res.handled || !res.selectedId) return;
-          if (res.selectedId === "nav") showNav(!nav);
+          if (res.selectedId === "nav") setNav(!nav);
           else if (res.selectedId === "finder") action(requestNavigator);
         });
-      }}><Control label={t("导航","Navigator")} active={nav} onClick={() => showNav(!nav)}><ReaderGlyph kind="sidebar"/></Control></span>
+      }}><Control label={t("导航","Navigator")} active={nav} onClick={() => setNav(!nav)}><ReaderGlyph kind="sidebar"/></Control></span>
       <Control label={t("文库","Library")} onClick={() => action(() => routeAway({kind:"library",section:"studySets"}))}><ReaderGlyph kind="home"/></Control>
       <Control label={t("撤销","Undo")} disabled={!historyState.canUndo} onClick={() => action(() => mind.current?.undo())}><ReaderGlyph kind="undo" size={18}/></Control>
       <Control label={t("重做","Redo")} disabled={!historyState.canRedo} onClick={() => action(() => mind.current?.redo())}><ReaderGlyph kind="redo" size={18}/></Control><i/>
@@ -1402,7 +1404,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
         onOpenStudySet={id => action(() => routeAway({ kind: "study", studySetId: id }))}
         onOpenSearch={() => setShowOmniSearch(true)}
         onAttachDocument={(anchor, triggerEl) => { setMenu({ kind: "attach", anchor, trigger: triggerEl }); }}
-        onClose={() => showNav(false)}
+        onClose={() => setNav(false)}
       />}
       <div className="study-stage" ref={stage} data-study-mode={organizer.expanded?"docOnly":view} data-split-ratio={ratio} style={horizontal?{gridTemplateColumns:hasDoc && hasMap ? gridTrack : "minmax(0,1fr)",gridTemplateRows:"minmax(0,1fr)"}:{gridTemplateRows:hasDoc && hasMap ? gridTrack : "minmax(0,1fr)",gridTemplateColumns:"minmax(0,1fr)"}}>
         <div className="study-map" style={mapStyle}>
@@ -1454,8 +1456,8 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
             showToast(t("未能添加释义到卡片批注，请先完成脑图编辑后重试", "Could not add definition to card notes; finish any active map edit and retry"));
           }
         })();
-      }} onClose={()=>{showResearch(false);setResearchRequest(null);}}/>}
-      {!immersive && cards && <StudyCards studyId={study.id} colorRevision={colorCommit.revision} requestId={cardRequest} target={cardTarget} close={()=>showCards(false)} goTo={goTo} flush={flush} beginCardTitleEdit={beginCardTitleEdit}/>}
+      }} onClose={()=>{setResearch(false);setResearchRequest(null);}}/>}
+      {!immersive && cards && <StudyCards studyId={study.id} colorRevision={colorCommit.revision} requestId={cardRequest} target={cardTarget} close={()=>showCards(false)} goTo={goTo} flush={flush} beginCardTitleEdit={beginCardTitleEdit} getFocusBranchId={()=>mind.current?.inspect().focusID??null}/>}
     </div>
     {exportPanel==="pdf" && <DocumentPdfExport documents={linkedDocs} activeDocumentId={doc?.id ?? null} studySetId={study.id} onClose={()=>setExportPanel(null)}/>}
     {tocDialogDocId && (() => {

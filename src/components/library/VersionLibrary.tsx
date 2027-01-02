@@ -10,6 +10,7 @@ import { LibraryDialog, LibraryDialogActions, useLibraryJob } from "./LibraryCon
 import { LibraryGlyph } from "./LibraryGlyph";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import type { TextPair } from "../../store/i18n";
+import { formatBytes } from "../../utils/formatBytes";
 import "./VersionLibrary.css";
 
 type Notebook = { kind: "document" | "study"; id:string; title:string; available:boolean };
@@ -114,14 +115,6 @@ export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar }:
     year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   });
-  const formatBytes = (bytes: number) => {
-    if (bytes < 1024) return `${bytes} B`;
-    const units = ["KB", "MB", "GB", "TB"];
-    let val = bytes / 1024;
-    let idx = 0;
-    while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx++; }
-    return `${val.toLocaleString(locale, { maximumFractionDigits: val >= 100 ? 0 : 1 })} ${units[idx]}`;
-  };
   const reason:Record<string,string> = {
     manual:t("手动保存","Manual save"),idle:t("空闲时自动保存","Saved while idle"),
     leave:t("返回资料库时保存","Saved on exit"),beforeRestore:t("恢复前的安全版本","Before restore"),

@@ -8,7 +8,7 @@
 .rv-workspace button svg{flex:none}
 .rv-workspace :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .rv-chrome{position:relative;background:var(--toolbar-bg);flex:none}.rv-chrome::after{content:"";position:absolute;inset:auto 0 0;height:.5px;background:var(--divider);pointer-events:none}
-.rv-titlebar{height:28px;display:flex;align-items:center;justify-content:center;font-size:11.5px;font-weight:500;color:var(--secondary-text);font-variant-numeric:tabular-nums}
+.rv-titlebar{height:32px;display:flex;align-items:center;justify-content:center;font-size:11.5px;font-weight:500;color:var(--secondary-text);font-variant-numeric:tabular-nums}
 .rv-tools{height:32px;display:grid;grid-template-columns:minmax(max-content,1fr) minmax(80px,auto) minmax(max-content,1fr);align-items:center;padding:0 10px;gap:8px}
 .rv-tools>div{display:flex;align-items:center;gap:6px;min-width:0}
 .rv-tools .rv-deck{justify-self:center;overflow:hidden;white-space:nowrap;max-width:min(280px,28vw);min-height:26px;gap:6px;padding:0 8px;font-size:12.5px;font-weight:500}

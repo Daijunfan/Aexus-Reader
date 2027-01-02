@@ -36,7 +36,7 @@ mod excerpt_merge;
 mod review_queue;
 mod quickstart;
 mod document_import;
-pub use document_import::DocumentOcrStatus;
+pub use document_import::{DocumentOcrStatus, MIN_EMBEDDED_TEXT_CHARS};
 mod epub_titles;
 mod metadata;
 pub mod categories;

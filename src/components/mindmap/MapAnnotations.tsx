@@ -47,12 +47,55 @@ function colorParts(css: string): [string, number] {
   return ["#609ceb", 1];
 }
 
+const annotationSwatches = ["#609CEB", "#E06C75", "#E5A00D", "#4CAF50", "#9C6ADE", "#2EA3B7", "#F08C42", "#6E7681"] as const;
+
+function normalizeHex(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^#/, "");
+  if (/^[0-9a-f]{6}$/i.test(cleaned)) return "#" + cleaned.toLowerCase();
+  if (/^[0-9a-f]{3}$/i.test(cleaned)) return "#" + cleaned.split("").map(c => c + c).join("").toLowerCase();
+  return null;
+}
+
 function ColorField({label, color, change, alpha = false}: {label: string; color: string; change(value:string): void; alpha?: boolean}) {
   const [hex, opacity] = colorParts(color);
+  const [draft, setDraft] = useState(hex.toUpperCase());
   const t = useText();
+  useEffect(() => { setDraft(hex.toUpperCase()); }, [hex]);
   const withOpacity = (v: string, a: number) => alpha ? v + Math.round(a * 255).toString(16).padStart(2, "0") : v;
+  const commitHex = (raw: string) => {
+    const parsed = normalizeHex(raw);
+    if (parsed) {
+      setDraft(parsed.toUpperCase());
+      change(withOpacity(parsed, opacity));
+    } else {
+      setDraft(hex.toUpperCase());
+    }
+  };
   return <>
-    <Field label={label}><input type="color" value={hex} onChange={e => change(withOpacity(e.target.value, opacity))}/></Field>
+    <div className="ma-field ma-color-field">
+      <span>{label}</span>
+      <div className="ma-color-picker">
+        <div className="ma-color-swatches" role="group" aria-label={label}>
+          {annotationSwatches.map(swatch => (
+            <button key={swatch} type="button" className="ma-color-dot" title={swatch} aria-label={swatch}
+              aria-pressed={hex.toUpperCase() === swatch} style={{ background: swatch }}
+              onClick={() => { setDraft(swatch); change(withOpacity(swatch.toLowerCase(), opacity)); }}/>
+          ))}
+        </div>
+        <div className="ma-color-hex">
+          <span className="ma-color-chip" style={{ background: hex }} aria-hidden="true"/>
+          <input type="text" aria-label={label} value={draft} maxLength={7}
+            onChange={e => {
+              const next = e.currentTarget.value;
+              setDraft(next);
+              const parsed = normalizeHex(next);
+              if (parsed) change(withOpacity(parsed, opacity));
+            }}
+            onBlur={e => commitHex(e.currentTarget.value)}
+            onKeyDown={e => { if (!e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && e.key === "Enter") { e.preventDefault(); commitHex(e.currentTarget.value); } }}/>
+        </div>
+      </div>
+    </div>
     {alpha && <Field label={t("填充不透明度","Fill opacity")}><span className="ma-range">
       <input type="range" min="0" max="100" value={Math.round(opacity * 100)} onChange={e => change(withOpacity(hex, Number(e.target.value)/100))}/>
       {Math.round(opacity * 100)}%
@@ -218,6 +261,7 @@ function AnnotationForm({sheet, group, itemId, selectedIds, onEdit, onSaved}: Fo
 export function MapAnnotations(props: Props) {
   const t = useText();
   const dialog = useRef<HTMLDialogElement>(null);
+  const backdropDownRef = useRef(false);
   const { onCompositionStart, onCompositionEnd, isImeActive, onCancel } = useDialogImeGuard(props.onClose);
   const [group, setGroup] = useState<Group>(props.initialGroup ?? "boundaries");
   const [itemId, setItemId] = useState<string | null>(props.initialItemId ?? null);
@@ -234,10 +278,22 @@ export function MapAnnotations(props: Props) {
     onCompositionEndCapture={onCompositionEnd}
     onKeyDownCapture={e => { if (e.key === "Escape" && isImeActive(e)) { e.preventDefault(); e.stopPropagation(); } }}
     onCancel={onCancel}
-    onClick={e => { if (e.target === dialog.current) {
-      const box = e.currentTarget.getBoundingClientRect();
-      if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) props.onClose();
-    }}}>
+    onPointerDown={e => {
+      if (e.target === dialog.current) {
+        const box = e.currentTarget.getBoundingClientRect();
+        backdropDownRef.current = e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
+      } else {
+        backdropDownRef.current = false;
+      }
+    }}
+    onClick={e => {
+      const startedOnBackdrop = backdropDownRef.current;
+      backdropDownRef.current = false;
+      if (startedOnBackdrop && e.target === dialog.current) {
+        const box = e.currentTarget.getBoundingClientRect();
+        if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) props.onClose();
+      }
+    }}>
     <header><h2>{t("外框、概要与联系","Boundaries, summaries and relationships")}</h2>
       <button type="button" aria-label={t("关闭","Close")} onClick={props.onClose}><X size={16}/></button></header>
     <nav aria-label={t("标注类型","Annotation type")}>{(["boundaries","summaries","relationships"] as const).map(kind => {

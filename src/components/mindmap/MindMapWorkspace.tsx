@@ -745,7 +745,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     const topic=current&&entries(current).find(row=>row.topic.id===active.ids[0])?.topic;
     if(!topic||applying.current||refreshing.current)return;
     if(kind==="callout"&&topic.callout)return;
-    const operation=planMapAction(before,active,kind,{});
+    const operation=planMapAction(before,active,kind,kind==="callout"?{value:t("标注","Callout")}:kind==="summary"?{title:t("概要","Summary")}:{});
     const labels:Record<typeof kind,HistoryLabel>={boundary:["添加外框","Add Boundary"],summary:["添加概要","Add Summary"],callout:["添加标注","Add Callout"]};
     recordEdit(before,operation.workbook,null,labels[kind]);
   }
@@ -1309,7 +1309,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     if(!current||(sourceSheet!==undefined&&current.id!==sourceSheet))return;
     const index=new Map(entries(current).map(row=>[row.topic.id,row.topic]));
     if(!annotationExists(current,index,annotation)||(original!==undefined&&annotationText(current,index,annotation)!==original))return;
-    value=annotation.kind==="callout"?value.trim():annotation.kind==="summary"&&value===""?"Summary":value;
+    value=annotation.kind==="callout"?value.trim():annotation.kind==="summary"&&value===""?t("概要","Summary"):value;
     if(annotationText(current,index,annotation)===value)return;
     edit(next=>{
       if(annotation.kind==="callout"){
@@ -1394,7 +1394,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     const field=property==="compact"?"compact":"autoBalance";
     if(sheet&&sheet.options[field]!==value)edit(next=>{next.options[field]=value;});
   }};
-  useMapWorkspaceActions({...liveOwner,...replayOptions,composing:()=>composing.current,undoNow:()=>changeHistory(false),
+  useMapWorkspaceActions({...liveOwner,...replayOptions,composing:()=>composing.current,undoNow:()=>changeHistory(false),onError:reportHistoryError,
     openBoundaries:()=>{setDetail(null);setAnnotations("boundaries");}});
   useMapLiveCommands(liveOwner);
   useMapBenchCommands({...liveOwner,dark:adaptLayout,appearanceKey:layoutAppearanceKey});
@@ -1845,7 +1845,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
       {(mode==="map"||mode==="code")&&<div className="mm-surface" data-relationship-pending={!!pendingRelationship}>
         {layoutError?<div className="mm-empty" role="alert">{layoutError}<button onClick={()=>retry(v=>v+1)}>{t("重试","Retry")}</button></div>:!canvasLayout?<div className="mm-empty" role="status">{t("正在布局…","Laying out map…")}</div>:
         <MindMapCanvas sheet={layoutSheet??sheet} takeCenterRequest={takeCenterRequest} indexedTopics={indexedTopics} resources={book.current.resources} layout={canvasLayout} layoutReady={measuredSheet.current===sheet&&measuredProjection.current===layoutSheet&&measuredAppearance.current===layoutAppearanceKey} isDark={dark} lang={language} selectedTopicId={selected?.id??null} selectedTopicIds={ids} onSelectionChange={selectCanvasTopics} onSelectTopic={id=>selectCanvasTopics(id?[id]:[])}
-          cameraRef={camera} showGrid={grid} zen={zen} onExitZen={()=>setZen(false)} searchQuery={query} focused={!!focusBranch} focusTopicId={focusBranch} studyMode={!!props.studySetId} onRelationshipShortcut={performRelationshipShortcut} onToggleFocus={()=>void toggleFocus()} onFocusSelection={()=>void toggleFocus(true)} filterIds={visibleIds} excerptMatches={display.raw} onClearFilter={()=>{if(excerptFilter)excerptFilter.disable();else mapFilter.reset();setFocusBranch(null);}} inspectorInset={showInspector && floatingInspector?284:0} canvasRefOut={canvas}
+          cameraRef={camera} showGrid={grid} zen={zen} onExitZen={()=>setZen(false)} searchQuery={query} focused={!!focusBranch} focusTopicId={focusBranch} studyMode={!!props.studySetId} onRelationshipShortcut={performRelationshipShortcut} onToggleFocus={()=>void toggleFocus()} onFocusSelection={()=>void toggleFocus(true)} filterIds={visibleIds} excerptMatches={display.raw} onClearFilter={()=>{if(excerptFilter)excerptFilter.disable();else mapFilter.reset();setFocusBranch(null);}} inspectorInset={showInspector && floatingInspector?284:0} codeSplit={mode==="code"} canvasRefOut={canvas}
           onAddFloatingAt={addFloatingAt} skeletons={skeletons} onAnnotationSelectionChange={setCanvasAnnotation}
           nodeMenuActions={{...clipboardActions,duplicate:()=>void graphActions.duplicate(),copyStyle:()=>void graphActions.copyStyle(),
             pasteStyle:graphActions.canPasteStyle?()=>void graphActions.pasteStyle():undefined,resetStyle:()=>void graphActions.resetStyle(),

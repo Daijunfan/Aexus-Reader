@@ -28,6 +28,7 @@ export interface MapWorkspaceActionOwner {
   setLayoutOption(property:"compact"|"auto-balance",value:boolean): void;
   setFocus(id:string|null): void;
   setFilter(value:string): void;
+  onError?(error: unknown): void;
   filter: string;
 }
 
@@ -139,13 +140,6 @@ function routeEscape(owner: Owner, host: HTMLElement): Receipt | null {
     if (!canvas) return null;
     key(canvas,"Escape");
     return {closed:() => !layer.isConnected};
-  }
-  const menu = visible(host,".mm-menu");
-  if (menu) {
-    const dismiss = visible(host,".mm-dismiss");
-    if (!dismiss) return null;
-    dismiss.click();
-    return {closed:() => !menu.isConnected};
   }
   const search = visible(host,".mm-searchbox");
   if (search) {
@@ -403,7 +397,7 @@ export function useMapWorkspaceActions(owner: Owner) {
       event.preventDefault();
       event.stopPropagation();
       // The normal mode controller reports failures in the workspace.
-      if (result.dispatched) void result.dispatched.catch(error => console.error(error));
+      if (result.dispatched) void result.dispatched.catch(error => latest.current.onError?.(error));
     };
     document.addEventListener("keydown",onKey,true);
     return () => document.removeEventListener("keydown",onKey,true);

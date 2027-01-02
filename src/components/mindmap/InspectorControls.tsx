@@ -167,10 +167,9 @@ export function ColorRow({ title, value, fallback, fallbackStatus, onChange, mix
         <input type="text" aria-label="Hex" value={hexDraft} onChange={e => setHexDraft(e.currentTarget.value)}
           onKeyDown={e => { if (!e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && e.key === "Enter") { e.preventDefault(); applyHex(); } }}/>
         <button type="button" onClick={applyHex}>{t("应用","Apply")}</button>
-        <label className="mi-color-custom" title={t("自定义颜色","Custom color")}>
-          <span style={{ background: rgb }}/>
-          <input type="color" aria-label={t("自定义颜色","Custom color")} value={rgb} onChange={e => { setHexDraft(e.currentTarget.value.toUpperCase()); onChange(e.currentTarget.value); }}/>
-        </label>
+        <span className="mi-color-custom" aria-hidden="true" title={t("颜色预览","Color preview")}>
+          <span style={{ background: normalizeHexInput(hexDraft) ?? rgb }}/>
+        </span>
       </div>
     </div>}
   </div>;

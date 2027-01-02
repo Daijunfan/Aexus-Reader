@@ -16,6 +16,7 @@ import type { BackupManifest, BackupScheduleConfig } from "../../types/aexus";
 import { Archive, Check, ChevronLeft, ChevronRight, Files, Folder, HardDrive, History, Library, NotepadText, RotateCcw, RotateCw } from "lucide-react";
 import { useLibraryJob } from "./LibraryControls";
 import type { TextPair } from "../../store/i18n";
+import { formatBytes } from "../../utils/formatBytes";
 import "./LibraryBackup.css";
 
 type Mode = BackupScheduleConfig["mode"];
@@ -109,10 +110,6 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
     "12h":t("每 12 小时","Every 12 hours"), daily:t("每天","Daily"), weekly:t("每周","Weekly")};
   const locale = t("zh-CN","en-US");
   const date = (value:string) => new Date(value).toLocaleString(locale);
-  const formatBytes = (bytes: number) => {
-    const power = Math.min(4, Math.floor(Math.log10(Math.max(1,bytes))/3));
-    return (bytes/1000**power).toLocaleString(locale,{maximumFractionDigits:1})+" "+["B","KB","MB","GB","TB"][power];
-  };
   const size = (manifest: BackupManifest) => formatBytes(manifest.entries.reduce((n, row) => n + row.size, 0));
   const refresh = useCallback(async () => {
     if (closingConfirmedRef.current) return;

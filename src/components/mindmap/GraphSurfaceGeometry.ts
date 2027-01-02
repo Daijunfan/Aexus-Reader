@@ -63,21 +63,26 @@ export function sceneBounds(layout:SheetLayout,sheet?:Sheet): Box {
   for(const edge of layout.edges)if(edge.kind==="matrix")for(const p of edge.points)extend(p.x,p.y);
   return Number.isFinite(left) ? {x:left,y:top,width:Math.max(1,right-left),height:Math.max(1,bottom-top)} : {x:0,y:0,width:1,height:1};
 }
-export function fitCamera(bounds:Box,width:number,height:number,opening:LayoutNode|undefined):Camera {
+export function fitCamera(bounds:Box,width:number,height:number,opening:LayoutNode|undefined,minReadableScale=0):Camera {
   // Reserve safe vertical chrome insets for the bottom zoom HUD and sheet bar so fitted nodes are never clipped.
   const topInset = Math.min(36, Math.max(12, height * 0.05));
   const bottomInset = Math.min(76, Math.max(24, height * 0.12));
   const usableHeight = Math.max(1, height - topInset - bottomInset);
-  const fit=clampZoom(Math.min(1.15,Math.max(1,width-96)/bounds.width,Math.max(1,usableHeight-24)/bounds.height));
+  const padX = Math.min(72, Math.max(20, width * 0.12));
+  const fitW = Math.max(1, width - padX) / bounds.width;
+  const fitH = Math.max(1, usableHeight - 24) / bounds.height;
+  const rawFit = Math.min(1.15, fitW, fitH);
+  const floor = minReadableScale > 0 ? Math.min(minReadableScale, fitH, 1.15) : 0;
+  const fit = clampZoom(Math.max(rawFit, floor));
   const scale=opening ? Math.max(.65,fit) : fit;
   let x=(width-bounds.width*scale)/2-bounds.x*scale;
   let y=topInset+(usableHeight-bounds.height*scale)/2-bounds.y*scale;
   if(opening && fit<scale) {
-    if(bounds.width*scale>width-96) x=width/2-(opening.x+opening.width/2)*scale;
+    if(bounds.width*scale>width-padX) x=width/2-(opening.x+opening.width/2)*scale;
     if(bounds.height*scale>usableHeight-24) y=topInset+usableHeight/2-(opening.y+opening.height/2)*scale;
     const margin=Math.min(56,Math.min(width,usableHeight)/5);
     if((bounds.y+bounds.height-opening.y-opening.height)>(opening.y-bounds.y)*2 && bounds.height*scale>usableHeight-24) y=Math.max(topInset,margin)-opening.y*scale;
-    if((bounds.x+bounds.width-opening.x-opening.width)>(opening.x-bounds.x)*2 && bounds.width*scale>width-96) x=margin-opening.x*scale;
+    if((bounds.x+bounds.width-opening.x-opening.width)>(opening.x-bounds.x)*2 && bounds.width*scale>width-padX) x=margin-opening.x*scale;
   }
   return {x,y,scale};
 }

@@ -10,7 +10,7 @@ import { splitClozes, useResource, type Translate } from "./ReviewContent";
 import { CardColors, ClozeKeyword } from "./ReviewPanels";
 
 export type DeckAction = "generate" | "newCard" | "rename";
-export interface ReviewChange {studyID:string;deck:string;count:number;cardID?:string}
+export interface ReviewChange {studyID:string;deck:string;count:number;cardID?:string;mode?:Flashcard["questionMode"];onlyMarked?:boolean}
 interface Props {
   action:DeckAction; initial:string|null; initialDeck:string; cards:Flashcard[]; pending:boolean; t:Translate;
   onCancel?: () => void;
@@ -67,7 +67,7 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
       }
       if(isGenerate) {
         const count=await invoke<number>("generate_review_deck",{studySetId:scope,deckName:chosen,branchNodeId:branch||null,preferredMode:mode,onlyMarked:marked,splitCloze:split});
-        return {studyID:scope,deck:chosen,count};
+        return {studyID:scope,deck:chosen,count,mode,onlyMarked:marked};
       }
       const parts=mode==="cloze"?splitClozes(markup):[],cloze=parts.some(p=>p.group!==undefined);
       const plain=parts.map(p=>p.text).join(""),resolvedTitle=title.trim()||Array.from(plain||prompt.trim()||back.trim()).slice(0,32).join("");
@@ -106,7 +106,11 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
         <div className="rv-field-group"><span>{t("普通卡片制卡模板","Card template")}</span>
           <AxSegmented aria-label={t("普通卡片制卡模板","Card template")} value={mode}
             options={(Object.keys(modeNames) as Flashcard["questionMode"][]).map(m => ({ value: m, label: t(modeNames[m][0], modeNames[m][1]) }))}
-            onChange={setMode}/></div>
+            onChange={setMode}/>
+          {mode === "cloze" && <p className="rv-cloze-hint">{t(
+            "仅导入含挖空语法或重点标记的卡片，普通摘录请选择“正反面”",
+            "Cloze template only imports cards with cloze syntax or highlight marks; use Front/Back for regular excerpts",
+          )}</p>}</div>
         <div className="rv-checks"><label><input type="checkbox" checked={marked} onChange={e=>setMarked(e.target.checked)}/>{t("只导入含挖空或重点标记的卡片","Only clozes or marked sources")}</label>
           <label><input type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/>{t("多组挖空自动拆分为独立子卡片","Split cloze groups into separate cards")}</label></div></>}
       {isNew && <><div className="rv-modes" role="group" aria-label={t("制卡模板","Question type")}>

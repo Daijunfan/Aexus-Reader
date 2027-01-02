@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { createPortal } from "react-dom";
 import { MoveUpRight, Square, TextCursorInput } from "lucide-react";
 import { ReaderGlyph } from "../common/ReaderGlyph";
+import { isInsideFloatingOverlay } from "../common/AxSelect";
 import { useReaderPopover } from "../common/useReaderPopover";
 import type { ReaderToolMode, SplitOrientation, StudySet, StudyViewMode } from "../../types/aexus";
 import { api } from "../../api/tauri";
@@ -148,7 +149,7 @@ export function Popup({ anchor, close, children, label, trigger, centerOnToolbar
     let seenOutsidePointerDown = false;
     const onPointerDown = (event: Event) => {
       const target=event.target;
-      if(!(target instanceof Node) || el.current?.contains(target) || opener.current?.contains(target))return;
+      if(!(target instanceof Node) || isInsideFloatingOverlay(target) || el.current?.contains(target) || opener.current?.contains(target))return;
       seenOutsidePointerDown = true;
       dismissedOutside.current=true;
       close();
@@ -157,7 +158,7 @@ export function Popup({ anchor, close, children, label, trigger, centerOnToolbar
       // Ignore the mouse-release click from a pointerdown that opened this popup (e.g. canvas badge).
       if(!seenOutsidePointerDown && event instanceof MouseEvent && event.detail > 0)return;
       const target=event.target;
-      if(!(target instanceof Node) || el.current?.contains(target) || opener.current?.contains(target))return;
+      if(!(target instanceof Node) || isInsideFloatingOverlay(target) || el.current?.contains(target) || opener.current?.contains(target))return;
       dismissedOutside.current=true;
       close();
     };

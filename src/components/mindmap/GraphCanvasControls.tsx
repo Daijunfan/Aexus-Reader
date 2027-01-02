@@ -105,7 +105,7 @@ export function GraphCanvasControls(props: Props) {
     action?.();
     if (event.detail > 0) props.onRestoreCanvasFocus?.();
   }
-  return <div ref={controls} className="gs-hud" style={{ right: props.right }} role="toolbar"
+  return <div ref={controls} className="gs-hud" style={{ right: props.right, maxWidth: Math.max(96, props.usableWidth - props.edgeInset * 2) }} role="toolbar"
     aria-label={text("脑图视图", "Map view")} data-compact={compact}>
     {!compact && <>
       <button type="button" aria-pressed={props.focused} aria-label={focusLabel} title={focusLabel}

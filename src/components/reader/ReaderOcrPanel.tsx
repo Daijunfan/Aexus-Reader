@@ -11,7 +11,9 @@ function missingPresetTags(
   installed: readonly OcrLanguageOption[],
 ): string[] {
   if (presetTags.length === 0 || installed.length === 0) return [];
-  const normalized = installed.map((item) => item.tag.toLowerCase());
+  const normalized = installed.flatMap((item) =>
+    item.tag.toLowerCase().split(/[+,]/).map((part) => part.trim()).filter(Boolean),
+  );
   return presetTags.filter((tag) => {
     const lower = tag.toLowerCase();
     return !normalized.some(
@@ -35,6 +37,10 @@ export function ReaderOcrPanel({ ocr, page, onClose }: ReaderOcrPanelProps) {
   const rootRef = useRef<HTMLElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+
+  useEffect(() => {
+    ocr.ensureLoaded?.();
+  }, [ocr.ensureLoaded]);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -183,7 +189,6 @@ export function ReaderOcrPanel({ ocr, page, onClose }: ReaderOcrPanelProps) {
         <span>{t("智能合并断行与连字符", "Smart-merge wrapped lines & hyphens")}</span>
         <input
           type="checkbox"
-          role="switch"
           data-control-id="reader.ocr.mergeLines"
           checked={ocr.mergeLines}
           onChange={(event) => ocr.setMergeLines(event.currentTarget.checked)}

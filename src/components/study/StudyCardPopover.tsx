@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { isInsideFloatingOverlay } from "../common/AxSelect";
 
 export type CardPanel="review-actions"|"color"|"comment-actions"|"image"|"formula"|"hierarchy"|"more";
 export interface CardAnchor {panel:CardPanel;button:HTMLElement;block?:string;point?:{x:number;y:number}}
@@ -70,7 +71,7 @@ export function StudyCardPopover({anchor,label,close,children}:{anchor:CardAncho
     const schedule=()=>{if(!pending)pending=requestAnimationFrame(()=>{pending=0;position();});};
     const ob=new ResizeObserver(schedule);
     for(const target of [el,anchor.button,stage,editor])ob.observe(target);
-    const outside=(event:PointerEvent)=>{if(event.target instanceof Node&&!el.contains(event.target)&&!anchor.button.contains(event.target))closeRef.current();};
+    const outside=(event:PointerEvent)=>{if(event.target instanceof Node&&!isInsideFloatingOverlay(event.target)&&!el.contains(event.target)&&!anchor.button.contains(event.target))closeRef.current();};
     const keys=(event:KeyboardEvent)=>{
       if(event.defaultPrevented||event.isComposing||event.keyCode===229)return;
       const active=document.activeElement,inside=el.contains(active);

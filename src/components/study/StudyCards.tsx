@@ -22,6 +22,7 @@ interface Props {
   goTo: (doc: string, page: number, excerpt?: string) => void;
   flush: () => Promise<boolean>;
   beginCardTitleEdit?: BeginCardTitleEdit;
+  getFocusBranchId?: () => string | null;
 }
 
 let revision = 0;
@@ -104,7 +105,7 @@ function StudyCardHost(props:Props) {
     <button onClick={()=>{keepRichDraft(removed.key,{blocks:{},composer:"",kind:"plainText"});setFocus(undefined);setAttempt(n=>n+1);}}>{t("放弃草稿","Discard draft")}</button>
     <button onClick={props.close}>{t("保留草稿并关闭","Keep draft and close")}</button></aside>;
   if(resolved)return <StudyCardRich key={resolved.topic.id} study={props.studyId} node={resolved.topic.id}
-    requestId={props.requestId} colorRevision={props.colorRevision} close={props.close} goTo={props.goTo} flush={props.flush} select={setFocus} beginCardTitleEdit={props.beginCardTitleEdit} orphaned={orphaned.map(o=>o.id)}/>;
+    requestId={props.requestId} colorRevision={props.colorRevision} close={props.close} goTo={props.goTo} flush={props.flush} select={setFocus} beginCardTitleEdit={props.beginCardTitleEdit} getFocusBranchId={props.getFocusBranchId} orphaned={orphaned.map(o=>o.id)}/>;
   return <FlashcardTextEditor {...props} target={focus}/>;
 }
 

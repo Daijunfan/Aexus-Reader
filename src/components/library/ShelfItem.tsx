@@ -14,6 +14,13 @@ export const formatName: Record<AexusDocument["format"], string> = {
   pdf: "PDF", epub: "EPUB", markdown: "MD", image: "图像", media: "媒体"
 };
 
+export function documentFormatBadge(doc: AexusDocument, mediaLabel: string): string {
+  if (doc.format === "image") return "IMG";
+  if (doc.format === "media") return mediaLabel;
+  if (doc.format === "markdown" && /\.txt$/i.test(doc.originalFilePath || doc.filePath)) return "TXT";
+  return formatName[doc.format];
+}
+
 export function FolderCover() {
   const gradient = useId();
   return <svg className="al-folder-cover" aria-hidden="true" viewBox="0 0 160 148">
@@ -219,7 +226,7 @@ function CoverArt({ doc, preview }: { doc:AexusDocument; preview?:CoverPreview }
   return <span className="al-binding"><FileText size={16}/>{doc.title}</span>;
 }
 
-export const DocumentCover = memo(function DocumentCover({ doc, onTitle }: { doc: AexusDocument; onTitle?: (name:string) => void }) {
+export const DocumentCover = memo(function DocumentCover({ doc }: { doc: AexusDocument }) {
   const cacheKey=JSON.stringify([doc.id,doc.coverImagePath,doc.filePath,doc.updatedAt]);
   const read=useCallback(async ():Promise<CoverPreview>=>{
     let url: string | undefined;
@@ -241,7 +248,6 @@ export const DocumentCover = memo(function DocumentCover({ doc, onTitle }: { doc
     return {};
   },[cacheKey,doc.format,doc.fileSize,doc.title]);
   const {element,preview}=useShelfPreview(cacheKey,read);
-  useEffect(()=>{if(preview?.heading)onTitle?.(preview.heading);},[preview,onTitle]);
   return <span ref={element} data-cover-ready={preview === undefined ? "pending" : preview.failed ? "failed" : "ready"} className={"al-cover al-cover-" + doc.format} aria-hidden="true"><CoverArt doc={doc} preview={preview}/></span>;
 });
 
@@ -284,10 +290,7 @@ export function ShelfItem({ title, subtitle, badge, pageCount, pinned, selected,
 }
 
 export function DocumentShelfItem({ doc, ...props }: { doc: AexusDocument } & Omit<ShelfProps,"children"|"title">) {
-  const [heading, setHeading] = useState<{ id:string; updated:number; name:string }>();
-  const onTitle = useCallback((name:string) => setHeading({id:doc.id,updated:doc.updatedAt,name}), [doc.id,doc.updatedAt]);
-  const embedded = heading?.id === doc.id && heading.updated === doc.updatedAt ? heading.name : undefined;
-  return <ShelfItem {...props} moreControlId={"reader.library.doc.more." + doc.id} title={sourceTitle(doc,embedded)}>
-    <DocumentCover doc={doc} onTitle={onTitle}/>
+  return <ShelfItem {...props} moreControlId={"reader.library.doc.more." + doc.id} title={doc.title}>
+    <DocumentCover doc={doc}/>
   </ShelfItem>;
 }

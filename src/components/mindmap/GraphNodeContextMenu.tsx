@@ -75,12 +75,13 @@ interface Command {
   shortcut?: string;
   checked?: boolean;
   disabled?: boolean;
+  destructive?: boolean;
 }
 interface Submenu { kind: "submenu"; id: string; label: string; groups: Command[][] }
 type Item = Command | Submenu;
 
-function command(id: string, label: string, action?: MenuAction, shortcut?: string): Command | null {
-  return action ? { kind: "command", id, label, action, shortcut } : null;
+function command(id: string, label: string, action?: MenuAction, shortcut?: string, destructive?: boolean): Command | null {
+  return action ? { kind: "command", id, label, action, shortcut, destructive } : null;
 }
 function group(...items: (Command | null)[]): Command[] {
   return items.filter((item): item is Command => item !== null);
@@ -203,7 +204,7 @@ function buildGraphNodeMenuGroups(props: GraphNodeContextMenuProps): Item[][] {
         command("sync-review", text("同步最新内容到复习", "Sync Latest Content to Review"), actions.syncReview),
         command("open-in-review", text("在复习中打开此卡", "Open Card in Review"), actions.openInReview),
         hasChildren ? command("add-branch-to-review", text("将整个分支添加到复习…", "Add Entire Branch to Review…"), actions.addBranchToReview) : null,
-        command("remove-from-review", text("从复习移除", "Remove from Review"), actions.removeFromReview),
+        command("remove-from-review", text("从复习移除", "Remove from Review"), actions.removeFromReview, undefined, true),
       )
     : menuGroup(
         command("add-to-review", text("添加到复习…", "Add to Review…"), actions.addToReview, modified("R", "shift")),
@@ -215,7 +216,7 @@ function buildGraphNodeMenuGroups(props: GraphNodeContextMenuProps): Item[][] {
     menuGroup(cut, copy, copyAs,
       { kind: "command", id: "paste", label: text("粘贴", "Paste"), action: edit(actions.paste), shortcut: cmd + "V" },
       command("duplicate", text("创建副本", "Duplicate"), edit(!isRoot ? actions.duplicate : undefined), cmd + "D"),
-      command("delete", text("删除", "Delete"), edit(!isRoot ? actions.delete : undefined))),
+      command("delete", text("删除", "Delete"), edit(!isRoot ? actions.delete : undefined), undefined, true)),
     menuGroup(command("copy-style", text("复制样式", "Copy Style"), actions.copyStyle, modified("C", "option")), pasteStyle, resetStyle),
     menuGroup(
       command("focus", props.focusID === menuNode.id ? text("显示完整导图", "Show Full Map") : text("仅显示此分支", "Show Branch Only"), actions.focus, cmd + ";"),
@@ -251,6 +252,7 @@ function groupsToNativeSpecs(sections: Item[][], handlers: Map<string, MenuActio
           label: item.label,
           enabled: !disabled,
           checked: item.checked,
+          destructive: item.destructive,
           accelerator: item.shortcut,
         });
       }

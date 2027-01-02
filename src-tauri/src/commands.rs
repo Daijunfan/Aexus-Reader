@@ -11,6 +11,7 @@ pub(crate) mod native_clipboard;
 pub(crate) mod notebooks;
 pub(crate) mod omni_search;
 pub(crate) mod reader;
+pub(crate) mod reader_ocr;
 pub(crate) mod review;
 pub(crate) mod settings;
 pub(crate) mod study;

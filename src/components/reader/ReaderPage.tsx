@@ -321,7 +321,7 @@ export function ReaderPage(props: PageProps) {
     }
     if (isPdf&&(action==="hand"||action==="selectText")&&!e.currentTarget.closest("[data-space-pan]"))press.current=e.nativeEvent;
     const scroll=e.currentTarget.closest<HTMLElement>(".ar-reader-scroll");
-    if(isPdf||action!=="selectText")scroll?.focus({preventScroll:true});
+    if(action!=="selectText")scroll?.focus({preventScroll:true});
     if (action==="selectText") return;
     if (raster && !image.current?.naturalWidth) return;
     const box=e.currentTarget.getBoundingClientRect();
@@ -484,7 +484,7 @@ export function ReaderPage(props: PageProps) {
       { kind: "item", id: "edit", label: t("打开摘录菜单", "Open Excerpt Menu") },
       ...(ex.text || ex.ocrText ? [{ kind: "item" as const, id: "copy", label: t("复制摘录文本", "Copy Excerpt Text") }] : []),
       ...(ex.linkedNodeID && props.onOpenCard ? [{ kind: "item" as const, id: "card", label: t("在脑图中定位卡片", "Locate Card in Mind Map") }] : []),
-      ...(props.onDeleteExcerpt ? [{ kind: "separator" as const }, { kind: "item" as const, id: "delete", label: t("删除摘录", "Delete Excerpt") }] : []),
+      ...(props.onDeleteExcerpt ? [{ kind: "separator" as const }, { kind: "item" as const, id: "delete", label: t("删除摘录", "Delete Excerpt"), destructive: true }] : []),
     ], null).then(res => {
       if (!life.current || !res.handled || !res.selectedId) return;
       const fresh = latestExcerpts.current.find(x => x.id === ex.id);
@@ -514,7 +514,7 @@ export function ReaderPage(props: PageProps) {
           e.stopPropagation();
           void showNativeContextMenu([
             { kind: "item", id: "edit", label: t("编辑文本框", "Edit Textbox") },
-            { kind: "item", id: "delete", label: t("删除文本框", "Delete Textbox") },
+            { kind: "item", id: "delete", label: t("删除文本框", "Delete Textbox"), destructive: true },
           ], null).then(res => {
             if (!life.current || !res.handled || !res.selectedId) return;
             const canonical = latestAnnotations.current.find(x => x.id === a.id);
@@ -568,7 +568,7 @@ export function ReaderPage(props: PageProps) {
         })),
       },
       { kind: "separator" },
-      { kind: "item", id: "delete", label: t("删除高亮笔迹", "Delete Highlighter Stroke") },
+      { kind: "item", id: "delete", label: t("删除高亮笔迹", "Delete Highlighter Stroke"), destructive: true },
     ], null).then(res => {
       if (!life.current || !res.handled || !res.selectedId) return;
       const canonical = latestAnnotations.current.find(x => x.id === targetStroke.id);
@@ -614,6 +614,8 @@ export function ReaderPage(props: PageProps) {
       {excerptRows.map(({ex,index,box})=>recall && !revealed.has(ex.id) ? null :
         <span key={ex.id+"-"+index} style={{...box,backgroundColor:readerHighlight(ex.colorIndex,theme,
           ex.id===props.activeExcerpt || fillStyle==="fillOnly",ex.kind==="text"?1:fillStyle==="fillOnly" ? .24 : .16)}}/>)}
+      {draft && draft.page===index && draft.kind==="text" && draft.rects.map((r,i)=>
+        <span key={"draft-"+i} data-draft-text-fill="true" style={{...position(pageRect(r,w,h,displayToPage)),backgroundColor:"color-mix(in srgb, var(--accent) 32%, transparent)"}}/>)}
     </span>}
     {excerptRows.map(({ex,index,box})=>{
       const masked=recall && !revealed.has(ex.id);
@@ -645,7 +647,7 @@ export function ReaderPage(props: PageProps) {
         e.stopPropagation();
         void showNativeContextMenu([
           { kind: "item", id: "open", label: t("编辑页边笔记", "Edit Margin Note") },
-          ...(props.onDeleteNote ? [{ kind: "separator" as const }, { kind: "item" as const, id: "delete", label: t("删除页边笔记", "Delete Margin Note") }] : []),
+          ...(props.onDeleteNote ? [{ kind: "separator" as const }, { kind: "item" as const, id: "delete", label: t("删除页边笔记", "Delete Margin Note"), destructive: true }] : []),
         ], null).then(res => {
           if (!life.current || !res.handled || !res.selectedId) return;
           const fresh = latestNotes.current.find(n => n.id === note.id);

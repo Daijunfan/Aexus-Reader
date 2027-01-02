@@ -104,7 +104,7 @@ test('ReaderOcrBanner, ReaderOcrPanel, and ReaderOcrProgressPill work end-to-end
         import { ReaderOcrBanner } from './ReaderOcrBanner';
         import { ReaderOcrPanel, ReaderOcrProgressPill } from './ReaderOcrPanel';
 
-        const calls = { index: [], batch: [], cancel: [], updatedEvents: [], updatedCallbacks: 0 };
+        const calls = { listLangs: 0, status: 0, pageText: 0, index: [], batch: [], cancel: [], updatedEvents: [], updatedCallbacks: 0 };
         window.__ocrCalls = calls;
         let resolveBatch = null;
         window.__finishBatch = (summary) => { resolveBatch?.(summary); resolveBatch = null; };
@@ -117,17 +117,26 @@ test('ReaderOcrBanner, ReaderOcrPanel, and ReaderOcrProgressPill work end-to-end
           useAexusStore.setState((s) => ({ settings: { ...s.settings, [k]: v } }));
           return v;
         };
-        api.listOcrLanguages = async () => [
-          { tag: 'zh-Hans', nameZh: '简体中文', nameEn: 'Chinese (Simplified)' },
-          { tag: 'en', nameZh: '英语', nameEn: 'English' },
-        ];
-        api.getDocumentOcrStatus = async () => ({
-          totalPages: 12,
-          indexedOcrPages: 0,
-          textPages: 0,
-          scannedCandidatePages: 12,
-        });
-        api.getPdfPageText = async () => '';
+        api.listOcrLanguages = async () => {
+          calls.listLangs += 1;
+          return [
+            { tag: 'zh-Hans+en', nameZh: '中英混合', nameEn: 'Chinese + English' },
+            { tag: 'en', nameZh: '英语', nameEn: 'English' },
+          ];
+        };
+        api.getDocumentOcrStatus = async () => {
+          calls.status += 1;
+          return {
+            totalPages: 12,
+            indexedOcrPages: 0,
+            textPages: 0,
+            scannedCandidatePages: 12,
+          };
+        };
+        api.getPdfPageText = async () => {
+          calls.pageText += 1;
+          return '';
+        };
         api.indexOcrPage = async (docId, pageIndex, opts) => {
           calls.index.push({ docId, pageIndex, opts });
         };
@@ -192,27 +201,39 @@ test('ReaderOcrBanner, ReaderOcrPanel, and ReaderOcrProgressPill work end-to-end
   await page.setContent(`<!doctype html><html data-theme="lightWhite"><head><style>${themesCss}\n${tokensCss}\n${panelCss}</style></head><body></body></html>`);
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
 
-  // 1. Scanned banner appears automatically for 0-text + 0-OCR PDF page
-  const banner = page.locator('[data-control-id="reader.ocr.banner"]');
-  await banner.waitFor({ state: 'visible', timeout: 3000 });
-  assert.match(await banner.textContent(), /当前页疑似扫描件/);
+  // 1. PDF open is 100% silent: zero automatic OCR banner and zero eager OCR IPCs
+  await page.waitForTimeout(80);
+  const beforeOpen = await page.evaluate(() => ({
+    bannerCount: document.querySelectorAll('[data-control-id="reader.ocr.banner"]').length,
+    listLangs: window.__ocrCalls.listLangs,
+    status: window.__ocrCalls.status,
+    pageText: window.__ocrCalls.pageText,
+  }));
+  assert.equal(beforeOpen.bannerCount, 0, 'PDF open must never show automatic OCR banner');
+  assert.equal(beforeOpen.listLangs, 0, 'PDF open must not eagerly call listOcrLanguages');
+  assert.equal(beforeOpen.status, 0, 'PDF open must not eagerly call getDocumentOcrStatus');
+  assert.equal(beforeOpen.pageText, 0, 'PDF open must not eagerly call getPdfPageText');
 
-  // 2. Open OCR panel from banner
-  await page.locator('[data-control-id="reader.ocr.openPanel"]').click();
+  // 2. Open OCR panel explicitly -> lazily loads languages & status
+  await page.locator('[data-test-open-panel]').click();
   const panel = page.locator('[data-control-id="reader.ocr.panel"]');
   await panel.waitFor({ state: 'visible', timeout: 3000 });
+  await page.waitForFunction(() => window.__ocrCalls.listLangs >= 1 && window.__ocrCalls.status >= 1);
 
-  // 3. Verify opaque floating popover (.ar-reader-pop + position: absolute), zero backdrop-filter, zero <select>, unique banner vs panel control IDs
+  // 3. Verify opaque floating popover, composite zh-Hans+en NOT marked missing, custom checkbox (no role="switch")
   const panelStyle = await panel.evaluate((el) => {
     const cs = getComputedStyle(el);
+    const zhChip = el.querySelector('[data-ocr-lang="zh-Hans+en"]');
+    const mergeBox = el.querySelector('[data-control-id="reader.ocr.mergeLines"]');
     return {
       hasReaderPop: el.classList.contains('ar-reader-pop'),
       position: cs.position,
       backdropFilter: cs.backdropFilter,
       backgroundColor: cs.backgroundColor,
       selectCount: el.querySelectorAll('select').length,
-      bannerScanCount: document.querySelectorAll('[data-control-id="reader.ocr.banner.scanCurrentPage"]').length,
       panelScanCount: document.querySelectorAll('[data-control-id="reader.ocr.scanCurrentPage"]').length,
+      zhMissing: zhChip?.getAttribute('data-missing-lang') ?? null,
+      mergeRole: mergeBox?.getAttribute('role') ?? null,
     };
   });
   assert.equal(panelStyle.hasReaderPop, true);
@@ -220,8 +241,9 @@ test('ReaderOcrBanner, ReaderOcrPanel, and ReaderOcrProgressPill work end-to-end
   assert.equal(panelStyle.backdropFilter, 'none');
   assert.equal(panelStyle.selectCount, 0);
   assert.notEqual(panelStyle.backgroundColor, 'rgba(0, 0, 0, 0)');
-  assert.equal(panelStyle.bannerScanCount, 1);
   assert.equal(panelStyle.panelScanCount, 1);
+  assert.equal(panelStyle.zhMissing, null, 'Composite zh-Hans+en catalog tag must satisfy zh-Hans+en preset');
+  assert.equal(panelStyle.mergeRole, null, 'Merge-lines checkbox must not opt out via role="switch"');
 
   // 4. Configure language, mode, mergeLines and run single-page re-scan
   await page.locator('[data-ocr-lang="zh-Hans+en"]').click();

@@ -67,9 +67,24 @@ export function ReaderImmersiveChrome({ documents, document, actions, tool, supp
       if (!store.headlessHost && !hover.current && !guarded.current && !dock.current?.contains(window.document.activeElement)) {stop();setVisible(false);}
       if (autoHideTop && !topHover.current && !guarded.current && !topBar.current?.contains(window.document.activeElement)) {stopTop();setTopVisible(false);}
     };
-    window.addEventListener("pointermove", move, {passive: true}); window.addEventListener("wheel", scroll, {passive: true});
+    const leaveWindow = () => {
+      hover.current = false;
+      topHover.current = false;
+      schedule.current();
+      scheduleTop.current();
+    };
+    window.addEventListener("pointermove", move, {passive: true});
+    window.addEventListener("wheel", scroll, {passive: true});
+    window.document.addEventListener("mouseleave", leaveWindow);
+    window.addEventListener("blur", leaveWindow);
     schedule.current();
-    return () => {stop();stopTop();window.removeEventListener("pointermove", move);window.removeEventListener("wheel", scroll);};
+    return () => {
+      stop(); stopTop();
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("wheel", scroll);
+      window.document.removeEventListener("mouseleave", leaveWindow);
+      window.removeEventListener("blur", leaveWindow);
+    };
   }, [store.headlessHost, autoHideTop]);
   const changeMode = async (next: Mode) => {
     try {

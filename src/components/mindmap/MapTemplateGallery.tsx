@@ -7,6 +7,7 @@ import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import { AxSelect } from "../common/AxSelect";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import type { MindMapTemplateInfo, Workbook } from "../../types/aexus";
+import { isSkeletonKey, skeletonEnglish } from "../../types/mapSkeletons";
 import { entries, newSheet } from "./workbookEditing";
 import "./MapTemplateGallery.css";
 
@@ -102,7 +103,7 @@ export function MapTemplateGallery({variant,documentHome=false,onClose,onChoose}
     element?.focus();
     const measure = () => {if(element)setDark(getComputedStyle(element).getPropertyValue("--is-dark").trim()==="1");};
     const observer = new MutationObserver(measure);
-    for(let ancestor=element; ancestor; ancestor=ancestor.parentElement) observer.observe(ancestor,{attributes:true,attributeFilter:["data-theme","class","style"]});
+    observer.observe(document.documentElement,{attributes:true,attributeFilter:["data-theme","class","style"]});
     measure();
     return () => { observer.disconnect(); mounted.current = false; if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   },[]);
@@ -116,7 +117,11 @@ export function MapTemplateGallery({variant,documentHome=false,onClose,onChoose}
     return () => {live=false;};
   },[reload,t]);
   const categoryName = (name:string) => t(categories[name] ?? name,name);
-  const structureName = (key:string) => skeletons.find(s=>s.key === key)?.title || key;
+  const structureName = (key:string) => {
+    const zh = skeletons.find(s=>s.key === key)?.title || key;
+    const en = isSkeletonKey(key) ? skeletonEnglish[key] : zh;
+    return t(zh, en);
+  };
   const categoryKeys = useMemo(() => {
     const found = [...new Set(catalog.map(item=>item.category))];
     return [...Object.keys(categories).filter(cat=>found.includes(cat)),...found.filter(cat=>!(cat in categories)).sort()];
@@ -130,7 +135,7 @@ export function MapTemplateGallery({variant,documentHome=false,onClose,onChoose}
       if (section.startsWith("category:") && section.slice(9) !== item.category) return false;
       if (structure && item.skeleton !== structure) return false;
       const haystack = fold([item.name,item.id,item.category,categories[item.category],item.subtitle,item.skeleton,
-        skeletons.find(s=>s.key===item.skeleton)?.title,item.theme,item.searchIndex].filter(Boolean).join(" "));
+        skeletons.find(s=>s.key===item.skeleton)?.title,isSkeletonKey(item.skeleton)?skeletonEnglish[item.skeleton]:undefined,item.theme,item.searchIndex].filter(Boolean).join(" "));
       return terms.every(term=>haystack.includes(term));
     });
     return section === "recent" ? result.sort((a,b)=>recent.indexOf(a.id)-recent.indexOf(b.id))

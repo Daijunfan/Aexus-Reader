@@ -338,7 +338,12 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
       const consume=()=>{ev.preventDefault();ev.stopImmediatePropagation();};
       if (ev.key==="Escape" && !ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey && (surface || immersive)) {
         consume();
-        if (surface) setSurface(null); else setImmersive(false);
+        if (surface) { setSurface(null); return; }
+        if (root.current?.querySelector('.ar-find-bar, .ar-reader-pop, .ar-immersive-finder, .ar-note-inline-overlay')) {
+          window.dispatchEvent(new CustomEvent("aexus-reader-dismiss-overlay", { detail: { documentId } }));
+          return;
+        }
+        setImmersive(false);
         return;
       }
       if (surface || pageJumpOwner || organizer.expanded) return;

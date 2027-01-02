@@ -70,7 +70,6 @@ import { ReaderArticle } from "./ReaderArticle";
 import { ReaderFindBar, seedReaderFindQuery } from "./ReaderFindBar";
 import { NumberSettingInput } from "./NumberSettingInput";
 import { useReaderOcr } from "./useReaderOcr";
-import { ReaderOcrBanner } from "./ReaderOcrBanner";
 import { ReaderOcrPanel, ReaderOcrProgressPill } from "./ReaderOcrPanel";
 import { parseOcrLanguageSetting } from "./ocrTextCleanup";
 import { useReaderReviewBridge } from "./useReaderReviewBridge";
@@ -320,10 +319,14 @@ function ReaderSession(props:Props){
     if (!port.current?.offsetWidth || (id !== "edit.undo" && id !== "edit.redo") || editHistoryOwner(id==="edit.undo"?"undo":"redo") !== root.current || hasInputFocus()) return;
     if (id === "edit.undo" ? inkHistory.canUndo : inkHistory.canRedo) void (id === "edit.undo" ? inkHistory.undo() : inkHistory.redo());
   });
+  const dismissOverlay = useEffectEvent((targetDocId?: string) => {
+    if (targetDocId && targetDocId !== doc.id) return;
+    if (menu) { if (menu === "display") closeDisplay(); else setMenu(null); } else if (moreExcerpt || fullPalette) { setMoreExcerpt(false); setFullPalette(false); } else if (note) closeMarginNote(); else if (findOpen) findActions.current.close(); else if (props.immersive && nav) requestNavigator(false);
+  });
   useEffect(() => {
-    const action = (event:Event) => handleMenu((event as CustomEvent<string>).detail);
-    window.addEventListener("aexus-menu-action", action);
-    return () => window.removeEventListener("aexus-menu-action", action);
+    const action = (event:Event) => handleMenu((event as CustomEvent<string>).detail), dismiss = (event:Event) => dismissOverlay((event as CustomEvent<{documentId?:string}>).detail?.documentId);
+    window.addEventListener("aexus-menu-action", action); window.addEventListener("aexus-reader-dismiss-overlay", dismiss);
+    return () => { window.removeEventListener("aexus-menu-action", action); window.removeEventListener("aexus-reader-dismiss-overlay", dismiss); };
   }, []);
   useLayoutEffect(()=>{
     const el=port.current;if(!el)return;
@@ -410,7 +413,7 @@ function ReaderSession(props:Props){
     const value=position.current;position.current=null;
     if(!value||droppedPositionRef.current)return;
     const location=value.book&&port.current?readEpubPosition(port.current,value.page,value.book):undefined;
-    void savePosition(doc.id,value.page,location?.progress??value.progress,value.ms,location?.offset).catch(e=>toast(String(e)));
+    void savePosition(doc.id,value.page,location?.progress??value.progress,value.ms,location?.offset).catch(()=>undefined);
   },[doc.id,toast]);
   useLayoutEffect(()=>{
     droppedPositionRef.current=false;
@@ -1631,7 +1634,6 @@ function ReaderSession(props:Props){
     </header>}
     {!props.immersive && !surface.expanded && props.directToolbar?.(toolbarActions)}
     {props.immersive && props.immersiveToolbar?.(toolbarActions)}
-    {!props.immersive && ocr.scannedBannerVisible && <ReaderOcrBanner busy={ocr.busy} onScanCurrentPage={()=>void ocr.start(false)} onScanDocument={()=>void ocr.start(true)} onOpenPanel={()=>popup("ocr")} onDismiss={ocr.dismissScannedBanner}/>}
     {findOpen&&<ReaderFindBar doc={doc} epub={epub} source={source} generation={reload} port={port} onLocate={value=>go(value,true,true,"find")} onClose={()=>findActions.current.close()}/>}
     {menu==="display" && <div className="ar-reader-pop ar-reader-settings" role="dialog" aria-label={t("阅读设置","Reader settings")}>
       <div className="ar-pop-head"><strong>{t("阅读显示","Reader display")}</strong><button onClick={()=>setMenu(null)} title={t("关闭","Close")}><X size={14}/></button></div>

@@ -48,7 +48,13 @@ fn lock_pending(state: &UpdaterState) -> std::sync::MutexGuard<'_, Option<Update
     state.pending.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn override_endpoint() -> Result<Option<tauri::Url>, String> {
+fn is_english<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<crate::AppState>()
+        .and_then(|state| aexus_core::preferences::PreferenceCatalog::get(&state.db, "language").ok().flatten())
+        .is_some_and(|lang| crate::native_menu::is_english_locale(&lang))
+}
+
+fn override_endpoint(en: bool) -> Result<Option<tauri::Url>, String> {
     let Some(raw) = std::env::var("AEXUS_UPDATER_ENDPOINT")
         .ok()
         .map(|v| v.trim().to_owned())
@@ -56,9 +62,19 @@ fn override_endpoint() -> Result<Option<tauri::Url>, String> {
     else {
         return Ok(None);
     };
-    let url = tauri::Url::parse(&raw).map_err(|e| format!("更新地址格式无效：{e}"))?;
+    let url = tauri::Url::parse(&raw).map_err(|e| {
+        if en {
+            format!("Invalid updater endpoint URL: {e}")
+        } else {
+            format!("更新地址格式无效：{e}")
+        }
+    })?;
     if !matches!(url.scheme(), "https" | "http") {
-        return Err(format!("不支持的更新协议：{}", url.scheme()));
+        return Err(if en {
+            format!("Unsupported updater URL scheme: {}", url.scheme())
+        } else {
+            format!("不支持的更新协议：{}", url.scheme())
+        });
     }
     Ok(Some(url))
 }
@@ -66,30 +82,50 @@ fn override_endpoint() -> Result<Option<tauri::Url>, String> {
 fn build_updater<R: Runtime>(
     app: &AppHandle<R>,
     timeout: Duration,
+    en: bool,
 ) -> Result<tauri_plugin_updater::Updater, String> {
     let mut builder = app
         .updater_builder()
         .timeout(timeout)
         .header("Cache-Control", "no-cache")
-        .map_err(|e| format!("无法配置更新请求头：{e}"))?;
-    if let Some(endpoint) = override_endpoint()? {
+        .map_err(|e| {
+            if en {
+                format!("Failed to configure updater request header: {e}")
+            } else {
+                format!("无法配置更新请求头：{e}")
+            }
+        })?;
+    if let Some(endpoint) = override_endpoint(en)? {
         builder = builder
             .endpoints(vec![endpoint])
-            .map_err(|e| format!("无法配置更新源：{e}"))?;
+            .map_err(|e| {
+                if en {
+                    format!("Failed to configure updater endpoint: {e}")
+                } else {
+                    format!("无法配置更新源：{e}")
+                }
+            })?;
     }
-    builder
-        .build()
-        .map_err(|e| format!("无法初始化更新器：{e}"))
+    builder.build().map_err(|e| {
+        if en {
+            format!("Failed to initialize updater: {e}")
+        } else {
+            format!("无法初始化更新器：{e}")
+        }
+    })
 }
 
 #[cfg(target_os = "macos")]
-fn validate_macos_install_path(exe_path: &std::path::Path) -> Result<(), String> {
+fn validate_macos_install_path(exe_path: &std::path::Path, en: bool) -> Result<(), String> {
     let display = exe_path.to_string_lossy();
     if display.starts_with("/Volumes/") {
-        return Err(
+        return Err(if en {
+            "Aexus Reader is running from a read-only disk image (DMG). Move it to the Applications folder and reopen before updating."
+                .to_owned()
+        } else {
             "当前正在只读磁盘镜像（DMG）中运行，请先将 Aexus Reader 拖入「应用程序」文件夹后重新打开，再执行一键更新。"
-                .to_owned(),
-        );
+                .to_owned()
+        });
     }
     // Locate enclosing `.app` bundle when running inside an installed macOS app bundle.
     if let Some(app_bundle) = exe_path
@@ -107,10 +143,17 @@ fn validate_macos_install_path(exe_path: &std::path::Path) -> Result<(), String>
                     let _ = std::fs::remove_file(&probe);
                 }
                 Err(_) => {
-                    return Err(format!(
-                        "当前安装目录（{}）缺少写入权限，无法直接覆盖更新。请移至可写的「应用程序」目录或手动下载覆盖安装。",
-                        parent.display()
-                    ));
+                    return Err(if en {
+                        format!(
+                            "The installation folder ({}) is not writable. Move Aexus Reader to a writable Applications folder or update manually.",
+                            parent.display()
+                        )
+                    } else {
+                        format!(
+                            "当前安装目录（{}）缺少写入权限，无法直接覆盖更新。请移至可写的「应用程序」目录或手动下载覆盖安装。",
+                            parent.display()
+                        )
+                    });
                 }
             }
         }
@@ -127,12 +170,16 @@ pub fn get_app_version() -> String {
 pub async fn check_app_update<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<UpdateCheckResult, String> {
+    let en = is_english(&app);
     let current_version = env!("CARGO_PKG_VERSION").to_owned();
-    let updater = build_updater(&app, CHECK_TIMEOUT)?;
-    let found = updater
-        .check()
-        .await
-        .map_err(|e| format!("检查更新失败，请确认网络连接或代理设置：{e}"))?;
+    let updater = build_updater(&app, CHECK_TIMEOUT, en)?;
+    let found = updater.check().await.map_err(|e| {
+        if en {
+            format!("Update check failed. Check your network or proxy settings: {e}")
+        } else {
+            format!("检查更新失败，请确认网络连接或代理设置：{e}")
+        }
+    })?;
 
     let state = app.state::<UpdaterState>();
     let result = match found {
@@ -165,20 +212,25 @@ pub async fn check_app_update<R: Runtime>(
 
 #[tauri::command]
 pub async fn install_app_update<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    let en = is_english(&app);
     let state = app.state::<UpdaterState>();
     if state
         .installing
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        return Err("正在下载或安装更新，请稍候…".to_owned());
+        return Err(if en {
+            "An update is already being downloaded or installed. Please wait…".to_owned()
+        } else {
+            "正在下载或安装更新，请稍候…".to_owned()
+        });
     }
     let _guard = InstallGuard(&state.installing);
 
     #[cfg(target_os = "macos")]
     {
         if let Ok(exe) = std::env::current_exe() {
-            validate_macos_install_path(&exe)?;
+            validate_macos_install_path(&exe, en)?;
         }
     }
 
@@ -186,13 +238,25 @@ pub async fn install_app_update<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
     // metadata only if the fresh manifest check transiently fails) so users always jump
     // directly to the newest published version regardless of intermediate releases.
     let cached = lock_pending(&state).take();
-    let updater = build_updater(&app, DOWNLOAD_TIMEOUT)?;
+    let updater = build_updater(&app, DOWNLOAD_TIMEOUT, en)?;
     let update = match updater.check().await {
         Ok(Some(fresh)) => fresh,
-        Ok(None) => return Err("当前已是最新版本。".to_owned()),
+        Ok(None) => {
+            return Err(if en {
+                "You are already on the latest version.".to_owned()
+            } else {
+                "当前已是最新版本。".to_owned()
+            });
+        }
         Err(fresh_err) => match cached {
             Some(fallback) => fallback,
-            None => return Err(format!("获取最新版本信息失败：{fresh_err}")),
+            None => {
+                return Err(if en {
+                    format!("Failed to fetch latest release metadata: {fresh_err}")
+                } else {
+                    format!("获取最新版本信息失败：{fresh_err}")
+                });
+            }
         },
     };
 
@@ -261,7 +325,11 @@ pub async fn install_app_update<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
         .await;
 
     if let Err(err) = install_result {
-        return Err(format!("下载或校验更新包失败：{err}"));
+        return Err(if en {
+            format!("Failed to download or verify update package: {err}")
+        } else {
+            format!("下载或校验更新包失败：{err}")
+        });
     }
 
     // Flush SQLite WAL cleanly before restarting into the replaced binary so user data is intact.
@@ -310,14 +378,17 @@ mod tests {
         let dmg_exe = std::path::Path::new(
             "/Volumes/Aexus Reader/Aexus Reader.app/Contents/MacOS/aexus-reader-app",
         );
-        let err = validate_macos_install_path(dmg_exe).unwrap_err();
+        let err = validate_macos_install_path(dmg_exe, false).unwrap_err();
         assert!(err.contains("DMG") || err.contains("应用程序"));
+        let err_en = validate_macos_install_path(dmg_exe, true).unwrap_err();
+        assert!(err_en.contains("DMG") && err_en.contains("Applications"));
 
         let temp = tempfile::tempdir().unwrap();
         let installed_exe = temp
             .path()
             .join("Aexus Reader.app/Contents/MacOS/aexus-reader-app");
-        assert!(validate_macos_install_path(&installed_exe).is_ok());
+        assert!(validate_macos_install_path(&installed_exe, false).is_ok());
+        assert!(validate_macos_install_path(&installed_exe, true).is_ok());
     }
 
     #[test]

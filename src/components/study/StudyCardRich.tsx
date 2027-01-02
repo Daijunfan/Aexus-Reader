@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ArrowDownLeft, ArrowUpRight, ArrowLeftRight, BookOpen, CircleEllipsis, CopyPlus, Image as ImageIcon, Link2, MessageSquareText, PenTool, Plus, Sigma, Tag, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { api } from "../../api/tauri";
@@ -35,10 +36,11 @@ interface Props {
   study:string; node:string; orphaned:string[]; requestId?:string|null; flush:()=>Promise<boolean>; close:()=>void;
   colorRevision?:number;
   beginCardTitleEdit?:BeginCardTitleEdit;
+  getFocusBranchId?:()=>string|null;
   goTo:(doc:string,page:number,excerpt?:string)=>void; select:(node:string)=>void;
 }
 
-export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orphaned,colorRevision,beginCardTitleEdit}:Props){
+export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orphaned,colorRevision,beginCardTitleEdit,getFocusBranchId}:Props){
   const t=useText(),session=studySession(study),state=useSyncExternalStore(session.subscribe,session.snapshot);
   const db=useAexusStore(s=>s.dbPath),documents=useAexusStore(s=>s.documents),recall=useAexusStore(s=>s.settings["excerpt.recall-mask"]==="true"),titleLinksOn=useAexusStore(s=>s.settings["study.title-links"]!=="false");
   const key=draftKey(db,study,node),d=richDraft(key);
@@ -48,12 +50,12 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
   const [,redraw]=useState(0),[error,setError]=useState(""),[busy,setBusy]=useState(false),[anchor,setAnchor]=useState<CardAnchor|null>(null);
   const [linked,setLinked]=useState<Flashcard[]|null>(null),[bodyEditing,setBodyEditing]=useState(false),[tags,setTags]=useState(false);
   const [editingComments,setEditingComments]=useState<ReadonlySet<string>>(()=>new Set());
-  const [cloze,setCloze]=useState(false),[links,setLinks]=useState(false),[linkQuery,setLinkQuery]=useState(""),[focus,setFocus]=useState(false);
+  const [cloze,setCloze]=useState(false),[links,setLinks]=useState(false),[linkQuery,setLinkQuery]=useState("");
   const [linkLabel,setLinkLabel]=useState(t("关联","Related")),[linkStyle,setLinkStyle]=useState<"arrow"|"both"|"dash">("arrow");
   const [composerFocused,setComposerFocused]=useState(false),[deleteTag,setDeleteTag]=useState<string|null>(null);
   const [linkRead,setLinkRead]=useState(0),lock=useRef(false),host=useRef<HTMLElement>(null),file=useRef<HTMLInputElement>(null);
   const composer=useRef<HTMLTextAreaElement>(null),bodyInput=useRef<HTMLTextAreaElement>(null),ack=useRef<string|null>(null),compositionEndedAt=useRef(0);
-  const {handle,frame,scrim}=useStudyCardFrame(host);
+  const {handle,frame}=useStudyCardFrame(host);
   const titleEdit=useStudyCardTitleDraft({source:row&&topic?{studySetID:study,sheetID:row.sheet.id,topicID:topic.id,expectedTitle:topic.title}:null,
     draftKey:key,db,host,begin:beginCardTitleEdit});
   const blocks=useMemo(()=>topic?commentsOf(topic):[],[topic]),source=topic?sourceOf(topic):null;
@@ -173,7 +175,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
     if(!host.current?.isConnected||busy||anchor||document.querySelector("dialog[open]"))return;
     if(isImeKeyEvent(event)||host.current.dataset.cardComposing==="true"||Date.now()-compositionEndedAt.current<120)return;
     if(deleteTag){event.preventDefault();setDeleteTag(null);return;}
-    if(tags){event.preventDefault();setTags(false);return;}
+    if(tags){event.preventDefault();const old=richDraft(key);if(old.tags)change({...old,tags:undefined});setTags(false);return;}
     if(links){event.preventDefault();setLinks(false);return;}
     if(bodyEditing||cloze||editingComments.size>0){
       event.preventDefault();setBodyEditing(false);setCloze(false);
@@ -213,7 +215,8 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
     "--note-mask-border":`color-mix(in srgb,${dark?sw.base:sw.cardHeader} ${dark?62:72}%,transparent)`,
     "--note-mask-ink":dark?sw.base:"color-mix(in srgb,var(--primary-text) 88%,transparent)",
   };
-  return <><div className="study-card-scrim" data-dark={dark} aria-hidden="true" style={scrim}/><aside ref={host} className="study-rich-card" data-dark={dark} data-node-id={topic.id} data-study-id={study} aria-label={t("卡片编辑器","Card editor")}
+  const focus=getFocusBranchId?.()===node;
+  return <>{createPortal(<div className="study-card-scrim" data-dark={dark} aria-hidden="true"/>,document.body)}<aside ref={host} className="study-rich-card" data-dark={dark} data-node-id={topic.id} data-study-id={study} aria-label={t("卡片编辑器","Card editor")}
     style={paperStyle} aria-busy={busy} data-card-title-pending={titleEdit.pending||undefined}
     onCompositionStartCapture={e=>{e.currentTarget.dataset.cardComposing="true";}}
     onCompositionEndCapture={e=>{delete e.currentTarget.dataset.cardComposing;compositionEndedAt.current=Date.now();}}>
@@ -244,7 +247,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
           if (!res.handled || !res.selectedId) return;
           if (res.selectedId === "edit") setBodyEditing(true);
           else if (res.selectedId === "cloze") { setCloze(true); setBodyEditing(true); }
-          else if (res.selectedId === "copy") void navigator.clipboard.writeText(body);
+          else if (res.selectedId === "copy") void navigator.clipboard.writeText(body).catch(err => { if (host.current) setError(String(err)); });
           else if (res.selectedId === "source" && doc && source) goTo(doc.id, source.page, source.excerptID);
           else if (res.selectedId === "delete") void run(async () => { await persist(undefined, true); await mapAction("select"); await mapAction("delete", node, { topics: JSON.stringify([node]) }); close(); });
         });
@@ -328,7 +331,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
           onChange={e=>field("tags",topic.labels.join(", "),e.target.value)} onKeyDown={e=>{
             if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;
             if(e.key==="Enter"){e.preventDefault();void run(async()=>{await persist();setTags(false);});}
-            if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setTags(false);}
+            if(e.key==="Escape"){e.preventDefault();e.stopPropagation();const old=richDraft(key);if(old.tags)change({...old,tags:undefined});setTags(false);}
           }} onBlur={()=>setTags(false)}/>}
       </div>}
       <div className="study-card-composer">
@@ -440,7 +443,7 @@ export function StudyCardRich({study,node,requestId,flush,close,goTo,select,orph
         {item(t("复制卡片内容","Copy card contents"),()=>navigator.clipboard.writeText([title,body,...blocks.map(b=>d.blocks[b.id]?.text??b.content)].filter(x=>x.trim()).join("\n\n")),false,false,"copy")}<hr/>
         {item(t("关联卡片","Link card"),()=>setLinks(true),!peers.size,false,"crossLink")}
         {item(recall?t("关闭回忆遮罩","Disable recall mask"):t("开启回忆遮罩","Enable recall mask"),()=>useAexusStore.getState().setSetting("excerpt.recall-mask",String(!recall)),false,false,"recallMask")}
-        {item(focus?t("退出焦点分支","Leave focused branch"):t("聚焦当前分支","Focus branch"),async()=>{await mapAction(focus?"select":"focus");setFocus(!focus);},!mapVisible(),false,"focus")}
+        {item(focus?t("退出焦点分支","Leave focused branch"):t("聚焦当前分支","Focus branch"),async()=>{await mapAction(focus?"select":"focus");},!mapVisible(),false,"focus")}
         {item(childMapLabel,()=>addHierarchy("child-map"),false,false,"childMap")}<hr/>{item(t("删除此卡片","Delete card"),async()=>{await persist(undefined,true);await mapAction("select");await mapAction("delete",node,{topics:JSON.stringify([node])});close();},isRoot||!mapVisible(),true,"trash")}
       </>}
     </StudyCardPopover>}

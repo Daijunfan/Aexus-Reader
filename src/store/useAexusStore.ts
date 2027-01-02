@@ -386,7 +386,8 @@ export const useAexusStore = create<AexusStore>((set, get) => ({
     }
     const historyOrigin = route.kind === "library" && route.section === "versions" &&
       (current.kind === "document" || current.kind === "study") ? current : null;
-    set({ route, historyOrigin, showOmniSearch: false, showShortcuts: false, showUpdater: false });
+    window.clearTimeout(toastTimer);
+    set({ route, historyOrigin, toastMessage: null, showOmniSearch: false, showShortcuts: false, showUpdater: false });
   },
   setActiveFolderId: (id) => set({ activeFolderId: id, activeTag: null }),
   setActiveTag: (tag) => set({ activeTag: tag, activeFolderId: null }),

@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useText } from "../../store/i18n";
+import { formatBytes } from "../../utils/formatBytes";
 
 export type ShelfColumnSort="name"|"pages"|"progress"|"size"|"updated"|"recent";
 const listDate=new Intl.DateTimeFormat("sv-SE",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
@@ -25,16 +26,12 @@ export function ShelfTableHeader({sort,ascending,study,choose}:{sort:string;asce
 export function ShelfTableCells({folder,tags,count,review,due,bytes,date}:{
   folder?:string;tags?:string[];count?:string;review?:string;due?:boolean;bytes?:number;date:number;
 }) {
-  const size=bytes===undefined ? undefined : Math.max(0,bytes);
-  const scale=size ? Math.min(3,Math.floor(Math.log10(size)/3)) : 0;
-  const amount=(size ?? 0)/1000**scale;
-  const decimals=scale===3 ? 2 : scale>0 && amount<10 ? 1 : 0;
   return <>
     <span className="al-study-cell al-study-folder">{folder ?? "—"}</span>
     <span className="al-study-cell al-study-tags">{tags?.map(tag=>tag.startsWith("#")?tag:"#"+tag).join(" · ") || "—"}</span>
     <span className="al-study-cell">{count ?? "—"}</span>
     <span className="al-study-cell" data-due={due}>{review ?? "—"}</span>
-    <span className="al-study-cell al-study-size">{size===undefined?"—":amount.toFixed(decimals)+" "+["B","KB","MB","GB"][scale]}</span>
+    <span className="al-study-cell al-study-size">{bytes===undefined?"—":formatBytes(bytes)}</span>
     <span className="al-study-cell al-study-date">{listDate.format(date).replaceAll("-","/")}</span>
   </>;
 }

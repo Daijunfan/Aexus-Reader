@@ -5,6 +5,7 @@ import type { Sheet, SheetLayout, SkeletonKey, Topic, TopicStyle } from "../../t
 import type { InspectorColorError } from "../../api/inspectorColors";
 import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
+import { AxDateInput } from "../common/AxDateInput";
 import { ColorRow, Menu, Row, Section, ShapeGrid, TextField, Toggle, type Options } from "./InspectorControls";
 import { inspectorColorIdentity } from "./InspectorColorSwatch";
 import { fontChoices, MapSettings, StructureSettings, themeFor, useNativeThemeCatalog } from "./InspectorMap";
@@ -240,8 +241,8 @@ function TopicSettings({ sheet, topic, selectedTopics, styleChange, replaceStyle
     {!multiple && <Section title="任务"><Toggle label="启用任务" checked={Boolean(task)} onChange={enabled=>change({task:enabled ? {assignee:"",progress:0} : null})}/>
       {task && <><TextField label="负责人" value={task.assignee} onCommit={assignee=>change({task:{...task,assignee}})}/>
         <Row title="进度"><Menu label="任务进度" value={progress} options={numeric([...new Set([...Array.from({length:11},(_,i)=>i*10),progress])].sort((a,b)=>a-b),"%",false)} onChange={v=>changeProgress(Number(v))}/></Row>
-        <Row title="开始日期"><input type="date" aria-label={tr("开始日期")} max={dateValue(task.due) || undefined} value={dateValue(task.start)} onChange={e=>updateDate("start",e.currentTarget.value)}/></Row>
-        <Row title="截止日期"><input type="date" aria-label={tr("截止日期")} min={dateValue(task.start) || undefined} value={dateValue(task.due)} onChange={e=>updateDate("due",e.currentTarget.value)}/></Row>
+        <Row title="开始日期"><AxDateInput aria-label={tr("开始日期")} max={dateValue(task.due) || undefined} value={dateValue(task.start)} onChange={v=>updateDate("start",v)}/></Row>
+        <Row title="截止日期"><AxDateInput aria-label={tr("截止日期")} min={dateValue(task.start) || undefined} value={dateValue(task.due)} onChange={v=>updateDate("due",v)}/></Row>
         {dateError && <p role="alert">{tr(dateError)}</p>}</>}
     </Section>}
     <div className="mi-actions mi-pair">

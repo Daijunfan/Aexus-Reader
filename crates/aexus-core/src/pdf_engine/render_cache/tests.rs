@@ -177,3 +177,47 @@ fn span_only_idle_trim_and_purge_keep_the_worker_on_schedule() -> Result<()> {
     assert!(cache.insert_spans(span_entry(&source, 0)));
     Ok(())
 }
+
+#[test]
+fn page_spans_coalesces_concurrent_inflight_extractions() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Barrier;
+
+    let file = tempfile::NamedTempFile::new()?;
+    std::fs::write(file.path(), b"unique-single-flight-span-test")?;
+    let path = file.path().to_path_buf();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let barrier = Arc::new(Barrier::new(4));
+
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let p = path.clone();
+            let c = Arc::clone(&calls);
+            let b = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                b.wait();
+                page_spans(&p, 0, || {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(40));
+                    Ok(vec![PdfTextSpan {
+                        text: "hello".into(),
+                        line_bounds: None,
+                        writing_direction: None,
+                        x: 0.1,
+                        y: 0.1,
+                        width: 0.2,
+                        height: 0.05,
+                    }])
+                })
+            })
+        })
+        .collect();
+
+    for handle in handles {
+        let spans = handle.join().unwrap()?;
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "hello");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}

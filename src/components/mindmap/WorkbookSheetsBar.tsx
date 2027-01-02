@@ -172,7 +172,7 @@ export function WorkbookSheetsBar(props: WorkbookSheetsBarProps) {
         { kind: "item", id: "left", label: t("向左移动", "Move Left"), enabled: idx > 0 },
         { kind: "item", id: "right", label: t("向右移动", "Move Right"), enabled: idx >= 0 && idx < sheetList.length - 1 },
         { kind: "separator" },
-        { kind: "item", id: "delete", label: t("删除工作表", "Delete Sheet"), enabled: sheetList.length >= 2 },
+        { kind: "item", id: "delete", label: t("删除工作表", "Delete Sheet"), enabled: sheetList.length >= 2, destructive: true },
       ];
       const rect = anchor.getBoundingClientRect();
       const at = fromContextMenu ? null : { x: rect.left, y: rect.top };

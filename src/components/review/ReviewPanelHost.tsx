@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CopyPlus, Pencil, SquarePlus, X } from "lucide-react";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { isInsideFloatingOverlay } from "../common/AxSelect";
 import type { Translate } from "./ReviewContent";
 import "./ReviewPanelHost.css";
 
@@ -53,7 +54,11 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
       }
       const left = Math.max(0, -bounds.left) + inset, top = Math.max(0, -bounds.top) + inset;
       const right = Math.min(bounds.width, innerWidth - bounds.left) - inset;
-      const bottom = Math.min(bounds.height, innerHeight - bounds.top) - inset;
+      const rawBottom = Math.min(bounds.height, innerHeight - bounds.top) - inset;
+      const ratingBar = workspace?.querySelector<HTMLElement>(".rv-ratings, .rv-rating, .rv-primary-reveal") ?? null;
+      const bottom = visible(ratingBar)
+        ? Math.min(rawBottom, ratingBar.getBoundingClientRect().top - bounds.top - inset)
+        : rawBottom;
       const chrome = workspace?.querySelector<HTMLElement>(":scope > .rv-chrome");
       const bodyScoped = anchor.edge === "leading" || Boolean(target && workspace?.querySelector(":scope > .rv-body")?.contains(target));
       const chromeBottom = bodyScoped && chrome ? chrome.getBoundingClientRect().bottom - bounds.top + 4 : 0;
@@ -107,10 +112,13 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
       }
       setPlacementError("");
     };
-    observer.observe(layer); observer.observe(panel); place();
+    observer.observe(layer); observer.observe(panel);
+    const mutations = new MutationObserver(schedule);
+    mutations.observe(panel, { childList: true, subtree: true });
+    place();
     window.addEventListener("resize", schedule);
     document.addEventListener("scroll", schedule, true);
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); window.removeEventListener("resize", schedule); document.removeEventListener("scroll", schedule, true); };
+    return () => { observer.disconnect(); mutations.disconnect(); cancelAnimationFrame(frame); window.removeEventListener("resize", schedule); document.removeEventListener("scroll", schedule, true); };
   }, [anchor]);
 
   useLayoutEffect(() => {
@@ -119,9 +127,8 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
     const previous = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     panel.focus({ preventScroll: true });
     const keyboard = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || imeRef.current.isImeActive(event) || document.querySelector("dialog[open],[role=menu],[role=alertdialog]")) return;
+      if (event.defaultPrevented || imeRef.current.isImeActive(event) || document.querySelector("dialog[open],[role=menu],[role=alertdialog],[role=listbox]")) return;
       if (event.key === "Escape") {
-        if (panel.querySelector("[data-review-export-deck-list]")) return;
         event.preventDefault(); event.stopPropagation(); latest.current.close(); return;
       }
       if (event.key !== "Tab") return;
@@ -134,7 +141,7 @@ export function Panel({ title, children, close, t, surface, anchor, fallbackFocu
     const outsidePointer = (event: PointerEvent) => {
       if (!latest.current.anchor || latest.current.blocking || document.querySelector("dialog[open],[role=menu],[role=alertdialog]")) return;
       const target = event.target;
-      if (!(target instanceof Node)) return;
+      if (!(target instanceof Node) || isInsideFloatingOverlay(target)) return;
       if (panel.contains(target)) return;
       const trigger = latest.current.anchor.resolve();
       if (trigger?.contains(target)) return;

@@ -570,6 +570,7 @@ export function StandaloneWorkbook({ path }: { path: string }) {
     {error && <div className="workbook-error" role="alert"><span>{error}</span>
       {(current?.path || !model.list.length) && <button disabled={!!busy} onClick={() => { if (current) invoke(() => requestDeparture({kind:"reload",id:current.id})); else retry(n => n+1); }}>{current ? t("从磁盘重新载入","Reload from disk") : t("重试","Retry")}</button>}
       {current && dirty(current) && !isolated && <button disabled={!!busy} onClick={() => invoke(async () => { if (await saveDocument(current.id,undefined,true)) showToast(t("副本已保存。","Copy saved.")); })}>{t("另存副本","Save a copy")}</button>}
+      <button type="button" aria-label={t("关闭错误提示","Dismiss error")} onClick={() => setError("")}><X size={13}/></button>
     </div>}
     {busy === "open" && !model.list.length && <p className="workbook-loading" role="status">{t("正在读取工作簿…","Opening workbook…")}</p>}
     {isHome && <div className="workbook-home-page" data-shell-element="documents.content"><StandaloneHome key={homeVisit} isolated={isolated} resumeTitle={last?.name ?? null} initialSection={homeSection}

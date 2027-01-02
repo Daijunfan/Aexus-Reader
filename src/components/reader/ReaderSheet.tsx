@@ -150,7 +150,6 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
         // A failed analysis still settles this generation with a usable full-page image.
         // Keeping the failure distinct allows CLI receipts to report the fallback honestly.
         setCrop({key:cropKey,rect:fullPage,error:error instanceof Error?error.message:String(error)});
-        props.onError(error);
       });
     return()=>{alive=false;};
   },[cropKey,sourceId,sourcePage,shouldCrop]);

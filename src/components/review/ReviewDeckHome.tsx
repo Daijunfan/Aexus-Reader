@@ -115,7 +115,7 @@ export function ReviewDeckHome({ cards, logs, todayLogsReady = true, logsError =
     let active = true;
     const ids = suggestionKey ? suggestionKey.split("\u001f") : [];
     if (ids.length) void api.libraryStudyPreviews(ids, false).then(values => { if (active) setPreviews(values); })
-      .catch(error => useAexusStore.getState().showToast(String(error)));
+      .catch(error => { if (active) useAexusStore.getState().showToast(String(error)); });
     return () => { active = false; };
   }, [suggestionKey]);
   function menuItems(cover: Cover): ActionItem[] {

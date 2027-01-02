@@ -35,6 +35,9 @@ macro_rules! skeletons {
             pub fn title_zh(self) -> &'static str {
                 match self { $(Self::$variant => $zh),+ }
             }
+            pub fn title_en(self) -> &'static str {
+                match self { $(Self::$variant => $en),+ }
+            }
             pub(crate) fn catalog_label(self) -> (&'static str, &'static str) {
                 match self { $(Self::$variant => ($en, $group)),+ }
             }

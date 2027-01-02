@@ -2,6 +2,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type
 import { ChevronRight, FileText, Image as ImageIcon, LocateFixed, MoreHorizontal, Plus, Search } from "lucide-react";
 import { confirmAction } from "../../api/confirmAction";
 import { AxSegmented } from "../common/AxSelect";
+import { AxDateInput } from "../common/AxDateInput";
 import { HIGHLIGHT_PALETTE, type Sheet, type Topic, type TaskInfo } from "../../types/aexus";
 import { useNativeClipboardActions, type NativeClipboardCommand, type NativeClipboardOwner } from "./useNativeClipboardActions";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -313,9 +314,9 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
     if (canUseNativeContextMenu() && row) {
       const specs: NativeMenuSpec[] = [];
       const handlers = new Map<string, () => void>();
-      const push = (id: string, label: string, fn: () => void, enabled = true, accelerator?: string) => {
+      const push = (id: string, label: string, fn: () => void, enabled = true, accelerator?: string, destructive?: boolean) => {
         if (enabled) handlers.set(id, fn);
-        specs.push({ kind: "item", id, label, enabled, accelerator });
+        specs.push({ kind: "item", id, label, enabled, accelerator, destructive });
       };
       const isMac = useAexusStore.getState().platform === "macos";
       const cmd = (k: string) => isMac ? "⌘" + k : "Ctrl+" + k;
@@ -330,7 +331,7 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
         const targetIds = selection.length > 1 ? selection.map(r => r.topic.id) : [topic.id];
         push("add-review", t("添加到复习…", "Add to Review…"), () => onAddToReview(targetIds));
         if (onRemoveFromReview && targetIds.some(id => reviewNodeIds?.has(id))) {
-          push("remove-review", t("从复习移除", "Remove from Review"), () => onRemoveFromReview(targetIds));
+          push("remove-review", t("从复习移除", "Remove from Review"), () => onRemoveFromReview(targetIds), true, undefined, true);
         }
       }
       if (onEdit) {
@@ -348,7 +349,7 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
         push("indent", t("缩进", "Indent"), () => run(topic.id, "indent"), !root && i >= 1);
         push("outdent", t("取消缩进", "Outdent"), () => run(topic.id, "outdent"), !root && Boolean(row.parent && row.parent.id !== sheet.root.id));
         specs.push({ kind: "separator" });
-        push("delete", t("删除主题", "Delete Topic"), () => removeSelection(selection),canRemove(selection));
+        push("delete", t("删除主题", "Delete Topic"), () => removeSelection(selection),canRemove(selection), undefined, true);
       }
       void showNativeContextMenu(specs, null).then(result => {
         if (!result.handled) {
@@ -761,8 +762,8 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
       <strong>{rows.find(r=>r.topic.id===editId)?.topic.title}</strong>
       {onEdit&&<><label>{t("负责人","Assignee")}<input autoFocus value={draft.assignee} onChange={e=>setDraft({...draft,assignee:e.target.value})}/></label>
         {(["start","due"] as const).map(key=><label key={key}>{key==="start"?t("开始日期","Start date"):t("截止日期","Due date")}
-          <input type="date" value={draft[key]?.slice(0,10)??""} min={key==="due"?draft.start?.slice(0,10):undefined} max={key==="start"?draft.due?.slice(0,10):undefined}
-            onChange={e=>{setDateError("");setDraft({...draft,[key]:e.target.value||null});}}/></label>)}</>}
+          <AxDateInput aria-label={key==="start"?t("开始日期","Start date"):t("截止日期","Due date")} value={draft[key]?.slice(0,10)??""} min={key==="due"?draft.start?.slice(0,10):undefined} max={key==="start"?draft.due?.slice(0,10):undefined}
+            onChange={v=>{setDateError("");setDraft({...draft,[key]:v||null});}}/></label>)}</>}
       {dateError&&<p role="alert" style={{margin:0,fontSize:11,color:"var(--danger-text)"}}>{dateError}</p>}
       <label>{t("进度","Progress")} {draft.progress}%<input type="range" min="0" max="100" step="5" value={draft.progress} onChange={e=>{progressEdited.current=true;setDraft({...draft,progress:taskProgressPercent(Math.trunc(Number(e.currentTarget.value)))});}}/></label>
       <div>{onShowMap&&<button type="button" onClick={()=>{

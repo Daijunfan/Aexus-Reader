@@ -829,6 +829,16 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     try {
       const result=await operation();
       if(!alive.current) return;
+      if(result.count === 0) {
+        showToast(result.mode === "cloze"
+          ? t("未找到含挖空语法或重点标记的卡片，普通摘录请改用“正反面”模板", "No cards matched cloze syntax or highlight marks. Use Front/Back for regular excerpts.")
+          : result.onlyMarked
+            ? t("未找到符合条件的重点标记卡片，可取消勾选后重试", "No marked cards matched. Uncheck 'Only clozes or marked sources' and try again.")
+            : t("未找到可导入的新卡片（目标分支可能为空或已全部导入）", "No new cards matched (the selected branch may be empty or already imported)."));
+        setFormDirty(false);
+        setPane(null);
+        return;
+      }
       showToast(t("已更新卡片数 ","Cards updated: ")+result.count);
       setFormDirty(false);
       setPane(null);

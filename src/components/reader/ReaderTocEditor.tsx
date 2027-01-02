@@ -78,43 +78,51 @@ function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing
     programmatic.current = null;
     setView(old => old.top === top ? old : { ...old, top });
   };
+  const tocRef = useRef({ heights, rows, indices, measured, width: view.width });
+  tocRef.current = { heights, rows, indices, measured, width: view.width };
   const observer = useMemo(() => new ResizeObserver(entries => {
     const host = list.current;
     if (!host) return;
+    const state = tocRef.current;
     const changes = new Map<number, number>();
+    let widthChanged = false;
     for (const entry of entries) {
       if (entry.target === host) {
         const { width, height } = entry.contentRect;
         if (width && height) {
+          if (width !== state.width) widthChanged = true;
           setView(old => old.width === width && old.height === height + 8 ? old : { ...old, width, height: height + 8 });
-          if (width !== view.width) return;
         }
       } else if (entry.target instanceof HTMLElement && entry.target.isConnected) {
-        const i = indices.get(entry.target.dataset.rowKey ?? "");
-        if (i === undefined || !rows[i]) continue;
+        const i = state.indices.get(entry.target.dataset.rowKey ?? "");
+        if (i === undefined || !state.rows[i]) continue;
         const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height;
         if (height) changes.set(i, height);
       }
     }
-    const { delta, changed } = heights.measure(changes, heights.indexAtOffset(host.scrollTop));
-    for (const i of changes.keys()) measured.set(rowKey(rows[i]), heights.rowHeight(i));
+    if (widthChanged || changes.size === 0) return;
+    const { delta, changed } = state.heights.measure(changes, state.heights.indexAtOffset(host.scrollTop));
+    for (const i of changes.keys()) state.measured.set(rowKey(state.rows[i]), state.heights.rowHeight(i));
     let top = host.scrollTop + delta;
     const requested = pendingReveal.current;
-    if (requested !== null && rows[requested] && changes.size > 0) {
+    if (requested !== null && state.rows[requested] && changes.size > 0) {
       if (!changed) pendingReveal.current = null;
-      top = shouldRevealActiveTocRow(heights, requested, top, host.clientHeight, false).targetScrollTop;
+      top = shouldRevealActiveTocRow(state.heights, requested, top, host.clientHeight, false).targetScrollTop;
     }
     if (top !== host.scrollTop) scrollTo(top);
     else if (changed) setView(old => ({ ...old }));
-  }), [heights, rows, indices, measured, scrollTo, view.width]);
+  }), [scrollTo]);
+  useLayoutEffect(() => {
+    const host = list.current!;
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [observer]);
   useLayoutEffect(() => {
     const host = list.current!;
     if (host.scrollTop !== view.top && host.scrollTop !== programmatic.current) suppress();
     const top = Math.min(host.scrollTop, Math.max(0, heights.rowTop(rows.length) + 8 - host.clientHeight));
     if (top !== view.top) scrollTo(top);
-    observer.observe(host);
-    return () => observer.disconnect();
-  }, [observer, heights, rows, scrollTo]);
+  }, [heights, rows, scrollTo]);
   const observeRow = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
     observer.observe(el);
@@ -406,7 +414,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
     </div>
     <footer className="ar-nav-footer">
       {doc.format === "pdf" && <><button type="button" data-control-id="reader.drawer.toc.edit" disabled={!writable} onClick={toggleEditing}>{editing ? t("完成", "Done") : t("编辑", "Edit")}</button>{foldControls ?? <button type="button" disabled={blocked} onClick={showFolds}>{t("折叠", "Folds")}</button>}</>}
-      <span>{ready ? <>{standalone ? t("共 ", "") : ""}{visible.length}{t(" 节", " chapters")}</> : toc.status === "error" ? "—" : "…"}</span>
+      <span>{ready ? (visible.length < rows.length ? t(`显示 ${visible.length} / 共 ${rows.length} 节`, `${visible.length} / ${rows.length} chapters`) : <>{standalone ? t("共 ", "") : ""}{rows.length}{t(" 节", " chapters")}</>) : toc.status === "error" ? "—" : "…"}</span>
       <button ref={menuButton} type="button" className="ar-toc-menu-trigger" data-control-id="reader.drawer.toc.actions" aria-label={t("目录操作", "Contents actions")} aria-haspopup="menu" aria-expanded={menu?.kind === "toc"} disabled={!ready || blocked} onClick={event => setMenu(menu?.kind === "toc" ? null : { kind: "toc", anchor: event.currentTarget.getBoundingClientRect() })}>{t("目录", "Contents")}<ChevronDown size={9.5}/></button>
       {((!standalone && onImportAll) || onOpenTocDialog) && <button type="button" className="ar-toc-import" data-control-id="reader.drawer.toc.import"
         title={t("目录一键生成脑图", "Generate mind map from contents")} aria-label={t("目录一键生成脑图", "Generate mind map from contents")}

@@ -67,9 +67,9 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
     if(layoutChanged)queueMicrotask(()=>currentReader(id)?.querySelector<HTMLElement>(".ar-reader-scroll")?.focus({preventScroll:true}));
   }
   useReaderPopover(true,dismiss);
-  const actual=doc?currentReader(doc.id):undefined;
   const [expanded,setExpanded]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const [view,setView]=useState<View|null>(null),[nav,setNav]=useState(false),[research,setResearch]=useState(false);
+  const [hasReader,setHasReader]=useState(false),[hasMapCanvas,setHasMapCanvas]=useState(false);
   const [position,setPosition] = useState<{left:number;top:number;maxHeight?:number}>();
   useLayoutEffect(()=>{
     if (route.kind !== "document" && route.kind !== "study") return;
@@ -107,13 +107,25 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
   const immersive=settings["reader.immersive"]==="true",studyID=study?.id;
   useLayoutEffect(()=>{
     const signal=new AbortController(); life.current=signal;locked.current=false;setBusy(false);setView(null);setError("");setCropped(doc?.smartCropEnabled??false);
-    const reader=currentReader(id);
-    setNav(!!reader?.querySelector(".ar-reader-nav"));
-    setResearch(!!reader?.closest(".study-shell,.doc-ws")?.querySelector(".study-research"));
-    if(id&&reader) void dispatchLiveCommand({id:crypto.randomUUID(),command:"reader.viewport",args:{},documentID:id,studySetID:studyID,signal:signal.signal})
-      .then(r=>{if(!signal.signal.aborted)setView(readView(r,id));}).catch(cause=>{if(!signal.signal.aborted)setError(String(cause));});
-    return ()=>{signal.abort();};
-  },[id,studyID,dbPath,route]);
+    let retryTimer: number | undefined;
+    const probe=(attempt:number)=>{
+      if(signal.signal.aborted)return;
+      const reader=currentReader(id);
+      setHasReader(Boolean(doc&&reader));
+      setHasMapCanvas(Boolean(document.querySelector(".study-shell .gs-canvas")?.getClientRects().length));
+      setNav(!!reader?.querySelector(".ar-reader-nav"));
+      setResearch(!!reader?.closest(".study-shell,.doc-ws")?.querySelector(".study-research"));
+      if(id&&reader){
+        void dispatchLiveCommand({id:crypto.randomUUID(),command:"reader.viewport",args:{},documentID:id,studySetID:studyID,signal:signal.signal})
+          .then(r=>{if(!signal.signal.aborted)setView(readView(r,id));})
+          .catch(()=>{if(!signal.signal.aborted&&attempt<4)retryTimer=window.setTimeout(()=>probe(attempt+1),200);});
+      }else if(id&&attempt<4){
+        retryTimer=window.setTimeout(()=>probe(attempt+1),200);
+      }
+    };
+    probe(0);
+    return ()=>{window.clearTimeout(retryTimer);signal.abort();};
+  },[id,studyID,dbPath,route,expanded,study?.viewMode,study?.splitOrientation]);
   useEffect(()=>{setCropped(doc?.smartCropEnabled??false);},[id,doc?.smartCropEnabled]);
   function run(action:()=>Promise<unknown>|void) {
     if(locked.current) return;locked.current=true;setError("");setBusy(true);
@@ -144,7 +156,7 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
     if(!ok)throw new Error(t("设置保存失败","Could not save the setting"));
     if(key==="reader.two-page-continuous")setLayoutChanged(true);
   });
-  const activeReader=!!actual&&!busy,canPage=activeReader&&paged&&mode!=null;
+  const activeReader=hasReader&&!busy,canPage=activeReader&&paged&&mode!=null;
   const metric=(key:string,zh:string,en:string,min:number,max:number,step:number,digits:number)=> <Metric key={key} label={t(zh,en)}
     value={numeric(key,Number(defaults[key]))} min={min} max={max} step={step} format={v=>v.toFixed(digits)}
     disabled={busy} commit={v=>writeMetric(key,v)}/>;
@@ -188,13 +200,13 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
             value={resolveGlobalInsertionMode(settings)} disabled={busy} onChange={mode=>save(GLOBAL_EXCERPT_INSERTION_MODE_KEY,mode)}/>
         </div>}
         <div className="ax-read-section ax-reading-divider">
-          {toggleSetting("reader.shows-progress","显示滚动条","Show reading progress",true,!actual||immersive||doc?.format==="media",t("阅读进度与前后视图跳转","Reading progress and back/forward navigation"))}
-          {toggleSetting("reader.shows-annotations","显示标注","Show annotations",true,!actual||doc?.format==="media",t("摘录与手写标注","Excerpts and handwritten annotations"))}
+          {toggleSetting("reader.shows-progress","显示滚动条","Show reading progress",true,!hasReader||immersive||doc?.format==="media",t("阅读进度与前后视图跳转","Reading progress and back/forward navigation"))}
+          {toggleSetting("reader.shows-annotations","显示标注","Show annotations",true,!hasReader||doc?.format==="media",t("摘录与手写标注","Excerpts and handwritten annotations"))}
           <SettingSwitch label={t("显示书页查找器","Show page navigator")} hint={t("目录、缩略图、书签、手写与卡片","Contents, thumbnails, bookmarks, handwriting and cards")}
             on={nav} disabled={!activeReader||immersive} change={value=>run(async()=>{const response=await owner("reader.sidebar",String(value));setNav(response.navigatorVisible===true);})}/>
           <SettingSwitch label={t("显示研究侧栏","Show research sidebar")} on={study?research:settings["reader.inspector-visible"]==="true"} disabled={!activeReader||immersive}
             change={value=>run(async()=>{if(study){const result=await owner("reader.inspector",String(value));setResearch(result.inspector===true);}else{const ok=await setSetting("reader.inspector-visible",String(value));if(ok===false)throw new Error(t("设置保存失败","Could not save the setting"));}})}/>
-          {toggleSetting("reader.immersive","沉浸阅读","Immersive reading",false,!actual,t("收起工具栏与侧栏，专注文档","Hide toolbars and sidebars while reading"))}
+          {toggleSetting("reader.immersive","沉浸阅读","Immersive reading",false,!hasReader,t("收起工具栏与侧栏，专注文档","Hide toolbars and sidebars while reading"))}
         </div>
         <div className="ax-read-section ax-reading-divider">
           {toggleSetting("reader.preserve-image-colors","暗黑模式下图片颜色校正","Keep original image colors in dark mode",true)}
@@ -203,7 +215,7 @@ export function ReadingAppearancePanel({reading,onClose}:{reading?:ReadingAppear
             change={value=>run(async()=>{const result=await owner("reader.crop",String(value));setCropped(result.smartCropEnabled===true);})}/>}
         </div>
         {study&&reading?.onSplit&&<div className="ax-read-section ax-reading-divider"><div className="ax-read-inline"><h3>{t("分屏与脑图","Split view and mind map")}</h3>
-          <button className="ax-read-plain" disabled={busy||!document.querySelector(".study-shell .gs-canvas")?.getClientRects().length} onClick={()=>run(()=>owner("mind.fit"))}>{t("适应屏幕","Fit to screen")}</button></div>
+          <button className="ax-read-plain" disabled={busy||!hasMapCanvas} onClick={()=>run(()=>owner("mind.fit"))}>{t("适应屏幕","Fit to screen")}</button></div>
           <div className="ax-read-splits">{splitModes.map(([key,zh,en])=><button key={key} type="button" aria-pressed={study.splitOrientation===key&&study.viewMode.startsWith("split")} disabled={busy} onClick={()=>run(()=>reading.onSplit?.(key))}><ReaderGlyph kind={splitGlyphFor(key)} size={14}/><span>{t(zh,en)}</span></button>)}</div>
           {reading.onMapLayout&&<div className="ax-read-maps">{mapStyles.map(([key,zh,en])=><button key={key} type="button" disabled={busy} aria-pressed={study.layoutStyle===key} onClick={()=>run(()=>reading.onMapLayout?.(key))}><ReaderGlyph kind="mindMapTree" size={13}/><span>{t(zh,en)}</span></button>)}</div>}
         </div>}

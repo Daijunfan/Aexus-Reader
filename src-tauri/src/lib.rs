@@ -132,12 +132,12 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             pdf_selection::get_pdf_selection_lines,
             commands::reader::get_epub_content,
             commands::reader::get_markdown_content,
-            commands::reader::list_ocr_languages,
-            commands::reader::get_document_ocr_status,
-            commands::reader::start_document_ocr,
-            commands::reader::cancel_document_ocr,
-            commands::reader::index_ocr_page,
-            commands::reader::run_ocr_on_region,
+            commands::reader_ocr::list_ocr_languages,
+            commands::reader_ocr::get_document_ocr_status,
+            commands::reader_ocr::start_document_ocr,
+            commands::reader_ocr::cancel_document_ocr,
+            commands::reader_ocr::index_ocr_page,
+            commands::reader_ocr::run_ocr_on_region,
             commands::excerpts::list_excerpts,
             commands::excerpts::study_excerpt_catalog,
             commands::excerpts::get_excerpt_anchor,
@@ -257,7 +257,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
     builder.manage(mode).manage(menu_context::MenuContext::default())
         .manage(commands::toc_edit::TocEditSessions::default())
         .manage(commands::backup::RestoredLibrary::default())
-        .manage(Arc::new(commands::reader::OcrJobRegistry::default()))
+        .manage(Arc::new(commands::reader_ocr::OcrJobRegistry::default()))
         .manage(Arc::new(ai_agent::AiAgentManager::default()))
         .manage(fold_export::FoldExportJobs::default())
         .manage(system_accent::SystemAccentObservers::default())
@@ -352,6 +352,15 @@ fn cleanup_stale_drop_stages() {
     }
 }
 
+pub(crate) fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() != 6 || !clean.is_ascii() {
+        return None;
+    }
+    let rgb = u32::from_str_radix(clean, 16).ok()?.to_be_bytes();
+    Some([rgb[1], rgb[2], rgb[3]])
+}
+
 pub(crate) fn apply_window_theme<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     preset: aexus_core::ThemePreset,
@@ -363,16 +372,8 @@ pub(crate) fn apply_window_theme<R: tauri::Runtime>(
         tauri::Theme::Light
     };
     let _ = window.set_theme(Some(native_theme));
-    if let Some(hex) = palette.window_background.strip_prefix('#') {
-        if hex.len() == 6 {
-            if let (Ok(r), Ok(g), Ok(b)) = (
-                u8::from_str_radix(&hex[0..2], 16),
-                u8::from_str_radix(&hex[2..4], 16),
-                u8::from_str_radix(&hex[4..6], 16),
-            ) {
-                let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
-            }
-        }
+    if let Some([r, g, b]) = parse_hex_rgb(palette.window_background) {
+        let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
     }
 }
 
@@ -471,7 +472,7 @@ fn run_desktop() -> anyhow::Result<i32> {
             if let Some(jobs) = handle.try_state::<fold_export::FoldExportJobs>() {
                 jobs.cancel_all();
             }
-            if let Some(ocr_jobs) = handle.try_state::<Arc<commands::reader::OcrJobRegistry>>() {
+            if let Some(ocr_jobs) = handle.try_state::<Arc<commands::reader_ocr::OcrJobRegistry>>() {
                 ocr_jobs.cancel_all();
             }
             if let Some(ai_mgr) = handle.try_state::<Arc<ai_agent::AiAgentManager>>() {

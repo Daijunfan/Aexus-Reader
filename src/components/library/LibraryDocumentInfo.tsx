@@ -6,20 +6,13 @@ import type { AexusDocument } from "../../types/aexus";
 import { LibraryDialog, LibraryDialogActions } from "./LibraryControls";
 import { LibraryGlyph } from "./LibraryGlyph";
 import { DocumentCover } from "./ShelfItem";
+import { formatBytes } from "../../utils/formatBytes";
 import "./LibraryDocumentInfo.css";
 
 function fileExtension(path: string): string {
   const name = path.split(/[\\/]/u).at(-1) ?? "";
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
-}
-
-function fileSizeLabel(value: number): string {
-  const bytes = Number.isFinite(value) ? Math.trunc(Math.max(0, value)) : 0;
-  const units = ["bytes", "KB", "MB", "GB", "TB", "PB", "EB"];
-  const unit = bytes > 0 ? Math.min(units.length - 1, Math.floor(Math.log10(bytes) / 3)) : 0;
-  const digits = unit <= 1 ? 0 : unit === 2 ? 1 : 2;
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: digits }).format(bytes / 1000 ** unit) + " " + units[unit];
 }
 
 function clockLabel(milliseconds: number): string {
@@ -104,7 +97,7 @@ export function LibraryDocumentInfo({ documentID, signature, close }: {
   const rows: Array<[string, string]> = [
     [t("文件格式", "File format"), sourceExtension.toUpperCase() || doc.format.toUpperCase()],
     [doc.format === "epub" ? t("章节与进度", "Chapters and progress") : t("页数与进度", "Pages and progress"), progressLabel(doc, t)],
-    [t("文件大小", "File size"), fileSizeLabel(doc.fileSize)],
+    [t("文件大小", "File size"), formatBytes(doc.fileSize)],
     [t("所属文件夹", "Folder"), folders.find(folder => folder.id === doc.folderID)?.name ?? t("根目录", "Root")],
     [t("书签数量", "Bookmarks"), doc.bookmarks.length + t(" 个", "")],
   ];

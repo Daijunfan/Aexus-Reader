@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type MouseEvent } from "react";
 import { ChevronDown, ChevronRight, HardDrive, Hash, History, MoreHorizontal, Plus, Settings, Trash2 } from "lucide-react";
 import { LibraryGlyph } from "./LibraryGlyph";
+import { isNativeDocumentDragActive, subscribeNativeDragEnd } from "../../store/nativeFileDrag";
 import { useText } from "../../store/i18n";
 import { useAexusFields, useAexusStore, type AppRoute } from "../../store/useAexusStore";
 import type { CategoryFolder, LibraryCategory } from "../../types/aexus";
@@ -48,6 +49,7 @@ export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle
   const { platform, folders, activeFolderId, activeTag, studySets, documents, setRoute } = useAexusFields("platform", "folders", "activeFolderId", "activeTag", "studySets", "documents", "setRoute");
   const [fold, setFold] = useState({ recent:false, folders:false, tags:false });
   const [closed, setClosed] = useState<string[]>([]);
+  const [shelfDragging, setShelfDragging] = useState(false);
   useEffect(() => {
     if (!activeFolderId) return;
     const index = new Map<string, CategoryFolder>(useAexusStore.getState().folders.map(folder => [folder.id, folder]));
@@ -92,9 +94,28 @@ export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle
     hover.current = null;
   }, []);
   useEffect(() => {
-    // dragend fires on the source card, outside the sidebar, including on Escape.
-    window.addEventListener("dragend", clearHover, true);
-    return () => window.removeEventListener("dragend", clearHover, true);
+    const onDragStart = (event: DragEvent) => {
+      if (event.dataTransfer?.types.includes(documentType)) setShelfDragging(true);
+    };
+    const onDragFinish = () => {
+      clearHover();
+      setShelfDragging(false);
+    };
+    const onPointerMove = () => {
+      if (isNativeDocumentDragActive()) setShelfDragging(prev => prev ? prev : true);
+    };
+    const stopNativeEnd = subscribeNativeDragEnd(() => setShelfDragging(false));
+    window.addEventListener("dragstart", onDragStart, true);
+    window.addEventListener("dragend", onDragFinish, true);
+    window.addEventListener("drop", onDragFinish, true);
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    return () => {
+      stopNativeEnd();
+      window.removeEventListener("dragstart", onDragStart, true);
+      window.removeEventListener("dragend", onDragFinish, true);
+      window.removeEventListener("drop", onDragFinish, true);
+      window.removeEventListener("pointermove", onPointerMove);
+    };
   }, [clearHover]);
   function dropTarget(accept: (id: string) => void): HTMLAttributes<HTMLElement> {
     return {
@@ -139,7 +160,7 @@ export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle
       const expanded = !closed.includes(f.id);
       return <div key={f.id} data-library-folder={f.id} {...dropTarget(id => onMove(id, f.id))}
         onContextMenu={e => { e.preventDefault(); e.stopPropagation(); folderMenu(f.id,new DOMRect(e.clientX,e.clientY,0,0)); }}>
-        <div className="al-folder-row" style={{paddingLeft:14 + ancestors.size*14}}>{hasChildren && <button className="al-icon" aria-label={f.name} aria-expanded={expanded} onClick={() => setClosed(expanded ? [...closed,f.id] : closed.filter(id => id !== f.id))}>{expanded ? <ChevronDown/> : <ChevronRight/>}</button>}
+        <div className="al-folder-row" style={{paddingLeft:14 + ancestors.size*14}}>{hasChildren && <button className="al-icon" aria-label={expanded ? t("折叠 " + f.name, "Collapse " + f.name) : t("展开 " + f.name, "Expand " + f.name)} aria-expanded={expanded} onClick={() => setClosed(expanded ? [...closed,f.id] : closed.filter(id => id !== f.id))}>{expanded ? <ChevronDown/> : <ChevronRight/>}</button>}
         <button className={"al-nav-row" + (section === folderSection && !activeTag && activeFolderId === f.id ? " al-active" : "")} onClick={() => nav(folderSection,f.id)}><span><LibraryGlyph name="folder" size={15}/></span><b>{f.name}</b></button></div>
         {hasChildren && expanded && folderRows(f.id,new Set([...ancestors,f.id]))}
       </div>;
@@ -184,7 +205,7 @@ export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle
       },20+Math.min(depth,12)*12))}</>}
     </nav>
     <div className="al-sidebar-footer">
-      {(trash > 0 || section === "trash") && row(t("回收站","Trash"),<Trash2/>,() => nav("trash"),section === "trash",0,trash,"reader.sidebar.row.trash")}
+      {(trash > 0 || section === "trash" || shelfDragging) && row(t("回收站","Trash"),<Trash2/>,() => nav("trash"),section === "trash",0,trash,"reader.sidebar.row.trash")}
       {onOpenSettings && <button type="button" data-control-id="reader.sidebar.settings" className={"al-nav-row al-sidebar-settings-btn" + (settingsOpen ? " al-active" : "")} aria-haspopup="dialog" aria-expanded={!!settingsOpen} style={{paddingLeft:20}} onClick={onOpenSettings}><span><Settings size={16}/></span><b>{t("设置","Settings")}</b></button>}
     </div>
   </aside>;

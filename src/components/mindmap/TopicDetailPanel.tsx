@@ -4,6 +4,7 @@ import katex from "katex";
 import { useText } from "../../store/i18n";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import { AxSegmented, AxSelect } from "../common/AxSelect";
+import { AxDateInput } from "../common/AxDateInput";
 import type { TaskInfo, Topic } from "../../types/aexus";
 import { TextField } from "./InspectorControls";
 import { drawMapMarker } from "./GraphSurfaceMarkers";
@@ -181,10 +182,10 @@ export function NotesPreview({notes}:{notes:string}) {
   const renderInline = (text: string) =>
     text.split(/(\$\$[^$\n]+\$\$|\$(?:\\.|[^$\n])+?\$|\*\*[^*]+\*\*|\x60[^\x60]+\x60)/).map((s, i) => {
       if (s.startsWith("$$") && s.endsWith("$$") && s.length > 4) {
-        return <span key={i} dangerouslySetInnerHTML={{ __html: katex.renderToString(s.slice(2, -2), { displayMode: false, throwOnError: false, trust: false, strict: "ignore" }) }}/>;
+        return <span key={i} dangerouslySetInnerHTML={{ __html: katex.renderToString(s.slice(2, -2), { displayMode: false, throwOnError: false, trust: false, strict: "ignore", maxExpand: 1000 }) }}/>;
       }
       if (s.startsWith("$") && s.endsWith("$") && s.length > 2) {
-        return <span key={i} dangerouslySetInnerHTML={{ __html: katex.renderToString(s.slice(1, -1), { displayMode: false, throwOnError: false, trust: false, strict: "ignore" }) }}/>;
+        return <span key={i} dangerouslySetInnerHTML={{ __html: katex.renderToString(s.slice(1, -1), { displayMode: false, throwOnError: false, trust: false, strict: "ignore", maxExpand: 1000 }) }}/>;
       }
       if (s.startsWith("**") && s.endsWith("**") && s.length > 4) return <strong key={i}>{s.slice(2, -2)}</strong>;
       if (s.startsWith("\x60") && s.endsWith("\x60") && s.length > 2) return <code key={i}>{s.slice(1, -1)}</code>;
@@ -197,7 +198,7 @@ export function NotesPreview({notes}:{notes:string}) {
     } else if (code) code.push(line);
     else if (/^\s*\$\$\s*$/.test(line)) {
       if (math) {
-        blocks.push(<div key={index} dangerouslySetInnerHTML={{ __html: katex.renderToString(math.join("\n"), { displayMode: true, throwOnError: false, trust: false, strict: "ignore" }) }}/>);
+        blocks.push(<div key={index} dangerouslySetInnerHTML={{ __html: katex.renderToString(math.join("\n"), { displayMode: true, throwOnError: false, trust: false, strict: "ignore", maxExpand: 1000 }) }}/>);
         math = null;
       } else math = [];
     } else if (math) math.push(line);
@@ -220,7 +221,7 @@ export function NotesPreview({notes}:{notes:string}) {
     else if (line) blocks.push(<p key={index}>{renderInline(line)}</p>);
   }
   if (code) blocks.push(<pre key="end-code">{code.join("\n")}</pre>);
-  if (math) blocks.push(<div key="end-math" dangerouslySetInnerHTML={{ __html: katex.renderToString(math.join("\n"), { displayMode: true, throwOnError: false, trust: false, strict: "ignore" }) }}/>);
+  if (math) blocks.push(<div key="end-math" dangerouslySetInnerHTML={{ __html: katex.renderToString(math.join("\n"), { displayMode: true, throwOnError: false, trust: false, strict: "ignore", maxExpand: 1000 }) }}/>);
   return <div className="td-notes-preview" tabIndex={0}>{blocks}</div>;
 }
 
@@ -380,7 +381,7 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
       {tab==="task"&&(view.task ? <>
         <TextField label={t("负责人","Assignee")} value={view.task.assignee} onCommit={assignee=>setTask({assignee})}/>
         <div className="td-dates">{(["start","due"] as const).map(key=><label key={key}>{key==="start"?t("开始日期","Start date"):t("截止日期","Due date")}
-          <input type="date" value={view.task?.[key]?.slice(0,10)??""} onChange={e=>setTask({[key]:e.currentTarget.value||null})}/></label>)}</div>
+          <AxDateInput aria-label={key==="start"?t("开始日期","Start date"):t("截止日期","Due date")} value={view.task?.[key]?.slice(0,10)??""} onChange={v=>setTask({[key]:v||null})}/></label>)}</div>
         <label>{t("进度","Progress")} · {progress}%<input type="range" min="0" max="100" step="1" value={progress} onChange={e=>stage(taskPercent(view,Number(e.currentTarget.value)))}/></label>
         <div className="td-buttons">{[0,25,50,75,100].map(p=><button key={p} aria-pressed={progress===p} onClick={()=>stage(taskPercent(view,p))}>{p}%</button>)}</div>
         <button onClick={()=>stage({task:null})}>{t("移除任务","Remove task")}</button>

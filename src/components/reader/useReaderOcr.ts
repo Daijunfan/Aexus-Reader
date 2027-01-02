@@ -23,14 +23,16 @@ const SETTING_LANGUAGES = "reader.ocr-languages";
 const SETTING_MODE = "reader.ocr-mode";
 const SETTING_MERGE_LINES = "reader.ocr-merge-lines";
 
-const dismissedScannedDocs = new Set<string>();
-const pageTextEmptyCache = new Map<string, boolean>();
-const sessionIndexedPages = new Map<string, Set<number>>();
+function isEmptyOcrReason(reason: unknown): boolean {
+  const raw = reason instanceof Error ? reason.message : String(reason ?? "");
+  return /ocr returned no text|no readable text|no text (?:was )?found|empty ocr/i.test(raw);
+}
 
-function markPageIndexed(docId: string, page: number): void {
-  const pages = sessionIndexedPages.get(docId) ?? new Set<number>();
-  pages.add(page);
-  sessionIndexedPages.set(docId, pages);
+function formatOcrReason(reason: unknown, t: (zh: string, en: string) => string): string {
+  if (isEmptyOcrReason(reason)) {
+    return t("当前页未识别到文字", "No readable text detected on this page");
+  }
+  return reason instanceof Error ? reason.message : String(reason ?? "");
 }
 
 export function useReaderOcr(
@@ -51,8 +53,7 @@ export function useReaderOcr(
   const [batch, setBatch] = useState<OcrProgressEvent | null>(null);
   const [status, setStatus] = useState<DocumentOcrStatus | null>(null);
   const [languages, setLanguages] = useState<OcrLanguageOption[]>([]);
-  const [pageHasNoText, setPageHasNoText] = useState(false);
-  const [bannerDismissed, setBannerDismissed] = useState(() => dismissedScannedDocs.has(doc.id));
+  const [metadataRequested, setMetadataRequested] = useState(false);
   const [statusVersion, setStatusVersion] = useState(0);
 
   const job = useRef<AbortController | null>(null);
@@ -77,14 +78,21 @@ export function useReaderOcr(
     onOcrUpdatedRef.current?.();
   }, []);
 
-  const refreshStatus = useCallback(() => setStatusVersion((v) => v + 1), []);
+  const refreshStatus = useCallback(() => {
+    setMetadataRequested(true);
+    setStatusVersion((v) => v + 1);
+  }, []);
+
+  const ensureLoaded = useCallback(() => {
+    setMetadataRequested(true);
+  }, []);
 
   useLayoutEffect(() => {
     setProgress("");
     setBusy(false);
     setBatch(null);
     setStatus(null);
-    setBannerDismissed(dismissedScannedDocs.has(doc.id));
+    setMetadataRequested(false);
     batchActive.current = false;
     return () => {
       job.current?.abort();
@@ -94,38 +102,22 @@ export function useReaderOcr(
   }, [db, doc.id, doc.filePath, doc.fileSize, doc.pageCount, available]);
 
   useEffect(() => {
-    if (!available) return;
+    if (!available || !metadataRequested) return;
     let alive = true;
     void Promise.resolve().then(() => api.listOcrLanguages())
       .then((list) => { if (alive && Array.isArray(list)) setLanguages(list); })
       .catch(() => undefined);
     return () => { alive = false; };
-  }, [available]);
+  }, [available, metadataRequested]);
 
   useEffect(() => {
-    if (!available || doc.format !== "pdf") { setStatus(null); return; }
+    if (!available || !metadataRequested || doc.format !== "pdf") { if (!available || doc.format !== "pdf") setStatus(null); return; }
     let alive = true;
     void Promise.resolve().then(() => api.getDocumentOcrStatus(doc.id))
       .then((next) => { if (alive && next) setStatus(next); })
       .catch(() => { if (alive) setStatus(null); });
     return () => { alive = false; };
-  }, [available, db, doc.id, doc.format, statusVersion]);
-
-  useEffect(() => {
-    if (!available || doc.format !== "pdf" || doc.notebookPaperStyle) { setPageHasNoText(false); return; }
-    const key = `${doc.id}:${page}`;
-    const cached = pageTextEmptyCache.get(key);
-    if (cached !== undefined) { setPageHasNoText(cached); return; }
-    let alive = true;
-    void Promise.resolve().then(() => api.getPdfPageText(doc.id, page))
-      .then((text) => {
-        const empty = typeof text === "string" ? text.trim().length === 0 : false;
-        pageTextEmptyCache.set(key, empty);
-        if (alive) setPageHasNoText(empty);
-      })
-      .catch(() => { if (alive) setPageHasNoText(false); });
-    return () => { alive = false; };
-  }, [available, doc.id, doc.format, doc.notebookPaperStyle, page]);
+  }, [available, metadataRequested, db, doc.id, doc.format, statusVersion]);
 
   useEffect(() => {
     if (!available) return;
@@ -159,15 +151,17 @@ export function useReaderOcr(
     (enabled: boolean) => { void setSetting(SETTING_MERGE_LINES, String(enabled)); },
     [setSetting],
   );
-  const dismissScannedBanner = useCallback(() => {
-    dismissedScannedDocs.add(doc.id);
-    setBannerDismissed(true);
-  }, [doc.id]);
+  const dismissScannedBanner = useCallback(() => undefined, []);
 
   const cancel = useCallback(() => {
-    job.current?.abort();
+    const active = job.current;
     if (batchActive.current || batch?.status === "running") {
       void Promise.resolve().then(() => api.cancelDocumentOcr(doc.id)).catch(() => undefined);
+    } else if (active) {
+      active.abort();
+      job.current = null;
+      setBusy(false);
+      setProgress("");
     }
   }, [batch?.status, doc.id]);
 
@@ -186,8 +180,7 @@ export function useReaderOcr(
           await api.indexOcrPage(doc.id, page, {
             languages: langParam, mode, joinParagraphs: mergeLines, forceReocr,
           });
-          if (job.current !== active || useAexusStore.getState().dbPath !== db) return;
-          markPageIndexed(doc.id, page);
+          if (active.signal.aborted || job.current !== active || useAexusStore.getState().dbPath !== db) return;
           refreshStatus();
           notifyOcrUpdated(doc.id);
           toast(`${t("离线 OCR 完成", "Offline OCR finished")} · P.${page + 1}`);
@@ -203,12 +196,13 @@ export function useReaderOcr(
           skipPagesWithText: true, forceReocr, languages: langParam, mode, joinParagraphs: mergeLines,
         });
         if (job.current !== active || useAexusStore.getState().dbPath !== db) return;
+        const localizedErr = summary.lastError ? formatOcrReason(summary.lastError, t) : null;
         setBatch({
           documentId: doc.id, currentPage: summary.completed, totalPages: summary.totalPages,
           completed: summary.completed,
           indexed: summary.indexed, skipped: summary.skipped, failed: summary.failed,
           status: summary.status,
-          lastError: summary.lastError ?? null,
+          lastError: localizedErr,
         });
         if (summary.indexed > 0) { refreshStatus(); notifyOcrUpdated(doc.id); }
         const label = summary.status === "cancelled"
@@ -226,12 +220,17 @@ export function useReaderOcr(
         toast(
           `${label} · ${detail}` +
             (summary.failed > 0 ? ` · ${t("失败 ", "Failed ")}${summary.failed}` : "") +
-            (summary.lastError ? ` · ${summary.lastError}` : ""),
+            (localizedErr ? ` · ${localizedErr}` : ""),
         );
       } catch (reason) {
-        if (job.current !== active || useAexusStore.getState().dbPath !== db) return;
-        if (all) setBatch((prev) => (prev ? { ...prev, status: "failed", lastError: String(reason) } : null));
-        toast(`${t("离线 OCR 失败", "Offline OCR failed")} · ${String(reason)}`);
+        if (active.signal.aborted || job.current !== active || useAexusStore.getState().dbPath !== db) return;
+        const msg = formatOcrReason(reason, t);
+        if (all) setBatch((prev) => (prev ? { ...prev, status: "failed", lastError: msg } : null));
+        toast(
+          isEmptyOcrReason(reason) && !all
+            ? `${msg} · P.${page + 1}`
+            : `${t("离线 OCR 失败", "Offline OCR failed")} · ${msg}`,
+        );
       } finally {
         batchActive.current = false;
         if (job.current === active) { job.current = null; setBusy(false); setProgress(""); }
@@ -240,17 +239,9 @@ export function useReaderOcr(
     [available, db, doc.id, doc.pageCount, mergeLines, mode, notifyOcrUpdated, page, rawLanguages, refreshStatus, t, toast],
   );
 
-  const pageIndexedInSession = sessionIndexedPages.get(doc.id)?.has(page) ?? false;
-  const hasUncachedOcr =
-    status !== null &&
-    (status.indexedOcrPages === 0 ||
-      (status.indexedOcrPages < status.totalPages && status.scannedCandidatePages > 0));
-  const scannedBannerVisible =
-    available && doc.format === "pdf" && !doc.notebookPaperStyle && !bannerDismissed && !pageIndexedInSession && pageHasNoText && hasUncachedOcr;
-
   return {
     available, progress, busy, batch, status, languages, selectedLanguage, mode, mergeLines,
-    scannedBannerVisible, dismissScannedBanner, setLanguagePreset, setMode, setMergeLines,
-    start, cancel, refreshStatus,
+    scannedBannerVisible: false, dismissScannedBanner, setLanguagePreset, setMode, setMergeLines,
+    start, cancel, refreshStatus, ensureLoaded,
   };
 }

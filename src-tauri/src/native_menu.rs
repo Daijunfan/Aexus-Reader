@@ -15,10 +15,15 @@ fn dom_shortcut_caption(label: &'static str, shortcut: &str) -> std::borrow::Cow
     }
 }
 
+pub(crate) fn is_english_locale(language: &str) -> bool {
+    language.trim().to_ascii_lowercase().starts_with("en")
+}
+
 pub(crate) fn install_native_menu<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>, language: &str,
 ) -> tauri::Result<()> {
-    let label = |zh: &'static str, en: &'static str| if language.starts_with("en") { en } else { zh };
+    let is_en = is_english_locale(language);
+    let label = |zh: &'static str, en: &'static str| if is_en { en } else { zh };
     #[cfg(target_os = "macos")]
     let app_submenu = SubmenuBuilder::new(app, "Aexus Reader")
         .about(None)
@@ -185,4 +190,19 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
         .item(&help_submenu)
         .build()?;
     menu_context::install(menu)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_english_locale;
+
+    #[test]
+    fn english_locale_detection_is_case_insensitive() {
+        assert!(is_english_locale("en"));
+        assert!(is_english_locale("EN"));
+        assert!(is_english_locale("en-US"));
+        assert!(is_english_locale(" EN_gb "));
+        assert!(!is_english_locale("zh-CN"));
+        assert!(!is_english_locale(""));
+    }
 }

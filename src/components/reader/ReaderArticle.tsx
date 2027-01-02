@@ -1,4 +1,4 @@
-import { scaleArticleImages } from "./epubPagination";
+import { scaleArticleImages, useEpubSinglePageGuard } from "./epubPagination";
 import type { CSSProperties } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { marked } from "marked";
@@ -204,6 +204,7 @@ export function ReaderArticle({source,markdown,documentId,plainText=false,smartC
     const align=()=>{if(alive&&article.current)alignEpubBaselines(article.current,fontSize,lineHeight,family);};
     align();void document.fonts.ready.then(align);return()=>{alive=false;};
   },[html,markdown,fontSize,lineHeight,family]);
+  useEpubSinglePageGuard(article,!markdown&&!plainText);
   useLayoutEffect(()=>{
     const el=article.current;
     if(!el||!el.querySelector("img"))return;

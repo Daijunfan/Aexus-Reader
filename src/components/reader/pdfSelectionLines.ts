@@ -84,7 +84,6 @@ export function usePdfSelectionLines(doc:AexusDocument,page:number,study:string,
         }
         const error=reason instanceof Error?reason.message:String(reason);
         setResolved({key,value:{status:"error",error}});
-        report.current(reason);
       }finally{
         if(flight.current===request)flight.current=null;
       }

@@ -161,9 +161,21 @@ export function StudyResearchDrawer({study, documents, excerpts, activeDocumentI
   const currentDoc = activeDocumentId ? docs.get(activeDocumentId) : null;
   const studyDocs = new Set(study?.documentIDs ?? []);
   const allowed = (id: string) => docs.has(id) && (scope === "library" || (scope === "study" ? studyDocs.has(id) : id === activeDocumentId));
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
+  const prevFocusedTitleRef = useRef(focusedTitle);
   useEffect(() => {
-    if (!locked && focusedTitle?.trim()) setValue(asTerm(focusedTitle));
-  }, [focusedTitle, locked]);
+    if (prevFocusedTitleRef.current === focusedTitle) return;
+    prevFocusedTitleRef.current = focusedTitle;
+    if (!lockedRef.current && focusedTitle?.trim()) setValue(asTerm(focusedTitle));
+  }, [focusedTitle]);
+  useEffect(() => {
+    if (scope === "doc" && !currentDoc) {
+      setScope(study ? "study" : "library");
+    } else if (scope === "study" && !study) {
+      setScope(currentDoc ? "doc" : "library");
+    }
+  }, [scope, currentDoc, study]);
   useEffect(() => {
     if (!request) return;
     setValue(request.text);

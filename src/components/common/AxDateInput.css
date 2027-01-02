@@ -1,0 +1,206 @@
+.ax-date-input {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  border: 1px solid var(--card-border);
+  border-radius: 7px;
+  background: var(--card-elevated);
+  background-clip: padding-box;
+  transition: border-color 110ms, background-color 110ms;
+}
+
+.ax-date-input:hover:not(:has(:disabled)) {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--card-border));
+}
+
+.ax-date-input:focus-within,
+.ax-date-input[data-open="true"] {
+  border-color: var(--accent);
+}
+
+.ax-date-field {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 96px;
+  height: 100%;
+  padding: 0 4px 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--primary-text);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.ax-date-field::placeholder {
+  color: var(--muted-text);
+}
+
+.ax-date-field:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ax-date-trigger {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0 6px 6px 0;
+  background: transparent;
+  color: var(--secondary-text);
+  cursor: pointer;
+  transition: color 110ms, background-color 110ms;
+}
+
+.ax-date-trigger:hover:not(:disabled) {
+  color: var(--primary-text);
+  background: var(--hover-fill);
+}
+
+.ax-date-trigger:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ax-date-menu {
+  position: fixed;
+  z-index: 9998;
+  width: 248px;
+  padding: 8px;
+  border: 1px solid var(--card-border);
+  border-radius: 9px;
+  background: var(--card-elevated);
+  background-clip: padding-box;
+  color: var(--primary-text);
+  box-shadow: var(--shadow-popover, 0 8px 26px rgb(0 0 0 / 18%));
+  box-sizing: border-box;
+  user-select: none;
+}
+
+.ax-date-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.ax-date-month {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary-text);
+}
+
+.ax-date-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary-text);
+  cursor: pointer;
+}
+
+.ax-date-nav:hover {
+  background: var(--hover-fill);
+  color: var(--primary-text);
+}
+
+.ax-date-weekdays,
+.ax-date-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+
+.ax-date-weekdays {
+  margin-bottom: 4px;
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted-text);
+}
+
+.ax-date-day {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--primary-text);
+  font: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.ax-date-day[data-outside="true"] {
+  color: var(--muted-text);
+  opacity: 0.65;
+}
+
+.ax-date-day:hover:not(:disabled) {
+  background: var(--hover-fill);
+}
+
+.ax-date-day[data-today="true"]:not([data-selected="true"]) {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ax-date-day[data-selected="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.ax-date-day:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.ax-date-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--card-border);
+}
+
+.ax-date-action {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ax-date-action:hover:not(:disabled) {
+  background: var(--hover-fill);
+}
+
+.ax-date-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

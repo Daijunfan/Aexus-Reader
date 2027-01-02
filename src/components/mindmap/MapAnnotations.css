@@ -74,7 +74,7 @@
 .ma-body p { font-size: 11px; margin: 0; color: var(--secondary-text); }
 .ma-field { display: flex; align-items: center; gap: 8px; justify-content: space-between; font-size: 12px; color: var(--secondary-text); }
 .ma-field > .ax-select { width: 59%; }
-.ma-field > input:not([type="color"]):not([type="checkbox"]), .ma-search {
+.ma-field > input:not([type="checkbox"]), .ma-search {
   box-sizing: border-box;
   min-width: 0;
   width: 59%;
@@ -94,7 +94,14 @@
   accent-color: var(--accent);
   cursor: pointer;
 }
-.ma-field input[type="color"] { width: 54px; height: 25px; padding: 2px; background: var(--subtle-surface); border: 1px solid var(--divider); border-radius: 5px; }
+.ma-color-field { align-items: flex-start; }
+.ma-color-picker { width: 59%; display: flex; flex-direction: column; gap: 6px; }
+.ma-color-swatches { display: flex; flex-wrap: wrap; gap: 5px; }
+.ma-dialog .ma-color-dot { width: 18px; height: 18px; min-height: 18px; padding: 0; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--primary-text) 20%, transparent); }
+.ma-dialog .ma-color-dot[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--card-elevated), 0 0 0 3.5px var(--accent); }
+.ma-color-hex { display: flex; align-items: center; gap: 6px; }
+.ma-color-chip { width: 18px; height: 18px; flex: none; border-radius: 4px; border: 1px solid var(--divider); }
+.ma-color-hex input { box-sizing: border-box; min-width: 0; flex: 1; height: 25px; padding: 2px 6px; color: var(--primary-text); background: var(--subtle-surface); border: 1px solid var(--divider); border-radius: 5px; font: 11.5px/1.3 var(--font-mono, monospace); }
 .ma-range { display: flex; align-items: center; justify-content: end; gap: 4px; max-width: 60%; font-variant-numeric: tabular-nums; }
 .ma-range input { min-width: 0; width: 70%; }
 .ma-members { display: grid; gap: 6px; min-width: 0; padding: 8px 10px; border: 1px solid var(--divider); border-radius: 8px; background: color-mix(in srgb, var(--subtle-surface) 55%, transparent); }

@@ -94,7 +94,7 @@
 .rv-workspace .rv-quick-stats header strong { font-size: 13px; }
 .rv-memory-curve { display: flex; align-items: center; gap: 10px; margin: 10px 0; font-size: 12px; }
 .rv-memory-curve small { display: block; color: var(--muted-text); }
-.rv-source-sync-hint {
+.rv-source-sync-hint, .rv-cloze-hint {
   margin: 0; padding: 7px 10px; border-radius: 6px;
   font-size: 11px; line-height: 1.45; color: var(--secondary-text);
   background: var(--subtle-surface); border: 1px solid var(--card-border);

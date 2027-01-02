@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Search, Sparkles, X } from "lucide-react";
 import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
+import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument, Sheet, TocItem } from "../../types/aexus";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { AxSelect } from "../common/AxSelect";
+import { shortcutKeyLabel } from "../common/ShortcutCatalog";
 import { entries } from "../mindmap/workbookEditing";
 import { topicDisplayLabel } from "../mindmap/topicDisplayLabel";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
@@ -115,6 +117,7 @@ export function TocToMindMapDialog({
   onClose,
 }: TocToMindMapDialogProps) {
   const t = useText();
+  const undoKey = shortcutKeyLabel("Mod+Z", useAexusStore(s => s.platform === "macos"));
   const eligibleDocs = useMemo(
     () => documents.filter(d => d.format !== "media" && d.format !== "image"),
     [documents],
@@ -340,6 +343,7 @@ export function TocToMindMapDialog({
       const state = keyActionsRef.current;
       if (state.ime.isImeActive(event)) return;
       if (event.key === "Escape") {
+        if (document.querySelector('[role="listbox"],[role="menu"],.ax-confirm-scrim')) return;
         if (!state.submitting) {
           event.preventDefault();
           event.stopPropagation();
@@ -414,8 +418,8 @@ export function TocToMindMapDialog({
               <h2>{t("目录一键生成思维导图", "Generate Mind Map from Contents")}</h2>
               <p className="toc-map-subtitle">
                 {t(
-                  "按章节层级秒建知识框架，点击任意节点直达原文页，⌘Z 可一键撤销",
-                  "Build a structured mind map framework in one click. Every chapter jumps back to its source page.",
+                  `按章节层级秒建知识框架，点击任意节点直达原文页，${undoKey} 可一键撤销`,
+                  `Build a structured mind map framework in one click. Every chapter jumps back to its source page (${undoKey} to undo).`,
                 )}
               </p>
             </div>

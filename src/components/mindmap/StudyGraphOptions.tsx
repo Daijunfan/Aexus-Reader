@@ -4,6 +4,7 @@ import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Ci
   Grid2X2, Layers, LayoutGrid, ListTree, MoreHorizontal, Network, Pencil, Plus, SquarePlus, Workflow, X, type LucideIcon } from "lucide-react";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
+import { isInsideFloatingOverlay } from "../common/AxSelect";
 import { useReaderPopover } from "../common/useReaderPopover";
 import type { Sheet, Workbook } from "../../types/aexus";
 import { childSheetPlan } from "./MapChildSheet";
@@ -93,12 +94,12 @@ export function StudyGraphOptions(props:Props) {
     if(panel!==rowOptions)setRowChoice(null);
     const dismiss=(e:PointerEvent)=>{
       const el=root.current;
-      if(!el?.getClientRects().length||!(e.target instanceof Element)||el.contains(e.target)||e.target.closest("[data-study-graph-trigger]")||inFlight.current)return;
+      if(!el?.getClientRects().length||!(e.target instanceof Element)||el.contains(e.target)||e.target.closest("[data-study-graph-trigger]")||isInsideFloatingOverlay(e.target)||inFlight.current)return;
       latest.current.onClose();
     };
     const onEsc=(e:KeyboardEvent)=>{
       if(e.key!=="Escape"||e.defaultPrevented||e.isComposing||e.keyCode===229||inFlight.current)return;
-      if(document.querySelector('dialog[open],[aria-modal="true"]'))return;
+      if(document.querySelector('dialog[open],[aria-modal="true"],[role="listbox"],[role="menu"],.ax-confirm-scrim'))return;
       e.preventDefault();e.stopPropagation();latest.current.onClose();
     };
     document.addEventListener("pointerdown",dismiss,true);

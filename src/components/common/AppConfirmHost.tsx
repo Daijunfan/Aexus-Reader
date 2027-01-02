@@ -4,6 +4,7 @@ import { AlertTriangle, Info } from "lucide-react";
 import type { ConfirmOptions } from "../../api/confirmAction";
 import { useDialogImeGuard } from "./useDialogImeGuard";
 import { topLayerPortalHost } from "./AxSelect";
+import { trapTabFocus } from "./focusTrap";
 import "./AppConfirmHost.css";
 
 interface ConfirmRequest extends ConfirmOptions {
@@ -31,6 +32,8 @@ export function openAppConfirm(options: ConfirmOptions): Promise<boolean> {
 export function AppConfirmHost() {
   const [request, setRequest] = useState<ConfirmRequest | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const okRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const finish = (accepted: boolean) => {
@@ -65,7 +68,9 @@ export function AppConfirmHost() {
 
   useLayoutEffect(() => {
     if (!request) return;
-    dialogRef.current?.focus({ preventScroll: true });
+    const destructive = request.kind === "warning" || request.kind === "error";
+    const target = destructive ? cancelRef.current : (okRef.current ?? cancelRef.current);
+    (target ?? dialogRef.current)?.focus({ preventScroll: true });
   }, [request]);
 
   useEffect(() => {
@@ -78,6 +83,7 @@ export function AppConfirmHost() {
         finish(false);
         return;
       }
+      if (trapTabFocus(dialogRef.current, event)) return;
       if (event.target instanceof Node && dialogRef.current?.contains(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -115,10 +121,11 @@ export function AppConfirmHost() {
         </div>
         <p className="ax-confirm-body">{request.message}</p>
         <div className="ax-confirm-actions">
-          <button type="button" className="ax-confirm-cancel" onClick={() => finish(false)}>
+          <button ref={cancelRef} type="button" className="ax-confirm-cancel" onClick={() => finish(false)}>
             {request.cancelLabel}
           </button>
           <button
+            ref={okRef}
             type="button"
             className={isDestructive ? "ax-confirm-ok is-danger" : "ax-confirm-ok"}
             onClick={() => finish(true)}

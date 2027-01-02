@@ -116,12 +116,19 @@ pub(super) fn start_drag<R: Runtime>(window: &WebviewWindow<R>, paths: &[PathBuf
                 "none"
             });
 
+            let session_dir = paths
+                .first()
+                .and_then(|p| p.parent())
+                .map(Path::to_path_buf);
             let _ = emit_window.emit(
                 "aexus://native-drag-end",
                 NativeDragEndPayload {
                     operation: op_name.to_owned(),
                 },
             );
+            if let Some(dir) = session_dir {
+                super::schedule_stage_cleanup(dir, op_name);
+            }
         })
         .context("无法在 Windows UI 线程启动系统拖拽")?;
 

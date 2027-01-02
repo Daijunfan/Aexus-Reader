@@ -7,6 +7,7 @@ export type NativeMenuSpec =
       label: string;
       enabled?: boolean;
       checked?: boolean;
+      destructive?: boolean;
       accelerator?: string;
     }
   | {

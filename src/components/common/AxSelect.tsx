@@ -29,6 +29,12 @@ export interface AxSelectProps {
 
 const VIEWPORT_PAD = 8;
 
+const FLOATING_OVERLAY_SELECTOR = '.ax-select-menu,[role="listbox"],.ax-ctx-menu,[role="menu"],dialog[open],[role="alertdialog"],.ax-confirm-scrim,.ax-date-menu';
+
+export function isInsideFloatingOverlay(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest(FLOATING_OVERLAY_SELECTOR));
+}
+
 export function topLayerPortalHost(): HTMLElement {
   const openDialogs = document.querySelectorAll<HTMLElement>("dialog[open]");
   return openDialogs.length ? openDialogs[openDialogs.length - 1] : document.body;
@@ -71,18 +77,29 @@ export function AxSelect({
     }
   };
 
-  const commit = (next: string) => {
+  const commitRef = useRef((next: string) => {
+    setOpen(false);
+    if (next !== value) onChange(next);
+    requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
+  });
+  commitRef.current = (next: string) => {
     setOpen(false);
     if (next !== value) onChange(next);
     requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
   };
+  const commit = (next: string) => commitRef.current(next);
+
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
     if (disabled && open) setOpen(false);
   }, [disabled, open]);
 
   useLayoutEffect(() => {
-    if (!open || !triggerRef.current || !menuRef.current) return;
+    if (!open || !triggerRef.current || !menuRef.current) {
+      wasOpenRef.current = false;
+      return;
+    }
     const tr = triggerRef.current.getBoundingClientRect();
     const menuRect = menuRef.current.getBoundingClientRect();
     const width = Math.max(tr.width, Math.min(Math.max(menuRect.width, 148), window.innerWidth - VIEWPORT_PAD * 2));
@@ -98,10 +115,13 @@ export function AxSelect({
     const left = Math.max(VIEWPORT_PAD, Math.min(tr.left, window.innerWidth - width - VIEWPORT_PAD));
     setPos({ left, top, minWidth: Math.round(tr.width), maxHeight: Math.round(maxHeight) });
 
-    const currentIdx = options.findIndex(opt => opt.value === value && !opt.disabled);
-    const initial = currentIdx >= 0 ? currentIdx : (enabledIndices[0] ?? -1);
-    setActiveIndex(initial);
-    menuRef.current.focus({ preventScroll: true });
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const currentIdx = options.findIndex(opt => opt.value === value && !opt.disabled);
+      const initial = currentIdx >= 0 ? currentIdx : (enabledIndices[0] ?? -1);
+      setActiveIndex(initial);
+      menuRef.current.focus({ preventScroll: true });
+    }
   }, [open, options, value, enabledIndices]);
 
   useEffect(() => {
@@ -149,17 +169,24 @@ export function AxSelect({
         event.preventDefault();
         event.stopPropagation();
         const target = options[activeIndex];
-        if (target && !target.disabled) commit(target.value);
+        if (target && !target.disabled) commitRef.current(target.value);
       }
     };
     const onDismiss = () => close(false);
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && menuRef.current?.contains(target)) return;
+      close(false);
+    };
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("resize", onDismiss);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", onDismiss);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [open, activeIndex, enabledIndices, options]);
 

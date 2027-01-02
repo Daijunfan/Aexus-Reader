@@ -60,8 +60,8 @@ export function useReaderTranslation({ enabled, selectionKey, owner, report }: O
       setAvailable(typeof WebAssembly === "object" && typeof Worker === "function" && typeof DecompressionStream === "function");
     } else if (enabled) void api.readerTranslationAvailable().then(value => {
       if (current) setAvailable(value);
-    }).catch(reason => {
-      if (current) errorSink.current(reason);
+    }).catch(() => {
+      if (current) setAvailable(false);
     });
     return () => { current = false; };
   }, [enabled, local]);

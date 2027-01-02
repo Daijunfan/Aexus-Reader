@@ -7,14 +7,18 @@ use std::sync::Arc;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use serde::Deserialize;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::sync::Mutex;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-const MAX_PAGES_PER_WORKER: usize = 40;
+// macOS JXA forbids manual NSAutoreleasePool retain; recycling the worker process every 20 pages
+// deterministically reclaims autoreleased ObjC objects and Vision/CoreML buffers.
+const MAX_PAGES_PER_WORKER: usize = 20;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const MAX_WORKER_STDERR_BYTES: usize = 4096;
 
 #[derive(Clone, Default)]
 pub struct OcrCancelHandle {
@@ -80,8 +84,39 @@ struct LiveWorker {
     child: Arc<Mutex<Child>>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    stderr_buf: Arc<Mutex<Vec<u8>>>,
     cancel: OcrCancelHandle,
     pages_processed: usize,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl LiveWorker {
+    fn captured_stderr(&self) -> String {
+        let guard = self.stderr_buf.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&guard).trim().to_owned()
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn spawn_stderr_drain(mut stderr: ChildStderr) -> Arc<Mutex<Vec<u8>>> {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let writer = Arc::clone(&buf);
+    let _ = std::thread::Builder::new()
+        .name("aexus-ocr-stderr".into())
+        .spawn(move || {
+            let mut chunk = [0u8; 1024];
+            while let Ok(n) = stderr.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+                let remaining = MAX_WORKER_STDERR_BYTES.saturating_sub(guard.len());
+                if remaining > 0 {
+                    guard.extend_from_slice(&chunk[..n.min(remaining)]);
+                }
+            }
+        });
+    buf
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -218,7 +253,13 @@ impl OcrSession {
         if self.cancel.is_cancelled() {
             anyhow::bail!("OCR cancelled");
         }
-        ensure!(bytes > 0, "OCR worker exited unexpectedly");
+        if bytes == 0 {
+            let stderr = worker.captured_stderr();
+            if stderr.is_empty() {
+                anyhow::bail!("OCR worker exited unexpectedly");
+            }
+            anyhow::bail!("OCR worker exited unexpectedly: {stderr}");
+        }
         worker.pages_processed += 1;
         let trimmed = response_line.trim().trim_start_matches('\u{feff}');
         serde_json::from_str::<WorkerResponse>(trimmed)
@@ -391,17 +432,23 @@ function run() {
         .args(["-l", "JavaScript", "-e", WORKER_SCRIPT])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .context("start Apple Vision worker")?;
     let stdin = child.stdin.take().context("missing Apple Vision stdin")?;
     let stdout = child.stdout.take().context("missing Apple Vision stdout")?;
+    let stderr_buf = child
+        .stderr
+        .take()
+        .map(spawn_stderr_drain)
+        .unwrap_or_else(|| Arc::new(Mutex::new(Vec::new())));
     let child = Arc::new(Mutex::new(child));
     cancel.set_active_child(Arc::clone(&child));
     Ok(LiveWorker {
         child,
         stdin,
         stdout: BufReader::new(stdout),
+        stderr_buf,
         cancel,
         pages_processed: 0,
     })
@@ -549,18 +596,24 @@ while ($null -ne ($rawLine = [Console]::In.ReadLine())) {
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .context("start Windows OCR worker")?;
     let stdin = child.stdin.take().context("missing Windows OCR stdin")?;
     let stdout = child.stdout.take().context("missing Windows OCR stdout")?;
+    let stderr_buf = child
+        .stderr
+        .take()
+        .map(spawn_stderr_drain)
+        .unwrap_or_else(|| Arc::new(Mutex::new(Vec::new())));
     let child = Arc::new(Mutex::new(child));
     cancel.set_active_child(Arc::clone(&child));
     Ok(LiveWorker {
         child,
         stdin,
         stdout: BufReader::new(stdout),
+        stderr_buf,
         cancel,
         pages_processed: 0,
     })

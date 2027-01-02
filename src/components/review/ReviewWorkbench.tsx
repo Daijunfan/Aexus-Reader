@@ -63,7 +63,7 @@ export function ReviewWorkbench({opt,patch,onSelectDeck,cards,all,card,studyId,s
       ...(c.sourceNodeID && onLocateMap ? [{ kind: "item" as const, id: "locate-map", label: t("在脑图中定位", "Locate in Mind Map") }] : []),
       { kind: "item", id: "due", label: t("设为今日到期", "Schedule Due Today") },
       { kind: "separator" },
-      { kind: "item", id: "delete", label: t("从复习移除", "Remove from Review") },
+      { kind: "item", id: "delete", label: t("从复习移除", "Remove from Review"), destructive: true },
     ], null).then(res => {
       if (!res.handled || !res.selectedId || !row.isConnected) return;
       if (res.selectedId === "review") onReviewNow?.(c);

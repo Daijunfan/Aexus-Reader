@@ -259,22 +259,119 @@ pub(super) fn insert(source: SourceStamp, target_width: i32, style: Style, tile:
     }
 }
 
+struct InFlightSpans {
+    state: Mutex<Option<Result<Arc<Vec<PdfTextSpan>>, String>>>,
+    ready: std::sync::Condvar,
+}
+
+type InFlightSpanMap = std::collections::HashMap<(SourceStamp, i32), Arc<InFlightSpans>>;
+
+fn inflight_spans() -> &'static Mutex<InFlightSpanMap> {
+    static INFLIGHT: std::sync::OnceLock<Mutex<InFlightSpanMap>> = std::sync::OnceLock::new();
+    INFLIGHT.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+struct InFlightSpanGuard {
+    key: (SourceStamp, i32),
+    slot: Arc<InFlightSpans>,
+    published: bool,
+}
+
+impl InFlightSpanGuard {
+    fn publish(&mut self, result: Result<Arc<Vec<PdfTextSpan>>, String>) {
+        self.published = true;
+        *self.slot.state.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        self.slot.ready.notify_all();
+    }
+}
+
+impl Drop for InFlightSpanGuard {
+    fn drop(&mut self) {
+        {
+            let mut map = inflight_spans().lock().unwrap_or_else(|e| e.into_inner());
+            if map.get(&self.key).is_some_and(|cur| Arc::ptr_eq(cur, &self.slot)) {
+                map.remove(&self.key);
+            }
+        }
+        if !self.published {
+            let mut state = self.slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.is_none() {
+                *state = Some(Err("PDF text extraction aborted".into()));
+            }
+            self.slot.ready.notify_all();
+        }
+    }
+}
+
 pub(super) fn page_spans(
     path: &Path, page_index: i32, extract: impl FnOnce() -> anyhow::Result<Vec<PdfTextSpan>>,
 ) -> anyhow::Result<Vec<PdfTextSpan>> {
     let Some(source) = SourceStamp::read(path) else { return extract() };
-    let hit = cache().get_spans(&source, page_index);
-    if let Some(spans) = hit {
+    if let Some(spans) = cache().get_spans(&source, page_index) {
         return Ok((*spans).clone());
     }
-    let spans = extract()?;
-    anyhow::ensure!(SourceStamp::read(path).as_ref() == Some(&source), "PDF source changed during text extraction");
-    let entry = SpanEntry { source, page_index, spans: Arc::new(spans.clone()) };
-    let wake = cache().insert_spans(entry);
-    if wake {
-        super::worker::wake_idle();
+    let key = (source.clone(), page_index);
+    let (slot, leader) = {
+        let mut map = inflight_spans().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = map.get(&key) {
+            (Arc::clone(existing), false)
+        } else {
+            let created = Arc::new(InFlightSpans {
+                state: Mutex::new(None),
+                ready: std::sync::Condvar::new(),
+            });
+            map.insert(key.clone(), Arc::clone(&created));
+            (created, true)
+        }
+    };
+    if !leader {
+        let mut guard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.is_none() {
+            guard = slot.ready.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        return match guard.as_ref().unwrap() {
+            Ok(spans) => Ok((**spans).clone()),
+            Err(message) => Err(anyhow::anyhow!("{message}")),
+        };
     }
-    Ok(spans)
+
+    let mut flight_guard = InFlightSpanGuard {
+        key,
+        slot: Arc::clone(&slot),
+        published: false,
+    };
+    if let Some(spans) = cache().get_spans(&source, page_index) {
+        flight_guard.publish(Ok(Arc::clone(&spans)));
+        return Ok((*spans).clone());
+    }
+    let outcome = (|| -> anyhow::Result<Arc<Vec<PdfTextSpan>>> {
+        let spans = extract()?;
+        anyhow::ensure!(
+            SourceStamp::read(path).as_ref() == Some(&source),
+            "PDF source changed during text extraction"
+        );
+        let shared = Arc::new(spans);
+        let entry = SpanEntry {
+            source: source.clone(),
+            page_index,
+            spans: Arc::clone(&shared),
+        };
+        let wake = cache().insert_spans(entry);
+        if wake {
+            super::worker::wake_idle();
+        }
+        Ok(shared)
+    })();
+    match outcome {
+        Ok(shared) => {
+            flight_guard.publish(Ok(Arc::clone(&shared)));
+            Ok((*shared).clone())
+        }
+        Err(err) => {
+            flight_guard.publish(Err(err.to_string()));
+            Err(err)
+        }
+    }
 }
 
 pub(super) fn idle_wait() -> Option<Duration> {

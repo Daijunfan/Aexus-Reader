@@ -157,7 +157,7 @@ footer.study-card-bar button[aria-pressed=true] svg {color:var(--accent)}
 .study-card-swatches button[aria-pressed=true] i {box-shadow:inset 0 0 0 1.6px var(--accent)}
 
 /* AppKit paints its scrim in both the layer background and draw pass: a(2-a). */
-.study-card-scrim {position:fixed;pointer-events:none;z-index:899;--card-scrim-alpha:.06;background:rgb(0 0 0 / calc(var(--card-scrim-alpha) * (2 - var(--card-scrim-alpha))))}
+.study-card-scrim {position:fixed;inset:0;pointer-events:none;z-index:899;--card-scrim-alpha:.06;background:rgb(0 0 0 / calc(var(--card-scrim-alpha) * (2 - var(--card-scrim-alpha))))}
 .study-card-scrim[data-dark=true] {--card-scrim-alpha:.2}
 .study-rich-card[data-dark=true] {--study-swatch-alpha:25%}
 .study-rich-card>header {position:relative;border-radius:12px 12px 0 0;background:color-mix(in srgb,var(--subtle-surface) 62%,transparent)}

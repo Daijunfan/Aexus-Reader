@@ -73,13 +73,16 @@ function SubmenuPanel({
   items,
   anchorRect,
   onSelect,
+  onClose,
 }: {
   items: NativeMenuSpec[];
   anchorRect: DOMRect;
   onSelect: (id: string) => void;
+  onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: anchorRect.right + 2, top: anchorRect.top - 4 });
+  const [openNested, setOpenNested] = useState<{ index: number; rect: DOMRect; trigger: HTMLButtonElement } | null>(null);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -103,18 +106,58 @@ function SubmenuPanel({
       role="menu"
       style={{ left: pos.left, top: pos.top }}
       onPointerDown={e => e.stopPropagation()}
+      onKeyDown={e => {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }
+      }}
     >
       {items.map((entry, index) => {
         if (entry.kind === "separator") return <hr key={`sep-${index}`} />;
-        if (entry.kind === "submenu") return null;
+        if (entry.kind === "submenu") {
+          const enabled = entry.enabled !== false && entry.items.length > 0;
+          const isOpen = openNested?.index === index;
+          return (
+            <button
+              key={`sub-${index}-${entry.label}`}
+              type="button"
+              role="menuitem"
+              aria-haspopup="menu"
+              aria-expanded={isOpen}
+              disabled={!enabled}
+              className={isOpen ? "is-submenu-open" : undefined}
+              onMouseEnter={e => {
+                if (enabled) setOpenNested({ index, rect: e.currentTarget.getBoundingClientRect(), trigger: e.currentTarget });
+              }}
+              onClick={e => {
+                if (enabled) setOpenNested({ index, rect: e.currentTarget.getBoundingClientRect(), trigger: e.currentTarget });
+              }}
+              onKeyDown={e => {
+                if (enabled && e.key === "ArrowRight") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setOpenNested({ index, rect: e.currentTarget.getBoundingClientRect(), trigger: e.currentTarget });
+                }
+              }}
+            >
+              <span className="ax-ctx-check" aria-hidden="true" />
+              <span className="ax-ctx-label">{entry.label}</span>
+              <ChevronRight size={13} className="ax-ctx-chevron" aria-hidden="true" />
+            </button>
+          );
+        }
         const enabled = entry.enabled !== false;
+        const cls = (entry.destructive ? "is-danger " : "") + (entry.checked ? "is-checked" : "");
         return (
           <button
             key={entry.id}
             type="button"
             role="menuitem"
             disabled={!enabled}
-            className={entry.checked ? "is-checked" : undefined}
+            className={cls.trim() || undefined}
+            onMouseEnter={() => setOpenNested(null)}
             onClick={() => onSelect(entry.id)}
           >
             <span className="ax-ctx-check" aria-hidden="true">
@@ -125,6 +168,18 @@ function SubmenuPanel({
           </button>
         );
       })}
+      {openNested && items[openNested.index]?.kind === "submenu" ? (
+        <SubmenuPanel
+          items={(items[openNested.index] as Extract<NativeMenuSpec, { kind: "submenu" }>).items}
+          anchorRect={openNested.rect}
+          onSelect={onSelect}
+          onClose={() => {
+            const trigger = openNested.trigger;
+            setOpenNested(null);
+            requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -132,7 +187,7 @@ function SubmenuPanel({
 export function AppContextMenuHost() {
   const [request, setRequest] = useState<MenuRequest | null>(null);
   const [pos, setPos] = useState({ left: VIEWPORT_PAD, top: VIEWPORT_PAD });
-  const [openSub, setOpenSub] = useState<{ index: number; rect: DOMRect } | null>(null);
+  const [openSub, setOpenSub] = useState<{ index: number; rect: DOMRect; trigger: HTMLButtonElement } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
@@ -189,27 +244,54 @@ export function AppContextMenuHost() {
         return;
       }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)') ?? []);
+        const activeMenu = (document.activeElement instanceof Element && document.activeElement.closest(".ax-ctx-menu")) || menuRef.current;
+        const buttons = Array.from(activeMenu?.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)') ?? []);
         if (!buttons.length) return;
         event.preventDefault();
         const currentIdx = buttons.indexOf(document.activeElement as HTMLButtonElement);
         const delta = event.key === "ArrowDown" ? 1 : -1;
         const nextIdx = currentIdx < 0 ? (delta > 0 ? 0 : buttons.length - 1) : (currentIdx + delta + buttons.length) % buttons.length;
         buttons[nextIdx]?.focus();
+        return;
+      }
+      if (event.key === "ArrowRight") {
+        const active = document.activeElement;
+        if (active instanceof HTMLButtonElement && active.getAttribute("aria-haspopup") === "menu" && menuRef.current?.contains(active)) {
+          event.preventDefault();
+          active.click();
+          requestAnimationFrame(() => {
+            const sub = menuRef.current?.querySelector<HTMLButtonElement>(".ax-ctx-submenu > button:not(:disabled)");
+            sub?.focus({ preventScroll: true });
+          });
+        }
+        return;
+      }
+      if (event.key === "ArrowLeft" && openSub) {
+        event.preventDefault();
+        const trigger = openSub.trigger;
+        setOpenSub(null);
+        requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
       }
     };
     const onDismiss = () => finish(null);
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target instanceof Element && target.closest(".ax-ctx-menu")) return;
+      finish(null);
+    };
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("blur", onDismiss);
     window.addEventListener("resize", onDismiss);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("blur", onDismiss);
       window.removeEventListener("resize", onDismiss);
+      window.removeEventListener("scroll", onScroll, true);
     };
-  }, [request]);
+  }, [request, openSub]);
 
   if (!request) return null;
 
@@ -240,10 +322,10 @@ export function AppContextMenuHost() {
               disabled={!enabled}
               className={isOpen ? "is-submenu-open" : undefined}
               onMouseEnter={e => {
-                if (enabled) setOpenSub({ index, rect: e.currentTarget.getBoundingClientRect() });
+                if (enabled) setOpenSub({ index, rect: e.currentTarget.getBoundingClientRect(), trigger: e.currentTarget });
               }}
               onClick={e => {
-                if (enabled) setOpenSub({ index, rect: e.currentTarget.getBoundingClientRect() });
+                if (enabled) setOpenSub({ index, rect: e.currentTarget.getBoundingClientRect(), trigger: e.currentTarget });
               }}
             >
               {hasAnyCheck ? <span className="ax-ctx-check" aria-hidden="true" /> : null}
@@ -253,14 +335,14 @@ export function AppContextMenuHost() {
           );
         }
         const enabled = entry.enabled !== false;
-        const isDanger = /删除|移除|清空|delete|remove|trash/i.test(entry.label);
+        const isDanger = Boolean(entry.destructive);
         return (
           <button
             key={entry.id}
             type="button"
             role="menuitem"
             disabled={!enabled}
-            className={(isDanger ? "is-danger " : "") + (entry.checked ? "is-checked" : "")}
+            className={((isDanger ? "is-danger " : "") + (entry.checked ? "is-checked" : "")).trim() || undefined}
             onMouseEnter={() => setOpenSub(null)}
             onClick={() => finish(entry.id)}
           >
@@ -279,6 +361,11 @@ export function AppContextMenuHost() {
           items={(request.items[openSub.index] as Extract<NativeMenuSpec, { kind: "submenu" }>).items}
           anchorRect={openSub.rect}
           onSelect={id => finish(id)}
+          onClose={() => {
+            const trigger = openSub.trigger;
+            setOpenSub(null);
+            requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
+          }}
         />
       ) : null}
     </div>,

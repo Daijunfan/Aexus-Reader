@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 const DRAG_STAGE_ROOT: &str = "aexus-reader-drag";
 const STALE_STAGE_AGE: Duration = Duration::from_secs(30 * 60);
+const COMPLETED_DRAG_CLEANUP_DELAY: Duration = Duration::from_secs(15);
 const MAX_STEM_CHARS: usize = 110;
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,6 +85,66 @@ pub(crate) fn sanitize_drag_filename(title: &str, ext: &str) -> String {
 
 fn drag_stage_root() -> PathBuf {
     std::env::temp_dir().join(DRAG_STAGE_ROOT)
+}
+
+fn stage_drag_file(source: &Path, dest: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, c_int, CString};
+        use std::os::unix::ffi::OsStrExt;
+        extern "C" {
+            fn clonefile(src: *const c_char, dst: *const c_char, flags: u32) -> c_int;
+        }
+        if let (Ok(src_c), Ok(dst_c)) = (
+            CString::new(source.as_os_str().as_bytes()),
+            CString::new(dest.as_os_str().as_bytes()),
+        ) {
+            // APFS copy-on-write clone is O(1) and keeps the library copy isolated if a drop target edits in place.
+            if unsafe { clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) } == 0 {
+                return Ok(());
+            }
+        }
+    }
+    std::fs::copy(source, dest).map(|_| ())
+}
+
+fn is_direct_child_of_stage_root(session_dir: &Path, root: &Path) -> bool {
+    let Some(parent) = session_dir.parent() else {
+        return false;
+    };
+    if parent == root {
+        return true;
+    }
+    let canonical_root = aexus_core::portable_path::canonicalize_portable(root);
+    let canonical_parent = aexus_core::portable_path::canonicalize_portable(parent);
+    matches!((canonical_root, canonical_parent), (Ok(r), Ok(p)) if r == p)
+}
+
+fn remove_stage_session_dir(session_dir: &Path, root: &Path) -> bool {
+    if !is_direct_child_of_stage_root(session_dir, root) {
+        return false;
+    }
+    std::fs::remove_dir_all(session_dir).is_ok()
+}
+
+pub(super) fn schedule_stage_cleanup(session_dir: PathBuf, operation: &str) {
+    let root = drag_stage_root();
+    if !is_direct_child_of_stage_root(&session_dir, &root) {
+        return;
+    }
+    let delay = if operation == "none" {
+        Duration::ZERO
+    } else {
+        COMPLETED_DRAG_CLEANUP_DELAY
+    };
+    let _ = std::thread::Builder::new()
+        .name("aexus-drag-cleanup".into())
+        .spawn(move || {
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            let _ = remove_stage_session_dir(&session_dir, &root);
+        });
 }
 
 fn cleanup_stale_drag_stages(root: &Path) {
@@ -163,7 +224,7 @@ pub(crate) fn prepare_drag_files(
             .unwrap_or_else(|| default_extension(doc.format));
         let clean_name = sanitize_drag_filename(&doc.title, ext);
         let dest = unique_filename(&session_dir, &clean_name, &mut used_names);
-        std::fs::copy(&source, &dest)
+        stage_drag_file(&source, &dest)
             .with_context(|| format!("无法准备拖出文件：{}", doc.title))?;
         let canonical = aexus_core::portable_path::canonicalize_portable(&dest).unwrap_or(dest);
         staged.push(canonical);
@@ -202,6 +263,11 @@ pub async fn start_native_file_drag<R: Runtime>(
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
 
+    let session_dir = staged_paths
+        .first()
+        .and_then(|p| p.parent())
+        .map(Path::to_path_buf);
+
     if mode.headless {
         let _ = window.emit(
             "aexus://native-drag-end",
@@ -209,6 +275,9 @@ pub async fn start_native_file_drag<R: Runtime>(
                 operation: "headless".into(),
             },
         );
+        if let Some(dir) = session_dir {
+            schedule_stage_cleanup(dir, "headless");
+        }
         return Ok(NativeDragOutcome {
             started: true,
             staged_paths: staged_strings,
@@ -218,7 +287,12 @@ pub async fn start_native_file_drag<R: Runtime>(
 
     #[cfg(target_os = "macos")]
     {
-        macos::start_drag(&window, &staged_paths).map_err(|e| format!("{e:#}"))?;
+        if let Err(err) = macos::start_drag(&window, &staged_paths) {
+            if let Some(dir) = session_dir {
+                schedule_stage_cleanup(dir, "none");
+            }
+            return Err(format!("{err:#}"));
+        }
         Ok(NativeDragOutcome {
             started: true,
             staged_paths: staged_strings,
@@ -228,7 +302,12 @@ pub async fn start_native_file_drag<R: Runtime>(
 
     #[cfg(target_os = "windows")]
     {
-        windows::start_drag(&window, &staged_paths).map_err(|e| format!("{e:#}"))?;
+        if let Err(err) = windows::start_drag(&window, &staged_paths) {
+            if let Some(dir) = session_dir {
+                schedule_stage_cleanup(dir, "none");
+            }
+            return Err(format!("{err:#}"));
+        }
         Ok(NativeDragOutcome {
             started: true,
             staged_paths: staged_strings,
@@ -238,6 +317,9 @@ pub async fn start_native_file_drag<R: Runtime>(
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        if let Some(dir) = session_dir {
+            schedule_stage_cleanup(dir, "none");
+        }
         let _ = (window, staged_paths);
         Err("当前平台暂不支持系统级文件拖出".into())
     }
@@ -299,5 +381,13 @@ mod tests {
         assert_eq!(names, vec!["认知重构指南.pdf", "认知重构指南 (2).pdf"]);
         assert_eq!(std::fs::read(&staged[0]).unwrap(), b"%PDF-1.4\none");
         assert_eq!(std::fs::read(&staged[1]).unwrap(), b"%PDF-1.4\ntwo");
+
+        let session_dir = staged[0].parent().unwrap();
+        assert!(remove_stage_session_dir(session_dir, &stage_root));
+        assert!(!session_dir.exists());
+        let unrelated = temp.path().join("keep-me");
+        std::fs::create_dir_all(&unrelated).unwrap();
+        assert!(!remove_stage_session_dir(&unrelated, &stage_root));
+        assert!(unrelated.exists());
     }
 }

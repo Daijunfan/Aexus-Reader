@@ -5,7 +5,7 @@ mod worker;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 pub use layout::sort_and_join_ocr_lines;
 pub use preprocess::{
@@ -144,49 +144,93 @@ pub fn run_offline_ocr_with_options(
     session.recognize(image_path)
 }
 
+pub fn is_fatal_ocr_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("does not support")
+        || lower.contains("no ocr language is installed")
+        || lower.contains("windows ocr language")
+        || lower.contains("windows could not initialize ocr language")
+        || lower.contains("invalid ocr language tag")
+        || lower.contains("offline ocr requires")
+        || lower.contains("start apple vision worker")
+        || lower.contains("start windows ocr worker")
+        || lower.contains("vision language discovery failed")
+}
+
 pub fn list_supported_ocr_languages() -> Vec<OcrLanguageOption> {
-    static CACHE: OnceLock<Vec<OcrLanguageOption>> = OnceLock::new();
-    CACHE
-        .get_or_init(|| {
-            let platform_tags = worker::discover_platform_languages();
-            build_language_catalog(&platform_tags)
-        })
-        .clone()
+    static CACHE: Mutex<Option<Vec<OcrLanguageOption>>> = Mutex::new(None);
+    if let Some(cached) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return cached.clone();
+    }
+    let platform_tags = worker::discover_platform_languages();
+    let catalog = build_language_catalog(&platform_tags);
+    if !platform_tags.is_empty() {
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(catalog.clone());
+    }
+    catalog
+}
+
+fn platform_matches_tag(platform_tags: &[String], requested: &str) -> bool {
+    let key = requested.trim().to_ascii_lowercase();
+    if key.is_empty() || key == "auto" {
+        return true;
+    }
+    let matches_alias = |tag_lower: &str, needle: &str| {
+        if tag_lower == needle || tag_lower.starts_with(&format!("{needle}-")) {
+            return true;
+        }
+        match needle {
+            "zh-hans" => {
+                tag_lower.starts_with("zh-hans")
+                    || tag_lower == "zh-cn"
+                    || tag_lower == "zh-sg"
+            }
+            "zh-hant" => {
+                tag_lower.starts_with("zh-hant")
+                    || tag_lower == "zh-tw"
+                    || tag_lower == "zh-hk"
+                    || tag_lower == "zh-mo"
+            }
+            _ => false,
+        }
+    };
+    platform_tags
+        .iter()
+        .any(|tag| matches_alias(&tag.to_ascii_lowercase(), &key))
+}
+
+fn preset_supported(preset_tag: &str, platform_tags: &[String]) -> bool {
+    preset_tag
+        .split(['+', ','])
+        .all(|part| platform_matches_tag(platform_tags, part))
 }
 
 fn build_language_catalog(platform_tags: &[String]) -> Vec<OcrLanguageOption> {
-    let mut catalog = vec![
-        OcrLanguageOption {
-            tag: "auto".into(),
-            name_zh: "自动".into(),
-            name_en: "Auto".into(),
-        },
-        OcrLanguageOption {
-            tag: "zh-Hans+en".into(),
-            name_zh: "中英".into(),
-            name_en: "ZH + EN".into(),
-        },
-        OcrLanguageOption {
-            tag: "zh-Hant+en".into(),
-            name_zh: "繁英".into(),
-            name_en: "ZH-Hant + EN".into(),
-        },
-        OcrLanguageOption {
-            tag: "en".into(),
-            name_zh: "English".into(),
-            name_en: "English".into(),
-        },
-        OcrLanguageOption {
-            tag: "ja".into(),
-            name_zh: "日本語".into(),
-            name_en: "Japanese".into(),
-        },
-        OcrLanguageOption {
-            tag: "ko".into(),
-            name_zh: "한국어".into(),
-            name_en: "Korean".into(),
-        },
+    build_language_catalog_for(platform_tags, cfg!(target_os = "windows"))
+}
+
+fn build_language_catalog_for(platform_tags: &[String], filter_core: bool) -> Vec<OcrLanguageOption> {
+    let mut catalog = vec![OcrLanguageOption {
+        tag: "auto".into(),
+        name_zh: "自动".into(),
+        name_en: "Auto".into(),
+    }];
+    let core_presets: &[(&str, &str, &str)] = &[
+        ("zh-Hans+en", "中英", "ZH + EN"),
+        ("zh-Hant+en", "繁英", "ZH-Hant + EN"),
+        ("en", "English", "English"),
+        ("ja", "日本語", "Japanese"),
+        ("ko", "한국어", "Korean"),
     ];
+    for &(tag, zh, en) in core_presets {
+        if !filter_core || platform_tags.is_empty() || preset_supported(tag, platform_tags) {
+            catalog.push(OcrLanguageOption {
+                tag: tag.into(),
+                name_zh: zh.into(),
+                name_en: en.into(),
+            });
+        }
+    }
     let extras: &[(&str, &str, &str)] = &[
         ("fr", "法语", "French"),
         ("de", "德语", "German"),
@@ -196,11 +240,7 @@ fn build_language_catalog(platform_tags: &[String]) -> Vec<OcrLanguageOption> {
         ("ru", "俄语", "Russian"),
     ];
     for &(prefix, zh, en) in extras {
-        let supported = platform_tags.iter().any(|tag| {
-            let lower = tag.to_ascii_lowercase();
-            lower == prefix || lower.starts_with(&format!("{prefix}-"))
-        });
-        if supported {
+        if platform_matches_tag(platform_tags, prefix) {
             catalog.push(OcrLanguageOption {
                 tag: prefix.into(),
                 name_zh: zh.into(),
@@ -233,11 +273,35 @@ mod tests {
 
     #[test]
     fn language_catalog_includes_core_presets_and_platform_extras() {
-        let catalog = build_language_catalog(&["en-US".into(), "fr-FR".into(), "de-DE".into()]);
+        let catalog = build_language_catalog_for(&["en-US".into(), "fr-FR".into(), "de-DE".into()], false);
         assert_eq!(catalog[0].tag, "auto");
         assert_eq!(catalog[1].tag, "zh-Hans+en");
         assert!(catalog.iter().any(|item| item.tag == "fr"));
         assert!(catalog.iter().any(|item| item.tag == "de"));
         assert!(!catalog.iter().any(|item| item.tag == "ru"));
+    }
+
+    #[test]
+    fn windows_language_catalog_filters_uninstalled_core_presets() {
+        let installed = vec!["en-US".into(), "zh-CN".into(), "fr-FR".into()];
+        let filtered = build_language_catalog_for(&installed, true);
+        let tags: Vec<&str> = filtered.iter().map(|o| o.tag.as_str()).collect();
+        assert_eq!(tags, vec!["auto", "zh-Hans+en", "en", "fr"]);
+        assert!(!tags.contains(&"ja"));
+        assert!(!tags.contains(&"ko"));
+        assert!(!tags.contains(&"zh-Hant+en"));
+
+        // Empty discovery falls back to advertising core presets rather than hiding all choices.
+        let empty = build_language_catalog_for(&[], true);
+        assert!(empty.iter().any(|o| o.tag == "zh-Hans+en"));
+    }
+
+    #[test]
+    fn fatal_ocr_error_classifier_distinguishes_config_vs_page_errors() {
+        assert!(is_fatal_ocr_error("Windows OCR language ja is unavailable. Installed: en-US"));
+        assert!(is_fatal_ocr_error("Apple Vision does not support xx. Available: en-US"));
+        assert!(is_fatal_ocr_error("invalid OCR language tag: bad!tag"));
+        assert!(!is_fatal_ocr_error("OCR returned no text"));
+        assert!(!is_fatal_ocr_error("pdfium render error: corrupted page"));
     }
 }

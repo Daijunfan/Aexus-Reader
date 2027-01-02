@@ -171,7 +171,7 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
         void requestText(source,()=>api.getPdfTextSpans(sourceId,sourcePage)).then(spans=>{
           if(current)setText({source,spans,error:""});
         },reason=>{
-          if(current){setText({source,spans:emptySpans,error:String(reason)});handlers.current.onError(reason);}
+          if(current)setText({source,spans:emptySpans,error:String(reason)});
         });
         void requestLinks(source,()=>api.getPdfPageLinks(sourceId,sourcePage)).then(items=>{
           if(current)setLinksState({source,items});

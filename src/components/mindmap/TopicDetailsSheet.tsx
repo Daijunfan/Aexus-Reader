@@ -8,6 +8,7 @@ import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import { AxSelect, type AxSelectOption } from "../common/AxSelect";
+import { AxDateInput } from "../common/AxDateInput";
 import type { TaskInfo, Topic, Workbook } from "../../types/aexus";
 import { entries } from "./workbookEditing";
 import { canonical, decodeFile, Glyph, imageURL, markerGroups, markerLabel, NotesPreview, toggleMarker } from "./TopicDetailPanel";
@@ -403,8 +404,8 @@ function DetailsSession(props: TopicDetailsSheetProps) {
             {(["start", "due"] as const).map(field => <div className="tds-date-row" key={field}>
               <label className="tds-toggle"><input type="checkbox" checked={!!task[field]} onChange={event => { const value = event.currentTarget.checked ? localDate() : null; updateTask(field === "start" ? { start: value } : { due: value }); }}/>
                 {field === "start" ? t("开始日期", "Start date") : t("截止日期", "Due date")}</label>
-              {task[field] ? <input type="date" aria-label={field === "start" ? t("开始日期", "Start date") : t("截止日期", "Due date")}
-                value={task[field]?.slice(0, 10) ?? ""} onChange={event => { const value = event.currentTarget.value || null; updateTask(field === "start" ? { start: value } : { due: value }); }}/>
+              {task[field] ? <AxDateInput aria-label={field === "start" ? t("开始日期", "Start date") : t("截止日期", "Due date")}
+                value={task[field]?.slice(0, 10) ?? ""} onChange={v => { const value = v || null; updateTask(field === "start" ? { start: value } : { due: value }); }}/>
                 : <small>{t("未设置", "Not set")}</small>}</div>)}
             {invalidDates && <small className="tds-warning">{t("截止日期不能早于开始日期。", "The due date must not precede the start date.")}</small>}
           </div></> : <div className="tds-card tds-empty"><span className="tds-empty-icon"><CalendarDays size={18}/></span>

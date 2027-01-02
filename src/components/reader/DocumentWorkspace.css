@@ -109,7 +109,7 @@
 .doc-browser-folder .ax-select { flex:1; min-width:0; }
 .doc-browser-list { min-height:0; overflow:auto; flex:1; }
 .doc-browser-list > button:hover, .doc-attach-results > button:hover { background:var(--hover-fill); }
-.doc-browser-list .doc-cover-icon { width:24px; height:32px; }
+.doc-browser-list .doc-cover-icon { width:24px; height:32px; border:1px solid var(--card-border); border-radius:3px; background:var(--subtle-surface); box-sizing:border-box; }
 .doc-browser footer { padding:8px; border-top:.5px solid var(--divider); }
 .doc-browser footer button { display:flex; gap:5px; align-items:center; }
 /* The compact open-document sheet keeps folder browsing in the library sidebar. */
@@ -123,14 +123,17 @@
 .doc-picker .doc-browser-list > button+button { margin-top:2px; }
 .doc-picker .doc-browser-list > button.selected:not(:hover) { background:transparent; }
 .doc-picker .doc-browser-list strong { font-weight:400; }
-.doc-picker .doc-browser-list .doc-cover-icon { width:16px; height:16px; }
+.doc-picker .doc-browser-list .doc-cover-icon { width:16px; height:20px; border:1px solid var(--card-border); border-radius:2px; background:var(--subtle-surface); box-sizing:border-box; }
 .doc-picker footer { margin-top:10px; padding:10px 0 0; }
 .doc-picker footer button { width:100%; height:30px; padding:0 8px; gap:7px; border:0; background:transparent; color:var(--accent); font-weight:500; }
 .doc-picker footer button:hover { background:var(--hover-fill); }
-.doc-ws-open-tabs { position:relative; width:30px; height:28px; flex:none; color:var(--secondary-text); display:grid; place-items:center; border-radius:5px; }
+.doc-ws-open-tabs { position:relative; z-index:2; width:30px; height:28px; flex:none; color:var(--secondary-text); display:grid; place-items:center; border-radius:5px; }
+.doc-ws-open-tabs > svg { position:relative; z-index:1; pointer-events:none; }
 .doc-ws-open-tabs:hover { color:var(--primary-text); background:var(--hover-fill); }
 .doc-ws-open-tabs .doc-ws-open-tabs-select { position:absolute; inset:0; width:100%; height:100%; }
-.doc-ws-open-tabs .doc-ws-open-tabs-select > button.ax-select-trigger { width:100%; height:100%; padding:0; opacity:0; border:0; background:transparent; }
+.doc-ws-open-tabs .doc-ws-open-tabs-select > button.ax-select-trigger { width:100%; height:100%; padding:0; opacity:1; border:0; background:transparent; color:transparent; justify-content:center; gap:0; }
+.doc-ws-open-tabs .doc-ws-open-tabs-select > button.ax-select-trigger > .ax-select-label,
+.doc-ws-open-tabs .doc-ws-open-tabs-select > button.ax-select-trigger > .ax-select-chevron { display:none; }
 .doc-ws-open-tabs:focus-within { outline:2px solid var(--accent); border-radius:4px; }
 .doc-missing { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; font-size:13px; text-align:center; }
 .doc-ws[data-fullscreen-autohide=true] { position:relative; }

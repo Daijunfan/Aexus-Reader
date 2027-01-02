@@ -28,22 +28,31 @@ pub async fn set_setting<R: tauri::Runtime>(
     let rebuild = changes_language && !app.try_state::<crate::presentation::HostWindowMode>()
         .is_some_and(|mode| mode.headless);
     let app_for_theme = app.clone();
-    let result = db_work(state, move |db| {
-        if !rebuild {
-            return PreferenceCatalog::set(db, &key, &validated).map_err(map_err);
-        }
-        // Never hold a DB transaction while waiting for a platform menu.
-        let previous = PreferenceCatalog::get(db, "language").map_err(map_err)?
-            .unwrap_or_else(|| "zh-CN".into());
-        let saved = crate::install_native_menu(&app, &validated).map_err(map_err)
-            .and_then(|()| PreferenceCatalog::set(db, &key, &validated).map_err(map_err));
+    let result = if !rebuild {
+        db_work(state, move |db| {
+            PreferenceCatalog::set(db, &key, &validated).map_err(map_err)
+        })
+        .await
+    } else {
+        // Never hold a DB connection or blocking DB worker while waiting for the platform UI thread.
+        let db_for_prev = state.db.clone();
+        let previous = super::blocking(move || {
+            PreferenceCatalog::get(&db_for_prev, "language").map_err(map_err)
+        })
+        .await?
+        .unwrap_or_else(|| "zh-CN".into());
+        crate::install_native_menu(&app, &validated).map_err(map_err)?;
+        let saved = db_work(state, move |db| {
+            PreferenceCatalog::set(db, &key, &validated).map_err(map_err)
+        })
+        .await;
         if let Err(reason) = &saved {
             if let Err(restore) = crate::install_native_menu(&app, &previous) {
                 return Err(format!("{reason} (menu restore failed: {restore})"));
             }
         }
         saved
-    }).await;
+    };
     if changes_theme {
         if let Ok(saved_theme) = &result {
             if let (Some(preset), Some(window)) = (

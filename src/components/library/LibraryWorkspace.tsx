@@ -21,7 +21,7 @@ import type { PackageOwner } from "./LibraryPackageExport";
 import { ActionMenu, type LibraryAction } from "./LibraryControls";
 import { LibraryFilterPopover, type FilterGroup } from "./LibraryFilterPopover";
 import { LibrarySidebar, categoryDescendants, libraryCategories, type LibSection } from "./LibrarySidebar";
-import { ShelfItem, DocumentShelfItem, FolderCover, formatName, invalidateDocumentCovers } from "./ShelfItem";
+import { ShelfItem, DocumentShelfItem, FolderCover, documentFormatBadge, formatName, invalidateDocumentCovers } from "./ShelfItem";
 import { DeckCover, StudyShelfItem, StudyPreviewBatch } from "./ShelfPreviews";
 import { LibrarySheet, trashSelection, type Entry, type SheetRequest } from "./LibrarySheet";
 import { moveEntriesToTrash } from "./libraryTrashAction";
@@ -76,12 +76,14 @@ function matchesContext(request: PresentationRequest, sheet: SheetRequest | null
 type Format = "all" | DocumentFormat;
 type Scope = "all" | "pinned" | "recent" | "uncategorized";
 type ReadStatus = "all" | "unread" | "reading" | "completed" | "linked" | "bookmarked";
+type LibrarySort = "recent" | "created" | "name" | "updated" | "progress" | "size" | "pages";
+const LIBRARY_SORTS: readonly LibrarySort[] = ["recent", "created", "name", "updated", "progress", "size", "pages"];
 
 export function LibraryWorkspace() {
   const t = useText();
-  const { route, documents, folders, studySets, stats, platform, activeFolderId, activeTag, backupNeedsReload } =
-    useAexusFields("route","documents","folders","studySets","stats","platform","activeFolderId","activeTag","backupNeedsReload");
-  const { setRoute, setActiveFolderId, setActiveTag, setShowShortcuts, setShowOmniSearch, refreshLibrary, showToast } = useAexusStore.getState();
+  const { route, documents, folders, studySets, stats, platform, activeFolderId, activeTag, backupNeedsReload, settings } =
+    useAexusFields("route","documents","folders","studySets","stats","platform","activeFolderId","activeTag","backupNeedsReload","settings");
+  const { setRoute, setActiveFolderId, setActiveTag, setShowShortcuts, setShowOmniSearch, refreshLibrary, showToast, setSetting } = useAexusStore.getState();
   const section = route.kind === "library" ? route.section : "documents";
   const trash = section==="trash";
   const utility = section==="versions" || section==="backup";
@@ -90,7 +92,8 @@ export function LibraryWorkspace() {
   const [snapshotRequest,setSnapshotRequest] = useState("");
   const libraryRoot = useRef<HTMLDivElement>(null);
   const [sidebar,setSidebar] = useState(true);
-  const [showTags,setShowTags] = useState(true);
+  const showTags = settings["library.show-tags"] !== "false";
+  const setShowTags = (next: boolean) => { void setSetting("library.show-tags", String(next)); };
   const [menu,setMenu] = useState<MenuState | null>(null);
   const menuNonce = useRef(0);
   const closeMenu = useCallback(() => setMenu(null),[]);
@@ -107,8 +110,11 @@ export function LibraryWorkspace() {
   const [format,setFormat] = useState<Format>("all");
   const [scope,setScope] = useState<Scope>("all");
   const [readStatus,setReadStatus] = useState<ReadStatus>("all");
-  const [sort,setSort] = useState<"recent"|"created"|"name"|"updated"|"progress"|"size"|"pages">("recent");
-  const [ascending,setAscending] = useState(false);
+  const rawSort = settings["library.sort"];
+  const sort: LibrarySort = LIBRARY_SORTS.includes(rawSort as LibrarySort) ? (rawSort as LibrarySort) : "recent";
+  const setSort = (next: LibrarySort) => { void setSetting("library.sort", next); };
+  const ascending = settings["library.sort-asc"] === "true";
+  const setAscending = (next: boolean) => { void setSetting("library.sort-asc", String(next)); };
   const view = useAexusStore(s => s.libraryView);
   const setView = (libraryView: typeof view) => useAexusStore.setState({libraryView});
   const [select,setSelect] = useState(false);
@@ -247,8 +253,9 @@ export function LibraryWorkspace() {
         seen.add(id);counts.set(id,(counts.get(id) ?? 0)+count);
       }
     }
+    for(const f of folders) if(f.parentID) counts.set(f.parentID,(counts.get(f.parentID) ?? 0)+1);
     return counts;
-  },[shelfTable,subfolders,foldersById,activeStudies,activeDocs,section]);
+  },[shelfTable,subfolders,folders,foldersById,activeStudies,activeDocs,section]);
   const linkedByStudy=useMemo(()=>{
     const result=new Map<string,AexusDocument[]>();
     if(trash || section==="studySets" || section==="review") for(const study of filteredStudies)
@@ -329,7 +336,7 @@ export function LibraryWorkspace() {
     let current=true;
     void api.listLibraryReviewSummaries(Date.now()).then(list=>{if(current)setReviewSummaries(list);}).catch(e=>{if(current){setReviewSummaries([]);setError(String(e));}});
     return ()=>{current=false;};
-  },[section,reviewReload]);
+  },[section,reviewReload,stats]);
   useEffect(() => {
     if (section !== "review") return;
     let timer = 0;
@@ -665,7 +672,7 @@ export function LibraryWorkspace() {
       action(t("新建文件夹…","New folder…"),()=>confirmLeaveBackup(()=>setSheet({type:"folder",parent:activeFolderId}))),
       {...action(t("最近打开的文档","Recently opened documents"),()=>{navigate("documents",null,undefined,"recent");}),separatorBefore:true},
       action(t("新建标签…","New tag…"),()=>{setShowTags(true);setSheet({type:"newTag",parentName:null});}),
-      {...action(t("显示标签栏","Show tags"),()=>setShowTags(visible=>!visible)),checked:showTags,toggle:true},
+      {...action(t("显示标签栏","Show tags"),()=>setShowTags(!showTags)),checked:showTags,toggle:true},
       action(sections.trash,()=>navigate("trash")),
       {title:t("界面主题","Interface theme"),children:themeItems(),separatorBefore:true},
       action(t("设置…","Settings…"),()=>setAppearance(true),"reader.library.themeButton"),
@@ -713,17 +720,11 @@ export function LibraryWorkspace() {
         : study ? {kind:"study" as const,id:study.id,title:study.title} : null;
       if (doc) actions.push(action(t("从文档新建学习集…","Create study set from document…"), () => newStudy([doc.id])));
       if (doc && doc.format !== "media" && doc.format !== "image") {
-        actions.push(action(t("从目录一键生成学习集脑图…", "Generate study mind map from contents…"), () => {
-          void (async () => {
-            try {
-              const created = await api.createStudySet(doc.title, [doc.id], doc.folderID ?? null);
-              await refreshLibrary();
-              setRoute({ kind: "study", studySetId: created.id, initialDocId: doc.id, openTocImport: true });
-            } catch (err) {
-              showToast(String(err));
-            }
-          })();
-        }));
+        actions.push(action(t("从目录一键生成学习集脑图…", "Generate study mind map from contents…"), () => void perform(async () => {
+          const created = await api.createStudySet(doc.title, [doc.id], doc.folderID ?? null);
+          await refreshLibrary();
+          setRoute({ kind: "study", studySetId: created.id, initialDocId: doc.id, openTocImport: true });
+        })));
       }
       if (study) actions.push(action(t("关联文档…","Attach documents…"), () => setSheet({type:"attach",entry})));
       if (owner) actions.push(action(t("导出…","Export…"), () => {
@@ -915,7 +916,7 @@ export function LibraryWorkspace() {
   }
   function documentCard(d:AexusDocument){
     const entry:Entry={kind:"document",id:d.id};
-    const badge=d.format==="image"?"IMG":d.format==="media"?t("媒体","Media"):formatName[d.format];
+    const badge=documentFormatBadge(d,t("媒体","Media"));
     const cardCount=stats?.documentCardCounts?.[d.id];
     const pages=Math.max(1,d.pageCount)+(d.format==="epub"?t(" 章"," chapters"):t(" 页"," pages"))+
       (cardCount!==undefined && cardCount>0 ? t(` · ${cardCount} 卡`,` · ${cardCount} cards`) : "");
@@ -1352,7 +1353,7 @@ export function LibraryWorkspace() {
     <Suspense fallback={null}>{packageOwner && <LibraryPackageExport owner={packageOwner} onClose={() => setPackageOwner(null)}/>}
     {pdfOwner && <DocumentPdfExport title={pdfOwner.title} documentId={pdfOwner.kind === "document" ? pdfOwner.id : undefined}
       studySetId={pdfOwner.kind === "study" ? pdfOwner.id : undefined} onClose={() => setPdfOwner(null)}/>}</Suspense>
-    {appearance && <ThemePopover anchor="left" libraryOptions={{showTags, onToggleTags:()=>setShowTags(v=>!v), onOpenBackup:()=>{setAppearance(false);navigate("backup");}}} onClose={()=>setAppearance(false)}/>}
+    {appearance && <ThemePopover anchor="left" libraryOptions={{showTags, onToggleTags:()=>setShowTags(!showTags), onOpenBackup:()=>{setAppearance(false);navigate("backup");}}} onClose={()=>setAppearance(false)}/>}
     {dragging && <div className="al-drop" role="status">{t("松开以导入文档","Drop to import documents")}</div>}
   </div>;
 }

@@ -91,7 +91,7 @@ export interface GraphSurfaceProps {
   /** Direct excerpt matches. The displayed filterIds also include ancestors and branch focus. */
   excerptMatches?:ReadonlySet<string>|null;
   onClearFilter?:()=>void;
-  inspectorInset?:number;
+  inspectorInset?:number; codeSplit?:boolean;
   lang?:"zh"|"en";
   showGrid?:boolean;
   zen?:boolean;
@@ -245,11 +245,11 @@ export function GraphSurface(props:GraphSurfaceProps) {
   useLayoutEffect(()=>{if(gesture?.mode==="callout"&&!calloutDrag.preview)updateDrag(null);},[gesture?.mode,calloutDrag.preview]);
   useLayoutEffect(()=>{rendered.current={sheet,topics:modelTopics,selection:[...selected]};},[sheet,modelTopics,selected]);
   useLayoutEffect(()=>{props.onAnnotationSelectionChange?.(annotations.selected);},[annotations.selected,props.onAnnotationSelectionChange]);
-  const usable=Math.max(1,size.width-Math.min(inspectorInset,Math.max(0,size.width-120)));
+  const usable=Math.max(1,size.width-Math.min(inspectorInset,Math.max(0,size.width-160)));
   const zh=props.lang ? props.lang==="zh" : !document.documentElement.lang.toLowerCase().startsWith("en");
   const tr=(cn:string,en:string)=>zh?cn:en;
   const changeCamera=useCallback((next:Camera,animate:boolean|number=false)=>{animateTo.current=animate?{camera:next,duration:typeof animate==="number"?animate:.26}:null;camera.current=next;setView(next);},[]);
-  const manual=useRef(false);
+  const manual=useRef(false), wasCodeSplit=useRef(Boolean(props.codeSplit));
   const frame=useRef({key:"",width:0,height:0});
   const zoomTo=useCallback((level:number,anchor:Point,animate=true)=>{
     const c=lastPaint.current?.view??camera.current,wp=world(anchor,c),scale=clampZoom(level);
@@ -265,7 +265,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
     const dst=direction>0?(stops.find(n=>n>scale+.000001)??MAX_ZOOM):([...stops].reverse().find(n=>n<scale-.000001)??MIN_ZOOM);
     zoomTo(dst,commandAnchor());
   };
-  const fit=()=>{if(bounds){manual.current=false;changeCamera(fitCamera(bounds,usable,size.height,undefined),true);}};
+  const fit=()=>{if(bounds){manual.current=false;changeCamera(fitCamera(bounds,usable,size.height,undefined,inspectorInset>0&&!props.codeSplit?0.45:0),true);}};
   function centerOn(node:LayoutNode|undefined){
     if(!node){fit();return;}
     const topInset = Math.min(36, Math.max(12, size.height * 0.05));
@@ -329,14 +329,15 @@ export function GraphSurface(props:GraphSurfaceProps) {
     if(!layout||!bounds||!size.width||!size.height)return;
     const key=sheet.id+"/"+sheet.skeleton,old=frame.current;
     const changedSheet=key!==old.key,changedSize=old.width!==usable||old.height!==size.height;
+    const enteredCodeSplit=Boolean(props.codeSplit)&&!wasCodeSplit.current; wasCodeSplit.current=Boolean(props.codeSplit);
     if(changedSheet){manual.current=false;updateDrag(null);pointers.current.clear();pinch.current=null;setMenu(null);setDetail(null);editing.current=null;setEdit(null);setExtra([]);}
-    // A skeleton change alone does not request another fit for the same excerpt results.
-    if((changedSize||(changedSheet&&!excerptView.current))&&!excerptView.current?.pending){
-      if(!manual.current){const anchor=index.byId.get(selectedTopicId??sheet.root.id)??nodes[0];changeCamera(fitCamera(bounds,usable,size.height,anchor));}
+    if(enteredCodeSplit)manual.current=false;
+    if((enteredCodeSplit||changedSize||(changedSheet&&!excerptView.current))&&!excerptView.current?.pending){
+      if(!manual.current){const anchor=props.codeSplit?undefined:(index.byId.get(selectedTopicId??sheet.root.id)??nodes[0]);changeCamera(fitCamera(bounds,usable,size.height,anchor,inspectorInset>0&&!props.codeSplit?0.45:0));}
       else {const c=camera.current;changeCamera({...c,x:c.x+(usable-old.width)/2,y:c.y+(size.height-old.height)/2});}
     }
     frame.current={key,width:usable,height:size.height};
-  },[layout,bounds,usable,size,sheet.id,sheet.skeleton,sheet.root.id,index,selectedTopicId,nodes,changeCamera]);
+  },[layout,bounds,usable,size,sheet.id,sheet.skeleton,sheet.root.id,index,selectedTopicId,nodes,changeCamera,props.codeSplit,inspectorInset]);
   const cameraApiRef = useRef<GraphCameraHandle | null>(null);
   cameraApiRef.current = (!layout || !bounds || size.width <= 0 || size.height <= 0) ? null : ((): GraphCameraHandle => {
     function matchingPaint() {
@@ -767,10 +768,10 @@ export function GraphSurface(props:GraphSurfaceProps) {
 
       const specs: NativeMenuSpec[] = [];
       const handlers = new Map<string, () => void>();
-      const pushItem = (id: string, label: string, fn?: () => void, accelerator?: string, enabled?: boolean) => {
+      const pushItem = (id: string, label: string, fn?: () => void, accelerator?: string, enabled?: boolean, destructive?: boolean) => {
         const isEnabled = enabled ?? Boolean(fn);
         if (isEnabled && fn) handlers.set(id, fn);
-        specs.push({ kind: "item", id, label, enabled: isEnabled, accelerator });
+        specs.push({ kind: "item", id, label, enabled: isEnabled, accelerator, destructive });
       };
 
       if (annotation) {
@@ -798,6 +799,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
               : annotation.kind === "callout" ? tr("删除标注", "Delete Callout")
               : tr("删除联系", "Delete Relationship"),
             () => { annotations.remove(annotation); },
+            undefined, undefined, true,
           );
         }
       } else if (node) {
@@ -1435,7 +1437,7 @@ export function GraphSurface(props:GraphSurfaceProps) {
       <ul>{legendMarkers.map(id => <li key={id}><LegendGlyph id={id}/><span>{id.replace(/^priority-/, tr("优先级 ","Priority ")).replace(/^task-/, tr("进度 · ","Task · ")).replace(/^flag-/, tr("旗帜 · ","Flag · ")).replace(/^star-?/, tr("星标 ","Star ")).replace(/^smiley-/, tr("表情 · ","Face · ")).replace(/^symbol-/, tr("符号 · ","Symbol · ")).replace(/^arrow-/, tr("箭头 · ","Arrow · "))}</span></li>)}</ul>
     </aside>}
     {layout&&<GraphCanvasControls scale={view.scale} usableWidth={usable} height={size.height}
-      right={size.width-usable+(inspectorInset>0?10:12)} edgeInset={inspectorInset>0?10:12}
+      right={inspectorInset>0?Math.max(size.width-usable,inspectorInset)+10:12} edgeInset={inspectorInset>0?10:12}
       minimap={mini} focused={!!props.focused} hasSelection={!!selectedNode} zoomOpen={zoomMenu} text={tr}
       onToggleFocus={props.onToggleFocus} onToggleMinimap={()=>setMini(value=>!value)} onZoomOpen={setZoomMenu}
       onStep={step} onZoom={(scale,animate)=>zoomTo(scale,commandAnchor(),animate)} onFit={fit}

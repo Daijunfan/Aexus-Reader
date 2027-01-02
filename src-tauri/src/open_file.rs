@@ -49,7 +49,26 @@ pub fn is_supported_open_file(path: &Path) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "pdf" | "epub" | "md" | "markdown" | "txt" | "png" | "jpg" | "jpeg" | "webp" | "mp3" | "mp4" | "m4a" | "wav" | "mov" | "webm"
+        "pdf"
+            | "epub"
+            | "md"
+            | "markdown"
+            | "txt"
+            | "docx"
+            | "pptx"
+            | "xmind"
+            | "opkg"
+            | "marginpkg"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "mp3"
+            | "mp4"
+            | "m4a"
+            | "wav"
+            | "mov"
+            | "webm"
     )
 }
 
@@ -84,6 +103,7 @@ fn find_or_import_external_document(db: &AexusDatabase, path: &Path) -> anyhow::
     }
 
     // Reuse an existing non-trashed library document if this exact source file was already imported.
+    let canonical_name = canonical.file_name();
     let existing = db.list_documents(false)?;
     for doc in existing {
         let matched = [doc.original_file_path.as_deref(), Some(doc.file_path.as_str())]
@@ -91,9 +111,16 @@ fn find_or_import_external_document(db: &AexusDatabase, path: &Path) -> anyhow::
             .flatten()
             .filter(|candidate| !candidate.is_empty())
             .any(|candidate| {
-                canonicalize_portable(Path::new(candidate))
-                    .map(|existing_canonical| existing_canonical == canonical)
-                    .unwrap_or(false)
+                let candidate_path = Path::new(candidate);
+                if candidate_path == canonical {
+                    return true;
+                }
+                if canonical_name.is_some() && candidate_path.file_name() == canonical_name {
+                    return canonicalize_portable(candidate_path)
+                        .map(|existing_canonical| existing_canonical == canonical)
+                        .unwrap_or(false);
+                }
+                false
             });
         if matched {
             return Ok(doc);
@@ -131,6 +158,11 @@ mod tests {
         assert!(is_supported_open_file(Path::new("/tmp/notes.md")));
         assert!(is_supported_open_file(Path::new("/tmp/readme.txt")));
         assert!(is_supported_open_file(Path::new("/tmp/README.TXT")));
+        assert!(is_supported_open_file(Path::new("/tmp/map.xmind")));
+        assert!(is_supported_open_file(Path::new("/tmp/deck.opkg")));
+        assert!(is_supported_open_file(Path::new("/tmp/archive.marginpkg")));
+        assert!(is_supported_open_file(Path::new("/tmp/report.docx")));
+        assert!(is_supported_open_file(Path::new("/tmp/slides.pptx")));
         assert!(!is_supported_open_file(Path::new("/tmp/archive.zip")));
         assert!(!is_supported_open_file(Path::new(
             "/tmp/aexus-reader-drag/session/book.pdf"

@@ -193,16 +193,29 @@ export function useTopEdgeAutoHide({
       }
     };
 
-    const onFocusOut = () => {
-      if (visibleRef.current && lastClientY.current > holdZonePx) {
-        scheduleHide();
-      }
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+      if (next && host.current && next.closest(".doc-ws-title, .study-toolbar, .ar-reader-header, .doc-ws-tools, .study-docbar")) return;
+      queueMicrotask(() => {
+        if (visibleRef.current && lastClientY.current > holdZonePx) {
+          scheduleHide();
+        }
+      });
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && visibleRef.current && !shouldHold()) {
-        clearTimer();
-        setVisible(false);
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape" && visibleRef.current) {
+        if (!shouldHold()) {
+          clearTimer();
+          setVisible(false);
+        } else {
+          queueMicrotask(() => {
+            if (visibleRef.current && lastClientY.current > holdZonePx && !shouldHold()) {
+              scheduleHide();
+            }
+          });
+        }
       }
     };
 

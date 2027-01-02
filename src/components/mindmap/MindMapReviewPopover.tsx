@@ -10,6 +10,7 @@ import type {
   MindMapReviewRemoveResult,
 } from "../../types/reviewSync";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { listFocusableElements, trapTabFocus } from "../common/focusTrap";
 import { entries } from "./workbookEditing";
 import "./MindMapReviewPopover.css";
 
@@ -191,7 +192,10 @@ export function MindMapReviewPopover({
 
   useLayoutEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    dialogRef.current?.focus({ preventScroll: true });
+    const target = dialogRef.current?.querySelector<HTMLElement>('[data-control-id="mindmap.review.confirmAdd"]:not(:disabled)')
+      ?? listFocusableElements(dialogRef.current)[0]
+      ?? dialogRef.current;
+    target?.focus({ preventScroll: true });
     return () => {
       if (previousFocus?.isConnected && (!document.activeElement || document.activeElement === document.body)) {
         previousFocus.focus({ preventScroll: true });
@@ -201,6 +205,10 @@ export function MindMapReviewPopover({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab") {
+        trapTabFocus(dialogRef.current, event);
+        return;
+      }
       if (event.key === "Escape") {
         if (busy || ime.isImeActive(event)) return;
         event.preventDefault();
