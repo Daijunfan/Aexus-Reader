@@ -345,7 +345,7 @@ export function AiMessageFeed({
               </div>
             ) : null}
 
-            {msg.status === "error" && (
+            {(msg.status === "error" || Boolean(msg.error)) && (
               <div className="ai-msg-error" role="alert">
                 <AlertTriangle size={13} aria-hidden="true" />
                 <span>{msg.error || t("运行失败，请检查 CLI 引擎配置。", "Execution failed. Check CLI engine health.")}</span>

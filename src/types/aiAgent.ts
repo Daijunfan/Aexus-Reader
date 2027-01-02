@@ -121,6 +121,8 @@ export interface AiLiveContext {
   pageIndex?: number | null;
   pageCount?: number | null;
   selectionText?: string | null;
+  selectionDocumentId?: string | null;
+  selectionPageIndex?: number | null;
   activeExcerptId?: string | null;
   activeExcerptText?: string | null;
   studySetId?: string | null;

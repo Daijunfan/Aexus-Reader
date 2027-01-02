@@ -99,8 +99,11 @@ export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabl
       raf = 0;
       const portRect = port.getBoundingClientRect();
       if (portRect.height < 120) return;
+      const safeTop = portRect.top + 20;
       const safeBottom = portRect.bottom - 14;
+      const scrolled = port.scrollTop > 2;
       let straddleTop: number | null = null;
+      let topStraddleBottom: number | null = null;
       const range = document.createRange();
       const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -109,16 +112,24 @@ export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabl
         const rects = range.getClientRects();
         for (let i = 0; i < rects.length; i++) {
           const r = rects[i];
-          if (r.height <= 0 || r.bottom <= safeBottom) continue;
-          if (r.top < portRect.bottom && r.top > portRect.bottom - 72) {
+          if (r.height <= 0) continue;
+          if (scrolled && r.bottom > portRect.top && r.top < safeTop && r.bottom < portRect.top + 68) {
+            topStraddleBottom = topStraddleBottom === null ? r.bottom : Math.max(topStraddleBottom, r.bottom);
+          }
+          if (r.bottom > safeBottom && r.top < portRect.bottom && r.top > portRect.bottom - 72) {
             straddleTop = straddleTop === null ? r.top : Math.min(straddleTop, r.top);
           }
         }
       }
+      const topMask = scrolled
+        ? (topStraddleBottom !== null ? Math.max(20, Math.min(68, Math.ceil(topStraddleBottom - portRect.top) + 2)) : 20)
+        : 0;
       const mask = straddleTop !== null
         ? Math.max(14, Math.min(68, Math.ceil(portRect.bottom - straddleTop) + 2))
         : 14;
+      port.style.setProperty("--epub-single-top-mask", topMask + "px");
       port.style.setProperty("--epub-single-bottom-mask", mask + "px");
+      port.dataset.epubSingleTopMask = String(topMask);
       port.dataset.epubSingleMask = String(mask);
     };
     const schedule = () => { if (!raf) raf = requestAnimationFrame(update); };
@@ -132,7 +143,9 @@ export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabl
       if (raf) cancelAnimationFrame(raf);
       ro.disconnect();
       port.removeEventListener("scroll", schedule);
+      port.style.removeProperty("--epub-single-top-mask");
       port.style.removeProperty("--epub-single-bottom-mask");
+      delete port.dataset.epubSingleTopMask;
       delete port.dataset.epubSingleMask;
     };
   }, [ref, enabled]);
@@ -147,7 +160,8 @@ export function epubViewport(port:HTMLElement){
   }
   const height=Math.max(1,port.clientHeight),maximum=Math.max(0,port.scrollHeight-height);
   const mask=Number(port.dataset.epubSingleMask)||0;
-  const stride=Math.max(1,height-Math.max(mask?mask+6:0,Math.min(32,height*.08)));
+  const topMask=Number(port.dataset.epubSingleTopMask)||0;
+  const stride=Math.max(1,height-Math.max(mask?mask+6:0,Math.min(32,height*.08))-Math.min(topMask,24));
   const pages=Math.ceil(maximum/stride)+1,index=textPageAt(port.scrollTop,maximum,stride);
   return {axis:"y" as const,pages,index,views:pages,step:index,stride,maximum,fraction:maximum?Math.max(0,Math.min(1,port.scrollTop/maximum)):0};
 }

@@ -305,8 +305,16 @@ impl RunAccumulator {
         };
         msg.tool_calls = guard.tool_calls.clone();
         msg.deep_links = guard.deep_links.clone();
-        msg.status = status.to_owned();
-        msg.error = error.or_else(|| guard.stream_error.clone());
+        let combined_error = error.or_else(|| guard.stream_error.clone());
+        msg.status = if status == "completed"
+            && combined_error.is_some()
+            && msg.content.trim().is_empty()
+        {
+            "error".to_owned()
+        } else {
+            status.to_owned()
+        };
+        msg.error = combined_error;
         (msg, guard.native_session_id.clone())
     }
 }
@@ -823,6 +831,13 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         res = child.wait() => res,
     };
 
+    // Reap any lingering background grandchildren in the child's process group even after normal exit
+    // so forked helpers cannot survive as PPID=1 orphans or hold stderr open.
+    let pid = pid_slot.load(Ordering::SeqCst);
+    if pid != 0 {
+        kill_process_group(pid);
+    }
+
     broker.shutdown();
     let stderr_text = match stderr_handle {
         Some(h) => h.await.unwrap_or_default(),
@@ -849,24 +864,47 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
 
     let db_persist = Arc::clone(&db);
     let session_id_persist = session.id.clone();
+    let launch_engine_id = session.engine_id.clone();
+    let launch_permission_json = serde_json::to_string(&session.permission).unwrap_or_default();
     let native_sid_persist = native_sid.clone();
     let msg_persist = final_msg.clone();
-    let _ = tokio::task::spawn_blocking(move || {
+    let persist_outcome: Result<bool> = tokio::task::spawn_blocking(move || -> Result<bool> {
+        let mut native_saved = false;
         if let Some(sid) = native_sid_persist.as_deref() {
-            let _ = db_persist.set_ai_session_native_id(&session_id_persist, Some(sid));
+            native_saved = db_persist.set_ai_session_native_id_if_matches(
+                &session_id_persist,
+                &launch_engine_id,
+                &launch_permission_json,
+                Some(sid),
+            )?;
         }
-        let _ = db_persist.update_ai_message(&msg_persist);
+        db_persist.update_ai_message(&msg_persist)?;
+        Ok(native_saved)
     })
-    .await;
+    .await
+    .map_err(|e| anyhow!("AI 消息持久化任务中断: {e}"))
+    .and_then(|res| res);
 
-    if final_msg.status == "completed" {
-        emitter.emit_turn_completed(native_sid, final_msg.deep_links);
-    } else {
-        emitter.emit_turn_error(
-            final_msg
-                .error
-                .unwrap_or_else(|| "AI CLI 执行失败".into()),
-        );
+    match persist_outcome {
+        Ok(native_saved) => {
+            if final_msg.status == "completed" {
+                emitter.emit_turn_completed(
+                    if native_saved { native_sid } else { None },
+                    final_msg.deep_links,
+                );
+            } else {
+                emitter.emit_turn_error(
+                    final_msg
+                        .error
+                        .unwrap_or_else(|| "AI CLI 执行失败".into()),
+                );
+            }
+        }
+        Err(persist_err) => {
+            let err_msg = format!("保存 AI 响应失败: {persist_err:#}");
+            eprintln!("[ai-agent] {err_msg}");
+            emitter.emit_turn_error(err_msg);
+        }
     }
 }
 
@@ -879,7 +917,16 @@ async fn finish_cancelled<R: Runtime>(
     let (final_msg, _) =
         accumulator.finalize_into_message(assistant_template, "cancelled", None);
     let db_save = Arc::clone(db);
-    let _ = tokio::task::spawn_blocking(move || db_save.update_ai_message(&final_msg)).await;
+    let saved = tokio::task::spawn_blocking(move || db_save.update_ai_message(&final_msg))
+        .await
+        .map_err(|e| anyhow!("取消状态持久化中断: {e}"))
+        .and_then(|res| res);
+    if let Err(err) = saved {
+        let err_msg = format!("保存已取消的 AI 消息失败: {err:#}");
+        eprintln!("[ai-agent] {err_msg}");
+        emitter.emit_turn_error(err_msg);
+        return;
+    }
     emitter.emit_turn_cancelled();
 }
 
@@ -893,8 +940,19 @@ async fn finish_with_error<R: Runtime>(
     let (final_msg, _) =
         accumulator.finalize_into_message(assistant_template, "error", Some(error.clone()));
     let db_save = Arc::clone(db);
-    let _ = tokio::task::spawn_blocking(move || db_save.update_ai_message(&final_msg)).await;
-    emitter.emit_turn_error(error);
+    let saved = tokio::task::spawn_blocking(move || db_save.update_ai_message(&final_msg))
+        .await
+        .map_err(|e| anyhow!("错误状态持久化中断: {e}"))
+        .and_then(|res| res);
+    let emitted_error = match saved {
+        Ok(()) => error,
+        Err(err) => {
+            let msg = format!("{error}（保存消息状态失败: {err:#}）");
+            eprintln!("[ai-agent] {msg}");
+            msg
+        }
+    };
+    emitter.emit_turn_error(emitted_error);
 }
 
 fn apply_parsed_event<R: Runtime>(
@@ -1009,13 +1067,89 @@ pub(crate) fn kill_process_group(pid: u32) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+
+    fn sample_assistant_template() -> AiMessage {
+        AiMessage {
+            id: "msg-1".into(),
+            session_id: "sess-1".into(),
+            role: "assistant".into(),
+            content: String::new(),
+            reasoning: None,
+            status: "streaming".into(),
+            error: None,
+            context_snapshot: None,
+            tool_calls: Vec::new(),
+            deep_links: Vec::new(),
+            created_at: now_iso8601_utc(),
+        }
+    }
 
     #[test]
+    fn structured_stream_error_with_empty_content_marks_exit_zero_as_error() {
+        let acc = RunAccumulator::default();
+        acc.set_error("rate limit exceeded".into());
+        let (final_msg, _) =
+            acc.finalize_into_message(sample_assistant_template(), "completed", None);
+        assert_eq!(final_msg.status, "error");
+        assert_eq!(final_msg.error.as_deref(), Some("rate limit exceeded"));
+
+        let acc_with_text = RunAccumulator::default();
+        acc_with_text.append_text("Partial answer");
+        acc_with_text.set_error("non-fatal warning".into());
+        let (completed_msg, _) =
+            acc_with_text.finalize_into_message(sample_assistant_template(), "completed", None);
+        assert_eq!(completed_msg.status, "completed");
+        assert_eq!(completed_msg.content, "Partial answer");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normal_exit_process_group_cleanup_kills_forked_background_children() -> Result<()> {
+        use std::os::unix::process::CommandExt;
+
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        cmd.process_group(0);
+
+        let child = cmd.spawn()?;
+        let pgid = child.id();
+        let output = child.wait_with_output()?;
+        assert!(output.status.success());
+        let bg_pid: u32 = String::from_utf8_lossy(&output.stdout).trim().parse()?;
+
+        // Immediately after normal parent exit, kill_process_group must reap the background child.
+        kill_process_group(pgid);
+        let mut alive = true;
+        for _ in 0..20 {
+            let probe = std::process::Command::new("/bin/kill")
+                .args(["-0", &bg_pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?;
+            if !probe.success() {
+                alive = false;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(
+            !alive,
+            "background grandchild {bg_pid} must be terminated on normal exit cleanup"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn zsh_guard_zdotdir_prevents_zshenv_path_preemption_while_preserving_user_path() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         let zsh = std::path::Path::new("/bin/zsh");
         if !zsh.is_file() {
             return Ok(());

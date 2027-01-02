@@ -11,7 +11,7 @@ export interface ParsedPageRanges extends AiPageScopeValidation {
 
 export interface PageAccessResult {
   allowed: boolean;
-  reason: "ok" | "read_disabled" | "page_blocked";
+  reason: "ok" | "read_disabled" | "page_blocked" | "other_document" | "invalid_range";
   pageNumber: number | null;
 }
 
@@ -116,17 +116,23 @@ export function isPageNumberAllowed(
   }
 
   const { mode, ranges, documentId: scopedDocId } = policy.pageScope;
-  if (mode === "all" || pageNumber === null) {
+  if (mode === "all") {
     return { allowed: true, reason: "ok", pageNumber };
   }
 
   if (scopedDocId && documentId && scopedDocId !== documentId) {
+    return mode === "allowOnly"
+      ? { allowed: false, reason: "other_document", pageNumber }
+      : { allowed: true, reason: "ok", pageNumber };
+  }
+
+  if (pageNumber === null) {
     return { allowed: true, reason: "ok", pageNumber };
   }
 
   const parsed = parsePageRanges(ranges, totalPages);
   if (!parsed.valid) {
-    return { allowed: mode === "deny", reason: mode === "deny" ? "ok" : "page_blocked", pageNumber };
+    return { allowed: false, reason: "invalid_range", pageNumber };
   }
 
   const inRange = parsed.intervals.some(interval => pageNumber >= interval.start && pageNumber <= interval.end);

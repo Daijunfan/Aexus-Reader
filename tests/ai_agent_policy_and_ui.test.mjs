@@ -130,6 +130,10 @@ test("AI page range parser: normalizes intervals, rejects invalid ranges, and en
   assert.equal(isZeroBasedPageAllowed(allowPolicy, 14, "doc-1", 50).allowed, false);
   assert.equal(isZeroBasedPageAllowed(allowPolicy, 14, "doc-1", 50).pageNumber, 15);
   assert.equal(isZeroBasedPageAllowed(allowPolicy, 19, "doc-1", 50).allowed, true);
+  // Cross-doc AllowOnly must fail closed (matching Rust ai_policy.rs)
+  const crossDocAllow = isPageNumberAllowed(allowPolicy, 5, "doc-2", 50);
+  assert.equal(crossDocAllow.allowed, false);
+  assert.equal(crossDocAllow.reason, "other_document");
 
   const denyPolicy = {
     ...DEFAULT_AI_PERMISSION_POLICY,
@@ -138,6 +142,15 @@ test("AI page range parser: normalizes intervals, rejects invalid ranges, and en
   };
   assert.equal(isZeroBasedPageAllowed(denyPolicy, 14, "doc-1", 50).allowed, false);
   assert.equal(isZeroBasedPageAllowed(denyPolicy, 10, "doc-1", 50).allowed, true);
+  assert.equal(isZeroBasedPageAllowed(denyPolicy, 14, "doc-2", 50).allowed, true);
+  // Invalid range in Deny mode must fail closed (matching Rust ai_policy.rs)
+  const invalidDeny = {
+    ...DEFAULT_AI_PERMISSION_POLICY,
+    preset: "scoped",
+    pageScope: { mode: "deny", ranges: "1-", documentId: "doc-1" },
+  };
+  assert.equal(isPageNumberAllowed(invalidDeny, 5, "doc-1", 50).allowed, false);
+  assert.equal(isPageNumberAllowed(invalidDeny, 5, "doc-1", 50).reason, "invalid_range");
 
   assert.equal(formatQuickPageRange("current", 15, 120), "15");
   assert.equal(formatQuickPageRange("around5", 3, 120), "1-8");
@@ -212,8 +225,9 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
         import { useAexusStore } from "../../store/useAexusStore";
         import { useAiAgentStore } from "../../store/useAiAgentStore";
         import { useAiSyncListener } from "../../store/useAiSyncListener";
+        import { publishAiReaderPage } from "./useAiWorkspaceContext";
         import { aiAgentApi } from "../../api/aiAgent";
-        import { desktopCommand, keyCommand } from "../../store/desktopCommands";
+        import { desktopCommand, keyCommand, nativeAccelerator } from "../../store/desktopCommands";
 
         useAexusStore.setState({
           ready: true,
@@ -289,6 +303,8 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
         window.__aiStore = useAiAgentStore;
         window.__aexusStore = useAexusStore;
         window.__aiApi = aiAgentApi;
+        window.__publishAiReaderPage = publishAiReaderPage;
+        window.__nativeAccelerator = nativeAccelerator;
         createRoot(document.getElementById("root")!).render(<Harness />);
       `,
     },
@@ -572,6 +588,117 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
     if (withMessages) await s.selectSession(withMessages.id);
   });
   await page.locator(".ai-msg-prose").first().waitFor({ state: "visible" });
+
+  // 6d. Selection provenance isolation, immediate model flush before send, message.error rendering, invalid range debounce guard & headlessHost Cmd+J
+  const judgeChecks = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    const appStore = window.__aexusStore;
+    const sid = store.getState().activeSessionId;
+
+    // Headless Cmd+J must not defer to nonexistent macOS native menu
+    appStore.setState({ headlessHost: true, platform: "macos" });
+    const headlessCmdJNative = window.__nativeAccelerator("view.toggle_ai_sidebar");
+    appStore.setState({ headlessHost: false });
+
+    // Cross-page selection clearing via publishAiReaderPage
+    store.getState().setLiveContext({
+      documentId: "doc-1",
+      pageIndex: 6,
+      selectionText: "SECRET P7",
+      selectionDocumentId: "doc-1",
+      selectionPageIndex: 6,
+    });
+    window.__publishAiReaderPage("doc-1", 0, 120);
+    const afterPageChangeSel = store.getState().liveContext.selectionText;
+
+    // Blocked-page selection pill must stay hidden even if pageIndex is allowed
+    await store.getState().updateActivePolicy({
+      preset: "scoped",
+      pageScope: { mode: "allowOnly", ranges: "1-3", documentId: "doc-1" },
+      capabilities: { read: true, excerpt: true, outline: true, mindmap: true, studyset: true },
+    });
+    store.getState().setLiveContext({
+      documentId: "doc-1",
+      pageIndex: 0,
+      selectionText: "BLOCKED P7 TEXT",
+      selectionDocumentId: "doc-1",
+      selectionPageIndex: 6,
+    });
+    await new Promise(r => setTimeout(r, 30));
+    const blockedSelPillCount = document.querySelectorAll('[data-ai-selection-pill="true"]').length;
+
+    // Restore full policy & check updateSession clears stale store.error
+    store.setState({ error: "Stale error banner" });
+    await store.getState().updateActivePolicy({
+      preset: "full",
+      pageScope: { mode: "all", ranges: "", documentId: null },
+      capabilities: { read: true, excerpt: true, outline: true, mindmap: true, studyset: true },
+    });
+    const errorAfterSuccess = store.getState().error;
+
+    // message.error must render even if status is completed
+    const errMsgId = "err-completed-msg";
+    store.setState(s => ({
+      messagesBySession: {
+        ...s.messagesBySession,
+        [sid]: [
+          ...(s.messagesBySession[sid] ?? []),
+          {
+            id: errMsgId,
+            sessionId: sid,
+            role: "assistant",
+            content: "",
+            reasoning: null,
+            status: "completed",
+            error: "Structured exit-0 error",
+            contextSnapshot: null,
+            toolCalls: [],
+            deepLinks: [],
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      },
+    }));
+    await new Promise(r => setTimeout(r, 30));
+    const renderedErr = Array.from(document.querySelectorAll(".ai-msg-error")).some(el =>
+      el.textContent?.includes("Structured exit-0 error"),
+    );
+
+    return {
+      headlessCmdJNative,
+      afterPageChangeSel,
+      blockedSelPillCount,
+      errorAfterSuccess,
+      renderedErr,
+    };
+  });
+  assert.equal(judgeChecks.headlessCmdJNative, false, "headlessHost must let DOM keydown handle Cmd+J");
+  assert.equal(judgeChecks.afterPageChangeSel, null, "publishAiReaderPage must clear selectionText when changing pages");
+  assert.equal(judgeChecks.blockedSelPillCount, 0, "Blocked-page selectionText must never render as sendable pill on allowed page");
+  assert.equal(judgeChecks.errorAfterSuccess, null, "Successful updateSession must clear stale error banner");
+  assert.equal(judgeChecks.renderedErr, true, "Assistant message.error must always render even when status !== error");
+
+  // Immediate model flush before send: type model and immediately press send without waiting 280ms
+  await page.evaluate(() => {
+    const orig = window.__aiApi.updateSession.bind(window.__aiApi);
+    window.__flushedModels = [];
+    window.__aiApi.updateSession = async (id, patch) => {
+      if (patch.model !== undefined) window.__flushedModels.push(patch.model);
+      return orig(id, patch);
+    };
+    window.__restoreUpdateSession = () => { window.__aiApi.updateSession = orig; };
+  });
+  await page.locator('[data-control-id="ai.model_input"]').fill("claude-opus-4-6");
+  await page.locator('[data-control-id="ai.composer_input"]').fill("Test flush model");
+  await page.locator('[data-control-id="ai.send_message"]').click();
+  await page.waitForTimeout(60);
+  const flushResult = await page.evaluate(() => {
+    const seen = [...window.__flushedModels];
+    window.__restoreUpdateSession();
+    return seen;
+  });
+  assert.ok(flushResult.includes("claude-opus-4-6"), `Pending model draft must flush immediately before send (saw ${JSON.stringify(flushResult)})`);
+  await page.waitForTimeout(220);
 
   // 7. Resize sash (>= 8px hit target) + double-click reset + manage custom CLI button + narrow viewport floating overlay
   const sashBox = await page.locator(".ai-sash").boundingBox();

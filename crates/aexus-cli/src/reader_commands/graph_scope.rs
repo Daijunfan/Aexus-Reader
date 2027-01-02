@@ -282,6 +282,8 @@ fn props(c: &Connection, g: &mut Graph, k: &Key, p: &Properties) -> Result<()> {
     }).transpose()?;
     if let Some(page) = p.page {
         crate::ai_guard::check_optional_page(doc.as_deref(), Some(page.max(0)))?;
+    } else if let Some(doc_id) = doc.as_deref() {
+        crate::ai_guard::check_document_allowed(doc_id)?;
     }
     let t = g.edit(k)?;
     if let Some(title) = &p.title {
@@ -722,6 +724,8 @@ fn build_import_topics(
             .transpose()?;
         if let Some(page) = node.page_index {
             crate::ai_guard::check_optional_page(resolved_doc.as_deref(), Some(page.max(0)))?;
+        } else if let Some(doc_id) = resolved_doc.as_deref() {
+            crate::ai_guard::check_document_allowed(doc_id)?;
         }
         topic.set_source_metadata(
             None,
@@ -786,6 +790,9 @@ fn import_tree(
             Some((i, g.book.sheets[i].root.id.clone()))
         }
     };
+    if let Some(ref pk) = parent_key {
+        check_nodes(c, g, &[pk])?;
+    }
     let si = parent_key.as_ref().map(|p| p.0).unwrap_or_else(|| roots(g));
     let mut counter = 0usize;
     let mut all_ids = Vec::new();

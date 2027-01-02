@@ -69,6 +69,17 @@ export function AiComposer({
     liveContext.documentId,
     liveContext.pageCount,
   );
+  const selectionMatchesDoc = !liveContext.selectionDocumentId
+    || !liveContext.documentId
+    || liveContext.selectionDocumentId === liveContext.documentId;
+  const selectionAccess = selectionMatchesDoc
+    ? isZeroBasedPageAllowed(
+        policy,
+        liveContext.selectionPageIndex ?? liveContext.pageIndex,
+        liveContext.selectionDocumentId ?? liveContext.documentId,
+        liveContext.pageCount,
+      )
+    : { allowed: false, reason: "other_document" as const, pageNumber: null };
   const currentOneBasedPage = liveContext.pageIndex != null ? liveContext.pageIndex + 1 : null;
   const quickActions = useMemo(() => resolveQuickActions(liveContext, policy), [liveContext, policy]);
 
@@ -147,15 +158,19 @@ export function AiComposer({
             <span>
               {pageAccess.reason === "read_disabled"
                 ? t("已禁止读取 · 不发送正文", "Read disabled · withheld")
-                : t(
-                    `P.${pageAccess.pageNumber ?? currentOneBasedPage ?? 1} 已屏蔽 · 不发送给 AI`,
-                    `P.${pageAccess.pageNumber ?? currentOneBasedPage ?? 1} blocked · withheld`,
-                  )}
+                : pageAccess.reason === "other_document"
+                  ? t("当前文档不在允许范围 · 不发送正文", "Document outside allowed scope · withheld")
+                  : pageAccess.reason === "invalid_range"
+                    ? t("页码范围无效 · 暂不发送正文", "Invalid page scope · withheld")
+                    : t(
+                        `P.${pageAccess.pageNumber ?? currentOneBasedPage ?? 1} 已屏蔽 · 不发送给 AI`,
+                        `P.${pageAccess.pageNumber ?? currentOneBasedPage ?? 1} blocked · withheld`,
+                      )}
             </span>
           </span>
         )}
 
-        {attachContext && liveContext.selectionText && pageAccess.allowed && (
+        {attachContext && liveContext.selectionText && pageAccess.allowed && selectionAccess.allowed && (
           <span className="ai-ctx-pill is-selection" data-ai-selection-pill="true" title={liveContext.selectionText}>
             <Scissors size={11} aria-hidden="true" />
             <span className="ai-ctx-ellipsis">

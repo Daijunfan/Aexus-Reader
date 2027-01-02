@@ -36,7 +36,9 @@ export function useAiSyncListener(enabled: boolean) {
         window.clearTimeout(libraryTimer);
         libraryTimer = window.setTimeout(() => {
           if (!active) return;
-          void useAexusStore.getState().refreshLibrary().catch(() => {});
+          void useAexusStore.getState().refreshLibrary().catch(err => {
+            useAexusStore.getState().showToast(err instanceof Error ? err.message : String(err));
+          });
         }, 120);
       }
 
@@ -53,7 +55,9 @@ export function useAiSyncListener(enabled: boolean) {
             documentID: targetDocId,
             studySetID: appState.route.kind === "study" ? appState.route.studySetId : undefined,
             args: {},
-          }).catch(() => {});
+          }).catch(err => {
+            useAexusStore.getState().showToast(err instanceof Error ? err.message : String(err));
+          });
         }
       }
 
@@ -63,7 +67,9 @@ export function useAiSyncListener(enabled: boolean) {
           const session = studySession(activeStudyId);
           const snap = session.snapshot();
           if (!snap.dirty && !snap.saving && !snap.conflict && !snap.blocked) {
-            void session.load().catch(() => {});
+            void session.load().catch(err => {
+              useAexusStore.getState().showToast(err instanceof Error ? err.message : String(err));
+            });
           } else {
             appState.showToast(
               t("AI 已更新思维导图，当前有未保存编辑，保存后自动同步。", "AI updated the mind map; your unsaved draft will sync once saved."),

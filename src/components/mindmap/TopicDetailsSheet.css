@@ -23,19 +23,19 @@
 .tds-sheet::backdrop { background: transparent; }
 .tds-sheet :is(button,input,select,textarea) { font: inherit; color: inherit; }
 .tds-sheet :is(button,input,select,textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option)) {
+.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)) {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   min-width: 56px; min-height: 32px; box-sizing: border-box; padding: 0 12px;
   border: 0; border-radius: 6px; background: var(--tds-fill); cursor: pointer;
   box-shadow: inset 0 0 0 var(--tds-hairline) var(--tds-border);
 }
-.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option)):hover:where(:not(:disabled)) { background: color-mix(in srgb,var(--primary-text) 5.5%,transparent); }
-.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option)):active:where(:not(:disabled)) { opacity: .88; transform: scale(.98); }
+.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)):hover:where(:not(:disabled)) { background: color-mix(in srgb,var(--primary-text) 5.5%,transparent); }
+.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)):active:where(:not(:disabled)) { opacity: .88; transform: scale(.98); }
 .tds-sheet .ax-select { width: 100%; }
 .tds-sheet .ax-select > button.ax-select-trigger { min-height: 32px; height: 32px; background: var(--card-bg); }
 .tds-sheet button:disabled,.tds-sheet fieldset:disabled { opacity: .45; }
 .tds-sheet button:disabled { cursor: default; }
-.tds-sheet button[aria-pressed=true] {
+.tds-sheet button[aria-pressed=true]:where(:not(.ax-date-day)) {
   background: color-mix(in srgb,var(--accent) 12%,transparent);
   color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--accent) 70%,transparent);
 }

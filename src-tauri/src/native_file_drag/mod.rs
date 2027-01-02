@@ -190,10 +190,45 @@ fn unique_filename(dir: &Path, desired: &str, used: &mut HashSet<String>) -> Pat
     dir.join(format!("{}_{desired}", Uuid::new_v4().simple()))
 }
 
+struct StageDirGuard {
+    dir: PathBuf,
+    committed: bool,
+}
+
+impl StageDirGuard {
+    fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            committed: false,
+        }
+    }
+
+    fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for StageDirGuard {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
 pub(crate) fn prepare_drag_files(
     db: &AexusDatabase,
     document_ids: &[String],
     root: &Path,
+) -> Result<Vec<PathBuf>> {
+    prepare_drag_files_with(db, document_ids, root, stage_drag_file)
+}
+
+fn prepare_drag_files_with(
+    db: &AexusDatabase,
+    document_ids: &[String],
+    root: &Path,
+    mut stager: impl FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<Vec<PathBuf>> {
     if document_ids.is_empty() {
         bail!("未选择可拖出的文档");
@@ -201,6 +236,7 @@ pub(crate) fn prepare_drag_files(
     cleanup_stale_drag_stages(root);
     let session_dir = root.join(Uuid::new_v4().simple().to_string());
     std::fs::create_dir_all(&session_dir).context("无法创建拖出临时目录")?;
+    let stage_guard = StageDirGuard::new(session_dir.clone());
 
     let mut seen_ids = HashSet::new();
     let mut used_names = HashSet::new();
@@ -224,16 +260,16 @@ pub(crate) fn prepare_drag_files(
             .unwrap_or_else(|| default_extension(doc.format));
         let clean_name = sanitize_drag_filename(&doc.title, ext);
         let dest = unique_filename(&session_dir, &clean_name, &mut used_names);
-        stage_drag_file(&source, &dest)
+        stager(&source, &dest)
             .with_context(|| format!("无法准备拖出文件：{}", doc.title))?;
         let canonical = aexus_core::portable_path::canonicalize_portable(&dest).unwrap_or(dest);
         staged.push(canonical);
     }
 
     if staged.is_empty() {
-        let _ = std::fs::remove_dir_all(&session_dir);
         bail!("所选文档的原文件不存在或不可读");
     }
+    stage_guard.commit();
     Ok(staged)
 }
 
@@ -389,5 +425,48 @@ mod tests {
         std::fs::create_dir_all(&unrelated).unwrap();
         assert!(!remove_stage_session_dir(&unrelated, &stage_root));
         assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn prepare_drag_files_cleans_up_stage_dir_immediately_on_mid_batch_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = AexusDatabase::open(temp.path().join("reader.sqlite")).unwrap();
+        let src1 = temp.path().join("a.pdf");
+        let src2 = temp.path().join("b.pdf");
+        std::fs::write(&src1, b"%PDF-1.4\na").unwrap();
+        std::fs::write(&src2, b"%PDF-1.4\nb").unwrap();
+
+        let mut doc1 = AexusDocument::new("Doc A", src1.to_string_lossy(), DocumentFormat::Pdf, 1, 10);
+        doc1.id = "doc-a".into();
+        let mut doc2 = AexusDocument::new("Doc B", src2.to_string_lossy(), DocumentFormat::Pdf, 1, 10);
+        doc2.id = "doc-b".into();
+        db.upsert_document(&doc1).unwrap();
+        db.upsert_document(&doc2).unwrap();
+
+        let stage_root = temp.path().join("drag-stage-fail");
+        let mut calls = 0usize;
+        let err = prepare_drag_files_with(
+            &db,
+            &["doc-a".into(), "doc-b".into()],
+            &stage_root,
+            |src, dst| {
+                calls += 1;
+                if calls == 1 {
+                    stage_drag_file(src, dst)
+                } else {
+                    Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected copy failure"))
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("Doc B"));
+        let remaining: Vec<_> = std::fs::read_dir(&stage_root)
+            .unwrap()
+            .flatten()
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "partial stage_dir must be removed immediately on mid-batch error"
+        );
     }
 }

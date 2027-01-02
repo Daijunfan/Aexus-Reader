@@ -372,18 +372,28 @@ impl AexusDatabase {
         })
     }
 
-    pub fn set_ai_session_native_id(
+    pub fn set_ai_session_native_id_if_matches(
         &self,
         session_id: &str,
+        expected_engine_id: &str,
+        expected_permission_json: &str,
         native_session_id: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let now = now_iso8601_utc();
         self.with_transaction(|conn| {
-            conn.execute(
-                "UPDATE ai_sessions SET native_session_id = ?2, updated_at = ?3 WHERE id = ?1",
-                params![session_id, native_session_id, now],
+            let updated = conn.execute(
+                "UPDATE ai_sessions
+                 SET native_session_id = ?2, updated_at = ?3
+                 WHERE id = ?1 AND engine_id = ?4 AND permission_json = ?5",
+                params![
+                    session_id,
+                    native_session_id,
+                    now,
+                    expected_engine_id,
+                    expected_permission_json,
+                ],
             )?;
-            Ok(())
+            Ok(updated > 0)
         })
     }
 
@@ -531,7 +541,13 @@ mod tests {
         assert_eq!(session.engine_id, "claude");
         assert!(session.permission.is_full());
 
-        db.set_ai_session_native_id(&session.id, Some("native-claude-abc"))?;
+        let full_perm_json = serde_json::to_string(&session.permission)?;
+        assert!(db.set_ai_session_native_id_if_matches(
+            &session.id,
+            "claude",
+            &full_perm_json,
+            Some("native-claude-abc"),
+        )?);
         let loaded = db.get_ai_session(&session.id)?.unwrap();
         assert_eq!(loaded.native_session_id.as_deref(), Some("native-claude-abc"));
 
@@ -640,7 +656,13 @@ mod tests {
             },
             "claude",
         )?;
-        db.set_ai_session_native_id(&session.id, Some("native-thread-1"))?;
+        let perm_json = serde_json::to_string(&session.permission)?;
+        assert!(db.set_ai_session_native_id_if_matches(
+            &session.id,
+            "claude",
+            &perm_json,
+            Some("native-thread-1"),
+        )?);
 
         let patch_clear: UpdateAiSessionPatch =
             serde_json::from_str(r#"{"model": null, "scopeId": null}"#)?;
@@ -718,6 +740,71 @@ mod tests {
             db.get_ai_session(&default_en.id)?.unwrap().title,
             "HelloSessionTwo"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn native_session_id_update_rejects_stale_engine_or_permission() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let session = db.create_ai_session(
+            CreateAiSessionInput {
+                title: Some("Mid-Run Switch".into()),
+                engine_id: Some("codex".into()),
+                ..Default::default()
+            },
+            "codex",
+        )?;
+        let launch_perm_json = serde_json::to_string(&session.permission)?;
+
+        // Simulate user switching engine from codex -> claude mid-run.
+        db.update_ai_session(
+            &session.id,
+            UpdateAiSessionPatch {
+                engine_id: Some("claude".into()),
+                ..Default::default()
+            },
+        )?;
+        assert!(
+            !db.set_ai_session_native_id_if_matches(
+                &session.id,
+                "codex",
+                &launch_perm_json,
+                Some("stale-codex-thread"),
+            )?,
+            "stale codex turn must not write thread id into claude session"
+        );
+        assert!(db.get_ai_session(&session.id)?.unwrap().native_session_id.is_none());
+
+        // Matching engine & permission succeeds.
+        assert!(db.set_ai_session_native_id_if_matches(
+            &session.id,
+            "claude",
+            &launch_perm_json,
+            Some("claude-thread-1"),
+        )?);
+        assert_eq!(
+            db.get_ai_session(&session.id)?.unwrap().native_session_id.as_deref(),
+            Some("claude-thread-1")
+        );
+
+        // Simulate user switching permission mid-run.
+        db.update_ai_session(
+            &session.id,
+            UpdateAiSessionPatch {
+                permission: Some(AiPermissionPolicy::read_only()),
+                ..Default::default()
+            },
+        )?;
+        assert!(
+            !db.set_ai_session_native_id_if_matches(
+                &session.id,
+                "claude",
+                &launch_perm_json,
+                Some("stale-full-claude-thread"),
+            )?,
+            "stale full-permission turn must not overwrite read-only session native_session_id"
+        );
+        assert!(db.get_ai_session(&session.id)?.unwrap().native_session_id.is_none());
         Ok(())
     }
 }

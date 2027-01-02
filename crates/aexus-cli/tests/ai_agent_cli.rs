@@ -772,3 +772,127 @@ fn r2_cli_page_scope_and_path_redaction_guards_hold() {
         REDACTED_PATH_MARKER
     );
 }
+
+#[test]
+fn mindmap_import_tree_blocks_restricted_parent_and_cross_doc_allow_only() {
+    let fx = setup_fixture();
+    let other_doc_path = fx._dir.path().join("other_secret.pdf");
+    std::fs::write(&other_doc_path, b"%PDF-1.4\nother").unwrap();
+    let mut other_doc = AexusDocument::new(
+        "Other Doc",
+        other_doc_path.to_string_lossy(),
+        DocumentFormat::Pdf,
+        5,
+        32,
+    );
+    other_doc.id = "doc-other-2".into();
+    let db = AexusDatabase::open(&fx.db_path).expect("open db");
+    db.upsert_document(&other_doc).unwrap();
+    drop(db);
+
+    let blocked_node = run_cli(
+        &fx.db_path,
+        &[
+            "mindmap",
+            "node-create",
+            "--studyset",
+            &fx.study_id,
+            "--title",
+            "Blocked P7 Node",
+            "--doc",
+            &fx.doc_id,
+            "--page",
+            "6",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert!(blocked_node.status.success());
+    let blocked_node_id = serde_json::from_slice::<Value>(&blocked_node.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let scoped = AiPermissionPolicy {
+        preset: AiPermissionPreset::Scoped,
+        page_scope: AiPageScope {
+            mode: AiPageScopeMode::AllowOnly,
+            ranges: "1-3".into(),
+            document_id: Some(fx.doc_id.clone()),
+        },
+        capabilities: AiCapabilities::all(),
+    };
+    let policy_json = serde_json::to_string(&scoped).unwrap();
+    let envs = [("AEXUS_AI_POLICY", policy_json.as_str())];
+
+    // 1. import-tree targeting a blocked-page parent node must fail with POLICY_DENIED (exit 3).
+    let import_under_blocked = run_cli(
+        &fx.db_path,
+        &[
+            "mindmap",
+            "import-tree",
+            "--studyset",
+            &fx.study_id,
+            "--parent",
+            &blocked_node_id,
+            "--items",
+            r#"[{"title":"Injected Child"}]"#,
+            "--json",
+        ],
+        &envs,
+        None,
+    );
+    assert_eq!(
+        import_under_blocked.status.code(),
+        Some(3),
+        "import-tree under blocked parent must exit 3, got stderr={}",
+        String::from_utf8_lossy(&import_under_blocked.stderr)
+    );
+
+    // 2. import-tree attaching a cross-document ID with page_index: None under AllowOnly must exit 3.
+    let cross_doc_import = run_cli(
+        &fx.db_path,
+        &[
+            "mindmap",
+            "import-tree",
+            "--studyset",
+            &fx.study_id,
+            "--items",
+            r#"[{"title":"Cross Doc Node","documentID":"doc-other-2"}]"#,
+            "--json",
+        ],
+        &envs,
+        None,
+    );
+    assert_eq!(
+        cross_doc_import.status.code(),
+        Some(3),
+        "import-tree with cross-doc documentID must exit 3, got stderr={}",
+        String::from_utf8_lossy(&cross_doc_import.stderr)
+    );
+
+    // 3. node-create attaching a cross-document ID without --page under AllowOnly must exit 3.
+    let cross_doc_create = run_cli(
+        &fx.db_path,
+        &[
+            "mindmap",
+            "node-create",
+            "--studyset",
+            &fx.study_id,
+            "--title",
+            "Cross Doc Direct",
+            "--doc",
+            "doc-other-2",
+            "--json",
+        ],
+        &envs,
+        None,
+    );
+    assert_eq!(
+        cross_doc_create.status.code(),
+        Some(3),
+        "node-create with cross-doc --doc must exit 3, got stderr={}",
+        String::from_utf8_lossy(&cross_doc_create.stderr)
+    );
+}

@@ -91,6 +91,7 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
   onPalette, onMore, onDismissMore, onColor, onCopy, onExcerpt, onExtend, onRemove, onSave, onClose, onPending, menu }, ref) {
   const t = useText();
   const store = useAexusFields("settings", "setSetting", "showToast", "headlessHost");
+  const rootRef = useRef<HTMLDivElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
   const translation = useReaderTranslation({ enabled: direct, selectionKey: JSON.stringify([excerpt?.id ?? null, selectionKey, text]), owner: selectionOwner,
     report: reason => store.showToast(reason instanceof Error ? reason.message : String(reason)) });
@@ -130,8 +131,19 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
     const normalized = text.replace(/\s+/g, " ").trim();
     if (!normalized) return;
     const clipped = normalized.length > 1200 ? `${normalized.slice(0, 1200)}…` : normalized;
-    useAiAgentStore.getState().setLiveContext({ selectionText: clipped });
-  }, [text]);
+    const live = useAiAgentStore.getState().liveContext;
+    const pageHost = rootRef.current?.closest<HTMLElement>("[data-page-index], [data-reader-sheet]");
+    const domRaw = pageHost?.dataset.pageIndex ?? pageHost?.dataset.readerSheet;
+    const domPage = domRaw !== undefined && domRaw !== "" ? Number.parseInt(domRaw, 10) : Number.NaN;
+    const selectionPageIndex = typeof excerpt?.pageIndex === "number"
+      ? excerpt.pageIndex
+      : (Number.isInteger(domPage) && domPage >= 0 ? domPage : (live.pageIndex ?? null));
+    useAiAgentStore.getState().setLiveContext({
+      selectionText: clipped,
+      selectionDocumentId: excerpt?.documentID ?? live.documentId ?? null,
+      selectionPageIndex,
+    });
+  }, [text, excerpt?.documentID, excerpt?.pageIndex]);
 
   useEffect(() => {
     onPending(composerDirty || textPanelDirty);
@@ -291,7 +303,7 @@ export const ReaderExcerptActions = forwardRef<ReaderExcerptActionsHandle, Props
     }),
   ];
 
-  return <div className="ar-excerpt-content" data-existing={Boolean(excerpt)} data-headless={store.headlessHost || undefined}>
+  return <div ref={rootRef} className="ar-excerpt-content" data-existing={Boolean(excerpt)} data-headless={store.headlessHost || undefined}>
     <div className="ar-hud-primary" role="toolbar" aria-label={t("摘录操作", "Excerpt actions")}>
       {action("copy", t("复制", "Copy"), <Copy size={18} strokeWidth={1.5}/>, onCopy)}
       {action("excerpt", t("摘录", "Save excerpt"), <ReaderGlyph kind={direct ? "highlighter" : "childMap"} size={18}/>, onExcerpt)}

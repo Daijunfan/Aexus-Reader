@@ -24,6 +24,8 @@ export const INITIAL_AI_LIVE_CONTEXT: AiLiveContext = {
   pageIndex: null,
   pageCount: null,
   selectionText: null,
+  selectionDocumentId: null,
+  selectionPageIndex: null,
   activeExcerptId: null,
   activeExcerptText: null,
   studySetId: null,
@@ -44,7 +46,9 @@ export function clampSidebarWidth(width: number): number {
 
 export function persistAiPreference(key: string, value: string) {
   if (isTauri()) {
-    void useAexusStore.getState().setSetting(key, value).catch(() => {});
+    void useAexusStore.getState().setSetting(key, value).catch(err => {
+      useAexusStore.getState().showToast(err instanceof Error ? err.message : String(err));
+    });
   } else if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(`aexus.${key}`, value);
@@ -268,7 +272,9 @@ export async function navigateAiDeepLink(link: AiDeepLink): Promise<void> {
         studySetID: link.studySetId,
         nodeID: link.nodeId,
         args: {},
-      }).catch(() => {});
+      }).catch(err => {
+        useAexusStore.getState().showToast(err instanceof Error ? err.message : String(err));
+      });
     };
     if (store.route.kind === "study" && store.route.studySetId === link.studySetId) {
       selectNode();
@@ -286,7 +292,9 @@ export async function navigateAiDeepLink(link: AiDeepLink): Promise<void> {
         documentID: link.documentId,
         studySetID,
         args: { value: "toc" },
-      }).catch(() => {});
+      }).catch(err => {
+        useAexusStore.getState().showToast(err instanceof Error ? err.message : String(err));
+      });
     };
     if (store.route.kind === "study" && (!link.studySetId || store.route.studySetId === link.studySetId)) {
       const activeStudyId = store.route.studySetId;

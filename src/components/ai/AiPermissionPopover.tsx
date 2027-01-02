@@ -157,6 +157,7 @@ export function AiPermissionPopover({
     window.clearTimeout(rangeCommitTimer.current);
     const current = policyRef.current;
     if (text === current.pageScope.ranges) return;
+    if (current.pageScope.mode !== "all" && !parsePageRanges(text, liveContext.pageCount).valid) return;
     const next: AiPermissionPolicy = {
       ...current,
       pageScope: {

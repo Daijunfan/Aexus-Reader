@@ -71,6 +71,13 @@ test("Track A L2 structural guard: zero native date/color inputs in mindmap, zer
     const src = fs.readFileSync(path.join(rootDir, rel), "utf8");
     assert.doesNotMatch(src, /[\u4e00-\u9fff]\?/, `${rel} must use full-width Chinese ？ (U+FF1F), never ASCII ?`);
   }
+
+  const docBrowser = fs.readFileSync(path.join(rootDir, "src/components/reader/DocumentBrowser.tsx"), "utf8");
+  assert.match(docBrowser, /documentFormatBadge\(/, "DocumentBrowser must reuse shared documentFormatBadge so .txt displays TXT");
+  assert.doesNotMatch(docBrowser, /doc\.format\.toUpperCase\(\)/, "DocumentBrowser must not bypass documentFormatBadge with raw doc.format.toUpperCase()");
+
+  const epubCss = fs.readFileSync(path.join(rootDir, "src/components/reader/EpubPagination.css"), "utf8");
+  assert.match(epubCss, /\.ar-mode-single::before\{[^}]*--epub-single-top-mask/, "EPUB single-page mode must guard page 2+ top breathing margin");
 });
 
 test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating popovers, AxDateInput, AppConfirmHost Tab trap, AppContextMenu destructive flag, toast clear on setRoute, focusout auto-hide", {
@@ -91,6 +98,7 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
   const docWsCss = fs.readFileSync(path.join(rootDir, "src/components/reader/DocumentWorkspace.css"), "utf8");
   const rvHostCss = fs.readFileSync(path.join(rootDir, "src/components/review/ReviewPanelHost.css"), "utf8");
   const rvFormsCss = fs.readFileSync(path.join(rootDir, "src/components/review/reviewPanelForms.css"), "utf8");
+  const tdsCss = fs.readFileSync(path.join(rootDir, "src/components/mindmap/TopicDetailsSheet.css"), "utf8");
 
   const bundle = buildSync({
     bundle: true,
@@ -192,7 +200,7 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
                 />
               </span>
               {popOpen && (
-                <div ref={popRef} id="floating-pop" role="dialog" style={{ padding: 12, border: '1px solid #ccc' }}>
+                <div ref={popRef} id="floating-pop" className="tds-sheet" role="dialog" style={{ display: 'block', position: 'relative', padding: 12, border: '1px solid #ccc' }}>
                   <AxSelect
                     data-control-id="test.popSelect"
                     aria-label="Deck"
@@ -249,7 +257,7 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
   });
 
   await page.setContent(`<!doctype html><html data-theme="lightWhite"><head><style>
-    ${themesCss}\n${tokensCss}\n${commonCss}\n${axSelectCss}\n${axDateCss}\n${confirmCss}\n${ctxCss}\n${docWsCss}\n${rvHostCss}\n${rvFormsCss}
+    ${themesCss}\n${tokensCss}\n${commonCss}\n${tdsCss}\n${axSelectCss}\n${axDateCss}\n${confirmCss}\n${ctxCss}\n${docWsCss}\n${rvHostCss}\n${rvFormsCss}
   </style></head><body><div id="root"></div></body></html>`);
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   await page.waitForSelector('[data-control-id="test.popSelect"]');
@@ -266,14 +274,30 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
   await page.click("#floating-pop .ax-date-trigger");
   await page.waitForSelector(".ax-date-menu");
   await page.waitForTimeout(30);
-  const dateFocusInfo = await page.evaluate(() => ({
-    inMenu: Boolean(document.activeElement?.closest(".ax-date-menu")),
-    isSelected: document.activeElement?.getAttribute("data-selected"),
-    text: document.activeElement?.textContent?.trim(),
-  }));
+  const dateFocusInfo = await page.evaluate(() => {
+    const menu = document.querySelector(".ax-date-menu");
+    const menuRect = menu.getBoundingClientRect();
+    const days = Array.from(menu.querySelectorAll(".ax-date-day"));
+    const maxDayRight = Math.max(...days.map(d => d.getBoundingClientRect().right));
+    const minDayLeft = Math.min(...days.map(d => d.getBoundingClientRect().left));
+    return {
+      inMenu: Boolean(document.activeElement?.closest(".ax-date-menu")),
+      isSelected: document.activeElement?.getAttribute("data-selected"),
+      text: document.activeElement?.textContent?.trim(),
+      overflowX: menu.scrollWidth - menu.clientWidth,
+      menuLeft: menuRect.left,
+      menuRight: menuRect.right,
+      minDayLeft,
+      maxDayRight,
+      zIndex: Number(getComputedStyle(menu).zIndex) || 0,
+    };
+  });
   assert.equal(dateFocusInfo.inMenu, true, "Opening AxDateInput calendar must focus a day inside the calendar");
   assert.equal(dateFocusInfo.isSelected, "true", "Initial focus must land on data-selected day (2026-05-10)");
   assert.equal(dateFocusInfo.text, "10", "Initial focus must land on day 10");
+  assert.ok(dateFocusInfo.overflowX <= 1, `AxDateInput calendar must not overflow horizontally inside .tds-sheet (overflow=${dateFocusInfo.overflowX})`);
+  assert.ok(dateFocusInfo.minDayLeft >= dateFocusInfo.menuLeft - 0.5 && dateFocusInfo.maxDayRight <= dateFocusInfo.menuRight + 0.5, `All 7 day columns must sit inside calendar card (${dateFocusInfo.minDayLeft}..${dateFocusInfo.maxDayRight} vs ${dateFocusInfo.menuLeft}..${dateFocusInfo.menuRight})`);
+  assert.ok(dateFocusInfo.zIndex >= 9500, `AxDateInput calendar z-index must sit above modal footers (got ${dateFocusInfo.zIndex})`);
   await page.keyboard.press("Tab");
   await page.waitForTimeout(30);
   const afterTabInMenu = await page.evaluate(() => Boolean(document.activeElement?.closest(".ax-date-menu")));

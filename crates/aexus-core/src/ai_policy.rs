@@ -231,8 +231,31 @@ impl AiPermissionPolicy {
         let page_blocked = ctx
             .page_index
             .is_some_and(|p| !self.allows_page(ctx.document_id.as_deref(), p));
-        if !self.capabilities.read || page_blocked {
+        let sel_doc_explicit = ctx
+            .selection_document_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let ctx_doc = ctx
+            .document_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let sel_doc_mismatch = match (sel_doc_explicit, ctx_doc) {
+            (Some(s_doc), Some(c_doc)) => !s_doc.eq_ignore_ascii_case(c_doc),
+            _ => false,
+        };
+        let sel_doc = sel_doc_explicit.or(ctx_doc);
+        let sel_page = ctx.selection_page_index.or(ctx.page_index);
+        let sel_blocked = sel_doc_mismatch
+            || match sel_page {
+                Some(p) => !self.allows_page(sel_doc, p),
+                None => self.is_page_restricted(),
+            };
+        if !self.capabilities.read || page_blocked || sel_blocked {
             sanitized.selection_text = None;
+            sanitized.selection_document_id = None;
+            sanitized.selection_page_index = None;
             sanitized.active_excerpt_id = None;
             sanitized.active_excerpt_text = None;
         }
@@ -313,6 +336,10 @@ pub struct AiLiveContext {
     pub page_count: Option<i32>,
     #[serde(default)]
     pub selection_text: Option<String>,
+    #[serde(default)]
+    pub selection_document_id: Option<String>,
+    #[serde(default)]
+    pub selection_page_index: Option<i32>,
     #[serde(default)]
     pub active_excerpt_id: Option<String>,
     #[serde(default)]
@@ -721,6 +748,69 @@ mod tests {
         ctx2.selected_node_titles = vec!["Secret MindMap Title".into()];
         let (sanitized2, _) = no_read.sanitize_context(&ctx2);
         assert!(sanitized2.selected_node_titles.is_empty());
+
+        // Selection originating from a blocked page must be stripped even if user moved to an allowed page.
+        let stale_blocked_sel = AiLiveContext {
+            workspace: "document".into(),
+            document_id: Some("doc-1".into()),
+            page_index: Some(0),
+            selection_text: Some("leaked from page 16".into()),
+            selection_document_id: Some("doc-1".into()),
+            selection_page_index: Some(15),
+            active_excerpt_id: Some("ex-2".into()),
+            active_excerpt_text: Some("excerpt from p16".into()),
+            ..Default::default()
+        };
+        let (sanitized_stale, page_blocked_stale) = policy.sanitize_context(&stale_blocked_sel);
+        assert!(!page_blocked_stale);
+        assert!(sanitized_stale.selection_text.is_none());
+        assert!(sanitized_stale.selection_document_id.is_none());
+        assert!(sanitized_stale.selection_page_index.is_none());
+        assert!(sanitized_stale.active_excerpt_id.is_none());
+        assert!(sanitized_stale.active_excerpt_text.is_none());
+
+        // Selection whose document differs from current document must be stripped.
+        let cross_doc_sel = AiLiveContext {
+            workspace: "document".into(),
+            document_id: Some("doc-1".into()),
+            page_index: Some(0),
+            selection_text: Some("from doc-2".into()),
+            selection_document_id: Some("doc-2".into()),
+            selection_page_index: Some(0),
+            ..Default::default()
+        };
+        let (sanitized_cross, _) = policy.sanitize_context(&cross_doc_sel);
+        assert!(sanitized_cross.selection_text.is_none());
+        assert!(sanitized_cross.selection_document_id.is_none());
+
+        // Under page restriction, unknown selection page (None) must fail closed.
+        let unknown_page_sel = AiLiveContext {
+            workspace: "document".into(),
+            document_id: Some("doc-1".into()),
+            page_index: None,
+            selection_text: Some("unknown page text".into()),
+            selection_document_id: Some("doc-1".into()),
+            selection_page_index: None,
+            ..Default::default()
+        };
+        let (sanitized_unknown, _) = policy.sanitize_context(&unknown_page_sel);
+        assert!(sanitized_unknown.selection_text.is_none());
+
+        // Selection on an allowed page of the matching document is preserved.
+        let allowed_sel = AiLiveContext {
+            workspace: "document".into(),
+            document_id: Some("doc-1".into()),
+            page_index: Some(2),
+            selection_text: Some("allowed page 3 text".into()),
+            selection_document_id: Some("doc-1".into()),
+            selection_page_index: Some(2),
+            ..Default::default()
+        };
+        let (sanitized_ok, blocked_ok) = policy.sanitize_context(&allowed_sel);
+        assert!(!blocked_ok);
+        assert_eq!(sanitized_ok.selection_text.as_deref(), Some("allowed page 3 text"));
+        assert_eq!(sanitized_ok.selection_document_id.as_deref(), Some("doc-1"));
+        assert_eq!(sanitized_ok.selection_page_index, Some(2));
     }
 
     #[test]

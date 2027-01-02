@@ -11,6 +11,7 @@ import { handleNativeDocumentPointerDown, wasNativeDragClickSuppressed } from ".
 import { useAexusStore } from "../../store/useAexusStore";
 import { AxSelect } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { documentFormatBadge } from "../library/ShelfItem";
 import type { AexusDocument, CategoryFolder } from "../../types/aexus";
 
 export function DocumentIcon({ doc }: { doc: AexusDocument }) {
@@ -150,7 +151,7 @@ export function DocumentBrowser({ kind, docs, folders, current, openIds, importi
       onContextMenu={e => { e.preventDefault(); openDocContextMenu(doc); }}
       className={doc.id === current ? "selected" : ""} aria-current={doc.id === current ? "page" : undefined}>
       <DocumentIcon doc={doc} />
-      <span><strong title={doc.title}>{doc.title}</strong>{!picker&&<small>{doc.format.toUpperCase()}{doc.format !== "media" && doc.pageCount > 0 && (" · " + doc.pageCount + " " + (doc.format === "epub" ? t("章", "chapters") : t("页", "pages")))}{openIds.includes(doc.id) && " · " + t("已打开", "Open")}</small>}</span>
+      <span><strong title={doc.title}>{doc.title}</strong>{!picker&&<small>{documentFormatBadge(doc, t("媒体", "Media"))}{doc.format !== "media" && doc.pageCount > 0 && (" · " + doc.pageCount + " " + (doc.format === "epub" ? t("章", "chapters") : t("页", "pages")))}{openIds.includes(doc.id) && " · " + t("已打开", "Open")}</small>}</span>
       {(picker?openIds.includes(doc.id):doc.id===current)&&<Check size={12} color="var(--accent)"/>}
     </button>)}{!visible.length && <p>{t("没有匹配的文档", "No matching documents")}</p>}</div>
     <footer><button type="button" disabled={importing} onClick={()=>{if(picker)onClose();onImport();}}><Upload size={14} />{importing ? t("正在导入…", "Importing…") : t("从文件导入…", "Import files…")}</button></footer>

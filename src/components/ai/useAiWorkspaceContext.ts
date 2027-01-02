@@ -5,7 +5,16 @@ import type { AiLiveContext } from "../../types/aiAgent";
 
 const MAX_PINNED_SELECTION_CHARS = 1200;
 
-function readReaderSelection(): string | null {
+function parseDomPageIndex(el: Element | null): number | null {
+  const host = el?.closest<HTMLElement>("[data-page-index], [data-reader-sheet], .ar-reader-page[data-page]");
+  if (!host) return null;
+  const raw = host.dataset.pageIndex ?? host.dataset.readerSheet ?? host.dataset.page;
+  if (raw === undefined || raw === "") return null;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function readReaderSelection(): { text: string; documentId: string | null; pageIndex: number | null } | null {
   if (typeof window === "undefined") return null;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
@@ -15,7 +24,13 @@ function readReaderSelection(): string | null {
   if (!anchor.closest(".ar-reader")) return null;
   const text = sel.toString().replace(/\s+/g, " ").trim();
   if (!text) return null;
-  return text.length > MAX_PINNED_SELECTION_CHARS ? `${text.slice(0, MAX_PINNED_SELECTION_CHARS)}…` : text;
+  const live = useAiAgentStore.getState().liveContext;
+  const domPage = parseDomPageIndex(anchor);
+  return {
+    text: text.length > MAX_PINNED_SELECTION_CHARS ? `${text.slice(0, MAX_PINNED_SELECTION_CHARS)}…` : text,
+    documentId: live.documentId ?? null,
+    pageIndex: domPage ?? live.pageIndex ?? null,
+  };
 }
 
 /**
@@ -37,6 +52,10 @@ export function useAiWorkspaceContext(enabled: boolean) {
       const pageIndex = sameDoc && prev.pageIndex !== null && prev.pageIndex !== undefined
         ? prev.pageIndex
         : (route.initialPage ?? doc?.currentPage ?? 0);
+      const keepSelection = sameDoc
+        && prev.pageIndex === pageIndex
+        && (!prev.selectionDocumentId || prev.selectionDocumentId === route.documentId)
+        && (prev.selectionPageIndex == null || prev.selectionPageIndex === pageIndex);
       const next: AiLiveContext = {
         workspace: "document",
         documentId: route.documentId,
@@ -44,9 +63,11 @@ export function useAiWorkspaceContext(enabled: boolean) {
         documentFormat: doc?.format ?? null,
         pageIndex,
         pageCount,
-        selectionText: sameDoc ? prev.selectionText ?? null : null,
-        activeExcerptId: sameDoc ? prev.activeExcerptId ?? null : null,
-        activeExcerptText: sameDoc ? prev.activeExcerptText ?? null : null,
+        selectionText: keepSelection ? prev.selectionText ?? null : null,
+        selectionDocumentId: keepSelection ? prev.selectionDocumentId ?? null : null,
+        selectionPageIndex: keepSelection ? prev.selectionPageIndex ?? null : null,
+        activeExcerptId: keepSelection ? prev.activeExcerptId ?? null : null,
+        activeExcerptText: keepSelection ? prev.activeExcerptText ?? null : null,
         studySetId: null,
         studySetTitle: null,
         selectedNodeIds: [],
@@ -64,18 +85,26 @@ export function useAiWorkspaceContext(enabled: boolean) {
         : (route.initialDocId ?? study?.documentIDs[0] ?? null);
       const doc = docId ? documents.find(d => d.id === docId && !d.isTrashed) : undefined;
       const pageCount = doc ? (doc.virtualPDF?.pages.length ?? doc.pageCount) : null;
+      const nextPage = sameStudy && prev.documentId === doc?.id && prev.pageIndex != null
+        ? prev.pageIndex
+        : (route.initialPage ?? doc?.currentPage ?? 0);
+      const keepSelection = sameStudy
+        && prev.documentId === doc?.id
+        && prev.pageIndex === nextPage
+        && (!prev.selectionDocumentId || prev.selectionDocumentId === doc?.id)
+        && (prev.selectionPageIndex == null || prev.selectionPageIndex === nextPage);
       const next: AiLiveContext = {
         workspace: "study",
         documentId: doc?.id ?? null,
         documentTitle: doc?.title ?? null,
         documentFormat: doc?.format ?? null,
-        pageIndex: sameStudy && prev.documentId === doc?.id && prev.pageIndex != null
-          ? prev.pageIndex
-          : (route.initialPage ?? doc?.currentPage ?? 0),
+        pageIndex: nextPage,
         pageCount,
-        selectionText: sameStudy && prev.documentId === doc?.id ? prev.selectionText ?? null : null,
-        activeExcerptId: sameStudy ? prev.activeExcerptId ?? null : null,
-        activeExcerptText: sameStudy ? prev.activeExcerptText ?? null : null,
+        selectionText: keepSelection ? prev.selectionText ?? null : null,
+        selectionDocumentId: keepSelection ? prev.selectionDocumentId ?? null : null,
+        selectionPageIndex: keepSelection ? prev.selectionPageIndex ?? null : null,
+        activeExcerptId: keepSelection ? prev.activeExcerptId ?? null : null,
+        activeExcerptText: keepSelection ? prev.activeExcerptText ?? null : null,
         studySetId: route.studySetId,
         studySetTitle: study?.title ?? null,
         selectedNodeIds: sameStudy ? prev.selectedNodeIds ?? [] : [],
@@ -95,6 +124,8 @@ export function useAiWorkspaceContext(enabled: boolean) {
         pageIndex: null,
         pageCount: null,
         selectionText: null,
+        selectionDocumentId: null,
+        selectionPageIndex: null,
         activeExcerptId: null,
         activeExcerptText: null,
         studySetId: study?.id ?? route.studySetId ?? null,
@@ -113,6 +144,8 @@ export function useAiWorkspaceContext(enabled: boolean) {
       pageIndex: null,
       pageCount: null,
       selectionText: null,
+      selectionDocumentId: null,
+      selectionPageIndex: null,
       activeExcerptId: null,
       activeExcerptText: null,
       studySetId: null,
@@ -128,9 +161,13 @@ export function useAiWorkspaceContext(enabled: boolean) {
     const onSelectionChange = () => {
       window.cancelAnimationFrame(rafId);
       rafId = window.requestAnimationFrame(() => {
-        const text = readReaderSelection();
-        if (text) {
-          useAiAgentStore.getState().setLiveContext({ selectionText: text });
+        const hit = readReaderSelection();
+        if (hit) {
+          useAiAgentStore.getState().setLiveContext({
+            selectionText: hit.text,
+            selectionDocumentId: hit.documentId,
+            selectionPageIndex: hit.pageIndex,
+          });
         }
       });
     };
@@ -144,13 +181,24 @@ export function useAiWorkspaceContext(enabled: boolean) {
 
 export function publishAiReaderPage(documentId: string, pageIndex: number, pageCount?: number | null) {
   const store = useAiAgentStore.getState();
+  const prev = store.liveContext;
   const doc = useAexusStore.getState().documents.find(d => d.id === documentId && !d.isTrashed);
+  const moved = prev.documentId !== documentId || prev.pageIndex !== pageIndex;
   store.setLiveContext({
     documentId,
-    documentTitle: doc?.title ?? store.liveContext.documentTitle ?? null,
-    documentFormat: doc?.format ?? store.liveContext.documentFormat ?? null,
+    documentTitle: doc?.title ?? prev.documentTitle ?? null,
+    documentFormat: doc?.format ?? prev.documentFormat ?? null,
     pageIndex,
-    pageCount: pageCount ?? (doc ? (doc.virtualPDF?.pages.length ?? doc.pageCount) : store.liveContext.pageCount ?? null),
+    pageCount: pageCount ?? (doc ? (doc.virtualPDF?.pages.length ?? doc.pageCount) : prev.pageCount ?? null),
+    ...(moved
+      ? {
+          selectionText: null,
+          selectionDocumentId: null,
+          selectionPageIndex: null,
+          activeExcerptId: null,
+          activeExcerptText: null,
+        }
+      : {}),
   });
 }
 

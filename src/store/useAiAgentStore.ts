@@ -223,7 +223,14 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
   clearError: () => set({ error: null }),
   setLiveContext: patch => set(state => ({ liveContext: { ...state.liveContext, ...patch } })),
   replaceLiveContext: context => set({ liveContext: context }),
-  clearPinnedSelection: () => set(state => ({ liveContext: { ...state.liveContext, selectionText: null } })),
+  clearPinnedSelection: () => set(state => ({
+    liveContext: {
+      ...state.liveContext,
+      selectionText: null,
+      selectionDocumentId: null,
+      selectionPageIndex: null,
+    },
+  })),
 
   refreshEngines: async (refresh = true) => {
     set({ enginesLoading: true, error: null });
@@ -339,7 +346,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
   updateSession: async (id, patch) => {
     try {
       const updated = await aiAgentApi.updateSession(id, patch);
-      set(state => ({ sessions: state.sessions.map(s => (s.id === id ? updated : s)) }));
+      set(state => ({ error: null, sessions: state.sessions.map(s => (s.id === id ? updated : s)) }));
       return updated;
     } catch (err) {
       set({ error: errMsg(err) });

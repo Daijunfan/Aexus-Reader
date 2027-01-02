@@ -160,6 +160,16 @@ export function AiAgentSidebar() {
     }, 280);
   };
 
+  const handleSend = async (prompt: string, quickActionId?: string) => {
+    const targetSession = activeSession;
+    const normalizedDraft = modelDraft?.trim() ? modelDraft.trim() : null;
+    if (targetSession && normalizedDraft !== (targetSession.model ?? null)) {
+      window.clearTimeout(modelDebounce.current);
+      await updateSession(targetSession.id, { model: normalizedDraft });
+    }
+    await sendMessage(prompt, { quickAction: quickActionId });
+  };
+
   const shieldIcon = badge.tone === "full"
     ? <ShieldCheck size={12} aria-hidden="true" />
     : badge.tone === "readonly"
@@ -260,7 +270,7 @@ export function AiAgentSidebar() {
         activeEngine={activeEngine}
         policy={effectivePolicy}
         isRunning={isRunning}
-        onRunPrompt={(prompt, quickActionId) => void sendMessage(prompt, { quickAction: quickActionId })}
+        onRunPrompt={(prompt, quickActionId) => void handleSend(prompt, quickActionId)}
         onOpenCustomEngine={() => setPopover("customEngine")}
       />
 
@@ -271,7 +281,7 @@ export function AiAgentSidebar() {
         model={modelDraft}
         policy={effectivePolicy}
         isRunning={isRunning}
-        onSend={(prompt, quickActionId) => void sendMessage(prompt, { quickAction: quickActionId })}
+        onSend={(prompt, quickActionId) => void handleSend(prompt, quickActionId)}
         onStop={() => void cancelRun(activeSession?.id)}
         onSelectEngine={nextEngineId => {
           window.clearTimeout(modelDebounce.current);

@@ -158,6 +158,29 @@ pub(super) fn check_page(document_id: &str, page_index: i32) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn check_document_allowed(document_id: &str) -> Result<()> {
+    let Some(policy) = active_policy() else {
+        return Ok(());
+    };
+    if policy.page_scope.mode == aexus_core::ai_policy::AiPageScopeMode::AllowOnly {
+        if let Some(scoped) = policy
+            .page_scope
+            .document_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !document_id.eq_ignore_ascii_case(scoped) {
+                return Err(PolicyDenied(format!(
+                    "document {document_id} is outside the allowed AI document scope"
+                ))
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_optional_page(document_id: Option<&str>, page_index: Option<i32>) -> Result<()> {
     if !allows_optional_page(document_id, page_index) {
         let page_desc = page_index

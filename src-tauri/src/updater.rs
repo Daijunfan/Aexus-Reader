@@ -116,16 +116,77 @@ fn build_updater<R: Runtime>(
 }
 
 #[cfg(target_os = "macos")]
+fn is_path_on_readonly_volume(path: &std::path::Path) -> bool {
+    use std::ffi::{c_char, c_int, c_ulong, CString};
+    use std::os::unix::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct MacOsStatVfs {
+        f_bsize: c_ulong,
+        f_frsize: c_ulong,
+        f_blocks: u32,
+        f_bfree: u32,
+        f_bavail: u32,
+        f_files: u32,
+        f_ffree: u32,
+        f_favail: u32,
+        f_fsid: c_ulong,
+        f_flag: c_ulong,
+        f_namemax: c_ulong,
+    }
+
+    const ST_RDONLY: c_ulong = 0x1;
+
+    extern "C" {
+        fn statvfs(path: *const c_char, buf: *mut MacOsStatVfs) -> c_int;
+    }
+
+    let Some(existing) = path.ancestors().find(|p| p.exists()) else {
+        return false;
+    };
+    let Ok(c_path) = CString::new(existing.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat = std::mem::MaybeUninit::<MacOsStatVfs>::zeroed();
+    // SAFETY: `c_path` is a valid NUL-terminated path and `stat` is valid writable storage for macOS `struct statvfs`.
+    if unsafe { statvfs(c_path.as_ptr(), stat.as_mut_ptr()) } == 0 {
+        let stat = unsafe { stat.assume_init() };
+        return (stat.f_flag & ST_RDONLY) != 0;
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn readonly_dmg_error(en: bool) -> String {
+    if en {
+        "Aexus Reader is running from a read-only disk image (DMG) or read-only volume. Move it to a writable Applications folder and reopen before updating."
+            .to_owned()
+    } else {
+        "当前正在只读磁盘镜像（DMG）或只读卷中运行，请先将 Aexus Reader 拖入可写的「应用程序」文件夹后重新打开，再执行一键更新。"
+            .to_owned()
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn validate_macos_install_path(exe_path: &std::path::Path, en: bool) -> Result<(), String> {
-    let display = exe_path.to_string_lossy();
-    if display.starts_with("/Volumes/") {
-        return Err(if en {
-            "Aexus Reader is running from a read-only disk image (DMG). Move it to the Applications folder and reopen before updating."
-                .to_owned()
-        } else {
-            "当前正在只读磁盘镜像（DMG）中运行，请先将 Aexus Reader 拖入「应用程序」文件夹后重新打开，再执行一键更新。"
-                .to_owned()
-        });
+    validate_macos_install_path_with(exe_path, en, is_path_on_readonly_volume)
+}
+
+#[cfg(target_os = "macos")]
+fn validate_macos_install_path_with(
+    exe_path: &std::path::Path,
+    en: bool,
+    readonly_probe: impl Fn(&std::path::Path) -> bool,
+) -> Result<(), String> {
+    const EROFS: i32 = 30;
+    let check_root = exe_path
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|ext| ext == "app"))
+        .and_then(|app_bundle| app_bundle.parent())
+        .unwrap_or(exe_path);
+
+    if readonly_probe(check_root) {
+        return Err(readonly_dmg_error(en));
     }
     // Locate enclosing `.app` bundle when running inside an installed macOS app bundle.
     if let Some(app_bundle) = exe_path
@@ -141,6 +202,9 @@ fn validate_macos_install_path(exe_path: &std::path::Path, en: bool) -> Result<(
             {
                 Ok(_) => {
                     let _ = std::fs::remove_file(&probe);
+                }
+                Err(err) if err.raw_os_error() == Some(EROFS) => {
+                    return Err(readonly_dmg_error(en));
                 }
                 Err(_) => {
                     return Err(if en {
@@ -378,17 +442,27 @@ mod tests {
         let dmg_exe = std::path::Path::new(
             "/Volumes/Aexus Reader/Aexus Reader.app/Contents/MacOS/aexus-reader-app",
         );
-        let err = validate_macos_install_path(dmg_exe, false).unwrap_err();
+        let err = validate_macos_install_path_with(dmg_exe, false, |_| true).unwrap_err();
         assert!(err.contains("DMG") || err.contains("应用程序"));
-        let err_en = validate_macos_install_path(dmg_exe, true).unwrap_err();
+        let err_en = validate_macos_install_path_with(dmg_exe, true, |_| true).unwrap_err();
         assert!(err_en.contains("DMG") && err_en.contains("Applications"));
 
+        // A writable directory (even under a `/Volumes/`-style path) must not be rejected by prefix alone.
         let temp = tempfile::tempdir().unwrap();
-        let installed_exe = temp
-            .path()
-            .join("Aexus Reader.app/Contents/MacOS/aexus-reader-app");
-        assert!(validate_macos_install_path(&installed_exe, false).is_ok());
-        assert!(validate_macos_install_path(&installed_exe, true).is_ok());
+        let fake_external_vol = temp.path().join("Volumes/ExternalSSD");
+        std::fs::create_dir_all(&fake_external_vol).unwrap();
+        let external_exe =
+            fake_external_vol.join("Aexus Reader.app/Contents/MacOS/aexus-reader-app");
+        assert!(!is_path_on_readonly_volume(&fake_external_vol));
+        assert!(validate_macos_install_path(&external_exe, false).is_ok());
+        assert!(validate_macos_install_path(&external_exe, true).is_ok());
+
+        // Real macOS statvfs on read-only root system volume must report read-only when ST_RDONLY is set.
+        if is_path_on_readonly_volume(std::path::Path::new("/")) {
+            let root_exe = std::path::Path::new("/Aexus Reader.app/Contents/MacOS/aexus-reader-app");
+            let root_err = validate_macos_install_path(root_exe, true).unwrap_err();
+            assert!(root_err.contains("DMG") || root_err.contains("read-only"));
+        }
     }
 
     #[test]

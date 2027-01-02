@@ -204,7 +204,7 @@ export function nativeMenuCommandAllowed(id: string) {
 
 export function nativeAccelerator(id: string) {
   const state = useAexusStore.getState();
-  if (state.headlessHost === true && (id === "edit.undo" || id === "edit.redo")) return false;
+  if (state.headlessHost === true) return false;
   if (state.route.kind === "study" && (id === "search.omni" || id === "search.advanced")) {
     const focus = menuFocusContext();
     if (focus.editing && !focus.modal) return false;
