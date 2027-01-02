@@ -36,6 +36,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+      - uses: dtolnay/rust-toolchain@1.95.0
       - name: Verify release tag matches Cargo.toml, package.json, and tauri.conf.json
         shell: bash
         run: |

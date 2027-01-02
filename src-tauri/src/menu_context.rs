@@ -114,7 +114,7 @@ fn apply_shortcut<R: Runtime>(item: &MenuItem<R>, binding: &str, active: bool) -
             return item.set_accelerator(Some(binding));
         }
         item.set_accelerator(None::<&str>)?;
-        return item.set_text(format!("{base}\t{caption}"));
+        item.set_text(format!("{base}\t{caption}"))
     }
     #[cfg(not(target_os = "windows"))]
     item.set_accelerator(active.then_some(binding))

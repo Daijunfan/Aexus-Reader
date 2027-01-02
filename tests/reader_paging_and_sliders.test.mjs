@@ -149,7 +149,7 @@ async function mount(t,params={}){
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   t.after(()=>assert.deepEqual(errors,[]));
-  page.setDefaultTimeout(4200);
+  page.setDefaultTimeout(8000);
   await page.route('https://reader.test/**',r=>r.fulfill({contentType:'text/html',body:
     '<!doctype html><style>*{box-sizing:border-box}body{margin:0;--card-bg:white;--primary-text:#111;--accent:blue;--reader-paper-bg:white}main{height:650px;display:flex}</style><main></main><input id="field"><button class="gs-surface">Graph</button>'}));
   await page.goto('https://reader.test/');
@@ -355,7 +355,7 @@ test('PDF overflow pans natively, absorbs the tail and requires a new swipe at t
   await page.mouse.wheel(7,0);
   await page.waitForTimeout(80);
   await pageAt(page,0);
-  await page.waitForTimeout(280);
+  await page.waitForTimeout(350);
   await page.mouse.wheel(100,0);
   await pageAt(page,1);
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -42,21 +42,12 @@ const {
 `);
 
 function rustLayouts() {
-  const run = (command, args) => execFileSync(command, args, { cwd: root, encoding: 'utf8', maxBuffer: 16 << 20 });
-  const artifacts = run('cargo', ['build', '--locked', '-q', '-p', 'aexus-mind', '--message-format=json'])
-    .trim().split('\n').map(JSON.parse);
-  const lib = name => artifacts.find(x => x.target?.name === name && x.reason === 'compiler-artifact')
-    .filenames.find(path => path.endsWith('.rlib'));
-  const dir = mkdtempSync(join(import.meta.dirname, '.layouts-'));
-  try {
-    const exe = join(dir, process.platform === 'win32' ? 'layouts.exe' : 'layouts');
-    run('rustc', ['--edition=2021', 'tests/mindmap_layouts.rs', '-o', exe,
-      '-L', 'dependency='+dirname(lib('serde_json')), '--extern', 'serde_json='+lib('serde_json'),
-      '--extern', 'aexus_mind='+lib('aexus_mind')]);
-    return run(exe, []).trim().split('\n').map(JSON.parse);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const out = execFileSync(
+    'cargo',
+    ['run', '--locked', '-q', '-p', 'aexus-mind', '--example', 'mindmap_layouts'],
+    { cwd: root, encoding: 'utf8', maxBuffer: 16 << 20 },
+  );
+  return out.trim().split('\n').map(JSON.parse);
 }
 
 const arrows = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];

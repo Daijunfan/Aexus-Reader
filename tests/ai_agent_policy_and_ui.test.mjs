@@ -1835,7 +1835,7 @@ test("AI Round 1 Blitz E2E in real Chromium: branded toggle pill, zero-rerender 
         },
       },
     );
-    await new Promise(r => setTimeout(r, 40));
+    for (let i = 0; i < 150 && mindAttempts < 3; i++) await new Promise(r => setTimeout(r, 10));
 
     // Same-document page deep-link re-click dispatches reader.page every time
     window.__aexusStore.setState({ route: { kind: "document", documentId: "doc-1", initialPage: 1 } });

@@ -16,3 +16,7 @@ regex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[example]]
+name = "mindmap_layouts"
+path = "../../tests/mindmap_layouts.rs"

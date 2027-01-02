@@ -167,7 +167,11 @@ test('EPUB TOC fragment anchors navigate to exact sub-heading positions in conti
         const port = document.querySelector('.ar-reader-scroll');
         port.scrollTo({ top: 0, left: 0, behavior: 'instant' });
       });
-      await page.waitForTimeout(80);
+      await page.waitForFunction(
+        () => document.querySelector('[data-control-id="reader.drawer.toc.item.c1"]')?.closest('.ar-toc-row')?.getAttribute('data-active') === 'true',
+        null,
+        { timeout: 2500 },
+      );
       const unfrozen = await page.evaluate(() => ({
         c1Active: document.querySelector('[data-control-id="reader.drawer.toc.item.c1"]')?.closest('.ar-toc-row')?.getAttribute('data-active'),
         c1DeepActive: document.querySelector('[data-control-id="reader.drawer.toc.item.c1deep"]')?.closest('.ar-toc-row')?.getAttribute('data-active'),

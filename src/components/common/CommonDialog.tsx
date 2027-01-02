@@ -90,11 +90,15 @@ export function CommonDialog({ title, variant, appearanceExpanded, position, res
         if (hasOpenFloatingOverlay()) return;
         event.preventDefault();
         event.stopPropagation();
+        event.nativeEvent.stopPropagation();
         onDismiss();
       }
     }}
     onKeyDown={event => {
-      if (!(nonModal && (event.metaKey || event.ctrlKey))) event.stopPropagation();
+      if (!(nonModal && (event.metaKey || event.ctrlKey))) {
+        event.stopPropagation();
+        event.nativeEvent.stopPropagation();
+      }
       if (ime.isImeActive(event)) return;
       onKeyDown?.(event);
       if (event.defaultPrevented || event.key !== "Tab" || event.ctrlKey || event.metaKey || event.altKey) return;
