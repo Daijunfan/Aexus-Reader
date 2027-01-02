@@ -264,7 +264,7 @@ export const LiveCodeSplit = forwardRef<LiveCodeHandle, Props>(function LiveCode
           {lang === "markdown" ? (compactHeader ? "MD" : "Markdown") : (narrowHeader ? "MMD" : "Mermaid")}</button>)}
       </div>
       <div className="lc-menu-anchor"><button type="button" aria-expanded={menu === "examples"} onClick={() => toggle("examples")}>{t("示例", "Examples")}<CodeIcon name="down"/></button>
-        {menu === "examples" && <div className="lc-menu">
+        {menu === "examples" && <div className="lc-menu lc-examples-menu">
           {templateError ? <><span>{templateError}</span><button onClick={loadTemplates}>{t("重试", "Retry")}</button></> : templates === null ?
             <span>{t("正在读取示例…", "Loading examples…")}</span> : templates.length === 0 ?
             <span>{t("暂无可用示例", "No examples available")}</span> : templates.map(t => <button key={t.id} onClick={() => action(async () => {
@@ -288,12 +288,15 @@ export const LiveCodeSplit = forwardRef<LiveCodeHandle, Props>(function LiveCode
             const match = message.match(/^(?:line\s*|L|第\s*)(\d+)(?:\s*行)?[:：\s]+(.*)$/i);
             return <p key={i} className="lc-diag-row">{match ? <><kbd className="lc-diag-line">L{match[1]}</kbd><span>{match[2]}</span></> : message}</p>;
           })}
-          {conflict && <><button onClick={() => action(() => flush(true))}>{t("使用代码草稿", "Keep code draft")}</button><button onClick={() => action(() => discardTextDraft(true))}>{t("使用当前画布", "Use current canvas")}</button></>}
-          {!conflict && status === "error" && hasDraft && <>
-            <button onClick={() => action(saveRawDraft)}>{t("另存完整草稿…","Save entire draft…")}</button>
-            <button onClick={() => action(() => discardTextDraft(true))}>{t("放弃草稿并还原画布代码","Discard draft and restore canvas code")}</button>
-          </>}
-          {!conflict && <button onClick={() => action(retry)}>{t("重新同步", "Retry sync")}</button>}
+          <hr/>
+          <div className="lc-diag-actions">
+            {conflict && <><button type="button" className="lc-diag-primary" onClick={() => action(() => flush(true))}>{t("使用代码草稿", "Keep code draft")}</button><button type="button" onClick={() => action(() => discardTextDraft(true))}>{t("使用当前画布", "Use current canvas")}</button></>}
+            {!conflict && status === "error" && hasDraft && <>
+              <button type="button" onClick={() => action(saveRawDraft)}>{t("另存完整草稿…","Save entire draft…")}</button>
+              <button type="button" onClick={() => action(() => discardTextDraft(true))}>{t("放弃草稿并还原画布代码","Discard draft and restore canvas code")}</button>
+            </>}
+            {!conflict && <button type="button" className="lc-diag-primary" onClick={() => action(retry)}>{t("重新同步", "Retry sync")}</button>}
+          </div>
         </div>}
       </div>
     </header>

@@ -15,12 +15,12 @@
   padding: 6px;
   font-size: 12px;
 }
-.study-popup button { color: inherit; font: inherit; cursor: pointer; }
-.study-popup button:hover { background: var(--hover-fill); }
-.study-popup button:disabled { opacity: .42; cursor: default; }
+:where(.study-popup button) { color: inherit; font: inherit; cursor: pointer; }
+:where(.study-popup button):hover { background: var(--hover-fill); }
+:where(.study-popup button):disabled { opacity: .42; cursor: default; }
 .study-popup p { margin: 8px 4px; color: var(--secondary-text); line-height: 1.5; overflow-wrap: anywhere; font-size: 12px; }
 .study-popup [role=alert] { color: var(--danger-text); }
-.study-popup input {
+:where(.study-popup input:not([type="checkbox"], [type="radio"])) {
   width: 100%;
   min-width: 0;
   border: .5px solid var(--card-border);

@@ -284,7 +284,7 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
     if (committedRef.current) return true;
     for (const [key, old] of baseline.current) {
       if (selectedTopic.current[key] !== old && JSON.stringify(selectedTopic.current[key]) !== JSON.stringify(old)) {
-        setIssue(t("此主题在另一处已有新编辑。请取消并重新打开详情。","This topic changed elsewhere. Cancel and reopen its details."));
+        if (alive.current) setIssue(t("此主题在另一处已有新编辑。请取消并重新打开详情。","This topic changed elsewhere. Cancel and reopen its details."));
         return false;
       }
     }
@@ -292,7 +292,7 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
     updateRef.current(patchRef.current, selectedTopic.current.id, sheetIdRef.current);
     baseline.current.clear();
     patchRef.current = {};
-    setPatch({});
+    if (alive.current) setPatch({});
     return true;
   }
   useImperativeHandle(ref, () => ({ flushDraft: () => flushDraftOnly(false) }), []);
@@ -301,6 +301,9 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
     onClose();
   }
   function commit() {
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".td-panel")) {
+      document.activeElement.blur();
+    }
     if (!flushDraftOnly(true)) return false;
     onClose();return true;
   }
@@ -334,7 +337,13 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
     onCompositionEndCapture={ime.onCompositionEnd}
     onKeyDown={e=>{
       if (ime.isImeActive(e)) return;
-      if(e.key==="Escape"){e.stopPropagation();commit();}
+      if(e.key==="Escape"){
+        e.stopPropagation();
+        if (document.activeElement instanceof HTMLElement && e.currentTarget.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+        queueMicrotask(() => { commit(); });
+      }
     }}>
     <header><div><strong>{t("主题详情","Topic details")}</strong><small>{view.title||t("未命名主题","Untitled topic")}</small></div>
       <button aria-label={t("关闭","Close")} onClick={()=>{commit();}}><X size={16}/></button></header>

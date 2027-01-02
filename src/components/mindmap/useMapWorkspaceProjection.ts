@@ -22,19 +22,24 @@ export function useMapWorkspaceProjection({
 }: ProjectionInput) {
   const rows = useMemo(() => sheet ? entries(sheet) : [], [sheet]);
   const byId = useMemo(() => new Map(rows.map(row => [row.topic.id, row])), [rows]);
-  // Dwell only unfolds the preview. Filtered trees already expose their retained
-  // paths and must keep the full workbook topology for cycle and reorder checks.
+  // Dwell unfolds the active preview, including filtered excerpt sheets, while keeping
+  // the full workbook topology untouched for cycle and reorder checks.
   const {layoutSheet, indexedTopics} = useMemo(() => {
-    if (!sheet || !springExpanded || displaySheet !== sheet) {
-      return {layoutSheet: displaySheet, indexedTopics: sheet && topicIndex(sheet)};
+    if (!sheet) return {layoutSheet: displaySheet, indexedTopics: undefined};
+    if (!springExpanded?.size) {
+      return {layoutSheet: displaySheet, indexedTopics: topicIndex(sheet)};
     }
-    const layoutSheet = structuredClone(sheet);
-    const indexedTopics = topicIndex(layoutSheet);
+    const baseSheet = displaySheet ?? sheet;
+    const layoutSheet = structuredClone(baseSheet);
+    const clonedTopics = topicIndex(layoutSheet);
     for (const id of springExpanded) {
-      const topic = indexedTopics.get(id);
+      const topic = clonedTopics.get(id);
       if (topic) topic.collapsed = false;
     }
-    return {layoutSheet, indexedTopics};
+    return {
+      layoutSheet,
+      indexedTopics: displaySheet === sheet ? clonedTopics : topicIndex(sheet),
+    };
   }, [sheet, displaySheet, springExpanded]);
   const layoutIndex = displaySheet === sheet ? indexedTopics : undefined;
   const layoutResources = useMemo(
@@ -68,5 +73,9 @@ export function useMapWorkspaceProjection({
     if (filterIds) for (const id of branch) if (!filterIds.has(id)) branch.delete(id);
     return branch;
   }, [rows, focusBranch, filterIds]);
-  return { rows, byId, layoutSheet, indexedTopics, layoutResources, selected, selectedTopics, matches, wordCount, visibleIds };
+  const visibleWordCount = useMemo(() => {
+    if (!focusBranch || !visibleIds) return wordCount;
+    return rows.reduce((sum, { topic }) => visibleIds.has(topic.id) ? sum + countMindMapWords(topic.title) + countMindMapWords(topic.notes) : sum, 0);
+  }, [focusBranch, visibleIds, rows, wordCount]);
+  return { rows, byId, layoutSheet, indexedTopics, layoutResources, selected, selectedTopics, matches, wordCount, visibleWordCount, visibleIds };
 }

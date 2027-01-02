@@ -14,7 +14,7 @@ mod solver;
 mod topology;
 
 use annotations::add_annotations;
-use branch_routing::{edge, table_frame};
+use branch_routing::{edge, matrix_connector, table_frame};
 use paint::{mix, render_node, rgb, PaintTarget};
 use solver::solve;
 pub(crate) use solver::band_gap;
@@ -258,6 +258,9 @@ fn layout_with_palette(
         if let Some(frame_edge) = table_frame(n, n.parent.map(|parent| &work[parent]), &paint) {
             edges.push(frame_edge);
         }
+        if let Some(connector) = matrix_connector(n, &work, &paint) {
+            edges.push(connector);
+        }
         if let Some(cell) = n.cell {
             bounds = bounds.union(cell.offset(n.center));
         }
@@ -363,16 +366,18 @@ mod tests {
                 bottom: 138.,
             },
         ];
-        let obstacles = relationship_routing::Obstacles {
-            frames: &frames,
-            boundaries: vec![frames[0].union(frames[1]).pad(14.)],
-            braces: vec![],
-            labels: vec![],
-            callouts: vec![],
-            pills: vec![],
-            matrix: vec![],
-            branches: vec![],
-        };
+        let obstacles = relationship_routing::Obstacles::from_inputs(
+            relationship_routing::ObstacleInputs {
+                frames: &frames,
+                boundaries: vec![frames[0].union(frames[1]).pad(14.)],
+                braces: vec![],
+                labels: vec![],
+                callouts: vec![],
+                pills: vec![],
+                matrix: vec![],
+                branches: vec![],
+            },
+        );
         let curve = relationship_routing::route(0, 1, Some((48., 15.)), &obstacles);
         // The narrower arches put the pill over the nodes. The native
         // candidate order picks the first arch with full topic clearance.

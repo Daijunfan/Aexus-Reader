@@ -1,5 +1,6 @@
 import { useInspectorText } from "./InspectorStrings";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { getCopiedTopicStyle, setCopiedTopicStyle, subscribeCopiedTopicStyle } from "./useGraphNodeActions";
 import { AlignCenter, AlignLeft, AlignRight, Bold, ClipboardPaste, Copy, Italic, RotateCcw, Strikethrough, Underline } from "lucide-react";
 import type { Sheet, SheetLayout, SkeletonKey, Topic, TopicStyle } from "../../types/aexus";
 import type { InspectorColorError } from "../../api/inspectorColors";
@@ -271,7 +272,8 @@ export function FormatInspector({initialTab="style",sheet,darkAdaptationRequeste
   const [tab,setTab] = useState<Tab>(initialTab==="theme" || (initialTab==="style" && !selectedTopic && !annotation)?"map":initialTab);
   const [themesOnly,setThemesOnly]=useState(initialTab==="theme");
   const [branchScope,setBranchScope] = useState(false);
-  const [copied,setCopied] = useState<TopicStyle | null>(null);
+  const copied = useSyncExternalStore(subscribeCopiedTopicStyle, getCopiedTopicStyle);
+  const setCopied = setCopiedTopicStyle;
   const skeletons = useAexusStore(state=>state.skeletons);
   useLayoutEffect(()=>{
     if(previousSelection.current===selection)return;

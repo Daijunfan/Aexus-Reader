@@ -1,11 +1,11 @@
 .td-panel {
   position: absolute;
-  z-index: 18;
-  inset-inline-end: 14px;
+  z-index: 25;
+  inset-inline-end: calc(14px + var(--mm-inspector-offset, 0px));
   inset-block-start: 45px;
   display: flex;
   flex-direction: column;
-  width: min(470px, calc(100% - 28px));
+  width: min(470px, calc(100% - 28px - var(--mm-inspector-offset, 0px)));
   max-height: calc(100% - 60px);
   box-sizing: border-box;
   overflow: hidden;

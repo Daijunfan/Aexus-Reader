@@ -24,7 +24,7 @@
 .study-shell[data-organizer-expanded=false] .study-comparison.has-reference:has(.ar-study-header) {
   container-type:inline-size;
   padding-top:34px;
-  --reference-picker-width:min(236px,32cqw);
+  --reference-picker-width:clamp(132px, 34cqw, 224px);
   & > :is(.study-primary,.study-reference), & > * > .ar-reader { overflow:visible; }
   & > .study-primary .ar-study-header {
     position:absolute;
@@ -49,8 +49,26 @@
   cursor:col-resize;
   touch-action:none;
 }
-.study-reference-divider::before { content:""; position:absolute; inset:0 -3px; }
+.study-reference-divider::before { content:""; position:absolute; inset:0 -4px; }
+.study-reference-divider::after {
+  content:"";
+  position:absolute;
+  left:50%;
+  top:50%;
+  width:3px;
+  height:28px;
+  transform:translate(-50%,-50%);
+  border-radius:999px;
+  background:color-mix(in srgb,var(--secondary-text) 50%,transparent);
+  opacity:.55;
+  pointer-events:none;
+  transition:opacity 110ms ease, background-color 110ms ease;
+}
 .study-reference-divider:focus-visible,.study-reference-divider:hover {
+  background:var(--accent);
+}
+.study-reference-divider:focus-visible::after,.study-reference-divider:hover::after {
+  opacity:1;
   background:var(--accent);
 }
 .study-reference-picker {
@@ -64,8 +82,7 @@
 .study-reference-picker > svg { flex:none; }
 .study-reference .ar-reader .study-reference-picker .study-reference-select {
   flex:1;
-  min-width:0;
-  max-width:180px;
+  min-width:72px;
 }
 .study-reference .ar-reader .study-reference-picker .study-reference-select > button.ax-select-trigger {
   height:22px;

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { api } from "../../api/tauri";
 import type { Sheet, SheetLayout, SkeletonKey, TopicStyle, Workbook } from "../../types/aexus";
 import type { GraphCopyFormat, GraphTopicSortOrder } from "./GraphNodeContextMenu";
@@ -75,10 +75,24 @@ function observed<T>(promise: Promise<T>): Promise<T> {
   return promise;
 }
 
+// Shared style clipboard within the workspace so FormatInspector and canvas shortcuts stay in sync.
+let sharedCopiedStyle: TopicStyle | null = null;
+const styleClipboardListeners = new Set<() => void>();
+export function getCopiedTopicStyle(): TopicStyle | null { return sharedCopiedStyle; }
+export function setCopiedTopicStyle(style: TopicStyle | null): void {
+  sharedCopiedStyle = style ? structuredClone(style) : null;
+  for (const listener of styleClipboardListeners) listener();
+}
+export function subscribeCopiedTopicStyle(listener: () => void): () => void {
+  styleClipboardListeners.add(listener);
+  return () => { styleClipboardListeners.delete(listener); };
+}
+
 /** Native canvas actions share the mounted workbook's history, selection and input-commit boundary. */
 export function useGraphNodeActions(owner: GraphNodeActionOwner): GraphNodeActions {
-  const latest = useRef(owner), alive = useRef(true), copiedStyle = useRef<TopicStyle | null>(null);
-  const [canPasteStyle, setCanPasteStyle] = useState(false);
+  const latest = useRef(owner), alive = useRef(true);
+  const copiedStyle = useSyncExternalStore(subscribeCopiedTopicStyle, getCopiedTopicStyle);
+  const canPasteStyle = copiedStyle !== null;
   useLayoutEffect(() => { latest.current = owner; });
   useEffect(() => {
     alive.current = true;
@@ -139,13 +153,11 @@ export function useGraphNodeActions(owner: GraphNodeActionOwner): GraphNodeActio
       const sheet = state.workbook.sheets.find(value => value.id === state.sheetId);
       const topic = sheet && entries(sheet).find(row => row.topic.id === state.ids[0])?.topic;
       if (!topic) return;
-      // MindStore.copiedStyle is intentionally private to this workbook, separate from the system pasteboard.
-      copiedStyle.current = structuredClone(topic.style);
-      setCanPasteStyle(true);
+      setCopiedTopicStyle(topic.style);
     });
   }
   function pasteStyle(): Promise<void> {
-    const style = copiedStyle.current;
+    const style = getCopiedTopicStyle();
     return style ? mutate({kind: "pasteStyle", style}) : Promise.resolve();
   }
 

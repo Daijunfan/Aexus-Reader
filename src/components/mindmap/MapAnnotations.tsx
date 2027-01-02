@@ -4,6 +4,7 @@ import { ArrowLeftRight, Braces, GitMerge, Plus, Search, SquareDashed, Trash2, X
 import type { Boundary, Relationship, Sheet, Summary } from "../../types/aexus";
 import { useText } from "../../store/i18n";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { confirmAction } from "../../api/confirmAction";
 import { AxSelect, type AxSelectOption } from "../common/AxSelect";
 import { entries, fixedBoundaryRect } from "./workbookEditing";
 import "./MapAnnotations.css";
@@ -103,8 +104,8 @@ function ColorField({label, color, change, alpha = false}: {label: string; color
   </>;
 }
 
-interface FormProps extends Props { group: Group; itemId: string | null; onSaved(id: string | null): void }
-function AnnotationForm({sheet, group, itemId, selectedIds, onEdit, onSaved}: FormProps) {
+interface FormProps extends Props { group: Group; itemId: string | null; onSaved(id: string | null): void; onDirtyChange(dirty: boolean): void }
+function AnnotationForm({sheet, group, itemId, selectedIds, onEdit, onSaved, onDirtyChange}: FormProps) {
   const t = useText();
   const nodes = useMemo(() => entries(sheet), [sheet]);
   const boundary = group === "boundaries" ? sheet.boundaries.find(item => item.id === itemId) : undefined;
@@ -135,6 +136,8 @@ function AnnotationForm({sheet, group, itemId, selectedIds, onEdit, onSaved}: Fo
   const [form, setForm] = useState(initial.current);
   const [query, setQuery] = useState("");
   const [resetControls, setResetControls] = useState(false);
+  const hasUnsaved = form !== initial.current || resetControls;
+  useEffect(() => { onDirtyChange(hasUnsaved); return () => onDirtyChange(false); }, [hasUnsaved, onDirtyChange]);
   function set<K extends keyof typeof form>(key: K, val: typeof form[K]) {
     setForm(old => ({...old, [key]: val}));
   }
@@ -262,7 +265,26 @@ export function MapAnnotations(props: Props) {
   const t = useText();
   const dialog = useRef<HTMLDialogElement>(null);
   const backdropDownRef = useRef(false);
-  const { onCompositionStart, onCompositionEnd, isImeActive, onCancel } = useDialogImeGuard(props.onClose);
+  const [formDirty, setFormDirty] = useState(false);
+  const formDirtyRef = useRef(false);
+  formDirtyRef.current = formDirty;
+  const confirmDiscard = async (): Promise<boolean> => {
+    if (!formDirtyRef.current) return true;
+    return await confirmAction({
+      title: t("放弃未保存的批注修改？", "Discard unsaved annotation changes?"),
+      message: t("当前批注表单中有尚未保存的更改，继续将丢失这些修改。", "Your annotation form has unsaved edits that will be lost."),
+      okLabel: t("放弃修改", "Discard"),
+      cancelLabel: t("继续编辑", "Keep Editing"),
+      kind: "warning",
+    });
+  };
+  const guardedClose = () => {
+    void confirmDiscard().then(ok => { if (ok) props.onClose(); });
+  };
+  const guardedSwitch = (apply: () => void) => {
+    void confirmDiscard().then(ok => { if (ok) { setFormDirty(false); apply(); } });
+  };
+  const { onCompositionStart, onCompositionEnd, isImeActive, onCancel } = useDialogImeGuard(guardedClose);
   const [group, setGroup] = useState<Group>(props.initialGroup ?? "boundaries");
   const [itemId, setItemId] = useState<string | null>(props.initialItemId ?? null);
   const [revision, setRevision] = useState(0);
@@ -273,7 +295,7 @@ export function MapAnnotations(props: Props) {
     element?.showModal();
     return () => { if (element?.open) element.close(); };
   }, []);
-  return <dialog ref={dialog} role="dialog" className="ma-dialog" data-map-annotation={group} aria-label={t("外框、概要与联系","Boundaries, summaries and relationships")}
+  return <dialog ref={dialog} role="dialog" className="ma-dialog" data-map-annotation={group} data-workbook-editing={formDirty ? "true" : undefined} aria-label={t("外框、概要与联系","Boundaries, summaries and relationships")}
     onCompositionStartCapture={onCompositionStart}
     onCompositionEndCapture={onCompositionEnd}
     onKeyDownCapture={e => { if (e.key === "Escape" && isImeActive(e)) { e.preventDefault(); e.stopPropagation(); } }}
@@ -291,26 +313,27 @@ export function MapAnnotations(props: Props) {
       backdropDownRef.current = false;
       if (startedOnBackdrop && e.target === dialog.current) {
         const box = e.currentTarget.getBoundingClientRect();
-        if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) props.onClose();
+        if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) guardedClose();
       }
     }}>
     <header><h2>{t("外框、概要与联系","Boundaries, summaries and relationships")}</h2>
-      <button type="button" aria-label={t("关闭","Close")} onClick={props.onClose}><X size={16}/></button></header>
+      <button type="button" aria-label={t("关闭","Close")} onClick={guardedClose}><X size={16}/></button></header>
     <nav aria-label={t("标注类型","Annotation type")}>{(["boundaries","summaries","relationships"] as const).map(kind => {
       const Icon = kind === "boundaries" ? SquareDashed : kind === "summaries" ? Braces : GitMerge;
-      return <button type="button" key={kind} aria-pressed={group === kind} onClick={() => {setGroup(kind); setItemId(null);}}>
+      return <button type="button" key={kind} aria-pressed={group === kind} onClick={() => { if (kind !== group) guardedSwitch(() => { setGroup(kind); setItemId(null); }); }}>
         <Icon size={14}/>{groupLabels[kind]}</button>;
     })}</nav>
     <div className="ma-layout">
       <aside>
-        <button type="button" className="ma-new" aria-pressed={!itemId} onClick={() => {setItemId(null); setRevision(n => n+1);}}><Plus size={13}/>{t("新建","New")}</button>
+        <button type="button" className="ma-new" aria-pressed={!itemId} onClick={() => guardedSwitch(() => { setItemId(null); setRevision(n => n+1); })}><Plus size={13}/>{t("新建","New")}</button>
         {props.sheet[group].length === 0 ? (
           <p className="ma-aside-empty">{group === "boundaries" ? t("暂无外框","No boundaries yet") : group === "summaries" ? t("暂无概要","No summaries yet") : t("暂无联系","No relationships yet")}</p>
         ) : props.sheet[group].map(item => <button type="button" key={item.id} aria-pressed={itemId === item.id} title={item.title}
-          onClick={() => setItemId(item.id)}>{item.title || t("无标题","Untitled")}</button>)}
+          onClick={() => { if (item.id !== itemId) guardedSwitch(() => setItemId(item.id)); }}>{item.title || t("无标题","Untitled")}</button>)}
       </aside>
       <AnnotationForm key={[props.sheet.id,group,itemId,revision].join(":")} {...props} itemId={itemId} group={group}
-        onSaved={id => {setItemId(id); setRevision(n => n+1);}}/>
+        onDirtyChange={setFormDirty}
+        onSaved={id => { setFormDirty(false); setItemId(id); setRevision(n => n+1); }}/>
     </div>
   </dialog>;
 }

@@ -29,22 +29,6 @@ pub struct WorkbookEnvelope {
     pub workbook: Workbook,
 }
 
-#[cfg(test)]
-fn same_node_id(candidate: &str, query: &str) -> bool {
-    candidate == query || (query.len() == 36 && candidate.eq_ignore_ascii_case(query)
-        && uuid::Uuid::parse_str(query).is_ok())
-}
-
-#[cfg(test)]
-fn matches_topic(topic: &Topic, query: &str) -> bool {
-    [
-        Some(topic.id.as_str()),
-        topic.foreign_id.as_deref(),
-        topic.extras.get("aexus.margin.legacyNodeID").and_then(serde_json::Value::as_str),
-        topic.extras.get("aexusLegacyNodeID").and_then(serde_json::Value::as_str),
-    ].into_iter().flatten().any(|id| same_node_id(id, query))
-}
-
 // Only the owner ID crosses IPC. Keep the library's candidate order and the
 // previous preference for an existing card over a matching workbook topic.
 #[tauri::command]
@@ -247,16 +231,6 @@ pub async fn save_workbook_file(path: String, workbook: Workbook, expected_revis
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn owner_lookup_folds_uuid_case_only() {
-        let mut topic = Topic::new("Title");
-        topic.foreign_id = Some("ForeignNode".into());
-        topic.extras.insert("aexus.margin.legacyNodeID".into(), serde_json::json!("fedcbafe-0000-0000-0000-0123456789ab"));
-        assert!(matches_topic(&topic, "FEDCBAFE-0000-0000-0000-0123456789AB"));
-        assert!(matches_topic(&topic, "ForeignNode"));
-        assert!(!matches_topic(&topic, "foreignnode"));
-    }
 
     #[test]
     fn compact_layout_preserves_defaults_and_source_flags() {

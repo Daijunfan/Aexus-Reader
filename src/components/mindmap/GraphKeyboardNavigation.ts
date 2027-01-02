@@ -84,7 +84,11 @@ function parentKey(n:LayoutNode,p:LayoutNode,ordinal:number,peers:Neighbors):Arr
   const s=p.resolvedSkeleton;
   if(s==="matrix")return peers.ArrowUp?undefined:up;
   if(s==="matrixColumn")return peers.ArrowLeft?undefined:left;
-  if(s==="timelineHorizontal")return Math.abs(dy)>1?y:ordinal===0?left:undefined;
+  if(s==="tree")return left;
+  if(s==="treeLeft")return right;
+  if(s==="timelineHorizontal"||s==="timelineHorizontalUp"||s==="timelineHorizontalDown"){
+    return Math.abs(dy)>1?y:ordinal===0?x:undefined;
+  }
   if(s==="timelineVertical")return Math.abs(dx)>1?x:ordinal===0?up:undefined;
   if(fish(s)){
     if(ordinal<2)return s==="fishboneLeft"?left:right;
@@ -100,9 +104,11 @@ function parentKey(n:LayoutNode,p:LayoutNode,ordinal:number,peers:Neighbors):Arr
 
 function childDirections(s:SkeletonKey):ArrowKey[]{
   switch(s){
-    case "organizationUp":case "timelineHorizontalUp":return [up];
-    case "organization":case "timelineHorizontalDown":case "matrix":case "treeTableVertical":return [down];
-    case "timelineHorizontal":return [right,up,down];
+    case "organizationUp":return [up];
+    case "timelineHorizontalUp":return [up,right,left];
+    case "organization":case "matrix":case "treeTableVertical":return [down];
+    case "timelineHorizontalDown":return [down,right,left];
+    case "timelineHorizontal":return [right,left,up,down];
     case "timelineVertical":return [down,left,right];
     case "fishboneLeft":return [right,up,down];
     case "fishboneRight":return [left,up,down];
@@ -112,19 +118,71 @@ function childDirections(s:SkeletonKey):ArrowKey[]{
   }
 }
 
-function nearest(n:LayoutNode,key:ArrowKey,nodes:readonly LayoutNode[]){
+interface SpatialLookup {
+  cellSize:number;
+  minCx:number;maxCx:number;minCy:number;maxCy:number;
+  buckets:Map<string,LayoutNode[]>;
+}
+
+function buildSpatialLookup(nodes:readonly LayoutNode[]):SpatialLookup|null {
+  if(nodes.length<=64)return null;
+  let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+  for(const n of nodes){
+    const cx=midX(n),cy=midY(n);
+    if(cx<minX)minX=cx;if(cx>maxX)maxX=cx;
+    if(cy<minY)minY=cy;if(cy>maxY)maxY=cy;
+  }
+  const area=Math.max(1,(maxX-minX)*(maxY-minY));
+  const cellSize=Math.max(120,Math.sqrt(area/Math.max(1,nodes.length))*2);
+  const buckets=new Map<string,LayoutNode[]>();
+  for(const n of nodes){
+    const gx=Math.floor(midX(n)/cellSize),gy=Math.floor(midY(n)/cellSize);
+    const key=gx+","+gy;
+    const list=buckets.get(key);
+    if(list)list.push(n);else buckets.set(key,[n]);
+  }
+  return {
+    cellSize,buckets,
+    minCx:Math.floor(minX/cellSize),maxCx:Math.floor(maxX/cellSize),
+    minCy:Math.floor(minY/cellSize),maxCy:Math.floor(maxY/cellSize),
+  };
+}
+
+function nearest(n:LayoutNode,key:ArrowKey,nodes:readonly LayoutNode[],spatial:SpatialLookup|null){
   let best:LayoutNode|undefined,score=Infinity,distance=Infinity;
-  for(const v of nodes){
+  const consider=(v:LayoutNode)=>{
     const major=forward(n,v,key);
-    if(major<=.5)continue;
+    if(major<=.5)return;
     const minor=Math.abs(horizontal(key)?midY(v)-midY(n):midX(v)-midX(n));
     const cost=major+minor*1.35;
-    if(cost>score)continue;
+    if(cost>score)return;
     const d=major*major+minor*minor;
     if(cost<score||d<distance||d===distance&&best&&v.id<best.id){
       best=v;score=cost;distance=d;
     }
+  };
+  if(spatial){
+    const {cellSize,buckets,minCx,maxCx,minCy,maxCy}=spatial;
+    const cx=Math.floor(midX(n)/cellSize),cy=Math.floor(midY(n)/cellSize);
+    const maxRing=Math.max(cx-minCx,maxCx-cx,cy-minCy,maxCy-cy);
+    const h=horizontal(key),dir=sign(key);
+    for(let ring=0;ring<=maxRing;ring++){
+      if(best&&(ring-1)*cellSize>score)break;
+      const x0=h?(dir>0?cx:Math.max(minCx,cx-ring)):Math.max(minCx,cx-ring);
+      const x1=h?(dir>0?Math.min(maxCx,cx+ring):cx):Math.min(maxCx,cx+ring);
+      const y0=!h?(dir>0?cy:Math.max(minCy,cy-ring)):Math.max(minCy,cy-ring);
+      const y1=!h?(dir>0?Math.min(maxCy,cy+ring):cy):Math.min(maxCy,cy+ring);
+      for(let gy=y0;gy<=y1;gy++){
+        for(let gx=x0;gx<=x1;gx++){
+          if(Math.max(Math.abs(gx-cx),Math.abs(gy-cy))!==ring)continue;
+          const bucket=buckets.get(gx+","+gy);
+          if(bucket)for(const v of bucket)consider(v);
+        }
+      }
+    }
+    return best;
   }
+  for(const v of nodes)consider(v);
   return best;
 }
 
@@ -244,6 +302,7 @@ export function buildKeyboardNavigationGraph({sheet,nodes,topics=topicIndex(shee
     const list=children.get(n.id);
     if(list)pending.push(...[...list].sort(visual).reverse());
   }
+  const spatial=buildSpatialLookup(nodes);
   const edges=new Map<string,Row>(),childKeys=new Map<string,Set<ArrowKey>>(),locked=new Map<string,Set<ArrowKey>>();
   order.forEach((id,i)=>{
     const node=byId.get(id)!,s=node.resolvedSkeleton;
@@ -259,7 +318,7 @@ export function buildKeyboardNavigationGraph({sheet,nodes,topics=topicIndex(shee
     }
     const list=children.get(id)??[];
     for(const key of childDirections(s)){
-      const spine=fish(s)&&horizontal(key)||s==="timelineHorizontal"&&key===right||s==="timelineVertical"&&key===down;
+      const spine=fish(s)&&horizontal(key)||s.startsWith("timelineHorizontal")&&horizontal(key)||s==="timelineVertical"&&key===down;
       if(spine||(s==="tree"||s==="treeLeft")&&key===down)lock(key,peers[key]);
       if(row[key])continue;
       const cross=horizontal(key)?midY:midX;
@@ -273,7 +332,7 @@ export function buildKeyboardNavigationGraph({sheet,nodes,topics=topicIndex(shee
     }
     for(const k of keys)lock(k,peers[k]);
     for(const k of keys)if(!row[k]){
-      row[k]=nearest(node,k,nodes)?.id??order[(i+sign(k)+order.length)%order.length];
+      row[k]=nearest(node,k,nodes,spatial)?.id??order[(i+sign(k)+order.length)%order.length];
     }
     edges.set(id,row);childKeys.set(id,entry);locked.set(id,primary);
   });

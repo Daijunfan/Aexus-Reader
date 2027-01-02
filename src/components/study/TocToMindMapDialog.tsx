@@ -30,19 +30,23 @@ function flattenTree(
   roots: readonly TocItem[],
   importedKeys: ReadonlySet<string>,
   maxDepth: number | null,
+  docFormat?: AexusDocument["format"],
 ): FlatNode[] {
   const result: FlatNode[] = [];
   const walk = (nodes: readonly TocItem[], depth: number, parentId: string | null): string[] => {
     const collected: string[] = [];
     for (const item of nodes) {
       if (maxDepth !== null && depth > maxDepth) continue;
-      const idx = result.length;
+      const itemAnchor = item.anchor ?? (docFormat === "markdown" ? item.id : undefined);
+      const alreadyImported =
+        importedKeys.has(tocImportIdentityKey(item.pageIndex, item.title, itemAnchor)) ||
+        importedKeys.has(tocImportIdentityKey(item.pageIndex, item.title));
       const entry: FlatNode = {
         item,
         depth,
         parentId,
         descendantIds: [],
-        alreadyImported: importedKeys.has(tocImportIdentityKey(item.pageIndex, item.title)),
+        alreadyImported,
       };
       result.push(entry);
       const childIds = walk(item.children, depth + 1, item.id);
@@ -138,9 +142,20 @@ export function TocToMindMapDialog({
   const [submitError, setSubmitError] = useState("");
 
   const hasNonRootSelected = Boolean(selectedTopic && !selectedTopic.isRoot);
-  const [targetRoot, setTargetRoot] = useState<"selected" | "sheetRoot">(
-    () => (hasNonRootSelected ? "selected" : "sheetRoot"),
+  const selectedFullTopic = useMemo(
+    () => (hasNonRootSelected && activeSheet && selectedTopic
+      ? entries(activeSheet).find(r => r.topic.id === selectedTopic.id)?.topic ?? null
+      : null),
+    [activeSheet, hasNonRootSelected, selectedTopic],
   );
+  const [targetRoot, setTargetRoot] = useState<"selected" | "sheetRoot">(() => {
+    if (!hasNonRootSelected) return "sheetRoot";
+    const extraDoc = selectedFullTopic?.extras.aexusDocumentID;
+    if (typeof extraDoc === "string" && doc && extraDoc.toLowerCase() !== doc.id.toLowerCase()) {
+      return "sheetRoot";
+    }
+    return "selected";
+  });
   const sheetHasContent = Boolean(activeSheet && (activeSheet.root.children.length > 0 || activeSheet.floating.length > 0));
   const [wrapWithBookTitle, setWrapWithBookTitle] = useState<boolean>(() => {
     if (!doc) return false;
@@ -148,7 +163,7 @@ export function TocToMindMapDialog({
     return doc.title.trim().toLowerCase() !== studyTitle.trim().toLowerCase();
   });
   const [autoCollapseDeep, setAutoCollapseDeep] = useState<boolean>(true);
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const ime = useDialogImeGuard(() => { if (!submitting) onClose(); });
 
   const importedKeys = useMemo(
@@ -189,7 +204,7 @@ export function TocToMindMapDialog({
         const normalized = normalizeTocTree(items);
         const metrics = measureTree(normalized);
         const initialLimit = metrics.total > 60 && metrics.maxDepth >= 1 ? 1 : null;
-        const flat = flattenTree(normalized, ctx.importedKeys, initialLimit);
+        const flat = flattenTree(normalized, ctx.importedKeys, initialLimit, currentDoc.format);
         const freshIds = new Set(flat.filter(n => !n.alreadyImported).map(n => n.item.id));
         // If everything was already imported, keep nothing pre-checked so user explicitly chooses.
         setRawTree(normalized);
@@ -218,8 +233,8 @@ export function TocToMindMapDialog({
 
   const metrics = useMemo(() => measureTree(rawTree), [rawTree]);
   const flatNodes = useMemo(
-    () => flattenTree(rawTree, importedKeys, depthLimit),
-    [rawTree, importedKeys, depthLimit],
+    () => flattenTree(rawTree, importedKeys, depthLimit, doc?.format),
+    [rawTree, importedKeys, depthLimit, doc?.format],
   );
   const nodeById = useMemo(() => new Map(flatNodes.map(n => [n.item.id, n])), [flatNodes]);
 
@@ -267,10 +282,20 @@ export function TocToMindMapDialog({
 
   const applyDepthLimit = (limit: number | null) => {
     setDepthLimit(limit);
-    const nextFlat = flattenTree(rawTree, importedKeys, limit);
+    const nextFlat = flattenTree(rawTree, importedKeys, limit, doc?.format);
     const nextSelected = new Set(nextFlat.filter(n => !n.alreadyImported).map(n => n.item.id));
     setSelected(nextSelected);
+    setCollapsed(new Set(nextFlat.filter(n => n.depth >= 1 && n.descendantIds.length > 0).map(n => n.item.id)));
     setAutoCollapseDeep(nextSelected.size > 24);
+  };
+
+  const toggleCollapseNode = (id: string) => {
+    setCollapsed(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   const toggleNode = (id: string) => {
@@ -291,11 +316,11 @@ export function TocToMindMapDialog({
   };
 
   const selectAllVisible = () => {
-    setSelected(new Set(flatNodes.map(n => n.item.id)));
+    setSelected(new Set(visibleNodes.map(n => n.item.id)));
   };
 
   const selectOnlyFresh = () => {
-    setSelected(new Set(flatNodes.filter(n => !n.alreadyImported).map(n => n.item.id)));
+    setSelected(new Set(visibleNodes.filter(n => !n.alreadyImported).map(n => n.item.id)));
   };
 
   const clearSelection = () => {
@@ -311,7 +336,7 @@ export function TocToMindMapDialog({
     try {
       const effectiveDepth = depthLimit ?? metrics.maxDepth;
       const collapseFromDepth = autoCollapseDeep
-        ? (effectiveDepth >= 1 ? 0 : null)
+        ? (pruned.length === 1 && effectiveDepth >= 2 ? 1 : effectiveDepth >= 1 ? 0 : null)
         : null;
       await onImport({
         studySetID,
@@ -338,6 +363,9 @@ export function TocToMindMapDialog({
   useEffect(() => {
     const host = dialogRef.current;
     const opener = document.activeElement;
+    if (host && typeof host.showModal === "function" && !host.open) {
+      host.showModal();
+    }
     host?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
       const state = keyActionsRef.current;
@@ -377,38 +405,58 @@ export function TocToMindMapDialog({
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
+      if (host?.open) host.close();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, []);
 
-  const allExpanded = collapsed.size === 0;
+  const collapsibleIds = useMemo(
+    () => flatNodes.filter(n => n.descendantIds.length > 0).map(n => n.item.id),
+    [flatNodes],
+  );
+  const allExpanded = collapsibleIds.length > 0 && collapsibleIds.every(id => !collapsed.has(id));
   const toggleExpandAll = () => {
     if (allExpanded) {
-      setCollapsed(new Set(flatNodes.filter(n => n.descendantIds.length > 0).map(n => n.item.id)));
+      setCollapsed(new Set(collapsibleIds));
     } else {
       setCollapsed(new Set());
     }
   };
+  const emptyTocHint = doc?.format === "markdown"
+    ? t(
+        "当前 Markdown 文档暂无标题层级；添加 # / ## 标题或在阅读器「目录」侧栏补充章节后，即可一键生成脑图框架。",
+        "This Markdown document has no headings yet. Add # / ## headings or chapters in the Contents drawer to generate a mind map.",
+      )
+    : doc?.format === "epub"
+      ? t(
+          "当前 EPUB 文档未包含可用目录；你可以先在阅读器「目录」侧栏添加章节，再一键生成脑图框架。",
+          "This EPUB has no embedded table of contents. Add chapters in the Contents drawer, then generate your mind map.",
+        )
+      : t(
+          "部分扫描版 PDF 未自带书签目录；你可以先在阅读器「目录」侧栏快速添加几个大章，再一键生成脑图框架。",
+          "This PDF has no embedded outline yet. Add chapters in the Reader Contents drawer, then generate your mind map.",
+        );
 
   return (
-    <div
-      className="toc-map-backdrop"
-      role="presentation"
+    <dialog
+      ref={dialogRef}
+      tabIndex={-1}
+      className="toc-map-dialog"
+      aria-label={t("目录一键生成思维导图", "Generate Mind Map from Table of Contents")}
+      data-control-id="study.tocToMindMap.dialog"
+      onCancel={e => {
+        e.preventDefault();
+        if (!ime.isImeActive() && !submitting && !document.querySelector('[role="listbox"],[role="menu"],.ax-confirm-scrim')) {
+          onClose();
+        }
+      }}
       onMouseDown={e => {
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
+      onCompositionStartCapture={ime.onCompositionStart}
+      onCompositionEndCapture={ime.onCompositionEnd}
     >
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className="toc-map-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("目录一键生成思维导图", "Generate Mind Map from Table of Contents")}
-        data-control-id="study.tocToMindMap.dialog"
-        onCompositionStartCapture={ime.onCompositionStart}
-        onCompositionEndCapture={ime.onCompositionEnd}
-      >
+      <div className="toc-map-shell">
         <header className="toc-map-header">
           <div className="toc-map-title-group">
             <span className="toc-map-icon" aria-hidden="true">
@@ -467,12 +515,7 @@ export function TocToMindMapDialog({
           <div className="toc-map-state">
             <ReaderGlyph kind="contents" size={28} />
             <strong>{t("当前文档暂无内置目录", "No table of contents found")}</strong>
-            <p>
-              {t(
-                "部分扫描版 PDF 未自带书签目录；你可以先在阅读器「目录」侧栏快速添加几个大章，再一键生成脑图框架。",
-                "This document has no embedded outline yet. Add chapters in the Reader Contents drawer, then generate your mind map.",
-              )}
-            </p>
+            <p>{emptyTocHint}</p>
             {doc && onOpenManualToc && (
               <button
                 type="button"
@@ -526,7 +569,7 @@ export function TocToMindMapDialog({
                   <button type="button" onClick={clearSelection} disabled={submitting}>
                     {t("清空", "Clear")}
                   </button>
-                  {metrics.maxDepth >= 1 && !trimmedQuery && (
+                  {collapsibleIds.length > 0 && !trimmedQuery && (
                     <button type="button" onClick={toggleExpandAll} disabled={submitting}>
                       {allExpanded ? t("全部收起", "Collapse") : t("全部展开", "Expand")}
                     </button>
@@ -547,24 +590,26 @@ export function TocToMindMapDialog({
                 return (
                   <div
                     key={node.item.id}
-                    className={"toc-map-row" + (isChecked ? " is-checked" : "") + (node.alreadyImported ? " is-imported" : "")}
-                    style={{ paddingLeft: 10 + Math.min(node.depth, 6) * 18 }}
+                    className={"toc-map-row" + (isChecked ? " is-checked" : "") + (node.alreadyImported ? " is-imported" : "") + (hasKids && !trimmedQuery ? " has-kids" : "")}
+                    style={{ paddingLeft: 8 + Math.min(node.depth, 6) * 18 }}
+                    onClick={e => {
+                      if (!hasKids || trimmedQuery) return;
+                      if ((e.target as Element).closest("input,label,button")) return;
+                      toggleCollapseNode(node.item.id);
+                    }}
+                    onDoubleClick={() => {
+                      if (hasKids && !trimmedQuery) toggleCollapseNode(node.item.id);
+                    }}
                   >
                     {hasKids && !trimmedQuery ? (
                       <button
                         type="button"
                         className="toc-map-chevron"
-                        aria-label={isCollapsed ? t("展开", "Expand") : t("收起", "Collapse")}
-                        onClick={() =>
-                          setCollapsed(prev => {
-                            const next = new Set(prev);
-                            if (next.has(node.item.id)) next.delete(node.item.id);
-                            else next.add(node.item.id);
-                            return next;
-                          })
-                        }
+                        aria-expanded={!isCollapsed}
+                        aria-label={(isCollapsed ? t("展开", "Expand") : t("收起", "Collapse")) + " " + node.item.title}
+                        onClick={() => toggleCollapseNode(node.item.id)}
                       >
-                        {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                        {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                       </button>
                     ) : (
                       <span className="toc-map-chevron-spacer" />
@@ -587,7 +632,11 @@ export function TocToMindMapDialog({
                       <span className="toc-map-badge">{t("已在脑图", "In map")}</span>
                     )}
                     <span className="toc-map-page">
-                      {doc?.format === "epub" ? `Ch.${node.item.pageIndex + 1}` : `P.${node.item.pageIndex + 1}`}
+                      {doc?.format === "epub"
+                        ? `Ch.${node.item.pageIndex + 1}`
+                        : doc?.format === "markdown"
+                          ? `§ H${node.item.level + 1}`
+                          : `P.${node.item.pageIndex + 1}`}
                     </span>
                   </div>
                 );
@@ -619,9 +668,8 @@ export function TocToMindMapDialog({
                 </label>
               )}
               {hasNonRootSelected && selectedTopic && (() => {
-                const fullTopic = activeSheet ? entries(activeSheet).find(r => r.topic.id === selectedTopic.id)?.topic ?? null : null;
-                const selectedLabel = fullTopic
-                  ? topicDisplayLabel(fullTopic, documents, t)
+                const selectedLabel = selectedFullTopic
+                  ? topicDisplayLabel(selectedFullTopic, documents, t)
                   : selectedTopic.title.trim() || t("当前选中主题", "Selected topic");
                 return (
                 <div className="toc-map-target-toggle" role="group" aria-label={t("挂载位置", "Insert location")}>
@@ -662,8 +710,8 @@ export function TocToMindMapDialog({
           <span className="toc-map-summary">
             {rawTree.length > 0
               ? t(
-                  `已选 ${selectedCount} / ${flatNodes.length} 个章节${wrapWithBookTitle ? " + 1 个书名根节点" : ""}`,
-                  `${selectedCount} / ${flatNodes.length} chapters selected`,
+                  `已选 ${selectedCount} / ${flatNodes.length} 个章节${wrapWithBookTitle && selectedCount > 0 ? " + 1 个书名根节点" : ""}`,
+                  `${selectedCount} / ${flatNodes.length} chapters selected${wrapWithBookTitle && selectedCount > 0 ? " + 1 book root" : ""}`,
                 )
               : ""}
           </span>
@@ -686,6 +734,6 @@ export function TocToMindMapDialog({
           </div>
         </footer>
       </div>
-    </div>
+    </dialog>
   );
 }

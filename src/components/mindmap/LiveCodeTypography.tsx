@@ -62,7 +62,11 @@ function sourceLines(value: string, language: CodeLanguage, previous: SourceLine
       if (math) return [token(source,"lc-math")];
       if (trimmed.startsWith(">")) {
         const callout = /\*\*Callout:\*\*|\[!(?:NOTE|TIP|WARNING|IMPORTANT|CAUTION)\]/.test(trimmed);
-        return [token(source,callout ? "lc-callout" : "lc-quote")];
+        const base = callout ? "lc-callout" : "lc-quote";
+        if (!source.includes("$")) return [token(source, base)];
+        return source.split(/(\$\$[^$\n]+\$\$|\$(?:\\.|[^$\n])+?\$)/).map((part, i) =>
+          token(part, i % 2 === 1 ? "lc-math" : base),
+        );
       }
       const heading = /^([ \t]*)(#{1,6})(?=[ \t]|$)(.*)$/.exec(source);
       if (heading) return [token(heading[1]),token(heading[2],"lc-hash"),...inlineMarkdown(heading[3],heading[2] === "#" ? "lc-root" : "lc-heading")];

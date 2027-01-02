@@ -143,7 +143,7 @@ export function GraphCanvasControls(props: Props) {
         <CanvasGlyph kind="fit"/><span>{text("适应窗口", "Fit Map")}</span><small>{commandKey}0</small>
       </button>
       <hr/>
-      {stops.filter(stop => stop !== 1).map(stop => <button type="button" key={stop}
+      {stops.map(stop => <button type="button" key={stop}
         aria-pressed={Math.abs(scale - stop) < .000001} onClick={() => chooseZoom(stop)}>
         <CanvasGlyph kind="search"/><span>{zoomText(stop)}</span>
         {Math.abs(scale - stop) < .000001 && <CanvasGlyph kind="check"/>}

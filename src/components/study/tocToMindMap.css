@@ -1,18 +1,9 @@
-.toc-map-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  background: rgba(0, 0, 0, 0.34);
-  backdrop-filter: blur(2px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
 .toc-map-dialog {
   width: min(580px, 94vw);
+  height: min(640px, 86dvh);
   max-height: min(680px, 88vh);
+  margin: auto;
+  padding: 0;
   display: flex;
   flex-direction: column;
   background: var(--card-elevated, var(--card-bg));
@@ -21,6 +12,19 @@
   border: 1px solid var(--divider);
   border-radius: 12px;
   box-shadow: 0 20px 56px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+
+.toc-map-dialog::backdrop {
+  background: var(--modal-scrim, rgba(0, 0, 0, 0.34));
+}
+
+.toc-map-shell {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 
@@ -233,11 +237,15 @@
 .toc-map-chevron,
 .toc-map-chevron-spacer {
   flex: none;
-  width: 18px;
-  height: 18px;
+  width: 26px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.toc-map-row.has-kids {
+  cursor: pointer;
 }
 
 .toc-map-chevron {
@@ -350,6 +358,8 @@
 }
 
 .toc-map-state {
+  flex: 1;
+  justify-content: center;
   padding: 38px 24px;
   text-align: center;
   color: var(--secondary-text);

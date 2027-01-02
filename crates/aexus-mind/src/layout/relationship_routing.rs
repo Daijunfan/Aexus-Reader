@@ -1,11 +1,109 @@
 use super::geometry::{curve_point, Rect};
 use crate::model::Point2D;
+use std::collections::HashMap;
+
+const GRID_CELL: f64 = 256.0;
+const MAX_CELLS: i64 = 64;
+
+#[derive(Default)]
+struct RectGrid {
+    cells: HashMap<(i64, i64), Vec<usize>>,
+    wide: Vec<usize>,
+}
+
+impl RectGrid {
+    fn from_rects(rects: &[Rect], pad: f64) -> Self {
+        let mut grid = Self::default();
+        for (i, &rect) in rects.iter().enumerate() {
+            grid.insert(i, rect.pad(pad));
+        }
+        grid
+    }
+
+    fn from_branches(branches: &[Branch]) -> Self {
+        let mut grid = Self::default();
+        for (i, branch) in branches.iter().enumerate() {
+            grid.insert(i, branch.bounds);
+        }
+        grid
+    }
+
+    fn span(rect: Rect) -> Option<(i64, i64, i64, i64)> {
+        let x0 = (rect.left / GRID_CELL).floor();
+        let x1 = (rect.right / GRID_CELL).floor();
+        let y0 = (rect.top / GRID_CELL).floor();
+        let y1 = (rect.bottom / GRID_CELL).floor();
+        if !x0.is_finite() || !x1.is_finite() || !y0.is_finite() || !y1.is_finite()
+            || x1 - x0 >= MAX_CELLS as f64 || y1 - y0 >= MAX_CELLS as f64
+        {
+            return None;
+        }
+        Some((x0 as i64, x1 as i64, y0 as i64, y1 as i64))
+    }
+
+    fn insert(&mut self, index: usize, rect: Rect) {
+        if let Some((x0, x1, y0, y1)) = Self::span(rect) {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    self.cells.entry((x, y)).or_default().push(index);
+                }
+            }
+        } else {
+            self.wide.push(index);
+        }
+    }
+
+    fn query(&self, rect: Rect, total: usize, mut visit: impl FnMut(usize)) {
+        if total <= 24 {
+            for i in 0..total {
+                visit(i);
+            }
+            return;
+        }
+        let Some((x0, x1, y0, y1)) = Self::span(rect) else {
+            for i in 0..total {
+                visit(i);
+            }
+            return;
+        };
+        let mut seen = Vec::new();
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if let Some(bucket) = self.cells.get(&(x, y)) {
+                    for &idx in bucket {
+                        if !seen.contains(&idx) {
+                            seen.push(idx);
+                            visit(idx);
+                        }
+                    }
+                }
+            }
+        }
+        for &idx in &self.wide {
+            if !seen.contains(&idx) {
+                seen.push(idx);
+                visit(idx);
+            }
+        }
+    }
+}
 
 pub(super) struct Branch {
     pub(super) from: usize,
     pub(super) to: usize,
     pub(super) bounds: Rect,
     pub(super) points: Vec<Point2D>,
+}
+
+pub(super) struct ObstacleInputs<'a> {
+    pub(super) frames: &'a [Rect],
+    pub(super) boundaries: Vec<Rect>,
+    pub(super) braces: Vec<Rect>,
+    pub(super) labels: Vec<Rect>,
+    pub(super) callouts: Vec<Rect>,
+    pub(super) pills: Vec<Rect>,
+    pub(super) matrix: Vec<Rect>,
+    pub(super) branches: Vec<Branch>,
 }
 
 pub(super) struct Obstacles<'a> {
@@ -17,6 +115,27 @@ pub(super) struct Obstacles<'a> {
     pub(super) pills: Vec<Rect>,
     pub(super) matrix: Vec<Rect>,
     pub(super) branches: Vec<Branch>,
+    frame_grid: RectGrid,
+    branch_grid: RectGrid,
+}
+
+impl<'a> Obstacles<'a> {
+    pub(super) fn from_inputs(inputs: ObstacleInputs<'a>) -> Self {
+        let frame_grid = RectGrid::from_rects(inputs.frames, 8.0);
+        let branch_grid = RectGrid::from_branches(&inputs.branches);
+        Self {
+            frames: inputs.frames,
+            boundaries: inputs.boundaries,
+            braces: inputs.braces,
+            labels: inputs.labels,
+            callouts: inputs.callouts,
+            pills: inputs.pills,
+            matrix: inputs.matrix,
+            branches: inputs.branches,
+            frame_grid,
+            branch_grid,
+        }
+    }
 }
 
 type Curve = [Point2D; 4];
@@ -117,18 +236,31 @@ fn sampled_bounds(curve: &Curve) -> Rect {
 
 fn label_penalty(label: Rect, obs: &Obstacles<'_>) -> u64 {
     let mut score = 0;
-    for &frame in obs.frames {
-        let padded = Rect { left: frame.left - 6.0, right: frame.right + 6.0,
-            top: frame.top - 4.0, bottom: frame.bottom + 4.0 };
-        if intersects(padded, label) { score += 120; }
-    }
+    obs.frame_grid.query(label, obs.frames.len(), |i| {
+        let frame = obs.frames[i];
+        let padded = Rect {
+            left: frame.left - 6.0,
+            right: frame.right + 6.0,
+            top: frame.top - 4.0,
+            bottom: frame.bottom + 4.0,
+        };
+        if intersects(padded, label) {
+            score += 120;
+        }
+    });
     for (rects, pad, penalty) in [
         (&obs.matrix, 0.0, 55), (&obs.braces, 6.0, 110), (&obs.callouts, 0.0, 80),
         (&obs.labels, 0.0, 90), (&obs.pills, 0.0, 100),
     ] {
         score += rects.iter().filter(|r| intersects(r.pad(pad), label)).count() as u64 * penalty;
     }
-    score + obs.branches.iter().filter(|edge| intersects(edge.bounds, label)).count() as u64 * 22
+    let mut branch_hits = 0u64;
+    obs.branch_grid.query(label, obs.branches.len(), |i| {
+        if intersects(obs.branches[i].bounds, label) {
+            branch_hits += 1;
+        }
+    });
+    score + branch_hits * 22
 }
 
 fn score(curve: &Curve, index: usize, source: usize, target: usize,
@@ -142,12 +274,14 @@ fn score(curve: &Curve, index: usize, source: usize, target: usize,
     let mut score = index as u64 + ((outside_x + outside_y) / 28.0) as u64;
     let samples: [Point2D; 27] = std::array::from_fn(|i| curve_point(curve, (i + 1) as f64 * (1.0 / 28.0)));
 
-    for (i, frame) in obs.frames.iter().enumerate() {
+    obs.frame_grid.query(bounds, obs.frames.len(), |i| {
         if i != source && i != target {
-            let padded = frame.pad(8.0);
-            if intersects(padded, bounds) { score += hits(padded, &samples) * 65; }
+            let padded = obs.frames[i].pad(8.0);
+            if intersects(padded, bounds) {
+                score += hits(padded, &samples) * 65;
+            }
         }
-    }
+    });
     for (rects, pad, penalty) in [
         (&obs.pills, 4.0, 65), (&obs.braces, 6.0, 85),
         (&obs.callouts, 6.0, 55), (&obs.labels, 6.0, 65),
@@ -163,9 +297,13 @@ fn score(curve: &Curve, index: usize, source: usize, target: usize,
             score += hits(cell.pad(3.0), &samples) * 32;
         }
     }
-    for branch in &obs.branches {
-        if [branch.from, branch.to].iter().any(|&i| i == source || i == target)
-            || !intersects(branch.bounds, bounds) { continue; }
+    obs.branch_grid.query(bounds, obs.branches.len(), |i| {
+        let branch = &obs.branches[i];
+        if [branch.from, branch.to].iter().any(|&idx| idx == source || idx == target)
+            || !intersects(branch.bounds, bounds)
+        {
+            return;
+        }
         for &pt in samples.iter().filter(|&&pt| contains_point(branch.bounds, pt)) {
             if branch.points.is_empty() {
                 score += 3;
@@ -173,7 +311,7 @@ fn score(curve: &Curve, index: usize, source: usize, target: usize,
                 score += 6;
             }
         }
-    }
+    });
     for &boundary in &obs.boundaries {
         if intersects(boundary, bounds) && !contains_rect(boundary, a) && !contains_rect(boundary, b) {
             score += hits(boundary, &samples) * 14;

@@ -393,9 +393,9 @@ function DetailsSession(props: TopicDetailsSheetProps) {
           <button type="button" onClick={() => stage(value => ({ ...value, topic: { ...value.topic, task: null }, taskWasRemoved: true, taskProgressWasEdited: false }))}>{t("移除任务", "Remove Task")}</button></div>
           <div className="tds-card tds-padded tds-task-card">
             <div className="tds-progress"><span className="tds-task-marker">{progress === 100 ? <Glyph id="task-done"/> : <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="1.45"/><circle cx="9" cy="9" r="4.25" fill="none" stroke="currentColor" strokeWidth="5.5" pathLength="100" strokeDasharray={progress + " 100"} transform="rotate(-90 9 9)"/></svg>}</span>
-              <div className="tds-progress-track"><i style={{ width: progress + "%" }}/></div><strong>{Math.trunc(progress)}%</strong></div>
-            <input type="range" min="0" max="100" step="1" aria-label={t("任务进度", "Task progress")} value={progress}
-              onChange={event => setProgress(Number(event.currentTarget.value))}/>
+              <input type="range" min="0" max="100" step="1" aria-label={t("任务进度", "Task progress")} value={progress}
+                onChange={event => setProgress(Number(event.currentTarget.value))}/>
+              <strong>{Math.trunc(progress)}%</strong></div>
             <div className="tds-progress-steps">{[0, 25, 50, 75, 100].map(value => <button key={value} type="button" aria-pressed={progress === value}
               onClick={() => setProgress(value)}>{value}%</button>)}</div>
             <div className="tds-hairline"/>

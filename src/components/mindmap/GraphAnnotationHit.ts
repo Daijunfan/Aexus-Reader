@@ -76,9 +76,16 @@ export function annotationHit(
     if(!summary||!annotationVisible(summary))continue;
     if(summary.title&&contains(expandAnnotationRect(annotationSummaryTextRect(ctx,summary),9,6),point))
       return {kind:"summary",id:summary.id};
-    const direction=summary.labelX<summary.braceX?-1:1;
-    const brace={x:Math.min(summary.braceX,summary.braceX+24*direction),y:summary.braceY1,
-      width:24,height:Math.max(0,summary.braceY2-summary.braceY1)};
+    const horizontal=summary.braceShape.endsWith(":h");
+    const brace=horizontal?(()=>{
+      const direction=summary.labelY<summary.braceX?-1:1;
+      return {x:summary.braceY1,y:Math.min(summary.braceX,summary.braceX+24*direction),
+        width:Math.max(0,summary.braceY2-summary.braceY1),height:24};
+    })():(()=>{
+      const direction=summary.labelX<summary.braceX?-1:1;
+      return {x:Math.min(summary.braceX,summary.braceX+24*direction),y:summary.braceY1,
+        width:24,height:Math.max(0,summary.braceY2-summary.braceY1)};
+    })();
     if(paddedContains(brace,point,tolerance))return {kind:"summary",id:summary.id};
   }
   const boundaries=new Map(layout.boundaries.map(item=>[item.id,item]));

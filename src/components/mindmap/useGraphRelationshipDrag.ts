@@ -155,10 +155,12 @@ export function useGraphRelationshipDrag(options:GraphRelationshipDragOptions) {
       const shown=owner.presentedLayout?owner.presentedLayout():owner.layout;
       const curve=shown?.sheetId===owner.sheet.id?shown.relationships.find(item=>item.id===value.id):undefined;
       if(!curve||!annotationVisible(curve))return true;
-      const control1=value.handle==="control1"?value.point:curve.c1;
-      const control2=value.handle==="control2"?value.point:curve.c2;
+      const rawC1=value.handle==="control1"?value.point:curve.c1;
+      const rawC2=value.handle==="control2"?value.point:curve.c2;
+      const control1={x:rawC1.x-curve.p0.x,y:rawC1.y-curve.p0.y};
+      const control2={x:rawC2.x-curve.p3.x,y:rawC2.y-curve.p3.y};
       if(!finitePoint(control1)||!finitePoint(control2))return true;
-      change={kind:"controls",sheetID:owner.sheet.id,id:value.id,control1:{...control1},control2:{...control2}};
+      change={kind:"controls",sheetID:owner.sheet.id,id:value.id,control1,control2};
     }
     owner.commit?.(change);return true;
   },[publish]);

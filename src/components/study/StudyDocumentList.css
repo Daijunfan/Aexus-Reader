@@ -2,6 +2,7 @@
 .study-document-list header,.study-document-list footer{display:flex;align-items:center;gap:12px;padding:0 12px}
 .study-document-list header{height:38px;background:var(--doc-tab-bg);border-bottom:.5px solid var(--divider)}
 .study-document-list header strong{flex:1;min-width:0;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.study-document-count{font-size:11px;color:var(--muted-text);font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
 .study-document-list header button{font-size:12px;color:var(--secondary-text);padding:2px 0;flex:none}
 .study-document-list header button[aria-pressed=true]{color:var(--accent)}
 .study-document-list .study-document-search{height:34px;display:flex;align-items:center;gap:7px;padding:0 12px;border-bottom:.5px solid var(--divider)}
@@ -21,9 +22,11 @@
 .study-document-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
 .study-document-row[data-active=true] .study-document-title{font-weight:600}
 .study-document-select>small{font-size:11px;color:var(--secondary-text);font-variant-numeric:tabular-nums;white-space:nowrap}
-.study-document-select>.study-document-closed{font-size:10px;color:var(--muted-text)}
+.study-document-select>.study-document-closed{font-size:10px;color:var(--muted-text);padding:1px 5px;border-radius:4px;background:var(--subtle-surface)}
+.study-document-select>.study-document-open{font-size:10px;color:var(--accent);padding:1px 5px;border-radius:4px;background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .study-document-check{width:14px;flex:none;color:var(--accent)}
-.study-document-order{display:flex;padding-right:8px;flex:none}
-.study-document-order button{display:grid;place-items:center;width:22px;height:26px;padding:0;color:var(--secondary-text)}
+.study-document-order{display:flex;padding-right:8px;flex:none;gap:1px}
+.study-document-order button{display:grid;place-items:center;width:22px;height:26px;padding:0;color:var(--secondary-text);border-radius:4px}
+.study-document-order button.study-document-detach:hover:not(:disabled){color:var(--danger-text);background:color-mix(in srgb,var(--status-danger,#dc2626) 12%,transparent)}
 .study-document-list footer{height:34px;border-top:.5px solid var(--divider);justify-content:space-between;font-size:11px;color:var(--secondary-text)}
 .study-document-list footer button{padding:2px 0;display:flex;align-items:center;min-height:22px}

@@ -191,11 +191,13 @@ fn bus(
     let mut nearest = f64::INFINITY;
     let (mut lo, mut hi) = (cross, cross);
     let mut regular = Vec::new();
+    let mut opposite = Vec::new();
     for &(idx, node, _) in children {
         let r = rect(node);
         let end = axis.face(r, false);
         let d = (axis.along(end) - base) * axis.sign;
         if d <= if bracket { 4. } else { 1. } {
+            opposite.push((idx, r));
             continue;
         }
         nearest = nearest.min(d);
@@ -213,6 +215,21 @@ fn bus(
         lo = lo.min(c - pad);
         hi = hi.max(c + pad);
         regular.push((idx, end));
+    }
+    let parent_rect = rect(n);
+    let parent_center = P::new(
+        parent_rect.x + parent_rect.width / 2.,
+        parent_rect.y + parent_rect.height / 2.,
+    );
+    for (idx, child_rect) in opposite {
+        let child_center = P::new(
+            child_rect.x + child_rect.width / 2.,
+            child_rect.y + child_rect.height / 2.,
+        );
+        scene.connections[idx].points = vec![
+            boundary(parent_rect, child_center),
+            boundary(child_rect, parent_center),
+        ];
     }
     if regular.is_empty() {
         return;
@@ -588,7 +605,14 @@ pub(super) fn compute_parts(
                 &mut scene,
                 parent,
                 kids,
-                ax(mode != TimelineVertical, 1.),
+                ax(
+                    mode != TimelineVertical,
+                    if mode != TimelineVertical && parent.side < 0 {
+                        -1.
+                    } else {
+                        1.
+                    },
+                ),
                 compact,
             ),
             Matrix | MatrixColumn | TreeTable | TreeTableVertical => matrix(

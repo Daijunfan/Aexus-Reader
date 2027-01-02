@@ -270,11 +270,6 @@
   cursor: pointer;
 }
 .sp-ratio-pill:hover { background: var(--hover-fill); color: var(--primary-text); }
-.sp-ratio-pill[aria-pressed="true"] {
-  background: var(--selection-fill);
-  color: var(--accent);
-  font-weight: 600;
-}
 .sp-link-menu { position: relative; }
 .sp-link-menu .sp-link-trigger {
   display: inline-flex;
@@ -324,6 +319,8 @@
   font-size: 11px;
   font-weight: 400;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
 }
 .sp-focus-pill:hover { background: var(--hover-fill); color: var(--primary-text); }
@@ -418,7 +415,7 @@
   color: var(--primary-text);
   font-size: 12.5px;
   font-weight: 600;
-  margin: 0 !important;
+  margin: 0;
 }
 .sp-quick-save {
   height: 28px;
@@ -514,14 +511,14 @@
   -webkit-appearance: none;
   appearance: none;
   position: relative;
-  width: 30px !important;
+  width: 30px;
   height: 17px;
   flex: none;
-  margin: 0 !important;
-  padding: 0 !important;
-  border: 0 !important;
-  border-radius: 999px !important;
-  background: color-mix(in srgb, var(--secondary-text) 32%, transparent) !important;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--secondary-text) 32%, transparent);
   cursor: pointer;
   transition: background-color 140ms ease;
 }
@@ -538,7 +535,7 @@
   transition: transform 140ms ease;
 }
 .study-popup label.sp-quick-switch input:checked {
-  background: var(--primary-btn-bg) !important;
+  background: var(--primary-btn-bg);
 }
 .study-popup label.sp-quick-switch input:checked::before {
   background: var(--primary-btn-fg);

@@ -102,9 +102,9 @@ details.mi-group:not([open]) { padding-block: 8px; }
 .mi-panel .mi-quick button[data-preset=crossOut] { background: var(--subtle-surface); }
 .mi-panel .mi-quick button[data-preset=veryImportant],
 .mi-panel .mi-quick button[data-preset=veryImportant][aria-pressed=true] {
-  background: #E64733;
+  background: #C8322B;
   color: #FFFFFF;
-  border-color: #C93825;
+  border-color: #A62620;
 }
 .mi-panel .mi-quick button[data-preset=important],
 .mi-panel .mi-quick button[data-preset=important][aria-pressed=true] {
@@ -261,7 +261,7 @@ details.mi-group:not([open]) { padding-block: 8px; }
 .mi-font + .mi-row > .mi-menu-select { width: 112px; }
 .mi-menu-select { display: inline-flex; position: relative; min-width: 0; }
 .mi-panel .mi-menu-select > button.ax-select-trigger { height: 26px; background: var(--subtle-surface); border: var(--mm-rule-height, 0.5px) solid var(--card-border); }
-.mi-panel select, .mi-panel input[type=date], .mi-field input, .mi-field textarea, .mi-search {
+.mi-field input, .mi-field textarea, .mi-search {
   background: var(--subtle-surface);
   color: var(--primary-text);
   border: var(--mm-rule-height, 0.5px) solid var(--card-border);
@@ -270,7 +270,6 @@ details.mi-group:not([open]) { padding-block: 8px; }
   padding: 3px 7px;
   min-height: 26px;
 }
-.mi-panel select { cursor: pointer; }
 .mi-swatch, .mi-font, .mi-inline, .mi-search { display: flex; align-items: center; gap: 5px; }
 .mi-swatch { gap: 6px; }
 
@@ -349,7 +348,6 @@ details.mi-group:not([open]) { padding-block: 8px; }
   flex: none;
 }
 .mi-color-custom > span { display: block; width: 100%; height: 100%; }
-.mi-color-custom > input[type=color] { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
 
 /* Swift custom 15x15 rounded checkbox with row hover */
 .mi-toggle {

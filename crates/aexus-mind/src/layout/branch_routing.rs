@@ -22,9 +22,14 @@ fn horizontal(
     a: Rect,
     b: Rect,
     compact: bool,
+    free_position: bool,
 ) -> (&'static str, Vec<Point2D>) {
     use Skeleton::*;
-    let right = child.side >= 0;
+    let right = if free_position && child.topic.position.is_some() {
+        b.mid_x() >= a.mid_x()
+    } else {
+        child.side >= 0
+    };
     let dir = if right { 1. } else { -1. };
     let p = Point2D::new(if right { a.right } else { a.left }, a.mid_y());
     let q = Point2D::new(if right { b.left } else { b.right }, b.mid_y());
@@ -92,21 +97,24 @@ pub(super) fn edge(parent: &Node<'_>, child: &Node<'_>, paint: &LayoutNode, shee
             let m = (p.y + q.y) * 0.5;
             ("ortho", vec![p, point(p.x, m), point(q.x, m), q])
         }
-        TimelineHorizontal | TimelineHorizontalDown | TimelineHorizontalUp => (
-            "timeline",
-            vec![
-                point(a.right, a.mid_y()),
-                point(b.mid_x(), a.mid_y()),
-                point(
-                    b.mid_x(),
-                    if b.mid_y() > a.mid_y() {
-                        b.top
-                    } else {
-                        b.bottom
-                    },
-                ),
-            ],
-        ),
+        TimelineHorizontal | TimelineHorizontalDown | TimelineHorizontalUp => {
+            let left_dir = parent.side < 0;
+            (
+                "timeline",
+                vec![
+                    point(if left_dir { a.left } else { a.right }, a.mid_y()),
+                    point(b.mid_x(), a.mid_y()),
+                    point(
+                        b.mid_x(),
+                        if b.mid_y() > a.mid_y() {
+                            b.top
+                        } else {
+                            b.bottom
+                        },
+                    ),
+                ],
+            )
+        }
         TimelineVertical => (
             "timeline",
             vec![
@@ -139,7 +147,7 @@ pub(super) fn edge(parent: &Node<'_>, child: &Node<'_>, paint: &LayoutNode, shee
                 ],
             )
         }
-        _ => horizontal(mode, child, a, b, sheet.options.compact),
+        _ => horizontal(mode, child, a, b, sheet.options.compact, sheet.options.free_position),
     };
     let style = &child.topic.style;
     LayoutEdge {
@@ -174,6 +182,51 @@ pub(super) fn table_frame(
         color: paint.branch_color.clone(),
         width: 1.0,
         dash: "solid".into(),
+        tapered: false,
+    })
+}
+
+pub(super) fn matrix_connector(
+    node: &Node<'_>,
+    work: &[Node<'_>],
+    paint: &LayoutNode,
+) -> Option<LayoutEdge> {
+    if !matches!(node.mode, Skeleton::Matrix | Skeleton::MatrixColumn) || node.children.is_empty() {
+        return None;
+    }
+    let grid = node
+        .children
+        .iter()
+        .map(|&idx| {
+            let child = &work[idx];
+            child.cell.unwrap_or(child.frame).offset(child.center)
+        })
+        .reduce(Rect::union)?;
+    let frame = node.frame.offset(node.center);
+    let points = if node.mode == Skeleton::MatrixColumn {
+        vec![
+            Point2D::new(frame.right, frame.mid_y()),
+            Point2D::new(grid.left, frame.mid_y()),
+        ]
+    } else {
+        vec![
+            Point2D::new(frame.mid_x(), frame.bottom),
+            Point2D::new(frame.mid_x(), grid.top),
+        ]
+    };
+    Some(LayoutEdge {
+        from_id: node.topic.id.clone(),
+        to_id: node.topic.id.clone(),
+        kind: "ortho".into(),
+        points,
+        color: paint.branch_color.clone(),
+        width: node.topic.style.line_width.clamp(1.0, 20.0),
+        dash: node
+            .topic
+            .style
+            .branch_dash
+            .clone()
+            .unwrap_or_else(|| "solid".into()),
         tapered: false,
     })
 }

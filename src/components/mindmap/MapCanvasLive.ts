@@ -224,8 +224,14 @@ export function inspectCanvasGeometry(canvas:HTMLCanvasElement,paint:CanvasPaint
   }
   for(const s of layout.summaries){
     if(frameOpacity(s)<=0)continue;
-    const sign=s.labelX<s.braceX?-1:1;
-    const brace=range([{x:s.braceX,y:s.braceY1},{x:s.braceX+17*sign,y:s.braceY2}],.75);
+    let brace:Box;
+    if(s.braceShape.endsWith(":h")){
+      const sign=s.labelY<s.braceX?-1:1;
+      brace=range([{x:s.braceY1,y:s.braceX},{x:s.braceY2,y:s.braceX+17*sign}],.75);
+    }else{
+      const sign=s.labelX<s.braceX?-1:1;
+      brace=range([{x:s.braceX,y:s.braceY1},{x:s.braceX+17*sign,y:s.braceY2}],.75);
+    }
     put(result.annotations,s.id,s.title?envelope(brace,labelRect(ctx,s.title,{x:s.labelX,y:s.labelY})):brace);
   }
   const models=new Map(paint.sheet.relationships.map(r=>[r.id,r]));
@@ -235,7 +241,7 @@ export function inspectCanvasGeometry(canvas:HTMLCanvasElement,paint:CanvasPaint
     for(const item of layout.callouts){
       const owner=owners.get(item.topicId);
       if(!owner||frameOpacity(owner)<=0||frameOpacity(item)<=0)continue;
-      if(view.scale<=.26&&owner.id!==paint.sheet.root.id&&!paint.selected.has(owner.id)&&!paint.searchMatches?.has(owner.id))continue;
+      if(view.scale<=.14&&owner.id!==paint.sheet.root.id&&!paint.selected.has(owner.id)&&!paint.searchMatches?.has(owner.id))continue;
       // The body may remain visible while its owner is entirely outside the viewport.
       put(result.annotations,item.topicId,item.bounds);
     }

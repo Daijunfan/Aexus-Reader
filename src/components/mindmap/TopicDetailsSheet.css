@@ -21,16 +21,16 @@
 .tds-sheet[open] { display: flex; flex-direction: column; }
 .tds-sheet:not([open]) { display: none; }
 .tds-sheet::backdrop { background: transparent; }
-.tds-sheet :is(button,input,select,textarea) { font: inherit; color: inherit; }
-.tds-sheet :is(button,input,select,textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)) {
+:where(.tds-sheet :is(button,input,textarea)) { font: inherit; color: inherit; }
+:where(.tds-sheet :is(button,input,textarea)):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:where(.tds-sheet) button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)) {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   min-width: 56px; min-height: 32px; box-sizing: border-box; padding: 0 12px;
   border: 0; border-radius: 6px; background: var(--tds-fill); cursor: pointer;
   box-shadow: inset 0 0 0 var(--tds-hairline) var(--tds-border);
 }
-.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)):hover:where(:not(:disabled)) { background: color-mix(in srgb,var(--primary-text) 5.5%,transparent); }
-.tds-sheet button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)):active:where(:not(:disabled)) { opacity: .88; transform: scale(.98); }
+:where(.tds-sheet) button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)):hover:where(:not(:disabled)) { background: color-mix(in srgb,var(--primary-text) 5.5%,transparent); }
+:where(.tds-sheet) button:where(:not(.ax-select-trigger, .ax-select-option, .ax-date-trigger, .ax-date-nav, .ax-date-day, .ax-date-action)):active:where(:not(:disabled)) { opacity: .88; transform: scale(.98); }
 .tds-sheet .ax-select { width: 100%; }
 .tds-sheet .ax-select > button.ax-select-trigger { min-height: 32px; height: 32px; background: var(--card-bg); }
 .tds-sheet button:disabled,.tds-sheet fieldset:disabled { opacity: .45; }
@@ -97,7 +97,8 @@
 .tds-marker-picker button { width: 30px; min-width: 30px; min-height: 30px; padding: 0; border: 1px solid transparent; background: transparent; background-clip: padding-box; box-shadow: none; }
 .tds-marker-picker button[aria-pressed=true] { border-color: color-mix(in srgb,var(--accent) 70%,transparent); box-shadow: none; }
 .tds-marker-picker :is(img,canvas),.tds-selected-markers :is(img,canvas) { width: 22px; height: 22px; flex-shrink: 0; display: block; }
-.tds-sheet .tds-custom-row input { width: 208px; }
+.tds-sheet .tds-custom-row > h3 { white-space: nowrap; flex-shrink: 0; flex: 0 0 auto; }
+.tds-sheet .tds-custom-row input { flex: 1; min-width: 120px; width: auto; }
 .tds-selected-markers { display: flex; gap: 6px; align-items: center; height: 48px; padding: 4px 0; box-sizing: border-box; overflow-x: auto; }
 .tds-selected-markers button { flex-shrink: 0; gap: 6px; }
 .tds-progress { display: flex; align-items: center; gap: 12px; }
@@ -110,7 +111,6 @@
 .tds-progress-steps button { flex: 1; }
 .tds-date-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 34px; padding: 3px 12px; border-radius: 6px; background: var(--tds-fill); }
 .tds-date-row .tds-toggle { white-space: nowrap; flex-shrink: 0; }
-.tds-sheet .tds-date-row input[type=date] { width: 152px; min-height: 26px; padding: 2px 6px; border: 1px solid var(--tds-border); border-radius: 5px; background: var(--card-bg); box-shadow: none; }
 .tds-media { display: flex; gap: 12px; padding: 4px 0; }
 .tds-image-card { flex: 0 0 236px; width: 236px; box-sizing: border-box; min-height: 320px; }
 .tds-equation-card { flex: 1; min-height: 320px; box-sizing: border-box; }
@@ -126,7 +126,7 @@
 .tds-boundary-card .tds-field { gap: 4px; }
 .tds-boundary-lines { display: flex; gap: 8px; }
 .tds-boundary-lines button { flex: 1; }
-.tds-warning { color: var(--status-warning) !important; }
+.tds-sheet small.tds-warning { color: var(--status-warning); }
 .tds-issue { padding: 0 20px 8px; font-size: 11px; color: var(--danger-text); flex-shrink: 0; max-height: 48px; overflow: auto; }
 .tds-footer { display: flex; align-items: center; gap: 8px; flex-shrink: 0; padding: 12px 20px; border-top: var(--tds-hairline) solid var(--tds-separator); background: var(--card-bg); }
 .tds-footer small { flex: 1; min-width: 0; }
