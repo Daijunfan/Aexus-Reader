@@ -45,6 +45,17 @@ function countAnswerMatches(haystack: string, needle: string): number {
   return count;
 }
 
+function stripMarkdownFormatting(text: string): string {
+  return text
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/<[^>]+>/gu, "")
+    .replace(/\$\$?/gu, "")
+    .replace(/(\*\*|__|~~|`)/gu, "")
+    .replace(/(^|[\s\p{P}])([*_])(?=\S)/gu, "$1")
+    .replace(/(?<=\S)([*_])(?=$|[\s\p{P}])/gu, "");
+}
+
 function isPlaceholderOnly(text: string): boolean {
   return !text.replace(/\[\.\.\.\]|\[…\]|\s+/g, "");
 }
@@ -78,19 +89,27 @@ export function sanitizeUnflippedCardTitle(
   if (!candidate || (titleHasMarkup && isPlaceholderOnly(candidate))) return primarySummary;
 
   const candidateLower = candidate.toLocaleLowerCase();
+  const candidatePlainLower = stripMarkdownFormatting(candidate).toLocaleLowerCase();
   const normCandidate = normalizeHeadingKey(candidate);
+  const normCandidatePlain = normalizeHeadingKey(stripMarkdownFormatting(candidate));
 
   for (const parts of clozeSources) {
     const revealed = parts.map(part => part.text).join("").trim();
     const masked = maskClozeParts(parts);
     const maskedLower = masked.toLocaleLowerCase();
+    const maskedPlainLower = stripMarkdownFormatting(masked).toLocaleLowerCase();
     const normRevealed = normalizeHeadingKey(revealed);
+    const normRevealedPlain = normalizeHeadingKey(stripMarkdownFormatting(revealed));
     const normMasked = normalizeHeadingKey(masked);
+    const normMaskedPlain = normalizeHeadingKey(stripMarkdownFormatting(masked));
 
     if (
-      normCandidate
-      && normRevealed
-      && (normCandidate === normRevealed || (normRevealed.startsWith(normCandidate) && !normMasked.startsWith(normCandidate)))
+      (normCandidate
+        && normRevealed
+        && (normCandidate === normRevealed || (normRevealed.startsWith(normCandidate) && !normMasked.startsWith(normCandidate))))
+      || (normCandidatePlain
+        && normRevealedPlain
+        && (normCandidatePlain === normRevealedPlain || (normRevealedPlain.startsWith(normCandidatePlain) && !normMaskedPlain.startsWith(normCandidatePlain))))
     ) {
       return primarySummary;
     }
@@ -98,8 +117,14 @@ export function sanitizeUnflippedCardTitle(
     const leaksAnswer = parts.some(part => {
       if (part.group === undefined) return false;
       const ansLower = part.text.trim().toLocaleLowerCase();
-      if (!ansLower) return false;
-      return countAnswerMatches(candidateLower, ansLower) > countAnswerMatches(maskedLower, ansLower);
+      if (ansLower && countAnswerMatches(candidateLower, ansLower) > countAnswerMatches(maskedLower, ansLower)) {
+        return true;
+      }
+      const ansPlainLower = stripMarkdownFormatting(part.text).trim().toLocaleLowerCase();
+      if (ansPlainLower && countAnswerMatches(candidatePlainLower, ansPlainLower) > countAnswerMatches(maskedPlainLower, ansPlainLower)) {
+        return true;
+      }
+      return false;
     });
     if (leaksAnswer) return primarySummary;
   }

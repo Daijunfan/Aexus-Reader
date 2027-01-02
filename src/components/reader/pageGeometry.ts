@@ -674,7 +674,7 @@ export function pdfHighlightRuns(rectangles:CodableRect[],spans:PdfTextSpan[],w:
       const rowNear=Math.min(...envSource.map(p=>p.near),...row.map(p=>p.near));
       const rowFar=Math.max(...envSource.map(p=>p.far),...row.map(p=>p.far));
       const rowLineHeight=Math.max(1e-6,rowFar-rowNear);
-      const gap=Math.max(.025,Math.min(.06,rowLineHeight*2.5));
+      const gap=Math.max(.025,rowLineHeight*2.5);
       let chunk={...row[0],near:rowNear,far:rowFar,hasLineBox:lineBoxPieces.length>0};
       function emit() {
         const keepLine=(!newSelection || !chunk.hasLineBox) && rows.length===1

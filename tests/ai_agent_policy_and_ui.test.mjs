@@ -2551,6 +2551,44 @@ test("AI Round 3 E2E in real Chromium: 8x5 icon contrast >=3.5:1, 300px/380px ze
   assert.deepEqual(staleInitAudit.afterRestoreIds, ["s-restored-fresh"]);
   assert.deepEqual(staleInitAudit.afterStaleResolveIds, ["s-restored-fresh"], "Delayed initialize() must never clobber restored sessions");
   assert.equal(staleInitAudit.activeSessionId, "s-restored-fresh");
+
+  // 18. P2-R01: During Merge restore, if user switches from session A to session B while getMessages(A) is in-flight,
+  //     completing the merge refresh must preserve session B instead of snapping back to A.
+  const mergeSwitchAudit = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    const api = window.__aiApi;
+    const origList = api.listSessions.bind(api);
+    const origMsgs = api.getMessages.bind(api);
+    const base = store.getState().sessions[0];
+    const sessA = { ...base, id: "s-merge-a", title: "Session A" };
+    const sessB = { ...base, id: "s-merge-b", title: "Session B" };
+
+    let releaseAMsgs;
+    api.listSessions = async () => [sessA, sessB];
+    api.getMessages = id => {
+      if (id === sessA.id) {
+        return new Promise(resolve => { releaseAMsgs = () => resolve([]); });
+      }
+      return Promise.resolve([]);
+    };
+
+    store.setState({ sessions: [sessA, sessB], activeSessionId: sessA.id });
+    const mergePromise = store.getState().resetAfterLibraryRestore("merge");
+    for (let i = 0; i < 40 && !releaseAMsgs; i++) await new Promise(r => setTimeout(r, 5));
+    // User switches to Session B while Merge is awaiting getMessages(A)
+    await store.getState().selectSession(sessB.id);
+    releaseAMsgs?.();
+    await mergePromise;
+
+    api.listSessions = origList;
+    api.getMessages = origMsgs;
+    return {
+      activeSessionId: store.getState().activeSessionId,
+      sessionIds: store.getState().sessions.map(s => s.id),
+    };
+  });
+  assert.equal(mergeSwitchAudit.activeSessionId, "s-merge-b", "Merge restore must preserve newer user session selection B made while getMessages(A) was in-flight");
+  assert.deepEqual(mergeSwitchAudit.sessionIds, ["s-merge-a", "s-merge-b"]);
 });
 
 test("P1-02 buildAiReviewCardPayload & sanitizeUnflippedCardTitle never leak unflipped cloze answers", () => {
@@ -2607,6 +2645,23 @@ test("P1-02 buildAiReviewCardPayload & sanitizeUnflippedCardTitle never leak unf
   );
   // Pure cloze answer title with pure-blank body suppresses to empty string
   assert.equal(sanitizeUnflippedCardTitle("北京", "{{c1::北京}}", "{{c1::北京}}"), "");
+  // P1-R01: Markdown/LaTeX-formatted cloze answers must still suppress plain-text frontTitle leaks
+  assert.equal(
+    sanitizeUnflippedCardTitle("中国的首都是北京", "中国的首都是[…]", "中国的首都是{{c1::**北京**}}"),
+    "中国的首都是[…]",
+  );
+  assert.equal(
+    sanitizeUnflippedCardTitle("中国的首都是北京", "中国的首都是{{c1::**北京**}}", "中国的首都是{{c1::**北京**}}"),
+    "中国的首都是[…]",
+  );
+  assert.equal(
+    sanitizeUnflippedCardTitle("核心公式是 E=mc^2", "核心公式是 {{c1::$E=mc^2$}}", "核心公式是 {{c1::$E=mc^2$}}"),
+    "核心公式是 […]",
+  );
+  assert.equal(
+    sanitizeUnflippedCardTitle("使用 `SQLite` 存储", "使用 {{c1::`SQLite`}} 存储", "使用 {{c1::`SQLite`}} 存储"),
+    "使用 […] 存储",
+  );
   // Safe custom title that does not leak answer is preserved
   assert.equal(sanitizeUnflippedCardTitle("地理常识", "中国的首都是{{c1::北京}}", "中国的首都是{{c1::北京}}"), "地理常识");
   // Safe non-cloze card title is preserved

@@ -436,6 +436,27 @@ test('pdfHighlightRuns merges Chinese punctuation gaps into 1 seamless highlight
     842,
   );
   assert.equal(smallRuns.length, 1, 'pdfHighlightRuns must align with splitGap and emit 1 continuous rect for lineHeight=0.010, gap=0.021');
+
+  // P2-R02: larger heading/body font (lineHeight=0.030, gap=0.065 <= 2.5 * 0.030 = 0.075) must stay 1 seamless rect in BOTH selection model and pdfHighlightRuns
+  const largeFontSpans = [
+    { text: '第一章', x: 0.10, y: 0.50, width: 0.12, height: 0.030 },
+    { text: '引言总论', x: 0.285, y: 0.50, width: 0.16, height: 0.030 }, // gap = 0.065 <= 0.075
+  ];
+  const largeModel = buildPdfPageTextModel(largeFontSpans);
+  assert.equal(largeModel.lines.length, 1, 'selection model must merge lineHeight=0.030 gap=0.065 into 1 line');
+  const largeSel = computePdfTextSelection(
+    largeModel,
+    { line: 0, offset: 0 },
+    { line: 0, offset: largeModel.lines[0].chars.length },
+  );
+  assert.equal(largeSel?.rects.length, 1);
+  const largeRuns = pdfHighlightRuns(
+    [{ x: 0.10, y: 0.498, width: 0.345, height: 0.034, isNormalized: true }],
+    largeFontSpans,
+    595,
+    842,
+  );
+  assert.equal(largeRuns.length, 1, 'pdfHighlightRuns must not cap intra-line gap at 0.06 when 2.5 * lineHeight = 0.075');
 });
 
 test('P1-03 mixed-orientation page (horizontal Chinese body + vertical side note): downward drag locks anchor orientation and never reverses focus', () => {

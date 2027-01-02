@@ -19,24 +19,71 @@ pub fn should_enforce(hidden: bool, headless: bool, _endpoint: Option<&str>) -> 
 }
 
 #[derive(Default)]
-pub struct SingleInstanceGuard(Mutex<Option<PrimaryGuard>>);
+struct SingleInstanceInner {
+    primary: Option<PrimaryGuard>,
+    reacquire_target: Option<(PathBuf, PathBuf)>,
+    attached_handler: Option<ForwardHandler>,
+}
+
+#[derive(Default)]
+pub struct SingleInstanceGuard(Mutex<SingleInstanceInner>);
 
 impl SingleInstanceGuard {
     pub fn new(guard: Option<PrimaryGuard>) -> Self {
-        Self(Mutex::new(guard))
+        let reacquire_target = guard
+            .as_ref()
+            .map(|p| (p.dir.clone(), p.db_path.clone()));
+        Self(Mutex::new(SingleInstanceInner {
+            primary: guard,
+            reacquire_target,
+            attached_handler: None,
+        }))
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub fn attach<R: tauri::Runtime>(&self, app: tauri::AppHandle<R>) {
-        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(primary) = guard.as_ref() {
-            primary.attach(app);
+        let handler: ForwardHandler = Arc::new(move |paths| {
+            if paths.is_empty() {
+                crate::open_file::focus_main_window(&app);
+            } else {
+                crate::open_file::enqueue_and_emit(&app, paths);
+            }
+        });
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        inner.attached_handler = Some(Arc::clone(&handler));
+        if let Some(primary) = inner.primary.as_ref() {
+            primary.attach_shared_handler(handler);
         }
     }
 
     pub fn release(&self) {
-        let released = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let released = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .primary
+            .take();
         drop(released);
+    }
+
+    pub fn reacquire(&self) -> bool {
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.primary.is_some() {
+            return true;
+        }
+        let Some((dir, db_path)) = inner.reacquire_target.clone() else {
+            return false;
+        };
+        match acquire_or_forward_in(&dir, &db_path, &[]) {
+            Ok(Acquisition::Primary(primary)) => {
+                if let Some(handler) = inner.attached_handler.as_ref() {
+                    primary.attach_shared_handler(Arc::clone(handler));
+                }
+                inner.primary = Some(primary);
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -57,6 +104,8 @@ enum ReceiverState {
 
 pub struct PrimaryGuard {
     _lock: File,
+    dir: PathBuf,
+    db_path: PathBuf,
     descriptor_path: PathBuf,
     shutdown: Arc<AtomicBool>,
     port: u16,
@@ -65,26 +114,11 @@ pub struct PrimaryGuard {
 }
 
 impl PrimaryGuard {
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    pub fn attach<R: tauri::Runtime>(&self, app: tauri::AppHandle<R>) {
-        self.attach_handler(move |paths| {
-            if paths.is_empty() {
-                crate::open_file::focus_main_window(&app);
-            } else {
-                crate::open_file::enqueue_and_emit(&app, paths);
-            }
-        });
-    }
-
-    pub fn attach_handler<F>(&self, handler: F)
-    where
-        F: Fn(Vec<PathBuf>) + Send + Sync + 'static,
-    {
-        let handler: ForwardHandler = Arc::new(handler);
+    pub(crate) fn attach_shared_handler(&self, handler: ForwardHandler) {
         let (pending, had_empty_focus) = {
             let mut guard = self.receiver.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = std::mem::replace(&mut *guard, ReceiverState::Attached(Arc::clone(&handler)));
-            match prev {
+            let previous = std::mem::replace(&mut *guard, ReceiverState::Attached(Arc::clone(&handler)));
+            match previous {
                 ReceiverState::Buffered {
                     pending,
                     had_empty_focus,
@@ -93,12 +127,20 @@ impl PrimaryGuard {
             }
         };
         let had_pending = !pending.is_empty();
-        for paths in pending {
-            handler(paths);
+        for batch in pending {
+            handler(batch);
         }
         if had_empty_focus && !had_pending {
             handler(Vec::new());
         }
+    }
+
+    #[cfg(test)]
+    pub fn attach_handler<F>(&self, handler: F)
+    where
+        F: Fn(Vec<PathBuf>) + Send + Sync + 'static,
+    {
+        self.attach_shared_handler(Arc::new(handler));
     }
 }
 
@@ -375,6 +417,8 @@ pub fn acquire_or_forward_in(
                     })?;
                 return Ok(Acquisition::Primary(PrimaryGuard {
                     _lock: lock,
+                    dir: dir.to_path_buf(),
+                    db_path: db_path.to_path_buf(),
                     descriptor_path,
                     shutdown,
                     port,
@@ -438,6 +482,23 @@ mod tests {
             "new instance after release() must acquire primary lock instead of forwarding to exiting process"
         );
         drop(relaunched);
+
+        // P1-R03: Reacquire after a failed Windows installer launch restores primary lock & handler.
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut inner = managed.0.lock().unwrap_or_else(|e| e.into_inner());
+            inner.attached_handler = Some(Arc::new(move |paths| {
+                let _ = tx.send(paths);
+            }));
+        }
+        assert!(managed.reacquire(), "reacquire() must reclaim primary lock once released");
+        assert!(managed.reacquire(), "reacquire() must be idempotent when already held");
+        let forwarded_file = dir.path().join("after-reacquire.pdf");
+        assert!(matches!(
+            acquire_or_forward_in(dir.path(), &db_path, std::slice::from_ref(&forwarded_file))?,
+            Acquisition::Forwarded
+        ));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2))?, vec![forwarded_file]);
         Ok(())
     }
 

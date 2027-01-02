@@ -413,11 +413,17 @@ where
         // On Windows NSIS passive install, `update.install(bytes)` spawns the installer and exits
         // immediately without returning. Cancel active jobs without permanently setting
         // `FoldExportJobs.shutting_down`, checkpoint WAL, and release the single-instance lock
-        // before launching the installer; if `install` returns `Err`, exports remain usable.
+        // before launching the installer; if `install` returns `Err`, reacquire the primary lock
+        // so the running instance stays fully protected and exports remain usable.
         crate::prepare_background_services_for_windows_update(app).await;
     }
 
-    install_fn(bytes)?;
+    if let Err(err) = install_fn(bytes) {
+        if let Some(guard) = app.try_state::<crate::single_instance::SingleInstanceGuard>() {
+            let _ = guard.reacquire();
+        }
+        return Err(err);
+    }
 
     // Perform irreversible shutdown only after installation succeeds and immediately before restart.
     crate::shutdown_background_services(app);

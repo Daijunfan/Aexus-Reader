@@ -737,15 +737,22 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       const nextActiveId = isMerge && curActive && nextSessions.some(s => s.id === curActive) ? curActive : nextSessions[0]?.id ?? null;
       const messages = nextActiveId ? await aiAgentApi.getMessages(nextActiveId).catch(() => []) : [];
       if (epoch !== lifecycleEpoch) return;
-      set(state => ({
-        engines, customProfilesById: hydrateCustomProfiles(isMerge ? state.customProfilesById : {}, engines),
-        sessions: nextSessions, activeSessionId: nextActiveId,
-        messagesBySession: isMerge
-          ? (nextActiveId ? { ...state.messagesBySession, [nextActiveId]: state.runningSessionIds[nextActiveId] ? mergeFetchedWithStreaming(messages, state.messagesBySession[nextActiveId] ?? []) : messages } : state.messagesBySession)
-          : (nextActiveId ? { [nextActiveId]: messages } : {}),
-        initialized: isMerge ? (wasInitialized || wasOpen || state.initialized) : (wasInitialized || wasOpen),
-        loading: false,
-      }));
+      set(state => {
+        const preserveNewerSelection = isMerge
+          && state.activeSessionId
+          && state.activeSessionId !== curActive
+          && nextSessions.some(s => s.id === state.activeSessionId);
+        const finalActiveId = preserveNewerSelection ? state.activeSessionId : nextActiveId;
+        return {
+          engines, customProfilesById: hydrateCustomProfiles(isMerge ? state.customProfilesById : {}, engines),
+          sessions: nextSessions, activeSessionId: finalActiveId,
+          messagesBySession: isMerge
+            ? (nextActiveId ? { ...state.messagesBySession, [nextActiveId]: state.runningSessionIds[nextActiveId] ? mergeFetchedWithStreaming(messages, state.messagesBySession[nextActiveId] ?? []) : messages } : state.messagesBySession)
+            : (nextActiveId ? { [nextActiveId]: messages } : {}),
+          initialized: isMerge ? (wasInitialized || wasOpen || state.initialized) : (wasInitialized || wasOpen),
+          loading: false,
+        };
+      });
     } catch (err) {
       if (epoch === lifecycleEpoch) set(isMerge ? { loading: false, error: errMsg(err) } : { initialized: false, loading: false, error: errMsg(err) });
     }

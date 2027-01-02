@@ -22,7 +22,8 @@ import { draftKeyForSession, useAiAgentStore } from "../../store/useAiAgentStore
 import { AiEngineGlyph } from "./AexusAgentIcon";
 import { useText } from "../../store/i18n";
 import { AxSelect, type AxSelectOption } from "../common/AxSelect";
-import { splitClozes, type ClozePart } from "../common/clozeText";
+import { splitClozes } from "../common/clozeText";
+import { sanitizeUnflippedCardTitle } from "../review/reviewWorkspaceHelpers";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import { formatEngineVersion, formatLibrarySectionLabel } from "./aiDisplayFormat";
 import { isZeroBasedPageAllowed } from "./aiPageRange";
@@ -53,85 +54,16 @@ function engineSwatch(status: AiEngineInfo["status"]): string {
   return "var(--muted-text)";
 }
 
-function maskParts(parts: readonly ClozePart[]): string {
-  return parts
-    .map(part => (part.group === undefined ? part.text : part.hint ? `[${part.hint}]` : "[…]"))
-    .join("")
-    .trim();
-}
-
-function normCardHeading(text: string): string {
-  return text
-    .trim()
-    .replace(/\s*\(\d+\/\d+\)\s*$/u, "")
-    .replace(/(?:(?:\.\.\.|…)\s*)+$/u, "")
-    .replace(/\s+/gu, " ")
-    .toLocaleLowerCase();
-}
-
-function isAsciiAlnum(ch: string | undefined): boolean {
-  if (!ch) return false;
-  const code = ch.charCodeAt(0);
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
-function countTokenMatches(haystack: string, needle: string): number {
-  if (!needle) return 0;
-  const boundStart = isAsciiAlnum(needle[0]);
-  const boundEnd = isAsciiAlnum(needle[needle.length - 1]);
-  let count = 0;
-  let pos = 0;
-  while (pos <= haystack.length - needle.length) {
-    const idx = haystack.indexOf(needle, pos);
-    if (idx < 0) break;
-    if ((!boundStart || !isAsciiAlnum(haystack[idx - 1])) && (!boundEnd || !isAsciiAlnum(haystack[idx + needle.length]))) {
-      count += 1;
-    }
-    pos = idx + needle.length;
-  }
-  return count;
-}
-
 function safeActiveCardLabel(card: AiActiveReviewCard | null | undefined): string {
   if (!card) return "";
   if (card.flipped) return card.frontTitle?.trim() || card.frontPrompt?.trim() || "";
-  const titleParts = splitClozes(card.frontTitle ?? "");
-  const titleHasMarkup = titleParts.some(p => p.group !== undefined);
-  const candidate = titleHasMarkup ? maskParts(titleParts) : (card.frontTitle ?? "").trim();
-  const clozeSources = [card.clozeMarkup ?? "", card.frontPrompt ?? ""]
-    .filter(Boolean)
-    .map(src => splitClozes(src))
-    .filter(parts => parts.some(p => p.group !== undefined));
-  const placeholderOnly = (s: string) => !s.replace(/\[\.\.\.\]|\[…\]|\s+/g, "");
-  if (clozeSources.length === 0) {
-    if (candidate && !(titleHasMarkup && placeholderOnly(candidate))) return candidate;
-    const promptParts = splitClozes(card.frontPrompt ?? "");
-    const maskedPrompt = maskParts(promptParts);
-    return placeholderOnly(maskedPrompt) ? "" : maskedPrompt;
-  }
-  const primaryMasked = maskParts(clozeSources[0]).split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? "";
-  const summary = !primaryMasked || placeholderOnly(primaryMasked)
-    ? ""
-    : primaryMasked.length > 60
-      ? `${primaryMasked.slice(0, 60).trimEnd()}…`
-      : primaryMasked;
-  if (!candidate || (titleHasMarkup && placeholderOnly(candidate))) return summary;
-  const candidateLower = candidate.toLocaleLowerCase();
-  const normCandidate = normCardHeading(candidate);
-  for (const parts of clozeSources) {
-    const revealed = parts.map(p => p.text).join("").trim();
-    const masked = maskParts(parts);
-    const normRevealed = normCardHeading(revealed);
-    const normMasked = normCardHeading(masked);
-    if (normCandidate && normRevealed && (normCandidate === normRevealed || (normRevealed.startsWith(normCandidate) && !normMasked.startsWith(normCandidate)))) {
-      return summary;
-    }
-    const maskedLower = masked.toLocaleLowerCase();
-    if (parts.some(p => p.group !== undefined && p.text.trim() && countTokenMatches(candidateLower, p.text.trim().toLocaleLowerCase()) > countTokenMatches(maskedLower, p.text.trim().toLocaleLowerCase()))) {
-      return summary;
-    }
-  }
-  return candidate;
+  const sanitized = sanitizeUnflippedCardTitle(card.frontTitle ?? "", card.frontPrompt ?? "", card.clozeMarkup ?? "");
+  if (sanitized) return sanitized;
+  const promptMasked = splitClozes(card.frontPrompt ?? "")
+    .map(part => (part.group === undefined ? part.text : part.hint ? `[${part.hint}]` : "[…]"))
+    .join("")
+    .trim();
+  return promptMasked.replace(/\[\.\.\.\]|\[…\]|\s+/g, "") ? promptMasked : "";
 }
 
 export function AiComposer({

@@ -385,7 +385,23 @@ impl ActiveRunHandle {
 #[derive(Default)]
 struct ActiveRunsState {
     runs: HashMap<String, ActiveRunHandle>,
+    draining_runs: HashMap<String, ActiveRunHandle>,
     restore_blockers: usize,
+}
+
+impl ActiveRunsState {
+    fn prune_finished_draining(&mut self) {
+        self.draining_runs
+            .retain(|_, h| !*h.done_rx.borrow() && h.done_rx.has_changed().is_ok());
+    }
+
+    fn park_for_drain(&mut self, mut handle: ActiveRunHandle) {
+        self.prune_finished_draining();
+        handle.terminate();
+        if !*handle.done_rx.borrow() && handle.done_rx.has_changed().is_ok() {
+            self.draining_runs.insert(handle.run_id.clone(), handle);
+        }
+    }
 }
 
 struct RunReservationGuard {
@@ -412,6 +428,7 @@ impl Drop for RunReservationGuard {
             {
                 state.runs.remove(&self.session_id);
             }
+            state.draining_runs.remove(&self.run_id);
         }
     }
 }
@@ -519,17 +536,15 @@ impl AiAgentManager {
         handle: ActiveRunHandle,
     ) -> Result<RunReservationGuard> {
         let run_id = handle.run_id.clone();
-        let previous = {
+        {
             let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
             if state.restore_blockers > 0 {
                 return Err(anyhow!("正在恢复文库，请稍后再发送 AI 消息"));
             }
-            let prev = state.runs.remove(&session_id);
+            if let Some(prev) = state.runs.remove(&session_id) {
+                state.park_for_drain(prev);
+            }
             state.runs.insert(session_id.clone(), handle);
-            prev
-        };
-        if let Some(mut prev) = previous {
-            prev.terminate();
         }
         Ok(RunReservationGuard {
             active_runs: Arc::clone(&self.active_runs),
@@ -540,21 +555,18 @@ impl AiAgentManager {
     }
 
     pub fn cancel_run(&self, session_id: &str, expected_run_id: Option<&str>) -> bool {
-        let handle = {
-            let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(expected) = expected_run_id {
-                if state
-                    .runs
-                    .get(session_id)
-                    .is_none_or(|handle| handle.run_id != expected)
-                {
-                    return false;
-                }
+        let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(expected) = expected_run_id {
+            if state
+                .runs
+                .get(session_id)
+                .is_none_or(|handle| handle.run_id != expected)
+            {
+                return false;
             }
-            state.runs.remove(session_id)
-        };
-        if let Some(mut handle) = handle {
-            handle.terminate();
+        }
+        if let Some(handle) = state.runs.remove(session_id) {
+            state.park_for_drain(handle);
             true
         } else {
             false
@@ -562,12 +574,10 @@ impl AiAgentManager {
     }
 
     pub fn cancel_all(&self) {
-        let handles: Vec<ActiveRunHandle> = {
-            let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-            state.runs.drain().map(|(_, h)| h).collect()
-        };
-        for mut handle in handles {
-            handle.terminate();
+        let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+        let handles: Vec<ActiveRunHandle> = state.runs.drain().map(|(_, h)| h).collect();
+        for handle in handles {
+            state.park_for_drain(handle);
         }
     }
 
@@ -580,17 +590,23 @@ impl AiAgentManager {
         &self,
         timeout: std::time::Duration,
     ) -> bool {
-        let mut waiters: Vec<(String, String, watch::Receiver<bool>)> = {
+        let mut waiters: Vec<(Option<String>, String, watch::Receiver<bool>)> = {
             let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-            let mut out = Vec::with_capacity(state.runs.len());
+            state.prune_finished_draining();
+            let mut out = Vec::with_capacity(state.runs.len() + state.draining_runs.len());
             for (session_id, handle) in state.runs.iter_mut() {
                 handle.discard_db.store(true, Ordering::Release);
                 handle.terminate();
                 out.push((
-                    session_id.clone(),
+                    Some(session_id.clone()),
                     handle.run_id.clone(),
                     handle.done_rx.clone(),
                 ));
+            }
+            for handle in state.draining_runs.values_mut() {
+                handle.discard_db.store(true, Ordering::Release);
+                handle.terminate();
+                out.push((None, handle.run_id.clone(), handle.done_rx.clone()));
             }
             out
         };
@@ -608,16 +624,17 @@ impl AiAgentManager {
 
         let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
         for (session_id, run_id, rx) in &waiters {
-            if (*rx.borrow() || rx.has_changed().is_err())
-                && state
-                    .runs
-                    .get(session_id)
-                    .is_some_and(|h| h.run_id == *run_id)
-            {
-                state.runs.remove(session_id);
+            if *rx.borrow() || rx.has_changed().is_err() {
+                if let Some(sid) = session_id {
+                    if state.runs.get(sid).is_some_and(|h| h.run_id == *run_id) {
+                        state.runs.remove(sid);
+                    }
+                }
+                state.draining_runs.remove(run_id);
             }
         }
-        drained && state.runs.is_empty()
+        state.prune_finished_draining();
+        drained && state.runs.is_empty() && state.draining_runs.is_empty()
     }
 
     #[cfg(test)]
@@ -786,6 +803,7 @@ impl AiAgentManager {
             {
                 state.runs.remove(&session_id_task);
             }
+            state.draining_runs.remove(&run_id_task);
         });
 
         Ok(AiSendMessageResponse {
@@ -2640,5 +2658,62 @@ sys.stdout.flush()
         assert!(manager
             .insert_stub_run_for_test("sess-after", "run-after")
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn restore_drains_previously_cancelled_and_superseded_runs_until_exit() {
+        let manager = AiAgentManager::default();
+
+        // Case 1: Cancelled run already removed from `runs` must remain tracked in `draining_runs`.
+        let (_cancel_rx_c, discard_db_c, done_tx_c) = manager
+            .insert_stub_run_for_test("sess-cancel", "run-cancel-1")
+            .unwrap();
+        assert!(manager.cancel_run("sess-cancel", Some("run-cancel-1")));
+        assert!(!manager.is_running("sess-cancel"));
+
+        // Case 2: Superseded run replaced by a newer run in the same session must also be drained.
+        let (_cancel_rx_s1, discard_db_s1, done_tx_s1) = manager
+            .insert_stub_run_for_test("sess-super", "run-super-1")
+            .unwrap();
+        let (_cancel_rx_s2, discard_db_s2, done_tx_s2) = manager
+            .insert_stub_run_for_test("sess-super", "run-super-2")
+            .unwrap();
+
+        manager.begin_restore_block();
+        assert!(
+            !manager
+                .cancel_all_for_restore_with_timeout(std::time::Duration::from_millis(40))
+                .await,
+            "restore must fail timeout while cancelled/superseded writers have not dropped DoneSignal"
+        );
+        assert!(
+            discard_db_c.load(Ordering::Acquire),
+            "previously cancelled writer must receive discard_db = true on restore"
+        );
+        assert!(
+            discard_db_s1.load(Ordering::Acquire),
+            "previously superseded writer must receive discard_db = true on restore"
+        );
+        assert!(discard_db_s2.load(Ordering::Acquire));
+
+        // Finishing only the active run must still wait for the two draining writers.
+        let _ = done_tx_s2.send(true);
+        assert!(
+            !manager
+                .cancel_all_for_restore_with_timeout(std::time::Duration::from_millis(30))
+                .await,
+            "restore must still wait for draining cancelled/superseded runs"
+        );
+
+        // Once both draining writers exit, restore drain succeeds cleanly.
+        let _ = done_tx_c.send(true);
+        let _ = done_tx_s1.send(true);
+        assert!(
+            manager
+                .cancel_all_for_restore_with_timeout(std::time::Duration::from_millis(100))
+                .await,
+            "restore must succeed once cancelled and superseded draining runs complete"
+        );
+        manager.end_restore_block();
     }
 }
