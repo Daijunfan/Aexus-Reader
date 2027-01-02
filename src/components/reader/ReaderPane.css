@@ -34,7 +34,9 @@
 .ar-reader-scroll[data-pdf-transition] .ar-page-stack { pointer-events:none; user-select:none; }
 .ar-tool-hand{cursor:grab;touch-action:none}.ar-tool-hand:active{cursor:grabbing}
 .ar-reader-page:not(.ar-tool-selectText),.ar-reader-page:not(.ar-tool-selectText) .ar-reader-article{user-select:none;-webkit-user-select:none;touch-action:none}
-.ar-tool-selectText,.ar-reader-article,.ar-pdf-text {user-select:text;-webkit-user-select:text}
+.ar-tool-selectText,.ar-reader-article {user-select:text;-webkit-user-select:text}
+.ar-reader-page.ar-pdf-page,.ar-pdf-text,.ar-pdf-text span {user-select:none;-webkit-user-select:none}
+.ar-tool-selectText .ar-pdf-text {cursor:text}
 .ar-tool-pen,.ar-tool-highlighter,.ar-tool-rectExcerpt,.ar-tool-lassoExcerpt,.ar-tool-ocrBox,.ar-tool-eraser{cursor:crosshair}
 .ar-pdf-text,.ar-pdf-links,.ar-ink,.ar-ink-textboxes {position:absolute;inset:0;width:100%;height:100%}
 .ar-pdf-links {pointer-events:none}
@@ -44,7 +46,7 @@
 .ar-ink-textboxes {pointer-events:none;overflow:hidden}
 .ar-ink-textbox {position:absolute;overflow:hidden;font-size:13px;line-height:1.4;white-space:pre-wrap;word-break:break-word;padding:2px 4px;box-sizing:border-box}
 .ar-pdf-text span {position:absolute;color:transparent;white-space:pre;font-family:sans-serif;font-weight:normal;line-height:1;transform-origin:top left;cursor:text;}
-.ar-pdf-text span::selection {background:color-mix(in srgb,var(--accent) 36%, transparent);color:transparent}
+.ar-pdf-text span::selection {background:transparent;color:transparent}
 /* Composite the transparent pigment plane directly over the PDF. Native button
    chrome and focus rings belong to the normal-blend interaction layer. */
 .ar-excerpt-fills { position:absolute; inset:0; pointer-events:none; }
