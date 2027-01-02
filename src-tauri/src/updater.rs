@@ -324,6 +324,134 @@ pub async fn check_app_update<R: Runtime>(
     Ok(result)
 }
 
+async fn download_and_verify_update<R: Runtime>(
+    app: &AppHandle<R>,
+    update: &Update,
+    en: bool,
+) -> Result<Vec<u8>, String> {
+    let _ = app.emit(
+        "aexus://update-progress",
+        UpdateProgressEvent {
+            stage: "downloading",
+            downloaded: 0,
+            total: None,
+            percent: Some(0),
+        },
+    );
+
+    let app_for_chunk = app.clone();
+    let mut downloaded: u64 = 0;
+    let mut last_reported_bytes: u64 = 0;
+    let mut last_reported_pct: Option<u8> = Some(0);
+
+    // Phase 1: download and verify cryptographic signature BEFORE touching any
+    // running background service or single-instance lock (`on_download_finish` runs
+    // prior to signature verification in tauri-plugin-updater, so it must stay a no-op).
+    update
+        .download(
+            move |chunk_len, content_len| {
+                downloaded = downloaded.saturating_add(chunk_len as u64);
+                let pct = content_len.and_then(|total| {
+                    downloaded
+                        .saturating_mul(100)
+                        .checked_div(total)
+                        .map(|p| p.min(100) as u8)
+                });
+                let enough_bytes = downloaded.saturating_sub(last_reported_bytes) >= 65_536;
+                let pct_changed = pct != last_reported_pct;
+                let finished = content_len.is_some_and(|total| downloaded >= total);
+                if enough_bytes || pct_changed || finished {
+                    last_reported_bytes = downloaded;
+                    last_reported_pct = pct;
+                    let _ = app_for_chunk.emit(
+                        "aexus://update-progress",
+                        UpdateProgressEvent {
+                            stage: "downloading",
+                            downloaded,
+                            total: content_len,
+                            percent: pct,
+                        },
+                    );
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|err| {
+            if en {
+                format!("Failed to download or verify update package: {err}")
+            } else {
+                format!("下载或校验更新包失败：{err}")
+            }
+        })
+}
+
+async fn install_verified_update<R, FInstall, FRestart>(
+    app: &AppHandle<R>,
+    bytes: &[u8],
+    install_fn: FInstall,
+    restart_fn: FRestart,
+) -> Result<(), String>
+where
+    R: Runtime,
+    FInstall: FnOnce(&[u8]) -> Result<(), String>,
+    FRestart: FnOnce(&AppHandle<R>),
+{
+    let total_bytes = bytes.len() as u64;
+    let _ = app.emit(
+        "aexus://update-progress",
+        UpdateProgressEvent {
+            stage: "installing",
+            downloaded: total_bytes,
+            total: Some(total_bytes),
+            percent: Some(100),
+        },
+    );
+
+    #[cfg(target_os = "windows")]
+    {
+        // On Windows NSIS passive install, `update.install(bytes)` spawns the installer and exits
+        // immediately without returning. Cancel active jobs without permanently setting
+        // `FoldExportJobs.shutting_down`, checkpoint WAL, and release the single-instance lock
+        // before launching the installer; if `install` returns `Err`, exports remain usable.
+        crate::prepare_background_services_for_windows_update(app).await;
+    }
+
+    install_fn(bytes)?;
+
+    // Perform irreversible shutdown only after installation succeeds and immediately before restart.
+    crate::shutdown_background_services(app);
+
+    let _ = app.emit(
+        "aexus://update-progress",
+        UpdateProgressEvent {
+            stage: "restarting",
+            downloaded: total_bytes,
+            total: Some(total_bytes),
+            percent: Some(100),
+        },
+    );
+
+    restart_fn(app);
+    Ok(())
+}
+
+async fn download_verify_and_install<R, FInstall, FRestart>(
+    app: &AppHandle<R>,
+    update: &Update,
+    en: bool,
+    install_fn: FInstall,
+    restart_fn: FRestart,
+) -> Result<(), String>
+where
+    R: Runtime,
+    FInstall: FnOnce(&Update, &[u8]) -> Result<(), String>,
+    FRestart: FnOnce(&AppHandle<R>),
+{
+    let bytes = download_and_verify_update(app, update, en).await?;
+    install_verified_update(app, &bytes, |verified| install_fn(update, verified), restart_fn).await
+}
+
 #[tauri::command]
 pub async fn install_app_update<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let en = is_english(&app);
@@ -390,100 +518,41 @@ pub async fn install_app_update<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
         },
     };
 
-    let _ = app.emit(
-        "aexus://update-progress",
-        UpdateProgressEvent {
-            stage: "downloading",
-            downloaded: 0,
-            total: None,
-            percent: Some(0),
-        },
-    );
-
-    let app_for_chunk = app.clone();
-    let app_for_finish = app.clone();
-    let mut downloaded: u64 = 0;
-    let mut last_reported_bytes: u64 = 0;
-    let mut last_reported_pct: Option<u8> = Some(0);
-
-    let install_result = update
-        .download_and_install(
-            move |chunk_len, content_len| {
-                downloaded = downloaded.saturating_add(chunk_len as u64);
-                let pct = content_len.and_then(|total| {
-                    downloaded
-                        .saturating_mul(100)
-                        .checked_div(total)
-                        .map(|p| p.min(100) as u8)
-                });
-                let enough_bytes = downloaded.saturating_sub(last_reported_bytes) >= 65_536;
-                let pct_changed = pct != last_reported_pct;
-                let finished = content_len.is_some_and(|total| downloaded >= total);
-                if enough_bytes || pct_changed || finished {
-                    last_reported_bytes = downloaded;
-                    last_reported_pct = pct;
-                    let _ = app_for_chunk.emit(
-                        "aexus://update-progress",
-                        UpdateProgressEvent {
-                            stage: "downloading",
-                            downloaded,
-                            total: content_len,
-                            percent: pct,
-                        },
-                    );
+    let install_result = download_verify_and_install(
+        &app,
+        &update,
+        en,
+        |u, verified| {
+            u.install(verified).map_err(|err| {
+                if en {
+                    format!("Failed to install update package: {err}")
+                } else {
+                    format!("安装更新包失败：{err}")
                 }
-            },
-            move || {
-                // Stop AI/OCR/export/presentation workers and flush SQLite WAL before platform
-                // install replaces binaries or exits (especially on Windows NSIS passive installs).
-                crate::shutdown_background_services(&app_for_finish);
-                let _ = app_for_finish.emit(
-                    "aexus://update-progress",
-                    UpdateProgressEvent {
-                        stage: "installing",
-                        downloaded: 0,
-                        total: None,
-                        percent: Some(100),
-                    },
-                );
-            },
-        )
-        .await;
+            })
+        },
+        |app_handle| {
+            // On Windows NSIS passive install, tauri-plugin-updater spawns the installer and exits
+            // cleanly while NSIS relaunches the updated app. On macOS, call restart() to launch the
+            // newly replaced .app bundle immediately.
+            #[cfg(not(target_os = "windows"))]
+            {
+                app_handle.restart();
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let _ = app_handle;
+            }
+        },
+    )
+    .await;
 
     if let Err(err) = install_result {
         *lock_pending(&state) = Some(update);
-        return Err(if en {
-            format!("Failed to download or verify update package: {err}")
-        } else {
-            format!("下载或校验更新包失败：{err}")
-        });
+        return Err(err);
     }
 
-    // Ensure background services are stopped and WAL is checkpointed before restarting.
-    crate::shutdown_background_services(&app);
-
-    let _ = app.emit(
-        "aexus://update-progress",
-        UpdateProgressEvent {
-            stage: "restarting",
-            downloaded: 0,
-            total: None,
-            percent: Some(100),
-        },
-    );
-
-    // On Windows NSIS passive install, tauri-plugin-updater spawns the installer and exits
-    // cleanly while NSIS relaunches the updated app. On macOS, call restart() to launch the
-    // newly replaced .app bundle immediately.
-    #[cfg(not(target_os = "windows"))]
-    {
-        app.restart();
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        Ok(())
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -710,5 +779,221 @@ mod tests {
             "tampered payload must fail signature verification"
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn signature_verification_failure_preserves_single_instance_and_fold_export() {
+        use crate::fold_export::FoldExportJobs;
+        use crate::single_instance::{acquire_or_forward_in, Acquisition, SingleInstanceGuard};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let lock_dir = tempfile::tempdir().unwrap();
+        let db_path = lock_dir.path().join("reader.sqlite");
+        std::fs::write(&db_path, b"").unwrap();
+        let primary = match acquire_or_forward_in(lock_dir.path(), &db_path, &[]).unwrap() {
+            Acquisition::Primary(guard) => guard,
+            Acquisition::Forwarded => panic!("expected primary single-instance lock"),
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let target = if cfg!(target_os = "windows") {
+            "windows-x86_64"
+        } else if cfg!(target_arch = "aarch64") {
+            "darwin-aarch64"
+        } else {
+            "darwin-x86_64"
+        };
+        let manifest = serde_json::json!({
+            "version": "99.0.0",
+            "notes": "Invalid signature test",
+            "pub_date": "2026-12-13T14:00:00Z",
+            "platforms": {
+                target: {
+                    "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IGludmFsaWQgc2lnbmF0dXJlCg==",
+                    "url": format!("http://{addr}/payload.tar.gz")
+                }
+            }
+        })
+        .to_string();
+        let payload = b"corrupted-or-unsigned-update-archive".to_vec();
+
+        let server = std::thread::spawn(move || {
+            for step in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let (ctype, body): (&str, &[u8]) = if step == 0 {
+                    ("application/json", manifest.as_bytes())
+                } else {
+                    ("application/octet-stream", &payload)
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(header.as_bytes()).unwrap();
+                stream.write_all(body).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        let raw_conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        context.config_mut().plugins.0.insert(
+            "updater".to_owned(),
+            raw_conf["plugins"]["updater"].clone(),
+        );
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .manage(SingleInstanceGuard::new(Some(primary)))
+            .manage(FoldExportJobs::default())
+            .build(context)
+            .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let endpoint = tauri::Url::parse(&format!("http://{addr}/latest.json")).unwrap();
+        let updater = app
+            .updater_builder()
+            .endpoints(vec![endpoint])
+            .unwrap()
+            .build()
+            .unwrap();
+        let update = rt.block_on(updater.check()).unwrap().expect("update found");
+
+        let err = rt
+            .block_on(download_verify_and_install(
+                app.handle(),
+                &update,
+                true,
+                |_, _| panic!("install must never run when signature verification fails"),
+                |_| panic!("restart must never run when signature verification fails"),
+            ))
+            .unwrap_err();
+        assert!(err.contains("Failed to download or verify update package"));
+
+        // Single-instance lock must remain held by the running instance.
+        assert!(
+            matches!(
+                acquire_or_forward_in(lock_dir.path(), &db_path, &[]).unwrap(),
+                Acquisition::Forwarded
+            ),
+            "signature failure must not release SingleInstanceGuard"
+        );
+        // FoldExportJobs must remain open for subsequent exports.
+        let fold_jobs = app.state::<FoldExportJobs>();
+        assert!(
+            !fold_jobs.is_shutting_down(),
+            "signature failure must not permanently set FoldExportJobs.shutting_down"
+        );
+        let stub = fold_jobs
+            .start_stub_job_for_test()
+            .expect("subsequent fold export must succeed after signature verification failure");
+        stub.finish();
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn install_failure_and_success_preserve_or_release_instance_state_properly() {
+        use crate::fold_export::FoldExportJobs;
+        use crate::single_instance::{acquire_or_forward_in, Acquisition, SingleInstanceGuard};
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        let lock_dir = tempfile::tempdir().unwrap();
+        let db_path = lock_dir.path().join("reader.sqlite");
+        std::fs::write(&db_path, b"").unwrap();
+        let primary = match acquire_or_forward_in(lock_dir.path(), &db_path, &[]).unwrap() {
+            Acquisition::Primary(guard) => guard,
+            Acquisition::Forwarded => panic!("expected primary single-instance lock"),
+        };
+
+        let context = tauri::test::mock_context(tauri::test::noop_assets());
+        let app = tauri::test::mock_builder()
+            .manage(SingleInstanceGuard::new(Some(primary)))
+            .manage(FoldExportJobs::default())
+            .build(context)
+            .unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        // Install failure must never permanently shut down FoldExportJobs (and on macOS,
+        // must also keep SingleInstanceGuard intact).
+        let err = rt
+            .block_on(install_verified_update(
+                app.handle(),
+                b"verified-payload",
+                |_| Err("simulated install error".into()),
+                |_| panic!("restart must not run on install failure"),
+            ))
+            .unwrap_err();
+        assert_eq!(err, "simulated install error");
+        let fold_jobs = app.state::<FoldExportJobs>();
+        assert!(!fold_jobs.is_shutting_down());
+        let stub = fold_jobs
+            .start_stub_job_for_test()
+            .expect("fold export must remain open after install failure");
+        stub.finish();
+
+        #[cfg(not(target_os = "windows"))]
+        assert!(
+            matches!(
+                acquire_or_forward_in(lock_dir.path(), &db_path, &[]).unwrap(),
+                Acquisition::Forwarded
+            ),
+            "install failure on macOS must not release SingleInstanceGuard"
+        );
+
+        // Windows pre-install helper must also leave FoldExportJobs open if installer launch fails.
+        rt.block_on(crate::prepare_background_services_for_windows_update(
+            app.handle(),
+        ));
+        assert!(
+            !fold_jobs.is_shutting_down(),
+            "Windows pre-install prep must not permanently set FoldExportJobs.shutting_down"
+        );
+        let stub_after_win_prep = fold_jobs
+            .start_stub_job_for_test()
+            .expect("fold export must remain open after Windows pre-install prep");
+        stub_after_win_prep.finish();
+
+        // Re-acquire primary lock to verify successful install releases it BEFORE restart().
+        let primary2 = match acquire_or_forward_in(lock_dir.path(), &db_path, &[]).unwrap() {
+            Acquisition::Primary(guard) => guard,
+            Acquisition::Forwarded => panic!("expected primary lock after windows prep release"),
+        };
+        let context2 = tauri::test::mock_context(tauri::test::noop_assets());
+        let app2 = tauri::test::mock_builder()
+            .manage(SingleInstanceGuard::new(Some(primary2)))
+            .manage(FoldExportJobs::default())
+            .build(context2)
+            .unwrap();
+        let restarted = Arc::new(AtomicBool::new(false));
+        let restarted_flag = Arc::clone(&restarted);
+        let lock_dir_path = lock_dir.path().to_path_buf();
+        let db_path_clone = db_path.clone();
+
+        rt.block_on(install_verified_update(
+            app2.handle(),
+            b"verified-payload",
+            |_| Ok(()),
+            move |handle| {
+                assert!(
+                    handle.state::<FoldExportJobs>().is_shutting_down(),
+                    "shutdown_background_services must run after install and before restart"
+                );
+                let acquired =
+                    acquire_or_forward_in(&lock_dir_path, &db_path_clone, &[]).unwrap();
+                assert!(
+                    matches!(acquired, Acquisition::Primary(_)),
+                    "SingleInstanceGuard must be released before restart()"
+                );
+                restarted_flag.store(true, Ordering::SeqCst);
+            },
+        ))
+        .unwrap();
+        assert!(restarted.load(Ordering::SeqCst));
     }
 }

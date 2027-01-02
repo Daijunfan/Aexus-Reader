@@ -241,7 +241,7 @@ fn format_context_block(ctx: &AiLiveContext, page_blocked: bool, can_read: bool)
         let front_title = if card.flipped {
             card.front_title.trim().to_owned()
         } else {
-            mask_cloze_text(card.front_title.trim())
+            safe_unflipped_front_title(card)
         };
         lines.push(format!(
             "- 当前复习卡 ({}, {flip_state})：{front_title}",
@@ -293,6 +293,147 @@ fn format_context_block(ctx: &AiLiveContext, page_blocked: bool, can_read: bool)
         lines.push(format!("- 选中脑图节点：{}", pairs.join(", ")));
     }
     lines.join("\n")
+}
+
+fn reveal_cloze_text(input: &str) -> String {
+    let tokens = aexus_review::cloze::parse_cloze_tokens(input);
+    if tokens.is_empty() {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    for token in tokens {
+        out.push_str(&input[cursor..token.start]);
+        out.push_str(&token.answer);
+        cursor = token.end;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn strip_positional_suffix(input: &str) -> &str {
+    let trimmed = input.trim_end();
+    let Some(open) = trimmed.rfind(" (") else {
+        return trimmed;
+    };
+    let rest = &trimmed[open + 2..];
+    let Some(inner) = rest.strip_suffix(')') else {
+        return trimmed;
+    };
+    let Some((left, right)) = inner.split_once('/') else {
+        return trimmed;
+    };
+    if !left.is_empty()
+        && !right.is_empty()
+        && left.bytes().all(|b| b.is_ascii_digit())
+        && right.bytes().all(|b| b.is_ascii_digit())
+    {
+        trimmed[..open].trim_end()
+    } else {
+        trimmed
+    }
+}
+
+fn strip_title_decorations(input: &str) -> &str {
+    strip_positional_suffix(input)
+        .trim()
+        .trim_end_matches('…')
+        .trim_end_matches("...")
+        .trim_end()
+}
+
+fn normalize_for_leak_check(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn contains_single_ascii_word(haystack: &str, needle: u8) -> bool {
+    let bytes = haystack.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == needle {
+            let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+            let after_ok = idx + 1 == bytes.len() || !bytes[idx + 1].is_ascii_alphanumeric();
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn masked_title_leaks_answer(
+    masked_title_lower: &str,
+    norm_masked_title: &str,
+    answer: &str,
+) -> bool {
+    let raw_ans = answer.trim().to_lowercase();
+    if raw_ans.is_empty() {
+        return false;
+    }
+    if raw_ans.len() == 1 && raw_ans.as_bytes()[0].is_ascii_alphanumeric() {
+        return contains_single_ascii_word(masked_title_lower, raw_ans.as_bytes()[0]);
+    }
+    if masked_title_lower.contains(&raw_ans) {
+        return true;
+    }
+    let norm_ans = normalize_for_leak_check(answer);
+    if norm_ans.is_empty() {
+        return false;
+    }
+    if norm_ans.len() == 1 && norm_ans.as_bytes()[0].is_ascii_alphanumeric() {
+        return contains_single_ascii_word(masked_title_lower, norm_ans.as_bytes()[0]);
+    }
+    norm_masked_title.contains(&norm_ans)
+}
+
+fn safe_unflipped_front_title(card: &aexus_core::ai_policy::AiActiveReviewCard) -> String {
+    let raw_title = card.front_title.trim();
+    if raw_title.is_empty() {
+        return String::new();
+    }
+    let masked_title = mask_cloze_text(raw_title);
+    let prompt_src = card.front_prompt.trim();
+    let markup_src = card.cloze_markup.trim();
+    let prompt_tokens = aexus_review::cloze::parse_cloze_tokens(prompt_src);
+    let markup_tokens = aexus_review::cloze::parse_cloze_tokens(markup_src);
+    if prompt_tokens.is_empty() && markup_tokens.is_empty() {
+        return masked_title;
+    }
+
+    let title_stem = strip_title_decorations(&masked_title);
+    let masked_title_lower = title_stem.to_lowercase();
+    let norm_title = normalize_for_leak_check(title_stem);
+
+    for token in prompt_tokens.iter().chain(markup_tokens.iter()) {
+        if masked_title_leaks_answer(&masked_title_lower, &norm_title, &token.answer) {
+            return "[标题已隐藏以防剧透]".to_owned();
+        }
+    }
+
+    if !norm_title.is_empty() {
+        for (src, tokens) in [(prompt_src, &prompt_tokens), (markup_src, &markup_tokens)] {
+            if tokens.is_empty() {
+                continue;
+            }
+            let revealed = reveal_cloze_text(src);
+            let masked_src = mask_cloze_text(src);
+            let norm_revealed = normalize_for_leak_check(&revealed);
+            let norm_masked_src = normalize_for_leak_check(&masked_src);
+            if norm_revealed.is_empty() {
+                continue;
+            }
+            let overlaps_revealed = norm_revealed.contains(&norm_title)
+                || norm_title.contains(&norm_revealed);
+            if overlaps_revealed && !norm_masked_src.contains(&norm_title) {
+                return "[标题已隐藏以防剧透]".to_owned();
+            }
+        }
+    }
+
+    masked_title
 }
 
 fn mask_cloze_text(input: &str) -> String {
@@ -448,5 +589,134 @@ mod tests {
         assert!(bundle_flipped.user_prompt.contains("核心标题答案"));
         assert!(bundle_flipped.user_prompt.contains("std::vector<int>"));
         assert!(bundle_flipped.user_prompt.contains("HIDDEN_BACK"));
+    }
+
+    #[test]
+    fn unflipped_cloze_card_suppresses_auto_generated_front_title_leaking_answer() {
+        let ctx = AiLiveContext {
+            workspace: "review".into(),
+            active_card: Some(AiActiveReviewCard {
+                card_id: "card-beijing".into(),
+                deck_name: "地理".into(),
+                front_title: "中国的首都是北京".into(),
+                front_prompt: "中国的首都是{{c1::北京}}".into(),
+                back_content: "北京".into(),
+                cloze_markup: "中国的首都是{{c1::北京}}".into(),
+                flipped: false,
+                source_node_id: None,
+                document_id: None,
+                page_index: None,
+            }),
+            ..Default::default()
+        };
+        let bundle = build_prompt("给我个提示", &AiPermissionPolicy::full(), Some(&ctx), None, true);
+        assert!(
+            !bundle.system_prompt.contains("北京"),
+            "system_prompt must never leak answer: {}",
+            bundle.system_prompt
+        );
+        assert!(
+            !bundle.user_prompt.contains("北京"),
+            "user_prompt must never leak answer via front_title: {}",
+            bundle.user_prompt
+        );
+        assert!(
+            !bundle.combined_prompt.contains("北京"),
+            "combined_prompt must never leak answer via front_title: {}",
+            bundle.combined_prompt
+        );
+        assert!(bundle.user_prompt.contains("[标题已隐藏以防剧透]"));
+
+        // Truncated auto-title and punctuation-stripped/positional-suffix variants must also be suppressed.
+        let truncated_ctx = AiLiveContext {
+            workspace: "review".into(),
+            active_card: Some(AiActiveReviewCard {
+                card_id: "card-trunc".into(),
+                deck_name: "地理".into(),
+                front_title: "中国的首都是中华人民… (1/2)".into(),
+                front_prompt: "中国的首都是{{c1::中华人民共和国北京市}}".into(),
+                back_content: String::new(),
+                cloze_markup: String::new(),
+                flipped: false,
+                source_node_id: None,
+                document_id: None,
+                page_index: None,
+            }),
+            ..Default::default()
+        };
+        let trunc_bundle = build_prompt(
+            "提示",
+            &AiPermissionPolicy::full(),
+            Some(&truncated_ctx),
+            None,
+            true,
+        );
+        assert!(!trunc_bundle.combined_prompt.contains("中华人民"));
+        assert!(trunc_bundle.user_prompt.contains("[标题已隐藏以防剧透]"));
+
+        let punct_ctx = AiLiveContext {
+            workspace: "review".into(),
+            active_card: Some(AiActiveReviewCard {
+                card_id: "card-punct".into(),
+                deck_name: "ML".into(),
+                front_title: "核心算法是 梯度下降".into(),
+                front_prompt: String::new(),
+                back_content: String::new(),
+                cloze_markup: "核心算法是 {{c1::**梯度·下降**}}".into(),
+                flipped: false,
+                source_node_id: None,
+                document_id: None,
+                page_index: None,
+            }),
+            ..Default::default()
+        };
+        let punct_bundle = build_prompt(
+            "提示",
+            &AiPermissionPolicy::full(),
+            Some(&punct_ctx),
+            None,
+            true,
+        );
+        assert!(!punct_bundle.combined_prompt.contains("梯度下降"));
+        assert!(punct_bundle.user_prompt.contains("[标题已隐藏以防剧透]"));
+
+        // Legitimate non-spoiling title (including prefix outside cloze) must remain intact.
+        let safe_ctx = AiLiveContext {
+            workspace: "review".into(),
+            active_card: Some(AiActiveReviewCard {
+                card_id: "card-safe".into(),
+                deck_name: "NLP".into(),
+                front_title: "Transformer Architecture".into(),
+                front_prompt: "Transformer Architecture: uses {{c1::self-attention}}".into(),
+                back_content: "self-attention".into(),
+                cloze_markup: String::new(),
+                flipped: false,
+                source_node_id: None,
+                document_id: None,
+                page_index: None,
+            }),
+            ..Default::default()
+        };
+        let safe_bundle = build_prompt(
+            "提示",
+            &AiPermissionPolicy::full(),
+            Some(&safe_ctx),
+            None,
+            true,
+        );
+        assert!(safe_bundle.user_prompt.contains("Transformer Architecture"));
+        assert!(!safe_bundle.combined_prompt.contains("self-attention"));
+
+        // Once flipped, original front_title and answer are shown.
+        let mut flipped_ctx = ctx;
+        flipped_ctx.active_card.as_mut().unwrap().flipped = true;
+        let flipped_bundle = build_prompt(
+            "解析",
+            &AiPermissionPolicy::full(),
+            Some(&flipped_ctx),
+            None,
+            true,
+        );
+        assert!(flipped_bundle.user_prompt.contains("中国的首都是北京"));
     }
 }

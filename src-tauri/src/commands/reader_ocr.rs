@@ -13,40 +13,79 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{Emitter, Manager, State};
+use tokio::sync::watch;
 
 const OCR_PROGRESS_EVENT: &str = "aexus-ocr-progress";
 
+struct OcrJobEntry {
+    cancel: Arc<OcrCancelHandle>,
+    done_rx: watch::Receiver<bool>,
+}
+
+#[derive(Default)]
+struct OcrRegistryState {
+    active: HashMap<String, OcrJobEntry>,
+    restore_blockers: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct OcrJobRegistry {
-    active: Mutex<HashMap<String, Arc<OcrCancelHandle>>>,
+    state: Mutex<OcrRegistryState>,
 }
 
 impl OcrJobRegistry {
-    fn start(&self, document_id: &str) -> CmdResult<Arc<OcrCancelHandle>> {
-        let mut jobs = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if jobs.contains_key(document_id) {
+    pub(crate) fn begin_restore_block(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.restore_blockers = state.restore_blockers.saturating_add(1);
+    }
+
+    pub(crate) fn end_restore_block(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.restore_blockers = state.restore_blockers.saturating_sub(1);
+    }
+
+    pub(crate) fn start(self: &Arc<Self>, document_id: &str) -> CmdResult<OcrJobGuard> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.restore_blockers > 0 {
+            return Err("正在恢复文库，请稍后再启动 OCR".into());
+        }
+        if state.active.contains_key(document_id) {
             return Err("OCR is already running for this document".into());
         }
         let token = Arc::new(OcrCancelHandle::new());
-        jobs.insert(document_id.to_owned(), Arc::clone(&token));
-        Ok(token)
+        let (done_tx, done_rx) = watch::channel(false);
+        state.active.insert(
+            document_id.to_owned(),
+            OcrJobEntry {
+                cancel: Arc::clone(&token),
+                done_rx,
+            },
+        );
+        Ok(OcrJobGuard {
+            registry: Arc::clone(self),
+            document_id: document_id.to_owned(),
+            token,
+            done_tx,
+        })
     }
 
     fn finish(&self, document_id: &str, token: &Arc<OcrCancelHandle>) {
-        let mut jobs = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if jobs
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state
+            .active
             .get(document_id)
-            .is_some_and(|current| Arc::ptr_eq(current, token))
+            .is_some_and(|current| Arc::ptr_eq(&current.cancel, token))
         {
-            jobs.remove(document_id);
+            state.active.remove(document_id);
         }
     }
 
     pub(crate) fn cancel(&self, document_id: &str) -> bool {
         let handle = {
-            let jobs = self.active.lock().unwrap_or_else(|e| e.into_inner());
-            jobs.get(document_id).cloned()
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.active.get(document_id).map(|entry| Arc::clone(&entry.cancel))
         };
         if let Some(handle) = handle {
             handle.cancel();
@@ -56,26 +95,71 @@ impl OcrJobRegistry {
         }
     }
 
-    pub(crate) fn cancel_all(&self) {
+    pub(crate) fn request_cancel_all(&self) {
         let handles: Vec<Arc<OcrCancelHandle>> = {
-            let jobs = self.active.lock().unwrap_or_else(|e| e.into_inner());
-            jobs.values().cloned().collect()
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.active.values().map(|entry| Arc::clone(&entry.cancel)).collect()
         };
         for handle in handles {
             handle.cancel();
         }
     }
+
+    pub(crate) async fn cancel_all(&self) -> bool {
+        self.cancel_all_with_timeout(Duration::from_secs(2)).await
+    }
+
+    pub(crate) async fn cancel_all_with_timeout(&self, timeout: Duration) -> bool {
+        let mut entries: Vec<(Arc<OcrCancelHandle>, watch::Receiver<bool>)> = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state
+                .active
+                .values()
+                .map(|entry| (Arc::clone(&entry.cancel), entry.done_rx.clone()))
+                .collect()
+        };
+        for (handle, _) in &entries {
+            handle.cancel();
+        }
+        let drained = tokio::time::timeout(timeout, async {
+            for (_, rx) in &mut entries {
+                while !*rx.borrow_and_update() {
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .is_ok();
+        if !drained {
+            return false;
+        }
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .is_empty()
+    }
 }
 
-struct OcrJobGuard {
+pub(crate) struct OcrJobGuard {
     registry: Arc<OcrJobRegistry>,
     document_id: String,
     token: Arc<OcrCancelHandle>,
+    done_tx: watch::Sender<bool>,
+}
+
+impl OcrJobGuard {
+    pub(crate) fn token(&self) -> Arc<OcrCancelHandle> {
+        Arc::clone(&self.token)
+    }
 }
 
 impl Drop for OcrJobGuard {
     fn drop(&mut self) {
         self.registry.finish(&self.document_id, &self.token);
+        let _ = self.done_tx.send(true);
     }
 }
 
@@ -254,13 +338,10 @@ pub async fn start_document_ocr<R: tauri::Runtime>(
     let options = options.unwrap_or_default();
     let db = Arc::clone(&state.db);
     let registry = Arc::clone(&jobs);
-    let token = registry.start(&document_id)?;
+    let job_guard = registry.start(&document_id)?;
+    let token = job_guard.token();
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = OcrJobGuard {
-            registry,
-            document_id: document_id.clone(),
-            token: Arc::clone(&token),
-        };
+        let _guard = job_guard;
         let doc = document(&db, &document_id)?;
         if doc.is_trashed
             || doc.virtual_pdf.is_some()
@@ -458,13 +539,10 @@ pub async fn index_ocr_page<R: tauri::Runtime>(
 ) -> CmdResult<()> {
     let db = Arc::clone(&app.state::<AppState>().db);
     let registry = Arc::clone(app.state::<Arc<OcrJobRegistry>>().inner());
-    let token = registry.start(&document_id)?;
+    let job_guard = registry.start(&document_id)?;
+    let token = job_guard.token();
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = OcrJobGuard {
-            registry,
-            document_id: document_id.clone(),
-            token: Arc::clone(&token),
-        };
+        let _guard = job_guard;
         let doc = document(&db, &document_id)?;
         if doc.is_trashed
             || doc.virtual_pdf.is_some()
@@ -573,12 +651,43 @@ mod tests {
     #[test]
     fn ocr_job_registry_prevents_concurrent_runs_and_cancels_active_job() {
         let registry = Arc::new(OcrJobRegistry::default());
-        let handle = registry.start("doc-1").unwrap();
+        let guard = registry.start("doc-1").unwrap();
+        let handle = guard.token();
         assert!(registry.start("doc-1").is_err());
         assert!(registry.cancel("doc-1"));
         assert!(handle.is_cancelled());
-        registry.finish("doc-1", &handle);
+        drop(guard);
         assert!(!registry.cancel("doc-1"));
         assert!(registry.start("doc-1").is_ok());
+    }
+
+    #[tokio::test]
+    async fn ocr_job_registry_enforces_restore_barrier_and_reports_cancel_timeout() {
+        let registry = Arc::new(OcrJobRegistry::default());
+        let guard = registry.start("doc-busy").unwrap();
+        let handle = guard.token();
+
+        registry.begin_restore_block();
+        assert!(registry.start("doc-other").is_err());
+        assert!(
+            !registry
+                .cancel_all_with_timeout(Duration::from_millis(40))
+                .await,
+            "running OCR job that has not dropped must report timeout"
+        );
+        assert!(handle.is_cancelled());
+
+        let wait_reg = Arc::clone(&registry);
+        let waiter = tokio::spawn(async move {
+            wait_reg
+                .cancel_all_with_timeout(Duration::from_secs(1))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(guard);
+        assert!(waiter.await.unwrap());
+
+        registry.end_restore_block();
+        assert!(registry.start("doc-other").is_ok());
     }
 }

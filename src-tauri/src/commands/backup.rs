@@ -12,6 +12,92 @@ use std::{
 };
 use tauri::{Manager, Runtime, State, WebviewWindow};
 
+struct RestoreBarrier {
+    ocr_jobs: Arc<OcrJobRegistry>,
+    ai_manager: Arc<AiAgentManager>,
+    fold_jobs: FoldExportJobs,
+}
+
+impl RestoreBarrier {
+    fn enter(
+        ocr_jobs: &Arc<OcrJobRegistry>,
+        ai_manager: &Arc<AiAgentManager>,
+        fold_jobs: &FoldExportJobs,
+    ) -> Self {
+        ocr_jobs.begin_restore_block();
+        ai_manager.begin_restore_block();
+        fold_jobs.begin_restore_block();
+        Self {
+            ocr_jobs: Arc::clone(ocr_jobs),
+            ai_manager: Arc::clone(ai_manager),
+            fold_jobs: fold_jobs.clone(),
+        }
+    }
+}
+
+impl Drop for RestoreBarrier {
+    fn drop(&mut self) {
+        self.fold_jobs.end_restore_block();
+        self.ai_manager.end_restore_block();
+        self.ocr_jobs.end_restore_block();
+    }
+}
+
+fn check_quiesce_outcome(
+    barrier: RestoreBarrier,
+    ocr_drained: bool,
+    ai_drained: bool,
+    fold_drained: bool,
+) -> CmdResult<RestoreBarrier> {
+    let mut stuck = Vec::new();
+    if !ocr_drained {
+        stuck.push("OCR 识别");
+    }
+    if !ai_drained {
+        stuck.push("AI 助手");
+    }
+    if !fold_drained {
+        stuck.push("折叠导出");
+    }
+    if !stuck.is_empty() {
+        return Err(format!(
+            "以下后台任务未能在超时内停止（{}），已中止替换文库以保护数据安全，请稍后重试",
+            stuck.join("、")
+        ));
+    }
+    Ok(barrier)
+}
+
+async fn quiesce_for_replace_restore(
+    ocr_jobs: &Arc<OcrJobRegistry>,
+    ai_manager: &Arc<AiAgentManager>,
+    fold_jobs: &FoldExportJobs,
+) -> CmdResult<RestoreBarrier> {
+    let barrier = RestoreBarrier::enter(ocr_jobs, ai_manager, fold_jobs);
+    let (ocr_drained, ai_drained, fold_drained) = tokio::join!(
+        ocr_jobs.cancel_all(),
+        ai_manager.cancel_all_for_restore(),
+        fold_jobs.cancel_active(),
+    );
+    check_quiesce_outcome(barrier, ocr_drained, ai_drained, fold_drained)
+}
+
+#[cfg(test)]
+async fn quiesce_for_replace_restore_with_timeout(
+    ocr_jobs: &Arc<OcrJobRegistry>,
+    ai_manager: &Arc<AiAgentManager>,
+    fold_jobs: &FoldExportJobs,
+    timeout: std::time::Duration,
+) -> CmdResult<RestoreBarrier> {
+    let barrier = RestoreBarrier::enter(ocr_jobs, ai_manager, fold_jobs);
+    let (ocr_drained, ai_drained, fold_drained) = tokio::join!(
+        ocr_jobs.cancel_all_with_timeout(timeout),
+        ai_manager.cancel_all_for_restore_with_timeout(timeout),
+        fold_jobs.cancel_active_with_timeout(timeout),
+    );
+    check_quiesce_outcome(barrier, ocr_drained, ai_drained, fold_drained)
+}
+
 /// The completion panel can open only the library produced by its last restore.
 #[derive(Default)]
 pub(crate) struct RestoredLibrary(Mutex<Option<PathBuf>>);
@@ -113,13 +199,14 @@ pub async fn apply_active_restore<R: Runtime>(
     {
         return Err("请在当前文库窗口中确认恢复".into());
     }
-    if preview.mode == ActiveRestoreMode::Replace {
+    let _restore_barrier = if preview.mode == ActiveRestoreMode::Replace {
         let ocr_jobs = Arc::clone(window.state::<Arc<OcrJobRegistry>>().inner());
         let ai_manager = Arc::clone(window.state::<Arc<AiAgentManager>>().inner());
         let fold_jobs = window.state::<FoldExportJobs>().inner().clone();
-        ocr_jobs.cancel_all();
-        tokio::join!(ai_manager.cancel_all_for_restore(), fold_jobs.cancel_active());
-    }
+        Some(quiesce_for_replace_restore(&ocr_jobs, &ai_manager, &fold_jobs).await?)
+    } else {
+        None
+    };
     let report = db_work(state, move |db| {
         backup::apply_active_restore(
             db,
@@ -148,4 +235,71 @@ fn restore_target_belongs_to_the_latest_receipt() {
     targets.remember(next.path());
     assert!(targets.check(first.path()).is_err());
     assert!(targets.check(next.path()).is_ok());
+}
+
+#[tokio::test]
+async fn replace_restore_barrier_blocks_new_jobs_and_fails_on_timeout_without_wedging() {
+    let ocr_jobs = Arc::new(OcrJobRegistry::default());
+    let ai_manager = Arc::new(AiAgentManager::default());
+    let fold_jobs = FoldExportJobs::default();
+
+    let ocr_active = ocr_jobs.start("doc-restore-1").unwrap();
+    let (_ai_cancel_rx, _ai_discard, ai_done_tx) = ai_manager
+        .insert_stub_run_for_test("sess-restore-1", "run-1")
+        .unwrap();
+    let fold_active = fold_jobs.start_stub_job_for_test().unwrap();
+
+    // All three tasks stay alive past timeout -> must return retryable Err and drop barrier.
+    let err = match quiesce_for_replace_restore_with_timeout(
+        &ocr_jobs,
+        &ai_manager,
+        &fold_jobs,
+        std::time::Duration::from_millis(40),
+    )
+    .await
+    {
+        Ok(_) => panic!("stuck background jobs must fail restore quiesce"),
+        Err(err) => err,
+    };
+    assert!(err.contains("OCR 识别"), "error should mention OCR: {err}");
+    assert!(err.contains("AI 助手"), "error should mention AI: {err}");
+    assert!(err.contains("折叠导出"), "error should mention fold export: {err}");
+
+    // Barrier must have dropped on Err, so unrelated new jobs can start again.
+    let probe_ocr = ocr_jobs
+        .start("doc-unrelated")
+        .expect("barrier must release on timeout error");
+    drop(probe_ocr);
+
+    // Once active writers finish, retrying quiesce succeeds and holds the barrier until dropped.
+    drop(ocr_active);
+    let _ = ai_done_tx.send(true);
+    fold_active.finish();
+
+    let barrier = quiesce_for_replace_restore_with_timeout(
+        &ocr_jobs,
+        &ai_manager,
+        &fold_jobs,
+        std::time::Duration::from_millis(200),
+    )
+    .await
+    .expect("quiesce must succeed once active tasks exit");
+
+    assert!(ocr_jobs.start("doc-blocked").is_err());
+    assert!(ai_manager
+        .insert_stub_run_for_test("sess-blocked", "run-2")
+        .is_err());
+    assert!(fold_jobs.start_stub_job_for_test().is_err());
+
+    drop(barrier);
+    let ocr_after = ocr_jobs.start("doc-after").expect("OCR unblocked after drop");
+    drop(ocr_after);
+    let (_rx, _discard, done) = ai_manager
+        .insert_stub_run_for_test("sess-after", "run-3")
+        .expect("AI unblocked after drop");
+    let _ = done.send(true);
+    let fold_after = fold_jobs
+        .start_stub_job_for_test()
+        .expect("fold export unblocked after drop");
+    fold_after.finish();
 }

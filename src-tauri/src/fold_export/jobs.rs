@@ -19,7 +19,7 @@ struct Completion {
 
 pub(super) struct Job {
     id: Uuid,
-    owner: OwnerToken,
+    owner: Option<OwnerToken>,
     database: Weak<AexusDatabase>,
     control: Arc<FoldExportControl>,
     completion: watch::Receiver<Option<Arc<Completion>>>,
@@ -66,9 +66,29 @@ impl Job {
 struct Registry {
     jobs: Vec<Arc<Job>>,
     shutting_down: bool,
+    restore_blockers: usize,
 }
 
 impl Registry {
+    fn check_admission(&self) -> Result<(), FoldJobError> {
+        if self.shutting_down {
+            return Err(FoldJobError::new(
+                FoldJobErrorKind::HostUnavailable, "The application is shutting down",
+            ));
+        }
+        if self.restore_blockers > 0 {
+            return Err(FoldJobError::new(
+                FoldJobErrorKind::Busy, "Library restore is in progress; retry after restore finishes",
+            ));
+        }
+        if self.jobs.iter().filter(|job| job.completed().is_none()).count() >= MAX_ACTIVE_JOBS {
+            return Err(FoldJobError::new(
+                FoldJobErrorKind::Busy, "Too many fold exports are still running",
+            ));
+        }
+        Ok(())
+    }
+
     fn prune(&mut self, now: Instant) {
         // Active jobs have no TTL and can never be evicted to make room.
         self.jobs.retain(|job| job.completed().is_none_or(|result| {
@@ -107,28 +127,19 @@ impl FoldExportJobs {
         let id = Uuid::new_v4();
         let control = Arc::new(FoldExportControl::new());
         let (sender, receiver) = watch::channel(None);
-        let job = Arc::new(Job {
-            id, owner, database: Arc::downgrade(&database),
-            control: Arc::clone(&control), completion: receiver,
-        });
-        if !job.owner.attach(&control) {
+        if !owner.attach(&control) {
             return Err(FoldJobError::new(
                 FoldJobErrorKind::HostUnavailable, "The fold export owner has closed",
             ));
         }
+        let job = Arc::new(Job {
+            id, owner: Some(owner), database: Arc::downgrade(&database),
+            control: Arc::clone(&control), completion: receiver,
+        });
         {
             let mut registry = self.lock()?;
             registry.prune(Instant::now());
-            if registry.shutting_down {
-                return Err(FoldJobError::new(
-                    FoldJobErrorKind::HostUnavailable, "The application is shutting down",
-                ));
-            }
-            if registry.jobs.iter().filter(|job| job.completed().is_none()).count() >= MAX_ACTIVE_JOBS {
-                return Err(FoldJobError::new(
-                    FoldJobErrorKind::Busy, "Too many fold exports are still running",
-                ));
-            }
+            registry.check_admission()?;
             if registry.jobs.iter().any(|job| job.id == id) {
                 return Err(FoldJobError::new(
                     FoldJobErrorKind::Internal, "Could not allocate a unique fold export job",
@@ -177,13 +188,29 @@ impl FoldExportJobs {
             registry.prune(Instant::now());
             registry.jobs.iter().find(|job| job.id == id).cloned().ok_or_else(unavailable)?
         };
-        if !Weak::ptr_eq(&job.database, &Arc::downgrade(database)) || !job.owner.matches(owner) {
+        if !Weak::ptr_eq(&job.database, &Arc::downgrade(database))
+            || !job.owner.as_ref().is_some_and(|o| o.matches(owner))
+        {
             return Err(unavailable());
         }
         Ok(job)
     }
 
-    pub(crate) async fn cancel_active(&self) {
+    pub(crate) fn begin_restore_block(&self) {
+        let mut registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+        registry.restore_blockers = registry.restore_blockers.saturating_add(1);
+    }
+
+    pub(crate) fn end_restore_block(&self) {
+        let mut registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+        registry.restore_blockers = registry.restore_blockers.saturating_sub(1);
+    }
+
+    pub(crate) async fn cancel_active(&self) -> bool {
+        self.cancel_active_with_timeout(Duration::from_secs(2)).await
+    }
+
+    pub(crate) async fn cancel_active_with_timeout(&self, timeout: Duration) -> bool {
         let active: Vec<Arc<Job>> = {
             let registry = match self.registry.lock() {
                 Ok(registry) => registry,
@@ -199,12 +226,18 @@ impl FoldExportJobs {
         for job in &active {
             let _ = job.control.request_cancel();
         }
-        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        let drained = tokio::time::timeout(timeout, async {
             for job in &active {
                 let _ = job.wait().await;
             }
         })
-        .await;
+        .await
+        .is_ok();
+        if !drained {
+            return false;
+        }
+        let registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+        registry.jobs.iter().all(|job| job.completed().is_some())
     }
 
     pub(crate) fn cancel_all(&self) {
@@ -222,6 +255,60 @@ impl FoldExportJobs {
             let _ = control.request_cancel();
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shutting_down
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_stub_job_for_test(&self) -> Result<TestFoldJobHandle, FoldJobError> {
+        let id = Uuid::new_v4();
+        let control = Arc::new(FoldExportControl::new());
+        let (sender, receiver) = watch::channel(None);
+        let job = Arc::new(Job {
+            id,
+            owner: None,
+            database: Weak::new(),
+            control: Arc::clone(&control),
+            completion: receiver,
+        });
+        let mut registry = self.lock()?;
+        registry.prune(Instant::now());
+        registry.check_admission()?;
+        registry.jobs.push(job);
+        Ok(TestFoldJobHandle { control, sender })
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestFoldJobHandle {
+    control: Arc<FoldExportControl>,
+    sender: watch::Sender<Option<Arc<Completion>>>,
+}
+
+#[cfg(test)]
+impl TestFoldJobHandle {
+    pub(crate) fn is_cancelled(&self) -> bool {
+        matches!(
+            self.control.state(),
+            aexus_core::fold_export::FoldExportState::CancelRequested
+                | aexus_core::fold_export::FoldExportState::Cancelled
+        )
+    }
+
+    pub(crate) fn finish(&self) {
+        let _ = self.sender.send_replace(Some(Arc::new(Completion {
+            outcome: FoldExportOutcome::internal_failure(
+                "cancelled",
+                self.control.publication(),
+            ),
+            finished_at: Instant::now(),
+        })));
+    }
 }
 
 #[cfg(test)]
@@ -231,8 +318,40 @@ mod tests {
     #[tokio::test]
     async fn cancel_active_keeps_registry_open_for_future_exports() {
         let jobs = FoldExportJobs::default();
-        jobs.cancel_active().await;
-        let registry = jobs.registry.lock().unwrap();
-        assert!(!registry.shutting_down);
+        assert!(jobs.cancel_active().await);
+        assert!(!jobs.is_shutting_down());
+        let stub = jobs.start_stub_job_for_test().expect("registry stays open");
+        stub.finish();
+    }
+
+    #[tokio::test]
+    async fn restore_block_prevents_admission_and_cancel_active_reports_timeout() {
+        let jobs = FoldExportJobs::default();
+        let stub = jobs.start_stub_job_for_test().unwrap();
+
+        jobs.begin_restore_block();
+        let blocked = jobs.start_stub_job_for_test();
+        assert!(blocked.is_err(), "new fold exports must be blocked during restore");
+
+        assert!(
+            !jobs
+                .cancel_active_with_timeout(Duration::from_millis(40))
+                .await,
+            "stuck active job must report timeout as false"
+        );
+        assert!(stub.is_cancelled());
+
+        stub.finish();
+        assert!(
+            jobs.cancel_active_with_timeout(Duration::from_millis(100))
+                .await,
+            "once active job finishes, cancel_active must report true"
+        );
+
+        jobs.end_restore_block();
+        let next = jobs
+            .start_stub_job_for_test()
+            .expect("admission must resume once restore block ends");
+        next.finish();
     }
 }
