@@ -9,8 +9,9 @@ import type {
   AiToolCallStatus,
 } from "../types/aiAgent";
 import { useAexusStore } from "./useAexusStore";
-import { dispatchLiveCommand } from "./liveCommands";
+import { dispatchLiveCommand, type LiveRequest } from "./liveCommands";
 import { navigateThen } from "./workspaceNavigation";
+import { textFor } from "./i18n";
 
 export const AI_SIDEBAR_DEFAULT_WIDTH = 380;
 export const AI_SIDEBAR_MIN_WIDTH = 300;
@@ -18,6 +19,11 @@ export const AI_SIDEBAR_MAX_WIDTH = 720;
 
 export const INITIAL_AI_LIVE_CONTEXT: AiLiveContext = {
   workspace: "library",
+  librarySection: "documents",
+  folderId: null,
+  folderName: null,
+  activeTag: null,
+  selectedItems: [],
   documentId: null,
   documentTitle: null,
   documentFormat: null,
@@ -32,6 +38,9 @@ export const INITIAL_AI_LIVE_CONTEXT: AiLiveContext = {
   studySetTitle: null,
   selectedNodeIds: [],
   selectedNodeTitles: [],
+  reviewDeckName: null,
+  activeCard: null,
+  workbookPath: null,
 };
 
 export function clampSidebarWidth(width: number): number {
@@ -256,11 +265,104 @@ export function reduceAiStreamEvent<T extends AiStreamSlice>(state: T, event: Ai
   } as Partial<T>;
 }
 
-export async function navigateAiDeepLink(link: AiDeepLink): Promise<void> {
+export function reduceAiStreamBatch<T extends AiStreamSlice>(
+  state: T,
+  events: readonly AiStreamEvent[],
+): Partial<T> | null {
+  let working = state;
+  let changed = false;
+  for (const event of events) {
+    const patch = reduceAiStreamEvent(working, event);
+    if (patch) {
+      working = { ...working, ...patch };
+      changed = true;
+    }
+  }
+  if (!changed) return null;
+  return {
+    sessions: working.sessions,
+    messagesBySession: working.messagesBySession,
+    runningSessionIds: working.runningSessionIds,
+    lastSeqByRun: working.lastSeqByRun,
+  } as Partial<T>;
+}
+
+const TRANSIENT_LIVE_ERROR_RE = /No mounted workspace handles|has not mounted|is still opening/i;
+const DEEP_LINK_RETRY_DELAYS_MS = [60, 100, 140, 180, 220, 260, 300, 340, 400, 500];
+
+export interface DeepLinkRetryOptions {
+  dispatch?: typeof dispatchLiveCommand;
+  delaysMs?: readonly number[];
+  isStillRelevant?: () => boolean;
+}
+
+export async function dispatchLiveCommandWithRetry(
+  makeRequest: () => LiveRequest,
+  options: DeepLinkRetryOptions = {},
+): Promise<boolean> {
+  const dispatch = options.dispatch ?? dispatchLiveCommand;
+  const delays = options.delaysMs ?? DEEP_LINK_RETRY_DELAYS_MS;
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    if (options.isStillRelevant && !options.isStillRelevant()) return false;
+    try {
+      await dispatch(makeRequest());
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!TRANSIENT_LIVE_ERROR_RE.test(msg) || attempt === delays.length) {
+        throw err;
+      }
+      await new Promise<void>(resolve => setTimeout(resolve, delays[attempt]));
+    }
+  }
+  return false;
+}
+
+function localizedDeepLinkError(kind: AiDeepLink["kind"]): string {
+  const settings = useAexusStore.getState().settings;
+  const t = textFor(settings.language ?? settings["ui.language"]);
+  if (kind === "mindmap") return t("未能定位到对应思维导图节点，请确认导图已加载。", "Could not locate that mind map node yet.");
+  if (kind === "toc") return t("未能打开文档目录，请稍后重试。", "Could not open the document table of contents.");
+  return t("未能跳转到目标页面，请稍后重试。", "Could not jump to the target page.");
+}
+
+export async function navigateAiDeepLink(
+  link: AiDeepLink,
+  options: Pick<DeepLinkRetryOptions, "dispatch" | "delaysMs"> = {},
+): Promise<void> {
   const store = useAexusStore.getState();
   const page = typeof link.pageIndex === "number" && link.pageIndex >= 0 ? link.pageIndex : undefined;
+  const makeId = () => (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `dl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`);
 
   if (link.kind === "study" && link.studySetId) {
+    if (store.route.kind === "study" && store.route.studySetId === link.studySetId && link.documentId && page !== undefined) {
+      await dispatchLiveCommandWithRetry(
+        () => ({
+          id: makeId(),
+          command: "reader.page",
+          documentID: link.documentId,
+          studySetID: link.studySetId,
+          args: { value: String(page) },
+        }),
+        {
+          ...options,
+          isStillRelevant: () => {
+            const r = useAexusStore.getState().route;
+            return r.kind === "study" && r.studySetId === link.studySetId;
+          },
+        },
+      ).catch(() => {
+        store.setRoute({
+          kind: "study",
+          studySetId: link.studySetId!,
+          initialDocId: link.documentId ?? undefined,
+          initialPage: page,
+        });
+      });
+      return;
+    }
     store.setRoute({
       kind: "study",
       studySetId: link.studySetId,
@@ -271,67 +373,123 @@ export async function navigateAiDeepLink(link: AiDeepLink): Promise<void> {
   }
 
   if (link.kind === "mindmap" && link.studySetId) {
+    const targetStudyId = link.studySetId;
     const selectNode = () => {
       if (!link.nodeId) return;
-      void dispatchLiveCommand({
-        id: crypto.randomUUID(),
-        command: "mind.select",
-        studySetID: link.studySetId,
-        nodeID: link.nodeId,
-        args: {},
-      }).catch(err => {
-        useAexusStore.getState().showToast(err instanceof Error ? err.message : String(err));
+      void dispatchLiveCommandWithRetry(
+        () => ({
+          id: makeId(),
+          command: "mind.select",
+          studySetID: targetStudyId,
+          nodeID: link.nodeId,
+          args: {},
+        }),
+        {
+          ...options,
+          isStillRelevant: () => {
+            const r = useAexusStore.getState().route;
+            return r.kind === "study" && r.studySetId === targetStudyId;
+          },
+        },
+      ).catch(() => {
+        useAexusStore.getState().showToast(localizedDeepLinkError("mindmap"));
       });
     };
-    if (store.route.kind === "study" && store.route.studySetId === link.studySetId) {
+    if (store.route.kind === "study" && store.route.studySetId === targetStudyId) {
       selectNode();
     } else {
-      navigateThen({ kind: "study", studySetId: link.studySetId, initialDocId: link.documentId ?? undefined, initialPage: page }, selectNode);
+      navigateThen(
+        { kind: "study", studySetId: targetStudyId, initialDocId: link.documentId ?? undefined, initialPage: page },
+        selectNode,
+      );
     }
     return;
   }
 
   if (link.kind === "toc" && link.documentId) {
+    const targetDocId = link.documentId;
     const openToc = (studySetID?: string) => {
-      void dispatchLiveCommand({
-        id: crypto.randomUUID(),
-        command: "reader.sidebar",
-        documentID: link.documentId,
-        studySetID,
-        args: { value: "toc" },
-      }).catch(err => {
-        useAexusStore.getState().showToast(err instanceof Error ? err.message : String(err));
+      void dispatchLiveCommandWithRetry(
+        () => ({
+          id: makeId(),
+          command: "reader.sidebar",
+          documentID: targetDocId,
+          studySetID,
+          args: { value: "toc" },
+        }),
+        {
+          ...options,
+          isStillRelevant: () => {
+            const r = useAexusStore.getState().route;
+            return studySetID
+              ? r.kind === "study" && r.studySetId === studySetID
+              : r.kind === "document" && r.documentId === targetDocId;
+          },
+        },
+      ).catch(() => {
+        useAexusStore.getState().showToast(localizedDeepLinkError("toc"));
       });
     };
     if (store.route.kind === "study" && (!link.studySetId || store.route.studySetId === link.studySetId)) {
       const activeStudyId = store.route.studySetId;
       const study = store.studySets.find(s => s.id === activeStudyId && !s.isTrashed);
-      if (study?.documentIDs.includes(link.documentId)) {
+      if (study?.documentIDs.includes(targetDocId)) {
         openToc(activeStudyId);
         return;
       }
     }
-    if (store.route.kind === "document" && store.route.documentId === link.documentId) {
+    if (store.route.kind === "document" && store.route.documentId === targetDocId) {
       openToc();
     } else {
-      navigateThen({ kind: "document", documentId: link.documentId, initialPage: page }, () => openToc());
+      navigateThen({ kind: "document", documentId: targetDocId, initialPage: page }, () => openToc());
     }
     return;
   }
 
   if (link.documentId) {
-    if (store.route.kind === "study" && (!link.studySetId || store.route.studySetId === link.studySetId) && page !== undefined) {
-      void dispatchLiveCommand({
-        id: crypto.randomUUID(),
-        command: "reader.page",
-        documentID: link.documentId,
-        studySetID: store.route.studySetId,
-        args: { value: String(page) },
-      }).catch(() => {
-        store.setRoute({ kind: "document", documentId: link.documentId!, initialPage: page });
+    const targetDocId = link.documentId;
+    if (store.route.kind === "document" && store.route.documentId === targetDocId && page !== undefined) {
+      await dispatchLiveCommandWithRetry(
+        () => ({
+          id: makeId(),
+          command: "reader.page",
+          documentID: targetDocId,
+          args: { value: String(page) },
+        }),
+        {
+          ...options,
+          isStillRelevant: () => {
+            const r = useAexusStore.getState().route;
+            return r.kind === "document" && r.documentId === targetDocId;
+          },
+        },
+      ).catch(() => {
+        store.setRoute({ kind: "document", documentId: targetDocId, initialPage: page });
       });
       return;
     }
-    store.setRoute({ kind: "document", documentId: link.documentId, initialPage: page });
+    if (store.route.kind === "study" && (!link.studySetId || store.route.studySetId === link.studySetId) && page !== undefined) {
+      const studyId = store.route.studySetId;
+      await dispatchLiveCommandWithRetry(
+        () => ({
+          id: makeId(),
+          command: "reader.page",
+          documentID: targetDocId,
+          studySetID: studyId,
+          args: { value: String(page) },
+        }),
+        {
+          ...options,
+          isStillRelevant: () => {
+            const r = useAexusStore.getState().route;
+            return r.kind === "study" && r.studySetId === studyId;
+          },
+        },
+      ).catch(() => {
+        store.setRoute({ kind: "document", documentId: targetDocId, initialPage: page });
+      });
+      return;
+    }
+    store.setRoute({ kind: "document", documentId: targetDocId, initialPage: page });
   }
 }

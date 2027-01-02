@@ -1,9 +1,15 @@
 import { useEffect } from "react";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useAiAgentStore } from "../../store/useAiAgentStore";
-import type { AiLiveContext } from "../../types/aiAgent";
+import type {
+  AiActiveReviewCard,
+  AiLibrarySection,
+  AiLiveContext,
+  AiSelectedLibraryItem,
+} from "../../types/aiAgent";
 
 const MAX_PINNED_SELECTION_CHARS = 1200;
+const STUDY_BRIDGE_DOMAINS = new Set(["excerpts", "mindmap", "review", "notes", "annotations"]);
 
 function parseDomPageIndex(el: Element | null): number | null {
   const host = el?.closest<HTMLElement>("[data-page-index], [data-reader-sheet], .ar-reader-page[data-page]");
@@ -14,130 +20,164 @@ function parseDomPageIndex(el: Element | null): number | null {
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
-function readReaderSelection(): { text: string; documentId: string | null; pageIndex: number | null } | null {
+function readWorkspaceSelection(): { text: string; documentId: string | null; pageIndex: number | null } | null {
   if (typeof window === "undefined") return null;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
   const anchor = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
   if (!anchor) return null;
   if (anchor.closest('.ai-sidebar, input, textarea, [contenteditable="true"]')) return null;
-  if (!anchor.closest(".ar-reader")) return null;
+  const inReader = Boolean(anchor.closest(".ar-reader"));
+  const inReview = !inReader && Boolean(anchor.closest(".rv-stage, .rv-source"));
+  if (!inReader && !inReview) return null;
   const text = sel.toString().replace(/\s+/g, " ").trim();
   if (!text) return null;
   const live = useAiAgentStore.getState().liveContext;
   const domPage = parseDomPageIndex(anchor);
   return {
     text: text.length > MAX_PINNED_SELECTION_CHARS ? `${text.slice(0, MAX_PINNED_SELECTION_CHARS)}…` : text,
-    documentId: live.documentId ?? null,
-    pageIndex: domPage ?? live.pageIndex ?? null,
+    documentId: inReview ? (live.activeCard?.documentId ?? live.documentId ?? null) : (live.documentId ?? null),
+    pageIndex: domPage ?? (inReview ? (live.activeCard?.pageIndex ?? live.pageIndex ?? null) : (live.pageIndex ?? null)),
   };
 }
 
-/**
- * Publishes active workspace, document, study set, and sticky reader text selections
- * into useAiAgentStore without requiring edits to DocumentReaderPane.tsx.
- */
-export function useAiWorkspaceContext(enabled: boolean) {
-  const route = useAexusStore(s => s.route);
-  const documents = useAexusStore(s => s.documents);
-  const studySets = useAexusStore(s => s.studySets);
+function syncWorkspaceContextFromStore() {
+  const app = useAexusStore.getState();
+  const { route, documents, studySets, folders, activeFolderId, activeTag, standaloneFile } = app;
+  const prev = useAiAgentStore.getState().liveContext;
 
-  useEffect(() => {
-    if (!enabled) return;
-    const prev = useAiAgentStore.getState().liveContext;
-    if (route.kind === "document") {
-      const doc = documents.find(d => d.id === route.documentId && !d.isTrashed);
-      const sameDoc = prev.documentId === route.documentId;
-      const pageCount = doc ? (doc.virtualPDF?.pages.length ?? doc.pageCount) : null;
-      const pageIndex = sameDoc && prev.pageIndex !== null && prev.pageIndex !== undefined
-        ? prev.pageIndex
-        : (route.initialPage ?? doc?.currentPage ?? 0);
-      const keepSelection = sameDoc
-        && prev.pageIndex === pageIndex
-        && (!prev.selectionDocumentId || prev.selectionDocumentId === route.documentId)
-        && (prev.selectionPageIndex == null || prev.selectionPageIndex === pageIndex);
-      const next: AiLiveContext = {
-        workspace: "document",
-        documentId: route.documentId,
-        documentTitle: doc?.title ?? null,
-        documentFormat: doc?.format ?? null,
-        pageIndex,
-        pageCount,
-        selectionText: keepSelection ? prev.selectionText ?? null : null,
-        selectionDocumentId: keepSelection ? prev.selectionDocumentId ?? null : null,
-        selectionPageIndex: keepSelection ? prev.selectionPageIndex ?? null : null,
-        activeExcerptId: keepSelection ? prev.activeExcerptId ?? null : null,
-        activeExcerptText: keepSelection ? prev.activeExcerptText ?? null : null,
-        studySetId: null,
-        studySetTitle: null,
-        selectedNodeIds: [],
-        selectedNodeTitles: [],
-      };
-      useAiAgentStore.getState().replaceLiveContext(next);
-      return;
-    }
+  if (route.kind === "document") {
+    const doc = documents.find(d => d.id === route.documentId && !d.isTrashed);
+    const sameDoc = prev.workspace === "document" && prev.documentId === route.documentId;
+    const pageCount = doc ? (doc.virtualPDF?.pages.length ?? doc.pageCount) : null;
+    const pageIndex = sameDoc && prev.pageIndex !== null && prev.pageIndex !== undefined
+      ? prev.pageIndex
+      : (route.initialPage ?? doc?.currentPage ?? 0);
+    const keepSelection = sameDoc
+      && prev.pageIndex === pageIndex
+      && (!prev.selectionDocumentId || prev.selectionDocumentId === route.documentId)
+      && (prev.selectionPageIndex == null || prev.selectionPageIndex === pageIndex);
+    const next: AiLiveContext = {
+      workspace: "document",
+      librarySection: null,
+      folderId: null,
+      folderName: null,
+      activeTag: null,
+      selectedItems: [],
+      documentId: route.documentId,
+      documentTitle: doc?.title ?? null,
+      documentFormat: doc?.format ?? null,
+      pageIndex,
+      pageCount,
+      selectionText: keepSelection ? prev.selectionText ?? null : null,
+      selectionDocumentId: keepSelection ? prev.selectionDocumentId ?? null : null,
+      selectionPageIndex: keepSelection ? prev.selectionPageIndex ?? null : null,
+      activeExcerptId: keepSelection ? prev.activeExcerptId ?? null : null,
+      activeExcerptText: keepSelection ? prev.activeExcerptText ?? null : null,
+      studySetId: null,
+      studySetTitle: null,
+      selectedNodeIds: [],
+      selectedNodeTitles: [],
+      reviewDeckName: null,
+      activeCard: null,
+      workbookPath: null,
+    };
+    useAiAgentStore.getState().replaceLiveContext(next);
+    return;
+  }
 
-    if (route.kind === "study") {
-      const study = studySets.find(s => s.id === route.studySetId && !s.isTrashed);
-      const sameStudy = prev.studySetId === route.studySetId;
-      const docId = sameStudy && prev.documentId
-        ? prev.documentId
-        : (route.initialDocId ?? study?.documentIDs[0] ?? null);
-      const doc = docId ? documents.find(d => d.id === docId && !d.isTrashed) : undefined;
-      const pageCount = doc ? (doc.virtualPDF?.pages.length ?? doc.pageCount) : null;
-      const nextPage = sameStudy && prev.documentId === doc?.id && prev.pageIndex != null
-        ? prev.pageIndex
-        : (route.initialPage ?? doc?.currentPage ?? 0);
-      const keepSelection = sameStudy
-        && prev.documentId === doc?.id
-        && prev.pageIndex === nextPage
-        && (!prev.selectionDocumentId || prev.selectionDocumentId === doc?.id)
-        && (prev.selectionPageIndex == null || prev.selectionPageIndex === nextPage);
-      const next: AiLiveContext = {
-        workspace: "study",
-        documentId: doc?.id ?? null,
-        documentTitle: doc?.title ?? null,
-        documentFormat: doc?.format ?? null,
-        pageIndex: nextPage,
-        pageCount,
-        selectionText: keepSelection ? prev.selectionText ?? null : null,
-        selectionDocumentId: keepSelection ? prev.selectionDocumentId ?? null : null,
-        selectionPageIndex: keepSelection ? prev.selectionPageIndex ?? null : null,
-        activeExcerptId: keepSelection ? prev.activeExcerptId ?? null : null,
-        activeExcerptText: keepSelection ? prev.activeExcerptText ?? null : null,
-        studySetId: route.studySetId,
-        studySetTitle: study?.title ?? null,
-        selectedNodeIds: sameStudy ? prev.selectedNodeIds ?? [] : [],
-        selectedNodeTitles: sameStudy ? prev.selectedNodeTitles ?? [] : [],
-      };
-      useAiAgentStore.getState().replaceLiveContext(next);
-      return;
-    }
+  if (route.kind === "study") {
+    const study = studySets.find(s => s.id === route.studySetId && !s.isTrashed);
+    const sameStudy = prev.workspace === "study" && prev.studySetId === route.studySetId;
+    const docId = sameStudy && prev.documentId
+      ? prev.documentId
+      : (route.initialDocId ?? study?.documentIDs[0] ?? null);
+    const doc = docId ? documents.find(d => d.id === docId && !d.isTrashed) : undefined;
+    const pageCount = doc ? (doc.virtualPDF?.pages.length ?? doc.pageCount) : null;
+    const nextPage = sameStudy && prev.documentId === doc?.id && prev.pageIndex != null
+      ? prev.pageIndex
+      : (route.initialPage ?? doc?.currentPage ?? 0);
+    const keepSelection = sameStudy
+      && prev.documentId === doc?.id
+      && prev.pageIndex === nextPage
+      && (!prev.selectionDocumentId || prev.selectionDocumentId === doc?.id)
+      && (prev.selectionPageIndex == null || prev.selectionPageIndex === nextPage);
+    const next: AiLiveContext = {
+      workspace: "study",
+      librarySection: null,
+      folderId: null,
+      folderName: null,
+      activeTag: null,
+      selectedItems: [],
+      documentId: doc?.id ?? null,
+      documentTitle: doc?.title ?? null,
+      documentFormat: doc?.format ?? null,
+      pageIndex: nextPage,
+      pageCount,
+      selectionText: keepSelection ? prev.selectionText ?? null : null,
+      selectionDocumentId: keepSelection ? prev.selectionDocumentId ?? null : null,
+      selectionPageIndex: keepSelection ? prev.selectionPageIndex ?? null : null,
+      activeExcerptId: keepSelection ? prev.activeExcerptId ?? null : null,
+      activeExcerptText: keepSelection ? prev.activeExcerptText ?? null : null,
+      studySetId: route.studySetId,
+      studySetTitle: study?.title ?? null,
+      selectedNodeIds: sameStudy ? prev.selectedNodeIds ?? [] : [],
+      selectedNodeTitles: sameStudy ? prev.selectedNodeTitles ?? [] : [],
+      reviewDeckName: null,
+      activeCard: null,
+      workbookPath: null,
+    };
+    useAiAgentStore.getState().replaceLiveContext(next);
+    return;
+  }
 
-    if (route.kind === "review") {
-      const study = route.studySetId ? studySets.find(s => s.id === route.studySetId && !s.isTrashed) : undefined;
-      useAiAgentStore.getState().replaceLiveContext({
-        workspace: "review",
-        documentId: null,
-        documentTitle: null,
-        documentFormat: null,
-        pageIndex: null,
-        pageCount: null,
-        selectionText: null,
-        selectionDocumentId: null,
-        selectionPageIndex: null,
-        activeExcerptId: null,
-        activeExcerptText: null,
-        studySetId: study?.id ?? route.studySetId ?? null,
-        studySetTitle: study?.title ?? null,
-        selectedNodeIds: [],
-        selectedNodeTitles: [],
-      });
-      return;
-    }
-
+  if (route.kind === "review") {
+    const study = route.studySetId ? studySets.find(s => s.id === route.studySetId && !s.isTrashed) : undefined;
+    const sameReview = prev.workspace === "review"
+      && (prev.studySetId ?? null) === (study?.id ?? route.studySetId ?? null);
+    const activeCard = sameReview ? prev.activeCard ?? null : null;
+    const deckName = route.initialDeckName ?? study?.title ?? activeCard?.deckName ?? (sameReview ? prev.reviewDeckName ?? null : null);
     useAiAgentStore.getState().replaceLiveContext({
-      workspace: route.kind,
+      workspace: "review",
+      librarySection: null,
+      folderId: null,
+      folderName: null,
+      activeTag: null,
+      selectedItems: [],
+      documentId: activeCard?.documentId ?? null,
+      documentTitle: null,
+      documentFormat: null,
+      pageIndex: activeCard?.pageIndex ?? null,
+      pageCount: null,
+      selectionText: sameReview ? prev.selectionText ?? null : null,
+      selectionDocumentId: sameReview ? prev.selectionDocumentId ?? null : null,
+      selectionPageIndex: sameReview ? prev.selectionPageIndex ?? null : null,
+      activeExcerptId: null,
+      activeExcerptText: null,
+      studySetId: study?.id ?? route.studySetId ?? null,
+      studySetTitle: study?.title ?? null,
+      selectedNodeIds: [],
+      selectedNodeTitles: [],
+      reviewDeckName: deckName,
+      activeCard,
+      workbookPath: null,
+    });
+    return;
+  }
+
+  if (route.kind === "library") {
+    const folder = activeFolderId ? folders.find(f => f.id === activeFolderId) : undefined;
+    const sameShelf = prev.workspace === "library"
+      && prev.librarySection === route.section
+      && (prev.folderId ?? null) === (activeFolderId ?? null)
+      && (prev.activeTag ?? null) === (activeTag ?? null);
+    useAiAgentStore.getState().replaceLiveContext({
+      workspace: "library",
+      librarySection: route.section,
+      folderId: activeFolderId ?? null,
+      folderName: folder?.name ?? null,
+      activeTag: activeTag ?? null,
+      selectedItems: sameShelf ? (prev.selectedItems ?? []) : [],
       documentId: null,
       documentTitle: null,
       documentFormat: null,
@@ -152,8 +192,63 @@ export function useAiWorkspaceContext(enabled: boolean) {
       studySetTitle: null,
       selectedNodeIds: [],
       selectedNodeTitles: [],
+      reviewDeckName: null,
+      activeCard: null,
+      workbookPath: null,
     });
-  }, [enabled, route, documents, studySets]);
+    return;
+  }
+
+  useAiAgentStore.getState().replaceLiveContext({
+    workspace: "workbook",
+    librarySection: null,
+    folderId: null,
+    folderName: null,
+    activeTag: null,
+    selectedItems: [],
+    documentId: null,
+    documentTitle: null,
+    documentFormat: null,
+    pageIndex: null,
+    pageCount: null,
+    selectionText: null,
+    selectionDocumentId: null,
+    selectionPageIndex: null,
+    activeExcerptId: null,
+    activeExcerptText: null,
+    studySetId: null,
+    studySetTitle: null,
+    selectedNodeIds: prev.workspace === "workbook" ? prev.selectedNodeIds ?? [] : [],
+    selectedNodeTitles: prev.workspace === "workbook" ? prev.selectedNodeTitles ?? [] : [],
+    reviewDeckName: null,
+    activeCard: null,
+    workbookPath: standaloneFile?.filePath ?? route.path ?? null,
+  });
+}
+
+/**
+ * Imperatively observes useAexusStore without subscribing the calling component
+ * to global `documents` or `studySets` React renders (eliminates root re-render storms).
+ */
+export function useAiWorkspaceContext(enabled: boolean) {
+  useEffect(() => {
+    if (!enabled) return;
+    syncWorkspaceContextFromStore();
+    const unsub = useAexusStore.subscribe((state, prev) => {
+      if (
+        state.route !== prev.route
+        || state.documents !== prev.documents
+        || state.studySets !== prev.studySets
+        || state.folders !== prev.folders
+        || state.activeFolderId !== prev.activeFolderId
+        || state.activeTag !== prev.activeTag
+        || state.standaloneFile !== prev.standaloneFile
+      ) {
+        syncWorkspaceContextFromStore();
+      }
+    });
+    return unsub;
+  }, [enabled]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -161,7 +256,7 @@ export function useAiWorkspaceContext(enabled: boolean) {
     const onSelectionChange = () => {
       window.cancelAnimationFrame(rafId);
       rafId = window.requestAnimationFrame(() => {
-        const hit = readReaderSelection();
+        const hit = readWorkspaceSelection();
         if (hit) {
           useAiAgentStore.getState().setLiveContext({
             selectionText: hit.text,
@@ -177,6 +272,71 @@ export function useAiWorkspaceContext(enabled: boolean) {
       document.removeEventListener("selectionchange", onSelectionChange);
     };
   }, [enabled]);
+}
+
+/** Renderless leaf component wrapper for mounting workspace context sync cleanly in App.tsx. */
+export function AiWorkspaceContextObserver({ enabled }: { enabled: boolean }) {
+  useAiWorkspaceContext(enabled);
+  return null;
+}
+
+export interface PublishAiLibraryContextInput {
+  section?: AiLibrarySection | string | null;
+  folderId?: string | null;
+  folderName?: string | null;
+  activeTag?: string | null;
+  selectedItems?: AiSelectedLibraryItem[];
+}
+
+export function publishAiLibraryContext(input: PublishAiLibraryContextInput) {
+  const store = useAiAgentStore.getState();
+  const app = useAexusStore.getState();
+  const folderId = input.folderId !== undefined ? input.folderId : (store.liveContext.folderId ?? app.activeFolderId ?? null);
+  const resolvedFolderName = input.folderName !== undefined
+    ? input.folderName
+    : (folderId ? (app.folders.find(f => f.id === folderId)?.name ?? null) : null);
+  store.setLiveContext({
+    workspace: "library",
+    ...(input.section !== undefined ? { librarySection: input.section } : {}),
+    folderId,
+    folderName: resolvedFolderName,
+    ...(input.activeTag !== undefined ? { activeTag: input.activeTag } : {}),
+    ...(input.selectedItems !== undefined ? { selectedItems: input.selectedItems.slice() } : {}),
+  });
+}
+
+export function publishAiReviewCard(
+  card: AiActiveReviewCard | null,
+  options?: { studySetId?: string | null; reviewDeckName?: string | null },
+) {
+  const store = useAiAgentStore.getState();
+  const prev = store.liveContext;
+  const app = useAexusStore.getState();
+  const nextStudyId = options?.studySetId !== undefined ? options.studySetId : prev.studySetId ?? null;
+  const study = nextStudyId ? app.studySets.find(s => s.id === nextStudyId && !s.isTrashed) : undefined;
+  const doc = card?.documentId ? app.documents.find(d => d.id === card.documentId && !d.isTrashed) : undefined;
+  const cardChanged = (prev.activeCard?.cardId ?? null) !== (card?.cardId ?? null);
+  store.setLiveContext({
+    workspace: "review",
+    studySetId: nextStudyId,
+    studySetTitle: study?.title ?? prev.studySetTitle ?? null,
+    reviewDeckName: options?.reviewDeckName !== undefined
+      ? options.reviewDeckName
+      : (card?.deckName ?? study?.title ?? prev.reviewDeckName ?? null),
+    activeCard: card ? { ...card } : null,
+    documentId: card?.documentId ?? null,
+    documentTitle: doc?.title ?? null,
+    documentFormat: doc?.format ?? null,
+    pageIndex: card?.pageIndex ?? null,
+    pageCount: doc ? (doc.virtualPDF?.pages.length ?? doc.pageCount) : null,
+    ...(cardChanged
+      ? {
+          selectionText: null,
+          selectionDocumentId: null,
+          selectionPageIndex: null,
+        }
+      : {}),
+  });
 }
 
 export function publishAiReaderPage(documentId: string, pageIndex: number, pageCount?: number | null) {
@@ -212,6 +372,17 @@ export function publishAiStudySelection(
   const app = useAexusStore.getState();
   const study = app.studySets.find(s => s.id === studySetId && !s.isTrashed);
   const doc = activeDocId ? app.documents.find(d => d.id === activeDocId && !d.isTrashed) : undefined;
+  const seen = new Set<string>();
+  const dedupedIds: string[] = [];
+  const dedupedTitles: string[] = [];
+  for (let i = 0; i < nodeIds.length; i++) {
+    const id = nodeIds[i];
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    dedupedIds.push(id);
+    const title = nodeTitles[i]?.trim();
+    if (title) dedupedTitles.push(title);
+  }
   store.setLiveContext({
     workspace: "study",
     studySetId,
@@ -224,8 +395,8 @@ export function publishAiStudySelection(
           pageCount: doc ? (doc.virtualPDF?.pages.length ?? doc.pageCount) : null,
         }
       : {}),
-    selectedNodeIds: nodeIds,
-    selectedNodeTitles: nodeTitles,
+    selectedNodeIds: dedupedIds,
+    selectedNodeTitles: dedupedTitles.length > 0 ? dedupedTitles : nodeTitles.filter(Boolean),
   });
 }
 
@@ -233,7 +404,7 @@ export function useStudyAiBridge(studyId: string, onCollapseResearch: () => void
   useEffect(() => {
     const onAiData = (event: Event) => {
       const detail = (event as CustomEvent<{ domains?: string[]; studySetId?: string | null }>).detail;
-      if (detail?.domains?.some(d => d === "excerpts" || d === "mindmap") && (!detail.studySetId || detail.studySetId === studyId)) {
+      if (detail?.domains?.some(d => STUDY_BRIDGE_DOMAINS.has(d)) && (!detail.studySetId || detail.studySetId === studyId)) {
         onDataRefresh();
       }
     };

@@ -44,6 +44,52 @@
   margin-top: 2px;
 }
 
+.ai-perm-doc-bind {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--subtle-surface);
+  border: 1px solid var(--divider);
+  font-size: 11px;
+  color: var(--secondary-text);
+}
+
+.ai-perm-doc-bind.is-mismatch {
+  background: color-mix(in srgb, var(--status-warning) 10%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--status-warning) 44%, var(--divider));
+  color: var(--primary-text);
+}
+
+.ai-perm-doc-bind > svg {
+  flex: none;
+  color: var(--muted-text);
+}
+
+.ai-perm-doc-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-perm-rebind-btn {
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--primary-btn-bg);
+  color: var(--primary-btn-fg);
+}
+
+.ai-perm-rebind-btn:hover {
+  filter: brightness(1.07);
+}
+
 .ai-perm-range-input {
   width: 100%;
   height: 30px;

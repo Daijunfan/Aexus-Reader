@@ -113,8 +113,34 @@ export interface AiDeepLink {
 
 export type AiWorkspaceKind = "library" | "document" | "study" | "review" | "workbook";
 
+export type AiLibrarySection = "documents" | "studySets" | "review" | "versions" | "backup" | "trash";
+
+export interface AiSelectedLibraryItem {
+  id: string;
+  kind: "document" | "study";
+  title: string;
+}
+
+export interface AiActiveReviewCard {
+  cardId: string;
+  deckName: string | null;
+  frontTitle: string;
+  frontPrompt: string;
+  backContent: string;
+  clozeMarkup: string;
+  flipped: boolean;
+  sourceNodeId: string | null;
+  documentId: string | null;
+  pageIndex: number | null;
+}
+
 export interface AiLiveContext {
   workspace: AiWorkspaceKind;
+  librarySection?: AiLibrarySection | string | null;
+  folderId?: string | null;
+  folderName?: string | null;
+  activeTag?: string | null;
+  selectedItems?: AiSelectedLibraryItem[];
   documentId?: string | null;
   documentTitle?: string | null;
   documentFormat?: string | null;
@@ -129,6 +155,9 @@ export interface AiLiveContext {
   studySetTitle?: string | null;
   selectedNodeIds?: string[];
   selectedNodeTitles?: string[];
+  reviewDeckName?: string | null;
+  activeCard?: AiActiveReviewCard | null;
+  workbookPath?: string | null;
 }
 
 export type AiMessageRole = "user" | "assistant" | "system";
@@ -209,7 +238,8 @@ export type AiDataChangedDomain =
   | "annotations"
   | "notes"
   | "mindmap"
-  | "review";
+  | "review"
+  | "settings";
 
 export interface AiDataChangedEvent {
   domains: AiDataChangedDomain[];
@@ -269,9 +299,7 @@ export function createPolicyForPreset(
     case "readOnly":
       return {
         preset: "readOnly",
-        pageScope: current?.pageScope
-          ? { ...current.pageScope }
-          : { mode: "all", ranges: "", documentId: null },
+        pageScope: { mode: "all", ranges: "", documentId: null },
         capabilities: { ...READ_ONLY_AI_CAPABILITIES },
       };
     case "custom":

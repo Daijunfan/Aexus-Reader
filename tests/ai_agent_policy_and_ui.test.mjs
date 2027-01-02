@@ -46,12 +46,18 @@ const {
   sanitizeToolSummary,
   sanitizeDeepLinkLabel,
   isDefaultSessionTitle,
+  classifyToolDomain,
+  formatContextMetaParts,
+  formatSessionTimestamp,
   parsePageRanges,
   isPageNumberAllowed,
   isZeroBasedPageAllowed,
   formatQuickPageRange,
   formatPolicyBadge,
   resolveQuickActions,
+  getHeroDescription,
+  getComposerPlaceholder,
+  splitMarkdownCodeBlocks,
   DEFAULT_AI_PERMISSION_POLICY,
   createPolicyForPreset,
   inferPolicyPreset,
@@ -320,6 +326,7 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
     "src/components/common/AxSelect.css",
     "src/components/common/AppConfirmHost.css",
     "src/components/ai/AiAgentSidebar.css",
+    "src/components/ai/AiSidebarToggleButton.css",
     "src/components/ai/AiPermissionPopover.css",
     "src/components/ai/AiMessageFeed.css",
     "src/components/ai/AiComposer.css",
@@ -1313,4 +1320,548 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       assert.ok(contrastRatio(`rgb(${fr}, ${fg}, ${fb})`, blended) >= 4.5, `${theme}: deep-link chip text contrast over composited chip bg >= 4.5:1`);
     }
   }
+});
+
+test("AI Round 1 unit contracts: workspace quick actions, readOnly policy clearing, tool domain classification, context metadata & fenced code blocks", () => {
+  const tZh = zh => zh;
+
+  // 1. readOnly preset clears stale pageScope restrictions (UX-AI-P1-2)
+  const scoped = {
+    preset: "scoped",
+    pageScope: { mode: "allowOnly", ranges: "1-5", documentId: "doc-1" },
+    capabilities: { read: true, excerpt: true, outline: true, mindmap: true, studyset: true },
+  };
+  const readOnly = createPolicyForPreset("readOnly", scoped);
+  assert.equal(readOnly.preset, "readOnly");
+  assert.equal(readOnly.pageScope.mode, "all");
+  assert.equal(readOnly.pageScope.ranges, "");
+  assert.equal(readOnly.pageScope.documentId, null);
+  assert.equal(inferPolicyPreset(readOnly), "readOnly");
+
+  // 2. Workspace & section specific quick actions (AI-FE-P0-3 / UX-AI-P0-2)
+  const libDocsActions = resolveQuickActions(
+    { workspace: "library", librarySection: "documents", folderId: "f1", folderName: "论文" },
+    DEFAULT_AI_PERMISSION_POLICY,
+  );
+  assert.deepEqual(
+    libDocsActions.map(a => a.id),
+    ["organize-folder", "batch-tag-classify", "search-library", "create-studyset", "inspect-trash"],
+  );
+  assert.ok(libDocsActions.every(a => a.enabled));
+
+  const libTrashActions = resolveQuickActions(
+    { workspace: "library", librarySection: "trash" },
+    DEFAULT_AI_PERMISSION_POLICY,
+  );
+  assert.deepEqual(libTrashActions.map(a => a.id), ["inspect-trash", "restore-trash", "clean-trash"]);
+
+  const reviewNoCard = resolveQuickActions({ workspace: "review", activeCard: null }, DEFAULT_AI_PERMISSION_POLICY);
+  assert.equal(reviewNoCard.find(a => a.id === "explain-card")?.enabled, false);
+  assert.equal(reviewNoCard.find(a => a.id === "analyze-weak-cards")?.enabled, true);
+  assert.equal(reviewNoCard.find(a => a.id === "search-library")?.enabled, true);
+
+  const reviewWithCard = resolveQuickActions(
+    {
+      workspace: "review",
+      reviewDeckName: "操作系统牌组",
+      activeCard: {
+        cardId: "c1",
+        deckName: "操作系统牌组",
+        frontTitle: "页表",
+        frontPrompt: "页表的作用是什么？",
+        backContent: "地址映射",
+        clozeMarkup: "",
+        flipped: false,
+        sourceNodeId: null,
+        documentId: "doc-1",
+        pageIndex: 4,
+      },
+    },
+    DEFAULT_AI_PERMISSION_POLICY,
+  );
+  assert.equal(reviewWithCard.find(a => a.id === "explain-card")?.enabled, true);
+
+  const studyActions = resolveQuickActions(
+    {
+      workspace: "study",
+      studySetId: "s1",
+      documentId: "doc-1",
+      pageIndex: 0,
+      selectedNodeIds: ["n1", "n2"],
+      selectedNodeTitles: ["节点 A", "节点 B"],
+    },
+    DEFAULT_AI_PERMISSION_POLICY,
+  );
+  assert.equal(studyActions.length, 5);
+  assert.ok(studyActions.some(a => a.id === "generate-flashcards" && a.enabled));
+
+  // Dynamic hero descriptions & placeholders
+  assert.match(getHeroDescription({ workspace: "library", librarySection: "documents" }, tZh), /文件夹|标签|回收站/);
+  assert.match(getHeroDescription({ workspace: "library", librarySection: "trash" }, tZh), /回收站/);
+  assert.match(getHeroDescription({ workspace: "review" }, tZh), /复习卡/);
+  assert.match(getComposerPlaceholder({ workspace: "library", librarySection: "documents" }, tZh), /文件夹|归类/);
+  assert.match(getComposerPlaceholder({ workspace: "review" }, tZh), /复习卡/);
+
+  // 3. Tool domain classification (BLITZ-LIB-P1-3)
+  assert.deepEqual(
+    classifyToolDomain({ name: "trash.list", command: "aexus-reader trash list", summary: "列出回收站", status: "success" }, tZh),
+    { icon: "🗑", badge: "回收站" },
+  );
+  assert.deepEqual(
+    classifyToolDomain({ name: "folder.create", command: "aexus-reader folder create", summary: "新建文件夹", status: "success" }, tZh),
+    { icon: "📁", badge: "文库" },
+  );
+  assert.deepEqual(
+    classifyToolDomain({ name: "doc.rename", command: "aexus-reader doc rename doc-1", summary: "重命名文档", status: "success" }, tZh),
+    { icon: "📁", badge: "文档管理" },
+  );
+  assert.deepEqual(
+    classifyToolDomain({ name: "doc.tag", command: "aexus-reader doc tag doc-1 AI", summary: "打标签", status: "success" }, tZh),
+    { icon: "📁", badge: "文档管理" },
+  );
+  assert.deepEqual(
+    classifyToolDomain({ name: "doc.page-text", command: "aexus-reader doc page-text doc-1 0", summary: "读取第 1 页", status: "success" }, tZh),
+    { icon: "📖", badge: "读取" },
+  );
+
+  // 4. Context metadata & session timestamp formatting
+  const libMeta = formatContextMetaParts(
+    {
+      workspace: "library",
+      librarySection: "documents",
+      folderName: "CS 论文",
+      activeTag: "ML",
+      selectedItems: [
+        { id: "d1", kind: "document", title: "Attention" },
+        { id: "d2", kind: "document", title: "BERT" },
+      ],
+    },
+    tZh,
+  );
+  assert.deepEqual(libMeta, ["文库 · 文档", "CS 论文", "#ML", "已选 2 项"]);
+
+  const reviewMeta = formatContextMetaParts(
+    {
+      workspace: "review",
+      reviewDeckName: "OS 复习",
+      activeCard: {
+        cardId: "c1",
+        deckName: "OS 复习",
+        frontTitle: "虚拟内存页表",
+        frontPrompt: "解释页表",
+        backContent: "",
+        clozeMarkup: "",
+        flipped: false,
+        sourceNodeId: null,
+        documentId: null,
+        pageIndex: null,
+      },
+    },
+    tZh,
+  );
+  assert.deepEqual(reviewMeta, ["复习 · OS 复习", "卡片：虚拟内存页表"]);
+  assert.equal(formatSessionTimestamp("2027-01-02T09:00:00.000Z", tZh, Date.parse("2027-01-02T09:00:20.000Z")), "刚刚");
+  assert.equal(formatSessionTimestamp("2027-01-02T09:00:00.000Z", tZh, Date.parse("2027-01-02T09:12:00.000Z")), "12 分钟前");
+
+  // 5. Fenced code block splitter (UX-AI-P2-2)
+  const parts = splitMarkdownCodeBlocks("前言说明\n```ts\nconst x = 1;\n```\n结尾\n```python\nprint(1)");
+  assert.equal(parts.length, 4);
+  assert.equal(parts[0].kind, "prose");
+  assert.deepEqual(parts[1], { kind: "code", lang: "ts", code: "const x = 1;" });
+  assert.equal(parts[2].kind, "prose");
+  assert.deepEqual(parts[3], { kind: "code", lang: "python", code: "print(1)" });
+});
+
+test("AI Round 1 Blitz E2E in real Chromium: branded toggle pill, zero-rerender observer, deep-link retries, drag-rail, unhealthy engine, retry, code-copy & sync events", browserOptions, async t => {
+  const browser = await chromium.launch({
+    executablePath,
+    headless: true,
+    args: ["--mute-audio", "--disable-background-networking"],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+
+  const bundle = buildSync({
+    bundle: true,
+    write: false,
+    format: "iife",
+    jsx: "automatic",
+    loader: { ".css": "empty" },
+    external: ["node:worker_threads"],
+    define: { "process.env.NODE_ENV": '"production"' },
+    stdin: {
+      resolveDir: aiDir,
+      loader: "tsx",
+      contents: `
+        import React from "react";
+        import { createRoot } from "react-dom/client";
+        import { AiAgentSidebar } from "./AiAgentSidebar";
+        import { AiSidebarToggleButton } from "./AiSidebarToggleButton";
+        import {
+          AiWorkspaceContextObserver,
+          publishAiLibraryContext,
+          publishAiReviewCard,
+          publishAiStudySelection,
+        } from "./useAiWorkspaceContext";
+        import { AppConfirmHost } from "../common/AppConfirmHost";
+        import { useAexusStore } from "../../store/useAexusStore";
+        import { useAiAgentStore } from "../../store/useAiAgentStore";
+        import { navigateAiDeepLink } from "../../store/aiAgentStreamReducer";
+        import { useAiSyncListener } from "../../store/useAiSyncListener";
+
+        useAexusStore.setState({
+          ready: true,
+          platform: "macos",
+          theme: "lightWhite",
+          settings: { language: "zh-CN", theme: "lightWhite" },
+          route: { kind: "library", section: "documents" },
+          folders: [{ id: "f1", name: "深度学习", parentID: null, createdAt: 1, updatedAt: 1 }],
+          activeFolderId: "f1",
+          activeTag: "LLM",
+          documents: [
+            {
+              id: "doc-1", title: "Transformer 论文", filePath: "/tmp/t.pdf", format: "pdf",
+              pageCount: 20, currentPage: 1, readingProgress: 0.1, fileSize: 1024,
+              tags: ["LLM"], bookmarks: [], smartCropEnabled: false, isPinned: false, isTrashed: false, createdAt: 1, updatedAt: 1,
+            },
+            {
+              id: "doc-2", title: "分布式系统", filePath: "/tmp/ds.pdf", format: "pdf",
+              pageCount: 40, currentPage: 0, readingProgress: 0, fileSize: 1024,
+              tags: [], bookmarks: [], smartCropEnabled: false, isPinned: false, isTrashed: false, createdAt: 1, updatedAt: 1,
+            },
+          ],
+          studySets: [
+            {
+              id: "study-1", title: "系统架构学习集", documentIDs: ["doc-1"], isTrashed: false,
+              isPinned: false, tags: [], createdAt: 1, updatedAt: 1,
+            },
+          ],
+        });
+
+        let parentRenders = 0;
+        function ParentShell() {
+          parentRenders += 1;
+          window.__parentRenders = parentRenders;
+          const open = useAiAgentStore(s => s.open);
+          useAiSyncListener(true);
+          return (
+            <div className="aexus-shell">
+              <AiWorkspaceContextObserver enabled={true} />
+              <div className="aexus-workspace-host" style={{ padding: 16 }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <AiSidebarToggleButton />
+                  <AiSidebarToggleButton compact={true} className="compact-probe" />
+                </div>
+                <div className="rv-stage" style={{ marginTop: 12 }}>
+                  <p id="review-card-text">复习卡中的关键知识点文本</p>
+                </div>
+              </div>
+              {open && <AiAgentSidebar />}
+              <AppConfirmHost />
+            </div>
+          );
+        }
+
+        window.__aiStore = useAiAgentStore;
+        window.__aexusStore = useAexusStore;
+        window.__publishLib = publishAiLibraryContext;
+        window.__publishReviewCard = publishAiReviewCard;
+        window.__publishStudySel = publishAiStudySelection;
+        window.__navigateDeepLink = navigateAiDeepLink;
+        createRoot(document.getElementById("root")!).render(<ParentShell />);
+      `,
+    },
+  });
+
+  const cssFiles = [
+    "contracts/themes.generated.css",
+    "src/styles/tokens.css",
+    "src/components/common/common.css",
+    "src/components/common/AxSelect.css",
+    "src/components/common/AppConfirmHost.css",
+    "src/components/ai/AiSidebarToggleButton.css",
+    "src/components/ai/AiAgentSidebar.css",
+    "src/components/ai/AiPermissionPopover.css",
+    "src/components/ai/AiMessageFeed.css",
+    "src/components/ai/AiComposer.css",
+  ];
+  const combinedCss = cssFiles.map(file => readFileSync(join(root, file), "utf8")).join("\n");
+
+  await page.setContent(`<!doctype html>
+    <html data-theme="lightWhite">
+      <head><style>${combinedCss}</style></head>
+      <body><div id="root"></div></body>
+    </html>`);
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+
+  // 1. Branded pill toggle button is unmistakable (text label + wide pill + compact variant + >= 4.5:1 contrast)
+  const pillInfo = await page.evaluate(() => {
+    const fullBtn = document.querySelector('[data-control-id="ai.toggle_sidebar"]:not(.compact-probe)');
+    const compactBtn = document.querySelector('.compact-probe');
+    const style = getComputedStyle(fullBtn);
+    return {
+      text: fullBtn.textContent?.trim(),
+      compactText: compactBtn.textContent?.trim(),
+      width: fullBtn.getBoundingClientRect().width,
+      compactWidth: compactBtn.getBoundingClientRect().width,
+      fg: style.color,
+      bg: style.backgroundColor,
+      borderWidth: style.borderTopWidth,
+    };
+  });
+  assert.equal(pillInfo.text, "AI 助手");
+  assert.equal(pillInfo.compactText, "AI");
+  assert.ok(pillInfo.width > 56, `Branded pill button must be clearly wider than an icon square (got ${pillInfo.width}px)`);
+  assert.ok(pillInfo.compactWidth < pillInfo.width, "Compact pill must be narrower than full pill");
+  assert.equal(pillInfo.borderWidth, "1px");
+
+  // 2. Zero root re-render storm when documents / studySets mutate (wb-perf-bloat P0-1)
+  const rerenderCheck = await page.evaluate(() => {
+    const before = window.__parentRenders;
+    const prevDocs = window.__aexusStore.getState().documents;
+    window.__aexusStore.setState({ documents: [...prevDocs] });
+    const prevStudies = window.__aexusStore.getState().studySets;
+    window.__aexusStore.setState({ studySets: [...prevStudies] });
+    return { before, after: window.__parentRenders, ctx: window.__aiStore.getState().liveContext };
+  });
+  assert.equal(rerenderCheck.after, rerenderCheck.before, "AiWorkspaceContextObserver must NOT trigger parent React re-renders on documents/studySets mutations");
+  assert.equal(rerenderCheck.ctx.workspace, "library");
+  assert.equal(rerenderCheck.ctx.folderName, "深度学习");
+  assert.equal(rerenderCheck.ctx.activeTag, "LLM");
+
+  // 3. Open sidebar: macOS drag-rail (32px), sash top=32px, floating z-index=860, Library context pills + 5 Library starters
+  await page.locator('[data-control-id="ai.toggle_sidebar"]').first().click();
+  await page.locator(".ai-sidebar").waitFor({ state: "visible" });
+  const layoutMetrics = await page.evaluate(() => {
+    const rail = document.querySelector(".ai-drag-rail");
+    const sash = document.querySelector(".ai-sash");
+    const sidebar = document.querySelector(".ai-sidebar");
+    const starters = Array.from(document.querySelectorAll(".ai-starter-card")).map(el => el.getAttribute("data-ai-starter-action"));
+    return {
+      railHeight: rail?.getBoundingClientRect().height ?? 0,
+      railDragAttr: rail?.hasAttribute("data-tauri-drag-region") ?? false,
+      sashTop: Number.parseFloat(getComputedStyle(sash).top),
+      sidebarZ: getComputedStyle(sidebar).zIndex,
+      starters,
+    };
+  });
+  assert.equal(layoutMetrics.railHeight, 32, "macOS AI sidebar must have a 32px top drag rail");
+  assert.equal(layoutMetrics.railDragAttr, true, "macOS drag rail must set data-tauri-drag-region");
+  assert.equal(layoutMetrics.sashTop, 32, "Resize sash must start below the 32px macOS drag rail");
+  assert.deepEqual(layoutMetrics.starters, ["organize-folder", "batch-tag-classify", "search-library", "create-studyset", "inspect-trash"]);
+
+  await page.setViewportSize({ width: 820, height: 760 });
+  await page.waitForFunction(() => document.querySelector(".ai-sidebar")?.getAttribute("data-floating") === "true");
+  const floatingZ = await page.evaluate(() => Number(getComputedStyle(document.querySelector(".ai-sidebar")).zIndex));
+  assert.ok(floatingZ >= 860, `Floating AI sidebar z-index must exceed .mm-zen (820), got ${floatingZ}`);
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.waitForFunction(() => document.querySelector(".ai-sidebar")?.getAttribute("data-floating") === "false");
+
+  // 4. Library context pills + Trash switching + Review context & scopeKind="study" + StudySet 5 actions
+  await page.evaluate(() => {
+    window.__publishLib({
+      section: "documents",
+      folderId: "f1",
+      folderName: "深度学习",
+      activeTag: "LLM",
+      selectedItems: [
+        { id: "doc-1", kind: "document", title: "Transformer 论文" },
+        { id: "doc-2", kind: "document", title: "分布式系统" },
+      ],
+    });
+  });
+  await page.locator('[data-ai-library-folder="true"]').waitFor({ state: "visible" });
+  assert.match((await page.locator(".ai-context-strip").textContent()) ?? "", /已选 2 项/);
+
+  // Review context without card vs with card + session scopeKind="study"
+  await page.evaluate(async () => {
+    window.__aexusStore.setState({ route: { kind: "review", studySetId: "study-1", initialDeckName: "系统架构牌组" } });
+  });
+  assert.equal(await page.locator('[data-ai-quick-action="explain-card"]').isDisabled(), true, "Explain card must be disabled when activeCard is null");
+  const reviewSessionScope = await page.evaluate(async () => {
+    window.__publishReviewCard(
+      {
+        cardId: "card-1",
+        deckName: "系统架构牌组",
+        frontTitle: "一致性哈希",
+        frontPrompt: "一致性哈希如何减少迁移？",
+        backContent: "虚拟节点环形分布",
+        clozeMarkup: "",
+        flipped: false,
+        sourceNodeId: "node-1",
+        documentId: "doc-1",
+        pageIndex: 2,
+      },
+      { studySetId: "study-1", reviewDeckName: "系统架构牌组" },
+    );
+    const created = await window.__aiStore.getState().createSession();
+    return { scopeKind: created?.scopeKind, scopeId: created?.scopeId };
+  });
+  assert.deepEqual(reviewSessionScope, { scopeKind: "study", scopeId: "study-1" }, "Review session with studySetId must bind scopeKind='study'");
+  assert.equal(await page.locator('[data-ai-quick-action="explain-card"]').isDisabled(), false, "Explain card must enable when activeCard is present");
+  await page.locator('[data-ai-review-card="true"]').waitFor({ state: "visible" });
+
+  // StudySet: all 5 quick actions rendered (including generate-flashcards) + multi-select nodes
+  await page.evaluate(() => {
+    window.__publishStudySel("study-1", ["n1", "n2"], ["节点一", "节点二"], "doc-1");
+  });
+  const studyChips = await page.locator(".ai-quick-chip").count();
+  assert.equal(studyChips, 5, "StudySet must render all 5 quick actions without slicing");
+  assert.match((await page.locator(".ai-context-strip").textContent()) ?? "", /已选 2 个节点/);
+
+  // 5. Permission popover: no developer jargon, bound doc rebind button, hide current-page chip when no document
+  await page.evaluate(async () => {
+    await window.__aiStore.getState().updateActivePolicy({
+      preset: "scoped",
+      pageScope: { mode: "allowOnly", ranges: "1-5", documentId: "doc-2" },
+      capabilities: { read: true, excerpt: true, outline: true, mindmap: true, studyset: true },
+    });
+  });
+  await page.locator('[data-control-id="ai.permission_shield"]').click();
+  await page.locator(".ai-perm-popover").waitFor({ state: "visible" });
+  const permText = (await page.locator(".ai-perm-popover").textContent()) ?? "";
+  assert.ok(!/1-based|Rust 宿主机代理/.test(permText), "Permission popover must not contain developer jargon");
+  assert.match(permText, /分布式系统/, "Bound document title must be displayed");
+  await page.locator('[data-ai-rebind-doc="true"]').click();
+  const reboundDocId = await page.evaluate(() => {
+    const s = window.__aiStore.getState();
+    return s.sessions.find(x => x.id === s.activeSessionId)?.permission.pageScope.documentId;
+  });
+  assert.equal(reboundDocId, "doc-1", "Clicking 切换为当前文档 must rebind pageScope.documentId");
+  // Switching to readOnly must clear pageScope
+  await page.locator('.ai-perm-popover [role="radio"][data-value="readOnly"]').click();
+  const afterReadOnly = await page.evaluate(() => {
+    const s = window.__aiStore.getState();
+    return s.sessions.find(x => x.id === s.activeSessionId)?.permission;
+  });
+  assert.equal(afterReadOnly.pageScope.mode, "all", "Switching to 只读导师 must clear stale pageScope restrictions");
+  await page.locator('.ai-perm-popover [role="radio"][data-value="full"]').click();
+  await page.keyboard.press("Escape");
+
+  // 6. Model presets picker & unhealthy engine disables send + shows inline warning + Re-scan CLIs
+  await page.locator('[data-control-id="ai.model_presets"]').click();
+  await page.locator('.ai-model-menu-item:has-text("opus")').click();
+  assert.equal(await page.locator('[data-control-id="ai.model_input"]').inputValue(), "opus");
+
+  await page.locator('[data-control-id="ai.engine_select"]').click();
+  await page.locator('.ax-select-option:has-text("DeepSeek Harness")').click();
+  await page.locator('[data-ai-engine-unhealthy="broken"]').waitFor({ state: "visible" });
+  await page.locator('[data-control-id="ai.composer_input"]').fill("Should stay disabled");
+  assert.equal(await page.locator('[data-control-id="ai.send_message"]').isDisabled(), true, "Broken engine must disable send button");
+  assert.equal(await page.locator('[data-control-id="ai.rescan_clis"]').isVisible(), true, "Inline unhealthy warning must expose Re-scan CLIs");
+
+  // Switch back to healthy Claude engine
+  await page.locator('[data-control-id="ai.engine_select"]').click();
+  await page.locator('.ax-select-option:has-text("Claude Code")').click();
+  assert.equal(await page.locator('[data-control-id="ai.send_message"]').isDisabled(), false);
+
+  // 7. Fenced code block language badge & copy button + Retry button on error/cancelled assistant message
+  await page.evaluate(() => {
+    const s = window.__aiStore.getState();
+    const sid = s.activeSessionId;
+    window.__aiStore.setState(state => ({
+      messagesBySession: {
+        ...state.messagesBySession,
+        [sid]: [
+          {
+            id: "u-code-1", sessionId: sid, role: "user", content: "给我一段示例代码",
+            reasoning: null, status: "completed", error: null,
+            contextSnapshot: { workspace: "library", librarySection: "documents", folderName: "深度学习" },
+            toolCalls: [], deepLinks: [], createdAt: new Date().toISOString(),
+          },
+          {
+            id: "a-code-1", sessionId: sid, role: "assistant",
+            content: "说明：\n```rust\nfn main() { println!(\"hi\"); }\n```",
+            reasoning: null, status: "error", error: "Mock timeout",
+            contextSnapshot: null, toolCalls: [], deepLinks: [], createdAt: new Date().toISOString(),
+          },
+        ],
+      },
+    }));
+  });
+  await page.locator(".ai-code-block").waitFor({ state: "visible" });
+  assert.equal(await page.locator(".ai-code-lang").textContent(), "rust");
+  assert.equal(await page.locator(".ai-code-copy-btn").isVisible(), true);
+  assert.equal(await page.locator('[data-ai-retry-msg="a-code-1"]').isVisible(), true, "Error assistant message must render Retry button");
+  assert.match((await page.locator(".ai-msg-ctx-meta").first().textContent()) ?? "", /深度学习/);
+
+  // 8. Custom CLI dialog: edit existing engine + slug collision guard + Re-scan CLIs button
+  await page.locator('[data-control-id="ai.manage_custom_cli"]').click();
+  await page.locator("dialog.ax-dialog[open]").waitFor({ state: "visible" });
+  assert.equal(await page.locator('[data-control-id="ai.dialog_rescan_clis"]').isVisible(), true);
+  await page.locator(".ai-custom-form input").nth(0).fill("Alpha CLI");
+  await page.locator(".ai-custom-form input").nth(1).fill("/usr/local/bin/alpha");
+  await page.locator('.ai-custom-form button[type="submit"]').click();
+  await page.locator("dialog.ax-dialog[open]").waitFor({ state: "detached" });
+
+  // Reopen: attempting duplicate slug must warn instead of silently overwriting, while clicking Edit updates cleanly
+  await page.locator('[data-control-id="ai.manage_custom_cli"]').click();
+  await page.locator("dialog.ax-dialog[open]").waitFor({ state: "visible" });
+  await page.locator(".ai-custom-form input").nth(0).fill("Alpha CLI");
+  await page.locator(".ai-custom-form input").nth(1).fill("/usr/local/bin/other");
+  await page.locator('.ai-custom-form button[type="submit"]').click();
+  await page.locator(".ai-custom-error").waitFor({ state: "visible" });
+  await page.locator('.ai-custom-existing-row button[aria-label="编辑 Alpha CLI"]').click();
+  await page.locator(".ai-custom-form input").nth(1).fill("/usr/local/bin/alpha-v2");
+  await page.locator('.ai-custom-form button[type="submit"]').click();
+  await page.locator("dialog.ax-dialog[open]").waitFor({ state: "detached" });
+  const updatedPath = await page.evaluate(() => window.__aiStore.getState().engines.find(e => e.id === "custom-alpha-cli")?.binaryPath);
+  assert.equal(updatedPath, "/usr/local/bin/alpha-v2");
+
+  // 9. Deep-link retries (`mind.select`) + same-document re-click (`reader.page`) + sync events (`review` & `settings`)
+  const deepLinkAndSync = await page.evaluate(async () => {
+    // mind.select retries until mounted
+    window.__aexusStore.setState({ route: { kind: "study", studySetId: "study-1" } });
+    let mindAttempts = 0;
+    await window.__navigateDeepLink(
+      { kind: "mindmap", label: "查看节点", studySetId: "study-1", nodeId: "n-target" },
+      {
+        delaysMs: [5, 5, 5],
+        dispatch: async req => {
+          mindAttempts += 1;
+          if (mindAttempts < 3) throw new Error("No mounted workspace handles 'mind.select' in this context");
+          return { ok: true, nodeID: req.nodeID };
+        },
+      },
+    );
+    await new Promise(r => setTimeout(r, 40));
+
+    // Same-document page deep-link re-click dispatches reader.page every time
+    window.__aexusStore.setState({ route: { kind: "document", documentId: "doc-1", initialPage: 1 } });
+    const pageCommands = [];
+    const dispatchPage = async req => {
+      pageCommands.push({ cmd: req.command, doc: req.documentID, val: req.args.value });
+      return { ok: true };
+    };
+    await window.__navigateDeepLink(
+      { kind: "document", label: "P.2", documentId: "doc-1", pageIndex: 1 },
+      { delaysMs: [5], dispatch: dispatchPage },
+    );
+    await window.__navigateDeepLink(
+      { kind: "document", label: "P.2", documentId: "doc-1", pageIndex: 1 },
+      { delaysMs: [5], dispatch: dispatchPage },
+    );
+
+    // Sync listener: review domain dispatches aexus-review-membership-changed, settings domain calls reloadWorkspace
+    let reviewEventSeen = false;
+    let settingsReloadCalled = false;
+    const origReload = window.__aexusStore.getState().reloadWorkspace;
+    window.__aexusStore.setState({
+      reloadWorkspace: async () => { settingsReloadCalled = true; },
+    });
+    const onReviewChanged = () => { reviewEventSeen = true; };
+    window.addEventListener("aexus-review-membership-changed", onReviewChanged);
+    window.dispatchEvent(new CustomEvent("aexus://data-changed", { detail: { domains: ["review", "settings"], studySetId: "study-1" } }));
+    await new Promise(r => setTimeout(r, 180));
+    window.removeEventListener("aexus-review-membership-changed", onReviewChanged);
+    window.__aexusStore.setState({ reloadWorkspace: origReload });
+
+    return { mindAttempts, pageCommands, reviewEventSeen, settingsReloadCalled };
+  });
+  assert.equal(deepLinkAndSync.mindAttempts, 3, "mind.select deep-link must retry until MindMapCanvas mounts");
+  assert.equal(deepLinkAndSync.pageCommands.length, 2, "Repeated same-document page deep-link clicks must dispatch reader.page every time");
+  assert.equal(deepLinkAndSync.pageCommands[1].cmd, "reader.page");
+  assert.equal(deepLinkAndSync.pageCommands[1].val, "1");
+  assert.equal(deepLinkAndSync.reviewEventSeen, true, "review data-changed must dispatch aexus-review-membership-changed");
+  assert.equal(deepLinkAndSync.settingsReloadCalled, true, "settings data-changed must call reloadWorkspace()");
 });

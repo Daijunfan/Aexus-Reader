@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { ChevronDown, Plus, Shield, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import {
   AI_SIDEBAR_DEFAULT_WIDTH,
@@ -55,10 +55,12 @@ export function AiAgentSidebar() {
   );
   const [dragging, setDragging] = useState(false);
 
+  const sidebarRef = useRef<HTMLElement>(null);
+  const sashRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const sessionTriggerRef = useRef<HTMLButtonElement>(null);
   const permTriggerRef = useRef<HTMLButtonElement>(null);
-  const dragOrigin = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null);
+  const dragOrigin = useRef<{ startX: number; startWidth: number; pointerId: number; lastWidth: number } | null>(null);
   const modelDebounceBySession = useRef<Map<string, number>>(new Map());
   const pendingModelValueBySession = useRef<Map<string, string | null>>(new Map());
   const [modelDraftBySession, setModelDraftBySession] = useState<Record<string, string | null>>({});
@@ -75,6 +77,14 @@ export function AiAgentSidebar() {
   const activeModelDraft = activeSession && Object.prototype.hasOwnProperty.call(modelDraftBySession, activeSession.id)
     ? modelDraftBySession[activeSession.id]
     : (activeSession?.model ?? null);
+
+  const focusComposer = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el || document.querySelector("dialog[open]")) return;
+    el.focus({ preventScroll: true });
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+  }, []);
 
   useEffect(() => {
     const validIds = new Set(sessions.map(s => s.id));
@@ -97,13 +107,8 @@ export function AiAgentSidebar() {
 
   useLayoutEffect(() => {
     if (!open) return;
-    const frame = window.requestAnimationFrame(() => {
-      if (useAiAgentStore.getState().open && !document.querySelector("dialog[open]")) {
-        textareaRef.current?.focus({ preventScroll: true });
-      }
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [open]);
+    focusComposer();
+  }, [open, focusComposer]);
 
   useEffect(() => {
     const onResize = () => {
@@ -148,12 +153,18 @@ export function AiAgentSidebar() {
   const clampedWidth = clampSidebarWidth(width);
   const badge = formatPolicyBadge(effectivePolicy, t);
   const shortcutHint = platform === "macos" ? "⌘J" : "Ctrl+J";
+  const isMac = platform === "macos";
 
   const handleSashPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    dragOrigin.current = { startX: event.clientX, startWidth: clampedWidth, pointerId: event.pointerId };
+    dragOrigin.current = {
+      startX: event.clientX,
+      startWidth: clampedWidth,
+      pointerId: event.pointerId,
+      lastWidth: clampedWidth,
+    };
     setDragging(true);
   };
 
@@ -161,7 +172,10 @@ export function AiAgentSidebar() {
     const origin = dragOrigin.current;
     if (!origin || origin.pointerId !== event.pointerId) return;
     const delta = origin.startX - event.clientX;
-    setWidth(origin.startWidth + delta, false);
+    const nextWidth = clampSidebarWidth(origin.startWidth + delta);
+    origin.lastWidth = nextWidth;
+    sidebarRef.current?.style.setProperty("--ai-sidebar-width", `${nextWidth}px`);
+    sashRef.current?.setAttribute("aria-valuenow", String(nextWidth));
   };
 
   const finishSashDrag = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -176,8 +190,9 @@ export function AiAgentSidebar() {
     } catch {
       // Capture may already have been released.
     }
-    const delta = origin.startX - event.clientX;
-    setWidth(origin.startWidth + delta, true);
+    const finalWidth = clampSidebarWidth(origin.startWidth + (origin.startX - event.clientX));
+    sidebarRef.current?.style.setProperty("--ai-sidebar-width", `${finalWidth}px`);
+    setWidth(finalWidth, true);
   };
 
   const handleModelChange = (nextModel: string | null) => {
@@ -233,15 +248,23 @@ export function AiAgentSidebar() {
       ? <Shield size={12} aria-hidden="true" />
       : <ShieldAlert size={12} aria-hidden="true" />;
 
+  const activeSidebarWidth = dragging && dragOrigin.current ? dragOrigin.current.lastWidth : clampedWidth;
+  const sidebarStyle = {
+    "--ai-sidebar-width": `${activeSidebarWidth}px`,
+  } as CSSProperties;
+
   return (
     <aside
+      ref={sidebarRef}
       className={`ai-sidebar${floating ? " is-floating" : ""}${dragging ? " is-resizing" : ""}`}
-      style={{ width: clampedWidth }}
+      style={sidebarStyle}
       data-floating={floating ? "true" : "false"}
+      data-platform={platform}
       data-policy-preset={effectivePolicy.preset}
       aria-label={t("AI 助手侧栏", "AI Assistant sidebar")}
     >
       <div
+        ref={sashRef}
         className="ai-sash"
         role="separator"
         aria-orientation="vertical"
@@ -257,7 +280,9 @@ export function AiAgentSidebar() {
         onDoubleClick={resetWidth}
       />
 
-      <header className="ai-header">
+      {isMac && <div className="ai-drag-rail" data-tauri-drag-region aria-hidden="true" />}
+
+      <header className="ai-header" data-tauri-drag-region>
         <button
           ref={sessionTriggerRef}
           type="button"
@@ -279,7 +304,9 @@ export function AiAgentSidebar() {
           data-control-id="ai.new_session"
           aria-label={t("新建对话", "New conversation")}
           title={t("新建对话", "New conversation")}
-          onClick={() => void createSession()}
+          onClick={() => {
+            void createSession().then(() => focusComposer());
+          }}
         >
           <Plus size={14} />
         </button>
@@ -322,6 +349,7 @@ export function AiAgentSidebar() {
       )}
 
       <AiMessageFeed
+        sessionId={activeSession?.id ?? null}
         messages={messages}
         engines={engines}
         activeEngine={activeEngine}
@@ -360,6 +388,7 @@ export function AiAgentSidebar() {
       {popover === "session" && (
         <AiSessionPopover
           onClose={closePopover}
+          onFocusComposer={focusComposer}
           restoreFocusTo={sessionTriggerRef.current}
         />
       )}

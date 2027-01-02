@@ -1,12 +1,30 @@
-import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
-import { ArrowUp, BookOpen, Brain, FileText, Lock, Paperclip, Scissors, Square, Terminal, X } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  AlertTriangle,
+  ArrowUp,
+  BookOpen,
+  Brain,
+  ChevronDown,
+  FileText,
+  Folder,
+  Layers,
+  Lock,
+  Paperclip,
+  RefreshCw,
+  Scissors,
+  Square,
+  Tag,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
 import { draftKeyForSession, useAiAgentStore } from "../../store/useAiAgentStore";
 import { useText } from "../../store/i18n";
 import { AxSelect, type AxSelectOption } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
-import { formatEngineVersion } from "./aiDisplayFormat";
+import { formatEngineVersion, formatLibrarySectionLabel } from "./aiDisplayFormat";
 import { isZeroBasedPageAllowed } from "./aiPageRange";
-import { resolveQuickActions } from "./aiQuickActions";
+import { getComposerPlaceholder, resolveQuickActions } from "./aiQuickActions";
 import type { AiEngineInfo, AiPermissionPolicy } from "../../types/aiAgent";
 import "./AiComposer.css";
 
@@ -48,6 +66,7 @@ export function AiComposer({
   onOpenCustomEngine,
 }: AiComposerProps) {
   const t = useText();
+  const modelListId = useId();
   const enginesLoading = useAiAgentStore(s => s.enginesLoading);
   const liveContext = useAiAgentStore(s => s.liveContext);
   const attachContext = useAiAgentStore(s => s.attachContext);
@@ -56,8 +75,12 @@ export function AiComposer({
   const draftPrompt = useAiAgentStore(s => s.draftBySession[draftKey] ?? "");
   const setDraftPrompt = useAiAgentStore(s => s.setDraftPrompt);
   const clearPinnedSelection = useAiAgentStore(s => s.clearPinnedSelection);
+  const refreshEngines = useAiAgentStore(s => s.refreshEngines);
   const noop = useRef(() => {});
   const ime = useDialogImeGuard(noop.current);
+
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const modelComboRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -65,6 +88,28 @@ export function AiComposer({
     el.style.height = "auto";
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 36), 144)}px`;
   }, [draftPrompt, textareaRef]);
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && modelComboRef.current?.contains(target)) return;
+      setModelMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setModelMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [modelMenuOpen]);
 
   const pageAccess = isZeroBasedPageAllowed(
     policy,
@@ -113,12 +158,21 @@ export function AiComposer({
     ? engineId
     : (engines.find(e => e.status === "ready")?.id ?? engines[0]?.id ?? "");
   const activeEngine = engines.find(e => e.id === resolvedEngineId);
-  const canSend = !isRunning && draftPrompt.trim().length > 0;
+  const engineUnhealthy = Boolean(activeEngine && activeEngine.status !== "ready");
+  const defaultModels = activeEngine?.defaultModels ?? [];
+  const canSend = !isRunning && !engineUnhealthy && draftPrompt.trim().length > 0;
+  const placeholder = getComposerPlaceholder(liveContext, t);
 
   const submitCurrent = () => {
     if (!canSend) return;
     onSend(draftPrompt);
   };
+
+  const activeCardLabel = liveContext.activeCard
+    ? (liveContext.activeCard.frontTitle?.trim() || liveContext.activeCard.frontPrompt?.trim() || "")
+    : "";
+  const reviewDeckLabel = liveContext.reviewDeckName || (liveContext.workspace === "review" ? liveContext.studySetTitle : null);
+  const selectedLibraryItems = liveContext.selectedItems ?? [];
 
   return (
     <div
@@ -137,6 +191,67 @@ export function AiComposer({
           <Paperclip size={11} aria-hidden="true" />
           <span>{attachContext ? t("已关联上下文", "Context on") : t("未附带上下文", "Context off")}</span>
         </button>
+
+        {attachContext && liveContext.workspace === "library" && (
+          <span
+            className="ai-ctx-pill"
+            data-ai-library-section={liveContext.librarySection ?? "documents"}
+            title={formatLibrarySectionLabel(liveContext.librarySection, t)}
+          >
+            {liveContext.librarySection === "trash"
+              ? <Trash2 size={11} aria-hidden="true" />
+              : <Layers size={11} aria-hidden="true" />}
+            <span className="ai-ctx-ellipsis">
+              {t("文库", "Library")} · {formatLibrarySectionLabel(liveContext.librarySection, t)}
+            </span>
+          </span>
+        )}
+
+        {attachContext && liveContext.workspace === "library" && liveContext.folderName && (
+          <span className="ai-ctx-pill" data-ai-library-folder="true" title={liveContext.folderName}>
+            <Folder size={11} aria-hidden="true" />
+            <span className="ai-ctx-ellipsis">{liveContext.folderName}</span>
+          </span>
+        )}
+
+        {attachContext && liveContext.workspace === "library" && liveContext.activeTag && (
+          <span className="ai-ctx-pill" data-ai-library-tag="true" title={`#${liveContext.activeTag}`}>
+            <Tag size={11} aria-hidden="true" />
+            <span className="ai-ctx-ellipsis">#{liveContext.activeTag}</span>
+          </span>
+        )}
+
+        {attachContext && liveContext.workspace === "library" && selectedLibraryItems.length > 0 && (
+          <span
+            className="ai-ctx-pill"
+            data-ai-library-selection="true"
+            title={selectedLibraryItems.map(item => item.title).join(", ")}
+          >
+            <span className="ai-ctx-ellipsis">
+              {selectedLibraryItems.length === 1
+                ? selectedLibraryItems[0].title
+                : t(`已选 ${selectedLibraryItems.length} 项`, `${selectedLibraryItems.length} selected`)}
+            </span>
+          </span>
+        )}
+
+        {attachContext && liveContext.workspace === "review" && reviewDeckLabel && (
+          <span className="ai-ctx-pill" data-ai-review-deck="true" title={reviewDeckLabel}>
+            <BookOpen size={11} aria-hidden="true" />
+            <span className="ai-ctx-ellipsis">{reviewDeckLabel}</span>
+          </span>
+        )}
+
+        {attachContext && liveContext.workspace === "review" && liveContext.activeCard && (
+          <span className="ai-ctx-pill is-selection" data-ai-review-card="true" title={activeCardLabel}>
+            <Layers size={11} aria-hidden="true" />
+            <span className="ai-ctx-ellipsis">
+              {activeCardLabel
+                ? t(`卡片：${activeCardLabel}`, `Card: ${activeCardLabel}`)
+                : t("当前复习卡", "Active card")}
+            </span>
+          </span>
+        )}
 
         {attachContext && liveContext.documentTitle && (
           <span className="ai-ctx-pill" title={liveContext.documentTitle}>
@@ -158,7 +273,7 @@ export function AiComposer({
             title={t("该页处于权限屏蔽范围，不会将页面正文发送给 AI", "This page is restricted by policy and will not be sent to AI")}
           >
             <Lock size={11} aria-hidden="true" />
-            <span>
+            <span className="ai-ctx-ellipsis">
               {pageAccess.reason === "read_disabled"
                 ? t("已禁止读取 · 不发送正文", "Read disabled · withheld")
                 : pageAccess.reason === "other_document"
@@ -193,7 +308,7 @@ export function AiComposer({
           </span>
         )}
 
-        {attachContext && liveContext.studySetTitle && (
+        {attachContext && liveContext.workspace !== "review" && liveContext.studySetTitle && (
           <span className="ai-ctx-pill" title={liveContext.studySetTitle}>
             <BookOpen size={11} aria-hidden="true" />
             <span className="ai-ctx-ellipsis">{liveContext.studySetTitle}</span>
@@ -215,6 +330,34 @@ export function AiComposer({
         )}
       </div>
 
+      {engineUnhealthy && activeEngine && (
+        <div className="ai-engine-inline-warn" role="status" data-ai-engine-unhealthy={activeEngine.status}>
+          <AlertTriangle size={13} aria-hidden="true" />
+          <div className="ai-engine-inline-text">
+            <strong>
+              {activeEngine.status === "missing"
+                ? t(`${activeEngine.name} 未安装`, `${activeEngine.name} is not installed`)
+                : t(`${activeEngine.name} 状态异常`, `${activeEngine.name} is unhealthy`)}
+            </strong>
+            <span>
+              {activeEngine.healthError || (activeEngine.status === "missing"
+                ? t("未在 PATH 中找到可执行文件，请安装或切换其他可用 CLI。", "Executable not found in PATH. Install it or switch to another CLI.")
+                : t("CLI 健康检查失败，请排查后重新检测。", "CLI health check failed. Re-scan after fixing."))}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="ai-engine-rescan-btn"
+            data-control-id="ai.rescan_clis"
+            disabled={enginesLoading}
+            onClick={() => void refreshEngines(true)}
+          >
+            <RefreshCw size={11} className={enginesLoading ? "ax-spin" : undefined} aria-hidden="true" />
+            <span>{t("重新检测本机 CLI", "Re-scan CLIs")}</span>
+          </button>
+        </div>
+      )}
+
       {quickActions.length > 0 && (
         <div className="ai-quick-row" role="toolbar" aria-label={t("快捷指令", "Quick actions")}>
           {quickActions.map(action => (
@@ -223,8 +366,14 @@ export function AiComposer({
               type="button"
               data-ai-quick-action={action.id}
               className="ai-quick-chip"
-              disabled={!action.enabled || isRunning}
-              title={action.enabled ? t(action.promptZh, action.promptEn) : t(action.disabledReasonZh ?? "", action.disabledReasonEn ?? "")}
+              disabled={!action.enabled || isRunning || engineUnhealthy}
+              title={
+                engineUnhealthy
+                  ? t("当前引擎不可用，请切换或重新检测 CLI", "Selected engine is unavailable")
+                  : action.enabled
+                    ? t(action.promptZh, action.promptEn)
+                    : t(action.disabledReasonZh ?? "", action.disabledReasonEn ?? "")
+              }
               onClick={() => onSend(t(action.promptZh, action.promptEn), action.id)}
             >
               {t(action.labelZh, action.labelEn)}
@@ -240,7 +389,7 @@ export function AiComposer({
           data-control-id="ai.composer_input"
           rows={1}
           aria-label={t("向 AI 助手提问或下达操作指令", "Ask AI assistant or issue an action")}
-          placeholder={t("向 AI 提问，或输入指令（如：把本章导成脑图）…", "Ask AI or give a command (e.g. turn this chapter into a mind map)…")}
+          placeholder={placeholder}
           value={draftPrompt}
           onChange={e => setDraftPrompt(e.target.value, sessionId)}
           onKeyDown={e => {
@@ -267,6 +416,7 @@ export function AiComposer({
                   onOpenCustomEngine();
                   return;
                 }
+                setModelMenuOpen(false);
                 onSelectEngine(next);
               }}
             />
@@ -280,15 +430,70 @@ export function AiComposer({
             >
               <Terminal size={12} aria-hidden="true" />
             </button>
-            <input
-              type="text"
-              className="ai-model-input"
-              data-control-id="ai.model_input"
-              aria-label={t("指定模型（可选）", "Model override (optional)")}
-              placeholder={activeEngine?.defaultModels[0] ? t(`模型 (${activeEngine.defaultModels[0]})`, `Model (${activeEngine.defaultModels[0]})`) : t("默认模型", "Default model")}
-              value={model ?? ""}
-              onChange={e => onChangeModel(e.target.value.trim() ? e.target.value : null)}
-            />
+            <div ref={modelComboRef} className="ai-model-combo">
+              <input
+                type="text"
+                list={defaultModels.length > 0 ? modelListId : undefined}
+                className="ai-model-input"
+                data-control-id="ai.model_input"
+                aria-label={t("指定模型（可选）", "Model override (optional)")}
+                placeholder={defaultModels[0] ? t(`模型 (${defaultModels[0]})`, `Model (${defaultModels[0]})`) : t("默认模型", "Default model")}
+                value={model ?? ""}
+                onChange={e => onChangeModel(e.target.value.trim() ? e.target.value : null)}
+              />
+              {defaultModels.length > 0 && (
+                <>
+                  <datalist id={modelListId}>
+                    {defaultModels.map(preset => (
+                      <option key={preset} value={preset} />
+                    ))}
+                  </datalist>
+                  <button
+                    type="button"
+                    className="ai-model-picker-btn"
+                    data-control-id="ai.model_presets"
+                    aria-haspopup="listbox"
+                    aria-expanded={modelMenuOpen}
+                    aria-label={t("选择推荐模型", "Choose preset model")}
+                    title={t("选择推荐模型", "Choose preset model")}
+                    onClick={() => setModelMenuOpen(v => !v)}
+                  >
+                    <ChevronDown size={11} aria-hidden="true" />
+                  </button>
+                  {modelMenuOpen && (
+                    <div className="ai-model-menu" role="listbox" aria-label={t("推荐模型列表", "Preset models")}>
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={!model}
+                        className={`ai-model-menu-item${!model ? " is-selected" : ""}`}
+                        onClick={() => {
+                          onChangeModel(null);
+                          setModelMenuOpen(false);
+                        }}
+                      >
+                        {t("默认模型", "Default model")}
+                      </button>
+                      {defaultModels.map(preset => (
+                        <button
+                          key={preset}
+                          type="button"
+                          role="option"
+                          aria-selected={model === preset}
+                          className={`ai-model-menu-item${model === preset ? " is-selected" : ""}`}
+                          onClick={() => {
+                            onChangeModel(preset);
+                            setModelMenuOpen(false);
+                          }}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
 
           {isRunning ? (
@@ -309,7 +514,7 @@ export function AiComposer({
               data-control-id="ai.send_message"
               disabled={!canSend}
               aria-label={t("发送 (Enter)", "Send (Enter)")}
-              title={t("发送 (Enter)", "Send (Enter)")}
+              title={engineUnhealthy ? t("当前引擎不可用", "Selected engine unavailable") : t("发送 (Enter)", "Send (Enter)")}
               onClick={submitCurrent}
             >
               <ArrowUp size={14} strokeWidth={2.3} />

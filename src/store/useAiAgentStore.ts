@@ -23,6 +23,7 @@ import {
   mergeFetchedWithStreaming,
   persistAiPreference as persistPreference,
   readAiPreference as readStoredPreference,
+  reduceAiStreamBatch,
   reduceAiStreamEvent,
 } from "./aiAgentStreamReducer";
 
@@ -46,6 +47,7 @@ interface AiAgentStore {
   initialized: boolean;
   loading: boolean;
   engines: AiEngineInfo[];
+  customProfilesById: Record<string, AiCustomEngineProfile>;
   enginesLoading: boolean;
   testingEngineId: string | null;
   sessions: AiSession[];
@@ -100,6 +102,7 @@ interface AiAgentStore {
   ) => Promise<void>;
   cancelRun: (sessionId?: string) => Promise<void>;
   applyStreamEvent: (event: AiStreamEvent) => void;
+  applyStreamBatch: (events: AiStreamEvent[]) => void;
   openWithPrompt: (prompt?: string) => void;
 }
 
@@ -152,6 +155,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
   initialized: false,
   loading: false,
   engines: [],
+  customProfilesById: {},
   enginesLoading: false,
   testingEngineId: null,
   sessions: [],
@@ -315,7 +319,10 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
   saveCustomEngine: async profile => {
     set({ error: null });
     const engines = await aiAgentApi.saveCustomEngine(profile);
-    set({ engines });
+    set(state => ({
+      engines,
+      customProfilesById: { ...state.customProfilesById, [profile.id]: profile },
+    }));
     return engines;
   },
 
@@ -325,7 +332,11 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       const engines = await aiAgentApi.deleteCustomEngine(id);
       const fallbackId = engines.find(e => e.status === "ready")?.id ?? engines[0]?.id;
       const active = get().sessions.find(s => s.id === get().activeSessionId);
-      set({ engines });
+      set(state => {
+        const nextProfiles = { ...state.customProfilesById };
+        delete nextProfiles[id];
+        return { engines, customProfilesById: nextProfiles };
+      });
       if (active && active.engineId === id && fallbackId) {
         await get().updateActiveEngine(fallbackId, null);
       }
@@ -373,7 +384,9 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     try {
       const { liveContext, engines, sessions, activeSessionId } = get();
       const active = sessions.find(s => s.id === activeSessionId);
-      const scopeKind = input.scopeKind ?? (liveContext.workspace === "study" && liveContext.studySetId ? "study" : liveContext.documentId ? "document" : "global");
+      const isStudyScope = (liveContext.workspace === "study" || liveContext.workspace === "review")
+        && Boolean(liveContext.studySetId);
+      const scopeKind = input.scopeKind ?? (isStudyScope ? "study" : liveContext.documentId ? "document" : "global");
       const scopeId = input.scopeId !== undefined ? input.scopeId : scopeKind === "study" ? liveContext.studySetId ?? null : scopeKind === "document" ? liveContext.documentId ?? null : null;
       const engineId = input.engineId ?? active?.engineId ?? readStoredPreference("ai.default-engine") ?? engines.find(e => e.status === "ready")?.id ?? "claude";
       const created = await aiAgentApi.createSession({
@@ -695,6 +708,11 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
 
   applyStreamEvent: event => {
     set(state => reduceAiStreamEvent(state, event) ?? state);
+  },
+
+  applyStreamBatch: events => {
+    if (events.length === 0) return;
+    set(state => reduceAiStreamBatch(state, events) ?? state);
   },
 
   openWithPrompt: prompt => {

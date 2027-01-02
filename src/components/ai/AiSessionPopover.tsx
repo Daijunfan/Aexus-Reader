@@ -5,16 +5,20 @@ import { useAiAgentStore } from "../../store/useAiAgentStore";
 import { useText } from "../../store/i18n";
 import { hasOpenFloatingOverlay, isInsideFloatingOverlay } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
+import { formatSessionTimestamp } from "./aiDisplayFormat";
 import type { AiSession } from "../../types/aiAgent";
 
 interface AiSessionPopoverProps {
   onClose: () => void;
+  onFocusComposer?: () => void;
   restoreFocusTo?: HTMLElement | null;
 }
 
-export function AiSessionPopover({ onClose, restoreFocusTo }: AiSessionPopoverProps) {
+export function AiSessionPopover({ onClose, onFocusComposer, restoreFocusTo }: AiSessionPopoverProps) {
   const t = useText();
   const sessions = useAiAgentStore(s => s.sessions);
+  const engines = useAiAgentStore(s => s.engines);
+  const messagesBySession = useAiAgentStore(s => s.messagesBySession);
   const activeSessionId = useAiAgentStore(s => s.activeSessionId);
   const runningSessionIds = useAiAgentStore(s => s.runningSessionIds);
   const liveContext = useAiAgentStore(s => s.liveContext);
@@ -69,6 +73,11 @@ export function AiSessionPopover({ onClose, restoreFocusTo }: AiSessionPopoverPr
     };
   }, []);
 
+  const engineNameById = useMemo(
+    () => new Map(engines.map(e => [e.id, e.name] as const)),
+    [engines],
+  );
+
   const { contextSessions, otherSessions } = useMemo(() => {
     const docId = liveContext.documentId;
     const studyId = liveContext.studySetId;
@@ -104,10 +113,30 @@ export function AiSessionPopover({ onClose, restoreFocusTo }: AiSessionPopoverPr
     await deleteSession(session.id);
   };
 
+  const handleSelectSession = (sessionId: string) => {
+    void selectSession(sessionId).then(() => {
+      onFocusComposer?.();
+    });
+  };
+
+  const handleCreateSession = () => {
+    void createSession().then(() => {
+      onFocusComposer?.();
+    });
+  };
+
   const renderRow = (session: AiSession) => {
     const isActive = session.id === activeSessionId;
     const isRunning = Boolean(runningSessionIds[session.id]);
     const isEditing = editingId === session.id;
+    const engineLabel = engineNameById.get(session.engineId) ?? session.engineId;
+    const timestamp = formatSessionTimestamp(session.updatedAt || session.createdAt, t);
+    const loadedMessages = messagesBySession[session.id];
+    const metaItems = [
+      engineLabel,
+      ...(timestamp ? [timestamp] : []),
+      ...(loadedMessages !== undefined ? [t(`${loadedMessages.length} 条消息`, `${loadedMessages.length} msgs`)] : []),
+    ];
 
     if (isEditing) {
       return (
@@ -157,10 +186,13 @@ export function AiSessionPopover({ onClose, restoreFocusTo }: AiSessionPopoverPr
           type="button"
           className="ai-session-select-btn"
           aria-current={isActive ? "true" : undefined}
-          onClick={() => void selectSession(session.id)}
+          onClick={() => handleSelectSession(session.id)}
         >
           <MessageSquare size={13} className="ai-session-icon" aria-hidden="true" />
-          <span className="ai-session-title">{session.title}</span>
+          <span className="ai-session-text">
+            <span className="ai-session-title">{session.title}</span>
+            <span className="ai-session-meta">{metaItems.join(" · ")}</span>
+          </span>
           {isRunning && <span className="ai-session-running-dot" aria-label={t("运行中", "Running")} />}
         </button>
         <div className="ai-session-row-actions">
@@ -205,7 +237,7 @@ export function AiSessionPopover({ onClose, restoreFocusTo }: AiSessionPopoverPr
         <button
           type="button"
           className="ai-popover-new-btn"
-          onClick={() => void createSession()}
+          onClick={handleCreateSession}
         >
           <Plus size={13} />
           <span>{t("新对话", "New chat")}</span>

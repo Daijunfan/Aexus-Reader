@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Shield, ShieldAlert, ShieldCheck, Lock } from "lucide-react";
+import { FileText, Lock, Shield, ShieldAlert, ShieldCheck } from "lucide-react";
 import { aiAgentApi } from "../../api/aiAgent";
 import { useAiAgentStore } from "../../store/useAiAgentStore";
+import { useAexusStore } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
 import {
   createPolicyForPreset,
@@ -35,7 +36,13 @@ const CAPABILITY_ITEMS: ReadonlyArray<{
   { key: "excerpt", zh: "摘录与标注", en: "Excerpts & notes", descZh: "创建/修改摘录、高亮批注与笔记", descEn: "Create/edit excerpts, annotations, notes" },
   { key: "outline", zh: "目录大纲", en: "Table of contents", descZh: "生成、优化或替换文档分级目录", descEn: "Generate or replace hierarchical TOC" },
   { key: "mindmap", zh: "思维导图", en: "Mind map", descZh: "创建节点、导入树结构与整理分支", descEn: "Create nodes, import trees, organize branches" },
-  { key: "studyset", zh: "学习集与复习卡", en: "Study sets & review", descZh: "新建/关联学习集并生成 FSRS 复习卡", descEn: "Manage study sets and generate flashcards" },
+  {
+    key: "studyset",
+    zh: "文库与学习集管理",
+    en: "Library, study sets & review",
+    descZh: "整理文件夹、文档标签与回收站，管理学习集并生成复习卡",
+    descEn: "Organize folders, tags & trash, manage study sets and flashcards",
+  },
 ];
 
 export function AiPermissionPopover({
@@ -46,6 +53,7 @@ export function AiPermissionPopover({
 }: AiPermissionPopoverProps) {
   const t = useText();
   const liveContext = useAiAgentStore(s => s.liveContext);
+  const documents = useAexusStore(s => s.documents);
   const panelRef = useRef<HTMLDivElement>(null);
   const rangeFocusedRef = useRef(false);
   const rangeCommitTimer = useRef<number | undefined>(undefined);
@@ -123,8 +131,18 @@ export function AiPermissionPopover({
     };
   }, []);
 
+  const hasActiveDocument = Boolean(liveContext.documentId);
   const currentOneBasedPage = (liveContext.pageIndex ?? 0) + 1;
   const totalPages = liveContext.pageCount ?? null;
+  const boundDocId = policy.pageScope.documentId ?? null;
+  const boundDoc = boundDocId ? documents.find(d => d.id === boundDocId) : undefined;
+  const boundDocTitle = boundDoc?.title || (boundDocId ? boundDocId.slice(0, 12) : null);
+  const scopeBoundToOtherDoc = Boolean(
+    policy.pageScope.mode !== "all"
+    && boundDocId
+    && liveContext.documentId
+    && boundDocId !== liveContext.documentId,
+  );
 
   const commitPolicy = (next: AiPermissionPolicy) => {
     onChange({ ...next, preset: next.preset === "custom" ? inferPolicyPreset(next) : next.preset });
@@ -151,6 +169,18 @@ export function AiPermissionPopover({
       },
     };
     commitPolicy({ ...next, preset: inferPolicyPreset(next) });
+  };
+
+  const handleRebindToCurrentDocument = () => {
+    if (!liveContext.documentId) return;
+    const next: AiPermissionPolicy = {
+      ...policy,
+      pageScope: {
+        ...policy.pageScope,
+        documentId: liveContext.documentId,
+      },
+    };
+    onChange({ ...next, preset: inferPolicyPreset(next) });
   };
 
   const commitRange = (text: string) => {
@@ -209,7 +239,7 @@ export function AiPermissionPopover({
           <strong>{t("权限策略", "Permission policy")}</strong>
         </span>
         <span className="ai-perm-scope-tag">
-          {policy.preset === "full" ? t("默认全开", "Full default") : t("受控沙箱", "Restricted")}
+          {policy.preset === "full" ? t("默认全开", "Full default") : t("受控范围", "Restricted")}
         </span>
       </div>
 
@@ -229,7 +259,7 @@ export function AiPermissionPopover({
       </div>
 
       <div className="ai-perm-section">
-        <label className="ai-perm-label">{t("页码访问范围 (1-based)", "Page visibility scope")}</label>
+        <label className="ai-perm-label">{t("页码访问范围", "Page visibility scope")}</label>
         <AxSegmented<AiPageScopeMode>
           aria-label={t("页码访问模式", "Page scope mode")}
           value={policy.pageScope.mode}
@@ -243,6 +273,25 @@ export function AiPermissionPopover({
 
         {policy.pageScope.mode !== "all" && (
           <div className="ai-perm-range-box">
+            {boundDocTitle && (
+              <div className={`ai-perm-doc-bind${scopeBoundToOtherDoc ? " is-mismatch" : ""}`}>
+                <FileText size={12} aria-hidden="true" />
+                <span className="ai-perm-doc-name" title={boundDocTitle}>
+                  {t(`已绑定文档：${boundDocTitle}`, `Bound to: ${boundDocTitle}`)}
+                </span>
+                {scopeBoundToOtherDoc && (
+                  <button
+                    type="button"
+                    className="ai-perm-rebind-btn"
+                    data-ai-rebind-doc="true"
+                    onClick={handleRebindToCurrentDocument}
+                  >
+                    {t("切换为当前文档", "Use current doc")}
+                  </button>
+                )}
+              </div>
+            )}
+
             <input
               type="text"
               className={`ai-perm-range-input${validation.valid ? "" : " is-invalid"}`}
@@ -264,23 +313,30 @@ export function AiPermissionPopover({
               onChange={e => applyRangeText(e.target.value, false)}
             />
             <div className="ai-perm-quick-chips">
+              {hasActiveDocument && (
+                <>
+                  <button
+                    type="button"
+                    className="ai-perm-chip"
+                    data-ai-page-chip="current"
+                    onClick={() => applyRangeText(formatQuickPageRange("current", currentOneBasedPage, totalPages), true)}
+                  >
+                    {t(`仅当前页 (P.${currentOneBasedPage})`, `Current (P.${currentOneBasedPage})`)}
+                  </button>
+                  <button
+                    type="button"
+                    className="ai-perm-chip"
+                    data-ai-page-chip="around5"
+                    onClick={() => applyRangeText(formatQuickPageRange("around5", currentOneBasedPage, totalPages), true)}
+                  >
+                    {t("当前页 ±5", "Current ±5")}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="ai-perm-chip"
-                onClick={() => applyRangeText(formatQuickPageRange("current", currentOneBasedPage, totalPages), true)}
-              >
-                {t(`仅当前页 (P.${currentOneBasedPage})`, `Current (P.${currentOneBasedPage})`)}
-              </button>
-              <button
-                type="button"
-                className="ai-perm-chip"
-                onClick={() => applyRangeText(formatQuickPageRange("around5", currentOneBasedPage, totalPages), true)}
-              >
-                {t("当前页 ±5", "Current ±5")}
-              </button>
-              <button
-                type="button"
-                className="ai-perm-chip"
+                data-ai-page-chip="first20"
                 onClick={() => applyRangeText(formatQuickPageRange("first20", currentOneBasedPage, totalPages), true)}
               >
                 {t("前 20 页", "First 20")}
@@ -302,7 +358,7 @@ export function AiPermissionPopover({
                         `已屏蔽 ${validation.pageCount}${totalPages ? ` / ${totalPages}` : ""} 页 (${validation.normalized})`,
                         `Blocking ${validation.pageCount}${totalPages ? ` / ${totalPages}` : ""} pages (${validation.normalized})`,
                       )
-                  : t("请输入要限制的页码区间（从 1 开始）", "Enter 1-based page ranges")}
+                  : t("请输入要限制的页码区间（例如 1-20, 25）", "Enter page ranges (e.g. 1-20, 25)")}
             </div>
           </div>
         )}
@@ -340,8 +396,8 @@ export function AiPermissionPopover({
         <Lock size={12} aria-hidden="true" />
         <span>
           {t(
-            "由 Rust 宿主机代理在 CLI 边界强制执行；屏蔽页不会发送正文，且本地检索结果会自动过滤。",
-            "Deterministically enforced at the Rust broker boundary; blocked pages are withheld from context and filtered from search.",
+            "权限规则由本机实时生效：受限页面的正文不会发送给 AI，检索结果也会自动隐藏屏蔽页面。",
+            "Permissions are enforced locally in real time: restricted pages are never sent to AI and are hidden from search results.",
           )}
         </span>
       </div>
