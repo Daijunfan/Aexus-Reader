@@ -20,11 +20,11 @@
 }
 .al-dialog *, .al-dialog *::before, .al-dialog *::after { box-sizing: border-box; }
 .al-dialog::backdrop { background: var(--modal-scrim); }
-.al-dialog :is(button, input) { font: inherit; color: inherit; }
+:where(.al-dialog :is(button, input)) { font: inherit; color: inherit; }
 :where(.al-dialog button) { border: 0; background: transparent; cursor: pointer; border-radius: 6px; }
-.al-dialog button:not(:disabled, .al-active, .al-primary, .ax-segmented-btn, .ax-select-trigger, .ax-select-option, [aria-pressed="true"]):hover { background-color: var(--hover-fill); }
+:where(.al-dialog button:not(:disabled, .al-active, .al-primary, .ax-segmented-btn, .ax-select-trigger, .ax-select-option, [aria-pressed="true"]):hover) { background-color: var(--hover-fill); }
 .al-dialog button:focus-visible, .al-dialog input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.al-dialog button:disabled { opacity: .45; cursor: default; }
+:where(.al-dialog button:disabled) { opacity: .45; cursor: default; }
 
 .al-dialog .al-primary {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;

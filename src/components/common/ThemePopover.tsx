@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { BookText, Check, Globe, HardDrive, Settings, X } from "lucide-react";
 import { useAexusStore, useAexusFields } from "../../store/useAexusStore";
+import { isMacPlatform } from "../../store/desktopCommands";
 import { useText } from "../../store/i18n";
 import { THEME_OPTIONS } from "../../types/aexus";
 import { CommonDialog } from "./CommonDialog";
@@ -109,7 +110,7 @@ function LibrarySettings({ onClose, anchor = "left", libraryOptions }: Props) {
         <button type="button" className="ax-library-setting-row" disabled={installing} onClick={() => { if (installing) return; dismiss(); setShowShortcuts(true); }}>
           <BookText size={15} strokeWidth={1.55} />
           <span>{t("快捷键列表", "Keyboard shortcuts")}</span>
-          <kbd>{platform === "macos" || platform === "darwin" ? "⌘/" : "Ctrl+/"}</kbd>
+          <kbd>{isMacPlatform(platform) ? "⌘/" : "Ctrl+/"}</kbd>
         </button>
 
         {libraryOptions && <button type="button" className="ax-library-setting-row" disabled={installing} onClick={() => { if (!installing) libraryOptions.onOpenBackup(); }}>

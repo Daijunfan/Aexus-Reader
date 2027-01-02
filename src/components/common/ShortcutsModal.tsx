@@ -1,6 +1,7 @@
 import { Fragment, useRef, useState } from "react";
 import { ReaderGlyph } from "./ReaderGlyph";
 import { useAexusStore, useAexusFields } from "../../store/useAexusStore";
+import { isMacPlatform } from "../../store/desktopCommands";
 import { useText } from "../../store/i18n";
 import { CommonDialog } from "./CommonDialog";
 import { isImeKeyEvent } from "./useDialogImeGuard";
@@ -18,7 +19,7 @@ function ShortcutPanel() {
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<string | null>(null);
-  const mac = platform === "macos" || platform === "darwin";
+  const mac = isMacPlatform(platform);
   const close = () => setShowShortcuts(false);
   const keyLabel = (keys: string) => shortcutKeyLabel(keys, mac);
   const needle = query.trim().toLocaleLowerCase();
@@ -36,7 +37,6 @@ function ShortcutPanel() {
   return <CommonDialog variant="shortcuts" title={t("快捷键指南", "Keyboard shortcuts")} onDismiss={close}
     onKeyDown={event => {
       if (event.defaultPrevented || isImeKeyEvent(event)) return;
-      if (event.key === "Escape") { event.preventDefault(); close(); return; }
       const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       const key = event.key.toLowerCase();
       if (!modifier || event.altKey || !(!event.shiftKey && (key === "/" || key === "k") || event.shiftKey && key === "f")) return;

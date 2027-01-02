@@ -97,7 +97,13 @@ function LibraryForm({ request, close, completed }: {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const titles: Record<typeof request.type,string> = {newTag: request.type === "newTag" && request.parentName ? t("新建子分类","New subcategory") : t("新建分类","New category"), info:t("详细信息","Details"), trash:t("移到回收站？","Move to trash?"), purge:t("永久删除？","Delete permanently?")};
+  const isFolderDelete = request.type === "purge" && request.entries.length > 0 && request.entries.every(e => e.kind === "folder");
+  const titles: Record<typeof request.type,string> = {
+    newTag: request.type === "newTag" && request.parentName ? t("新建子标签","New subtag") : t("新建标签","New tag"),
+    info: t("详细信息","Details"),
+    trash: t("移到回收站？","Move to trash?"),
+    purge: isFolderDelete ? t("删除文件夹？","Delete folder?") : t("永久删除？","Delete permanently?"),
+  };
   const title = titles[request.type];
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -139,7 +145,7 @@ function LibraryForm({ request, close, completed }: {
   }
   const needsName = request.type === "newTag";
   return <LibraryDialog title={title} close={close} locked={busy}><form data-control-id={request.type === "newTag" ? "library.category.create" : undefined} data-library-sheet={JSON.stringify(request)} onSubmit={submit}>
-    {request.type === "newTag" && <p>{request.parentName ? t("所属分类","Parent category")+" · "+request.parentName : t("分类根目录","Category root")}</p>}
+    {request.type === "newTag" && <p>{request.parentName ? t("所属标签","Parent tag")+" · "+request.parentName : t("标签根目录","Tag root")}</p>}
     {needsName && <label>{t("名称","Name")}<input data-control-id="library.category.create.name" autoFocus required value={name} onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }}/></label>}
     {request.type==="purge" && <p>{request.entries.every(e=>e.kind==="folder")
       ? t("其中的文档、学习集和子文件夹将移至上一级。","Documents, study sets and subfolders will move to the parent folder.")
@@ -152,6 +158,6 @@ function LibraryForm({ request, close, completed }: {
     </div>}
     {error && <p role="alert" className="al-error">{error}</p>}
     <footer><button type="button" onClick={close} disabled={busy}>{request.type === "info" ? t("完成","Done") : t("取消","Cancel")}</button>
-    {request.type !== "info" && <button className={request.type === "purge" ? "al-danger-btn" : "al-primary"} disabled={busy || (needsName && !name.trim())}>{request.type === "purge" ? (busy ? t("正在删除…","Deleting…") : t("永久删除","Delete permanently")) : (busy ? t("正在保存…","Saving…") : t("确认","Confirm"))}</button>}</footer>
+    {request.type !== "info" && <button className={request.type === "purge" ? "al-danger-btn" : "al-primary"} disabled={busy || (needsName && !name.trim())}>{request.type === "purge" ? (busy ? t("正在删除…","Deleting…") : isFolderDelete ? t("删除文件夹","Delete folder") : t("永久删除","Delete permanently")) : (busy ? t("正在保存…","Saving…") : t("确认","Confirm"))}</button>}</footer>
   </form></LibraryDialog>;
 }

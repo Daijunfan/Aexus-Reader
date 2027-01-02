@@ -28,7 +28,7 @@
   background:var(--selection-fill); color:var(--primary-text); font-weight:600;
   border-color:color-mix(in srgb,var(--accent) 42%,transparent); background-clip:padding-box;
 }
-.al-library .av-columns aside button[aria-pressed="true"] svg { color:var(--accent); }
+.al-library .av-columns aside button[aria-pressed="true"] svg { color:var(--accent-text); }
 .av-columns aside button[aria-pressed="true"] span { color:var(--primary-text); }
 .av-columns aside button small { display:block; font-variant-numeric:tabular-nums; }
 .av-columns article {
@@ -42,7 +42,7 @@
 .av-preview-head { display:flex; flex-direction:column; align-items:flex-start; gap:8px; }
 .av-badge {
   display:inline-flex; align-items:center; height:22px; padding:0 8px; border-radius:999px;
-  font-size:11px; font-weight:600; color:var(--accent); background:var(--selection-fill);
+  font-size:11px; font-weight:600; color:var(--accent-text); background:var(--selection-fill);
   border:1px solid color-mix(in srgb,var(--accent) 30%,transparent); background-clip:padding-box;
 }
 .av-columns article h2 { font-size:16px; margin:0; overflow-wrap:anywhere; color:var(--primary-text); }

@@ -180,14 +180,14 @@
 
 .ax-date-menu button.ax-date-day[data-today="true"]:not([data-selected="true"]) {
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
 .ax-date-menu button.ax-date-day[data-selected="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
+  background: var(--primary-btn-bg);
+  border-color: var(--primary-btn-bg);
+  color: var(--primary-btn-fg);
   font-weight: 600;
 }
 
@@ -214,7 +214,7 @@
   border-radius: 5px;
   background: transparent;
   box-shadow: none;
-  color: var(--accent);
+  color: var(--accent-text);
   font: inherit;
   font-size: 11.5px;
   font-weight: 500;

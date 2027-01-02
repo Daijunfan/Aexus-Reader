@@ -5,6 +5,7 @@ import { LibraryGlyph } from "../library/LibraryGlyph";
 import { ReaderGlyph, type ReaderGlyphKind } from "./ReaderGlyph";
 import { api } from "../../api/tauri";
 import { useAexusFields, useAexusStore } from "../../store/useAexusStore";
+import { isMacPlatform } from "../../store/desktopCommands";
 import { finishPresentation } from "../../store/presentationAck";
 import type { PresentationRequest } from "../../types/presentation";
 import { HIGHLIGHT_PALETTE } from "../../types/aexus";
@@ -238,7 +239,7 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
   }, [loading, failed, onActivate, context]);
   function navigate(event: KeyboardEvent<HTMLDialogElement>) {
     if (event.defaultPrevented || composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    const mod = platform === "macos" ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    const mod = isMacPlatform(platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     const key = event.key.toLowerCase();
     if (mod && !event.altKey && (!event.shiftKey && (key === "/" || key === "k") || event.shiftKey && key === "f")) {
       event.preventDefault();
@@ -271,10 +272,12 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
   }
   const kindLabel = (value: Kind) => t(kinds[value][0], kinds[value][1]);
   const documentFormats = useMemo(() => new Map(documents.map(document => [document.id, document.format])), [documents]);
-  const pageLabel = (hit: Item) => {
+  const pageLabel = (hit: Item, dedupeTitle = false) => {
     const page = hit.target.type === "documentTag" ? 0 : hit.pageIndex;
     if (!hit.documentID || page === null) return "";
-    return documentFormats.get(hit.documentID) === "epub" ? t("第" + (page + 1) + "章", "Ch." + (page + 1)) : "P." + (page + 1);
+    const label = documentFormats.get(hit.documentID) === "epub" ? t("第" + (page + 1) + "章", "Ch." + (page + 1)) : "P." + (page + 1);
+    if (dedupeTitle && hit.title.trimEnd().endsWith(label)) return "";
+    return label;
   };
   const summary = loading ? t("正在搜索…", "Searching…") : failed ? t("搜索未完成", "Search incomplete") :
     (truncated ? t("前 ", "First ") : "") + found.length + t(" 项", " results");
@@ -350,13 +353,13 @@ function SearchPanel({ onActivate }: { onActivate: (hit: Item, context: OmniCont
       </div>
     </section> : <div className="ax-results" role="list" aria-label={t("搜索结果", "Search results")}>
       {found.map((hit, indexInList) => <SearchResult key={hit.id} hit={hit} index={indexInList} selected={index === indexInList} label={kindLabel(hit.kind)}
-        page={pageLabel(hit)} query={term} selection={selection} select={setSelected} open={open}/>)}
+        page={pageLabel(hit, true)} query={term} selection={selection} select={setSelected} open={open}/>)}
       {!found.length && <div className="ax-empty"><ReaderGlyph kind="search" size={20}/><p>{emptyMessage}</p></div>}
     </div>}
     <footer className="ax-foot" data-search-query={term} data-search-query-mode={names ? "names" : present?.queryMode} data-search-busy={loading} data-search-error={failed} data-search-count={found.length}>
-      <span>↑↓ {t("选择", "Select")}</span><span>↵ {t("打开", "Open")}</span>{!names && <span>{platform === "macos" ? "⌃⇥" : "Ctrl+Tab"} {t("分类", "Category")}</span>}
+      <span>↑↓ {t("选择", "Select")}</span><span>↵ {t("打开", "Open")}</span>{!names && <span>{isMacPlatform(platform) ? "⌃⇥" : "Ctrl+Tab"} {t("分类", "Category")}</span>}
       <button className="ax-preview-toggle" disabled={!current || loading} aria-pressed={preview} onClick={togglePreview}
-        title={(platform === "macos" ? "⌘" : "Ctrl+") + "↵"}><ReaderGlyph kind="singleDocument" size={13}/>{preview ? t("搜索结果", "Results") : t("预览", "Preview")}</button>
+        title={(isMacPlatform(platform) ? "⌘" : "Ctrl+") + "↵"}><ReaderGlyph kind="singleDocument" size={13}/>{preview ? t("搜索结果", "Results") : t("预览", "Preview")}</button>
     </footer>
   </CommonDialog>;
 }

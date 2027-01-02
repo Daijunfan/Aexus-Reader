@@ -29,7 +29,7 @@ export interface AxSelectProps {
 
 const VIEWPORT_PAD = 8;
 
-const FLOATING_OVERLAY_SELECTOR = '.ax-select-menu,[role="listbox"],.ax-ctx-menu,[role="menu"],dialog[open],[role="alertdialog"],.ax-confirm-scrim,.ax-date-menu';
+const FLOATING_OVERLAY_SELECTOR = '.ax-select-menu,[role="listbox"],.ax-ctx-menu,[role="menu"],dialog[open]:not([aria-modal="false"]),[role="alertdialog"],.ax-confirm-scrim,.ax-date-menu';
 
 export function isInsideFloatingOverlay(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(FLOATING_OVERLAY_SELECTOR));
@@ -42,8 +42,15 @@ export function hasOpenFloatingOverlay(): boolean {
 }
 
 export function topLayerPortalHost(): HTMLElement {
-  const openDialogs = document.querySelectorAll<HTMLElement>("dialog[open]");
-  return openDialogs.length ? openDialogs[openDialogs.length - 1] : document.body;
+  try {
+    const modalDialogs = document.querySelectorAll<HTMLElement>("dialog[open]:modal");
+    if (modalDialogs.length) return modalDialogs[modalDialogs.length - 1];
+  } catch {
+    const modalDialogs = Array.from(document.querySelectorAll<HTMLElement>("dialog[open]"))
+      .filter(dialog => dialog.getAttribute("aria-modal") !== "false");
+    if (modalDialogs.length) return modalDialogs[modalDialogs.length - 1];
+  }
+  return document.body;
 }
 
 export function AxSelect({

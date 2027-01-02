@@ -13,7 +13,8 @@ import { AxSelect } from "../common/AxSelect";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import { LibraryGlyph } from "./LibraryGlyph";
 import type { BackupManifest, BackupScheduleConfig } from "../../types/aexus";
-import { Archive, Check, ChevronLeft, ChevronRight, Files, Folder, HardDrive, History, Library, NotepadText, RotateCcw, RotateCw } from "lucide-react";
+import { Archive, Check, ChevronLeft, ChevronRight, Files, Folder, HardDrive, History, Library, NotepadText, RotateCcw, RotateCw, Settings } from "lucide-react";
+import { AiSidebarToggleButton } from "../ai/AiSidebarToggleButton";
 import { useLibraryJob } from "./LibraryControls";
 import type { TextPair } from "../../store/i18n";
 import { formatBytes } from "../../utils/formatBytes";
@@ -24,7 +25,7 @@ type Tab = "create" | "restore" | "schedule";
 type Package = { path: string; manifest: BackupManifest };
 type Receipt = Package & { tab: Tab; database?: string; active?: RestoreReport };
 
-export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCollapsed, onExpandSidebar }: { t: TextPair; goBack: () => void; onDirtyChange?: (dirty: boolean) => void; discardRef?: MutableRefObject<(() => void) | null>; sidebarCollapsed?: boolean; onExpandSidebar?: () => void }) {
+export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCollapsed, onExpandSidebar, settingsOpen, onOpenSettings }: { t: TextPair; goBack: () => void; onDirtyChange?: (dirty: boolean) => void; discardRef?: MutableRefObject<(() => void) | null>; sidebarCollapsed?: boolean; onExpandSidebar?: () => void; settingsOpen?: boolean; onOpenSettings?: () => void }) {
   const { dbPath, showToast, reloadWorkspace, setActiveFolderId, backupNeedsReload: needsReload, setBackupNeedsReload: setNeedsReload } =
     useAexusFields("dbPath", "showToast", "reloadWorkspace", "setActiveFolderId", "backupNeedsReload", "setBackupNeedsReload");
   const [tab, setTab] = useState<Tab>("create");
@@ -335,11 +336,15 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
   return <div className="al-utility al-backup" data-ready={!busy && !error}>
     <header data-tauri-drag-region>
       {sidebarCollapsed && onExpandSidebar && <button className="ab-icon" data-control-id="reader.library.expandSidebarButton" aria-controls="library-sidebar" aria-expanded={false} aria-label={t("展开侧栏","Show sidebar")} disabled={busy||needsReload} onClick={onExpandSidebar}><LibraryGlyph name="sidebar" size={18.5}/></button>}
+      {sidebarCollapsed && onOpenSettings && <button className="ab-icon" data-control-id="reader.library.headerSettingsButton" aria-haspopup="dialog" aria-expanded={!!settingsOpen} aria-label={t("设置","Settings")} title={t("设置","Settings")} disabled={busy||needsReload} onClick={onOpenSettings}><Settings size={17}/></button>}
       <button className="ab-icon" title={t("返回资料库","Back to library")} disabled={busy||needsReload} onClick={goBack}><ChevronLeft size={16}/></button>
       <strong data-tauri-drag-region>{t("备份与恢复","Backup and restore")}</strong>
       <span data-tauri-drag-region>·</span><span data-tauri-drag-region title={dbPath}>{t("当前文库 · ","Current library · ")+library}</span>
-      <button className="ab-icon" title={t("显示当前文库位置","Show library in file manager")} disabled={busy||needsReload} onClick={()=>void run(backup.reveal)}><Folder size={13}/></button>
-      {busy && <div className="ax-progress-track ab-header-progress" role="progressbar" aria-label={t("处理中","Working")}><div className="ax-progress-bar is-indeterminate"/></div>}
+      <button className="ab-icon ab-reveal-btn" title={t("显示当前文库位置","Show library in file manager")} disabled={busy||needsReload} onClick={()=>void run(backup.reveal)}><Folder size={13}/></button>
+      <div className="ab-header-end">
+        {busy && <div className="ax-progress-track ab-header-progress" role="progressbar" aria-label={t("处理中","Working")}><div className="ax-progress-bar is-indeterminate"/></div>}
+        <AiSidebarToggleButton className="ab-icon al-ai-btn" size={16} />
+      </div>
     </header>
     <nav data-control-id="backup.tabs">{tabs.map(([id,Icon,label])=><button key={id} disabled={busy||needsReload} aria-pressed={tab===id}
       onClick={()=>{clearError();setConfirmation(null);setTab(id);if(id==="schedule")void run(refresh);}}>

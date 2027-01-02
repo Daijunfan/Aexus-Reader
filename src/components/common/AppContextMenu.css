@@ -75,7 +75,7 @@
   justify-content: center;
   width: 14px;
   flex: none;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .ax-ctx-label {

@@ -8,6 +8,20 @@ import { textFor } from "./i18n";
 import { useAexusStore, type AppRoute } from "./useAexusStore";
 import { useAiAgentStore } from "./useAiAgentStore";
 
+export function isMacPlatform(platform = useAexusStore.getState().platform): boolean {
+  return platform === "macos" || platform === "darwin";
+}
+
+export function isBlockedWebViewShortcut(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
+  const { platform, route } = useAexusStore.getState();
+  const mac = isMacPlatform(platform);
+  const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  if (!mod || event.altKey || event.shiftKey) return false;
+  if (event.key.toLowerCase() === "j" && (hasModalFocus() || route.kind === "workbook")) return true;
+  return false;
+}
+
 type LibrarySection = Extract<AppRoute, {kind: "library"}>["section"];
 const sections: Record<string, LibrarySection> = {
   "nav.documents": "documents", "nav.study_sets": "studySets", "nav.review": "review",
@@ -152,7 +166,10 @@ export async function desktopCommand(id: string) {
     return;
   }
   if (id === "search.omni" || id === "search.advanced") { state.setShowOmniSearch(id === "search.advanced" || !state.showOmniSearch); return; }
-  if (id === "view.toggle_ai_sidebar") { useAiAgentStore.getState().toggleOpen(); return; }
+  if (id === "view.toggle_ai_sidebar") {
+    if (state.route.kind !== "workbook") useAiAgentStore.getState().toggleOpen();
+    return;
+  }
   if (id === "help.shortcuts") { state.setShowShortcuts(!state.showShortcuts); return; }
   if (id === "help.check_updates") { state.setShowUpdater(true); return; }
   if (id === "review.start_all") { state.setRoute({kind: "review", studySetId: null}); return; }
@@ -215,7 +232,7 @@ export function nativeAccelerator(id: string) {
     if (id === "search.omni" && state.route.kind === "study" && focus.globalHud) return false;
   }
   return sharedAccelerators.has(id)
-    || (state.platform === "macos"
+    || (isMacPlatform(state.platform)
       && (id === "help.shortcuts" || (id in sections && id !== "nav.trash")));
 }
 
@@ -232,7 +249,7 @@ export function hasInputFocus(target: EventTarget | null = document.activeElemen
 export function keyCommand(event: KeyboardEvent): string | undefined {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
   const {route, platform} = useAexusStore.getState();
-  const mac = platform === "macos";
+  const mac = isMacPlatform(platform);
   const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   if (!mod) return;
   const key = event.key.toLowerCase();
@@ -245,7 +262,7 @@ export function keyCommand(event: KeyboardEvent): string | undefined {
     }
   }
   if (hasModalFocus()) return;
-  if (!event.altKey && !event.shiftKey && key === "j") return "view.toggle_ai_sidebar";
+  if (!event.altKey && !event.shiftKey && key === "j") return route.kind === "workbook" ? undefined : "view.toggle_ai_sidebar";
   // Study search also works inside an editor, where native accelerators are suspended.
   if (route.kind === "study" && !event.altKey) {
     if (!event.shiftKey && key === "k") return "search.omni";
@@ -269,6 +286,7 @@ export function keyCommand(event: KeyboardEvent): string | undefined {
   }
   if (key === "z" && route.kind === "review" && document.querySelector('.rv-workspace[data-can-undo-rating="true"]')) return "review.undo_rating";
   if (key === "z" && editHistoryTitles().undoTitle) return "edit.undo";
+  if (!mac && key === "y" && editHistoryTitles().redoTitle) return "edit.redo";
   // Within a Windows study editor, Ctrl+1…6 selects the active workspace mode.
   if (!mac && route.kind === "study" && /^[1-6]$/.test(key)) return;
   return ({

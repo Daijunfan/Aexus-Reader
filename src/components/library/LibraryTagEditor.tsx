@@ -3,6 +3,7 @@ import { api } from "../../api/tauri";
 import { useText } from "../../store/i18n";
 import { useAexusFields } from "../../store/useAexusStore";
 import { LibraryDialog } from "./LibraryControls";
+import { normalizeLibraryTag } from "./libraryFiltering";
 import type { Entry } from "./LibrarySheet";
 
 interface Props {
@@ -32,19 +33,22 @@ export function LibraryTagEditor({ entries, signature, close, completed }: Props
     }).catch(error=>{if(live)setError(String(error));});
     return ()=>{live=false;};
   },[]);
-  const names = [...new Set([...(catalog ?? []),...records.flatMap(record=>record.tags),...changes.keys()])].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
-  const newName = input.trim().replace(/^#+/,"").trim();
+  const names = [...new Set([...(catalog ?? []),...records.flatMap(record=>record.tags.map(normalizeLibraryTag)),...changes.keys()].filter(Boolean))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+  const newName = normalizeLibraryTag(input);
+  function hasTag(tags: readonly string[], name: string): boolean {
+    return tags.some(tag => normalizeLibraryTag(tag) === name);
+  }
   function membership(name:string):boolean|"mixed" {
     const assigned = changes.get(name);
     if (assigned !== undefined) return assigned;
-    const count = targets.filter(item=>item.tags.includes(name)).length;
+    const count = targets.filter(item=>hasTag(item.tags, name)).length;
     if (!count) return false;
     return count === targets.length ? true : "mixed";
   }
   function assign(name:string, assigned:boolean) {
     setChanges(previous=>{
       const next = new Map(previous);
-      const same = targets.every(item=>item.tags.includes(name) === assigned);
+      const same = targets.every(item=>hasTag(item.tags, name) === assigned);
       if(same)next.delete(name);else next.set(name,assigned);
       return next;
     });

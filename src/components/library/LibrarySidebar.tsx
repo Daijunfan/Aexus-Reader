@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes,
 import { ChevronDown, ChevronRight, HardDrive, Hash, History, MoreHorizontal, Plus, Settings, Trash2 } from "lucide-react";
 import { LibraryGlyph } from "./LibraryGlyph";
 import { isNativeDocumentDragActive, subscribeNativeDragEnd } from "../../store/nativeFileDrag";
+import { isMacPlatform } from "../../store/desktopCommands";
 import { useText } from "../../store/i18n";
 import { useAexusFields, useAexusStore, type AppRoute } from "../../store/useAexusStore";
 import type { CategoryFolder, LibraryCategory } from "../../types/aexus";
+import { compareLibraryFolders } from "./libraryFiltering";
 export type LibSection = Extract<AppRoute,{kind:"library"}>["section"];
 const documentType = "application/x-aexus-document";
 
@@ -85,6 +87,7 @@ export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle
       const key = folder.parentID ?? null, group = groups.get(key);
       if (group) group.push(folder); else groups.set(key, [folder]);
     }
+    for (const siblings of groups.values()) siblings.sort(compareLibraryFolders);
     return groups;
   }, [folders]);
   const { counts, tags, children } = categories;
@@ -178,7 +181,7 @@ export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle
     return <button className="al-disclosure" data-control-id={{recent:"reader.sidebar.row.recent", folders:"reader.sidebar.section.folders", tags:"reader.sidebar.section.tags"}[key]} aria-expanded={!fold[key]} onClick={() => setFold({...fold,[key]:!fold[key]})}>{fold[key] ? <ChevronRight size={13}/> : <ChevronDown size={13}/>} {label}</button>;
   }
   return <aside className="al-sidebar" data-control-id="reader.library.sidebar">
-    {platform === "macos" && <div className="al-safe" data-tauri-drag-region/>}
+    {isMacPlatform(platform) && <div className="al-safe" data-tauri-drag-region/>}
     <div className="al-nav-head" data-tauri-drag-region><button className="al-icon" data-control-id="reader.sidebar.toggle" aria-controls="library-sidebar" aria-expanded={true} aria-label={t("收起边栏","Hide sidebar")} onClick={toggle}><LibraryGlyph name="sidebar" size={19}/></button><button className="al-icon" data-control-id="reader.sidebar.libraryMenu" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={t("书库菜单","Library menu")} onClick={e => showMenu(e.currentTarget.getBoundingClientRect(), e.currentTarget)}><LibraryGlyph name="menu" size={18}/></button></div>
     <nav aria-label={t("资料库","Library")}><h2>{t("学习集","Study sets")}</h2>
       {row(t("学习集库","Study set library"),<LibraryGlyph name="study"/>,() => nav("studySets"),section === "studySets" && rootActive,0,undefined,"reader.sidebar.row.studysets")}
@@ -198,7 +201,7 @@ export function LibrarySidebar({ section, categories, showTags, menuOpen, toggle
         </button>)}
       <h2 className="al-review-label">{t("复习","Review")}</h2>{row(t("复习卡片组","Review decks"),<LibraryGlyph name="review"/>,() => nav("review"),section === "review" && rootActive,0,undefined,"reader.sidebar.row.review")}
       <hr/>{row(t("版本库","Version history"),<History/>,() => nav("versions"),section === "versions",0,undefined,"library.sidebar.versions")}{row(t("备份与恢复","Backup and restore"),<HardDrive/>,() => nav("backup"),section === "backup",0,undefined,"library.sidebar.backups")}
-      {showTags && <><div className="al-nav-section al-tag-head">{disclosure("tags",t("标签","Tags"))}<button className="al-icon" data-control-id="library.category.createButton" aria-label={t("新建分类","New category")} onClick={()=>{setFold({...fold,tags:false});newCategory(null);}}><Plus size={12}/></button>{activeTag && <button className="al-clear-category" onClick={()=>selectCategory(activeTag)}>{t("清除","Clear")}</button>}</div>
+      {showTags && <><div className="al-nav-section al-tag-head">{disclosure("tags",t("标签","Tags"))}<button className="al-icon" data-control-id="library.category.createButton" aria-label={t("新建标签","New tag")} onClick={()=>{setFold({...fold,tags:false});newCategory(null);}}><Plus size={12}/></button>{activeTag && <button className="al-clear-category" onClick={()=>selectCategory(activeTag)}>{t("清除","Clear")}</button>}</div>
       {!fold.tags && !tags.length && <div className="al-no-categories"><Hash size={15}/>{t("暂无标签","No tags")}</div>}
       {!fold.tags && tags.map(({name,depth}) => row(name,<Hash size={14.5}/>,() => selectCategory(name),scoped && activeTag === name,depth,counts[name] ?? 0,undefined,event=>{
         event.preventDefault();categoryMenu(name,new DOMRect(event.clientX,event.clientY,0,0));
