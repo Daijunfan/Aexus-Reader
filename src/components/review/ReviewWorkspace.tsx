@@ -35,7 +35,7 @@ import { ReviewDeckActions, type DeckAction, type ReviewChange } from "./ReviewD
 import { hasInputFocus } from "../../store/desktopCommands";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import { ReviewSource, type Perspective } from "./ReviewSource";
-import { consumeReviewReturnSnapshot, openReviewMapNode, openReviewSource, registerReviewSnapshotProvider, reviewSourcePage, type ReviewReturnSnapshot } from "./reviewSourceNavigation";
+import { consumeReviewReturnSnapshot, openReviewMapNode, openReviewSource, registerReviewSnapshotProvider, reviewSourcePage, type ReviewReturnSnapshot, type ReviewRevealState } from "./reviewSourceNavigation";
 import { createReviewResources, type ReviewBranch } from "./reviewSourceContext";
 import { deckDisplayLabel, deckFilterFromName, deckFilterMatches, deckNameFromFilter, drawerNames, reviewDeckTotals, filterReviewCards, initialOptions, latestRatings, sortNames, studyQueue, type Order, type QueuedReview, type ReviewOptions, type ReviewTab } from "./ReviewQueueState";
 import { ReviewWorkbench, ReviewQueueFilters, tabLabel } from "./ReviewWorkbench";
@@ -71,22 +71,19 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const t = useText();
   const dark = useAexusStore(s => isDarkTheme(s.theme));
   const dbPath = useAexusStore(s => s.dbPath);
-  const scratch = useMemo<ScratchSession>(() => new Map(), [dbPath]);
+  const [restoredSnap] = useState<ReviewReturnSnapshot | null>(() => consumeReviewReturnSnapshot(studyId, dbPath));
+  const scratch = useMemo<ScratchSession>(() => (restoredSnap && restoredSnap.dbPath === dbPath ? restoredSnap.scratch : new Map()), [dbPath, restoredSnap]);
   const [epoch, setEpoch] = useState(0);
   useEffect(() => {
-    const onAiData = (event: Event) => {
-      const detail = (event as CustomEvent<{ domains?: string[]; studySetId?: string | null }>).detail;
-      if (detail?.domains?.includes("review") && (!detail.studySetId || !studyId || detail.studySetId === studyId)) setEpoch(v => v + 1);
+    const onAiData = (e: Event) => {
+      const d = (e as CustomEvent<{ domains?: string[]; studySetId?: string | null }>).detail;
+      if (d?.domains?.includes("review") && (!d.studySetId || !studyId || d.studySetId === studyId)) setEpoch(v => v + 1);
     };
+    const onAiOpened = (e: Event) => { if ((e as CustomEvent<{ narrow?: boolean }>).detail?.narrow !== false) { setContextOpen(false); setQueueOpen(false); } };
     window.addEventListener("aexus-ai-data-changed", onAiData);
-    const onAiOpened = () => { setContextOpen(false); setQueueOpen(false); };
     window.addEventListener("aexus-ai-sidebar-opened", onAiOpened);
-    return () => {
-      window.removeEventListener("aexus-ai-data-changed", onAiData);
-      window.removeEventListener("aexus-ai-sidebar-opened", onAiOpened);
-    };
+    return () => { window.removeEventListener("aexus-ai-data-changed", onAiData); window.removeEventListener("aexus-ai-sidebar-opened", onAiOpened); };
   }, [studyId]);
-  const [restoredSnap] = useState<ReviewReturnSnapshot | null>(() => consumeReviewReturnSnapshot(studyId, dbPath));
   const [exportDefault,setExportDefault]=useState<ReviewExportFormat>("md");
   const [all, setAll] = useState<Flashcard[] | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -97,16 +94,11 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const [queueOpen, setQueueOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(restoredSnap?.contextOpen ?? false);
   const [perspective, setPerspective] = useState<Perspective>((restoredSnap?.perspective as Perspective) ?? "card");
-  const [scratchOpen, setScratchOpen] = useState(false);
+  const [scratchOpen, setScratchOpen] = useState(false), [scratchPaused, setScratchPaused] = useState(false);
   const [revealedImage, setRevealedImage] = useState<string|null>(null);
-
-  const [branch,setBranch]=useState<ReviewBranch|null>(null);
+  const [branch,setBranch]=useState<ReviewBranch|null>(restoredSnap?.branch ?? null);
   const [pane, setPane] = useState<Pane>(null);
-  const [opt,setOptions]=useState<ReviewOptions>(()=>({
-    ...initialOptions,
-    tab:(restoredSnap?.tab as ReviewTab)??initialTab??initialOptions.tab,
-    deckName:restoredSnap?.deckName??initialDeckName??"",
-  }));
+  const [opt,setOptions]=useState<ReviewOptions>(()=>restoredSnap ? { ...restoredSnap.opt } : { ...initialOptions, tab: initialTab ?? initialOptions.tab, deckName: initialDeckName ?? "" });
   const [logs,setLogs]=useState<ReviewLog[]>([]);
   const [logsLoaded,setLogsLoaded]=useState<"none"|"today"|"full">("none");
   const [logsError,setLogsError]=useState("");
@@ -184,14 +176,14 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const patch=(values:Partial<ReviewOptions>)=>setOptions(previous=>({...previous,...values}));
   const {search,starredOnly:stars,tag,sort}=opt;
   const setSort=(value:Order)=>patch({sort:value});
-  const [mode,setMode]=useState("");
+  const [mode,setMode]=useState(restoredSnap?.mode ?? "");
   const activeFilterCount=[opt.dueOnly,opt.rating!==0,stars,!!tag,!!opt.documentID,opt.colorIndex>=0,!!mode].filter(Boolean).length;
   const scopedStats=Boolean(opt.deckName || branch || activeFilterCount || search.trim());
   const cram=opt.tab==="cramAllStage"||opt.tab==="incorrect";
   const setCram=(value:boolean)=>patch({tab:value?"cramAllStage":"dueStage"});
   const [asOf, setAsOf] = useState(Date.now);
   const [seed, setSeed] = useState(() => Math.random());
-  const [reveal, setReveal] = useState<{ id: string; ids: number[]; back: boolean; group?: number; flip?:boolean } | null>(null);
+  const [reveal, setReveal] = useState<ReviewRevealState | null>(() => restoredSnap?.reveal ? { ...restoredSnap.reveal, flip: false } : null);
   const [notes, setNotes] = useState<Record<string,string[]>>({});
   const [addingNote, setAddingNote] = useState(false);
   const [working, setWorking] = useState(false);
@@ -308,7 +300,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const targets = order.filter(p => revealMode !== "group" || p.group === activeGroup);
   const flipped = !!revealed?.back;
   useEffect(() => {
-    publishAiReviewCard(buildAiReviewCardPayload(card, opt.tab, flipped, documents), { studySetId: studyId, reviewDeckName: deckNameFromFilter(opt.deckName) || set?.title || null });
+    publishAiReviewCard(buildAiReviewCardPayload(card, opt.tab, opt.tab === "cardBrowser" || flipped, documents), { studySetId: studyId ?? card?.studySetID ?? null, reviewDeckName: deckNameFromFilter(opt.deckName) || set?.title || card?.deckName || null });
   }, [card, flipped, opt.tab, opt.deckName, studyId, set?.title, documents]);
   const hasCloze = blanks.length > 0;
   const prompt = card ? frontPrompt(card) : "";
@@ -369,7 +361,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     setAddingNote(false);
     setReveal(old => old && old.id !== card?.id ? null : old);
   }, [card?.id]);
-  useEffect(() => { if (!speechStage || !card) setScratchOpen(false); }, [speechStage, card]);
+  useEffect(() => { if (!speechStage || !card) { setScratchOpen(false); setScratchPaused(false); } }, [speechStage, card]);
   const resources=useMemo(()=>createReviewResources(card?.studySetID ?? ""),[card?.studySetID,dbPath,resourceRevision]);
   const sourceImage=useResource(useMemo(()=>{
     const id=card?.sourceExcerptID;
@@ -470,20 +462,24 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       const now = Date.now();
       const nextLogs = logs.filter(row=>row.id!==last.logId);
       const nextRatings = opt.rating ? latestRatings(nextLogs) : ratings;
-      const visible = isCardVisibleInQueue(restored, opt, branch, mode, now, seed, nextRatings, documentTitles);
+      const nextIncorrect = new Set(incorrect);
+      if (last.wasIncorrect) nextIncorrect.add(last.id); else nextIncorrect.delete(last.id);
+      const visible = isCardVisibleInQueue(restored, opt, branch, mode, now, seed, nextRatings, documentTitles, doneIDs, nextIncorrect);
       setAll(old => old?.map(c => c.id === restored.id ? restored : c) ?? []);
       setLogs(nextLogs);
-      setIncorrect(old=>{const next=new Set(old);if(last.wasIncorrect)next.add(last.id);else next.delete(last.id);return next;});
+      setIncorrect(nextIncorrect);
       setReviewed(count=>Math.max(0,count-1)); setAsOf(now);
       setUndo(prev => prev.slice(0,-1));
       bumpEditRevision(value => value + 1);
       if (!visible) {
         if (branch && !branch.includes(restored)) setBranch(null);
         const clearDeck = Boolean(opt.deckName && !deckFilterMatches(opt.deckName, restored.deckName));
+        const needsCram = opt.tab === "dueStage" && restored.dueAt > now;
         patch({
           starredOnly: false, tag: "", search: "", documentID: "", colorIndex: -1, rating: 0, dueOnly: false,
-          ...(clearDeck ? { deckName: "" } : {}),
+          ...(clearDeck ? { deckName: "" } : {}), ...(needsCram ? { tab: "cramAllStage" } : {}),
         });
+        if (needsCram) setCramDone(prev => prev.filter(id => id !== restored.id));
         setMode("");
       }
       setFocus(restored.id); setReveal(null);
@@ -739,7 +735,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
         if(format) {setExportDefault(format);setPane("export");} return;
       }
       if (command==="review.sync_current" && set && !pane) {void syncScope();return;}
-      if (command === "review.undo_rating" && !alternative && !scratchOpen && !addingNote && !cram && undo.length && !working && !pane && !showOmniSearch && !showShortcuts && !hasInputFocus()) void undoRating();
+      if (command === "review.undo_rating" && !alternative && !(scratchOpen && !scratchPaused) && !addingNote && !cram && undo.length && !working && !pane && !showOmniSearch && !showShortcuts && !hasInputFocus()) void undoRating();
     },
   };
   useLayoutEffect(() => {
@@ -1007,7 +1003,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     : cram ? t("本轮演练已完成","Practice complete") : t("今日待复习卡片已完成","All due cards reviewed");
   const returnSnapRef = useRef<ReviewReturnSnapshot | null>(null);
   returnSnapRef.current = {
-    studySetId: studyId, dbPath, focus: card?.id ?? focus, tab: opt.tab, deckName: opt.deckName,
+    studySetId: studyId, dbPath, focus: card?.id ?? focus, opt, mode, branch, reveal, scratch,
     undo, reviewed, cramDone, incorrect: [...incorrect], contextOpen, perspective,
   };
   useEffect(() => {
@@ -1021,7 +1017,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     // After pointer activation the stage owns Space again. Keyboard users retain normal button focus.
     if (speechStage && event.detail && event.target instanceof Element && event.target.closest(".rv-tools button,.rv-queue button,.rv-paper button,.rv-scratch-bar button,.rv-primary-reveal,.rv-ratings button"))
       stage.current?.focus({preventScroll:true});
-  }} data-review-unsaved={hasUnsavedForm ? "true" : undefined} data-headless={useAexusStore.getState().headlessHost ? "true" : undefined} data-can-undo-rating={!alternative && !cram && undo.length > 0 && !working && !pane && !scratchOpen && !addingNote} data-review-deck-id={studyId??""} data-review-read={stamp} data-review-state={JSON.stringify(actualReview)}>
+  }} data-review-unsaved={hasUnsavedForm ? "true" : undefined} data-headless={useAexusStore.getState().headlessHost ? "true" : undefined} data-can-undo-rating={!alternative && !cram && undo.length > 0 && !working && !pane && !(scratchOpen && !scratchPaused) && !addingNote} data-review-deck-id={studyId??""} data-review-read={stamp} data-review-state={JSON.stringify(actualReview)}>
     <header className="rv-chrome" tabIndex={-1}><div className="rv-titlebar" data-tauri-drag-region><span>{alternative?t("复习工作区","Review workspace"):opt.rating!==0&&logsLoading?t("正在读取复习日志…","Loading review history…"):emptyFilter?t("没有符合筛选的卡片","No matching cards"):completed?completedTitleCount:(cram?t("演练","Practice"):t("复习","Review"))+" · "+currentIndex+" / "+sessionTotal}</span>{!alternative && cram && <span className="rv-cram-badge" data-review-cram-badge="true">{t("演练模式 · 不计入复习记录","Practice mode · unscored")}</span>}</div>
       <div className="rv-tools" data-tauri-drag-region><div data-tauri-drag-region><button className="rv-back" title={t("返回复习主库","Back to review library")} onClick={leaveToLibrary}><ReviewToolbarGlyph kind="back"/>{t("复习","Review")}</button>
       {alternative?<button onClick={()=>guardUnsaved(()=>{patch({tab:"dueStage"});setPane(null);})}>{t("继续复习","Continue review")}</button>:<button className="rv-queue-trigger" title={t("复习队列","Review queue")} aria-pressed={queueOpen} onClick={() => { if (!queueOpen) setContextOpen(false); setQueueOpen(!queueOpen); }}><ReviewToolbarGlyph kind="queue"/></button>}
@@ -1129,7 +1125,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
           </div>
         </div> :
       <><ReviewPaper cardID={card.id} back={flipped} flip={!!revealed?.flip} scratch={scratchOpen &&
-        <Scratch session={scratch} key={card.id} cardId={card.id} t={t} close={()=>setScratchOpen(false)}/>}>
+        <Scratch session={scratch} key={card.id} cardId={card.id} t={t} onPausedChange={setScratchPaused} close={()=>setScratchOpen(false)}/>}>
         <article key={card.id + (flipped ? ":back" : ":front")} className="rv-paper" data-card-id={card.id} tabIndex={0} aria-label={t("复习卡片，空格揭示答案","Review card. Press Space to reveal.")} onContextMenu={openCardContextMenu} onClick={e => {
           if (flipped || e.defaultPrevented || window.getSelection()?.toString()) return;
           const target = e.target;

@@ -38,16 +38,49 @@ function ActivityCalendar({ stats: s, t }: { stats: ReviewStats; t: Translate })
   const day = inspected == null ? undefined : s.heatmap[inspected];
   const firstFuture = s.heatmap.findIndex(d => d.isFuture);
   const lastPast = firstFuture < 0 ? s.heatmap.length - 1 : firstFuture - 1;
-  const months: { column: number; year: number; month: number }[] = [];
+  const rawMonths: { column: number; year: number; month: number }[] = [];
   const seen = new Set<string>();
   s.heatmap.forEach((d, index) => {
     const [year, month, date] = d.date.split("-").map(Number), column = Math.floor(index / 7);
     const key = year + "-" + month;
     if (seen.has(key) || (date !== 1 && column !== 0)) return;
     seen.add(key);
-    const prior = months.at(-1), next = { column, year, month };
-    if (prior && column - prior.column < 3) { if (months.length === 1) months[0] = next; }
-    else months.push(next);
+    rawMonths.push({ column, year, month });
+  });
+  const estimateLabelWidth = (text: string) => {
+    let w = 0;
+    for (const ch of text) w += ch.charCodeAt(0) > 127 ? 11.2 : 6.6;
+    return w;
+  };
+  const minGap = 6;
+  const monthLabels: { column: number; x: number; left: number; right: number; anchor: "start" | "end"; label: string }[] = [];
+  rawMonths.forEach((m, idx) => {
+    const showYear = idx === 0 || m.month === 1 || (idx > 0 && rawMonths[idx - 1].year !== m.year);
+    const isLast = idx === rawMonths.length - 1;
+    const enMonth = new Date(Date.UTC(2024, m.month - 1)).toLocaleString("en", { month: "short", timeZone: "UTC" });
+    const label = showYear
+      ? t(`${m.year}/${m.month}月`, `${enMonth} '${String(m.year).slice(-2)}`)
+      : t(m.month + "月", enMonth);
+    const labelW = estimateLabelWidth(label);
+    if (isLast) {
+      const x = 26 + gridWidth - 1;
+      const left = x - labelW;
+      while (monthLabels.length && monthLabels[monthLabels.length - 1].right + minGap > left) {
+        monthLabels.pop();
+      }
+      monthLabels.push({ column: m.column, x, left, right: x, anchor: "end", label });
+      return;
+    }
+    const left = 26 + m.column * step;
+    const right = left + labelW;
+    const prior = monthLabels.at(-1);
+    if (prior && left < prior.right + minGap) {
+      if (monthLabels.length === 1 && rawMonths[0].column === 0) {
+        monthLabels[0] = { column: m.column, x: left, left, right, anchor: "start", label };
+      }
+      return;
+    }
+    monthLabels.push({ column: m.column, x: left, left, right, anchor: "start", label });
   });
   const inspectAt = (event: React.PointerEvent<SVGSVGElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -78,16 +111,9 @@ function ActivityCalendar({ stats: s, t }: { stats: ReviewStats; t: Translate })
           else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); const i = inspected ?? lastPast; setPinned(pinned === i ? null : i); }
           else if (e.key === "Escape") { e.preventDefault(); setPinned(null); setHover(null); }
         }}>
-        {months.map((m, idx) => {
-          const showYear = idx === 0 || m.month === 1 || (idx > 0 && months[idx - 1].year !== m.year);
-          const isLast = idx === months.length - 1;
-          const enMonth = new Date(Date.UTC(2024, m.month - 1)).toLocaleString("en", { month: "short", timeZone: "UTC" });
-          const label = showYear
-            ? t(`${m.year}/${m.month}月`, `${enMonth} '${String(m.year).slice(-2)}`)
-            : t(m.month + "月", enMonth);
-          const x = isLast ? 26 + gridWidth - 1 : Math.min(26 + m.column * step, 26 + gridWidth - (showYear ? 52 : 28));
-          return <text key={m.column} x={x} y={11} textAnchor={isLast ? "end" : "start"} fill="var(--muted-text)">{label}</text>;
-        })}
+        {monthLabels.map(m => (
+          <text key={m.column} x={m.x} y={11} textAnchor={m.anchor} fill="var(--muted-text)">{m.label}</text>
+        ))}
         {[1, 3, 5].map((row, i) => <text key={row} x={20} y={20 + row * step + size / 2 + 3.5} textAnchor="end" fill="var(--muted-text)">{t(["一", "三", "五"][i], ["M", "W", "F"][i])}</text>)}
         {s.heatmap.map((d, index) => <rect key={d.date} data-review-day={d.date} x={26 + Math.floor(index / 7) * step} y={20 + index % 7 * step}
           width={size} height={size} rx={radius} fill={reviewHeatColor(d)}
@@ -105,15 +131,28 @@ function ActivityCalendar({ stats: s, t }: { stats: ReviewStats; t: Translate })
 
 export function MemoryCurve({ stability, t }: { stability: number; t: Translate }) {
   if (!(stability > 0)) return <p className="rv-no-memory">{t("完成复习后查看记忆变化", "Complete a review to see the memory curve")}</p>;
-  const effective = Math.max(1, stability), span = Math.max(14, effective * 2.4);
+  const effective = Math.max(1, stability), span = Math.max(14, effective * 2.4), spanDays = Math.round(span);
+  const x0 = 28, x1 = 152, plotW = x1 - x0, yTop = 7, yBot = 45, plotH = yBot - yTop;
+  const y90 = yTop + plotH * 0.2;
+  const x90 = x0 + plotW * Math.min(1, effective / span);
   const points = Array.from({ length: 49 }, (_, i) => {
     const fraction = i / 48, retention = Math.pow(1 + (19 / 81) * fraction * span / effective, -.5);
-    return 100 * fraction + "," + 64 * (1 - Math.max(.5, retention));
+    const x = x0 + plotW * fraction;
+    const y = yTop + plotH * ((1 - Math.max(.5, retention)) / .5);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
   }).join(" ");
-  return <figure className="rv-memory-curve"><svg role="img" aria-label={t("记忆保持曲线", "Memory retention curve")} viewBox="0 0 100 32" width="100" height="32">
-    <path d="M0 6.4H100" stroke="var(--divider)" strokeWidth=".5" strokeDasharray="3 3"/>
-    <polyline points={points} fill="none" stroke="var(--accent)" strokeWidth="1.5"/></svg>
-    <figcaption>{t("记忆保持", "Memory retention")}<small>{t("平均记忆间隔 " + stability.toFixed(1) + " 天", "Average memory interval " + stability.toFixed(1) + " days")}</small></figcaption></figure>;
+  return <figure className="rv-memory-curve"><svg role="img" aria-label={t(`记忆保持曲线（0 至 ${spanDays} 天，90% 参考线）`, `Memory retention curve (0 to ${spanDays} days, 90% threshold)`)} viewBox="0 0 156 58" width="156" height="58">
+    <text x={x0 - 4} y={yTop + 2.5} textAnchor="end" fontSize="7.5" fill="var(--muted-text)">100%</text>
+    <text x={x0 - 4} y={y90 + 3} textAnchor="end" fontSize="7.5" fill="var(--muted-text)">90%</text>
+    <path d={`M${x0} ${yTop}H${x1}`} stroke="var(--divider)" strokeWidth=".5" opacity=".6"/>
+    <path d={`M${x0} ${y90}H${x1}`} stroke="var(--divider)" strokeWidth=".75" strokeDasharray="3 2.5"/>
+    <path d={`M${x0} ${yBot}H${x1}`} stroke="var(--divider)" strokeWidth=".5"/>
+    <polyline points={points} fill="none" stroke="var(--accent)" strokeWidth="1.6"/>
+    <circle cx={x90} cy={y90} r="2" fill="var(--accent)"/>
+    <text x={x0} y={56} textAnchor="start" fontSize="7.5" fill="var(--muted-text)">{t("0天", "0d")}</text>
+    <text x={x1} y={56} textAnchor="end" fontSize="7.5" fill="var(--muted-text)">{t(`${spanDays}天`, `${spanDays}d`)}</text>
+  </svg>
+    <figcaption>{t("记忆保持", "Memory retention")}<small>{t(`平均记忆间隔 ${stability.toFixed(1)} 天 · 跨度 ${spanDays} 天`, `Avg. interval ${stability.toFixed(1)} days · ${spanDays}d span`)}</small></figcaption></figure>;
 }
 
 function Forecast({ stats: s, t }: { stats: ReviewStats; t: Translate }) {
@@ -176,7 +215,7 @@ export function ReviewAnalytics({ stats: s, t, onSelectDeck }: { stats: ReviewSt
       <div className="rv-grade-legend">{gradeNames.map(([zh, en], i) => <span key={i}><i style={{ background: gradeColors[i] }}/>{t(zh, en)}<small>{totals[i]}{windowReviewCount ? " · " + Math.round(100 * totals[i] / windowReviewCount) + "%" : ""}</small></span>)}</div></section>
     {!!s.decks.length && <section className="rv-analytics-card rv-analytics-decks"><h3>{t("卡片组", "Decks")}</h3>{s.decks.map(deck => {
       const content = <><span><LibraryGlyph name="review" size={18}/><strong>{deck.name || t("未命名卡片组", "Untitled deck")}</strong><small>{t(deck.totalCards + " 张", deck.totalCards + " cards")}</small>{onSelectDeck && <ChevronRight size={12}/>}</span>
-        <span className="rv-deck-counts">{[[t("新卡", "New"), deck.newDue, "var(--accent)"], [t("学习中", "Learning"), deck.learningDue, "var(--danger-text)"], [t("待复习", "Due"), deck.reviewDue, "var(--status-success)"]].map(([label, count, color]) =>
+        <span className="rv-deck-counts">{[[t("新卡", "New"), deck.newDue, "var(--accent-text)"], [t("学习中", "Learning"), deck.learningDue, "var(--danger-text)"], [t("待复习", "Due"), deck.reviewDue, "var(--status-success)"]].map(([label, count, color]) =>
           <small key={label} style={{ color: count ? color : undefined } as CSSProperties}>{label} {count}</small>)}</span></>;
       return onSelectDeck ? <button key={deck.name} type="button" data-review-analytics-deck={deck.name} onClick={() => onSelectDeck(deck.name)}>{content}</button>
         : <div className="rv-analytics-deck" key={deck.name}>{content}</div>;

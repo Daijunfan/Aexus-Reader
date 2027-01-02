@@ -106,8 +106,8 @@ function paintSegment(c: HTMLCanvasElement, points: Point[]) {
   paintStrokePoints(ctx, points, c.width, c.height);
 }
 
-export function Scratch({ session, cardId, t, close }: {
-  session: ScratchSession; cardId: string; t: Translate; close: () => void;
+export function Scratch({ session, cardId, t, close, onPausedChange }: {
+  session: ScratchSession; cardId: string; t: Translate; close: () => void; onPausedChange?: (paused: boolean) => void;
 }) {
   const [draft, setDraft] = useState<Draft>(() => session.get(cardId) ?? {text:"", strokes:[], undo:[], redo:[]});
   const [tool, setTool] = useState<"pen"|"typing"|"eraser">("pen");
@@ -115,6 +115,7 @@ export function Scratch({ session, cardId, t, close }: {
   const typing = tool === "typing";
   const canvas = useRef<HTMLCanvasElement>(null), active = useRef<Gesture | null>(null);
   const theme = useAexusStore(s => s.theme);
+  useLayoutEffect(() => { onPausedChange?.(paused); return () => onPausedChange?.(false); }, [paused, onPausedChange]);
   useLayoutEffect(() => { remember(session, cardId, draft); }, [session, cardId, draft]);
   useLayoutEffect(() => {
     const c = canvas.current!;
@@ -148,7 +149,7 @@ export function Scratch({ session, cardId, t, close }: {
       redo: forward ? draft.redo.slice(0,-1) : [...draft.redo,draft.strokes]}));
   }
   useLayoutEffect(() => {
-    if (typing) return;
+    if (typing || paused) return;
     const keyboard = (e: KeyboardEvent) => {
       const platform = useAexusStore.getState().platform;
       const key = e.key.toLowerCase();
@@ -161,7 +162,7 @@ export function Scratch({ session, cardId, t, close }: {
     };
     document.addEventListener("keydown", keyboard);
     return () => document.removeEventListener("keydown", keyboard);
-  }, [typing,draft]);
+  }, [typing, paused, draft]);
   function sample(event: PointerEvent<HTMLCanvasElement>) {
     const g = active.current;
     if (!g || g.id !== event.pointerId) return;
@@ -211,8 +212,8 @@ export function Scratch({ session, cardId, t, close }: {
       <button title={t("文字草稿","Type")} aria-pressed={!paused && typing} onClick={()=>{setPaused(false);setTool("typing");}}><TextCursor size={15}/></button>
       <button title={t("橡皮","Eraser")} aria-pressed={!paused && tool==="eraser"} onClick={()=>{setPaused(false);setTool("eraser");}}><ReaderGlyph kind="eraser" size={15}/></button>
       <button title={paused ? t("恢复草稿绘制","Resume scratchpad") : t("暂停草稿以滚动或点选卡片","Pause scratchpad to interact with card")} aria-pressed={paused} onClick={()=>setPaused(v=>!v)}><MousePointer2 size={14}/></button>
-      <button title={t("撤销手写草稿","Undo drawing")} disabled={typing||!draft.undo.length} onClick={()=>undoStep(false)}><ReviewToolbarGlyph kind="undo"/></button>
-      <button title={t("重做手写草稿","Redo drawing")} disabled={typing||!draft.redo.length} onClick={()=>undoStep(true)}><ReaderGlyph kind="redo" size={15}/></button>
+      <button title={t("撤销手写草稿","Undo drawing")} disabled={paused||typing||!draft.undo.length} onClick={()=>undoStep(false)}><ReviewToolbarGlyph kind="undo"/></button>
+      <button title={t("重做手写草稿","Redo drawing")} disabled={paused||typing||!draft.redo.length} onClick={()=>undoStep(true)}><ReaderGlyph kind="redo" size={15}/></button>
       {typing ? <button disabled={!draft.text} onClick={()=>setDraft({...draft,text:""})}>{t("清空文字","Clear text")}</button>
         : <button disabled={!draft.strokes.length} onClick={()=>commit([])}>{t("清空手写","Clear ink")}</button>}
       <button title={t("关闭草稿","Close scratchpad")} onClick={close}><ReaderGlyph kind="close" size={12}/></button>

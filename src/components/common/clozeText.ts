@@ -3,11 +3,10 @@ export interface ClozePart { text: string; group?: number; hint?: string; index:
 interface Span { start: number; end: number; group: number; text: string; hint?: string }
 
 const SCOPE_NAMESPACES = new Set([
-  "std", "core", "alloc", "crate", "super", "self", "Self", "fmt", "io", "fs", "mem", "ptr",
-  "sync", "ops", "iter", "env", "path", "net", "time", "thread", "collections", "boost", "cv",
-  "Eigen", "torch", "tokio", "serde", "chrono", "regex", "anyhow", "rusqlite", "tauri", "Vec",
-  "String", "Option", "Result", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "Box", "Rc",
-  "Arc", "RefCell", "Mutex", "Path", "PathBuf", "File", "Uuid",
+  "std", "alloc", "crate", "Self", "fmt", "io", "fs", "mem", "ptr", "sync", "ops", "iter",
+  "env", "cv", "Eigen", "tokio", "serde", "chrono", "regex", "anyhow", "rusqlite", "tauri",
+  "Vec", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "Rc", "RefCell", "Mutex", "PathBuf",
+  "Uuid",
 ]);
 
 const CSS_PSEUDO_ELEMENTS = new Set([
@@ -76,13 +75,105 @@ function findInlineCodeEnd(text: string, pos: number): number {
   return -1;
 }
 
-function isScopeSeparator(left: string, right: string): boolean {
-  if (!left.length || !right.length) return false;
-  if (!isAsciiIdentChar(left.charCodeAt(left.length - 1)) || !isAsciiIdentChar(right.charCodeAt(0))) {
-    return false;
+function isScopeSegment(seg: string): boolean {
+  const lt = seg.indexOf("<");
+  if (lt >= 0) return seg.endsWith(">") && isAsciiIdent(seg.slice(0, lt));
+  return isAsciiIdent(seg);
+}
+
+function isScopePath(left: string): boolean {
+  if (!left.length || /\s/.test(left)) return false;
+  const trimmed = left.startsWith("::") ? left.slice(2) : left;
+  return !!trimmed.length && trimmed.split("::").every(isScopeSegment);
+}
+
+function isCjkOrFullwidth(code: number): boolean {
+  return (code >= 0x3000 && code <= 0x303f)
+    || (code >= 0x3400 && code <= 0x4dbf)
+    || (code >= 0x4e00 && code <= 0x9fff)
+    || (code >= 0xf900 && code <= 0xfaff)
+    || (code >= 0xff00 && code <= 0xffef);
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isCurrencyAfterNumber(text: string, start: number): boolean {
+  if (start >= text.length || !isAsciiDigit(text.charCodeAt(start))) return false;
+  let k = start;
+  while (k < text.length) {
+    if (isAsciiDigit(text.charCodeAt(k))) {
+      k++;
+    } else if ((text[k] === "." || text[k] === ",") && k + 1 < text.length && isAsciiDigit(text.charCodeAt(k + 1))) {
+      k += 2;
+    } else {
+      break;
+    }
   }
+  if (k >= text.length) return true;
+  const next = text[k];
+  const nextCode = text.charCodeAt(k);
+  if (isCjkOrFullwidth(nextCode)) return true;
+  if (":;?)]}\"'".includes(next)) return true;
+  if (next === "," || next === ".") {
+    let m = k + 1;
+    while (m < text.length && text[m] === " ") m++;
+    return m >= text.length || (!isAsciiDigit(text.charCodeAt(m)) && text[m] !== "\\");
+  }
+  if (next === " " || next === "\t") {
+    let m = k + 1;
+    while (m < text.length && (text[m] === " " || text[m] === "\t")) m++;
+    if (m >= text.length) return true;
+    const afterCode = text.charCodeAt(m);
+    if (isCjkOrFullwidth(afterCode)) return true;
+    if (isAsciiAlpha(afterCode) && m + 1 < text.length && isAsciiAlpha(text.charCodeAt(m + 1))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findDoubleDollarEnd(text: string, start: number): number {
+  const len = text.length;
+  let i = start;
+  while (i + 1 < len) {
+    if (text[i] === "\\") { i += 2; continue; }
+    if (text[i] === "$" && text[i + 1] === "$") return i;
+    i++;
+  }
+  return -1;
+}
+
+function findSingleDollarEnd(text: string, start: number): number {
+  const len = text.length;
+  if (start >= len || text[start] === "$" || /\s/.test(text[start])) return -1;
+  if (isCurrencyAfterNumber(text, start)) return -1;
+  let i = start;
+  while (i < len) {
+    const ch = text[i];
+    if (ch === "\n" || ch === "\r") return -1;
+    if (ch === "\\") { i += 2; continue; }
+    if (ch === "$") {
+      if (i > start && !/\s/.test(text[i - 1]) && !(i + 1 < len && isAsciiDigit(text.charCodeAt(i + 1)))) {
+        return i;
+      }
+      return -1;
+    }
+    i++;
+  }
+  return -1;
+}
+
+function isScopeSeparator(left: string, right: string): boolean {
+  if (!isScopePath(left) || !right.length) return false;
+  const c0 = right.charCodeAt(0);
+  if (!isAsciiIdentChar(c0)) return false;
   if (!/\s/.test(right)) {
-    const c0 = right.charCodeAt(0);
     if (((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 === 95)
       && /[()<>[\];]|->|::/.test(right)) {
       return true;
@@ -90,13 +181,9 @@ function isScopeSeparator(left: string, right: string): boolean {
     if (CSS_PSEUDO_ELEMENTS.has(right)) return true;
   }
   if (isAsciiIdent(right)) {
-    let segStart = left.length;
-    while (segStart > 0 && isAsciiIdentChar(left.charCodeAt(segStart - 1))) segStart--;
-    const leftSeg = left.slice(segStart);
-    if (SCOPE_NAMESPACES.has(leftSeg)) return true;
-    if (!/\s/.test(left) && (left.includes("::") || leftSeg.includes("_") || right.includes("_"))) {
-      return true;
-    }
+    const sep = left.lastIndexOf("::");
+    const leftSeg = sep >= 0 ? left.slice(sep + 2) : left;
+    if (SCOPE_NAMESPACES.has(leftSeg) || sep >= 0) return true;
   }
   return false;
 }
@@ -104,23 +191,32 @@ function isScopeSeparator(left: string, right: string): boolean {
 function splitAnswerAndHint(inner: string): { answer: string; hint?: string } {
   const len = inner.length;
   const positions: number[] = [];
-  let i = 0, braceDepth = 0, inMath = false;
+  let i = 0, braceDepth = 0;
   while (i < len) {
     const ch = inner[i];
     if (ch === "\\") { i += 2; continue; }
-    if (!inMath && ch === "`") {
+    if (ch === "`") {
       const end = findInlineCodeEnd(inner, i);
       if (end >= 0) { i = end; continue; }
     }
     if (ch === "$") {
-      if (i + 1 < len && inner[i + 1] === "$") { inMath = !inMath; i += 2; continue; }
-      inMath = !inMath;
+      if (i + 1 < len && inner[i + 1] === "$") {
+        const end = findDoubleDollarEnd(inner, i + 2);
+        if (end >= 0 && inner.slice(i + 2, end).trim().length > 0) {
+          i = end + 2;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      const end = findSingleDollarEnd(inner, i + 1);
+      if (end >= 0) { i = end + 1; continue; }
       i++;
       continue;
     }
     if (ch === "{") { braceDepth++; i++; continue; }
     if (ch === "}") { if (braceDepth > 0) braceDepth--; i++; continue; }
-    if (braceDepth === 0 && !inMath && ch === ":" && i + 1 < len && inner[i + 1] === ":") {
+    if (braceDepth === 0 && ch === ":" && i + 1 < len && inner[i + 1] === ":") {
       positions.push(i);
       i += 2;
       continue;
@@ -185,8 +281,13 @@ function tryParseHighlightCloze(raw: string, pos: number): { end: number; span: 
   if (pos + 2 < len && raw[pos + 2] === "=") return null;
   const contentStart = pos + 2;
   if (/\s/.test(raw[contentStart])) return null;
-  if (pos > 0 && isAsciiIdentChar(raw.charCodeAt(pos - 1)) && isAsciiIdentChar(raw.charCodeAt(contentStart))) {
-    return null;
+  if (pos > 0) {
+    const before = raw[pos - 1];
+    if (before === ")" || before === "]"
+      || (isAsciiIdentChar(before.charCodeAt(0))
+        && (isAsciiIdentChar(raw.charCodeAt(contentStart)) || raw[contentStart] === "(" || raw[contentStart] === "["))) {
+      return null;
+    }
   }
   let j = contentStart;
   while (j < len) {
@@ -197,7 +298,17 @@ function tryParseHighlightCloze(raw: string, pos: number): { end: number; span: 
       const content = raw.slice(contentStart, j);
       if (!content.length || /\s/.test(content[content.length - 1])) return null;
       const afterPos = j + 2;
-      if (afterPos < len && isAsciiIdentChar(raw.charCodeAt(j - 1)) && isAsciiIdentChar(raw.charCodeAt(afterPos))) {
+      if (afterPos < len) {
+        const after = raw[afterPos];
+        if (after === "(" || after === "["
+          || ((isAsciiIdentChar(raw.charCodeAt(j - 1)) || raw[j - 1] === ")" || raw[j - 1] === "]")
+            && isAsciiIdentChar(after.charCodeAt(0)))) {
+          return null;
+        }
+      }
+      if ((content.includes("&&") || content.includes("||"))
+        && ((pos > 0 && (isAsciiIdentChar(raw.charCodeAt(pos - 1)) || raw[pos - 1] === ")" || raw[pos - 1] === "]"))
+          || (afterPos < len && (isAsciiIdentChar(raw.charCodeAt(afterPos)) || "([!-".includes(raw[afterPos]))))) {
         return null;
       }
       const answer = content.trim();

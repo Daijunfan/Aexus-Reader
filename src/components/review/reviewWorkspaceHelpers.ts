@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { HIGHLIGHT_PALETTE, type AexusDocument, type Flashcard, type ReviewLog } from "../../types/aexus";
 import type { AiActiveReviewCard } from "../../types/aiAgent";
-import { filterReviewCards, type ReviewOptions, type ReviewTab } from "./ReviewQueueState";
+import { filterReviewCards, studyQueue, type ReviewOptions, type ReviewTab } from "./ReviewQueueState";
 import { reviewSourcePage } from "./reviewSourceNavigation";
 import type { ReviewBranch } from "./reviewSourceContext";
 
@@ -34,9 +34,13 @@ export function isCardVisibleInQueue(
   seed: number,
   ratings: ReadonlyMap<string, ReviewLog>,
   documentTitles: ReadonlyMap<string, string>,
+  done: ReadonlySet<string> = new Set(),
+  incorrect: Set<string> = new Set(),
 ): boolean {
   if (branch && !branch.includes(card)) return false;
-  return filterReviewCards([card], opt, mode, now, seed, ratings, documentTitles).length > 0;
+  const filtered = filterReviewCards([card], opt, mode, now, seed, ratings, documentTitles);
+  if (!filtered.length) return false;
+  return studyQueue(filtered, opt.tab, done, incorrect, now).length > 0;
 }
 
 export function buildAiReviewCardPayload(
@@ -55,7 +59,7 @@ export function buildAiReviewCardPayload(
     frontPrompt: card.frontPrompt,
     backContent: card.backContent,
     clozeMarkup: card.clozeMarkup,
-    flipped,
+    flipped: tab === "cardBrowser" || flipped,
     sourceNodeId: card.sourceNodeID ?? null,
     documentId: card.documentID ?? null,
     pageIndex: card.pageIndex != null ? reviewSourcePage(card.pageIndex, pageCount) : null,
