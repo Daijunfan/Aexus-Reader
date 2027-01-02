@@ -214,7 +214,10 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
         if (typeof Crypto !== "undefined" && !Crypto.prototype.randomUUID) {
           Object.defineProperty(Crypto.prototype, "randomUUID", {
             configurable: true,
-            value: () => "00000000-0000-4000-8000-" + Math.random().toString(16).slice(2, 14).padEnd(12, "0"),
+            value: () =>
+              Math.random().toString(16).slice(2, 10).padEnd(8, "0")
+              + "-0000-4000-8000-"
+              + Math.random().toString(16).slice(2, 14).padEnd(12, "0"),
           });
         }
         import React, { useEffect } from "react";
@@ -442,16 +445,15 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
   assert.equal(await page.locator('.ai-tool-card[data-ai-tool-status="success"]').count(), 1);
   assert.equal(await page.locator(".ai-deeplink-chip").count(), 1);
 
-  // Inject a running -> denied tool transition to verify auto-expand + calm amber shield rendering
+  // Inject a running -> denied tool transition on a streaming assistant message to verify auto-expand + calm amber shield rendering
   await page.evaluate(() => {
     const state = window.__aiStore.getState();
     const sessionId = state.activeSessionId;
-    const msg = state.messagesBySession[sessionId].at(-1);
     window.dispatchEvent(new CustomEvent("aexus://ai-stream", {
       detail: {
         runId: "policy-test-run",
         sessionId,
-        messageId: msg.id,
+        messageId: "policy-test-msg",
         seq: 1,
         kind: "toolStarted",
         toolId: "blocked-tool-1",
@@ -473,12 +475,11 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
   await page.evaluate(() => {
     const state = window.__aiStore.getState();
     const sessionId = state.activeSessionId;
-    const msg = state.messagesBySession[sessionId].at(-1);
     window.dispatchEvent(new CustomEvent("aexus://ai-stream", {
       detail: {
         runId: "policy-test-run",
         sessionId,
-        messageId: msg.id,
+        messageId: "policy-test-msg",
         seq: 2,
         kind: "toolCompleted",
         toolId: "blocked-tool-1",
@@ -486,6 +487,15 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
         toolSummary: "第 15 页受权限策略拦截",
         status: "denied",
         output: "POLICY_DENIED: page 15 is outside allowed range 1-10",
+      },
+    }));
+    window.dispatchEvent(new CustomEvent("aexus://ai-stream", {
+      detail: {
+        runId: "policy-test-run",
+        sessionId,
+        messageId: "policy-test-msg",
+        seq: 3,
+        kind: "turnCompleted",
       },
     }));
   });
@@ -769,6 +779,158 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
   assert.equal(abortCheck.calls, 0, "Failed model save must abort sendMessage");
   assert.match(abortCheck.error ?? "", /Simulated model persistence failure/);
   assert.equal(abortCheck.bannerVisible, true, "Failed model save must show error banner");
+
+  // 6f. Round 3 Concurrency L1 invariants:
+  // (a) Overlapping model edit (nn -> nny [blocked] -> nn -> Send) must dispatch nn, never nny
+  const overlapSetup = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    const origUpdate = window.__aiApi.updateSession.bind(window.__aiApi);
+    const origSend = window.__aiApi.sendMessage.bind(window.__aiApi);
+    const sess = await store.getState().createSession({ title: "Overlap Model Session", model: "nn" });
+    await store.getState().selectSession(sess.id);
+    window.__overlapLog = [];
+    window.__overlapSent = [];
+    let releaseNny;
+    window.__aiApi.updateSession = async (id, patch) => {
+      window.__overlapLog.push({ op: "start", model: patch.model });
+      if (patch.model === "nny") {
+        await new Promise(resolve => { releaseNny = resolve; });
+      }
+      const res = await origUpdate(id, patch);
+      window.__overlapLog.push({ op: "end", model: res.model });
+      return res;
+    };
+    window.__aiApi.sendMessage = async req => {
+      const storedModel = store.getState().sessions.find(s => s.id === req.sessionId)?.model ?? null;
+      window.__overlapSent.push({ sessionId: req.sessionId, reqModel: req.model, storedModel });
+      return origSend(req);
+    };
+    window.__releaseNny = () => releaseNny?.();
+    window.__restoreOverlap = () => {
+      window.__aiApi.updateSession = origUpdate;
+      window.__aiApi.sendMessage = origSend;
+    };
+    return sess.id;
+  });
+  await page.locator('[data-control-id="ai.model_input"]').fill("nny");
+  await page.waitForTimeout(320); // debounce fires blocked nny updateSession
+  await page.locator('[data-control-id="ai.model_input"]').fill("nn");
+  await page.locator('[data-control-id="ai.composer_input"]').fill("Use restored nn");
+  await page.locator('[data-control-id="ai.send_message"]').click();
+  await page.waitForTimeout(40);
+  await page.evaluate(() => window.__releaseNny());
+  await page.waitForTimeout(120);
+  const overlapResult = await page.evaluate(() => {
+    const out = { sent: [...window.__overlapSent], log: [...window.__overlapLog] };
+    window.__restoreOverlap();
+    return out;
+  });
+  assert.equal(overlapResult.sent.length, 1);
+  assert.equal(overlapResult.sent[0].sessionId, overlapSetup);
+  assert.equal(overlapResult.sent[0].reqModel, "nn", "Overlapping model edit must send restored nn");
+  assert.equal(overlapResult.sent[0].storedModel, "nn", "Stored session model must be nn before dispatch, never stale nny");
+
+  // (b) Blocked Session A submit + independent Session B submit + per-session draft isolation
+  // (c) Toggling attachContext after clicking Send must NOT mutate already-submitted snapshot
+  const multiSessSetup = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    const origUpdate = window.__aiApi.updateSession.bind(window.__aiApi);
+    const origSend = window.__aiApi.sendMessage.bind(window.__aiApi);
+    const sA = await store.getState().createSession({ title: "Conc Session A" });
+    const sB = await store.getState().createSession({ title: "Conc Session B" });
+    await store.getState().selectSession(sA.id);
+    store.getState().setAttachContext(false);
+    window.__concRequests = [];
+    let releaseA;
+    window.__aiApi.updateSession = async (id, patch) => {
+      if (id === sA.id && patch.model === "slow-model-a") {
+        await new Promise(resolve => { releaseA = resolve; });
+      }
+      return origUpdate(id, patch);
+    };
+    window.__aiApi.sendMessage = async req => {
+      window.__concRequests.push({
+        sessionId: req.sessionId,
+        prompt: req.prompt,
+        attachContext: req.attachContext,
+        contextIsNull: req.context === null,
+      });
+      return origSend(req);
+    };
+    window.__releaseConcA = () => releaseA?.();
+    window.__restoreConc = () => {
+      window.__aiApi.updateSession = origUpdate;
+      window.__aiApi.sendMessage = origSend;
+      store.getState().setAttachContext(true);
+    };
+    return { aId: sA.id, bId: sB.id };
+  });
+  await page.locator('[data-control-id="ai.model_input"]').fill("slow-model-a");
+  await page.locator('[data-control-id="ai.composer_input"]').fill("Message for A without ctx");
+  await page.locator('[data-control-id="ai.send_message"]').click();
+  await page.waitForTimeout(30);
+  // Toggle attachContext ON right after clicking Send for A, then switch to B and type + send in B!
+  await page.evaluate(async bId => {
+    window.__aiStore.getState().setAttachContext(true);
+    await window.__aiStore.getState().selectSession(bId);
+  }, multiSessSetup.bId);
+  await page.locator('[data-control-id="ai.composer_input"]').fill("Draft kept in B");
+  // Release A while B has an unsaved draft -> B's draft must NOT be cleared!
+  await page.evaluate(() => window.__releaseConcA());
+  await page.waitForTimeout(100);
+  const draftInBAfterA = await page.locator('[data-control-id="ai.composer_input"]').inputValue();
+  assert.equal(draftInBAfterA, "Draft kept in B", "Session A send completion must never wipe Session B draft");
+  // Submit in Session B independently
+  await page.locator('[data-control-id="ai.send_message"]').click();
+  await page.waitForTimeout(100);
+  // (d) Terminal assistant message ignores stray late textDelta
+  const concResult = await page.evaluate(() => {
+    const store = window.__aiStore;
+    const reqs = [...window.__concRequests];
+    window.__restoreConc();
+    const sid = store.getState().activeSessionId;
+    const termId = "terminal-msg-guard";
+    store.setState(s => ({
+      messagesBySession: {
+        ...s.messagesBySession,
+        [sid]: [
+          ...(s.messagesBySession[sid] ?? []),
+          {
+            id: termId,
+            sessionId: sid,
+            role: "assistant",
+            content: "Final text",
+            reasoning: null,
+            status: "completed",
+            error: null,
+            contextSnapshot: null,
+            toolCalls: [],
+            deepLinks: [],
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      },
+    }));
+    store.getState().applyStreamEvent({
+      runId: "late-run",
+      sessionId: sid,
+      messageId: termId,
+      seq: 99,
+      kind: "textDelta",
+      text: " STRAY LATE DELTA",
+    });
+    const afterLate = store.getState().messagesBySession[sid]?.find(m => m.id === termId)?.content ?? "";
+    return { reqs, afterLate };
+  });
+  const reqA = concResult.reqs.find(r => r.sessionId === multiSessSetup.aId);
+  const reqB = concResult.reqs.find(r => r.sessionId === multiSessSetup.bId);
+  assert.ok(reqA && reqB, `Both Session A and Session B must send independently (got ${JSON.stringify(concResult.reqs)})`);
+  assert.equal(reqA.attachContext, false, "Session A must preserve attachContext=false captured at click time");
+  assert.equal(reqA.contextIsNull, true, "Session A must preserve context=null captured at click time");
+  assert.equal(reqB.prompt, "Draft kept in B");
+  assert.equal(reqB.attachContext, true, "Session B must use its own attachContext=true snapshot");
+  assert.equal(concResult.afterLate, "Final text", "Terminal assistant message must ignore stray late textDelta");
+
   // Restore session with deep-links for 5-theme checks
   await page.evaluate(async () => {
     const s = window.__aiStore.getState();

@@ -123,12 +123,12 @@ pub async fn ai_get_messages(
     manager: State<'_, Arc<AiAgentManager>>,
     session_id: String,
 ) -> CmdResult<Vec<AiMessage>> {
-    let running = manager.is_running(&session_id);
+    let manager = Arc::clone(&*manager);
     db_work(state, move |db| {
-        if !running {
-            if let Err(err) = db.reconcile_interrupted_streaming_messages(Some(&session_id)) {
-                eprintln!("[ai-agent] failed to reconcile streaming messages for {session_id}: {err:#}");
-            }
+        if let Err(err) = db.reconcile_interrupted_streaming_messages_if(Some(&session_id), || {
+            !manager.is_running(&session_id)
+        }) {
+            eprintln!("[ai-agent] failed to reconcile streaming messages for {session_id}: {err:#}");
         }
         db.list_ai_messages(&session_id).map_err(map_err)
     })

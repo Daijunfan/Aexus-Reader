@@ -240,6 +240,9 @@ export function createMockAiAgentApi(streamEventName: string) {
       const session = state.sessions.find(s => s.id === request.sessionId);
       if (session) {
         session.updatedAt = now;
+        if (request.model !== undefined) {
+          session.model = request.model?.trim() ? request.model.trim() : null;
+        }
         if (session.title === "新对话" && request.prompt.trim()) {
           session.title = request.prompt.trim().slice(0, 24);
         }
@@ -291,7 +294,14 @@ export function createMockAiAgentApi(streamEventName: string) {
         state.activeTimers.set(request.sessionId, timers);
       }
 
-      return { runId, sessionId: request.sessionId, userMessage, assistantMessage };
+      return {
+        runId,
+        sessionId: request.sessionId,
+        sessionTitle: session?.title ?? null,
+        sessionModel: session?.model ?? null,
+        userMessage,
+        assistantMessage,
+      };
     },
 
     cancelRun(sessionId: string): boolean {

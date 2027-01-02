@@ -517,12 +517,114 @@ impl AexusDatabase {
         })
     }
 
+    pub fn prepare_ai_turn<F>(
+        &self,
+        session_id: &str,
+        model_override: Option<Option<String>>,
+        auto_title_prompt: &str,
+        build_messages: F,
+    ) -> Result<(AiSession, Option<String>, AiMessage, AiMessage)>
+    where
+        F: FnOnce(&AiSession) -> Result<(AiMessage, AiMessage)>,
+    {
+        let now = now_iso8601_utc();
+        self.with_transaction(|conn| {
+            let mut session = conn
+                .query_row(
+                    "SELECT id, title, scope_kind, scope_id, engine_id, model, native_session_id, permission_json, created_at, updated_at
+                     FROM ai_sessions WHERE id = ?1",
+                    [session_id],
+                    row_to_session,
+                )
+                .optional()?
+                .ok_or_else(|| anyhow!("AI 会话不存在: {session_id}"))?;
+
+            let mut updated_title: Option<String> = None;
+            let mut session_dirty = false;
+
+            if let Some(model_opt) = model_override {
+                let normalized = model_opt
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                if session.model != normalized {
+                    session.model = normalized;
+                    session_dirty = true;
+                }
+            }
+
+            if is_default_ai_session_title(&session.title) {
+                if let Some(candidate) = derive_auto_session_title(auto_title_prompt) {
+                    session.title = candidate.clone();
+                    updated_title = Some(candidate);
+                    session_dirty = true;
+                }
+            }
+
+            if session_dirty {
+                session.updated_at = now.clone();
+                conn.execute(
+                    "UPDATE ai_sessions SET title = ?2, model = ?3, updated_at = ?4 WHERE id = ?1",
+                    params![session.id, session.title, session.model, session.updated_at],
+                )?;
+            }
+
+            let (user_message, assistant_message) = build_messages(&session)?;
+            for msg in [&user_message, &assistant_message] {
+                let tool_calls_json = serde_json::to_string(&msg.tool_calls)?;
+                let deep_links_json = serde_json::to_string(&msg.deep_links)?;
+                let context_json = msg
+                    .context_snapshot
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?;
+                conn.execute(
+                    "INSERT INTO ai_messages (id, session_id, role, content, reasoning, tool_calls_json, deep_links_json, context_json, status, error_text, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![
+                        msg.id,
+                        msg.session_id,
+                        msg.role,
+                        msg.content,
+                        msg.reasoning,
+                        tool_calls_json,
+                        deep_links_json,
+                        context_json,
+                        msg.status,
+                        msg.error,
+                        msg.created_at,
+                        now,
+                    ],
+                )?;
+            }
+            conn.execute(
+                "UPDATE ai_sessions SET updated_at = ?2 WHERE id = ?1",
+                params![session.id, now],
+            )?;
+
+            Ok((session, updated_title, user_message, assistant_message))
+        })
+    }
+
     pub fn reconcile_interrupted_streaming_messages(
         &self,
         session_id: Option<&str>,
     ) -> Result<usize> {
+        self.reconcile_interrupted_streaming_messages_if(session_id, || true)
+    }
+
+    /// Reconciles orphaned `streaming` rows inside a SQLite write transaction after checking
+    /// `should_reconcile` while holding the transaction lock, eliminating any race with a
+    /// concurrently starting turn that reserves active ownership before writing to SQLite.
+    pub fn reconcile_interrupted_streaming_messages_if(
+        &self,
+        session_id: Option<&str>,
+        should_reconcile: impl FnOnce() -> bool,
+    ) -> Result<usize> {
         let now = now_iso8601_utc();
         self.with_transaction(|conn| {
+            if !should_reconcile() {
+                return Ok(0);
+            }
             let updated = match session_id {
                 Some(sid) => conn.execute(
                     "UPDATE ai_messages
@@ -878,6 +980,101 @@ mod tests {
         assert_eq!(
             db.list_ai_messages(&s2.id)?[0].error.as_deref(),
             Some("Interrupted before completion")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_ai_turn_atomically_updates_model_and_rolls_back_on_error() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let session = db.create_ai_session(
+            CreateAiSessionInput {
+                engine_id: Some("codex".into()),
+                model: Some("old-model".into()),
+                ..Default::default()
+            },
+            "codex",
+        )?;
+
+        let make_pair = |sid: &str, text: &str| {
+            let now = now_iso8601_utc();
+            let u = AiMessage {
+                id: uuid::Uuid::new_v4().to_string(),
+                session_id: sid.into(),
+                role: "user".into(),
+                content: text.into(),
+                reasoning: None,
+                status: "completed".into(),
+                error: None,
+                context_snapshot: None,
+                tool_calls: Vec::new(),
+                deep_links: Vec::new(),
+                created_at: now.clone(),
+            };
+            let a = AiMessage {
+                id: uuid::Uuid::new_v4().to_string(),
+                session_id: sid.into(),
+                role: "assistant".into(),
+                content: String::new(),
+                reasoning: None,
+                status: "streaming".into(),
+                error: None,
+                context_snapshot: None,
+                tool_calls: Vec::new(),
+                deep_links: Vec::new(),
+                created_at: now,
+            };
+            (u, a)
+        };
+
+        // Atomic model update + auto-title + message insert in one transaction.
+        let (updated, auto_title, _, _) = db.prepare_ai_turn(
+            &session.id,
+            Some(Some("nn".into())),
+            "Atomic Prompt",
+            |s| {
+                assert_eq!(s.model.as_deref(), Some("nn"));
+                Ok(make_pair(&s.id, "Atomic Prompt"))
+            },
+        )?;
+        assert_eq!(updated.model.as_deref(), Some("nn"));
+        assert_eq!(auto_title.as_deref(), Some("Atomic Prompt"));
+        assert_eq!(db.list_ai_messages(&session.id)?.len(), 2);
+
+        // Explicit clear (Some(None)) sets model to None.
+        let (cleared, _, _, _) = db.prepare_ai_turn(
+            &session.id,
+            Some(None),
+            "Second Prompt",
+            |s| Ok(make_pair(&s.id, "Second Prompt")),
+        )?;
+        assert!(cleared.model.is_none());
+        assert_eq!(db.get_ai_session(&session.id)?.unwrap().model, None);
+
+        // Trigger failure during message insert must roll back model update cleanly.
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER fail_msg_insert BEFORE INSERT ON ai_messages
+                 BEGIN SELECT RAISE(ABORT, 'injected_db_failure'); END;",
+            )?;
+            Ok(())
+        })?;
+        let err = db.prepare_ai_turn(
+            &session.id,
+            Some(Some("should-rollback".into())),
+            "Failing Prompt",
+            |s| Ok(make_pair(&s.id, "Failing Prompt")),
+        );
+        assert!(err.is_err());
+        assert_eq!(
+            db.get_ai_session(&session.id)?.unwrap().model,
+            None,
+            "failed turn transaction must roll back model override"
+        );
+        assert_eq!(
+            db.list_ai_messages(&session.id)?.len(),
+            4,
+            "failed turn transaction must insert zero messages"
         );
         Ok(())
     }

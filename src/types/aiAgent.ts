@@ -154,12 +154,14 @@ export interface AiSendMessageRequest {
   context?: AiLiveContext | null;
   quickAction?: string | null;
   attachContext: boolean;
+  model?: string | null;
 }
 
 export interface AiSendMessageResponse {
   runId: string;
   sessionId: string;
   sessionTitle?: string | null;
+  sessionModel?: string | null;
   userMessage: AiMessage;
   assistantMessage: AiMessage;
 }

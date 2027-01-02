@@ -5,6 +5,7 @@ import {
   AI_SIDEBAR_MAX_WIDTH,
   AI_SIDEBAR_MIN_WIDTH,
   clampSidebarWidth,
+  hasPendingModelWrite,
   useAiAgentStore,
 } from "../../store/useAiAgentStore";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -39,7 +40,7 @@ export function AiAgentSidebar() {
   const resetWidth = useAiAgentStore(s => s.resetWidth);
   const setPopover = useAiAgentStore(s => s.setPopover);
   const createSession = useAiAgentStore(s => s.createSession);
-  const updateSession = useAiAgentStore(s => s.updateSession);
+  const saveSessionModel = useAiAgentStore(s => s.saveSessionModel);
   const updateActivePolicy = useAiAgentStore(s => s.updateActivePolicy);
   const updateActiveEngine = useAiAgentStore(s => s.updateActiveEngine);
   const sendMessage = useAiAgentStore(s => s.sendMessage);
@@ -58,9 +59,8 @@ export function AiAgentSidebar() {
   const sessionTriggerRef = useRef<HTMLButtonElement>(null);
   const permTriggerRef = useRef<HTMLButtonElement>(null);
   const dragOrigin = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null);
-  const modelDebounce = useRef<number | undefined>(undefined);
-  const sendingRef = useRef(false);
-  const [modelDraft, setModelDraft] = useState<string | null>(null);
+  const modelDebounceBySession = useRef<Map<string, number>>(new Map());
+  const [modelDraftBySession, setModelDraftBySession] = useState<Record<string, string | null>>({});
 
   const activeSession = sessions.find(s => s.id === activeSessionId) ?? sessions[0] ?? null;
   const effectivePolicy = activeSession?.permission ?? DEFAULT_AI_PERMISSION_POLICY;
@@ -71,11 +71,22 @@ export function AiAgentSidebar() {
   const activeEngine = engines.find(e => e.id === activeEngineId);
   const messages = activeSession ? (messagesBySession[activeSession.id] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES;
   const isRunning = Boolean(activeSession && runningSessionIds[activeSession.id]);
+  const activeModelDraft = activeSession && Object.prototype.hasOwnProperty.call(modelDraftBySession, activeSession.id)
+    ? modelDraftBySession[activeSession.id]
+    : (activeSession?.model ?? null);
 
   useEffect(() => {
-    window.clearTimeout(modelDebounce.current);
-    setModelDraft(activeSession?.model ?? null);
-  }, [activeSession?.id, activeSession?.model, activeEngineId]);
+    const validIds = new Set(sessions.map(s => s.id));
+    setModelDraftBySession(prev => {
+      let changed = false;
+      const next: Record<string, string | null> = {};
+      for (const [id, value] of Object.entries(prev)) {
+        if (validIds.has(id)) next[id] = value;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [sessions]);
 
   useEffect(() => {
     if (open && !initialized) {
@@ -107,7 +118,13 @@ export function AiAgentSidebar() {
     return () => window.removeEventListener("resize", onResize);
   }, [setWidth]);
 
-  useEffect(() => () => window.clearTimeout(modelDebounce.current), []);
+  useEffect(() => {
+    const timers = modelDebounceBySession.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
 
   const closePopover = useCallback(() => setPopover(null), [setPopover]);
 
@@ -150,33 +167,47 @@ export function AiAgentSidebar() {
   };
 
   const handleModelChange = (nextModel: string | null) => {
-    setModelDraft(nextModel);
     const targetSessionId = activeSession?.id;
-    const normalized = nextModel?.trim() ? nextModel.trim() : null;
-    window.clearTimeout(modelDebounce.current);
     if (!targetSessionId) return;
-    modelDebounce.current = window.setTimeout(() => {
+    setModelDraftBySession(prev => ({ ...prev, [targetSessionId]: nextModel }));
+    const normalized = nextModel?.trim() ? nextModel.trim() : null;
+    const prevTimer = modelDebounceBySession.current.get(targetSessionId);
+    if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+    const timer = window.setTimeout(() => {
+      modelDebounceBySession.current.delete(targetSessionId);
       if (!useAiAgentStore.getState().sessions.some(s => s.id === targetSessionId)) return;
-      void updateSession(targetSessionId, { model: normalized });
+      void saveSessionModel(targetSessionId, normalized);
     }, 280);
+    modelDebounceBySession.current.set(targetSessionId, timer);
   };
 
-  const handleSend = async (prompt: string, quickActionId?: string) => {
-    if (sendingRef.current) return;
-    sendingRef.current = true;
-    try {
-      const targetSession = activeSession;
-      const targetSessionId = targetSession?.id;
-      const normalizedDraft = modelDraft?.trim() ? modelDraft.trim() : null;
-      if (targetSessionId && normalizedDraft !== (targetSession.model ?? null)) {
-        window.clearTimeout(modelDebounce.current);
-        const updated = await updateSession(targetSessionId, { model: normalizedDraft });
-        if (!updated) return;
-      }
-      await sendMessage(prompt, { sessionId: targetSessionId, quickAction: quickActionId });
-    } finally {
-      sendingRef.current = false;
+  const handleSend = (prompt: string, quickActionId?: string) => {
+    const targetSession = activeSession;
+    const targetSessionId = targetSession?.id ?? null;
+    const storeState = useAiAgentStore.getState();
+    const attachContext = storeState.attachContext;
+    const context = attachContext ? { ...storeState.liveContext } : null;
+    const draftForSession = targetSessionId && Object.prototype.hasOwnProperty.call(modelDraftBySession, targetSessionId)
+      ? modelDraftBySession[targetSessionId]
+      : (targetSession?.model ?? null);
+    const normalizedDraft = draftForSession?.trim() ? draftForSession.trim() : null;
+    const hadTimer = Boolean(targetSessionId && modelDebounceBySession.current.has(targetSessionId));
+    if (targetSessionId && hadTimer) {
+      window.clearTimeout(modelDebounceBySession.current.get(targetSessionId));
+      modelDebounceBySession.current.delete(targetSessionId);
     }
+    const hasModelOverride = Boolean(
+      targetSessionId
+      && (hadTimer || hasPendingModelWrite(targetSessionId) || normalizedDraft !== (targetSession?.model ?? null)),
+    );
+    void sendMessage(prompt, {
+      sessionId: targetSessionId,
+      quickAction: quickActionId,
+      attachContext,
+      context,
+      model: normalizedDraft,
+      hasModelOverride,
+    });
   };
 
   const shieldIcon = badge.tone === "full"
@@ -279,22 +310,29 @@ export function AiAgentSidebar() {
         activeEngine={activeEngine}
         policy={effectivePolicy}
         isRunning={isRunning}
-        onRunPrompt={(prompt, quickActionId) => void handleSend(prompt, quickActionId)}
+        onRunPrompt={(prompt, quickActionId) => handleSend(prompt, quickActionId)}
         onOpenCustomEngine={() => setPopover("customEngine")}
       />
 
       <AiComposer
         textareaRef={textareaRef}
+        sessionId={activeSession?.id ?? null}
         engines={engines}
         engineId={activeEngineId}
-        model={modelDraft}
+        model={activeModelDraft}
         policy={effectivePolicy}
         isRunning={isRunning}
-        onSend={(prompt, quickActionId) => void handleSend(prompt, quickActionId)}
+        onSend={(prompt, quickActionId) => handleSend(prompt, quickActionId)}
         onStop={() => void cancelRun(activeSession?.id)}
         onSelectEngine={nextEngineId => {
-          window.clearTimeout(modelDebounce.current);
-          setModelDraft(null);
+          if (activeSession?.id) {
+            const timer = modelDebounceBySession.current.get(activeSession.id);
+            if (timer !== undefined) {
+              window.clearTimeout(timer);
+              modelDebounceBySession.current.delete(activeSession.id);
+            }
+            setModelDraftBySession(prev => ({ ...prev, [activeSession.id]: null }));
+          }
           void updateActiveEngine(nextEngineId, null);
         }}
         onChangeModel={handleModelChange}

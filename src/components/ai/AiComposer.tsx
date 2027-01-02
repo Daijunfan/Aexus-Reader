@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { ArrowUp, BookOpen, Brain, FileText, Lock, Paperclip, Scissors, Square, Terminal, X } from "lucide-react";
-import { useAiAgentStore } from "../../store/useAiAgentStore";
+import { draftKeyForSession, useAiAgentStore } from "../../store/useAiAgentStore";
 import { useText } from "../../store/i18n";
 import { AxSelect, type AxSelectOption } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
@@ -14,6 +14,7 @@ const CUSTOM_ENGINE_OPTION = "__custom_engine__";
 
 interface AiComposerProps {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
+  sessionId: string | null;
   engines: AiEngineInfo[];
   engineId: string;
   model: string | null;
@@ -34,6 +35,7 @@ function engineSwatch(status: AiEngineInfo["status"]): string {
 
 export function AiComposer({
   textareaRef,
+  sessionId,
   engines,
   engineId,
   model,
@@ -50,7 +52,8 @@ export function AiComposer({
   const liveContext = useAiAgentStore(s => s.liveContext);
   const attachContext = useAiAgentStore(s => s.attachContext);
   const setAttachContext = useAiAgentStore(s => s.setAttachContext);
-  const draftPrompt = useAiAgentStore(s => s.draftPrompt);
+  const draftKey = draftKeyForSession(sessionId);
+  const draftPrompt = useAiAgentStore(s => s.draftBySession[draftKey] ?? "");
   const setDraftPrompt = useAiAgentStore(s => s.setDraftPrompt);
   const clearPinnedSelection = useAiAgentStore(s => s.clearPinnedSelection);
   const noop = useRef(() => {});
@@ -239,7 +242,7 @@ export function AiComposer({
           aria-label={t("向 AI 助手提问或下达操作指令", "Ask AI assistant or issue an action")}
           placeholder={t("向 AI 提问，或输入指令（如：把本章导成脑图）…", "Ask AI or give a command (e.g. turn this chapter into a mind map)…")}
           value={draftPrompt}
-          onChange={e => setDraftPrompt(e.target.value)}
+          onChange={e => setDraftPrompt(e.target.value, sessionId)}
           onKeyDown={e => {
             if (ime.isImeActive(e)) return;
             if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {

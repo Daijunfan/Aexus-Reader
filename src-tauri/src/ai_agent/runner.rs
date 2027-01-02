@@ -13,12 +13,22 @@ use anyhow::{anyhow, ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Runtime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::oneshot;
+
+fn deserialize_some_option<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +41,8 @@ pub struct AiSendMessageRequest {
     pub quick_action: Option<String>,
     #[serde(default = "default_true")]
     pub attach_context: bool,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub model: Option<Option<String>>,
 }
 
 fn default_true() -> bool {
@@ -44,6 +56,7 @@ pub struct AiSendMessageResponse {
     pub session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_title: Option<String>,
+    pub session_model: Option<String>,
     pub user_message: AiMessage,
     pub assistant_message: AiMessage,
 }
@@ -84,6 +97,7 @@ pub(crate) struct AiStreamEmitter<R: Runtime> {
     pub session_id: String,
     pub message_id: String,
     seq: Arc<AtomicU64>,
+    closed: Arc<AtomicBool>,
 }
 
 impl<R: Runtime> Clone for AiStreamEmitter<R> {
@@ -94,6 +108,7 @@ impl<R: Runtime> Clone for AiStreamEmitter<R> {
             session_id: self.session_id.clone(),
             message_id: self.message_id.clone(),
             seq: Arc::clone(&self.seq),
+            closed: Arc::clone(&self.closed),
         }
     }
 }
@@ -106,7 +121,12 @@ impl<R: Runtime> AiStreamEmitter<R> {
             session_id,
             message_id,
             seq: Arc::new(AtomicU64::new(0)),
+            closed: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub(crate) fn close_streaming(&self) {
+        self.closed.store(true, Ordering::Release);
     }
 
     fn next_seq(&self) -> u64 {
@@ -114,6 +134,14 @@ impl<R: Runtime> AiStreamEmitter<R> {
     }
 
     fn emit_event(&self, event: AiStreamEvent) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = self.app.emit("aexus://ai-stream", &event);
+    }
+
+    fn emit_terminal_event(&self, event: AiStreamEvent) {
+        self.close_streaming();
         let _ = self.app.emit("aexus://ai-stream", &event);
     }
 
@@ -200,17 +228,17 @@ impl<R: Runtime> AiStreamEmitter<R> {
         if !deep_links.is_empty() {
             ev.deep_links = Some(deep_links);
         }
-        self.emit_event(ev);
+        self.emit_terminal_event(ev);
     }
 
     pub(crate) fn emit_turn_error(&self, error: String) {
         let mut ev = self.base("turnError");
         ev.error = Some(error);
-        self.emit_event(ev);
+        self.emit_terminal_event(ev);
     }
 
     pub(crate) fn emit_turn_cancelled(&self) {
-        self.emit_event(self.base("turnCancelled"));
+        self.emit_terminal_event(self.base("turnCancelled"));
     }
 }
 
@@ -334,6 +362,33 @@ impl ActiveRunHandle {
     }
 }
 
+struct RunReservationGuard {
+    active_runs: Arc<Mutex<HashMap<String, ActiveRunHandle>>>,
+    session_id: String,
+    run_id: String,
+    disarmed: bool,
+}
+
+impl RunReservationGuard {
+    fn disarm(mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for RunReservationGuard {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            if runs
+                .get(&self.session_id)
+                .is_some_and(|h| h.run_id == self.run_id)
+            {
+                runs.remove(&self.session_id);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AiAgentManager {
     active_runs: Arc<Mutex<HashMap<String, ActiveRunHandle>>>,
@@ -446,60 +501,87 @@ impl AiAgentManager {
         let prompt_trimmed = request.prompt.trim().to_owned();
         ensure!(!prompt_trimmed.is_empty(), "消息内容不能为空");
 
+        // Reserve active run ownership BEFORE inserting any `status = 'streaming'` row
+        // in SQLite so concurrent `ai_get_messages` calls can never mis-reconcile a live turn.
+        let _ = self.cancel_run(&request.session_id);
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let pid_slot = Arc::new(AtomicU32::new(0));
+        {
+            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            runs.insert(
+                request.session_id.clone(),
+                ActiveRunHandle {
+                    run_id: run_id.clone(),
+                    cancel_tx: Some(cancel_tx),
+                    pid: Arc::clone(&pid_slot),
+                },
+            );
+        }
+        let reservation = RunReservationGuard {
+            active_runs: Arc::clone(&self.active_runs),
+            session_id: request.session_id.clone(),
+            run_id: run_id.clone(),
+            disarmed: false,
+        };
+
         let db_prep = Arc::clone(&db);
         let req_session_id = request.session_id.clone();
         let req_context = request.context.clone();
         let req_quick_action = request.quick_action.clone();
         let req_attach_context = request.attach_context;
+        let req_model = request.model.clone();
         let prompt_for_prep = prompt_trimmed.clone();
 
         let (session, customs, prompt_bundle, user_message, assistant_message, updated_title) =
             tokio::task::spawn_blocking(move || -> Result<_> {
-                let mut session = db_prep
-                    .get_ai_session(&req_session_id)?
-                    .ok_or_else(|| anyhow!("AI 会话不存在: {req_session_id}"))?;
-                let updated_title = db_prep
-                    .auto_title_ai_session_if_default(&session.id, &prompt_for_prep)?;
-                if let Some(ref title) = updated_title {
-                    session.title = title.clone();
-                }
+                let mut bundle_slot: Option<super::prompt::PromptBundle> = None;
+                let (session, updated_title, user_message, assistant_message) =
+                    db_prep.prepare_ai_turn(
+                        &req_session_id,
+                        req_model,
+                        &prompt_for_prep,
+                        |session| {
+                            let prompt_bundle = build_prompt(
+                                &prompt_for_prep,
+                                &session.permission,
+                                req_context.as_ref(),
+                                req_quick_action.as_deref(),
+                                req_attach_context,
+                            );
+                            let now = now_iso8601_utc();
+                            let user_message = AiMessage {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                session_id: session.id.clone(),
+                                role: "user".into(),
+                                content: prompt_for_prep.clone(),
+                                reasoning: None,
+                                status: "completed".into(),
+                                error: None,
+                                context_snapshot: prompt_bundle.sanitized_context.clone(),
+                                tool_calls: Vec::new(),
+                                deep_links: Vec::new(),
+                                created_at: now.clone(),
+                            };
+                            let assistant_message = AiMessage {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                session_id: session.id.clone(),
+                                role: "assistant".into(),
+                                content: String::new(),
+                                reasoning: None,
+                                status: "streaming".into(),
+                                error: None,
+                                context_snapshot: None,
+                                tool_calls: Vec::new(),
+                                deep_links: Vec::new(),
+                                created_at: now,
+                            };
+                            bundle_slot = Some(prompt_bundle);
+                            Ok((user_message, assistant_message))
+                        },
+                    )?;
+                let prompt_bundle = bundle_slot.ok_or_else(|| anyhow!("missing prompt bundle"))?;
                 let customs = load_custom_engines(&db_prep)?;
-                let prompt_bundle = build_prompt(
-                    &prompt_for_prep,
-                    &session.permission,
-                    req_context.as_ref(),
-                    req_quick_action.as_deref(),
-                    req_attach_context,
-                );
-                let now = now_iso8601_utc();
-                let user_message = AiMessage {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    session_id: session.id.clone(),
-                    role: "user".into(),
-                    content: prompt_for_prep,
-                    reasoning: None,
-                    status: "completed".into(),
-                    error: None,
-                    context_snapshot: prompt_bundle.sanitized_context.clone(),
-                    tool_calls: Vec::new(),
-                    deep_links: Vec::new(),
-                    created_at: now.clone(),
-                };
-                let assistant_message = AiMessage {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    session_id: session.id.clone(),
-                    role: "assistant".into(),
-                    content: String::new(),
-                    reasoning: None,
-                    status: "streaming".into(),
-                    error: None,
-                    context_snapshot: None,
-                    tool_calls: Vec::new(),
-                    deep_links: Vec::new(),
-                    created_at: now,
-                };
-                db_prep.insert_ai_message(&user_message)?;
-                db_prep.insert_ai_message(&assistant_message)?;
                 Ok((
                     session,
                     customs,
@@ -511,23 +593,6 @@ impl AiAgentManager {
             })
             .await??;
 
-        let _ = self.cancel_run(&session.id);
-
-        let run_id = uuid::Uuid::new_v4().to_string();
-        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-        let pid_slot = Arc::new(AtomicU32::new(0));
-        {
-            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-            runs.insert(
-                session.id.clone(),
-                ActiveRunHandle {
-                    run_id: run_id.clone(),
-                    cancel_tx: Some(cancel_tx),
-                    pid: Arc::clone(&pid_slot),
-                },
-            );
-        }
-
         let emitter = AiStreamEmitter::new(
             app,
             run_id.clone(),
@@ -537,8 +602,10 @@ impl AiAgentManager {
         let active_runs = Arc::clone(&self.active_runs);
         let run_id_task = run_id.clone();
         let session_id_task = session.id.clone();
+        let session_model = session.model.clone();
         let assistant_for_task = assistant_message.clone();
 
+        reservation.disarm();
         tauri::async_runtime::spawn(async move {
             execute_turn(TurnExecution {
                 db,
@@ -565,6 +632,7 @@ impl AiAgentManager {
             run_id,
             session_id: request.session_id,
             session_title: updated_title,
+            session_model,
             user_message,
             assistant_message,
         })
@@ -810,11 +878,14 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
             }
             let _ = child.start_kill();
             let _ = child.wait().await;
+            emitter.close_streaming();
             if let Some(h) = stdout_handle.take() {
                 h.abort();
+                let _ = h.await;
             }
             if let Some(h) = stderr_handle {
                 h.abort();
+                let _ = h.await;
             }
             broker.shutdown();
             finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
@@ -827,6 +898,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         pid_slot.load(Ordering::SeqCst),
         stdout_handle,
         stderr_handle,
+        &emitter,
     )
     .await;
 
@@ -902,33 +974,62 @@ fn emit_final_turn_outcome<R: Runtime>(
     }
 }
 
-async fn drain_pipes_and_reap_group(
+async fn drain_pipes_and_reap_group<R: Runtime>(
+    pid: u32,
+    stdout_handle: Option<tokio::task::JoinHandle<()>>,
+    stderr_handle: Option<tokio::task::JoinHandle<String>>,
+    emitter: &AiStreamEmitter<R>,
+) -> String {
+    drain_pipes_and_reap_group_with_timeouts(
+        pid,
+        stdout_handle,
+        stderr_handle,
+        emitter,
+        std::time::Duration::from_millis(80),
+        std::time::Duration::from_millis(500),
+    )
+    .await
+}
+
+async fn drain_pipes_and_reap_group_with_timeouts<R: Runtime>(
     pid: u32,
     mut stdout_handle: Option<tokio::task::JoinHandle<()>>,
     stderr_handle: Option<tokio::task::JoinHandle<String>>,
+    emitter: &AiStreamEmitter<R>,
+    grace_window: std::time::Duration,
+    post_kill_timeout: std::time::Duration,
 ) -> String {
     // Allow a brief grace window for any last buffered parent stdout bytes before terminating
     // lingering grandchildren that may still hold inherited stdout/stderr pipe FDs open.
     if let Some(ref mut handle) = stdout_handle {
-        if tokio::time::timeout(std::time::Duration::from_millis(80), handle)
-            .await
-            .is_ok()
-        {
+        if tokio::time::timeout(grace_window, handle).await.is_ok() {
             stdout_handle = None;
         }
     }
     if pid != 0 {
         kill_process_group(pid);
     }
-    if let Some(handle) = stdout_handle {
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
-    }
-    match stderr_handle {
-        Some(handle) => tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+    if let Some(mut handle) = stdout_handle {
+        if tokio::time::timeout(post_kill_timeout, &mut handle)
             .await
-            .ok()
-            .and_then(|res| res.ok())
-            .unwrap_or_default(),
+            .is_err()
+        {
+            emitter.close_streaming();
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+    emitter.close_streaming();
+    match stderr_handle {
+        Some(mut handle) => match tokio::time::timeout(post_kill_timeout, &mut handle).await {
+            Ok(Ok(text)) => text,
+            Ok(Err(_)) => String::new(),
+            Err(_) => {
+                handle.abort();
+                let _ = handle.await;
+                String::new()
+            }
+        },
         None => String::new(),
     }
 }
@@ -1199,10 +1300,17 @@ mod tests {
                 })
             });
 
+            let app = tauri::test::mock_app();
+            let emitter = AiStreamEmitter::new(
+                app.handle().clone(),
+                "run-reap".into(),
+                "sess-reap".into(),
+                "msg-reap".into(),
+            );
             let status = child.wait().await?;
             assert!(status.success());
             let _stderr_text =
-                drain_pipes_and_reap_group(pgid, stdout_handle, stderr_handle).await;
+                drain_pipes_and_reap_group(pgid, stdout_handle, stderr_handle, &emitter).await;
 
             assert!(
                 started.elapsed() < std::time::Duration::from_secs(3),
@@ -1235,6 +1343,226 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_helper_keeping_stdout_open_is_aborted_and_emits_zero_events_after_turn_completed(
+    ) -> Result<()> {
+        use tauri::Listener;
+
+        let rt = tokio::runtime::Runtime::new()?;
+        rt.block_on(async {
+            let app = tauri::test::mock_app();
+            let events = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
+            let events_sink = Arc::clone(&events);
+            app.listen("aexus://ai-stream", move |ev| {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) {
+                    let kind = val["kind"].as_str().unwrap_or("").to_owned();
+                    let text = val["text"].as_str().map(str::to_owned);
+                    events_sink
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((kind, text));
+                }
+            });
+            let emitter = AiStreamEmitter::new(
+                app.handle().clone(),
+                "run-detached".into(),
+                "sess-detached".into(),
+                "msg-detached".into(),
+            );
+            let accumulator = Arc::new(RunAccumulator::default());
+
+            // Spawn a parent that creates a detached (new-session) helper holding stdout open
+            // and writing "Late" 500ms after parent exits.
+            let mut cmd = Command::new("/usr/bin/python3");
+            cmd.args([
+                "-c",
+                "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time, sys; time.sleep(0.5); sys.stdout.write(\"Late\\n\"); sys.stdout.flush()'], start_new_session=True); sys.stdout.write('Early\\n'); sys.stdout.flush()",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+
+            let mut child = cmd.spawn()?;
+            let pgid = child.id().expect("child pid");
+            let stdout_handle = child.stdout.take().map(|stdout| {
+                let mut parser = StreamParser::new("custom");
+                let acc = Arc::clone(&accumulator);
+                let em = emitter.clone();
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stdout);
+                    let mut raw_line = Vec::new();
+                    while let Ok(n) = reader.read_until(b'\n', &mut raw_line).await {
+                        if n == 0 {
+                            break;
+                        }
+                        let decoded = String::from_utf8_lossy(&raw_line);
+                        let stripped = decoded.trim_end_matches(['\r', '\n']);
+                        for ev in parser.parse_line(stripped) {
+                            apply_parsed_event(ev, &acc, &em);
+                        }
+                        raw_line.clear();
+                    }
+                })
+            });
+            let stderr_handle = child.stderr.take().map(|mut stderr| {
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let _ = stderr.read_to_end(&mut buf).await;
+                    String::from_utf8_lossy(&buf).into_owned()
+                })
+            });
+
+            let status = child.wait().await?;
+            assert!(status.success());
+            let _ = drain_pipes_and_reap_group_with_timeouts(
+                pgid,
+                stdout_handle,
+                stderr_handle,
+                &emitter,
+                std::time::Duration::from_millis(80),
+                std::time::Duration::from_millis(120),
+            )
+            .await;
+
+            let (final_msg, _) =
+                accumulator.finalize_into_message(sample_assistant_template(), "completed", None);
+            emit_final_turn_outcome(&emitter, &final_msg, None);
+
+            // Wait past the detached helper's 500ms write to prove zero late events arrive.
+            tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+
+            let snapshot = events.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            assert!(
+                snapshot
+                    .iter()
+                    .any(|(k, t)| k == "textDelta" && t.as_deref() == Some("Early\n")),
+                "Early output must arrive before completion, got {snapshot:?}"
+            );
+            assert_eq!(
+                snapshot.last().map(|(k, _)| k.as_str()),
+                Some("turnCompleted"),
+                "turnCompleted must be the final event with zero late deltas after it: {snapshot:?}"
+            );
+            assert!(
+                !snapshot
+                    .iter()
+                    .any(|(_, t)| t.as_deref().is_some_and(|s| s.contains("Late"))),
+                "detached helper 'Late' output must never be emitted: {snapshot:?}"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn concurrent_reconcile_never_flips_reserved_live_streaming_run_to_error() -> Result<()> {
+        let db = Arc::new(AexusDatabase::open_in_memory()?);
+        let session = db.create_ai_session(
+            aexus_core::db::CreateAiSessionInput::default(),
+            "codex",
+        )?;
+        let manager = Arc::new(AiAgentManager::default());
+
+        // Step 1: Reserve run ownership BEFORE inserting streaming row (exact send_message order).
+        let run_id = "run-live-1".to_owned();
+        let (cancel_tx, _cancel_rx) = oneshot::channel::<()>();
+        {
+            let mut runs = manager
+                .active_runs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            runs.insert(
+                session.id.clone(),
+                ActiveRunHandle {
+                    run_id: run_id.clone(),
+                    cancel_tx: Some(cancel_tx),
+                    pid: Arc::new(AtomicU32::new(0)),
+                },
+            );
+        }
+
+        // Step 2: Concurrent readers hammer reconcile+list while turn prepares & writes streaming row.
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut readers = Vec::new();
+        for _ in 0..4 {
+            let db_r = Arc::clone(&db);
+            let mgr_r = Arc::clone(&manager);
+            let sid_r = session.id.clone();
+            let stop_r = Arc::clone(&stop);
+            readers.push(std::thread::spawn(move || -> Result<()> {
+                while !stop_r.load(Ordering::Acquire) {
+                    db_r.reconcile_interrupted_streaming_messages_if(Some(&sid_r), || {
+                        !mgr_r.is_running(&sid_r)
+                    })?;
+                    for msg in db_r.list_ai_messages(&sid_r)? {
+                        if msg.role == "assistant" {
+                            assert_eq!(
+                                msg.status, "streaming",
+                                "live reserved streaming row must never be flipped to error"
+                            );
+                        }
+                    }
+                }
+                Ok(())
+            }));
+        }
+
+        // Simulate delayed DB insert while readers are hammering reconcile.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let now = now_iso8601_utc();
+        let user_msg = AiMessage {
+            id: "u1".into(),
+            session_id: session.id.clone(),
+            role: "user".into(),
+            content: "hi".into(),
+            reasoning: None,
+            status: "completed".into(),
+            error: None,
+            context_snapshot: None,
+            tool_calls: Vec::new(),
+            deep_links: Vec::new(),
+            created_at: now.clone(),
+        };
+        let asst_msg = AiMessage {
+            id: "a1".into(),
+            session_id: session.id.clone(),
+            role: "assistant".into(),
+            content: String::new(),
+            reasoning: None,
+            status: "streaming".into(),
+            error: None,
+            context_snapshot: None,
+            tool_calls: Vec::new(),
+            deep_links: Vec::new(),
+            created_at: now,
+        };
+        db.prepare_ai_turn(&session.id, None, "hi", |_| Ok((user_msg, asst_msg)))?;
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        stop.store(true, Ordering::Release);
+        for h in readers {
+            h.join().unwrap()?;
+        }
+
+        // After active_runs releases without finalizing, reconcile immediately flips orphan to error.
+        manager
+            .active_runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&session.id);
+        let reconciled = db.reconcile_interrupted_streaming_messages_if(Some(&session.id), || {
+            !manager.is_running(&session.id)
+        })?;
+        assert_eq!(reconciled, 1);
+        let msgs = db.list_ai_messages(&session.id)?;
+        assert_eq!(msgs[1].status, "error");
+        assert_eq!(
+            msgs[1].error.as_deref(),
+            Some("Interrupted before completion")
+        );
+        Ok(())
     }
 
     #[cfg(unix)]

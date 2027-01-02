@@ -160,6 +160,9 @@ export function reduceAiStreamEvent<T extends AiStreamSlice>(state: T, event: Ai
   }
 
   const current = nextList[foundIndex];
+  if (current.status === "completed" || current.status === "error" || current.status === "cancelled") {
+    return null;
+  }
   let updated: AiMessage = current;
   const nextRunning = { ...state.runningSessionIds };
   const nextLastSeq = { ...state.lastSeqByRun };

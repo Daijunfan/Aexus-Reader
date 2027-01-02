@@ -55,7 +55,7 @@ interface AiAgentStore {
   lastSeqByRun: Record<string, number>;
   liveContext: AiLiveContext;
   attachContext: boolean;
-  draftPrompt: string;
+  draftBySession: Record<string, string>;
   popover: AiSidebarPopover;
   error: string | null;
   priorFocus: HTMLElement | null;
@@ -67,7 +67,7 @@ interface AiAgentStore {
   resetWidth: () => void;
   setPopover: (popover: AiSidebarPopover) => void;
   setAttachContext: (attach: boolean) => void;
-  setDraftPrompt: (prompt: string) => void;
+  setDraftPrompt: (prompt: string, sessionId?: string | null) => void;
   setLiveContext: (patch: Partial<AiLiveContext>) => void;
   replaceLiveContext: (context: AiLiveContext) => void;
   clearPinnedSelection: () => void;
@@ -82,19 +82,40 @@ interface AiAgentStore {
   selectSession: (sessionId: string) => Promise<void>;
   createSession: (input?: AiCreateSessionInput) => Promise<AiSession | null>;
   updateSession: (id: string, patch: AiUpdateSessionPatch) => Promise<AiSession | null>;
+  saveSessionModel: (id: string, model: string | null) => Promise<AiSession | null>;
   deleteSession: (id: string) => Promise<void>;
   updateActivePolicy: (policy: AiPermissionPolicy) => Promise<void>;
   updateActiveEngine: (engineId: string, model?: string | null) => Promise<void>;
 
-  sendMessage: (prompt: string, options?: { sessionId?: string | null; quickAction?: string | null; attachContext?: boolean }) => Promise<void>;
+  sendMessage: (
+    prompt: string,
+    options?: {
+      sessionId?: string | null;
+      quickAction?: string | null;
+      attachContext?: boolean;
+      context?: AiLiveContext | null;
+      model?: string | null;
+      hasModelOverride?: boolean;
+    },
+  ) => Promise<void>;
   cancelRun: (sessionId?: string) => Promise<void>;
   applyStreamEvent: (event: AiStreamEvent) => void;
   openWithPrompt: (prompt?: string) => void;
 }
 
+const NEW_SESSION_DRAFT_KEY = "__new__";
 let initPromise: Promise<void> | null = null;
 let selectSessionReqSeq = 0;
 const pendingSendSessions = new Set<string>();
+const modelWriteTailBySession = new Map<string, Promise<void>>();
+
+export function hasPendingModelWrite(sessionId: string): boolean {
+  return modelWriteTailBySession.has(sessionId);
+}
+
+export function draftKeyForSession(sessionId?: string | null): string {
+  return sessionId ?? NEW_SESSION_DRAFT_KEY;
+}
 
 function restoreCapturedFocus(prior: HTMLElement | null) {
   if (prior?.isConnected && typeof prior.focus === "function") prior.focus({ preventScroll: true });
@@ -115,7 +136,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
   lastSeqByRun: {},
   liveContext: { ...INITIAL_AI_LIVE_CONTEXT },
   attachContext: true,
-  draftPrompt: "",
+  draftBySession: {},
   popover: null,
   error: null,
   priorFocus: null,
@@ -219,7 +240,12 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
 
   setPopover: popover => set({ popover }),
   setAttachContext: attachContext => set({ attachContext }),
-  setDraftPrompt: draftPrompt => set({ draftPrompt }),
+  setDraftPrompt: (draftPrompt, sessionId) => set(state => ({
+    draftBySession: {
+      ...state.draftBySession,
+      [draftKeyForSession(sessionId !== undefined ? sessionId : state.activeSessionId)]: draftPrompt,
+    },
+  })),
   clearError: () => set({ error: null }),
   setLiveContext: patch => set(state => ({ liveContext: { ...state.liveContext, ...patch } })),
   replaceLiveContext: context => set({ liveContext: context }),
@@ -354,12 +380,32 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     }
   },
 
+  saveSessionModel: async (id, model) => {
+    const prev = modelWriteTailBySession.get(id) ?? Promise.resolve();
+    let result: AiSession | null = null;
+    const run = prev.catch(() => {}).then(async () => {
+      if (!get().sessions.some(s => s.id === id)) return;
+      result = await get().updateSession(id, { model });
+    });
+    const tail = run.finally(() => {
+      if (modelWriteTailBySession.get(id) === tail) {
+        modelWriteTailBySession.delete(id);
+      }
+    });
+    modelWriteTailBySession.set(id, tail);
+    await tail;
+    return result;
+  },
+
   deleteSession: async id => {
     try {
       await aiAgentApi.deleteSession(id);
+      modelWriteTailBySession.delete(id);
       const remaining = get().sessions.filter(s => s.id !== id);
       const nextMessages = { ...get().messagesBySession };
       delete nextMessages[id];
+      const nextDrafts = { ...get().draftBySession };
+      delete nextDrafts[id];
       const nextRunning = { ...get().runningSessionIds };
       const runId = nextRunning[id];
       delete nextRunning[id];
@@ -368,7 +414,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
 
       if (remaining.length === 0) {
         set({
-          sessions: [], activeSessionId: null,
+          sessions: [], activeSessionId: null, draftBySession: nextDrafts,
           messagesBySession: nextMessages, runningSessionIds: nextRunning, lastSeqByRun: nextLastSeq,
         });
         await get().createSession();
@@ -376,7 +422,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       }
       const nextActive = get().activeSessionId === id ? remaining[0].id : get().activeSessionId;
       set({
-        sessions: remaining, activeSessionId: nextActive,
+        sessions: remaining, activeSessionId: nextActive, draftBySession: nextDrafts,
         messagesBySession: nextMessages, runningSessionIds: nextRunning, lastSeqByRun: nextLastSeq,
       });
       if (nextActive && !nextMessages[nextActive]) {
@@ -409,40 +455,101 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       await get().createSession({ engineId, model: model ?? null });
       return;
     }
+    const pendingModelWrite = modelWriteTailBySession.get(sessionId);
+    if (pendingModelWrite) await pendingModelWrite;
     await get().updateSession(sessionId, { engineId, ...(model !== undefined ? { model } : {}) });
   },
 
   sendMessage: async (prompt, options) => {
     const trimmed = prompt.trim();
     if (!trimmed) return;
-    const requestedSessionId = options?.sessionId ?? get().activeSessionId;
-    if (!get().initialized) await get().initialize();
-    let sessionId = requestedSessionId ?? get().activeSessionId;
-    if (requestedSessionId && !get().sessions.some(s => s.id === requestedSessionId)) return;
-    if (!sessionId) {
-      const created = await get().createSession();
-      if (!created) return;
-      sessionId = created.id;
-    }
-    if (pendingSendSessions.has(sessionId) || get().runningSessionIds[sessionId]) return;
-
+    // Capture immutable submission snapshot synchronously before any await.
+    const requestedSessionId = options?.sessionId !== undefined ? options.sessionId : get().activeSessionId;
     const attachContext = options?.attachContext ?? get().attachContext;
-    const context = attachContext ? { ...get().liveContext } : null;
-    const prevTitle = get().sessions.find(s => s.id === sessionId)?.title;
-    const autoTitle = isDefaultSessionTitle(prevTitle) ? trimmed.replace(/\s+/g, " ").slice(0, 28) : null;
-    pendingSendSessions.add(sessionId);
-    set(state => ({
-      error: null, draftPrompt: "",
-      sessions: autoTitle
-        ? state.sessions.map(s => (s.id === sessionId && isDefaultSessionTitle(s.title) ? { ...s, title: autoTitle } : s))
-        : state.sessions,
-      runningSessionIds: { ...state.runningSessionIds, [sessionId!]: "__pending__" },
-    }));
+    const context = options?.context !== undefined ? options.context : (attachContext ? { ...get().liveContext } : null);
+    const hasModelOverride = Boolean(options?.hasModelOverride);
+    const modelSnapshot = hasModelOverride ? (options?.model?.trim() ? options.model.trim() : null) : undefined;
+    const initialDraftKey = draftKeyForSession(requestedSessionId);
+
+    if (requestedSessionId && (pendingSendSessions.has(requestedSessionId) || get().runningSessionIds[requestedSessionId])) {
+      return;
+    }
+    if (requestedSessionId) {
+      pendingSendSessions.add(requestedSessionId);
+      set(state => ({
+        error: null,
+        draftBySession: { ...state.draftBySession, [initialDraftKey]: "" },
+        runningSessionIds: { ...state.runningSessionIds, [requestedSessionId]: "__pending__" },
+      }));
+    }
+
+    let boundSessionId: string | null = requestedSessionId ?? null;
+    let prevTitle: string | undefined;
+    let autoTitle: string | null = null;
+    const restoreSessionDraft = (key: string) => (drafts: Record<string, string>) => (
+      drafts[key]?.trim() ? drafts : { ...drafts, [key]: trimmed }
+    );
 
     try {
+      if (!get().initialized) await get().initialize();
+      let sessionId = boundSessionId ?? get().activeSessionId;
+      if (boundSessionId && !get().sessions.some(s => s.id === boundSessionId)) return;
+      if (!sessionId) {
+        const created = await get().createSession();
+        if (!created) return;
+        sessionId = created.id;
+      }
+      if (!boundSessionId) {
+        if (pendingSendSessions.has(sessionId) || get().runningSessionIds[sessionId]) return;
+        pendingSendSessions.add(sessionId);
+        boundSessionId = sessionId;
+        set(state => ({
+          error: null,
+          draftBySession: { ...state.draftBySession, [initialDraftKey]: "", [sessionId!]: "" },
+          runningSessionIds: { ...state.runningSessionIds, [sessionId!]: "__pending__" },
+        }));
+      }
+
+      // Drain any prior in-flight model writes for this session so earlier writes cannot overwrite modelSnapshot.
+      const pendingModelWrite = modelWriteTailBySession.get(sessionId);
+      if (pendingModelWrite) {
+        await pendingModelWrite;
+      }
+      if (!get().sessions.some(s => s.id === sessionId)) return;
+
+      if (hasModelOverride) {
+        const currentStoredModel = get().sessions.find(s => s.id === sessionId)?.model ?? null;
+        if (currentStoredModel !== (modelSnapshot ?? null)) {
+          const updated = await get().saveSessionModel(sessionId, modelSnapshot ?? null);
+          if (!updated) {
+            set(state => {
+              const nextRunning = { ...state.runningSessionIds };
+              if (nextRunning[sessionId!] === "__pending__") delete nextRunning[sessionId!];
+              return {
+                draftBySession: restoreSessionDraft(sessionId!)(state.draftBySession),
+                runningSessionIds: nextRunning,
+              };
+            });
+            return;
+          }
+        }
+      }
+
+      prevTitle = get().sessions.find(s => s.id === sessionId)?.title;
+      autoTitle = isDefaultSessionTitle(prevTitle) ? trimmed.replace(/\s+/g, " ").slice(0, 28) : null;
+      if (autoTitle) {
+        set(state => ({
+          sessions: state.sessions.map(s => (s.id === sessionId && isDefaultSessionTitle(s.title) ? { ...s, title: autoTitle! } : s)),
+        }));
+      }
+
       const response = await aiAgentApi.sendMessage({
-        sessionId, prompt: trimmed, context,
-        quickAction: options?.quickAction ?? null, attachContext,
+        sessionId,
+        prompt: trimmed,
+        context,
+        quickAction: options?.quickAction ?? null,
+        attachContext,
+        ...(hasModelOverride ? { model: modelSnapshot ?? null } : {}),
       });
       set(state => {
         if (!state.sessions.some(s => s.id === sessionId)) {
@@ -458,6 +565,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
             ...s,
             title: response.sessionTitle?.trim()
               || (isDefaultSessionTitle(s.title) ? trimmed.replace(/\s+/g, " ").slice(0, 28) : s.title),
+            ...(response.sessionModel !== undefined ? { model: response.sessionModel } : hasModelOverride ? { model: modelSnapshot ?? null } : {}),
             updatedAt: response.userMessage.createdAt,
           },
         );
@@ -471,16 +579,34 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         };
       });
     } catch (err) {
+      const rollbackTitle = prevTitle;
+      const rollbackAuto = autoTitle;
+      const rollbackId = boundSessionId;
       set(state => {
         const nextRunning = { ...state.runningSessionIds };
-        if (nextRunning[sessionId!] === "__pending__") delete nextRunning[sessionId!];
-        const nextSessions = autoTitle && prevTitle !== undefined
-          ? state.sessions.map(s => (s.id === sessionId && s.title === autoTitle ? { ...s, title: prevTitle } : s))
+        if (rollbackId && nextRunning[rollbackId] === "__pending__") delete nextRunning[rollbackId];
+        const nextSessions = rollbackId && rollbackAuto && rollbackTitle !== undefined
+          ? state.sessions.map(s => (s.id === rollbackId && s.title === rollbackAuto ? { ...s, title: rollbackTitle } : s))
           : state.sessions;
-        return { draftPrompt: trimmed, error: errMsg(err), sessions: nextSessions, runningSessionIds: nextRunning };
+        const restoreKey = rollbackId ?? initialDraftKey;
+        return {
+          draftBySession: restoreSessionDraft(restoreKey)(state.draftBySession),
+          error: errMsg(err),
+          sessions: nextSessions,
+          runningSessionIds: nextRunning,
+        };
       });
     } finally {
-      pendingSendSessions.delete(sessionId);
+      if (boundSessionId) {
+        pendingSendSessions.delete(boundSessionId);
+        if (get().runningSessionIds[boundSessionId] === "__pending__") {
+          set(state => {
+            const nextRunning = { ...state.runningSessionIds };
+            if (nextRunning[boundSessionId!] === "__pending__") delete nextRunning[boundSessionId!];
+            return { runningSessionIds: nextRunning };
+          });
+        }
+      }
     }
   },
 
@@ -506,6 +632,6 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
 
   openWithPrompt: prompt => {
     get().setOpen(true);
-    if (prompt !== undefined) set({ draftPrompt: prompt });
+    if (prompt !== undefined) get().setDraftPrompt(prompt);
   },
 }));
