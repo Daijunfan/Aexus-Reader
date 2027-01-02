@@ -2,46 +2,20 @@ import { create } from "zustand";
 import { aiAgentApi } from "../api/aiAgent";
 import {
   DEFAULT_AI_PERMISSION_POLICY,
-  type AiCreateSessionInput,
-  type AiCustomEngineProfile,
-  type AiEngineInfo,
-  type AiLiveContext,
-  type AiMessage,
-  type AiPermissionPolicy,
-  type AiSession,
-  type AiStreamEvent,
-  type AiUpdateSessionPatch,
+  type AiCreateSessionInput, type AiCustomEngineProfile, type AiEngineInfo, type AiLiveContext,
+  type AiMessage, type AiPermissionPolicy, type AiSession, type AiStreamEvent, type AiUpdateSessionPatch,
 } from "../types/aiAgent";
 import { useAexusStore } from "./useAexusStore";
 import { isDefaultSessionTitle } from "../components/ai/aiDisplayFormat";
+import { draftKeyForSession, hydrateCustomProfiles, isLiveContextEqual, resolvePreferredEngine, restoreCapturedFocus } from "../components/ai/aiContextEquality";
 import {
-  draftKeyForSession,
-  hydrateCustomProfiles,
-  isLiveContextEqual,
-  resolvePreferredEngine,
-  restoreCapturedFocus,
-} from "../components/ai/aiContextEquality";
-import {
-  AI_SIDEBAR_DEFAULT_WIDTH,
-  AI_SIDEBAR_MIN_WIDTH,
-  INITIAL_AI_LIVE_CONTEXT,
-  clampSidebarWidth,
-  mergeAssistantWithStreamed,
-  mergeFetchedWithStreaming,
-  persistAiPreference as persistPreference,
-  readAiPreference as readStoredPreference,
-  reduceAiStreamBatch,
-  reduceAiStreamEvent,
+  AI_SIDEBAR_DEFAULT_WIDTH, AI_SIDEBAR_MIN_WIDTH, INITIAL_AI_LIVE_CONTEXT,
+  clampSidebarWidth, mergeAssistantWithStreamed, mergeFetchedWithStreaming,
+  persistAiPreference as persistPreference, readAiPreference as readStoredPreference,
+  reduceAiStreamBatch, reduceAiStreamEvent,
 } from "./aiAgentStreamReducer";
 
-export {
-  AI_SIDEBAR_DEFAULT_WIDTH,
-  AI_SIDEBAR_MAX_WIDTH,
-  AI_SIDEBAR_MIN_WIDTH,
-  clampSidebarWidth,
-  navigateAiDeepLink,
-} from "./aiAgentStreamReducer";
-
+export { AI_SIDEBAR_DEFAULT_WIDTH, AI_SIDEBAR_MAX_WIDTH, AI_SIDEBAR_MIN_WIDTH, clampSidebarWidth, navigateAiDeepLink } from "./aiAgentStreamReducer";
 export { draftKeyForSession, isLiveContextEqual } from "../components/ai/aiContextEquality";
 
 function errMsg(err: unknown): string {
@@ -110,13 +84,14 @@ interface AiAgentStore {
     },
   ) => Promise<void>;
   cancelRun: (sessionId?: string) => Promise<void>;
-  resetAfterLibraryRestore: () => Promise<void>;
+  resetAfterLibraryRestore: (mode?: "merge" | "replace" | string) => Promise<void>;
   applyStreamEvent: (event: AiStreamEvent) => void;
   applyStreamBatch: (events: AiStreamEvent[]) => void;
   openWithPrompt: (prompt?: string) => void;
 }
 
 let initPromise: Promise<void> | null = null;
+let lifecycleEpoch = 0;
 let selectSessionReqSeq = 0;
 let sendTokenSeq = 0;
 const pendingSendRunBySession = new Map<string, string>();
@@ -174,20 +149,16 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
   initialize: async () => {
     if (get().initialized) return;
     if (initPromise) return initPromise;
-    initPromise = (async () => {
+    const epoch = lifecycleEpoch;
+    let run: Promise<void> | null = null;
+    run = (async () => {
       set({ loading: true, error: null });
       const storedWidth = Number(readStoredPreference("ai.sidebar-width"));
-      if (Number.isFinite(storedWidth) && storedWidth >= AI_SIDEBAR_MIN_WIDTH) {
-        set({ width: clampSidebarWidth(storedWidth) });
-      }
-      if (readStoredPreference("ai.sidebar-open") === "true" && !get().open) {
-        set({ open: true });
-      }
+      if (Number.isFinite(storedWidth) && storedWidth >= AI_SIDEBAR_MIN_WIDTH) set({ width: clampSidebarWidth(storedWidth) });
+      if (readStoredPreference("ai.sidebar-open") === "true" && !get().open) set({ open: true });
       try {
-        const [engines, sessions] = await Promise.all([
-          aiAgentApi.listEngines(false),
-          aiAgentApi.listSessions(),
-        ]);
+        const [engines, sessions] = await Promise.all([aiAgentApi.listEngines(false), aiAgentApi.listSessions()]);
+        if (epoch !== lifecycleEpoch) return;
         let nextSessions = sessions;
         const preferredEngine = resolvePreferredEngine(engines, readStoredPreference("ai.default-engine"));
         if (nextSessions.length === 0) {
@@ -196,16 +167,16 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
             model: readStoredPreference("ai.default-model") || null,
             permission: DEFAULT_AI_PERMISSION_POLICY,
           });
+          if (epoch !== lifecycleEpoch) return;
           nextSessions = [created];
         } else if (engines.length > 0) {
-          nextSessions = nextSessions.map(s => (
-            engines.some(e => e.id === s.engineId) ? s : { ...s, engineId: preferredEngine }
-          ));
+          nextSessions = nextSessions.map(s => (engines.some(e => e.id === s.engineId) ? s : { ...s, engineId: preferredEngine }));
         }
         const activeId = get().activeSessionId && nextSessions.some(s => s.id === get().activeSessionId)
           ? get().activeSessionId!
           : nextSessions[0].id;
         const messages = await aiAgentApi.getMessages(activeId).catch(() => []);
+        if (epoch !== lifecycleEpoch) return;
         set(state => ({
           engines,
           customProfilesById: hydrateCustomProfiles(state.customProfilesById, engines),
@@ -221,12 +192,13 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
           loading: false,
         }));
       } catch (err) {
-        set({ initialized: false, loading: false, error: errMsg(err) });
+        if (epoch === lifecycleEpoch) set({ initialized: false, loading: false, error: errMsg(err) });
       } finally {
-        initPromise = null;
+        if (initPromise === run) initPromise = null;
       }
     })();
-    return initPromise;
+    initPromise = run;
+    return run;
   },
 
   setOpen: (open, options) => {
@@ -723,30 +695,35 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     }
   },
 
-  resetAfterLibraryRestore: async () => {
+  resetAfterLibraryRestore: async (mode = "replace") => {
+    const epoch = ++lifecycleEpoch;
+    const isMerge = mode === "merge";
     const wasInitialized = get().initialized;
     const wasOpen = get().open;
-    const runningEntries = Object.entries(get().runningSessionIds);
-    for (const [, pendingRunId] of pendingSendRunBySession.entries()) {
-      cancelledRunIds.add(pendingRunId);
-      dispatchedRunIds.delete(pendingRunId);
-    }
-    pendingSendRunBySession.clear();
-    modelWriteTailBySession.clear();
-    selectSessionReqSeq += 1;
     initPromise = null;
-
-    set({
-      sessions: [], activeSessionId: null, messagesBySession: {}, runningSessionIds: {},
-      lastSeqByRun: {}, draftBySession: {}, customProfilesById: {}, popover: null, error: null,
-      initialized: false, loading: true,
-    });
-    await Promise.allSettled(runningEntries.map(([sid, runId]) => aiAgentApi.cancelRun(sid, runId ?? null)));
+    if (!isMerge) {
+      const runningEntries = Object.entries(get().runningSessionIds);
+      for (const [, pendingRunId] of pendingSendRunBySession.entries()) {
+        cancelledRunIds.add(pendingRunId);
+        dispatchedRunIds.delete(pendingRunId);
+      }
+      pendingSendRunBySession.clear();
+      modelWriteTailBySession.clear();
+      selectSessionReqSeq += 1;
+      set({
+        sessions: [], activeSessionId: null, messagesBySession: {}, runningSessionIds: {},
+        lastSeqByRun: {}, draftBySession: {}, customProfilesById: {}, popover: null, error: null,
+        initialized: false, loading: true,
+      });
+      await Promise.allSettled(runningEntries.map(([sid, runId]) => aiAgentApi.cancelRun(sid, runId ?? null)));
+      if (epoch !== lifecycleEpoch) return;
+    }
     try {
       const [engines, sessions] = await Promise.all([
         wasInitialized || wasOpen ? aiAgentApi.listEngines(false) : Promise.resolve(get().engines),
         aiAgentApi.listSessions(),
       ]);
+      if (epoch !== lifecycleEpoch) return;
       let nextSessions = sessions;
       if (nextSessions.length === 0 && (wasInitialized || wasOpen)) {
         nextSessions = [await aiAgentApi.createSession({
@@ -754,17 +731,23 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
           model: readStoredPreference("ai.default-model") || null,
           permission: DEFAULT_AI_PERMISSION_POLICY,
         })];
+        if (epoch !== lifecycleEpoch) return;
       }
-      const nextActiveId = nextSessions[0]?.id ?? null;
+      const curActive = get().activeSessionId;
+      const nextActiveId = isMerge && curActive && nextSessions.some(s => s.id === curActive) ? curActive : nextSessions[0]?.id ?? null;
       const messages = nextActiveId ? await aiAgentApi.getMessages(nextActiveId).catch(() => []) : [];
-      set({
-        engines, customProfilesById: hydrateCustomProfiles({}, engines),
+      if (epoch !== lifecycleEpoch) return;
+      set(state => ({
+        engines, customProfilesById: hydrateCustomProfiles(isMerge ? state.customProfilesById : {}, engines),
         sessions: nextSessions, activeSessionId: nextActiveId,
-        messagesBySession: nextActiveId ? { [nextActiveId]: messages } : {},
-        initialized: wasInitialized || wasOpen, loading: false,
-      });
+        messagesBySession: isMerge
+          ? (nextActiveId ? { ...state.messagesBySession, [nextActiveId]: state.runningSessionIds[nextActiveId] ? mergeFetchedWithStreaming(messages, state.messagesBySession[nextActiveId] ?? []) : messages } : state.messagesBySession)
+          : (nextActiveId ? { [nextActiveId]: messages } : {}),
+        initialized: isMerge ? (wasInitialized || wasOpen || state.initialized) : (wasInitialized || wasOpen),
+        loading: false,
+      }));
     } catch (err) {
-      set({ initialized: false, loading: false, error: errMsg(err) });
+      if (epoch === lifecycleEpoch) set(isMerge ? { loading: false, error: errMsg(err) } : { initialized: false, loading: false, error: errMsg(err) });
     }
   },
 
@@ -786,7 +769,8 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
 let libraryRestoreListenerAttached = false;
 if (typeof window !== "undefined" && !libraryRestoreListenerAttached) {
   libraryRestoreListenerAttached = true;
-  window.addEventListener("aexus:library-restored", () => {
-    void useAiAgentStore.getState().resetAfterLibraryRestore();
+  window.addEventListener("aexus:library-restored", event => {
+    const mode = (event as CustomEvent<{ mode?: string }>).detail?.mode;
+    void useAiAgentStore.getState().resetAfterLibraryRestore(mode);
   });
 }
