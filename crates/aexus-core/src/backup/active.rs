@@ -344,6 +344,7 @@ pub fn apply_active_restore(
         db.db_path != Path::new(":memory:"),
         "活动恢复需要有可保留恢复副本的磁盘资料库"
     );
+    crate::pdf_engine::clear_documents();
     let root = crate::portable_path::canonicalize_portable(&db.storage_root())?;
     let asset_root = root.join("ManagedDocuments").join("RestoredLibraries");
     let source_bundle = crate::portable_path::canonicalize_portable(bundle)?;

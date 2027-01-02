@@ -9,7 +9,7 @@
     "crates/aexus-core/src/models/theme.rs": "50f803f6597d7b97329fd00b074cc4dcca8f97f0f26187e461b1addda31aef7e",
     "crates/aexus-core/src/tokens.rs": "73f79d844af56712421af2d9bac7a0132ce913fe02a815d0808787e78fc99ab5",
     "crates/aexus-mind/Cargo.toml": "4b57adf57521901644af94da2fdc90883a25ee4677d0f59920c18ec44e99291d",
-    "crates/aexus-mind/src/model.rs": "ffad3ca5ebc441cab323722d1a3f507a5d3bc8984f610421e13e371864af24a9",
+    "crates/aexus-mind/src/model.rs": "93176c813e592efaad49e3f611172ec6a850bc1e6d768a4c1c23083f74a27b38",
     "scripts/generate-ui-contracts.mjs": "15fc465be5196f41f4b1c0f0b3cf74323736e17ab21687788b751545dce2c381"
   },
   "outputs": {

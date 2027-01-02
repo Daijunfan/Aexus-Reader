@@ -410,8 +410,10 @@ pub(super) fn cleanup(db: &AexusDatabase, files: Vec<ManagedFile>) -> Result<()>
             let in_managed_doc = matches!(location, OwnedAssetLocation::ManagedDoc { .. });
             if let Ok(meta) = file.path.symlink_metadata() {
                 if meta.file_type().is_file() {
+                    crate::pdf_engine::evict_document(&actual);
                     let _ = std::fs::remove_file(&actual);
                 } else if in_managed_doc && meta.file_type().is_dir() {
+                    crate::pdf_engine::clear_documents();
                     let _ = std::fs::remove_dir_all(&actual);
                 } else {
                     continue;
