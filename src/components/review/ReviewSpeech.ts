@@ -11,7 +11,7 @@ export const reviewSpeechLanguages=[
   ["ru-RU","俄语","Russian"],["ja-JP","日语","Japanese"],["ko-KR","韩语","Korean"],
 ] as const;
 export const speedKey="review.speech.speed", languageKey="review.speech.language";
-export const reviewSpeechRates=[[1,"默认","Default"],[.75,"慢","Slow"],[1.2,"快","Fast"],[1.4,"非常快","Very fast"]] as const;
+export const reviewSpeechRates=[[.75,"慢","Slow"],[1,"默认","Default"],[1.2,"快","Fast"],[1.4,"非常快","Very fast"]] as const;
 export function rateFor(value:string|null|undefined) {
   const named:Record<string,number>={default:1,slow:.75,fast:1.2,"very-fast":1.4};
   const n=named[value??""]??Number(value??1);

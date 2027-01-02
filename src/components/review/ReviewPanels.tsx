@@ -12,11 +12,29 @@ import { ReviewAnalytics, reviewHeatColor } from "./ReviewAnalytics";
 
 export { Panel } from "./ReviewPanelHost";
 
+function hasBalancedClozeBraces(s: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\") {
+      if (i + 1 >= s.length) return false;
+      i++;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      if (depth === 0) return false;
+      depth--;
+    }
+  }
+  return depth === 0;
+}
+
 export function ClozeKeyword({source,apply,t}: {source:string;apply:(value:string)=>void;t:Translate}) {
   const [word,setWord]=useState(""),[error,setError]=useState("");
   function wrap() {
     const needle=word.trim(),parts=splitClozes(source);
-    if(!needle||/[{}\r\n]/.test(needle)){setError(t("请输入不含花括号或换行的关键词","Enter a term without braces or line breaks"));return;}
+    if(!needle||/[\r\n]/.test(needle)||!hasBalancedClozeBraces(needle)){setError(t("请输入不含换行且花括号成对闭合的关键词或公式","Enter a term or formula without line breaks and with balanced braces"));return;}
     if(needle.includes("::")){setError(t("关键词不能包含 ::，如需提示请直接在下方使用 {{c1::答案::提示}}","Term cannot contain '::'. Write {{c1::answer::hint}} directly below for hints."));return;}
     const group=parts.reduce((max,part)=>Math.max(max,part.group??0),0)+1;
     if(group>999){setError(t("挖空组已满","All cloze groups are in use"));return;}
@@ -361,8 +379,8 @@ export function Stats({ studyId, scopedCards, scopedLogs, logsLoading, logsError
     <dl className="rv-stats">{([
       ["due", t("待复习","Due"), s.dueCards],
       ["today", t("今日已刷","Today"), s.reviewedToday],
-      ["streak", t("连续天数","Streak"), s.streakDays+"d"],
-      ["stability", t("平均稳定","Avg. stability"), s.averageStability.toFixed(1)+"d"],
+      ["streak", t("连续天数","Streak"), t(s.streakDays+" 天", s.streakDays+"d")],
+      ["stability", t("平均稳定","Avg. stability"), t(s.averageStability.toFixed(1)+" 天", s.averageStability.toFixed(1)+"d")],
     ] as const).map(([tone, label, value]) =>
       <div key={tone} data-tone={tone}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     <button type="button" className="rv-streak-strip" onClick={onExpand}><span><strong>{t("连续学习 "+s.streakDays+" 天",s.streakDays+"-day streak")}</strong>

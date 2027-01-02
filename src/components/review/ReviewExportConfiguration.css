@@ -36,8 +36,8 @@
 .rv-export-check:has(input:disabled) {opacity:.48}
 .rv-export-check > span:first-child {position:relative;width:15px;height:15px;flex:none}
 .rv-export-config .rv-export-check input[type=checkbox] {appearance:none;-webkit-appearance:none;width:15px;height:15px;display:block;margin:0;padding:0;border:1px solid color-mix(in srgb,var(--muted-text) calc(45% + var(--is-dark) * 17%),transparent);border-radius:4px;background:var(--window-bg);cursor:pointer}
-.rv-export-config .rv-export-check input[type=checkbox]:checked {background:var(--accent);border-color:var(--accent)}
-.rv-export-check input + svg {display:none;position:absolute;inset:0;margin:auto;color:var(--on-accent);pointer-events:none}
+.rv-export-config .rv-export-check input[type=checkbox]:checked {background:var(--primary-btn-bg);border-color:var(--primary-btn-bg)}
+.rv-export-check input + svg {display:none;position:absolute;inset:0;margin:auto;color:var(--primary-btn-fg);pointer-events:none}
 .rv-export-check input:checked + svg {display:block}
 .rv-export-check > span:last-child {min-width:0}
 .rv-export-config .rv-export-footer {display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none}
@@ -49,7 +49,7 @@
 .rv-export-deck-label {flex:none;color:var(--secondary-text);font-size:11.5px;font-weight:500}
 .rv-workspace .rv-export-decks > button {min-width:0;padding:5px 8px;gap:6px;border:.5px solid var(--card-border);background:var(--card-bg);font-size:11.5px;font-weight:500}
 .rv-export-decks > button > svg {color:var(--muted-text)}
-.rv-export-decks [role=listbox] {position:fixed;z-index:2;display:grid;gap:4px;width:max-content;min-width:min(180px,calc(100vw - 16px));max-width:calc(100vw - 16px);overflow:auto;overscroll-behavior:contain;padding:8px;border:.5px solid var(--divider);border-radius:8px;background:var(--floating-bar-bg);box-shadow:var(--shadow-popover)}
+.rv-export-decks [role=listbox] {position:fixed;z-index:var(--z-menu,1600);display:grid;gap:4px;width:max-content;min-width:min(180px,calc(100vw - 16px));max-width:calc(100vw - 16px);overflow:auto;overscroll-behavior:contain;padding:8px;border:.5px solid var(--divider);border-radius:8px;background:var(--floating-bar-bg);box-shadow:var(--shadow-popover)}
 .rv-export-decks [role=listbox] > hr {height:.5px;min-height:.5px;width:100%;border:0;margin:2px 0;background:var(--divider)}
 .rv-workspace .rv-export-decks [role=option] {justify-content:space-between;gap:8px;min-width:0;padding:5px 8px;border-radius:5px;font-size:12px;line-height:1.2;font-weight:500}
 .rv-export-decks > button > span,.rv-export-decks [role=option] > span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

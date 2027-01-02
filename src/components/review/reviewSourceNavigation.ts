@@ -8,13 +8,27 @@ import { useAexusStore, type AppRoute } from "../../store/useAexusStore";
 import type { AexusDocument, CodableRect, Flashcard, Topic } from "../../types/aexus";
 import { sourcesFor } from "../mindmap/SourceMerge";
 import type { Translate } from "./ReviewContent";
+import type { ReviewOptions } from "./ReviewQueueState";
+import type { ScratchSession } from "./ReviewScratch";
+import type { ReviewBranch } from "./reviewSourceContext";
+
+export interface ReviewRevealState {
+  id: string;
+  ids: number[];
+  back: boolean;
+  group?: number;
+  flip?: boolean;
+}
 
 export interface ReviewReturnSnapshot {
   studySetId: string | null;
   dbPath: string;
   focus: string;
-  tab: string;
-  deckName: string;
+  opt: ReviewOptions;
+  mode: string;
+  branch: ReviewBranch | null;
+  reveal: ReviewRevealState | null;
+  scratch: ScratchSession;
   undo: { id: string; logId: string; wasIncorrect: boolean }[];
   reviewed: number;
   cramDone: string[];
@@ -39,55 +53,51 @@ export function consumeReviewReturnSnapshot(studySetId: string | null, dbPath: s
   return snap;
 }
 
-function mountReviewReturnPill(origin: Extract<AppRoute, { kind: "review" }>, destination: AppRoute, dbPath: string, t: Translate) {
+function mountReviewReturnPill(
+  origin: Extract<AppRoute, { kind: "review" }>,
+  destination: AppRoute,
+  dbPath: string,
+  t: Translate,
+  snapshot: ReviewReturnSnapshot | null,
+) {
   cleanupReturnPill?.();
-  if (typeof document === "undefined" || !document.body) return;
-  const snapshot = snapshotProvider?.() ?? null;
-  if (snapshot) activeReturnSnapshot = snapshot;
+  if (typeof document === "undefined" || !document.body) {
+    activeReturnSnapshot = null;
+    return;
+  }
+  activeReturnSnapshot = snapshot;
 
   const pill = document.createElement("div");
   pill.className = "rv-return-pill";
   pill.setAttribute("role", "region");
   pill.setAttribute("aria-label", t("返回复习", "Return to Review"));
-  pill.style.cssText = [
-    "position:fixed",
-    "right:18px",
-    "bottom:18px",
-    "z-index:1200",
-    "display:inline-flex",
-    "align-items:center",
-    "gap:6px",
-    "padding:6px 10px 6px 12px",
-    "border-radius:999px",
-    "background:var(--floating-bar-bg, var(--card-elevated, #fff))",
-    "color:var(--primary-text, #111)",
-    "border:1px solid var(--card-border, rgba(128,128,128,.28))",
-    "box-shadow:var(--shadow-popover, 0 8px 24px rgba(0,0,0,.18))",
-    "font:500 12.5px/1.3 var(--font-sans, -apple-system, BlinkMacSystemFont, sans-serif)",
-    "backdrop-filter:blur(12px)",
-  ].join(";");
 
   const backBtn = document.createElement("button");
   backBtn.type = "button";
+  backBtn.className = "rv-return-pill-back";
   backBtn.dataset.controlId = "review.returnFromSource";
   backBtn.textContent = "← " + t("返回复习", "Back to Review");
-  backBtn.style.cssText = "border:0;background:transparent;color:var(--accent, #2563eb);font:inherit;font-weight:600;cursor:pointer;padding:2px 4px;";
 
   const dismissBtn = document.createElement("button");
   dismissBtn.type = "button";
+  dismissBtn.className = "rv-return-pill-dismiss";
   dismissBtn.setAttribute("aria-label", t("关闭返回提示", "Dismiss return pill"));
   dismissBtn.textContent = "×";
-  dismissBtn.style.cssText = "border:0;background:transparent;color:var(--muted-text, #888);font:inherit;font-size:15px;line-height:1;cursor:pointer;padding:0 3px;";
 
+  let returning = false;
   const remove = () => {
     unsubscribe();
     pill.remove();
     if (cleanupReturnPill === remove) cleanupReturnPill = null;
   };
   const unsubscribe = useAexusStore.subscribe(state => {
-    if (state.dbPath !== dbPath || state.route !== destination) remove();
+    if (state.dbPath !== dbPath || state.route !== destination) {
+      if (!returning) activeReturnSnapshot = null;
+      remove();
+    }
   });
   backBtn.addEventListener("click", () => {
+    returning = true;
     remove();
     useAexusStore.getState().setRoute(origin);
   });
@@ -97,7 +107,8 @@ function mountReviewReturnPill(origin: Extract<AppRoute, { kind: "review" }>, de
   });
 
   pill.append(backBtn, dismissBtn);
-  document.body.appendChild(pill);
+  const host = document.querySelector<HTMLElement>(".aexus-workspace-host") ?? document.body;
+  host.appendChild(pill);
   cleanupReturnPill = remove;
 }
 
@@ -172,6 +183,7 @@ async function navigate(card: Flashcard, ownsReview: () => boolean, t: Translate
   activeNavigation?.abort();
   const navigation = new AbortController(); activeNavigation = navigation;
   let departing = false, timedOut = false, destination: AppRoute | null = null, target: AexusDocument | undefined;
+  let capturedSnapshot: ReviewReturnSnapshot | null = null;
   const owned = () => {
     const now = useAexusStore.getState();
     if (!now.ready || now.dbPath !== state.dbPath || now.route !== (destination ?? origin) ||
@@ -201,17 +213,27 @@ async function navigate(card: Flashcard, ownsReview: () => boolean, t: Translate
     }
     target = document;
     check();
+    capturedSnapshot = snapshotProvider?.() ?? null;
     departing = true;
   }
   try {
     check();
     await action({ signal: navigation.signal, check, depart });
     check();
-    if (destination) mountReviewReturnPill(origin, destination, state.dbPath, t);
+    if (destination) {
+      mountReviewReturnPill(origin, destination, state.dbPath, t, capturedSnapshot);
+    } else {
+      capturedSnapshot = null;
+      activeReturnSnapshot = null;
+    }
     return !!destination;
   } catch (error) {
-    if (activeNavigation === navigation && owned() && (!navigation.signal.aborted || timedOut) && (destination || ownsReview()))
-      useAexusStore.getState().showToast(timedOut ? t("来源未能及时打开", "The source did not open in time") : error instanceof Error ? error.message : String(error));
+    capturedSnapshot = null;
+    if (activeNavigation === navigation) {
+      activeReturnSnapshot = null;
+      if (owned() && (!navigation.signal.aborted || timedOut) && (destination || ownsReview()))
+        useAexusStore.getState().showToast(timedOut ? t("来源未能及时打开", "The source did not open in time") : error instanceof Error ? error.message : String(error));
+    }
     return false;
   } finally {
     unsubscribe(); window.clearTimeout(timeout); if (activeNavigation === navigation) activeNavigation = null;

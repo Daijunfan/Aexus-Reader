@@ -623,6 +623,7 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: boo
                 back_content,
                 cloze_markup,
                 color_index: color,
+                tags: Vec::new(),
             })?;
             optional_reload(db, offline);
             write_output(

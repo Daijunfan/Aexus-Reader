@@ -13,11 +13,10 @@ pub struct ClozeToken {
 }
 
 const SCOPE_NAMESPACES: &[&str] = &[
-    "std", "core", "alloc", "crate", "super", "self", "Self", "fmt", "io", "fs", "mem", "ptr",
-    "sync", "ops", "iter", "env", "path", "net", "time", "thread", "collections", "boost", "cv",
-    "Eigen", "torch", "tokio", "serde", "chrono", "regex", "anyhow", "rusqlite", "tauri", "Vec",
-    "String", "Option", "Result", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "Box", "Rc",
-    "Arc", "RefCell", "Mutex", "Path", "PathBuf", "File", "Uuid",
+    "std", "alloc", "crate", "Self", "fmt", "io", "fs", "mem", "ptr", "sync", "ops", "iter",
+    "env", "cv", "Eigen", "tokio", "serde", "chrono", "regex", "anyhow", "rusqlite", "tauri",
+    "Vec", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "Rc", "RefCell", "Mutex", "PathBuf",
+    "Uuid",
 ];
 
 const CSS_PSEUDO_ELEMENTS: &[&str] = &[
@@ -123,16 +122,159 @@ fn find_inline_code_end(text: &str, pos: usize) -> Option<usize> {
     None
 }
 
-fn is_scope_separator(left: &str, right: &str) -> bool {
-    let (Some(&lb), Some(&rb)) = (left.as_bytes().last(), right.as_bytes().first()) else {
+fn is_scope_segment(seg: &str) -> bool {
+    if let Some(lt) = seg.find('<') {
+        seg.ends_with('>') && is_ascii_ident(&seg[..lt])
+    } else {
+        is_ascii_ident(seg)
+    }
+}
+
+fn is_scope_path(left: &str) -> bool {
+    if left.is_empty() || left.chars().any(char::is_whitespace) {
         return false;
+    }
+    let trimmed = left.strip_prefix("::").unwrap_or(left);
+    !trimmed.is_empty() && trimmed.split("::").all(is_scope_segment)
+}
+
+fn is_cjk_or_fullwidth(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3000..=0x303F
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+    )
+}
+
+fn is_currency_after_number(text: &str, start: usize) -> bool {
+    let bytes = text.as_bytes();
+    if start >= bytes.len() || !bytes[start].is_ascii_digit() {
+        return false;
+    }
+    let mut k = start;
+    while k < bytes.len() {
+        if bytes[k].is_ascii_digit() {
+            k += 1;
+        } else if matches!(bytes[k], b'.' | b',')
+            && bytes.get(k + 1).is_some_and(u8::is_ascii_digit)
+        {
+            k += 2;
+        } else {
+            break;
+        }
+    }
+    let Some(next) = text[k..].chars().next() else {
+        return true;
     };
-    if !is_ascii_ident_byte(lb) || !is_ascii_ident_byte(rb) {
+    if is_cjk_or_fullwidth(next) {
+        return true;
+    }
+    if matches!(next, ':' | ';' | '?' | ')' | ']' | '}' | '"' | '\'') {
+        return true;
+    }
+    if matches!(next, ',' | '.') {
+        let rest = text[k + next.len_utf8()..].trim_start_matches(' ');
+        return !rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit() || c == '\\');
+    }
+    if matches!(next, ' ' | '\t') {
+        let rest = text[k + next.len_utf8()..].trim_start_matches([' ', '\t']);
+        let mut chars = rest.chars();
+        let Some(first) = chars.next() else {
+            return true;
+        };
+        if is_cjk_or_fullwidth(first) {
+            return true;
+        }
+        if first.is_ascii_alphabetic()
+            && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Finds the byte index of the closing `$$` for a display math block starting at `start` (after the opening `$$`).
+pub(crate) fn find_double_dollar_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = start;
+    while i + 1 < len {
+        if bytes[i] == b'\\' {
+            i += 1;
+            if i < len {
+                let ch_len = text[i..].chars().next().map_or(1, char::len_utf8);
+                i += ch_len;
+            }
+            continue;
+        }
+        if bytes[i] == b'$' && bytes[i + 1] == b'$' {
+            return Some(i);
+        }
+        let ch_len = text[i..].chars().next().map_or(1, char::len_utf8);
+        i += ch_len;
+    }
+    None
+}
+
+/// Finds the byte index of the closing `$` for an inline math span starting at `start` (after the opening `$`),
+/// rejecting currency amounts like `$10 to $20`, `$5，`, or `$10::price`.
+pub(crate) fn find_single_dollar_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    if start >= len || bytes[start] == b'$' {
+        return None;
+    }
+    let first = text[start..].chars().next()?;
+    if first.is_whitespace() || is_currency_after_number(text, start) {
+        return None;
+    }
+    let mut i = start;
+    while i < len {
+        let b = bytes[i];
+        if b == b'\n' || b == b'\r' {
+            return None;
+        }
+        if b == b'\\' {
+            i += 1;
+            if i < len {
+                let ch_len = text[i..].chars().next().map_or(1, char::len_utf8);
+                i += ch_len;
+            }
+            continue;
+        }
+        if b == b'$' {
+            if i > start {
+                let prev = text[start..i].chars().next_back()?;
+                let next_is_digit = bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
+                if !prev.is_whitespace() && !next_is_digit {
+                    return Some(i);
+                }
+            }
+            return None;
+        }
+        let ch_len = text[i..].chars().next().map_or(1, char::len_utf8);
+        i += ch_len;
+    }
+    None
+}
+
+fn is_scope_separator(left: &str, right: &str) -> bool {
+    if !is_scope_path(left) || right.is_empty() {
+        return false;
+    }
+    let rb = right.as_bytes()[0];
+    if !is_ascii_ident_byte(rb) {
         return false;
     }
     if !right.chars().any(char::is_whitespace) {
-        let first_right = right.as_bytes()[0];
-        if (first_right.is_ascii_alphabetic() || first_right == b'_')
+        if (rb.is_ascii_alphabetic() || rb == b'_')
             && (right.contains('(')
                 || right.contains(')')
                 || right.contains('<')
@@ -150,18 +292,8 @@ fn is_scope_separator(left: &str, right: &str) -> bool {
         }
     }
     if is_ascii_ident(right) {
-        let mut seg_start = left.len();
-        let lb_all = left.as_bytes();
-        while seg_start > 0 && is_ascii_ident_byte(lb_all[seg_start - 1]) {
-            seg_start -= 1;
-        }
-        let left_seg = &left[seg_start..];
-        if SCOPE_NAMESPACES.contains(&left_seg) {
-            return true;
-        }
-        if !left.chars().any(char::is_whitespace)
-            && (left.contains("::") || left_seg.contains('_') || right.contains('_'))
-        {
+        let left_seg = left.rsplit("::").next().unwrap_or(left);
+        if SCOPE_NAMESPACES.contains(&left_seg) || left.contains("::") {
             return true;
         }
     }
@@ -174,7 +306,6 @@ fn split_cloze_answer_and_hint(inner: &str) -> (&str, Option<String>) {
     let mut positions = Vec::new();
     let mut i = 0;
     let mut brace_depth = 0usize;
-    let mut in_math = false;
     while i < len {
         let b = bytes[i];
         if b == b'\\' {
@@ -185,7 +316,7 @@ fn split_cloze_answer_and_hint(inner: &str) -> (&str, Option<String>) {
             }
             continue;
         }
-        if !in_math && b == b'`' {
+        if b == b'`' {
             if let Some(end) = find_inline_code_end(inner, i) {
                 i = end;
                 continue;
@@ -193,11 +324,19 @@ fn split_cloze_answer_and_hint(inner: &str) -> (&str, Option<String>) {
         }
         if b == b'$' {
             if i + 1 < len && bytes[i + 1] == b'$' {
-                in_math = !in_math;
+                if let Some(end) = find_double_dollar_end(inner, i + 2) {
+                    if !inner[i + 2..end].trim().is_empty() {
+                        i = end + 2;
+                        continue;
+                    }
+                }
                 i += 2;
                 continue;
             }
-            in_math = !in_math;
+            if let Some(end) = find_single_dollar_end(inner, i + 1) {
+                i = end + 1;
+                continue;
+            }
             i += 1;
             continue;
         }
@@ -211,7 +350,7 @@ fn split_cloze_answer_and_hint(inner: &str) -> (&str, Option<String>) {
             i += 1;
             continue;
         }
-        if brace_depth == 0 && !in_math && b == b':' && i + 1 < len && bytes[i + 1] == b':' {
+        if brace_depth == 0 && b == b':' && i + 1 < len && bytes[i + 1] == b':' {
             positions.push(i);
             i += 2;
             continue;
@@ -320,8 +459,15 @@ fn try_parse_highlight_cloze(text: &str, pos: usize) -> Option<(usize, ClozeToke
     if first_ch.is_whitespace() {
         return None;
     }
-    if pos > 0 && is_ascii_ident_byte(bytes[pos - 1]) && is_ascii_ident_byte(bytes[content_start]) {
-        return None;
+    if pos > 0 {
+        let before = bytes[pos - 1];
+        if matches!(before, b')' | b']')
+            || (is_ascii_ident_byte(before)
+                && (is_ascii_ident_byte(bytes[content_start])
+                    || matches!(bytes[content_start], b'(' | b'[')))
+        {
+            return None;
+        }
     }
     let mut j = content_start;
     while j < len {
@@ -339,9 +485,19 @@ fn try_parse_highlight_cloze(text: &str, pos: usize) -> Option<(usize, ClozeToke
                 return None;
             }
             let after_pos = j + 2;
-            if after_pos < len
-                && is_ascii_ident_byte(bytes[j - 1])
-                && is_ascii_ident_byte(bytes[after_pos])
+            if after_pos < len {
+                let after = bytes[after_pos];
+                if matches!(after, b'(' | b'[')
+                    || ((is_ascii_ident_byte(bytes[j - 1]) || matches!(bytes[j - 1], b')' | b']'))
+                        && is_ascii_ident_byte(after))
+                {
+                    return None;
+                }
+            }
+            if (content.contains("&&") || content.contains("||"))
+                && ((pos > 0 && (is_ascii_ident_byte(bytes[pos - 1]) || matches!(bytes[pos - 1], b')' | b']')))
+                    || (after_pos < len
+                        && (is_ascii_ident_byte(bytes[after_pos]) || matches!(bytes[after_pos], b'(' | b'[' | b'!' | b'-'))))
             {
                 return None;
             }
@@ -675,5 +831,38 @@ mod tests {
         assert_eq!(hl.len(), 2);
         assert_eq!(hl[0].answer, "重点");
         assert_eq!(hl[1].answer, "key term");
+    }
+
+    #[test]
+    fn preserves_english_underscore_currency_hints_and_ignores_call_equality() {
+        let cases = [
+            ("{{c1::real time::latency}}", "real time", Some("latency")),
+            ("{{c1::neural net::AI}}", "neural net", Some("AI")),
+            ("{{c1::TCP_SYN::handshake}}", "TCP_SYN", Some("handshake")),
+            ("{{c1::synapse::nerve_gap}}", "synapse", Some("nerve_gap")),
+            ("{{c1::Cost is $10::price}}", "Cost is $10", Some("price")),
+            ("{{c1::Result::outcome}}", "Result", Some("outcome")),
+            ("{{c1::Option::choice}}", "Option", Some("choice")),
+            ("{{c1::File::doc}}", "File", Some("doc")),
+            ("{{c1::Box::container}}", "Box", Some("container")),
+            ("{{c1::time::unit}}", "time", Some("unit")),
+            ("{{c1::self::identity}}", "self", Some("identity")),
+            ("{{c1::path::route}}", "path", Some("route")),
+        ];
+        for (input, answer, hint) in cases {
+            let tokens = parse_cloze_tokens(input);
+            assert_eq!(tokens.len(), 1, "input: {input}");
+            assert_eq!(tokens[0].answer, answer, "input: {input}");
+            assert_eq!(tokens[0].hint.as_deref(), hint, "input: {input}");
+        }
+
+        assert!(parse_cloze_tokens("if (f()==1 && g()==2) return;").is_empty());
+        assert!(parse_cloze_tokens("if (a[0]==1 && b[0]==2) return;").is_empty());
+        assert!(parse_cloze_tokens("if (a==(1) && b==(2)) return;").is_empty());
+        assert!(parse_cloze_tokens("if (f()==1 || g()==2) return;").is_empty());
+
+        let prose_bool = parse_cloze_tokens("记住 ==a && b== 的含义");
+        assert_eq!(prose_bool.len(), 1);
+        assert_eq!(prose_bool[0].answer, "a && b");
     }
 }

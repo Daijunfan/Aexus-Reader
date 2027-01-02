@@ -119,13 +119,34 @@ fn excerpt_question(ex: &Excerpt, existing_mode: Option<Mode>) -> Option<Questio
     Some(plain(Mode::FrontBack, title, prompt, answer))
 }
 
-fn node_question(topic: &Topic, linked: &[&Excerpt], comments: &[String], image: bool, existing_mode: Option<Mode>) -> Option<Question> {
+fn topic_notes_and_comments(topic: &Topic) -> (&str, Vec<String>) {
     let details = topic.extras.get("aexus.margin.nodeDetails");
     let legacy_body = details.and_then(|v| v["bodyText"].as_str()).unwrap_or("");
-    let original_notes = crate::db::node_notes(legacy_body,
-        details.and_then(|v| v["comments"].as_array()).into_iter().flatten()
-            .filter_map(|c| Some((c["content"].as_str()?, c["kind"] == "latex"))));
-    let notes = if topic.notes == original_notes { legacy_body } else { topic.notes.trim() };
+    let original_notes = crate::db::node_notes(
+        legacy_body,
+        details
+            .and_then(|v| v["comments"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|c| Some((c["content"].as_str()?, c["kind"] == "latex"))),
+    );
+    if topic.notes.trim() != original_notes.trim() {
+        (topic.notes.trim(), Vec::new())
+    } else {
+        let comments = details
+            .and_then(|v| v["comments"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v["content"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        (legacy_body, comments)
+    }
+}
+
+fn node_question(topic: &Topic, notes: &str, linked: &[&Excerpt], comments: &[String], image: bool, existing_mode: Option<Mode>) -> Option<Question> {
     let mut sources: Vec<String> = linked.iter().map(|e| {
         let s = e.effective_cloze_markup();
         if s.trim().is_empty() { e.ocr_text.clone().unwrap_or_default() } else { s }
@@ -491,8 +512,7 @@ pub(super) fn sync(conn: &Connection, id: &str) -> Result<usize> {
                 }
             }
             let first = captures.first().copied();
-            let comments: Vec<_> = details.and_then(|v|v["comments"].as_array()).into_iter().flatten()
-                .filter_map(|v|v["content"].as_str()).map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect();
+            let (notes, comments) = topic_notes_and_comments(topic);
             let image = details.and_then(|v|v["imagePath"].as_str()).map(str::to_owned).or_else(|| first.and_then(|e|e.image_path.clone()));
             let structural = topic.id == sheet.root.id && (details.is_none() || !topic.children.is_empty());
             if structural && captures.is_empty() && comments.is_empty() && image.is_none()
@@ -507,7 +527,7 @@ pub(super) fn sync(conn: &Connection, id: &str) -> Result<usize> {
                 page:topic.page_index().or_else(||first.map(|e|e.page_index)).and_then(source_page),
                 color:topic.color_index().or_else(||first.map(|e|e.color_index)).unwrap_or(0),rect,image:image.clone(),tags };
             let existing_mode = existing.preferred_mode(&source);
-            let Some(q) = node_question(topic,&captures,&comments,image.is_some(),existing_mode) else { continue; };
+            let Some(q) = node_question(topic,notes,&captures,&comments,image.is_some(),existing_mode) else { continue; };
             count += existing.save(conn,&study,source,q)?;
         }
     }
@@ -903,6 +923,62 @@ mod tests {
             assert!(!card.front_prompt.trim().is_empty());
         }
         assert!(pdf_ex.linked_node_id.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn sync_does_not_resurrect_legacy_comments_after_topic_notes_edit() -> anyhow::Result<()> {
+        use super::topic_notes_and_comments;
+        use crate::db::AexusDatabase;
+        use crate::models::StudySet;
+        use aexus_mind::{Sheet, Topic, Workbook};
+        use serde_json::json;
+
+        let mut unchanged_topic = Topic::new("Spaced Repetition");
+        unchanged_topic.extras.insert(
+            "aexus.margin.nodeDetails".into(),
+            json!({
+                "bodyText": "Old excerpt body",
+                "comments": [
+                    { "id": "c1", "kind": "text", "content": "Stale legacy comment" }
+                ]
+            }),
+        );
+        unchanged_topic.notes =
+            crate::db::node_notes("Old excerpt body", [("Stale legacy comment", false)]);
+        let (notes_before, comments_before) = topic_notes_and_comments(&unchanged_topic);
+        assert_eq!(notes_before, "Old excerpt body");
+        assert_eq!(comments_before, vec!["Stale legacy comment"]);
+
+        let mut edited_topic = unchanged_topic.clone();
+        edited_topic.notes = "Updated authoritative notes only".into();
+        let (notes_after, comments_after) = topic_notes_and_comments(&edited_topic);
+        assert_eq!(notes_after, "Updated authoritative notes only");
+        assert!(comments_after.is_empty());
+
+        let db = AexusDatabase::open_in_memory()?;
+        let study = StudySet::new("NotesOverrideComments", vec![]);
+        let mut root = Topic::new("Book");
+        let tid = unchanged_topic.id.clone();
+        root.children.push(unchanged_topic);
+        db.create_study_with_workbook(&study, &Workbook::single_sheet(Sheet::new("Main", root)))?;
+
+        // Simulate mind-map editing topic.notes while legacy nodeDetails.comments remains in extras.
+        let (rev, mut loaded) = db.load_or_create_workbook(&study.id)?;
+        let node = loaded.sheets[0]
+            .find_mut(&tid)
+            .expect("topic present in loaded workbook");
+        node.notes = "Updated authoritative notes only".into();
+        db.save_study_workbook(&study.id, &loaded, Some(rev))?;
+
+        db.sync_flashcards_from_study(&study.id)?;
+        let cards = db.list_flashcards(Some(&study.id), None)?;
+        let card = cards
+            .iter()
+            .find(|c| c.source_node_id.as_deref() == Some(tid.as_str()))
+            .expect("synced card present");
+        assert_eq!(card.back_content, "Updated authoritative notes only");
+        assert!(!card.back_content.contains("Stale legacy comment"));
         Ok(())
     }
 }

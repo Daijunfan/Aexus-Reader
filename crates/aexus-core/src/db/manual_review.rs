@@ -30,12 +30,14 @@ pub struct ManualReviewCardInput {
     pub back_content: String,
     pub cloze_markup: String,
     pub color_index: i32,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 impl AexusDatabase{
     pub fn create_manual_review_card(&self, input: &ManualReviewCardInput) -> Result<Flashcard> {
         let ManualReviewCardInput { study_set_id, deck_name, question_mode, front_title,
-            front_prompt, back_content, cloze_markup, color_index } = input;
+            front_prompt, back_content, cloze_markup, color_index, tags } = input;
         let deck=deck_name.trim();
         let markup=if *question_mode==FlashcardQuestionMode::Cloze{normalize_cloze_markup(cloze_markup)}else{String::new()};
         let has_cloze=has_cloze_markup(&markup);
@@ -45,6 +47,13 @@ impl AexusDatabase{
             shortened_title(if has_cloze{&plain}else if prompt.is_empty(){back_content}else{prompt},32)
         }else{front_title.trim().to_owned()};
         let prompt=if has_cloze{preview(&markup,true)}else if prompt.is_empty(){title.clone()}else{prompt.to_owned()};
+        let mut clean_tags = Vec::new();
+        for tag in tags {
+            let trimmed = tag.trim().trim_start_matches('#');
+            if !trimmed.is_empty() && !clean_tags.iter().any(|existing| existing == trimmed) {
+                clean_tags.push(trimmed.to_owned());
+            }
+        }
         self.with_transaction(|conn|{
             let study=manual_study(conn,study_set_id.as_deref().unwrap_or_default(),deck)?;
             let mut card=Flashcard::new(&study,if deck.is_empty(){"默认卡片组"}else{deck},
@@ -53,6 +62,7 @@ impl AexusDatabase{
             card.question_mode = *question_mode;
             card.cloze_markup=if has_cloze{markup}else{String::new()};
             card.color_index = *color_index;
+            card.tags = clean_tags;
             write_card(conn,&card)?;
             Ok(card)
         })
@@ -80,5 +90,33 @@ impl AexusDatabase{
             // FTS indexes question text, answer and tags. Deck filters address the indexed deck_name column.
             Ok(changed)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_manual_review_card_persists_normalized_tags_atomically() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let study = StudySet::new("ManualTags", vec![]);
+        db.upsert_study_set(&study)?;
+
+        let card = db.create_manual_review_card(&ManualReviewCardInput {
+            study_set_id: Some(study.id.clone()),
+            deck_name: "Deck".into(),
+            question_mode: FlashcardQuestionMode::FrontBack,
+            front_title: "Q".into(),
+            front_prompt: "What?".into(),
+            back_content: "Answer".into(),
+            cloze_markup: String::new(),
+            color_index: 3,
+            tags: vec![" #fsrs ".into(), "memory".into(), "fsrs".into(), "".into()],
+        })?;
+        assert_eq!(card.tags, vec!["fsrs", "memory"]);
+        let stored = db.get_flashcard(&card.id)?.expect("card persisted");
+        assert_eq!(stored.tags, vec!["fsrs", "memory"]);
+        Ok(())
     }
 }

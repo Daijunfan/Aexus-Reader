@@ -47,9 +47,9 @@
 .rv-source-card .rv-sc-secondary { color: var(--secondary-text) }
 .rv-source-card .rv-sc-warning { color: var(--status-warning) }
 .rv-source-card .rv-sc-danger { color: var(--danger-text) }
-.rv-source-card .rv-sc-accent, .rv-source-card .rv-sc-tags { color: var(--accent) }
+.rv-source-card .rv-sc-accent, .rv-source-card .rv-sc-tags { color: var(--accent-text) }
 .rv-source-card .rv-sc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
-.rv-source-card .rv-sc-surface button { padding: 2px 6px; align-self: flex-start; color: var(--accent); border-radius: 5px; font: inherit }
+.rv-source-card .rv-sc-surface button { padding: 2px 6px; align-self: flex-start; color: var(--accent-text); border-radius: 5px; font: inherit }
 .rv-source-card .rv-sc-surface .rv-sc-map { width: 100%; justify-content: flex-start; padding-inline: 0; gap: 6px }
 .rv-source-card .rv-sc-actions button:last-child { color: var(--secondary-text) }
 .rv-source-card .rv-sc-surface button:enabled:active { transform: scale(.97) }

@@ -1,4 +1,7 @@
-use crate::cloze::{escape_html, normalize_cloze_markup, parse_cloze_tokens};
+use crate::cloze::{
+    escape_html, find_double_dollar_end, find_single_dollar_end, normalize_cloze_markup,
+    parse_cloze_tokens,
+};
 use crate::fsrs::{Flashcard, FlashcardQuestionMode, FlashcardState, ReviewLog};
 use anyhow::{Context, Result};
 use chrono::{Local, TimeZone, Utc};
@@ -217,11 +220,32 @@ pub fn export_apkg_with_report(
             f
         };
         let linked = sources.get(&card.id);
-        let mut back = field_html(&card.back_content);
+        let mut back = if let Some(cloze) = &source {
+            let extra = cloze_extra_text(&card.back_content, cloze);
+            field_html(&extra)
+        } else {
+            field_html(&card.back_content)
+        };
         if let Some(linked) = linked {
+            let revealed_norm = source
+                .as_deref()
+                .map(|c| normalize_dedup_text(&cloze_plain_or_mask(c, false)));
+            let back_norm = normalize_dedup_text(&plain_field(&back));
             for comment in &linked.comments {
+                let cleaned = if source.is_some() {
+                    cloze_plain_or_mask(comment, false)
+                } else {
+                    comment.clone()
+                };
+                let norm = normalize_dedup_text(&cleaned);
+                if norm.is_empty()
+                    || revealed_norm.as_deref() == Some(norm.as_str())
+                    || (!back_norm.is_empty() && back_norm.contains(&norm))
+                {
+                    continue;
+                }
                 if !back.is_empty() { back.push_str("<br><br>"); }
-                back.push_str(&field_html(comment));
+                back.push_str(&field_html(&cleaned));
             }
         }
         let paths: Vec<&Path> = match linked {
@@ -274,27 +298,29 @@ pub fn export_apkg_with_report(
         }
     }
     let mut log_ids = BTreeSet::new();
-    for log in logs {
-        if let Some(cid) = primary_cards.get(&log.card_id) {
-            let mut id = log.reviewed_at as i64;
-            while !log_ids.insert(id) { id += 1; }
-            let ivl = anki_revlog_ivl(log.scheduled_days);
-            let last_ivl = if log.state_before == FlashcardState::New || log.stability_before <= 0.0 {
-                0
-            } else if matches!(log.state_before, FlashcardState::Learning | FlashcardState::Relearning)
-                && log.stability_before < 1.0
-            {
-                anki_revlog_ivl(log.stability_before)
-            } else {
-                log.stability_before.round().max(1.0) as i64
-            };
-            let factor = (crate::fsrs::FSRSv5Scheduler::map_difficulty_to_sm2_ease(log.difficulty_after) * 1000.0)
-                .round()
-                .max(1300.0) as i64;
-            let revlog_type = anki_revlog_type(log.state_before);
-            tx.execute("INSERT INTO revlog VALUES (?, ?, -1, ?, ?, ?, ?, ?, ?)",
-                params![id,cid,log.rating.raw_value(),ivl,last_ivl,factor,
-                    log.duration_ms.clamp(100,60_000),revlog_type])?;
+    if preserve_progress {
+        for log in logs {
+            if let Some(cid) = primary_cards.get(&log.card_id) {
+                let mut id = log.reviewed_at as i64;
+                while !log_ids.insert(id) { id += 1; }
+                let ivl = anki_revlog_ivl(log.scheduled_days);
+                let last_ivl = if log.state_before == FlashcardState::New || log.stability_before <= 0.0 {
+                    0
+                } else if matches!(log.state_before, FlashcardState::Learning | FlashcardState::Relearning)
+                    && log.stability_before < 1.0
+                {
+                    anki_revlog_ivl(log.stability_before)
+                } else {
+                    log.stability_before.round().max(1.0) as i64
+                };
+                let factor = (crate::fsrs::FSRSv5Scheduler::map_difficulty_to_sm2_ease(log.difficulty_after) * 1000.0)
+                    .round()
+                    .max(1300.0) as i64;
+                let revlog_type = anki_revlog_type(log.state_before);
+                tx.execute("INSERT INTO revlog VALUES (?, ?, -1, ?, ?, ?, ?, ?, ?)",
+                    params![id,cid,log.rating.raw_value(),ivl,last_ivl,factor,
+                        log.duration_ms.clamp(100,60_000),revlog_type])?;
+            }
         }
     }
     tx.commit()?;
@@ -329,7 +355,39 @@ pub fn export_apkg_with_report(
 }
 
 fn field_html(input: &str) -> String {
-    convert_latex_for_anki(&escape_html(input)).replace('\n', "<br>").replace('\u{1f}', " ")
+    format_anki_html(&escape_html(input), true).replace('\u{1f}', " ")
+}
+
+fn normalize_dedup_text(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn cloze_extra_text(back_content: &str, cloze_source: &str) -> String {
+    let plain_back = cloze_plain_or_mask(back_content, false);
+    let trimmed_back = plain_back.trim();
+    if trimmed_back.is_empty() {
+        return String::new();
+    }
+    let revealed = cloze_plain_or_mask(cloze_source, false);
+    let trimmed_revealed = revealed.trim();
+    let norm_revealed = normalize_dedup_text(trimmed_revealed);
+    if !norm_revealed.is_empty() && normalize_dedup_text(trimmed_back) == norm_revealed {
+        return String::new();
+    }
+    let stripped = if !trimmed_revealed.is_empty() {
+        trimmed_back
+            .strip_prefix(trimmed_revealed)
+            .map(str::trim)
+            .unwrap_or(trimmed_back)
+    } else {
+        trimmed_back
+    };
+    let paragraphs: Vec<&str> = stripped
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && (norm_revealed.is_empty() || normalize_dedup_text(p) != norm_revealed))
+        .collect();
+    paragraphs.join("\n\n")
 }
 
 fn plain_field(front: &str) -> String {
@@ -470,72 +528,45 @@ fn sha1(bytes: &[u8]) -> [u8; 20] {
     digest
 }
 
+#[cfg(test)]
 fn convert_latex_for_anki(s: &str) -> String {
-    // Convert $$...$$ to \[...\] and $...$ to \(...\) for Anki MathJax compatibility
-    // without mangling currency ($10 to $20), escaped \$, or inline code spans.
-    let mut out = String::with_capacity(s.len());
-    let chars: Vec<char> = s.chars().collect();
-    let len = chars.len();
-    let mut i = 0;
-    while i < len {
-        if chars[i] == '\\' && i + 1 < len && chars[i + 1] == '$' {
-            out.push('\\');
-            out.push('$');
-            i += 2;
-            continue;
-        }
-        if chars[i] == '`' {
-            let mut ticks = 0;
-            while i + ticks < len && chars[i + ticks] == '`' {
-                ticks += 1;
-            }
-            if let Some(close) = find_closing_ticks(&chars, i + ticks, ticks) {
-                for &c in &chars[i..close] {
-                    out.push(c);
-                }
-                i = close;
-                continue;
-            }
-            for &c in &chars[i..i + ticks] {
-                out.push(c);
-            }
-            i += ticks;
-            continue;
-        }
-        if chars[i] == '$' && i + 1 < len && chars[i + 1] == '$' {
-            if let Some(end) = find_double_dollar(&chars, i + 2) {
-                let inner: String = chars[i + 2..end].iter().collect();
-                if !inner.trim().is_empty() {
-                    out.push_str("\\[");
-                    out.push_str(&inner);
-                    out.push_str("\\]");
-                    i = end + 2;
-                    continue;
-                }
-            }
-        } else if chars[i] == '$' {
-            if let Some(end) = find_single_dollar(&chars, i + 1) {
-                out.push_str("\\(");
-                for &c in &chars[i + 1..end] {
-                    out.push(c);
-                }
-                out.push_str("\\)");
-                i = end + 1;
-                continue;
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
+    format_anki_html(s, false)
 }
 
-fn find_closing_ticks(chars: &[char], start: usize, ticks: usize) -> Option<usize> {
+fn push_text_chunk(out: &mut String, chunk: &str, newlines_to_br: bool) {
+    if !newlines_to_br {
+        out.push_str(chunk);
+        return;
+    }
+    let bytes = chunk.as_bytes();
+    let mut i = 0;
+    let mut start = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            out.push_str(&chunk[start..i]);
+            out.push_str("<br>");
+            i += 2;
+            start = i;
+        } else if bytes[i] == b'\n' {
+            out.push_str(&chunk[start..i]);
+            out.push_str("<br>");
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&chunk[start..]);
+}
+
+fn find_closing_ticks_bytes(text: &str, start: usize, ticks: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
     let mut i = start;
-    while i < chars.len() {
-        if chars[i] == '`' {
+    while i < len {
+        if bytes[i] == b'`' {
             let run = i;
-            while i < chars.len() && chars[i] == '`' {
+            while i < len && bytes[i] == b'`' {
                 i += 1;
             }
             if i - run == ticks {
@@ -548,47 +579,83 @@ fn find_closing_ticks(chars: &[char], start: usize, ticks: usize) -> Option<usiz
     None
 }
 
-fn find_double_dollar(chars: &[char], start: usize) -> Option<usize> {
+fn find_bracket_math_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
     let mut i = start;
-    while i + 1 < chars.len() {
-        if chars[i] == '\\' {
+    while i + 1 < len {
+        if bytes[i] == b'\\' {
+            if bytes[i + 1] == b']' {
+                return Some(i);
+            }
             i += 2;
             continue;
-        }
-        if chars[i] == '$' && chars[i + 1] == '$' {
-            return Some(i);
         }
         i += 1;
     }
     None
 }
 
-fn find_single_dollar(chars: &[char], start: usize) -> Option<usize> {
-    if start >= chars.len() || chars[start].is_whitespace() || chars[start] == '$' {
-        return None;
-    }
-    let mut i = start;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\n' || c == '\r' {
-            return None;
-        }
-        if c == '\\' {
+fn format_anki_html(s: &str, newlines_to_br: bool) -> String {
+    // Convert $$...$$ to \[...\] and $...$ to \(...\) for Anki MathJax compatibility
+    // without mangling currency ($10 to $20, $5，), escaped \$, inline code spans, or
+    // newlines inside display math blocks.
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i < len {
+        if bytes[i] == b'\\' && i + 1 < len && bytes[i + 1] == b'$' {
+            out.push_str("\\$");
             i += 2;
             continue;
         }
-        if c == '$' {
-            if i > start
-                && !chars[i - 1].is_whitespace()
-                && !chars.get(i + 1).is_some_and(|next| next.is_ascii_digit())
-            {
-                return Some(i);
+        if bytes[i] == b'\\' && i + 1 < len && bytes[i + 1] == b'[' {
+            if let Some(end) = find_bracket_math_end(s, i + 2) {
+                out.push_str(&s[i..end + 2]);
+                i = end + 2;
+                continue;
             }
-            return None;
         }
-        i += 1;
+        if bytes[i] == b'`' {
+            let mut ticks = 0;
+            while i + ticks < len && bytes[i + ticks] == b'`' {
+                ticks += 1;
+            }
+            if let Some(close) = find_closing_ticks_bytes(s, i + ticks, ticks) {
+                push_text_chunk(&mut out, &s[i..close], newlines_to_br);
+                i = close;
+                continue;
+            }
+            out.push_str(&s[i..i + ticks]);
+            i += ticks;
+            continue;
+        }
+        if bytes[i] == b'$' && i + 1 < len && bytes[i + 1] == b'$' {
+            if let Some(end) = find_double_dollar_end(s, i + 2) {
+                let inner = &s[i + 2..end];
+                if !inner.trim().is_empty() {
+                    out.push_str("\\[");
+                    out.push_str(inner);
+                    out.push_str("\\]");
+                    i = end + 2;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'$' {
+            if let Some(end) = find_single_dollar_end(s, i + 1) {
+                out.push_str("\\(");
+                out.push_str(&s[i + 1..end]);
+                out.push_str("\\)");
+                i = end + 1;
+                continue;
+            }
+        }
+        let ch_len = s[i..].chars().next().map_or(1, char::len_utf8);
+        push_text_chunk(&mut out, &s[i..i + ch_len], newlines_to_br);
+        i += ch_len;
     }
-    None
+    out
 }
 
 #[cfg(test)]
@@ -599,10 +666,58 @@ mod tests {
     #[test]
     fn latex_conversion_preserves_currency_and_escaped_dollars() {
         assert_eq!(convert_latex_for_anki("Price is $10 to $20 today"), "Price is $10 to $20 today");
+        assert_eq!(convert_latex_for_anki("价格$5，公式$x^2$"), r"价格$5，公式\(x^2\)");
+        assert_eq!(convert_latex_for_anki("花费 $5。计算 $a+b$"), r"花费 $5。计算 \(a+b\)");
         assert_eq!(convert_latex_for_anki(r"Escaped \$x\$ stays"), r"Escaped \$x\$ stays");
         assert_eq!(convert_latex_for_anki("Formula $x^2 + y^2$ ok"), r"Formula \(x^2 + y^2\) ok");
         assert_eq!(convert_latex_for_anki("Block $$\\frac{a}{b}$$ ok"), r"Block \[\frac{a}{b}\] ok");
         assert_eq!(convert_latex_for_anki("Code `$x$` stays"), "Code `$x$` stays");
+        assert_eq!(
+            field_html("line1\n$$a\n+\nb$$\nline2"),
+            "line1<br>\\[a\n+\nb\\]<br>line2"
+        );
+    }
+
+    #[test]
+    fn apkg_export_dedups_cloze_extra_strips_markup_and_skips_revlog_without_progress() -> Result<()> {
+        let scheduler = FSRSv5Scheduler::new(ReviewAlgorithm::Fsrs, 0.90);
+        let mut card = Flashcard::new(
+            "study",
+            "Deck",
+            "标题",
+            "Bjork 提出 […]",
+            "Bjork 提出 {{c1::合意困难}}\n\n参见 {{c2::原始论文}} 注解",
+        );
+        card.question_mode = FlashcardQuestionMode::Cloze;
+        card.cloze_markup = "Bjork 提出 {{c1::合意困难}}".into();
+        let now = 1_700_000_000_000.0;
+        let p1 = scheduler.schedule(&card, ReviewRating::Good, None, 1200, now);
+
+        let dir = tempfile::tempdir()?;
+        let out = dir.path().join("no-progress.apkg");
+        let report = export_apkg_with_report(
+            std::slice::from_ref(&p1.updated_card),
+            std::slice::from_ref(&p1.review_log),
+            &BTreeMap::new(),
+            &out,
+            &ApkgExportOptions { include_source_ref: false, ..Default::default() },
+            false,
+        )?;
+        assert_eq!(report.revlog_count, 0, "revlog skipped when preserve_progress is false");
+
+        let mut zip = zip::ZipArchive::new(File::open(&out)?)?;
+        let db_path = dir.path().join("collection.anki2");
+        std::io::copy(&mut zip.by_name("collection.anki2")?, &mut File::create(&db_path)?)?;
+        let conn = Connection::open(&db_path)?;
+        let revlog_rows: i64 = conn.query_row("SELECT COUNT(*) FROM revlog", [], |r| r.get(0))?;
+        assert_eq!(revlog_rows, 0);
+
+        let flds: String = conn.query_row("SELECT flds FROM notes LIMIT 1", [], |r| r.get(0))?;
+        let (front, extra) = flds.split_once('\x1f').expect("two fields");
+        assert!(front.contains("{{c1::合意困难}}"));
+        assert_eq!(extra, "参见 原始论文 注解");
+        assert!(!extra.contains("{{c"));
+        Ok(())
     }
 
     #[test]

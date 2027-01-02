@@ -118,7 +118,11 @@ export const RichText = memo(function RichText({ text }: { text: string }) {
       return <span key={i} dangerouslySetInnerHTML={{ __html: html }} />;
     }
     return <Fragment key={i}>{segment.text.split(/(\n)/).map((line, j) => {
-      if (/^\s*[A-Za-z\\][^=\n]{0,80}=/.test(line) && /\\(?:cdot|frac|sqrt|sum|int|left|right)\b/.test(line)) {
+      if (
+        !/[A-Za-z]:\\/.test(line) &&
+        /^\s*[A-Za-z\\][^=\n]{0,80}=/.test(line) &&
+        /\\(?:cdot|frac|sqrt|sum|int|left|right)\b/.test(line)
+      ) {
         const html = renderMathHtml(line.trim(), false);
         return <span key={j} dangerouslySetInnerHTML={{ __html: html }} />;
       }
@@ -141,8 +145,9 @@ export interface RichMarkdownProps {
 
 const BARE_LATEX_LINE_CMD = /\\(?:cdot|frac|sqrt|sum|int|left|right|alpha|beta|gamma|delta|theta|lambda|sigma|omega|times|approx|leq|geq|neq|infty|partial|nabla|vec|hat|bar|mathrm|text)\b/;
 
-function normalizeBareLatexLines(source: string): string {
+function normalizeBareLatexLines(source: string, clozePattern?: RegExp | null): string {
   if (!source.includes("\\")) return source;
+  const clozeTest = clozePattern ? new RegExp(clozePattern.source, clozePattern.flags.replace(/g/g, "")) : null;
   const lines = source.split("\n");
   let inFence = false;
   let fenceChar = "";
@@ -173,6 +178,8 @@ function normalizeBareLatexLines(source: string): string {
       !clean.includes("`") &&
       !clean.includes("\\(") &&
       !clean.includes("\\[") &&
+      !/[A-Za-z]:\\/.test(clean) &&
+      !(clozeTest && clozeTest.test(clean)) &&
       /^[A-Za-z\\][^=\n]{0,80}=/.test(clean) &&
       BARE_LATEX_LINE_CMD.test(clean)
     ) {
@@ -185,7 +192,7 @@ function normalizeBareLatexLines(source: string): string {
 }
 
 export const RichMarkdown = memo(function RichMarkdown({ text, clozePattern, renderCloze, resolveClozeText }: RichMarkdownProps) {
-  const protectedMath = protectMarkdownMath(normalizeBareLatexLines(text));
+  const protectedMath = protectMarkdownMath(normalizeBareLatexLines(text, clozePattern));
   const tokens = marked.lexer(protectedMath.text, { gfm: true, breaks: true });
   const renderPlainWithCloze = (value: string, keyPrefix: string): ReactNode => {
     if (!clozePattern || (!renderCloze && !resolveClozeText)) return value;

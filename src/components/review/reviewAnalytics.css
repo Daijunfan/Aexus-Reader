@@ -26,7 +26,7 @@
 .rv-calendar-readout{display:flex;gap:8px;align-items:flex-start;color:var(--secondary-text);min-height:28px;font-variant-numeric:tabular-nums}
 .rv-calendar-readout>div{flex:1;display:flex;flex-direction:column;gap:3px}
 .rv-calendar-readout>div:has(:only-child){color:var(--muted-text)}
-.rv-workspace .rv-calendar-readout button{padding:2px 6px;color:var(--accent);font-size:11px;flex:none}
+.rv-workspace .rv-calendar-readout button{padding:2px 6px;color:var(--accent-text);font-size:11px;flex:none}
 .rv-activity footer{display:flex;align-items:center;gap:4px;color:var(--muted-text);font-size:11px}
 .rv-activity footer i{width:9px;height:9px;display:block;border-radius:2px}
 .rv-activity footer small{margin-left:auto}
@@ -58,7 +58,7 @@
 .rv-stability hr{border:0;width:100%;height:.5px;background:var(--divider);margin:0}
 .rv-stability .rv-no-memory{color:var(--muted-text);font-size:11px;line-height:13.5px}
 .rv-analytics .rv-memory-curve{margin:0;display:flex;align-items:center;gap:10px}
-.rv-analytics .rv-memory-curve svg{flex:none;width:100px;height:32px}
+.rv-analytics .rv-memory-curve svg{flex:none;width:156px;height:58px}
 .rv-analytics .rv-memory-curve figcaption{font-size:11px;color:var(--secondary-text)}
 .rv-analytics .rv-memory-curve small{display:block;margin-top:3px}
 .rv-grade-bar{height:6px;display:flex;overflow:hidden;border-radius:2px;background:var(--subtle-surface)}

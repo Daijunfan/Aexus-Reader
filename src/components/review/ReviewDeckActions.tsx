@@ -86,12 +86,9 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
       const parts=mode==="cloze"?splitClozes(markup):[],cloze=parts.some(p=>p.group!==undefined);
       const plain=parts.map(p=>p.text).join(""),resolvedTitle=title.trim()||Array.from(plain||prompt.trim()||back.trim()).slice(0,32).join("");
       const front=cloze?parts.map(p=>p.group===undefined?p.text:"["+(p.hint||"…")+"]").join(""):prompt.trim()||plain||resolvedTitle;
-      const card=await invoke<Flashcard>("create_manual_review_card",{studySetId:scope||null,deckName:chosen,questionMode:mode,
-        frontTitle:resolvedTitle,frontPrompt:front,backContent:back.trim()?back:plain,clozeMarkup:cloze?markup:"",colorIndex:color});
       const parsedTags=tags.split(/[\s,#，]+/u).filter(Boolean);
-      if(parsedTags.length) {
-        await api.patchFlashcardText(card.id,{tags:card.tags},{tags:parsedTags});
-      }
+      const card=await invoke<Flashcard>("create_manual_review_card",{studySetId:scope||null,deckName:chosen,questionMode:mode,
+        frontTitle:resolvedTitle,frontPrompt:front,backContent:back.trim()?back:plain,clozeMarkup:cloze?markup:"",colorIndex:color,tags:parsedTags});
       if(!scope) await useAexusStore.getState().refreshLibrary().catch(e=>useAexusStore.getState().showToast(String(e)));
       return {studyID:card.studySetID,deck:card.deckName,count:1,cardID:card.id};
     });
