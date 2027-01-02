@@ -49,6 +49,21 @@ useAexusStore.subscribe((state, previous) => {
   if (state.dbPath !== previous.dbPath) sessionZoomByDocument.clear();
 });
 
+export function defaultReaderZoomTarget(format: AexusDocument["format"]): number | null {
+  return format === "pdf" ? null : 1;
+}
+
+export function resolveDocumentSessionZoom(
+  sessionZoom: ReadonlyMap<string, number | null>,
+  docSessionKey: string,
+  format: AexusDocument["format"],
+): { multiplier: number; target: number | null } {
+  const target = sessionZoom.has(docSessionKey)
+    ? (sessionZoom.get(docSessionKey) ?? null)
+    : defaultReaderZoomTarget(format);
+  return { multiplier: format === "pdf" ? 1 : (target ?? 1), target };
+}
+
 // One real preference write at a time, including manual zoom and a reader that just left.
 // A late write can reach storage even if its owner left. The next settled value must then be sent.
 let publications = Promise.resolve();
@@ -80,14 +95,11 @@ export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: re
   const settings = useAexusStore(state => state.settings), dbPath = useAexusStore(state => state.dbPath), route = useAexusStore(state => state.route);
   const primary = requestedPrimary && (route.kind === "document" ? route.documentId === doc.id : route.kind === "study" && route.studySetId === studySetID);
   const docSessionKey = `${dbPath}|${doc.id}`;
-  const preference = readerZoomPreference(settings), owner = useMemo(() => ({}), [scopeKey, dbPath, route, requestedPrimary]);
-  const initialTarget = (): number | null => {
-    if (sessionZoomByDocument.has(docSessionKey)) return sessionZoomByDocument.get(docSessionKey) ?? null;
-    return doc.format === "pdf" ? null : preference;
-  };
+  const preference = readerZoomPreference(settings), owner = useMemo(() => ({}), [scopeKey, dbPath, route, requestedPrimary, doc.id, doc.format]);
+  const initialTarget = (): number | null => resolveDocumentSessionZoom(sessionZoomByDocument, docSessionKey, doc.format).target;
   const initial = (): ZoomState => {
-    const saved = initialTarget();
-    return { owner, multiplier: doc.format === "pdf" ? 1 : (saved ?? preference), target: saved };
+    const resolved = resolveDocumentSessionZoom(sessionZoomByDocument, docSessionKey, doc.format);
+    return { owner, multiplier: resolved.multiplier, target: resolved.target };
   };
   const [state, setState] = useState<ZoomState>(initial), value = state.owner === owner ? state : initial();
   const current = useRef({ owner, doc, primary, page, paperWidth, zoom: value.multiplier, preference, allowWheel });
@@ -196,5 +208,5 @@ export function useReaderZoom({ document: doc, studySetID, scopeKey, primary: re
     if (!primary) { owned.apply(scale); return; }
     await publishZoom(scale, valid, owned.apply);
   }
-  return { zoom: value.multiplier, preference: primary ? preference : value.target ?? 1, setZoom, cancelWheelZoom: () => controller.current?.cancelWheel() };
+  return { zoom: value.multiplier, preference: value.target ?? 1, setZoom, cancelWheelZoom: () => controller.current?.cancelWheel() };
 }

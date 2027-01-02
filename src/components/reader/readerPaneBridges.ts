@@ -37,7 +37,7 @@ export function useMarkdownHeadingJumpBridge({
     if (typeof target === "string" || ("id" in target && "title" in target && "pageIndex" in target)) {
       return state.jumpToHeading(target);
     }
-    const resolved = resolveMarkdownHeadingDestination(state.items, target);
+    const resolved = resolveMarkdownHeadingDestination(state.items, target, state.port.current);
     if (!resolved) return false;
     return state.jumpToHeading(resolved);
   };
@@ -49,7 +49,7 @@ export function useMarkdownHeadingJumpBridge({
       const detail = (event as CustomEvent<ReaderJumpHeadingDetail | undefined>).detail;
       if (!detail) return;
       if (detail.docId && detail.docId !== latest.current.docId) return;
-      dispatchTarget(detail);
+      if (dispatchTarget(detail)) event.preventDefault();
     };
     window.addEventListener("aexus:reader-jump-heading", onJumpHeading);
     return () => window.removeEventListener("aexus:reader-jump-heading", onJumpHeading);

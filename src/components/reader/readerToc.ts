@@ -90,7 +90,19 @@ export interface MarkdownHeadingJumpTarget {
   title?: string;
 }
 
-export function resolveMarkdownHeadingDestination(items: TocItem[], target: MarkdownHeadingJumpTarget): TocItem | string | null {
+function hasMarkdownDomAnchor(port: HTMLElement, anchor: string): boolean {
+  const id = "reader-anchor-" + anchor;
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return Boolean(port.querySelector(".ar-reader-article #" + CSS.escape(id)));
+  }
+  return markdownHeadings(port).some(heading => heading.id === id);
+}
+
+export function resolveMarkdownHeadingDestination(
+  items: TocItem[],
+  target: MarkdownHeadingJumpTarget,
+  port?: HTMLElement | null,
+): TocItem | string | null {
   const rows = flattenReaderToc(items);
   if (target.headingId) {
     const byId = rows.find(row => row.item.id === target.headingId);
@@ -100,11 +112,23 @@ export function resolveMarkdownHeadingDestination(items: TocItem[], target: Mark
     const normalized = target.anchor.replace(/^#/, "");
     const byAnchor = rows.find(row => row.item.anchor?.replace(/^#/, "") === normalized);
     if (byAnchor) return byAnchor.item;
-    return normalized;
+    if (!port || hasMarkdownDomAnchor(port, normalized)) return normalized;
   }
-  if (target.title) {
-    const byTitle = rows.find(row => row.item.title.trim() === target.title!.trim());
-    if (byTitle) return byTitle.item;
+  const cleanTitle = target.title?.trim();
+  if (cleanTitle) {
+    const titleMatches = rows.filter(row => row.item.title.trim() === cleanTitle);
+    if (titleMatches.length === 1 || (!target.headingId && titleMatches.length > 0)) {
+      return titleMatches[0].item;
+    }
+    if (port && rows.length === 0) {
+      const domMatches = markdownHeadings(port).filter(
+        heading => markdownHeadingText(heading).trim() === cleanTitle || heading.textContent?.trim() === cleanTitle,
+      );
+      if (domMatches.length === 1 || (!target.headingId && domMatches.length > 0)) {
+        const id = domMatches[0].id;
+        if (id.startsWith("reader-anchor-")) return id.slice("reader-anchor-".length);
+      }
+    }
   }
   return null;
 }
