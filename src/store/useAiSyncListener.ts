@@ -7,9 +7,18 @@ import { dispatchLiveCommand } from "./liveCommands";
 import { studySession } from "../components/mindmap/WorkbookSession";
 import { textFor } from "./i18n";
 
-const READER_DOMAINS = new Set(["excerpts", "toc", "annotations", "notes"]);
-const STRUCTURAL_LIBRARY_DOMAINS = new Set(["library", "review"]);
+const READER_DOMAINS = new Set<string>(["excerpts", "toc", "annotations", "notes", "reader", "ocr", "smart-crop"]);
+const STRUCTURAL_LIBRARY_DOMAINS = new Set<string>(["library", "review"]);
 const READER_BUSY_RE = /Reader is applying another edit/i;
+const SILENT_RELOAD_ERROR_RE = /No mounted workspace handles|The requested document has been removed|Reader reload was cancelled/i;
+let syncCmdSeq = 0;
+
+function createSyncCommandId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `ai-sync-${Date.now().toString(36)}-${++syncCmdSeq}`;
+}
 
 function isBatchableDelta(event: AiStreamEvent): boolean {
   return event.kind === "textDelta" || event.kind === "reasoningDelta";
@@ -33,6 +42,25 @@ function appendOrCoalesceDelta(queue: AiStreamEvent[], event: AiStreamEvent) {
     return;
   }
   queue.push(event);
+}
+
+function collectMountedStudyReaderDocIds(primaryFallback?: string | null): string[] {
+  const ids: string[] = [];
+  const push = (id?: string | null) => {
+    if (id && !ids.includes(id)) ids.push(id);
+  };
+  if (typeof document !== "undefined") {
+    const primaryReader = document.querySelector<HTMLElement>(
+      ".study-shell .study-primary .ar-reader, .study-shell .study-doc .ar-reader",
+    );
+    push(primaryReader?.dataset.readerDocumentId);
+    const refSection = document.querySelector<HTMLElement>(".study-shell .study-reference[data-reference-document-id]");
+    push(refSection?.dataset.referenceDocumentId);
+    const refReader = document.querySelector<HTMLElement>(".study-shell .study-reference .ar-reader");
+    push(refReader?.dataset.readerDocumentId);
+  }
+  push(primaryFallback);
+  return ids;
 }
 
 /**
@@ -82,10 +110,15 @@ export function useAiSyncListener(enabled: boolean) {
       flushStreamQueue();
     };
 
-    const reloadReaderWithRetry = (targetDocId: string, studySetID?: string, attempt = 0) => {
+    const reloadReaderWithRetry = (
+      targetDocId: string,
+      studySetID?: string,
+      attempt = 0,
+      silentIfUnavailable = false,
+    ) => {
       if (!active) return;
       void dispatchLiveCommand({
-        id: crypto.randomUUID(),
+        id: createSyncCommandId(),
         command: "reader.reload-data",
         documentID: targetDocId,
         studySetID,
@@ -96,9 +129,12 @@ export function useAiSyncListener(enabled: boolean) {
         if (attempt === 0 && READER_BUSY_RE.test(msg)) {
           const timer = window.setTimeout(() => {
             retryTimers.delete(timer);
-            reloadReaderWithRetry(targetDocId, studySetID, 1);
+            reloadReaderWithRetry(targetDocId, studySetID, 1, silentIfUnavailable);
           }, 260);
           retryTimers.add(timer);
+          return;
+        }
+        if (silentIfUnavailable && SILENT_RELOAD_ERROR_RE.test(msg)) {
           return;
         }
         useAexusStore.getState().showToast(msg);
@@ -108,7 +144,7 @@ export function useAiSyncListener(enabled: boolean) {
     const handleDataChanged = (event: AiDataChangedEvent) => {
       if (!active || !Array.isArray(event.domains) || event.domains.length === 0) return;
 
-      const domains = new Set(event.domains);
+      const domains = new Set<string>(event.domains);
       const appState = useAexusStore.getState();
       const t = textFor(appState.settings.language ?? appState.settings["ui.language"]);
 
@@ -142,29 +178,55 @@ export function useAiSyncListener(enabled: boolean) {
         );
       }
 
+      // Refresh open readers on explicit reader domains AND on document-scoped library
+      // mutations such as `doc smart-crop` and `doc ocr`, including dual-doc comparison reference panes.
       const hasReaderDomain = event.domains.some(domain => READER_DOMAINS.has(domain));
-      if (hasReaderDomain && (appState.route.kind === "document" || appState.route.kind === "study")) {
-        const activeDocId = appState.route.kind === "document"
-          ? appState.route.documentId
-          : useAiAgentStore.getState().liveContext.documentId ?? undefined;
-        const targetDocId = event.documentId ?? activeDocId;
-        if (targetDocId && (!event.documentId || !activeDocId || event.documentId === activeDocId)) {
-          reloadReaderWithRetry(
-            targetDocId,
-            appState.route.kind === "study" ? appState.route.studySetId : undefined,
-          );
+      const hasScopedDocLibraryMutation = domains.has("library") && Boolean(event.documentId);
+      if ((hasReaderDomain || hasScopedDocLibraryMutation) && (appState.route.kind === "document" || appState.route.kind === "study")) {
+        if (appState.route.kind === "document") {
+          const activeDocId = appState.route.documentId;
+          if (!event.documentId || event.documentId === activeDocId) {
+            reloadReaderWithRetry(activeDocId, undefined, 0, !hasReaderDomain);
+          }
+        } else {
+          const mountedDocIds = collectMountedStudyReaderDocIds(useAiAgentStore.getState().liveContext.documentId);
+          if (event.documentId) {
+            if (mountedDocIds.includes(event.documentId)) {
+              reloadReaderWithRetry(event.documentId, appState.route.studySetId, 0, !hasReaderDomain);
+            }
+          } else if (hasReaderDomain) {
+            for (const docId of mountedDocIds) {
+              reloadReaderWithRetry(docId, appState.route.studySetId, 0, false);
+            }
+          }
         }
       }
 
-      if (domains.has("mindmap") && appState.route.kind === "study") {
+      const wantsStudyLayoutReload = domains.has("layout")
+        || (domains.has("library") && domains.has("mindmap"));
+      if ((domains.has("mindmap") || wantsStudyLayoutReload) && appState.route.kind === "study") {
         const activeStudyId = appState.route.studySetId;
         if (!event.studySetId || event.studySetId === activeStudyId) {
           const session = studySession(activeStudyId);
           const snap = session.snapshot();
           if (!snap.dirty && !snap.saving && !snap.conflict && !snap.blocked) {
-            void session.load().catch(err => {
-              useAexusStore.getState().showToast(err instanceof Error ? err.message : String(err));
-            });
+            if (wantsStudyLayoutReload) {
+              void dispatchLiveCommand({
+                id: createSyncCommandId(),
+                command: "study.reload-layout",
+                studySetID: activeStudyId,
+                args: { studySetID: activeStudyId },
+              }).catch(() => {
+                if (!active || !domains.has("mindmap")) return;
+                void session.load().catch(err => {
+                  useAexusStore.getState().showToast(err instanceof Error ? err.message : String(err));
+                });
+              });
+            } else {
+              void session.load().catch(err => {
+                useAexusStore.getState().showToast(err instanceof Error ? err.message : String(err));
+              });
+            }
           } else {
             appState.showToast(
               t(

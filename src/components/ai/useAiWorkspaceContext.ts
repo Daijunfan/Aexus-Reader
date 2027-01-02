@@ -132,11 +132,26 @@ function syncWorkspaceContextFromStore() {
   }
 
   if (route.kind === "review") {
-    const study = route.studySetId ? studySets.find(s => s.id === route.studySetId && !s.isTrashed) : undefined;
+    const isGlobalReview = route.studySetId == null;
+    const routeStudy = route.studySetId ? studySets.find(s => s.id === route.studySetId && !s.isTrashed) : undefined;
     const sameReview = prev.workspace === "review"
-      && (prev.studySetId ?? null) === (study?.id ?? route.studySetId ?? null);
+      && (isGlobalReview || (prev.studySetId ?? null) === (routeStudy?.id ?? route.studySetId ?? null));
     const activeCard = sameReview ? prev.activeCard ?? null : null;
-    const deckName = route.initialDeckName ?? study?.title ?? activeCard?.deckName ?? (sameReview ? prev.reviewDeckName ?? null : null);
+    const effectiveStudyId = routeStudy?.id ?? route.studySetId ?? (sameReview ? prev.studySetId ?? null : null);
+    const effectiveStudy = effectiveStudyId
+      ? (routeStudy ?? studySets.find(s => s.id === effectiveStudyId && !s.isTrashed))
+      : undefined;
+    const cardDocId = activeCard?.documentId ?? null;
+    const cardDoc = cardDocId ? documents.find(d => d.id === cardDocId && !d.isTrashed) : undefined;
+    const sameCardDoc = Boolean(sameReview && cardDocId && prev.documentId === cardDocId);
+    const cardPageCount = cardDoc
+      ? (cardDoc.virtualPDF?.pages.length ?? cardDoc.pageCount)
+      : (sameCardDoc ? prev.pageCount ?? null : null);
+    const deckName = (sameReview ? prev.reviewDeckName : null)
+      ?? activeCard?.deckName
+      ?? route.initialDeckName
+      ?? effectiveStudy?.title
+      ?? null;
     useAiAgentStore.getState().replaceLiveContext({
       workspace: "review",
       librarySection: null,
@@ -144,18 +159,18 @@ function syncWorkspaceContextFromStore() {
       folderName: null,
       activeTag: null,
       selectedItems: [],
-      documentId: activeCard?.documentId ?? null,
-      documentTitle: null,
-      documentFormat: null,
+      documentId: cardDocId,
+      documentTitle: cardDoc?.title ?? (sameCardDoc ? prev.documentTitle ?? null : null),
+      documentFormat: cardDoc?.format ?? (sameCardDoc ? prev.documentFormat ?? null : null),
       pageIndex: activeCard?.pageIndex ?? null,
-      pageCount: null,
+      pageCount: cardPageCount,
       selectionText: sameReview ? prev.selectionText ?? null : null,
       selectionDocumentId: sameReview ? prev.selectionDocumentId ?? null : null,
       selectionPageIndex: sameReview ? prev.selectionPageIndex ?? null : null,
       activeExcerptId: null,
       activeExcerptText: null,
-      studySetId: study?.id ?? route.studySetId ?? null,
-      studySetTitle: study?.title ?? null,
+      studySetId: effectiveStudyId,
+      studySetTitle: effectiveStudy?.title ?? (sameReview ? prev.studySetTitle ?? null : null),
       selectedNodeIds: [],
       selectedNodeTitles: [],
       reviewDeckName: deckName,

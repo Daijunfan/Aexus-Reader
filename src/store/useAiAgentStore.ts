@@ -15,6 +15,13 @@ import {
 import { useAexusStore } from "./useAexusStore";
 import { isDefaultSessionTitle } from "../components/ai/aiDisplayFormat";
 import {
+  draftKeyForSession,
+  hydrateCustomProfiles,
+  isLiveContextEqual,
+  resolvePreferredEngine,
+  restoreCapturedFocus,
+} from "../components/ai/aiContextEquality";
+import {
   AI_SIDEBAR_DEFAULT_WIDTH,
   AI_SIDEBAR_MIN_WIDTH,
   INITIAL_AI_LIVE_CONTEXT,
@@ -34,6 +41,8 @@ export {
   clampSidebarWidth,
   navigateAiDeepLink,
 } from "./aiAgentStreamReducer";
+
+export { draftKeyForSession, isLiveContextEqual } from "../components/ai/aiContextEquality";
 
 function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -101,12 +110,12 @@ interface AiAgentStore {
     },
   ) => Promise<void>;
   cancelRun: (sessionId?: string) => Promise<void>;
+  resetAfterLibraryRestore: () => Promise<void>;
   applyStreamEvent: (event: AiStreamEvent) => void;
   applyStreamBatch: (events: AiStreamEvent[]) => void;
   openWithPrompt: (prompt?: string) => void;
 }
 
-const NEW_SESSION_DRAFT_KEY = "__new__";
 let initPromise: Promise<void> | null = null;
 let selectSessionReqSeq = 0;
 let sendTokenSeq = 0;
@@ -139,14 +148,6 @@ function enqueueSessionMutation<T>(id: string, task: () => Promise<T>): Promise<
 
 export function hasPendingModelWrite(sessionId: string): boolean {
   return modelWriteTailBySession.has(sessionId);
-}
-
-export function draftKeyForSession(sessionId?: string | null): string {
-  return sessionId ?? NEW_SESSION_DRAFT_KEY;
-}
-
-function restoreCapturedFocus(prior: HTMLElement | null) {
-  if (prior?.isConnected && typeof prior.focus === "function") prior.focus({ preventScroll: true });
 }
 
 export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
@@ -188,10 +189,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
           aiAgentApi.listSessions(),
         ]);
         let nextSessions = sessions;
-        const preferredEngine = (stored => (stored && engines.some(e => e.id === stored) ? stored : null))(readStoredPreference("ai.default-engine"))
-          ?? engines.find(e => e.status === "ready")?.id
-          ?? engines[0]?.id
-          ?? "claude";
+        const preferredEngine = resolvePreferredEngine(engines, readStoredPreference("ai.default-engine"));
         if (nextSessions.length === 0) {
           const created = await aiAgentApi.createSession({
             engineId: preferredEngine,
@@ -210,6 +208,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         const messages = await aiAgentApi.getMessages(activeId).catch(() => []);
         set(state => ({
           engines,
+          customProfilesById: hydrateCustomProfiles(state.customProfilesById, engines),
           sessions: nextSessions,
           activeSessionId: activeId,
           messagesBySession: {
@@ -276,22 +275,40 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     },
   })),
   clearError: () => set({ error: null }),
-  setLiveContext: patch => set(state => ({ liveContext: { ...state.liveContext, ...patch } })),
-  replaceLiveContext: context => set({ liveContext: context }),
-  clearPinnedSelection: () => set(state => ({
-    liveContext: {
-      ...state.liveContext,
-      selectionText: null,
-      selectionDocumentId: null,
-      selectionPageIndex: null,
-    },
-  })),
+  setLiveContext: patch => set(state => {
+    const next: AiLiveContext = { ...state.liveContext, ...patch };
+    return isLiveContextEqual(state.liveContext, next) ? state : { liveContext: next };
+  }),
+  replaceLiveContext: context => set(state => (
+    isLiveContextEqual(state.liveContext, context) ? state : { liveContext: context }
+  )),
+  clearPinnedSelection: () => set(state => {
+    if (
+      state.liveContext.selectionText == null
+      && state.liveContext.selectionDocumentId == null
+      && state.liveContext.selectionPageIndex == null
+    ) {
+      return state;
+    }
+    return {
+      liveContext: {
+        ...state.liveContext,
+        selectionText: null,
+        selectionDocumentId: null,
+        selectionPageIndex: null,
+      },
+    };
+  }),
 
   refreshEngines: async (refresh = true) => {
     set({ enginesLoading: true, error: null });
     try {
       const engines = await aiAgentApi.listEngines(refresh);
-      set({ engines, enginesLoading: false });
+      set(state => ({
+        engines,
+        customProfilesById: hydrateCustomProfiles(state.customProfilesById, engines),
+        enginesLoading: false,
+      }));
       return engines;
     } catch (err) {
       set({ enginesLoading: false, error: errMsg(err) });
@@ -706,6 +723,51 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     }
   },
 
+  resetAfterLibraryRestore: async () => {
+    const wasInitialized = get().initialized;
+    const wasOpen = get().open;
+    const runningEntries = Object.entries(get().runningSessionIds);
+    for (const [, pendingRunId] of pendingSendRunBySession.entries()) {
+      cancelledRunIds.add(pendingRunId);
+      dispatchedRunIds.delete(pendingRunId);
+    }
+    pendingSendRunBySession.clear();
+    modelWriteTailBySession.clear();
+    selectSessionReqSeq += 1;
+    initPromise = null;
+
+    set({
+      sessions: [], activeSessionId: null, messagesBySession: {}, runningSessionIds: {},
+      lastSeqByRun: {}, draftBySession: {}, customProfilesById: {}, popover: null, error: null,
+      initialized: false, loading: true,
+    });
+    await Promise.allSettled(runningEntries.map(([sid, runId]) => aiAgentApi.cancelRun(sid, runId ?? null)));
+    try {
+      const [engines, sessions] = await Promise.all([
+        wasInitialized || wasOpen ? aiAgentApi.listEngines(false) : Promise.resolve(get().engines),
+        aiAgentApi.listSessions(),
+      ]);
+      let nextSessions = sessions;
+      if (nextSessions.length === 0 && (wasInitialized || wasOpen)) {
+        nextSessions = [await aiAgentApi.createSession({
+          engineId: resolvePreferredEngine(engines, readStoredPreference("ai.default-engine")),
+          model: readStoredPreference("ai.default-model") || null,
+          permission: DEFAULT_AI_PERMISSION_POLICY,
+        })];
+      }
+      const nextActiveId = nextSessions[0]?.id ?? null;
+      const messages = nextActiveId ? await aiAgentApi.getMessages(nextActiveId).catch(() => []) : [];
+      set({
+        engines, customProfilesById: hydrateCustomProfiles({}, engines),
+        sessions: nextSessions, activeSessionId: nextActiveId,
+        messagesBySession: nextActiveId ? { [nextActiveId]: messages } : {},
+        initialized: wasInitialized || wasOpen, loading: false,
+      });
+    } catch (err) {
+      set({ initialized: false, loading: false, error: errMsg(err) });
+    }
+  },
+
   applyStreamEvent: event => {
     set(state => reduceAiStreamEvent(state, event) ?? state);
   },
@@ -720,3 +782,11 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     if (prompt !== undefined) get().setDraftPrompt(prompt);
   },
 }));
+
+let libraryRestoreListenerAttached = false;
+if (typeof window !== "undefined" && !libraryRestoreListenerAttached) {
+  libraryRestoreListenerAttached = true;
+  window.addEventListener("aexus:library-restored", () => {
+    void useAiAgentStore.getState().resetAfterLibraryRestore();
+  });
+}

@@ -66,9 +66,28 @@ export function AiPermissionPopover({
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
+  const hasActiveDocument = Boolean(liveContext.documentId);
+  const currentOneBasedPage = (liveContext.pageIndex ?? 0) + 1;
+  const totalPages = liveContext.pageCount ?? null;
+  const boundDocId = policy.pageScope.documentId ?? null;
+  const boundDoc = boundDocId ? documents.find(d => d.id === boundDocId) : undefined;
+  const boundDocTitle = boundDoc?.title || (boundDocId ? boundDocId.slice(0, 12) : null);
+  const boundDocPages = boundDoc ? (boundDoc.virtualPDF?.pages.length ?? boundDoc.pageCount) : null;
+  const scopeBoundToOtherDoc = Boolean(
+    policy.pageScope.mode !== "all"
+    && boundDocId
+    && liveContext.documentId
+    && boundDocId !== liveContext.documentId,
+  );
+  const validationTotalPages = policy.pageScope.mode !== "all" && boundDocId
+    ? (boundDocId === liveContext.documentId ? (boundDocPages ?? totalPages) : boundDocPages)
+    : totalPages;
+  const validationTotalPagesRef = useRef(validationTotalPages);
+  validationTotalPagesRef.current = validationTotalPages;
+
   const [rangeDraft, setRangeDraft] = useState(policy.pageScope.ranges);
   const [validation, setValidation] = useState<AiPageScopeValidation>(() =>
-    parsePageRanges(policy.pageScope.ranges, liveContext.pageCount),
+    parsePageRanges(policy.pageScope.ranges, validationTotalPages),
   );
 
   const closeWithRestore = () => {
@@ -88,7 +107,7 @@ export function AiPermissionPopover({
   useEffect(() => () => window.clearTimeout(rangeCommitTimer.current), []);
 
   useEffect(() => {
-    const local = parsePageRanges(rangeDraft, liveContext.pageCount);
+    const local = parsePageRanges(rangeDraft, validationTotalPages);
     setValidation({
       valid: local.valid,
       normalized: local.normalized,
@@ -97,7 +116,7 @@ export function AiPermissionPopover({
     });
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void aiAgentApi.validatePageScope(rangeDraft, liveContext.pageCount).then(res => {
+      void aiAgentApi.validatePageScope(rangeDraft, validationTotalPages).then(res => {
         if (!cancelled) setValidation(res);
       }).catch(() => {});
     }, 120);
@@ -105,7 +124,7 @@ export function AiPermissionPopover({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [rangeDraft, liveContext.pageCount]);
+  }, [rangeDraft, validationTotalPages]);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -130,19 +149,6 @@ export function AiPermissionPopover({
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, []);
-
-  const hasActiveDocument = Boolean(liveContext.documentId);
-  const currentOneBasedPage = (liveContext.pageIndex ?? 0) + 1;
-  const totalPages = liveContext.pageCount ?? null;
-  const boundDocId = policy.pageScope.documentId ?? null;
-  const boundDoc = boundDocId ? documents.find(d => d.id === boundDocId) : undefined;
-  const boundDocTitle = boundDoc?.title || (boundDocId ? boundDocId.slice(0, 12) : null);
-  const scopeBoundToOtherDoc = Boolean(
-    policy.pageScope.mode !== "all"
-    && boundDocId
-    && liveContext.documentId
-    && boundDocId !== liveContext.documentId,
-  );
 
   const commitPolicy = (next: AiPermissionPolicy) => {
     onChange({ ...next, preset: next.preset === "custom" ? inferPolicyPreset(next) : next.preset });
@@ -187,7 +193,7 @@ export function AiPermissionPopover({
     window.clearTimeout(rangeCommitTimer.current);
     const current = policyRef.current;
     if (text === current.pageScope.ranges) return;
-    if (current.pageScope.mode !== "all" && !parsePageRanges(text, liveContext.pageCount).valid) return;
+    if (current.pageScope.mode !== "all" && !parsePageRanges(text, validationTotalPagesRef.current).valid) return;
     const next: AiPermissionPolicy = {
       ...current,
       pageScope: {
@@ -337,7 +343,7 @@ export function AiPermissionPopover({
                 type="button"
                 className="ai-perm-chip"
                 data-ai-page-chip="first20"
-                onClick={() => applyRangeText(formatQuickPageRange("first20", currentOneBasedPage, totalPages), true)}
+                onClick={() => applyRangeText(formatQuickPageRange("first20", currentOneBasedPage, validationTotalPages), true)}
               >
                 {t("前 20 页", "First 20")}
               </button>
@@ -351,12 +357,12 @@ export function AiPermissionPopover({
                 : validation.pageCount
                   ? policy.pageScope.mode === "allowOnly"
                     ? t(
-                        `仅允许 ${validation.pageCount}${totalPages ? ` / ${totalPages}` : ""} 页 (${validation.normalized})`,
-                        `Allowing ${validation.pageCount}${totalPages ? ` / ${totalPages}` : ""} pages (${validation.normalized})`,
+                        `仅允许 ${validation.pageCount}${validationTotalPages ? ` / ${validationTotalPages}` : ""} 页 (${validation.normalized})`,
+                        `Allowing ${validation.pageCount}${validationTotalPages ? ` / ${validationTotalPages}` : ""} pages (${validation.normalized})`,
                       )
                     : t(
-                        `已屏蔽 ${validation.pageCount}${totalPages ? ` / ${totalPages}` : ""} 页 (${validation.normalized})`,
-                        `Blocking ${validation.pageCount}${totalPages ? ` / ${totalPages}` : ""} pages (${validation.normalized})`,
+                        `已屏蔽 ${validation.pageCount}${validationTotalPages ? ` / ${validationTotalPages}` : ""} 页 (${validation.normalized})`,
+                        `Blocking ${validation.pageCount}${validationTotalPages ? ` / ${validationTotalPages}` : ""} pages (${validation.normalized})`,
                       )
                   : t("请输入要限制的页码区间（例如 1-20, 25）", "Enter page ranges (e.g. 1-20, 25)")}
             </div>

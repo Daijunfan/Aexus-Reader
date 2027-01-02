@@ -8,9 +8,13 @@ import {
   hasPendingModelWrite,
   useAiAgentStore,
 } from "../../store/useAiAgentStore";
+import { readAiPreference } from "../../store/aiAgentStreamReducer";
+import { isMacPlatform } from "../../store/desktopCommands";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
 import { DEFAULT_AI_PERMISSION_POLICY } from "../../types/aiAgent";
+import { resolveActiveAiEngineId } from "./AexusAgentIcon";
+import { formatSessionTitle } from "./aiDisplayFormat";
 import { formatPolicyBadge } from "./aiPageRange";
 import { AiComposer } from "./AiComposer";
 import { AiCustomEngineDialog } from "./AiCustomEngineDialog";
@@ -19,7 +23,11 @@ import { AiPermissionPopover } from "./AiPermissionPopover";
 import { AiSessionPopover } from "./AiSessionPopover";
 import "./AiAgentSidebar.css";
 
-const EMPTY_MESSAGES: never[] = [];
+function readMindmapZenState(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.documentElement.dataset.mindmapZen === "true"
+    || Boolean(document.querySelector(".mm-workspace.mm-zen"));
+}
 
 export function AiAgentSidebar() {
   const t = useText();
@@ -29,7 +37,6 @@ export function AiAgentSidebar() {
   const engines = useAiAgentStore(s => s.engines);
   const sessions = useAiAgentStore(s => s.sessions);
   const activeSessionId = useAiAgentStore(s => s.activeSessionId);
-  const messagesBySession = useAiAgentStore(s => s.messagesBySession);
   const runningSessionIds = useAiAgentStore(s => s.runningSessionIds);
   const popover = useAiAgentStore(s => s.popover);
   const error = useAiAgentStore(s => s.error);
@@ -49,10 +56,12 @@ export function AiAgentSidebar() {
 
   const platform = useAexusStore(s => s.platform);
   const immersive = useAexusStore(s => s.settings["reader.immersive"] === "true");
+  const defaultEngineSetting = useAexusStore(s => s.settings["ai.default-engine"]);
 
   const [narrowViewport, setNarrowViewport] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 900 : false,
   );
+  const [mindmapZen, setMindmapZen] = useState(readMindmapZenState);
   const [dragging, setDragging] = useState(false);
 
   const sidebarRef = useRef<HTMLElement>(null);
@@ -61,18 +70,20 @@ export function AiAgentSidebar() {
   const sessionTriggerRef = useRef<HTMLButtonElement>(null);
   const permTriggerRef = useRef<HTMLButtonElement>(null);
   const dragOrigin = useRef<{ startX: number; startWidth: number; pointerId: number; lastWidth: number } | null>(null);
+  const dragRafId = useRef<number | null>(null);
+  const pendingDragWidth = useRef<number | null>(null);
   const modelDebounceBySession = useRef<Map<string, number>>(new Map());
   const pendingModelValueBySession = useRef<Map<string, string | null>>(new Map());
   const [modelDraftBySession, setModelDraftBySession] = useState<Record<string, string | null>>({});
 
   const activeSession = sessions.find(s => s.id === activeSessionId) ?? sessions[0] ?? null;
   const effectivePolicy = activeSession?.permission ?? DEFAULT_AI_PERMISSION_POLICY;
-  const rawEngineId = activeSession?.engineId ?? engines.find(e => e.status === "ready")?.id ?? engines[0]?.id ?? "claude";
+  const preferredEngineId = defaultEngineSetting ?? readAiPreference("ai.default-engine");
+  const rawEngineId = resolveActiveAiEngineId(sessions, activeSession?.id ?? activeSessionId, engines, preferredEngineId);
   const activeEngineId = engines.length > 0 && !engines.some(e => e.id === rawEngineId)
     ? (engines.find(e => e.status === "ready")?.id ?? engines[0].id)
     : rawEngineId;
   const activeEngine = engines.find(e => e.id === activeEngineId);
-  const messages = activeSession ? (messagesBySession[activeSession.id] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES;
   const isRunning = Boolean(activeSession && runningSessionIds[activeSession.id]);
   const activeModelDraft = activeSession && Object.prototype.hasOwnProperty.call(modelDraftBySession, activeSession.id)
     ? modelDraftBySession[activeSession.id]
@@ -143,17 +154,52 @@ export function AiAgentSidebar() {
     if (!open) flushPendingModelDebounces();
   }, [open, flushPendingModelDebounces]);
 
-  useEffect(() => () => flushPendingModelDebounces(), [flushPendingModelDebounces]);
+  useEffect(() => {
+    const syncZen = (event?: Event) => {
+      if (event instanceof CustomEvent) {
+        if (typeof event.detail === "boolean") {
+          setMindmapZen(event.detail);
+          return;
+        }
+        if (event.detail && typeof event.detail === "object" && "zen" in event.detail) {
+          setMindmapZen(Boolean((event.detail as { zen?: unknown }).zen));
+          return;
+        }
+      }
+      setMindmapZen(readMindmapZenState());
+    };
+    syncZen();
+    window.addEventListener("aexus:mindmap-zen", syncZen);
+    const observer = new MutationObserver(() => syncZen());
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-mindmap-zen"],
+    });
+    return () => {
+      window.removeEventListener("aexus:mindmap-zen", syncZen);
+      observer.disconnect();
+    };
+  }, []);
+
+  useEffect(() => () => {
+    if (dragRafId.current !== null) {
+      window.cancelAnimationFrame(dragRafId.current);
+      dragRafId.current = null;
+    }
+    pendingDragWidth.current = null;
+    flushPendingModelDebounces();
+  }, [flushPendingModelDebounces]);
 
   const closePopover = useCallback(() => setPopover(null), [setPopover]);
 
   if (!open) return null;
 
-  const floating = narrowViewport || immersive;
+  const floating = narrowViewport || immersive || mindmapZen;
   const clampedWidth = clampSidebarWidth(width);
   const badge = formatPolicyBadge(effectivePolicy, t);
-  const shortcutHint = platform === "macos" ? "⌘J" : "Ctrl+J";
-  const isMac = platform === "macos";
+  const isMac = isMacPlatform(platform);
+  const shortcutHint = isMac ? "⌘J" : "Ctrl+J";
+  const activeSessionTitle = formatSessionTitle(activeSession?.title, t);
 
   const handleSashPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -173,15 +219,29 @@ export function AiAgentSidebar() {
     if (!origin || origin.pointerId !== event.pointerId) return;
     const delta = origin.startX - event.clientX;
     const nextWidth = clampSidebarWidth(origin.startWidth + delta);
+    if (nextWidth === origin.lastWidth) return;
     origin.lastWidth = nextWidth;
-    sidebarRef.current?.style.setProperty("--ai-sidebar-width", `${nextWidth}px`);
-    sashRef.current?.setAttribute("aria-valuenow", String(nextWidth));
+    pendingDragWidth.current = nextWidth;
+    if (dragRafId.current === null) {
+      dragRafId.current = window.requestAnimationFrame(() => {
+        dragRafId.current = null;
+        const applied = pendingDragWidth.current;
+        if (applied === null) return;
+        sidebarRef.current?.style.setProperty("--ai-sidebar-width", `${applied}px`);
+        sashRef.current?.setAttribute("aria-valuenow", String(applied));
+      });
+    }
   };
 
   const finishSashDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     const origin = dragOrigin.current;
     if (!origin || origin.pointerId !== event.pointerId) return;
     dragOrigin.current = null;
+    if (dragRafId.current !== null) {
+      window.cancelAnimationFrame(dragRafId.current);
+      dragRafId.current = null;
+    }
+    pendingDragWidth.current = null;
     setDragging(false);
     try {
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -192,6 +252,7 @@ export function AiAgentSidebar() {
     }
     const finalWidth = clampSidebarWidth(origin.startWidth + (origin.startX - event.clientX));
     sidebarRef.current?.style.setProperty("--ai-sidebar-width", `${finalWidth}px`);
+    sashRef.current?.setAttribute("aria-valuenow", String(finalWidth));
     setWidth(finalWidth, true);
   };
 
@@ -259,7 +320,7 @@ export function AiAgentSidebar() {
       className={`ai-sidebar${floating ? " is-floating" : ""}${dragging ? " is-resizing" : ""}`}
       style={sidebarStyle}
       data-floating={floating ? "true" : "false"}
-      data-platform={platform}
+      data-platform={isMac ? "macos" : platform}
       data-policy-preset={effectivePolicy.preset}
       aria-label={t("AI 助手侧栏", "AI Assistant sidebar")}
     >
@@ -291,12 +352,14 @@ export function AiAgentSidebar() {
           data-control-id="ai.session_switcher"
           aria-haspopup="dialog"
           aria-expanded={popover === "session"}
-          title={activeSession?.title || t("新对话", "New chat")}
+          title={activeSessionTitle}
           onClick={() => setPopover(popover === "session" ? null : "session")}
         >
-          <span className="ai-session-pill-label">{activeSession?.title || t("新对话", "New chat")}</span>
+          <span className="ai-session-pill-label">{activeSessionTitle}</span>
           <ChevronDown size={12} aria-hidden="true" />
         </button>
+
+        <div className="ai-header-drag-spacer" data-tauri-drag-region aria-hidden="true" />
 
         <button
           type="button"
@@ -350,7 +413,6 @@ export function AiAgentSidebar() {
 
       <AiMessageFeed
         sessionId={activeSession?.id ?? null}
-        messages={messages}
         engines={engines}
         activeEngine={activeEngine}
         policy={effectivePolicy}

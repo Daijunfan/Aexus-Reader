@@ -80,7 +80,12 @@ export function AiComposer({
   const ime = useDialogImeGuard(noop.current);
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [activeModelIndex, setActiveModelIndex] = useState(0);
   const modelComboRef = useRef<HTMLDivElement>(null);
+  const modelPickerBtnRef = useRef<HTMLButtonElement>(null);
+  const modelOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const activeModelIndexRef = useRef(activeModelIndex);
+  activeModelIndexRef.current = activeModelIndex;
 
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -88,6 +93,50 @@ export function AiComposer({
     el.style.height = "auto";
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 36), 144)}px`;
   }, [draftPrompt, textareaRef]);
+
+  const resolvedEngineId = engines.some(e => e.id === engineId)
+    ? engineId
+    : (engines.find(e => e.status === "ready")?.id ?? engines[0]?.id ?? "");
+  const activeEngine = engines.find(e => e.id === resolvedEngineId);
+  const engineUnhealthy = Boolean(activeEngine && activeEngine.status !== "ready");
+  const defaultModels = useMemo(() => activeEngine?.defaultModels ?? [], [activeEngine]);
+  const modelMenuOptions = useMemo(
+    () => [
+      { value: null as string | null, label: t("默认模型", "Default model") },
+      ...defaultModels.map(preset => ({ value: preset as string | null, label: preset })),
+    ],
+    [defaultModels, t],
+  );
+  const modelMenuOptionsRef = useRef(modelMenuOptions);
+  modelMenuOptionsRef.current = modelMenuOptions;
+  const onChangeModelRef = useRef(onChangeModel);
+  onChangeModelRef.current = onChangeModel;
+  const imeRef = useRef(ime);
+  imeRef.current = ime;
+
+  const closeModelMenu = (restoreFocus: boolean) => {
+    setModelMenuOpen(false);
+    if (restoreFocus && modelPickerBtnRef.current?.isConnected) {
+      modelPickerBtnRef.current.focus({ preventScroll: true });
+    }
+  };
+
+  const openModelMenu = (initialIndex?: number) => {
+    const selectedIdx = model ? modelMenuOptions.findIndex(opt => opt.value === model) : 0;
+    const targetIdx = initialIndex !== undefined
+      ? Math.max(0, Math.min(modelMenuOptions.length - 1, initialIndex))
+      : (selectedIdx >= 0 ? selectedIdx : 0);
+    setActiveModelIndex(targetIdx);
+    setModelMenuOpen(true);
+  };
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const btn = modelOptionRefs.current[activeModelIndex];
+    if (btn && document.activeElement !== btn) {
+      btn.focus({ preventScroll: true });
+    }
+  }, [modelMenuOpen, activeModelIndex]);
 
   useEffect(() => {
     if (!modelMenuOpen) return;
@@ -97,9 +146,48 @@ export function AiComposer({
       setModelMenuOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || imeRef.current.isImeActive(event)) return;
+      const options = modelMenuOptionsRef.current;
+      if (options.length === 0) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
+        closeModelMenu(true);
+        return;
+      }
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        event.stopPropagation();
+        setActiveModelIndex(idx => (idx + 1) % options.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        event.stopPropagation();
+        setActiveModelIndex(idx => (idx - 1 + options.length) % options.length);
+        return;
+      }
+      if (event.key === "Home") {
+        event.preventDefault();
+        event.stopPropagation();
+        setActiveModelIndex(0);
+        return;
+      }
+      if (event.key === "End") {
+        event.preventDefault();
+        event.stopPropagation();
+        setActiveModelIndex(options.length - 1);
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        const chosen = options[activeModelIndexRef.current];
+        if (chosen) onChangeModelRef.current(chosen.value);
+        closeModelMenu(true);
+        return;
+      }
+      if (event.key === "Tab") {
         setModelMenuOpen(false);
       }
     };
@@ -154,12 +242,6 @@ export function AiComposer({
     return list;
   }, [engines, t]);
 
-  const resolvedEngineId = engines.some(e => e.id === engineId)
-    ? engineId
-    : (engines.find(e => e.status === "ready")?.id ?? engines[0]?.id ?? "");
-  const activeEngine = engines.find(e => e.id === resolvedEngineId);
-  const engineUnhealthy = Boolean(activeEngine && activeEngine.status !== "ready");
-  const defaultModels = activeEngine?.defaultModels ?? [];
   const canSend = !isRunning && !engineUnhealthy && draftPrompt.trim().length > 0;
   const placeholder = getComposerPlaceholder(liveContext, t);
 
@@ -403,8 +485,8 @@ export function AiComposer({
 
         <div className="ai-composer-footer">
           <div className="ai-composer-engine-group">
-            <span className="ai-composer-engine-mark" style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }} aria-hidden="true">
-              <AiEngineGlyph engineId={resolvedEngineId} size={13} />
+            <span className="ai-composer-engine-mark" aria-hidden="true">
+              <AiEngineGlyph engineId={resolvedEngineId} engineKind={activeEngine?.kind} size={13} />
             </span>
             <AxSelect
               size="sm"
@@ -446,6 +528,7 @@ export function AiComposer({
               {defaultModels.length > 0 && (
                 <>
                   <button
+                    ref={modelPickerBtnRef}
                     type="button"
                     className="ai-model-picker-btn"
                     data-control-id="ai.model_presets"
@@ -453,39 +536,48 @@ export function AiComposer({
                     aria-expanded={modelMenuOpen}
                     aria-label={t("选择推荐模型", "Choose preset model")}
                     title={t("选择推荐模型", "Choose preset model")}
-                    onClick={() => setModelMenuOpen(v => !v)}
+                    onClick={() => {
+                      if (modelMenuOpen) closeModelMenu(true);
+                      else openModelMenu();
+                    }}
+                    onKeyDown={e => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229 || ime.isImeActive(e)) return;
+                      if (!modelMenuOpen && e.key === "ArrowDown") {
+                        e.preventDefault();
+                        openModelMenu();
+                      } else if (!modelMenuOpen && e.key === "ArrowUp") {
+                        e.preventDefault();
+                        openModelMenu(modelMenuOptions.length - 1);
+                      }
+                    }}
                   >
                     <ChevronDown size={11} aria-hidden="true" />
                   </button>
                   {modelMenuOpen && (
                     <div className="ai-model-menu" role="listbox" aria-label={t("推荐模型列表", "Preset models")}>
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={!model}
-                        className={`ai-model-menu-item${!model ? " is-selected" : ""}`}
-                        onClick={() => {
-                          onChangeModel(null);
-                          setModelMenuOpen(false);
-                        }}
-                      >
-                        {t("默认模型", "Default model")}
-                      </button>
-                      {defaultModels.map(preset => (
-                        <button
-                          key={preset}
-                          type="button"
-                          role="option"
-                          aria-selected={model === preset}
-                          className={`ai-model-menu-item${model === preset ? " is-selected" : ""}`}
-                          onClick={() => {
-                            onChangeModel(preset);
-                            setModelMenuOpen(false);
-                          }}
-                        >
-                          {preset}
-                        </button>
-                      ))}
+                      {modelMenuOptions.map((option, index) => {
+                        const isSelected = option.value === null ? !model : model === option.value;
+                        const isActive = index === activeModelIndex;
+                        return (
+                          <button
+                            key={option.value ?? "__default__"}
+                            ref={el => { modelOptionRefs.current[index] = el; }}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            data-active={isActive ? "true" : undefined}
+                            tabIndex={isActive ? 0 : -1}
+                            className={`ai-model-menu-item${isSelected ? " is-selected" : ""}`}
+                            onMouseEnter={() => setActiveModelIndex(index)}
+                            onClick={() => {
+                              onChangeModel(option.value);
+                              closeModelMenu(true);
+                            }}
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </>

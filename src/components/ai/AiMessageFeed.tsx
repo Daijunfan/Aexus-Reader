@@ -13,6 +13,8 @@ import {
   Wrench,
 } from "lucide-react";
 import { useAiAgentStore, navigateAiDeepLink } from "../../store/useAiAgentStore";
+import { readAiPreference } from "../../store/aiAgentStreamReducer";
+import { useAexusStore } from "../../store/useAexusStore";
 import { AexusAgentIcon } from "./AexusAgentIcon";
 import { useText } from "../../store/i18n";
 import {
@@ -27,9 +29,11 @@ import { AiMarkdownContent } from "./AiMarkdownContent";
 import type { AiEngineInfo, AiMessage, AiPermissionPolicy, AiToolCall } from "../../types/aiAgent";
 import "./AiMessageFeed.css";
 
+const EMPTY_MESSAGES: AiMessage[] = [];
+
 interface AiMessageFeedProps {
   sessionId: string | null;
-  messages: AiMessage[];
+  messages?: AiMessage[];
   engines: AiEngineInfo[];
   activeEngine?: AiEngineInfo;
   policy: AiPermissionPolicy;
@@ -205,7 +209,7 @@ function findPrecedingUserPrompt(messages: AiMessage[], index: number): string |
 
 export function AiMessageFeed({
   sessionId,
-  messages,
+  messages: propMessages,
   engines,
   activeEngine,
   policy,
@@ -215,6 +219,9 @@ export function AiMessageFeed({
 }: AiMessageFeedProps) {
   const t = useText();
   const liveContext = useAiAgentStore(s => s.liveContext);
+  const storeMessages = useAiAgentStore(s => (sessionId ? (s.messagesBySession[sessionId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES));
+  const defaultEngineSetting = useAexusStore(s => s.settings["ai.default-engine"]);
+  const messages = propMessages ?? storeMessages;
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const prevLastUserId = useRef<string | null>(null);
@@ -271,11 +278,16 @@ export function AiMessageFeed({
   };
 
   if (messages.length === 0) {
+    const heroEngineId = activeEngine?.id
+      ?? engines.find(e => e.status === "ready")?.id
+      ?? defaultEngineSetting
+      ?? readAiPreference("ai.default-engine")
+      ?? "default";
     return (
       <div ref={scrollRef} className="ai-feed ai-feed-empty" onScroll={handleScroll}>
         <div className="ai-hero">
           <div className="ai-hero-badge">
-            <AexusAgentIcon engineId={activeEngine?.id ?? engines.find(e => e.status === "ready")?.id ?? "claude"} size={22} />
+            <AexusAgentIcon engineId={heroEngineId} engineKind={activeEngine?.kind} size={22} />
             <span>{t("上下文感知 AI 助手", "Context-Aware AI Agent")}</span>
           </div>
           {activeEngine && (

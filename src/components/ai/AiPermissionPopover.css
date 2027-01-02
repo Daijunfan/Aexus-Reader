@@ -1,9 +1,21 @@
 .ai-perm-popover {
-  width: min(344px, calc(100% - 16px));
-  padding: 12px;
+  width: clamp(324px, calc(100% - 16px), 352px);
+  max-width: calc(100vw - 16px);
+  right: 8px;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 10px;
+}
+
+.ai-perm-popover .ax-segmented {
+  width: 100%;
+}
+
+.ai-perm-popover .ax-segmented > button.ax-segmented-btn {
+  flex: 1 0 auto;
+  padding: 0 7px;
+  font-size: 11px;
 }
 
 .ai-perm-title {
