@@ -656,15 +656,26 @@ export function pdfHighlightRuns(rectangles:CodableRect[],spans:PdfTextSpan[],w:
     const rows:RowFragment[][]=[];
     for(const piece of pieces) {
       const row=rows.at(-1),first=row?.[0];
-      if(row && first && first.vertical===piece.vertical && Math.abs(piece.center-first.center)<Math.min(piece.lineHeight,first.lineHeight)*.55)row.push(piece);
-      else rows.push([piece]);
+      if(row && first && first.vertical===piece.vertical) {
+        const rowNear=Math.min(...row.map(p=>p.near)),rowFar=Math.max(...row.map(p=>p.far)),rowH=rowFar-rowNear;
+        const overlap=Math.min(rowFar,piece.far)-Math.max(rowNear,piece.near);
+        const sameRow=Math.abs(piece.center-first.center)<Math.min(piece.lineHeight,first.lineHeight)*.55
+          || overlap>0 && (piece.lineHeight<rowH*.75 && overlap>=piece.lineHeight*.5 || rowH<piece.lineHeight*.75 && overlap>=rowH*.5);
+        if(sameRow){row.push(piece);continue;}
+      }
+      rows.push([piece]);
     }
     for(const row of rows) {
       const vertical=row[0].vertical,mask=axes(selection,vertical);
       const tolerance=2/Math.max(1,vertical?w:h); // PDFKit admits line bounds within two page points of a stored selection.
       row.sort((a,b)=>a.start-b.start);
-      const gap=Math.max(.006,2/Math.max(1,vertical?h:w));
-      let chunk={...row[0]};
+      const lineBoxPieces=row.filter(p=>p.hasLineBox);
+      const envSource=lineBoxPieces.length?lineBoxPieces:row;
+      const rowNear=Math.min(...envSource.map(p=>p.near),...row.map(p=>p.near));
+      const rowFar=Math.max(...envSource.map(p=>p.far),...row.map(p=>p.far));
+      const rowLineHeight=Math.max(1e-6,rowFar-rowNear);
+      const gap=Math.max(.016,Math.min(.06,rowLineHeight*1.8));
+      let chunk={...row[0],near:rowNear,far:rowFar,hasLineBox:lineBoxPieces.length>0};
       function emit() {
         const keepLine=(!newSelection || !chunk.hasLineBox) && rows.length===1
           && mask.far-mask.near<=chunk.far-chunk.near+2*tolerance;
@@ -675,10 +686,9 @@ export function pdfHighlightRuns(rectangles:CodableRect[],spans:PdfTextSpan[],w:
           : {x:chunk.start,y:near,width:chunk.end-chunk.start,height:far-near,isNormalized:true});
       }
       for(const other of row.slice(1)) {
-        if(other.start>chunk.end+gap){emit();chunk={...other};}
+        if(other.start>chunk.end+gap){emit();chunk={...other,near:rowNear,far:rowFar,hasLineBox:lineBoxPieces.length>0};}
         else {
           chunk.end=Math.max(chunk.end,other.end);
-          chunk.near=Math.min(chunk.near,other.near);chunk.far=Math.max(chunk.far,other.far);
           chunk.hasLineBox ||= other.hasLineBox;
         }
       }

@@ -1,0 +1,466 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { buildSync } from 'esbuild';
+import { chromium } from 'playwright-core';
+
+const readerDir = join(import.meta.dirname, '../src/components/reader');
+const { outputFiles: selBundle } = buildSync({
+  entryPoints: [join(readerDir, 'pdfTextSelection.ts')],
+  format: 'esm',
+  bundle: true,
+  write: false,
+});
+const {
+  buildPdfPageTextModel,
+  comparePdfCursor,
+  computePdfTextSelection,
+  hitTestPdfText,
+  nextPdfClickCount,
+  selectPdfLineAt,
+  selectPdfWordAt,
+} = await import('data:text/javascript;base64,' + Buffer.from(selBundle[0].contents).toString('base64'));
+
+const { outputFiles: geoBundle } = buildSync({
+  entryPoints: [join(readerDir, 'pageGeometry.ts')],
+  format: 'esm',
+  bundle: true,
+  write: false,
+});
+const { pdfHighlightRuns } = await import(
+  'data:text/javascript;base64,' + Buffer.from(geoBundle[0].contents).toString('base64')
+);
+
+function cjkLineSpans(chars, y, startX = 0.1, charW = 0.02, lineH = 0.018, withLineBounds = false) {
+  const spans = [];
+  let x = startX;
+  for (const ch of chars) {
+    const isPunct = '，。、；：'.includes(ch);
+    const h = isPunct ? 0.005 : lineH;
+    const top = isPunct ? y + lineH - h : y;
+    const w = isPunct ? 0.009 : charW;
+    spans.push({
+      text: ch,
+      x,
+      y: top,
+      width: w,
+      height: h,
+      lineBounds: withLineBounds ? { x, y, width: w, height: lineH } : null,
+    });
+    // Realistic Chinese PDF trailing whitespace after fullwidth punctuation (6-10pt ~ 0.012-0.016).
+    x += w + (isPunct ? 0.014 : 0.002);
+  }
+  return spans;
+}
+
+function buildChinesePaperSpans() {
+  return [
+    ...cjkLineSpans('第一行页首标题内容', 0.08, 0.1, 0.022, 0.02, true),
+    ...cjkLineSpans('第二行摘要，深度学习模型。', 0.13, 0.1, 0.02, 0.018, false),
+    ...cjkLineSpans('第三行短行结束。', 0.16, 0.1, 0.02, 0.018, false),
+    // Large paragraph gap between 0.178 and 0.240
+    ...cjkLineSpans('第四行新段落开始，研究方法、实验结果。', 0.24, 0.1, 0.02, 0.018, false),
+    ...cjkLineSpans('第五行继续阐述核心结论。', 0.27, 0.1, 0.02, 0.018, false),
+  ];
+}
+
+test('downward cross-paragraph drag is strictly monotonic across gaps, short lines, and margins', () => {
+  const spans = buildChinesePaperSpans();
+  const model = buildPdfPageTextModel(spans);
+  assert.equal(model.lines.length, 5);
+  assert.equal(model.columns.length, 1);
+
+  const anchor = hitTestPdfText(model, { x: 0.15, y: 0.139 }); // Line 1 (第二行)
+  assert.ok(anchor);
+  assert.equal(anchor.line, 1);
+
+  // Sweep pointer downward through line 1, inter-line gap, short line 2 trailing whitespace,
+  // large paragraph gap, left margin, right margin, and down to line 4.
+  const path = [
+    { x: 0.25, y: 0.139 }, // inside line 1
+    { x: 0.45, y: 0.152 }, // inter-line gap between line 1 and 2
+    { x: 0.85, y: 0.169 }, // far right whitespace after short line 2
+    { x: 0.95, y: 0.205 }, // right margin in large paragraph gap
+    { x: 0.02, y: 0.215 }, // left margin in large paragraph gap
+    { x: 0.30, y: 0.249 }, // inside line 3 (第四行)
+    { x: 0.50, y: 0.279 }, // inside line 4 (第五行)
+    { x: 0.50, y: 0.95 },  // far below last line
+  ];
+
+  let prev = anchor;
+  for (const pt of path) {
+    const cur = hitTestPdfText(model, pt);
+    assert.ok(cur);
+    assert.ok(
+      comparePdfCursor(cur, prev) >= 0,
+      `monotone violated at (${pt.x}, ${pt.y}): got (${cur.line},${cur.offset}) < prev (${prev.line},${prev.offset})`,
+    );
+    assert.ok(cur.line >= anchor.line, `never jump above anchor line 1, got line ${cur.line}`);
+    const sel = computePdfTextSelection(model, anchor, cur);
+    assert.ok(sel);
+    assert.ok(!sel.text.includes('第一行'), `downward drag must never select line 0 above anchor: ${sel.text}`);
+    prev = cur;
+  }
+
+  // Strict invariant: for any two points in the same column, moving down by >= maxLineHeight (or down at x2 >= x1)
+  // NEVER decreases cursor position, and line index is monotonically non-decreasing for ALL y2 >= y1 regardless of X.
+  const maxLineH = 0.02;
+  for (let y1 = 0.02; y1 <= 0.32; y1 += 0.013) {
+    for (const x1 of [0.02, 0.15, 0.4, 0.9]) {
+      const c1 = hitTestPdfText(model, { x: x1, y: y1 });
+      for (const x2 of [0.02, 0.15, 0.4, 0.9]) {
+        const cSameOrBelow = hitTestPdfText(model, { x: x2, y: y1 + 0.005 });
+        assert.ok(cSameOrBelow.line >= c1.line, `line monotonicity failed (${x1},${y1}) -> (${x2},${y1 + 0.005})`);
+        const c2 = hitTestPdfText(model, { x: x2, y: y1 + maxLineH + 0.002 });
+        assert.ok(comparePdfCursor(c2, c1) >= 0, `cursor monotonicity failed (${x1},${y1}) -> (${x2},${y1 + maxLineH + 0.002})`);
+      }
+    }
+  }
+});
+
+test('upward drag and single-line character-level drag work accurately', () => {
+  const model = buildPdfPageTextModel(buildChinesePaperSpans());
+  const start = hitTestPdfText(model, { x: 0.4, y: 0.279 });
+  const end = hitTestPdfText(model, { x: 0.12, y: 0.139 });
+  const up = computePdfTextSelection(model, start, end);
+  assert.ok(up);
+  assert.equal(up.rects.length, 4);
+  assert.ok(up.text.includes('第四行新段落开始，研究方法、实验结果。'));
+  assert.ok(!up.text.includes('第一行'));
+
+  // Single-line partial drag on line 1 ("第二行摘要，深度学习模型。")
+  const line1 = model.lines[1];
+  const single = computePdfTextSelection(model, { line: 1, offset: 3 }, { line: 1, offset: 10 });
+  assert.ok(single);
+  assert.equal(single.text, '摘要，深度学习');
+  assert.equal(single.rects.length, 1);
+  assert.equal(single.rects[0].y, line1.near);
+  assert.equal(single.rects[0].height, line1.far - line1.near);
+});
+
+test('Chinese punctuation tight-ink spans produce exactly 1 continuous uniform-height rect per line with zero gaps', () => {
+  const spans = cjkLineSpans('研究表明，深度学习、神经网络，效果显著。', 0.2, 0.08, 0.02, 0.018, false);
+  const model = buildPdfPageTextModel(spans);
+  assert.equal(model.lines.length, 1);
+  const line = model.lines[0];
+  assert.equal(line.text, '研究表明，深度学习、神经网络，效果显著。');
+  assert.ok(Math.abs(line.lineHeight - 0.018) < 1e-6, `uniform line height must ignore tiny punctuation height: ${line.lineHeight}`);
+
+  // Verify consecutive char cells are bridged continuously with 0 gap
+  for (let i = 0; i < line.chars.length - 1; i++) {
+    assert.ok(Math.abs(line.chars[i + 1].start - line.chars[i].end) < 1e-9, `zero gap between char ${i} and ${i + 1}`);
+  }
+
+  const sel = computePdfTextSelection(model, { line: 0, offset: 0 }, { line: 0, offset: line.chars.length });
+  assert.ok(sel);
+  assert.equal(sel.rects.length, 1, 'must emit exactly 1 seamless rectangle for the entire line');
+  assert.equal(sel.text, '研究表明，深度学习、神经网络，效果显著。');
+  assert.ok(Math.abs(sel.rects[0].height - 0.018) < 1e-6);
+});
+
+test('English words insert geometric space while Chinese inserts zero spurious spaces', () => {
+  const spans = [
+    { text: 'Aexus', x: 0.1, y: 0.2, width: 0.08, height: 0.018 },
+    { text: 'Reader', x: 0.19, y: 0.2, width: 0.09, height: 0.018 }, // gap = 0.01 > 0.018 * 0.16
+    { text: '深', x: 0.1, y: 0.24, width: 0.02, height: 0.018 },
+    { text: '度', x: 0.128, y: 0.24, width: 0.02, height: 0.018 }, // gap = 0.008 between CJK -> no space!
+  ];
+  const model = buildPdfPageTextModel(spans);
+  assert.equal(model.lines[0].text, 'Aexus Reader');
+  assert.equal(model.lines[1].text, '深度');
+});
+
+test('two-column PDF splits true columns in reading order while keeping full-width header intact', () => {
+  const spans = [
+    // Full-width title
+    { text: '学术论文总标题', x: 0.2, y: 0.06, width: 0.6, height: 0.022 },
+    // Left column (x: 0.08..0.44)
+    { text: '左栏第一行内容', x: 0.08, y: 0.14, width: 0.36, height: 0.016 },
+    { text: '左栏第二行内容', x: 0.08, y: 0.17, width: 0.36, height: 0.016 },
+    { text: '左栏第三行内容', x: 0.08, y: 0.20, width: 0.36, height: 0.016 },
+    // Right column (x: 0.54..0.90), gap = 0.10 > 2.5 * 0.016 = 0.04
+    { text: '右栏第一行内容', x: 0.54, y: 0.14, width: 0.36, height: 0.016 },
+    { text: '右栏第二行内容', x: 0.54, y: 0.17, width: 0.36, height: 0.016 },
+    { text: '右栏第三行内容', x: 0.54, y: 0.20, width: 0.36, height: 0.016 },
+  ];
+  const model = buildPdfPageTextModel(spans);
+  assert.deepEqual(
+    model.lines.map(l => l.text),
+    ['学术论文总标题', '左栏第一行内容', '左栏第二行内容', '左栏第三行内容', '右栏第一行内容', '右栏第二行内容', '右栏第三行内容'],
+  );
+
+  // Dragging down inside left column selects ONLY left column lines 1..3
+  const leftStart = hitTestPdfText(model, { x: 0.1, y: 0.148 });
+  const leftEnd = hitTestPdfText(model, { x: 0.42, y: 0.208 });
+  const leftSel = computePdfTextSelection(model, leftStart, leftEnd);
+  assert.ok(leftSel);
+  assert.equal(leftSel.rects.length, 3);
+  assert.ok(!leftSel.text.includes('右栏'));
+
+  // Dragging from left column into right column flows cleanly from bottom of left column into top of right column
+  const rightEnd = hitTestPdfText(model, { x: 0.85, y: 0.148 });
+  const crossSel = computePdfTextSelection(model, leftStart, rightEnd);
+  assert.ok(crossSel);
+  assert.ok(crossSel.text.includes('左栏第三行内容') && crossSel.text.includes('右栏第一行'));
+});
+
+test('vertical and rotated PDF pages support monotonic vertical selection', () => {
+  const spans = [
+    { text: '竖排第一列', x: 0.2, y: 0.1, width: 0.02, height: 0.3, writingDirection: 'vertical' },
+    { text: '竖排第二列', x: 0.26, y: 0.1, width: 0.02, height: 0.3, writingDirection: 'vertical' },
+  ];
+  const model = buildPdfPageTextModel(spans);
+  assert.equal(model.lines.length, 2);
+  assert.equal(model.lines[0].vertical, true);
+  const a = hitTestPdfText(model, { x: 0.21, y: 0.12 });
+  const b = hitTestPdfText(model, { x: 0.27, y: 0.35 });
+  const sel = computePdfTextSelection(model, a, b);
+  assert.ok(sel);
+  assert.equal(sel.rects.length, 2);
+  assert.ok(sel.rects[0].height > sel.rects[0].width);
+
+  // Rotated displayToPage matrix infers vertical when writingDirection is omitted
+  const rotatedMatrix = [0, 792, -612, 0, 612, 0];
+  const rotModel = buildPdfPageTextModel([{ text: 'Rotated', x: 0.3, y: 0.2, width: 0.02, height: 0.2 }], rotatedMatrix);
+  assert.equal(rotModel.lines[0].vertical, true);
+});
+
+test('double-click selects word/Chinese phrase and triple-click selects full line', () => {
+  const spans = [
+    { text: '深度学习模型在论文中的应用', x: 0.1, y: 0.2, width: 0.4, height: 0.02 },
+    { text: 'Hello', x: 0.1, y: 0.26, width: 0.08, height: 0.02 },
+    { text: 'World', x: 0.2, y: 0.26, width: 0.08, height: 0.02 },
+  ];
+  const model = buildPdfPageTextModel(spans);
+  const zhWord = selectPdfWordAt(model, { x: 0.12, y: 0.21 });
+  assert.ok(zhWord);
+  assert.ok(zhWord.text.length >= 1 && zhWord.text.length <= 4, `expected Chinese word/phrase, got ${zhWord.text}`);
+  assert.equal(zhWord.rects.length, 1);
+
+  const enWord = selectPdfWordAt(model, { x: 0.23, y: 0.27 });
+  assert.ok(enWord);
+  assert.equal(enWord.text, 'World');
+
+  const fullLine = selectPdfLineAt(model, { x: 0.2, y: 0.21 });
+  assert.ok(fullLine);
+  assert.equal(fullLine.text, '深度学习模型在论文中的应用');
+  assert.equal(fullLine.rects.length, 1);
+
+  // Multi-click counter works even when PointerEvent.detail is 0
+  const t1 = nextPdfClickCount(null, 100, 50, 50, 0);
+  const t2 = nextPdfClickCount(t1, 250, 52, 51, 0);
+  const t3 = nextPdfClickCount(t2, 390, 51, 50, 0);
+  assert.deepEqual([t1.count, t2.count, t3.count], [1, 2, 3]);
+});
+
+test('pdfHighlightRuns merges Chinese punctuation gaps into 1 seamless highlight rect while preserving true column gutters', () => {
+  const lineSpans = cjkLineSpans('研究表明，深度学习、神经网络，效果显著。', 0.2, 0.08, 0.02, 0.018, false);
+  const lineEnd = Math.max(...lineSpans.map(s => s.x + s.width));
+  const selectionRect = { x: 0.08, y: 0.198, width: lineEnd - 0.08, height: 0.022, isNormalized: true };
+  const runs = pdfHighlightRuns([selectionRect], lineSpans, 595, 842);
+  assert.equal(runs.length, 1, `expected 1 seamless highlight run across Chinese punctuation, got ${runs.length}`);
+  assert.ok(runs[0].height >= 0.017, `highlight height must not collapse to punctuation height: ${runs[0].height}`);
+
+  // Two-column gutter (> 0.06 normalized) must still stay split
+  const twoColSpans = [
+    { text: '左栏正文', x: 0.08, y: 0.3, width: 0.36, height: 0.016 },
+    { text: '右栏正文', x: 0.54, y: 0.3, width: 0.36, height: 0.016 },
+  ];
+  const splitRuns = pdfHighlightRuns(
+    [{ x: 0.08, y: 0.298, width: 0.82, height: 0.02, isNormalized: true }],
+    twoColSpans,
+    595,
+    842,
+  );
+  assert.equal(splitRuns.length, 2, 'true two-column gutter must remain split');
+});
+
+const executablePath = process.env.CHROME_PATH || (process.platform === 'darwin'
+  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  : chromium.executablePath());
+
+test(
+  'real Chromium interactive PDF selection: downward drag never reverses, zero white gaps, double/triple/shift click, Cmd+C copy, and right-click guard',
+  { skip: !existsSync(executablePath) && 'Set CHROME_PATH to run headless browser test' },
+  async t => {
+    const browser = await chromium.launch({
+      executablePath,
+      headless: true,
+      args: ['--mute-audio', '--disable-background-networking'],
+    });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+
+    const bundle = buildSync({
+      bundle: true,
+      write: false,
+      jsx: 'automatic',
+      loader: { '.css': 'empty' },
+      external: ['node:worker_threads'],
+      define: { 'process.env.NODE_ENV': '"production"' },
+      stdin: {
+        resolveDir: readerDir,
+        loader: 'tsx',
+        contents: `
+          import { useState } from 'react';
+          import { createRoot } from 'react-dom/client';
+          import { DocumentReaderPane } from './DocumentReaderPane';
+          import { api } from '../../api/tauri';
+          import { useAexusStore } from '../../store/useAexusStore';
+
+          const png1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6x0AAAAASUVORK5CYII=';
+          const makeLine = (chars, y, startX = 0.1, charW = 0.022, lineH = 0.02) => {
+            const out = [];
+            let x = startX;
+            for (const ch of chars) {
+              const punct = '，。、'.includes(ch);
+              const h = punct ? 0.006 : lineH;
+              const top = punct ? y + lineH - h : y;
+              const w = punct ? 0.01 : charW;
+              out.push({ text: ch, x, y: top, width: w, height: h });
+              x += w + (punct ? 0.015 : 0.002);
+            }
+            return out;
+          };
+          const spans = [
+            ...makeLine('页首第一行标题', 0.08),
+            ...makeLine('第二行研究背景，深度学习模型。', 0.14),
+            ...makeLine('第三行短行。', 0.18),
+            ...makeLine('第四行新段落开始，实验结果、分析。', 0.27),
+            ...makeLine('第五行总结陈词。', 0.31),
+          ];
+          const doc = {
+            id: 'pdf-sel-test', title: '中文学术论文测试.pdf', filePath: '/tmp/test.pdf', format: 'pdf',
+            tags: [], bookmarks: [], pageCount: 1, isTrashed: false, isPinned: false, fileSize: 1024,
+          };
+
+          api.renderPdfPage = async () => ({
+            widthPx: 600, heightPx: 840, pageWidthPt: 595, pageHeightPt: 842, pngBase64: png1x1,
+          });
+          api.getPdfTextSpans = async () => spans;
+          api.getPdfPageLinks = async () => [];
+          api.getPdfSelectionLines = async (_id, _p, rects) => rects.map(r => [r]);
+          api.listExcerpts = async () => [];
+          api.listAnnotations = async () => [];
+          api.listExtendedNotes = async () => [];
+          api.getDocumentToc = async () => [];
+          api.getReadingProgress = async () => null;
+          api.saveReadingProgress = async () => {};
+
+          useAexusStore.setState({
+            platform: 'macos',
+            route: { kind: 'document', documentId: doc.id },
+            documents: [doc],
+            studySets: [],
+            settings: { 'reader.display-mode': 'single' },
+          });
+
+          function Host() {
+            const [tool, setTool] = useState<'selectText' | 'hand'>('selectText');
+            return <div style={{ width: 900, height: 820, display: 'flex' }}>
+              <DocumentReaderPane document={doc} studySetId="" toolMode={tool} activeColorIndex={0} onToolChange={t => setTool(t as 'selectText' | 'hand')} />
+            </div>;
+          }
+          createRoot(document.getElementById('root')!).render(<Host />);
+        `,
+      },
+    });
+
+    await page.setContent(
+      '<style>html,body,#root{margin:0;height:100%}:root{--accent:#0066ff;--highlight-blend:multiply;--reader-paper-bg:#fff;--reader-backdrop:#eee;--primary-text:#111;--secondary-text:#555;--divider:#ccc;--card-bg:#fff;--card-elevated:#fff;--card-border:#ccc;--hover-fill:#eef;--subtle-surface:#f5f5f5;--selection-fill:rgba(0,102,255,.2)}</style><div id="root"></div>',
+    );
+    await page.addStyleTag({ content: readFileSync(join(readerDir, 'ReaderPane.css'), 'utf8') });
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.waitForSelector('.ar-reader-page[data-text-status="ready"]');
+
+    const box = await page.locator('.ar-reader-page').boundingBox();
+    assert.ok(box && box.width > 100 && box.height > 100);
+    const pt = (nx, ny) => [box.x + box.width * nx, box.y + box.height * ny];
+
+    // 1. Downward drag from line 1 through inter-line gap, short line whitespace, paragraph gap, and left margin to line 4
+    await page.mouse.move(...pt(0.14, 0.15));
+    await page.mouse.down();
+    await page.mouse.move(...pt(0.85, 0.19), { steps: 3 }); // far right after short line 2
+    await page.mouse.move(...pt(0.03, 0.23), { steps: 3 }); // left margin in paragraph gap
+    await page.mouse.move(...pt(0.45, 0.32), { steps: 4 }); // line 4
+
+    // During drag: live selection fills exist, native DOM selection is empty, and line 0 is NEVER highlighted
+    const liveInfo = await page.evaluate(() => {
+      const fills = Array.from(document.querySelectorAll('[data-live-pdf-selection="true"]'));
+      return {
+        nativeSel: window.getSelection()?.toString() ?? '',
+        count: fills.length,
+        tops: fills.map(el => parseFloat(el.style.top)),
+      };
+    });
+    assert.equal(liveInfo.nativeSel, '', 'native DOM selection must remain empty on PDF pages');
+    assert.equal(liveInfo.count, 4, 'must render exactly 1 seamless rect per selected line (lines 1..4)');
+    assert.ok(liveInfo.tops.every(top => top >= 13), `line 0 (top=8%) must NEVER be selected: ${JSON.stringify(liveInfo.tops)}`);
+
+    await page.mouse.up();
+
+    // After mouseup: draft fills seamlessly take over (4 continuous rects), excerpt HUD appears
+    await page.waitForSelector('[data-draft-text-fill="true"]');
+    const draftInfo = await page.evaluate(() => {
+      const fills = Array.from(document.querySelectorAll('[data-draft-text-fill="true"]'));
+      return {
+        count: fills.length,
+        heights: fills.map(el => parseFloat(el.style.height)),
+        hudVisible: Boolean(document.querySelector('.ar-excerpt-hud')),
+      };
+    });
+    assert.equal(draftInfo.count, 4, 'draft must have exactly 1 continuous rect per selected line');
+    assert.ok(draftInfo.hudVisible, 'excerpt action HUD must appear after PDF text selection');
+    assert.ok(draftInfo.heights.every(h => Math.abs(h - 2) < 0.2), `uniform line height expected: ${JSON.stringify(draftInfo.heights)}`);
+
+    // 2. Dispatch copy event (Cmd+C / Edit->Copy) -> writes draft.text to clipboardData
+    const copiedText = await page.evaluate(() => {
+      let written = '';
+      const dt = new DataTransfer();
+      const origSet = dt.setData.bind(dt);
+      dt.setData = (type, data) => { if (type === 'text/plain') written = data; origSet(type, data); };
+      const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
+      document.querySelector('.ar-reader-scroll').dispatchEvent(ev);
+      return { written, prevented: ev.defaultPrevented };
+    });
+    assert.equal(copiedText.prevented, true);
+    assert.ok(copiedText.written.includes('第二行研究背景') || copiedText.written.includes('研究背景'));
+    assert.ok(copiedText.written.includes('第四行新段落开始，实验结果、分析。'));
+    assert.ok(!copiedText.written.includes('页首第一行'), `copied text must NEVER include line 0: ${copiedText.written}`);
+
+    // 3. Right-click while draft is active must NOT clear draft or open note menu
+    const [rx, ry] = pt(0.5, 0.5);
+    await page.mouse.click(rx, ry, { button: 'right' });
+    assert.equal(await page.locator('[data-draft-text-fill="true"]').count(), 4);
+
+    // 4. Double-click selects a word/phrase (1 rect)
+    const [dx, dy] = pt(0.28, 0.15);
+    await page.mouse.click(dx, dy, { clickCount: 2 });
+    await page.waitForSelector('[data-draft-text-fill="true"]');
+    assert.equal(await page.locator('[data-draft-text-fill="true"]').count(), 1);
+
+    // 5. Triple-click selects the entire visual line (1 rect spanning full line)
+    await page.mouse.click(dx, dy, { clickCount: 3 });
+    const readCopyText = () => page.evaluate(() => {
+      let written = '';
+      const dt = new DataTransfer();
+      dt.setData = (type, data) => { if (type === 'text/plain') written = data; };
+      document.querySelector('.ar-reader-scroll').dispatchEvent(
+        new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt }),
+      );
+      return written;
+    });
+    assert.equal(await readCopyText(), '第二行研究背景，深度学习模型。');
+
+    // 6. Shift+Click extends the active PDF draft selection downward to line 4
+    await page.keyboard.down('Shift');
+    await page.mouse.click(...pt(0.45, 0.32));
+    await page.keyboard.up('Shift');
+    assert.equal(await page.locator('[data-draft-text-fill="true"]').count(), 4);
+    const shiftedText = await readCopyText();
+    assert.ok(shiftedText.includes('第二行研究背景，深度学习模型。'));
+    assert.ok(shiftedText.includes('第四行新段落开始，实验结果、分析。'));
+    assert.ok(!shiftedText.includes('页首第一行'));
+  },
+);

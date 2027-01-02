@@ -21,6 +21,7 @@ import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { isDarkTheme } from "../../types/themePresets";
 import type { AexusDocument, CodablePoint, CodableRect, Excerpt, PageAnnotation, PdfExtendedNote, PdfRenderedTile, PdfTextSpan, ReaderToolMode, ThemePreset } from "../../types/aexus";
 import { atPointer, bounds, cropDomPage, cropPage, hasUsableOutline, pageRect, rasterPoint, pdfHighlightRuns, projectQuotes, selectionIn } from "./pageGeometry";
+import { buildPdfPageTextModel, movePdfTextGesture, nextPdfClickCount, startPdfTextGesture, type PdfTapRecord, type PdfTextCursor, type PdfTextGestureState } from "./pdfTextSelection";
 
 export interface ExcerptDraft {
   page: number;
@@ -33,7 +34,7 @@ export interface ExcerptDraft {
   mediaRange?: { startMs: number; endMs: number };
 }
 type Point = CodablePoint;
-type Gesture = { id: number; tool: ReaderToolMode; points: Point[]; client: Point; scroll: Point; selection?: ReaderSelectionToken; moved?: boolean; erased?: Set<string> };
+type Gesture = { id: number; tool: ReaderToolMode; points: Point[]; client: Point; scroll: Point; selection?: ReaderSelectionToken; moved?: boolean; erased?: Set<string>; pdf?: PdfTextGestureState };
 interface PageProps {
   selectionLines:PdfSelectionLines;
   selectionOwner:ReaderSelectionOwner;
@@ -162,6 +163,8 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
   const pendingPdfLink=useRef<{pointerId:number;x:number;y:number;link:PdfPageLink}|null>(null);
   const pendingClickRef=useRef<{pointerId:number;x:number;y:number;hadSelection:boolean}|null>(null);
   const suppressNextClickRef=useRef(false);
+  const [livePdfRects,setLivePdfRects]=useState<CodableRect[]>([]);
+  const lastPdfAnchorRef=useRef<PdfTextCursor|null>(null),lastPdfTapRef=useRef<PdfTapRecord|null>(null);
   const activatePdfLink=(link:PdfPageLink)=>{
     if(link.uri){void openSafeExternalUrl(link.uri).catch(onError);return;}
     if(typeof link.targetPage==="number"&&props.onNavigatePage){
@@ -172,6 +175,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
   useLayoutEffect(()=>{measurePaper();},[tile]);
   useLayoutEffect(()=>{if(!isPdf && size.w>0 && size.h>0)props.onRatio?.(size.h/size.w,size.w,size.h);},[isPdf,size.w,size.h]);
   const displayToPage=tileAffine(tile);
+  const pdfTextModel=useMemo(()=>isPdf?buildPdfPageTextModel(spans,displayToPage):null,[isPdf,spans,displayToPage]);
   const w=tile?.pageWidthPt || size.w || 1, h=tile?.pageHeightPt || size.h || 1;
   const pageScale=isPdf&&size.w&&tile?size.w/w:!raster?props.zoom??1:1;
   const projectedInk=geometry.ink;
@@ -287,15 +291,12 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
     const token=draftToken.current;draftToken.current=null;
     if(token)props.selectionOwner.cancel(token);
     if(gesture.current?.erased?.size)setErasing(new Set());
-    gesture.current=null;press.current=null;updateLivePreview([]);
+    gesture.current=null;press.current=null;updateLivePreview([]);setLivePdfRects([]);
   }
   function pickText() {
-    if (tool!=="selectText" || !paper.current) return;
+    if (isPdf || tool!=="selectText" || !paper.current) return;
     const selected=selectionIn(paper.current);
-    if (selected) {
-      const rects=isPdf?pdfHighlightRuns(selected.rects,spans,w,h,displayToPage,true):selected.rects;
-      draftSink.current({...selected,rects,page:index,kind:"text"},beginSelection());
-    }
+    if (selected) draftSink.current({...selected,page:index,kind:"text"},beginSelection());
   }
   const activeLayer = props.layerId ?? "default";
   const isEditableAnnotation = (a: PageAnnotation) => {
@@ -311,6 +312,10 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
       erased.add(hit.id);
       setErasing(new Set(erased));
     }
+  }
+  function activateExcerpt(hit: Excerpt) {
+    if (!recall) { props.onPick(hit); return; }
+    setRevealed(previous => { const next = new Set(previous); if (next.has(hit.id)) next.delete(hit.id); else next.add(hit.id); return next; });
   }
   function hitExcerptAt(p: Point) {
     for (let i = excerptRows.length - 1; i >= 0; i--) {
@@ -345,8 +350,21 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
     }
     if (isPdf&&(action==="hand"||action==="selectText")&&!e.currentTarget.closest("[data-space-pan]"))press.current=e.nativeEvent;
     const scroll=e.currentTarget.closest<HTMLElement>(".ar-reader-scroll");
-    if(action!=="selectText")scroll?.focus({preventScroll:true});
+    if(action!=="selectText" || isPdf)scroll?.focus({preventScroll:true});
     if (action==="selectText") {
+      if (isPdf && pdfTextModel && !pdfTextModel.empty) {
+        const box=e.currentTarget.getBoundingClientRect(),p=atPointer(e.clientX,e.clientY,box);
+        const tap=e.shiftKey?null:nextPdfClickCount(lastPdfTapRef.current,e.timeStamp,e.clientX,e.clientY,e.detail);
+        lastPdfTapRef.current=tap;
+        const shiftAnchor=e.shiftKey&&props.draft?.kind==="text"&&props.draft.page===index?lastPdfAnchorRef.current:null;
+        const pdf=startPdfTextGesture(pdfTextModel,p,tap?.count??1,shiftAnchor);
+        if(pdf){
+          const selection=beginSelection();
+          gesture.current={id:e.pointerId,tool:"selectText",points:[p],client:{x:e.clientX,y:e.clientY},scroll:{x:scroll?.scrollLeft||0,y:scroll?.scrollTop||0},selection,moved:false,pdf};
+          try{e.currentTarget.setPointerCapture(e.pointerId);}catch{/* synthetic pointer */}
+          e.preventDefault();setLivePdfRects(pdf.selection?.rects??[]);return;
+        }
+      }
       pendingClickRef.current={pointerId:e.pointerId,x:e.clientX,y:e.clientY,hadSelection:Boolean(window.getSelection()?.toString().trim())};
       return;
     }
@@ -404,6 +422,13 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
       return;
     }
     const el=e.currentTarget.getBoundingClientRect(), point=atPointer(e.clientX,e.clientY,el);
+    if(g.tool==="selectText" && g.pdf && pdfTextModel){
+      if(!g.moved && Math.hypot(e.clientX-g.client.x,e.clientY-g.client.y)>4){g.moved=true;lastPdfTapRef.current=null;}
+      if(!g.moved && g.pdf.mode==="char")return;
+      const updated=movePdfTextGesture(pdfTextModel,g.pdf,point);
+      if(updated!==undefined)setLivePdfRects(updated?.rects??[]);
+      return;
+    }
     if(g.tool==="eraser"){
       const erased=g.erased??(g.erased=new Set<string>());
       const samples=e.nativeEvent.getCoalescedEvents?.()??[];
@@ -431,11 +456,11 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
     updateLivePreview(g.points, g.tool);
   }
   useLayoutEffect(()=>{
-    if(!gesture.current && props.draft) updateLivePreview([]);
+    if(!gesture.current && props.draft){updateLivePreview([]);setLivePdfRects([]);}
   },[props.draft]);
   const life = useRef(true);
   useLayoutEffect(()=>{
-    life.current=true;gesture.current=null;press.current=null;updateLivePreview([]);
+    life.current=true;gesture.current=null;press.current=null;updateLivePreview([]);setLivePdfRects([]);lastPdfAnchorRef.current=null;lastPdfTapRef.current=null;
     return()=>{
       life.current=false;
       const token=draftToken.current;draftToken.current=null;
@@ -452,6 +477,24 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
       cancelSelection();props.onNote(index,point.y,point.x);return;
     }
     const g=gesture.current;
+    if(g&&g.id===e.pointerId&&g.tool==="selectText"&&g.pdf){
+      gesture.current=null;
+      const moved=Boolean(g.moved||Math.hypot(e.clientX-g.client.x,e.clientY-g.client.y)>4);
+      if(!moved && g.pdf.mode==="char"){
+        setLivePdfRects([]);lastPdfAnchorRef.current=null;
+        if(g.selection){props.selectionOwner.cancel(g.selection);if(draftToken.current===g.selection)draftToken.current=null;}
+        if(pendingLink&&pendingLink.pointerId===e.pointerId&&Math.hypot(e.clientX-pendingLink.x,e.clientY-pendingLink.y)<=4){activatePdfLink(pendingLink.link);return;}
+        const hit=hitExcerptAt(atPointer(e.clientX,e.clientY,e.currentTarget.getBoundingClientRect()));
+        if(hit)activateExcerpt(hit);
+        return;
+      }
+      const sel=g.pdf.selection;
+      if(sel && sel.text.trim() && g.selection){
+        lastPdfAnchorRef.current=g.pdf.mode==="shift"?g.pdf.anchor:sel.start;
+        draftSink.current({text:sel.text,rects:sel.rects,page:index,kind:"text"},g.selection);
+      } else if(g.selection){props.selectionOwner.cancel(g.selection);if(draftToken.current===g.selection)draftToken.current=null;}
+      setLivePdfRects([]);return;
+    }
     if(g&&g.id===e.pointerId&&(g.tool==="eraser"||g.tool==="hand")){
       gesture.current=null;
       if(g.tool==="eraser"){
@@ -478,8 +521,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
         const p=atPointer(e.clientX,e.clientY,e.currentTarget.getBoundingClientRect());
         const hit=hitExcerptAt(p);
         if(hit && (recall && !revealed.has(hit.id) || !window.getSelection()?.toString().trim())){
-          if(!recall){ props.onPick(hit); return; }
-          setRevealed(previous=>{const next=new Set(previous);if(next.has(hit.id))next.delete(hit.id);else next.add(hit.id);return next;});
+          activateExcerpt(hit);
           return;
         }
       }
@@ -574,12 +616,8 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
     }
     return spans.map((span,index)=><span key={index} style={textStyle(span)}>{span.text}</span>);
   }, [spans,displayToPage,size.w,size.h]);
-  const latestAnnotations = useRef(props.annotations);
-  latestAnnotations.current = props.annotations;
-  const latestExcerpts = useRef(props.excerpts);
-  latestExcerpts.current = props.excerpts;
-  const latestNotes = useRef(props.notes);
-  latestNotes.current = props.notes;
+  const latest = useRef({ annotations: props.annotations, excerpts: props.excerpts, notes: props.notes });
+  latest.current = { annotations: props.annotations, excerpts: props.excerpts, notes: props.notes };
   function openExcerptContextMenu(ex: Excerpt) {
     void showNativeContextMenu([
       { kind: "item", id: "edit", label: t("打开摘录菜单", "Open Excerpt Menu") },
@@ -588,7 +626,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
       ...(props.onDeleteExcerpt ? [{ kind: "separator" as const }, { kind: "item" as const, id: "delete", label: t("删除摘录", "Delete Excerpt"), destructive: true }] : []),
     ], null).then(res => {
       if (!life.current || !res.handled || !res.selectedId) return;
-      const fresh = latestExcerpts.current.find(x => x.id === ex.id);
+      const fresh = latest.current.excerpts.find(x => x.id === ex.id);
       if (!fresh) return;
       if (res.selectedId === "edit") props.onPick(fresh);
       else if (res.selectedId === "copy") void navigator.clipboard?.writeText(fresh.text || fresh.ocrText || "");
@@ -603,22 +641,19 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) return;
     const p = { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
-    // Match Swift ReaderInkAndSelectionCanvas.swift:872 hit-test priority:
-    // 1. Textbox annotation first, 2. Existing excerpt highlight second, 3. Other ink/shape annotations third.
     if (annotationsVisible) {
       for (let i = projectedInk.length - 1; i >= 0; i--) {
         const a = projectedInk[i];
         if (a.kind !== "textbox" || !isEditableAnnotation(a)) continue;
         const b = pageRect(a.rect, w, h, displayToPage);
         if (p.x >= b.x - 0.01 && p.x <= b.x + b.width + 0.01 && p.y >= b.y - 0.01 && p.y <= b.y + b.height + 0.01) {
-          e.preventDefault();
-          e.stopPropagation();
+          e.preventDefault(); e.stopPropagation();
           void showNativeContextMenu([
             { kind: "item", id: "edit", label: t("编辑文本框", "Edit Textbox") },
             { kind: "item", id: "delete", label: t("删除文本框", "Delete Textbox"), destructive: true },
           ], null).then(res => {
             if (!life.current || !res.handled || !res.selectedId) return;
-            const canonical = latestAnnotations.current.find(x => x.id === a.id);
+            const canonical = latest.current.annotations.find(x => x.id === a.id);
             if (!canonical) return;
             if (res.selectedId === "edit") props.onTextbox(canonical);
             else if (res.selectedId === "delete") props.onErase(canonical.id);
@@ -627,63 +662,39 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
         }
       }
     }
-    for (let i = excerptRows.length - 1; i >= 0; i--) {
-      const { ex, box } = excerptRows[i];
-      const bx = parseFloat(String(box.left)) / 100;
-      const by = parseFloat(String(box.top)) / 100;
-      const bw = parseFloat(String(box.width)) / 100;
-      const bh = parseFloat(String(box.height)) / 100;
-      if (p.x >= bx && p.x <= bx + bw && p.y >= by && p.y <= by + bh) {
-        e.preventDefault();
-        e.stopPropagation();
-        openExcerptContextMenu(ex);
-        return;
-      }
-    }
+    const hitEx = hitExcerptAt(p);
+    if (hitEx) { e.preventDefault(); e.stopPropagation(); openExcerptContextMenu(hitEx); return; }
     const targetStroke = annotationsVisible && nearestInk(
       projectedInk.filter(a=>a.kind==="highlighterStroke"&&isEditableAnnotation(a)),p,r,w,h,displayToPage);
     if(!targetStroke){
-      if(!isPdf || window.getSelection()?.toString())return;
+      if(!isPdf || window.getSelection()?.toString() || livePdfRects.length>0 || (draft?.kind==="text" && draft.page===index))return;
       e.preventDefault();e.stopPropagation();
       void showNativeContextMenu([
         {kind:"item",id:"embedded",label:t("在此插入笔记空间","Insert note space here")},
         {kind:"item",id:"margin",label:t("在此添加页边笔记","Add a margin note here")},
       ],null).then(result=>{
-        if(!result.handled)return;
-        const {selectedId}=result;
-        if(life.current&&(selectedId==="embedded"||selectedId==="margin"))props.onNote(index,p.y,p.x,selectedId);
+        if(result.handled&&life.current&&(result.selectedId==="embedded"||result.selectedId==="margin"))props.onNote(index,p.y,p.x,result.selectedId);
       });
       return;
     }
-    e.preventDefault();
-    e.stopPropagation();
+    e.preventDefault(); e.stopPropagation();
     void showNativeContextMenu([
-      {
-        kind: "submenu",
-        label: t("更改荧光笔颜色", "Change Highlighter Color"),
-        items: HIGHLIGHT_PALETTE.map(sw => ({
-          kind: "item" as const,
-          id: "color-" + sw.index,
-          label: t(sw.name, "Color " + (sw.index + 1)),
-          checked: targetStroke.colorIndex === sw.index,
-        })),
-      },
+      { kind: "submenu", label: t("更改荧光笔颜色", "Change Highlighter Color"),
+        items: HIGHLIGHT_PALETTE.map(sw => ({ kind: "item" as const, id: "color-" + sw.index, label: t(sw.name, "Color " + (sw.index + 1)), checked: targetStroke.colorIndex === sw.index })) },
       { kind: "separator" },
       { kind: "item", id: "delete", label: t("删除高亮笔迹", "Delete Highlighter Stroke"), destructive: true },
     ], null).then(res => {
       if (!life.current || !res.handled || !res.selectedId) return;
-      const canonical = latestAnnotations.current.find(x => x.id === targetStroke.id);
+      const canonical = latest.current.annotations.find(x => x.id === targetStroke.id);
       if (!canonical) return;
       if (res.selectedId === "delete") props.onErase(canonical.id);
       else if (res.selectedId.startsWith("color-")) {
         const idx = Number(res.selectedId.slice(6));
-        if (Number.isInteger(idx) && idx >= 0 && idx < HIGHLIGHT_PALETTE.length) {
-          props.onInk({ ...canonical, colorIndex: idx });
-        }
+        if (Number.isInteger(idx) && idx >= 0 && idx < HIGHLIGHT_PALETTE.length) props.onInk({ ...canonical, colorIndex: idx });
       }
     });
   }
-  return <div ref={paper} className={"ar-reader-page ar-tool-"+tool+(props.epubSpread?" ar-epub-flow":"")} data-epub-leaves={props.epubSpread?flow.leaves:undefined} data-epub-stride={props.epubSpread?flow.stride:undefined} data-page-index={index} data-pdf-paint-key={isPdf?paintKey:undefined} data-pdf-primary={isPdf?Boolean(props.activePdfPage):undefined} data-selection-lines-state={isPdf?props.selectionLines.status:undefined} data-selection-lines-error={isPdf?props.selectionLines.error:undefined} data-recall-enabled={recall} data-shows-annotations={annotationsVisible} data-text-status={isPdf?textStatus:"ready"} data-text-error={isPdf&&textStatus==="error"?textError:undefined} data-display-to-page={isPdf?displayToPage?.join(","):undefined} data-paper-width={isPdf?tile?.pageWidthPt:undefined} data-tile-generation={tileGeneration} data-text-generation={textGeneration} data-tile-error={loadError||undefined}
+  return <div ref={paper} className={"ar-reader-page ar-tool-"+tool+(isPdf?" ar-pdf-page":"")+(props.epubSpread?" ar-epub-flow":"")} data-epub-leaves={props.epubSpread?flow.leaves:undefined} data-epub-stride={props.epubSpread?flow.stride:undefined} data-page-index={index} data-pdf-paint-key={isPdf?paintKey:undefined} data-pdf-primary={isPdf?Boolean(props.activePdfPage):undefined} data-selection-lines-state={isPdf?props.selectionLines.status:undefined} data-selection-lines-error={isPdf?props.selectionLines.error:undefined} data-recall-enabled={recall} data-shows-annotations={annotationsVisible} data-text-status={isPdf?textStatus:"ready"} data-text-error={isPdf&&textStatus==="error"?textError:undefined} data-display-to-page={isPdf?displayToPage?.join(","):undefined} data-paper-width={isPdf?tile?.pageWidthPt:undefined} data-tile-generation={tileGeneration} data-text-generation={textGeneration} data-tile-error={loadError||undefined}
     style={{aspectRatio:isPdf?(tile?tile.pageWidthPt+"/"+tile.pageHeightPt:props.estimatedPdfAspect?"1/"+props.estimatedPdfAspect:undefined):undefined}}
     onDoubleClick={e=>{
       if(!isPdf||tool!=="hand"||e.currentTarget.closest("[data-space-pan]")||(e.target as Element).closest("button"))return;
@@ -703,7 +714,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
     {props.children}
     {props.epubSpread && flow.width>0 && Array.from({length:Math.ceil(flow.leaves/2)*2},(_,i)=><span aria-hidden="true" key={i} className="ar-epub-leaf"
       data-epub-leaf={i} data-epub-side={i%2 ? "right" : "left"} data-blank={i>=flow.leaves} style={{left:Math.floor(i/2)*flow.stride+flow.outer+(i%2)*(flow.pageWidth+flow.gutter),top:flow.verticalMargin,width:flow.pageWidth,height:flow.pageHeight}}/>)}
-    {isPdf && tile && <div className={"ar-pdf-text"+(hoveredPdfLink?" ar-pdf-link-hover":"")} title={hoveredPdfLink?pdfLinkLabel(hoveredPdfLink,n=>t(`跳转到第 ${n} 页`,`Go to page ${n}`)):undefined} style={{pointerEvents:tool==="selectText"?"auto":"none",userSelect:tool==="selectText"?"text":"none"}}>{selectionText}</div>}
+    {isPdf && tile && <div className={"ar-pdf-text"+(hoveredPdfLink?" ar-pdf-link-hover":"")} title={hoveredPdfLink?pdfLinkLabel(hoveredPdfLink,n=>t(`跳转到第 ${n} 页`,`Go to page ${n}`)):undefined} style={{pointerEvents:tool==="selectText"?"auto":"none",userSelect:"none",WebkitUserSelect:"none"}}>{selectionText}</div>}
     {isPdf && tile && links.length>0 && (tool==="selectText"||tool==="hand") && <div className="ar-pdf-links">
       {links.map((link,i)=>{
         const label=pdfLinkLabel(link,n=>t(`跳转到第 ${n} 页`,`Go to page ${n}`));
@@ -713,11 +724,13 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
           onClick={e=>{e.preventDefault();e.stopPropagation();if(suppressNextClickRef.current){suppressNextClickRef.current=false;return;}if(!window.getSelection()?.toString().trim())activatePdfLink(link);}}/>;
       })}
     </div>}
-    {fillStyle!=="borderOnly" && <span className="ar-excerpt-fills" aria-hidden="true">
-      {excerptRows.map(({ex,index,box})=>recall && !revealed.has(ex.id) ? null :
+    {(fillStyle!=="borderOnly" || livePdfRects.length>0 || (draft && draft.page===index && draft.kind==="text")) && <span className="ar-excerpt-fills" aria-hidden="true">
+      {fillStyle!=="borderOnly" && excerptRows.map(({ex,index,box})=>recall && !revealed.has(ex.id) ? null :
         <span key={ex.id+"-"+index} style={{...box,backgroundColor:readerHighlight(ex.colorIndex,theme,
           ex.id===props.activeExcerpt || fillStyle==="fillOnly",ex.kind==="text"?1:fillStyle==="fillOnly" ? .24 : .16)}}/>)}
-      {draft && draft.page===index && draft.kind==="text" && draft.rects.map((r,i)=>
+      {livePdfRects.map((r,i)=>
+        <span key={"live-pdf-"+i} data-live-pdf-selection="true" style={{...position(r),backgroundColor:"color-mix(in srgb, var(--accent) 32%, transparent)"}}/>)}
+      {!livePdfRects.length && draft && draft.page===index && draft.kind==="text" && draft.rects.map((r,i)=>
         <span key={"draft-"+i} data-draft-text-fill="true" style={{...position(pageRect(r,w,h,displayToPage)),backgroundColor:"color-mix(in srgb, var(--accent) 32%, transparent)"}}/>)}
     </span>}
     {excerptRows.map(({ex,index,box})=>{
@@ -729,12 +742,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
         style={{...box,"--excerpt-stroke":palette(ex.colorIndex).cardHeader,pointerEvents:tool==="hand"?"auto":"none"} as CSSProperties}
         onClick={()=>{
           if (suppressNextClickRef.current) { suppressNextClickRef.current = false; return; }
-          if (!recall) { props.onPick(ex); return; }
-          setRevealed(previous=>{
-            const next=new Set(previous);
-            if (next.has(ex.id)) next.delete(ex.id); else next.add(ex.id);
-            return next;
-          });
+          activateExcerpt(ex);
         }}/>;
     })}
     {jumpRect && <span key={props.jumpKey} ref={props.jumpMarkerRef} className="ar-jump-marker"
@@ -754,7 +762,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
           ...(props.onDeleteNote ? [{ kind: "separator" as const }, { kind: "item" as const, id: "delete", label: t("删除页边笔记", "Delete Margin Note"), destructive: true }] : []),
         ], null).then(res => {
           if (!life.current || !res.handled || !res.selectedId) return;
-          const fresh = latestNotes.current.find(n => n.id === note.id);
+          const fresh = latest.current.notes.find(n => n.id === note.id);
           if (!fresh) return;
           if (res.selectedId === "open") props.onEditNote(fresh);
           else if (res.selectedId === "delete") props.onDeleteNote?.(fresh);

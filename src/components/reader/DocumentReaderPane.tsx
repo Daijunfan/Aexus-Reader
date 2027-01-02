@@ -285,6 +285,8 @@ function ReaderSession(props:Props & { handleRef?: ForwardedRef<DocumentReaderPa
       const target=e.target;
       if(!(target instanceof Element))return;
       if(hud.current?.contains(target)||target.closest(".ar-excerpt-hud,.ar-excerpt-menu,.ar-highlight,dialog,[role=dialog],[role=menu]"))return;
+      const cur=selectionRef.current;
+      if((e.button!==0 || e.shiftKey) && cur && !("id" in cur) && cur.kind==="text" && target.closest(".ar-reader-page"))return;
       clearExcerptSelection();
     };
     window.addEventListener("pointerdown",onOutsidePointerDown,true);
@@ -1485,9 +1487,17 @@ function ReaderSession(props:Props & { handleRef?: ForwardedRef<DocumentReaderPa
   };
   useEffect(()=>{
     const key=(event:KeyboardEvent)=>excerptKeyHandler.current(event);
+    const onCopy=(event:ClipboardEvent)=>{
+      const current=selectionRef.current;
+      if(!port.current?.offsetWidth||!current||"id" in current||current.kind!=="text"||!current.text.trim())return;
+      if(hasInputFocus(event.target)||hasInputFocus(document.activeElement)||window.getSelection()?.toString())return;
+      if(useAexusStore.getState().route.kind==="study"&&event.target instanceof Element&&event.target!==document.body&&!root.current?.contains(event.target))return;
+      if(event.clipboardData){event.clipboardData.setData("text/plain",current.text);event.preventDefault();}
+      else void navigator.clipboard?.writeText(current.text).catch(report);
+    };
     const onFindQuery=(event:Event)=>{const d=(event as CustomEvent<{documentId?:string;query?:string}>).detail;if(d?.query&&(!d.documentId||d.documentId===doc.id)){seedReaderFindQuery(doc.id,d.query);setFindOpen(true);}};
-    window.addEventListener("keydown",key,true);window.addEventListener("aexus-reader-find-query",onFindQuery);
-    return()=>{window.removeEventListener("keydown",key,true);window.removeEventListener("aexus-reader-find-query",onFindQuery);};
+    window.addEventListener("keydown",key,true);window.addEventListener("copy",onCopy);window.addEventListener("aexus-reader-find-query",onFindQuery);
+    return()=>{window.removeEventListener("keydown",key,true);window.removeEventListener("copy",onCopy);window.removeEventListener("aexus-reader-find-query",onFindQuery);};
   },[doc.id]);
   function focusViewport(){port.current?.focus({preventScroll:true});}
   function closeDisplay(){
