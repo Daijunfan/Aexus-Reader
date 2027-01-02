@@ -32,6 +32,7 @@ import { DocumentTabContent, DocumentTabCloseGlyph } from "./DocumentTabContent"
 import { AxSelect } from "../common/AxSelect";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { publishAiReaderPage } from "../ai/useAiWorkspaceContext";
+import { getActiveReaderTextSelection } from "./readerSelection";
 import "./DocumentWorkspace.css";
 
 interface Props { documentId: string; initialPage?: number }
@@ -522,7 +523,9 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   const activeTool=supported.includes(tool)?tool:"hand";
   function captureSelection() {
     const selection=window.getSelection();
-    selectedTerm.current=selection?.anchorNode && root.current?.querySelector(".ar-reader")?.contains(selection.anchorNode) ? selection.toString().trim() : "";
+    const domText=selection?.anchorNode && root.current?.querySelector(".ar-reader")?.contains(selection.anchorNode) ? selection.toString().trim() : "";
+    const fallback=getActiveReaderTextSelection();
+    selectedTerm.current=domText || (fallback && fallback.documentId===documentId ? fallback.text : "");
   }
   function toggleResearch() {
     const next=immersive || !research, query=selectedTerm.current;

@@ -1,5 +1,39 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 
+export const READER_SELECTION_CHANGE_EVENT = "aexus:reader-selection-change";
+
+export interface ActiveReaderTextSelection {
+  readonly documentId: string;
+  readonly pageIndex: number;
+  readonly text: string;
+}
+
+let activeReaderTextSelection: ActiveReaderTextSelection | null = null;
+let activeReaderSelectionOwner: object | null = null;
+
+export function getActiveReaderTextSelection(): ActiveReaderTextSelection | null {
+  return activeReaderTextSelection;
+}
+
+export function setActiveReaderTextSelection(
+  snapshot: ActiveReaderTextSelection | null,
+  owner?: object,
+): void {
+  const normalized = snapshot && snapshot.text.trim()
+    ? { documentId: snapshot.documentId, pageIndex: snapshot.pageIndex, text: snapshot.text.trim() }
+    : null;
+  if (!normalized && owner && activeReaderSelectionOwner && activeReaderSelectionOwner !== owner) return;
+  const same = activeReaderTextSelection?.documentId === normalized?.documentId
+    && activeReaderTextSelection?.pageIndex === normalized?.pageIndex
+    && activeReaderTextSelection?.text === normalized?.text;
+  activeReaderSelectionOwner = normalized ? (owner ?? null) : null;
+  if (same) return;
+  activeReaderTextSelection = normalized;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent<ActiveReaderTextSelection | null>(READER_SELECTION_CHANGE_EVENT, { detail: normalized }));
+  }
+}
+
 export interface ReaderSelectionToken { readonly scope: object; readonly epoch: number }
 export interface ReaderSelectionOwner {
   capture: () => ReaderSelectionToken;

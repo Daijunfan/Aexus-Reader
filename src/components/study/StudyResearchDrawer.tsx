@@ -1,4 +1,5 @@
 import { updateResearchStatus } from "../reader/readerControlStatus";
+import { getActiveReaderTextSelection, READER_SELECTION_CHANGE_EVENT } from "../reader/readerSelection";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ResearchWebHost, type ResearchAddress, type ResearchWebController } from "./ResearchWebHost";
@@ -201,17 +202,31 @@ export function StudyResearchDrawer({study, documents, excerpts, activeDocumentI
   },[tab,query,composition,retry]);
   useEffect(() => {
     if (locked) return;
-    const onSelected = () => {
-      const selection = window.getSelection();
-      if (!selection || selection.isCollapsed) return;
-      const node = selection.anchorNode;
-      const el = node?.nodeType === Node.ELEMENT_NODE ? node as Element : node?.parentElement;
-      if (!el?.closest(".ar-reader")) return;
-      const text = asTerm(selection.toString());
+    const applyFallback = () => {
+      const fallback = getActiveReaderTextSelection();
+      if (!fallback) return;
+      const text = asTerm(fallback.text);
       if (text) setValue(text);
     };
+    const onSelected = (event: PointerEvent) => {
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed) {
+        const node = selection.anchorNode;
+        const el = node?.nodeType === Node.ELEMENT_NODE ? node as Element : node?.parentElement;
+        if (el?.closest(".ar-reader")) {
+          const text = asTerm(selection.toString());
+          if (text) { setValue(text); return; }
+        }
+      }
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest(".ar-reader")) applyFallback();
+    };
     document.addEventListener("pointerup", onSelected);
-    return () => document.removeEventListener("pointerup", onSelected);
+    window.addEventListener(READER_SELECTION_CHANGE_EVENT, applyFallback);
+    return () => {
+      document.removeEventListener("pointerup", onSelected);
+      window.removeEventListener(READER_SELECTION_CHANGE_EVENT, applyFallback);
+    };
   }, [locked]);
 
   useEffect(() => {

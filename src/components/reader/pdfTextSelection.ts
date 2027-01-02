@@ -6,16 +6,17 @@ export interface PdfCharCell {
 }
 export interface PdfVisualLine {
   readonly index: number; readonly zone: number; readonly column: number; readonly vertical: boolean;
+  readonly reversed: boolean;
   readonly near: number; readonly far: number; readonly center: number; readonly lineHeight: number;
   readonly start: number; readonly end: number; readonly chars: readonly PdfCharCell[]; readonly text: string;
 }
 export interface PdfColumnBand {
-  readonly id: number; readonly zone: number; readonly vertical: boolean;
+  readonly id: number; readonly zone: number; readonly vertical: boolean; readonly crossReversed: boolean;
   readonly start: number; readonly end: number; readonly near: number; readonly far: number;
   readonly lineIndices: readonly number[];
 }
 export interface PdfLayoutZone {
-  readonly id: number; readonly vertical: boolean; readonly near: number; readonly far: number;
+  readonly id: number; readonly vertical: boolean; readonly crossReversed: boolean; readonly near: number; readonly far: number;
   readonly lineHeight: number; readonly columns: readonly PdfColumnBand[];
 }
 export interface PdfPageTextModel {
@@ -36,12 +37,12 @@ export interface PdfTextGestureState {
 
 type Box = Pick<CodableRect, "x" | "y" | "width" | "height">;
 interface ProjectedSpan {
-  readonly text: string; readonly vertical: boolean; readonly start: number; readonly end: number;
+  readonly text: string; readonly vertical: boolean; readonly reversed: boolean; readonly start: number; readonly end: number;
   readonly inkNear: number; readonly inkFar: number; readonly near: number; readonly far: number;
   readonly center: number; readonly lineHeight: number; readonly hasLineBox: boolean;
 }
 interface LineSegment {
-  readonly vertical: boolean; readonly spans: ProjectedSpan[]; readonly start: number; readonly end: number;
+  readonly vertical: boolean; readonly reversed: boolean; readonly spans: ProjectedSpan[]; readonly start: number; readonly end: number;
   readonly near: number; readonly far: number; readonly center: number; readonly lineHeight: number;
 }
 interface RawRow {
@@ -59,14 +60,26 @@ const median = (values: readonly number[]): number => {
   const s = [...values].sort((a, b) => a - b), m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
-function projectSpan(span: PdfTextSpan, rotated: boolean): ProjectedSpan | null {
+function isAdvanceReversed(vertical: boolean, rotated: boolean, displayToPage?: readonly number[]): boolean {
+  if (!displayToPage || displayToPage.length !== 6) return false;
+  return vertical
+    ? (rotated ? displayToPage[1] < 0 : displayToPage[3] > 0)
+    : (rotated ? displayToPage[1] > 0 : displayToPage[0] < 0);
+}
+function isCrossReversed(vertical: boolean, rotated: boolean, displayToPage?: readonly number[]): boolean {
+  if (vertical) return !isAdvanceReversed(true, rotated, displayToPage);
+  if (!displayToPage || displayToPage.length !== 6) return false;
+  return rotated ? displayToPage[2] < 0 : displayToPage[3] > 0;
+}
+function projectSpan(span: PdfTextSpan, rotated: boolean, displayToPage?: readonly number[]): ProjectedSpan | null {
   if (!span.text || !span.text.trim() || !usableBox(span)) return null;
   const vertical = span.writingDirection ? span.writingDirection === "vertical" : rotated;
+  const reversed = isAdvanceReversed(vertical, rotated, displayToPage);
   const start = vertical ? span.y : span.x, end = vertical ? span.y + span.height : span.x + span.width;
   const inkNear = vertical ? span.x : span.y, inkFar = vertical ? span.x + span.width : span.y + span.height;
   const lb = usableBox(span.lineBounds) ? span.lineBounds : null;
   const near = lb ? (vertical ? lb.x : lb.y) : inkNear, far = lb ? (vertical ? lb.x + lb.width : lb.y + lb.height) : inkFar;
-  return { text: span.text, vertical, start, end, inkNear, inkFar, near, far, center: (near + far) / 2, lineHeight: Math.max(1e-6, far - near), hasLineBox: Boolean(lb) };
+  return { text: span.text, vertical, reversed, start, end, inkNear, inkFar, near, far, center: (near + far) / 2, lineHeight: Math.max(1e-6, far - near), hasLineBox: Boolean(lb) };
 }
 function belongsToRow(row: RawRow, span: ProjectedSpan): boolean {
   const rowCenter = (row.anchorNear + row.anchorFar) / 2;
@@ -86,7 +99,7 @@ function makeSegment(vertical: boolean, spans: ProjectedSpan[]): LineSegment {
   }
   near = clamp01(near); far = clamp01(Math.max(near + 1e-5, far));
   const start = clamp01(Math.min(...spans.map(s => s.start))), end = clamp01(Math.max(start + 1e-5, ...spans.map(s => s.end)));
-  return { vertical, spans, start, end, near, far, center: (near + far) / 2, lineHeight: far - near };
+  return { vertical, reversed: spans[0].reversed, spans, start, end, near, far, center: (near + far) / 2, lineHeight: far - near };
 }
 
 function buildRowSegments(spans: ProjectedSpan[], vertical: boolean): LineSegment[] {
@@ -164,77 +177,144 @@ function validBlockCuts(block: readonly LineSegment[], candidates: readonly numb
 
 function buildCells(seg: LineSegment): { chars: PdfCharCell[]; text: string } {
   const cells: { char: string; start: number; end: number; rawStart: number; rawEnd: number; spaceBefore: boolean }[] = [];
-  let prevChar = "", prevSpanEnd = -Infinity;
-  for (const span of seg.spans) {
+  const orderedSpans = seg.reversed ? [...seg.spans].reverse() : seg.spans;
+  let prevChar = "", prevSpanEdge = seg.reversed ? Infinity : -Infinity;
+  for (const span of orderedSpans) {
     const glyphs = Array.from(span.text);
     if (!glyphs.length) continue;
     const weights = glyphs.map(ch => (isCjkOrFullwidth(ch) ? 1.0 : 0.55));
     const totalW = weights.reduce((s, w) => s + w, 0) || 1, advance = Math.max(1e-6, span.end - span.start);
+    const gap = seg.reversed ? prevSpanEdge - span.end : span.start - prevSpanEdge;
     const space = prevChar !== "" && !isCjkOrFullwidth(prevChar) && !isCjkOrFullwidth(glyphs[0]) &&
-      !/\s/.test(prevChar) && !/\s/.test(glyphs[0]) && span.start - prevSpanEnd > seg.lineHeight * 0.16;
+      !/\s/.test(prevChar) && !/\s/.test(glyphs[0]) && gap > seg.lineHeight * 0.16;
     let acc = 0;
     for (let i = 0; i < glyphs.length; i++) {
-      const rawStart = span.start + (acc / totalW) * advance; acc += weights[i];
-      const rawEnd = span.start + (acc / totalW) * advance;
+      const a = acc / totalW; acc += weights[i]; const b = acc / totalW;
+      const rawStart = seg.reversed ? span.end - b * advance : span.start + a * advance;
+      const rawEnd = seg.reversed ? span.end - a * advance : span.start + b * advance;
       cells.push({ char: glyphs[i], start: rawStart, end: rawEnd, rawStart, rawEnd, spaceBefore: i === 0 && space });
     }
-    prevChar = glyphs[glyphs.length - 1]; prevSpanEnd = Math.max(prevSpanEnd, span.end);
+    prevChar = glyphs[glyphs.length - 1];
+    prevSpanEdge = seg.reversed ? Math.min(prevSpanEdge, span.start) : Math.max(prevSpanEdge, span.end);
   }
   for (let i = 0; i < cells.length - 1; i++) {
     const cur = cells[i], next = cells[i + 1];
-    const bridged = Math.max(cur.start, Math.min(next.rawEnd, (cur.rawEnd + next.rawStart) / 2));
-    cur.end = bridged; next.start = bridged;
+    if (seg.reversed) {
+      const bridged = Math.min(cur.end, Math.max(next.rawStart, (cur.rawStart + next.rawEnd) / 2));
+      cur.start = bridged; next.end = bridged;
+    } else {
+      const bridged = Math.max(cur.start, Math.min(next.rawEnd, (cur.rawEnd + next.rawStart) / 2));
+      cur.end = bridged; next.start = bridged;
+    }
   }
-  if (cells.length) { cells[0].start = Math.min(cells[0].start, seg.start); cells[cells.length - 1].end = Math.max(cells[cells.length - 1].end, seg.end); }
+  if (cells.length) {
+    if (seg.reversed) {
+      cells[0].end = Math.max(cells[0].end, seg.end);
+      cells[cells.length - 1].start = Math.min(cells[cells.length - 1].start, seg.start);
+    } else {
+      cells[0].start = Math.min(cells[0].start, seg.start);
+      cells[cells.length - 1].end = Math.max(cells[cells.length - 1].end, seg.end);
+    }
+  }
   let text = "";
   for (let i = 0; i < cells.length; i++) { if (i > 0 && cells[i].spaceBefore) text += " "; text += cells[i].char; }
   return { chars: cells, text };
 }
 
-function buildOrientationZones(segments: LineSegment[], vertical: boolean, linesOut: PdfVisualLine[], columnsOut: PdfColumnBand[], zonesOut: PdfLayoutZone[]): void {
+function splitBlockByCrossGaps(segs: LineSegment[], candidates: readonly number[], crossReversed: boolean): LineSegment[][] {
+  if (segs.length < 2 || !candidates.length) return [segs];
+  const gapThreshold = 2.5 * median(segs.map(s => s.lineHeight));
+  const clusters: LineSegment[][] = [[segs[0]]];
+  let frontier = crossReversed ? segs[0].near : segs[0].far;
+  for (let i = 1; i < segs.length; i++) {
+    const seg = segs[i];
+    const gap = crossReversed ? frontier - seg.far : seg.near - frontier;
+    if (gap > gapThreshold) {
+      clusters.push([seg]);
+      frontier = crossReversed ? seg.near : seg.far;
+    } else {
+      clusters[clusters.length - 1].push(seg);
+      frontier = crossReversed ? Math.min(frontier, seg.near) : Math.max(frontier, seg.far);
+    }
+  }
+  if (clusters.length === 1) return clusters;
+  const merged: { segs: LineSegment[]; multi: boolean }[] = [];
+  for (const cluster of clusters) {
+    const multi = validBlockCuts(cluster, candidates).length > 0;
+    const prev = merged.at(-1);
+    if (prev && prev.multi && multi) prev.segs.push(...cluster);
+    else merged.push({ segs: [...cluster], multi });
+  }
+  return merged.map(entry => entry.segs);
+}
+
+function buildOrientationZones(
+  segments: LineSegment[],
+  vertical: boolean,
+  advanceReversed: boolean,
+  crossReversed: boolean,
+  linesOut: PdfVisualLine[],
+  columnsOut: PdfColumnBand[],
+  zonesOut: PdfLayoutZone[],
+): void {
   if (!segments.length) return;
-  segments.sort((a, b) => a.near - b.near || a.start - b.start);
+  const compareSeg = (a: LineSegment, b: LineSegment) =>
+    (crossReversed ? b.near - a.near : a.near - b.near) || (advanceReversed ? b.start - a.start : a.start - b.start);
+  segments.sort(compareSeg);
   const candidates = findCandidateGutters(segments), rawBlocks: { fullWidth: boolean; segs: LineSegment[] }[] = [];
   for (const seg of segments) {
     const fullWidth = candidates.some(cut => seg.start < cut && seg.end > cut), last = rawBlocks.at(-1);
     if (last && last.fullWidth === fullWidth) last.segs.push(seg); else rawBlocks.push({ fullWidth, segs: [seg] });
   }
   for (const block of rawBlocks) {
-    const cuts = block.fullWidth ? [] : validBlockCuts(block.segs, candidates), zoneId = zonesOut.length;
-    const buckets: LineSegment[][] = Array.from({ length: cuts.length + 1 }, () => []);
-    for (const seg of block.segs) { let col = 0; while (col < cuts.length && seg.start >= cuts[col]) col++; buckets[col].push(seg); }
-    const zoneCols: PdfColumnBand[] = [];
-    for (const bucket of buckets) {
-      if (!bucket.length) continue;
-      bucket.sort((a, b) => a.near - b.near || a.start - b.start);
-      const colId = columnsOut.length, lineIndices: number[] = [];
-      for (const seg of bucket) {
-        const { chars, text } = buildCells(seg);
-        if (!chars.length) continue;
-        const idx = linesOut.length; lineIndices.push(idx);
-        linesOut.push({ index: idx, zone: zoneId, column: colId, vertical, near: seg.near, far: seg.far, center: seg.center, lineHeight: seg.lineHeight, start: chars[0].start, end: chars[chars.length - 1].end, chars, text });
+    const subBlocks = block.fullWidth ? [block.segs] : splitBlockByCrossGaps(block.segs, candidates, crossReversed);
+    for (const subSegs of subBlocks) {
+      const cuts = block.fullWidth ? [] : validBlockCuts(subSegs, candidates), zoneId = zonesOut.length;
+      const buckets: LineSegment[][] = Array.from({ length: cuts.length + 1 }, () => []);
+      for (const seg of subSegs) { let col = 0; while (col < cuts.length && seg.start >= cuts[col]) col++; buckets[col].push(seg); }
+      if (advanceReversed && buckets.length > 1) buckets.reverse();
+      const zoneCols: PdfColumnBand[] = [];
+      for (const bucket of buckets) {
+        if (!bucket.length) continue;
+        bucket.sort(compareSeg);
+        const colId = columnsOut.length, lineIndices: number[] = [];
+        for (const seg of bucket) {
+          const { chars, text } = buildCells(seg);
+          if (!chars.length) continue;
+          const idx = linesOut.length; lineIndices.push(idx);
+          const lineStart = Math.min(chars[0].start, chars[chars.length - 1].start);
+          const lineEnd = Math.max(chars[0].end, chars[chars.length - 1].end);
+          linesOut.push({ index: idx, zone: zoneId, column: colId, vertical, reversed: seg.reversed, near: seg.near, far: seg.far, center: seg.center, lineHeight: seg.lineHeight, start: lineStart, end: lineEnd, chars, text });
+        }
+        if (!lineIndices.length) continue;
+        const band: PdfColumnBand = { id: colId, zone: zoneId, vertical, crossReversed, lineIndices, start: Math.min(...lineIndices.map(i => linesOut[i].start)), end: Math.max(...lineIndices.map(i => linesOut[i].end)), near: Math.min(...lineIndices.map(i => linesOut[i].near)), far: Math.max(...lineIndices.map(i => linesOut[i].far)) };
+        columnsOut.push(band); zoneCols.push(band);
       }
-      if (!lineIndices.length) continue;
-      const band: PdfColumnBand = { id: colId, zone: zoneId, vertical, lineIndices, start: Math.min(...lineIndices.map(i => linesOut[i].start)), end: Math.max(...lineIndices.map(i => linesOut[i].end)), near: Math.min(...lineIndices.map(i => linesOut[i].near)), far: Math.max(...lineIndices.map(i => linesOut[i].far)) };
-      columnsOut.push(band); zoneCols.push(band);
+      if (zoneCols.length) zonesOut.push({ id: zoneId, vertical, crossReversed, near: Math.min(...zoneCols.map(c => c.near)), far: Math.max(...zoneCols.map(c => c.far)), lineHeight: median(zoneCols.flatMap(c => c.lineIndices.map(i => linesOut[i].lineHeight))), columns: zoneCols });
     }
-    if (zoneCols.length) zonesOut.push({ id: zoneId, vertical, near: Math.min(...zoneCols.map(c => c.near)), far: Math.max(...zoneCols.map(c => c.far)), lineHeight: median(zoneCols.flatMap(c => c.lineIndices.map(i => linesOut[i].lineHeight))), columns: zoneCols });
   }
 }
 export function buildPdfPageTextModel(spans: readonly PdfTextSpan[], displayToPage?: readonly number[]): PdfPageTextModel {
   if (!spans.length) return { lines: [], columns: [], zones: [], empty: true };
   const rotated = Boolean(displayToPage && displayToPage.length === 6 && Math.abs(displayToPage[1]) > Math.abs(displayToPage[0]));
   const hSpans: ProjectedSpan[] = [], vSpans: ProjectedSpan[] = [];
-  for (const span of spans) { const p = projectSpan(span, rotated); if (p) (p.vertical ? vSpans : hSpans).push(p); }
+  for (const span of spans) { const p = projectSpan(span, rotated, displayToPage); if (p) (p.vertical ? vSpans : hSpans).push(p); }
   const lines: PdfVisualLine[] = [], columns: PdfColumnBand[] = [], zones: PdfLayoutZone[] = [];
-  buildOrientationZones(buildRowSegments(hSpans, false), false, lines, columns, zones);
-  buildOrientationZones(buildRowSegments(vSpans, true), true, lines, columns, zones);
+  buildOrientationZones(buildRowSegments(hSpans, false), false, isAdvanceReversed(false, rotated, displayToPage), isCrossReversed(false, rotated, displayToPage), lines, columns, zones);
+  buildOrientationZones(buildRowSegments(vSpans, true), true, isAdvanceReversed(true, rotated, displayToPage), isCrossReversed(true, rotated, displayToPage), lines, columns, zones);
   return { lines, columns, zones, empty: lines.length === 0 };
 }
 export const comparePdfCursor = (a: PdfTextCursor, b: PdfTextCursor): number => a.line - b.line || a.offset - b.offset;
 export const samePdfCursor = (a: PdfTextCursor | null | undefined, b: PdfTextCursor | null | undefined): boolean => Boolean(a && b && a.line === b.line && a.offset === b.offset);
 
 function hitTestLineAdvance(line: PdfVisualLine, adv: number): PdfTextCursor {
+  if (line.reversed) {
+    if (adv >= line.end) return { line: line.index, offset: 0 };
+    if (adv <= line.start) return { line: line.index, offset: line.chars.length };
+    let lo = 0, hi = line.chars.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (adv > (line.chars[mid].start + line.chars[mid].end) / 2) hi = mid; else lo = mid + 1; }
+    return { line: line.index, offset: lo };
+  }
   if (adv <= line.start) return { line: line.index, offset: 0 };
   if (adv >= line.end) return { line: line.index, offset: line.chars.length };
   let lo = 0, hi = line.chars.length;
@@ -242,8 +322,22 @@ function hitTestLineAdvance(line: PdfVisualLine, adv: number): PdfTextCursor {
   return { line: line.index, offset: lo };
 }
 
-function locateBand<T extends { readonly near: number; readonly far: number; readonly lineHeight: number }>(items: readonly T[], cross: number) {
+function locateBand<T extends { readonly near: number; readonly far: number; readonly lineHeight: number }>(items: readonly T[], cross: number, descending: boolean) {
   const first = items[0], last = items[items.length - 1];
+  if (descending) {
+    if (cross > first.far) return { kind: "before" as const };
+    if (cross < last.near) return { kind: "after" as const };
+    for (let i = 0; i < items.length; i++) {
+      const cur = items[i];
+      if (cross >= cur.near) return { kind: "item" as const, index: i };
+      if (i < items.length - 1 && cross > items[i + 1].far) {
+        const next = items[i + 1];
+        if (cur.near - next.far > Math.min(cur.lineHeight, next.lineHeight) * 0.5) return { kind: "gap" as const, afterIndex: i };
+        return { kind: "item" as const, index: cross >= (cur.near + next.far) / 2 ? i : i + 1 };
+      }
+    }
+    return { kind: "item" as const, index: items.length - 1 };
+  }
   if (cross < first.near) return { kind: "before" as const };
   if (cross > last.far) return { kind: "after" as const };
   for (let i = 0; i < items.length; i++) {
@@ -260,7 +354,7 @@ function locateBand<T extends { readonly near: number; readonly far: number; rea
 
 function hitTestColumn(model: PdfPageTextModel, column: PdfColumnBand, point: CodablePoint): PdfTextCursor {
   const cross = column.vertical ? point.x : point.y, adv = column.vertical ? point.y : point.x;
-  const colLines = column.lineIndices.map(i => model.lines[i]), hit = locateBand(colLines, cross);
+  const colLines = column.lineIndices.map(i => model.lines[i]), hit = locateBand(colLines, cross, column.crossReversed);
   if (hit.kind === "before") return { line: colLines[0].index, offset: 0 };
   if (hit.kind === "after") { const last = colLines[colLines.length - 1]; return { line: last.index, offset: last.chars.length }; }
   if (hit.kind === "gap") { const prev = colLines[hit.afterIndex]; return { line: prev.index, offset: prev.chars.length }; }
@@ -273,7 +367,7 @@ function hitTestZoneList(model: PdfPageTextModel, zones: readonly PdfLayoutZone[
     const lc = z.columns[z.columns.length - 1], ll = model.lines[lc.lineIndices[lc.lineIndices.length - 1]];
     return { line: ll.index, offset: ll.chars.length };
   };
-  const hit = locateBand(zones, cross);
+  const hit = locateBand(zones, cross, zones[0].crossReversed);
   if (hit.kind === "before") return { line: zones[0].columns[0].lineIndices[0], offset: 0 };
   if (hit.kind === "after") return endOf(zones[zones.length - 1]);
   if (hit.kind === "gap") return endOf(zones[hit.afterIndex]);
@@ -313,7 +407,8 @@ export function computePdfTextSelection(model: PdfPageTextModel, anchor: PdfText
     let piece = "";
     for (let k = from; k < to; k++) { if (k > from && line.chars[k].spaceBefore) piece += " "; piece += line.chars[k].char; }
     lineTexts.push(piece);
-    const rs = line.chars[from].start, re = line.chars[to - 1].end;
+    const rs = Math.min(line.chars[from].start, line.chars[to - 1].start);
+    const re = Math.max(line.chars[from].end, line.chars[to - 1].end);
     if (re > rs && line.far > line.near) {
       rects.push(line.vertical
         ? { x: line.near, y: rs, width: line.far - line.near, height: re - rs, isNormalized: true }
@@ -324,10 +419,18 @@ export function computePdfTextSelection(model: PdfPageTextModel, anchor: PdfText
   return text && rects.length ? { text, rects, start, end } : null;
 }
 
+function isPointNearLine(line: PdfVisualLine, point: CodablePoint): boolean {
+  const cross = line.vertical ? point.x : point.y, adv = line.vertical ? point.y : point.x;
+  const tol = line.lineHeight * 1.5;
+  const crossDist = cross < line.near ? line.near - cross : cross > line.far ? cross - line.far : 0;
+  const advDist = adv < line.start ? line.start - adv : adv > line.end ? adv - line.end : 0;
+  return crossDist <= tol && advDist <= tol;
+}
+
 let cachedWordSegmenter: Intl.Segmenter | null | undefined;
 export function selectPdfWordAt(model: PdfPageTextModel, point: CodablePoint): PdfTextSelectionResult | null {
   const cursor = hitTestPdfText(model, point), line = cursor ? model.lines[cursor.line] : undefined;
-  if (!cursor || !line || !line.chars.length) return null;
+  if (!cursor || !line || !line.chars.length || !isPointNearLine(line, point)) return null;
   const adv = line.vertical ? point.y : point.x;
   let charIdx = Math.min(line.chars.length - 1, cursor.offset);
   for (let i = 0; i < line.chars.length; i++) if (adv >= line.chars[i].start && adv <= line.chars[i].end) { charIdx = i; break; }
@@ -360,7 +463,9 @@ export function selectPdfWordAt(model: PdfPageTextModel, point: CodablePoint): P
 
 export function selectPdfLineAt(model: PdfPageTextModel, point: CodablePoint): PdfTextSelectionResult | null {
   const cursor = hitTestPdfText(model, point), line = cursor ? model.lines[cursor.line] : undefined;
-  return line && line.chars.length ? computePdfTextSelection(model, { line: line.index, offset: 0 }, { line: line.index, offset: line.chars.length }) : null;
+  return line && line.chars.length && isPointNearLine(line, point)
+    ? computePdfTextSelection(model, { line: line.index, offset: 0 }, { line: line.index, offset: line.chars.length })
+    : null;
 }
 export function nextPdfClickCount(prev: PdfTapRecord | null, time: number, x: number, y: number, detail: number): PdfTapRecord {
   const repeated = Boolean(prev && time - prev.time <= 420 && Math.hypot(x - prev.x, y - prev.y) <= 8);
@@ -382,8 +487,12 @@ export function movePdfTextGesture(model: PdfPageTextModel, state: PdfTextGestur
   if (!focus || samePdfCursor(focus, state.focus)) return undefined;
   state.focus = focus;
   const ext = state.base && (state.mode === "word" || state.mode === "line") ? (state.mode === "word" ? selectPdfWordAt(model, point) : selectPdfLineAt(model, point)) : null;
-  const sel = ext && state.base
-    ? computePdfTextSelection(model, comparePdfCursor(state.base.start, ext.start) <= 0 ? state.base.start : ext.start, comparePdfCursor(state.base.end, ext.end) >= 0 ? state.base.end : ext.end)
+  const sel = state.base
+    ? ext
+      ? computePdfTextSelection(model, comparePdfCursor(state.base.start, ext.start) <= 0 ? state.base.start : ext.start, comparePdfCursor(state.base.end, ext.end) >= 0 ? state.base.end : ext.end)
+      : comparePdfCursor(focus, state.base.start) < 0
+        ? computePdfTextSelection(model, focus, state.base.end)
+        : computePdfTextSelection(model, state.base.start, focus)
     : computePdfTextSelection(model, state.anchor, focus);
   state.selection = sel;
   return sel;

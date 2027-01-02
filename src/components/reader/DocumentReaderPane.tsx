@@ -66,7 +66,7 @@ import { clampReaderZoom, readerPhysicalZoom, READER_ZOOM_LIMITS, useReaderZoom 
 import { ReaderPDFFoldControls } from "./ReaderPDFFoldControls";
 import { ReaderPDFFoldEditor } from "./ReaderPDFFoldEditor";
 import { ReaderPDFFoldEdges, type ReaderFoldEdgeEdit } from "./ReaderPDFFoldEdges";
-import { clearReaderTextSelection, useReaderSelection, type ReaderSelectionToken } from "./readerSelection";
+import { clearReaderTextSelection, setActiveReaderTextSelection, useReaderSelection, type ReaderSelectionToken } from "./readerSelection";
 import { ReaderArticle } from "./ReaderArticle";
 import { ReaderFindBar, seedReaderFindQuery } from "./ReaderFindBar";
 import { NumberSettingInput } from "./NumberSettingInput";
@@ -217,7 +217,11 @@ function ReaderSession(props:Props & { handleRef?: ForwardedRef<DocumentReaderPa
   const [excerptPending,setExcerptPending]=useState(false),[pageMargin,setPageMargin]=useState<ExcerptPageMargin>("none");
   const textMargin=pageMargin!=="none";
   const selectedExcerpt=pick??draft,selectionRef=useRef(selectedExcerpt);
-  useLayoutEffect(()=>{selectionRef.current=selectedExcerpt;},[selectedExcerpt]);
+  useLayoutEffect(()=>{
+    selectionRef.current=selectedExcerpt;
+    setActiveReaderTextSelection(selectedExcerpt?.kind==="text"&&selectedExcerpt.text.trim()?{documentId:doc.id,pageIndex:excerptPage(selectedExcerpt),text:selectedExcerpt.text}:null,selectionRef);
+  },[doc.id,selectedExcerpt]);
+  useEffect(()=>()=>setActiveReaderTextSelection(null,selectionRef),[]);
   const [busy,setBusy]=useState(false),busyRef=useRef(false),alive=useRef(true);
   const [mediaDuration,setMediaDuration]=useState(0);
   const root=useRef<HTMLElement>(null),port=useRef<HTMLDivElement>(null),media=useRef<HTMLMediaElement>(null);
@@ -226,7 +230,7 @@ function ReaderSession(props:Props & { handleRef?: ForwardedRef<DocumentReaderPa
   const anchor=useRef<string|undefined>(undefined);
   const mode=displayForFormat(doc.format,settings["reader.display-mode"]??settings["reader.display_mode"]);
   const theme=useAexusStore(s=>s.theme),db=useAexusStore(s=>s.dbPath);
-  const contents=useReaderToc(doc,reload,doc.format==="markdown"||doc.format!=="media"&&(organizer?.tab==="toc"||nav&&navTab===0||menu==="jump"||!props.immersive&&(settings["reader.shows-progress"]??settings["reader.shows_progress"])!=="false"));
+  const contents=useReaderToc(doc,reload,doc.format==="markdown"||(doc.format!=="media"&&(organizer?.tab==="toc"||nav&&navTab===0||menu==="jump"||!props.immersive&&(settings["reader.shows-progress"]??settings["reader.shows_progress"])!=="false")));
   const continuousSpread=doc.format==="pdf" && mode==="continuous" && (settings["reader.two-page-continuous"]??settings["reader.two_page_continuous"])==="true";
   const count=doc.format==="epub"&&epub?epub.chapters.length:doc.format==="markdown"||doc.format==="image"||doc.format==="media"?1:doc.virtualPDF?.pages.length??doc.pageCount;
   const textSize=Math.max(10,Math.min(40,Number(settings["reader.epub-font-size"]??settings["reader.epub_font_size"])||16));
@@ -1472,7 +1476,9 @@ function ReaderSession(props:Props & { handleRef?: ForwardedRef<DocumentReaderPa
     const mod=hasPrimaryModifier(event,useAexusStore.getState().platform);
     if(!mod)return;
     const key=event.key.toLowerCase(),selected=selectionRef.current;
-    if(!event.shiftKey&&key==="e"&&selected){
+    if(!event.shiftKey&&key==="c"&&selected&&!("id" in selected)&&selected.kind==="text"&&selected.text.trim()&&!hasInputFocus(document.activeElement)&&!window.getSelection()?.toString()){
+      event.preventDefault();event.stopPropagation();void navigator.clipboard?.writeText(selected.text).catch(report);
+    }else if(!event.shiftKey&&key==="e"&&selected){
       event.preventDefault();event.stopPropagation();
       addSelectedExcerpt(true);
     }else if(event.shiftKey&&key==="o"&&["pdf","image"].includes(doc.format)){
