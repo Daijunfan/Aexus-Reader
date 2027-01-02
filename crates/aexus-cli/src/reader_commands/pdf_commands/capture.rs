@@ -183,12 +183,17 @@ pub(crate) fn excerpt(db: &AexusDatabase, out: &Output, action: ExcerptCmd, offl
                 },
             )?;
             let img = path.keep()?;
+            let display_img = if crate::ai_guard::should_redact_paths() {
+                aexus_core::ai_policy::REDACTED_PATH_MARKER.to_owned()
+            } else {
+                img.display().to_string()
+            };
             output(
                 out,
                 json!({"excerpt":e,"excerptID":e.id,"nodeID":e.linked_node_id,"documentID":e.document_id,"studySetID":e.study_set_id,
                 "pageIndex":page,"imagePath":img}),
                 vec![e.id.clone()],
-                format!("{} · P. {} · {}", e.id, page + 1, img.display()),
+                format!("{} · P. {} · {}", e.id, page + 1, display_img),
             )
         }
         ExcerptCmd::Ocr(a) => excerpt_ocr(db, out, a, false, offline),
@@ -334,6 +339,11 @@ fn excerpt_ocr(db: &AexusDatabase, out: &Output, a: OcrArgs, require_rect: bool,
         None
     };
     let path = path.keep()?;
+    let display_path = if crate::ai_guard::should_redact_paths() {
+        aexus_core::ai_policy::REDACTED_PATH_MARKER.to_owned()
+    } else {
+        path.display().to_string()
+    };
     let quiet = saved
         .as_ref()
         .map(|c| c.id.clone())
@@ -343,6 +353,6 @@ fn excerpt_ocr(db: &AexusDatabase, out: &Output, a: OcrArgs, require_rect: bool,
         json!({"documentID":reader.doc.id,"pageIndex":page,"rect":raw,"recognizedText":recognized.text,"engine":recognized.engine,
         "imagePath":path,"excerptID":saved.as_ref().map(|s|&s.id),"nodeID":saved.as_ref().and_then(|s|s.linked_node_id.as_ref())}),
         vec![quiet],
-        format!("{}\n{}", recognized.text, path.display()),
+        format!("{}\n{}", recognized.text, display_path),
     )
 }

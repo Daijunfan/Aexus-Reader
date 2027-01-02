@@ -240,6 +240,9 @@ fn update_block(
     }
     if block.kind == CommentBlockKind::Image {
         if let Some(path) = input.image {
+            ai_guard::deny_if_restricted(
+                "doc note --image filesystem import is blocked under restricted AI policy",
+            )?;
             let asset = stage_image(&path, db)?;
             block.image_path = Some(asset.path().to_string_lossy().into_owned());
             *new_image = Some(asset);
@@ -329,6 +332,7 @@ pub(super) fn run(
                 "excerpt",
             )?;
             let ex = &excerpts[i];
+            ai_guard::check_page(&doc.id, ex.page_index)?;
             if let Some(note) = rows
                 .iter()
                 .find(|n| n.source_excerpt_id.as_ref() == Some(&ex.id))

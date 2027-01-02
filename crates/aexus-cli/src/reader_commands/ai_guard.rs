@@ -102,15 +102,53 @@ pub(super) fn active_policy() -> Option<&'static AiPermissionPolicy> {
 }
 
 pub(super) fn should_redact_paths() -> bool {
-    active_policy().is_some_and(|p| !p.is_full() || p.is_page_restricted())
+    active_policy().is_some_and(|p| !p.is_full())
 }
 
 pub(super) fn is_page_restricted() -> bool {
     active_policy().is_some_and(AiPermissionPolicy::is_page_restricted)
 }
 
+pub(super) fn deny_if_restricted(reason: &str) -> Result<()> {
+    if should_redact_paths() {
+        return Err(PolicyDenied(reason.to_owned()).into());
+    }
+    Ok(())
+}
+
 pub(super) fn allows_page(document_id: Option<&str>, page_index: i32) -> bool {
     active_policy().is_none_or(|p| p.allows_page(document_id, page_index))
+}
+
+pub(super) fn allows_optional_page(document_id: Option<&str>, page_index: Option<i32>) -> bool {
+    let Some(policy) = active_policy() else {
+        return true;
+    };
+    if !policy.is_page_restricted() {
+        return true;
+    }
+    match page_index {
+        Some(page) => policy.allows_page(document_id, page),
+        None => {
+            if let Some(doc_id) = document_id {
+                if let Some(scoped) = policy
+                    .page_scope
+                    .document_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if policy.page_scope.mode
+                        == aexus_core::ai_policy::AiPageScopeMode::AllowOnly
+                        && !doc_id.eq_ignore_ascii_case(scoped)
+                    {
+                        return false;
+                    }
+                }
+            }
+            policy.page_scope.mode != aexus_core::ai_policy::AiPageScopeMode::AllowOnly
+        }
+    }
 }
 
 pub(super) fn check_page(document_id: &str, page_index: i32) -> Result<()> {
@@ -118,6 +156,59 @@ pub(super) fn check_page(document_id: &str, page_index: i32) -> Result<()> {
         check_page_with_policy(policy, document_id, page_index)?;
     }
     Ok(())
+}
+
+pub(super) fn check_optional_page(document_id: Option<&str>, page_index: Option<i32>) -> Result<()> {
+    if !allows_optional_page(document_id, page_index) {
+        let page_desc = page_index
+            .map(|p| format!("page {}", p + 1))
+            .unwrap_or_else(|| "unscoped page".into());
+        return Err(PolicyDenied(format!(
+            "{page_desc} is outside the allowed AI page scope"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_toc_tree(document_id: &str, items: &[TocItem]) -> Result<()> {
+    for item in items {
+        check_page(document_id, item.page_index)?;
+        check_toc_tree(document_id, &item.children)?;
+    }
+    Ok(())
+}
+
+pub(super) fn sanitize_document(doc: &mut aexus_core::models::AexusDocument) {
+    if let Some(policy) = active_policy() {
+        policy.sanitize_document(doc);
+    }
+}
+
+pub(super) fn topic_allowed(
+    topic: &aexus_mind::Topic,
+    caps: Option<&super::excerpt_merge::Captures>,
+) -> bool {
+    if !is_page_restricted() {
+        return true;
+    }
+    if let Some(page) = topic.page_index() {
+        if !allows_page(topic.document_id(), page) {
+            return false;
+        }
+    } else if topic.document_id().is_some() && !allows_optional_page(topic.document_id(), None) {
+        return false;
+    }
+    if let Some(caps) = caps {
+        for sid in super::excerpt_merge::source_ids(topic) {
+            if let Some((ex, _)) = caps.get(&sid) {
+                if !allows_page(Some(&ex.document_id), ex.page_index) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 pub(super) fn check_page_with_policy(
@@ -142,26 +233,7 @@ pub(super) fn filter_toc_items(document_id: &str, items: Vec<TocItem>) -> Vec<To
     if !policy.is_page_restricted() {
         return items;
     }
-    filter_toc_items_with_policy(policy, document_id, items)
-}
-
-pub(super) fn filter_toc_items_with_policy(
-    policy: &AiPermissionPolicy,
-    document_id: &str,
-    items: Vec<TocItem>,
-) -> Vec<TocItem> {
-    let mut out = Vec::new();
-    for mut item in items {
-        let filtered_children =
-            filter_toc_items_with_policy(policy, document_id, std::mem::take(&mut item.children));
-        if policy.allows_page(Some(document_id), item.page_index) {
-            item.children = filtered_children;
-            out.push(item);
-        } else {
-            out.extend(filtered_children);
-        }
-    }
-    out
+    aexus_core::ai_policy::filter_toc_items_by_policy(policy, document_id, items)
 }
 
 pub(super) fn check_command(command: &Commands) -> Result<()> {
@@ -497,7 +569,8 @@ mod tests {
                 },
             ],
         }];
-        let filtered = filter_toc_items_with_policy(&policy, "doc-1", items);
+        let filtered =
+            aexus_core::ai_policy::filter_toc_items_by_policy(&policy, "doc-1", items);
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].id, "allowed");
     }

@@ -218,6 +218,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
         DocAction::Bookmarks { id } => {
             let doc = document(db, &id, false)?;
             let mut pages = doc.bookmarks.clone();
+            pages.retain(|&p| super::ai_guard::allows_page(Some(&doc.id), p));
             pages.sort_unstable();
             let items: Vec<_> = pages
                 .iter()
@@ -235,6 +236,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
             let doc = document(db, &id, false)?;
             let page = page.unwrap_or(doc.current_page);
             check_page(&doc, page)?;
+            super::ai_guard::check_page(&doc.id, page)?;
             let mut pages = doc.bookmarks.clone();
             if remove {
                 pages.retain(|p| *p != page);
@@ -309,13 +311,17 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
         }
         DocAction::Import(a) => document_import::run(db, output, a)?,
         DocAction::List(args) => {
-            let docs = collections::documents(db, &args)?;
+            let mut docs = collections::documents(db, &args)?;
+            for doc in &mut docs {
+                super::ai_guard::sanitize_document(doc);
+            }
             output.emit_rows(&docs, |d| {
                 format!("{}  [{}]  {}", d.id, d.format.as_str(), d.title)
             })?;
         }
         DocAction::Info { id } => {
-            let doc = document(db, &id, true)?;
+            let mut doc = document(db, &id, true)?;
+            super::ai_guard::sanitize_document(&mut doc);
             output.emit(&doc, || {
                 format!("{} ({}) · {} pages", doc.title, doc.id, doc.page_count)
             })?;

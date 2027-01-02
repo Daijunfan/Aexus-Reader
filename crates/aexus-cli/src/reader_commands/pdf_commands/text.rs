@@ -94,6 +94,9 @@ pub(super) fn text_pages(
                 && selection_args.target.document.is_none()
                 && spec == "0" =>
         {
+            crate::ai_guard::deny_if_restricted(
+                "direct filesystem OCR is blocked under restricted AI policy",
+            )?;
             let res = recognize(Path::new(id), &selection_args.languages)?;
             return output(out, json!(res), vec![res.text.clone()], res.text);
         }

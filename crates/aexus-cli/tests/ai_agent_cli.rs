@@ -326,3 +326,152 @@ fn ai_policy_deterministically_blocks_pages_capabilities_fts_leaks_and_redacts_p
     assert_eq!(tampered.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&tampered.stderr).contains("POLICY_DENIED"));
 }
+
+#[test]
+fn audit_remediation_closes_file_exfil_ocr_fallback_and_page_scope_bypasses() {
+    let fx = setup_fixture();
+
+    // Seed bookmarks, nested TOC (with blocked child on page 5), mindmap nodes (allowed + blocked), and a local secret file
+    let secret_file = fx._dir.path().join("host_secret.txt");
+    std::fs::write(&secret_file, "TOP_SECRET_HOST_CONTENT").unwrap();
+    let secret_img = fx._dir.path().join("host_secret.png");
+    std::fs::write(&secret_img, b"fake").unwrap();
+
+    let toc_payload = r#"[
+        {"title":"Allowed Chapter","page":1,"children":[
+            {"title":"Blocked Subchapter","page":5,"children":[]}
+        ]}
+    ]"#;
+    let toc_set = run_cli(
+        &fx.db_path,
+        &["doc", "toc-replace", &fx.doc_id, "--one-based", "--items", toc_payload, "--json"],
+        &[],
+        None,
+    );
+    assert!(toc_set.status.success());
+
+    let bm_ok = run_cli(&fx.db_path, &["doc", "bookmark", &fx.doc_id, "--page", "0"], &[], None);
+    let bm_blk = run_cli(&fx.db_path, &["doc", "bookmark", &fx.doc_id, "--page", "4"], &[], None);
+    assert!(bm_ok.status.success() && bm_blk.status.success());
+
+    let mm_tree = serde_json::json!([
+        {"title": "Allowed Node", "documentId": fx.doc_id, "pageIndex": 0},
+        {"title": "Blocked Node P5", "documentId": fx.doc_id, "pageIndex": 4}
+    ])
+    .to_string();
+    let mm_import = run_cli(
+        &fx.db_path,
+        &["mindmap", "import-tree", "--studyset", &fx.study_id, "--items", &mm_tree, "--json"],
+        &[],
+        None,
+    );
+    assert!(mm_import.status.success());
+    let mm_val: Value = serde_json::from_slice(&mm_import.stdout).unwrap();
+    let blocked_node_id = mm_val["rootNodeIDs"][1].as_str().unwrap().to_owned();
+
+    // Scoped policy allowing pages 1-2 with all capabilities enabled (so capability checks pass and file/page guards must catch!)
+    let scoped_all_caps = AiPermissionPolicy {
+        preset: AiPermissionPreset::Scoped,
+        page_scope: AiPageScope {
+            mode: AiPageScopeMode::AllowOnly,
+            ranges: "1-2".into(),
+            document_id: Some(fx.doc_id.clone()),
+        },
+        capabilities: AiCapabilities::all(),
+    };
+    let policy_json = serde_json::to_string(&scoped_all_caps).unwrap();
+    let envs = [("AEXUS_AI_POLICY", policy_json.as_str())];
+
+    // TB-P0-2: doc ocr <arbitrary_local_file> must return exit code 3 POLICY_DENIED
+    let ocr_local = run_cli(
+        &fx.db_path,
+        &["doc", "ocr", secret_img.to_str().unwrap(), "--json"],
+        &envs,
+        None,
+    );
+    assert_eq!(ocr_local.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&ocr_local.stderr).contains("POLICY_DENIED"));
+
+    // TB-P0-3: mindmap node-create --file <arbitrary_host_file> must return exit code 3 POLICY_DENIED
+    let file_exfil = run_cli(
+        &fx.db_path,
+        &[
+            "mindmap",
+            "node-create",
+            "--studyset",
+            &fx.study_id,
+            "--title",
+            "Leak",
+            "--file",
+            secret_file.to_str().unwrap(),
+            "--json",
+        ],
+        &envs,
+        None,
+    );
+    assert_eq!(file_exfil.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&file_exfil.stderr).contains("POLICY_DENIED"));
+
+    // TB-P0-3: doc render-page --out <arbitrary_path> must return exit code 3 POLICY_DENIED
+    let out_write = fx._dir.path().join("leak.png");
+    let render_out = run_cli(
+        &fx.db_path,
+        &[
+            "doc",
+            "render-page",
+            &fx.doc_id,
+            "-p",
+            "0",
+            "--out",
+            out_write.to_str().unwrap(),
+            "--json",
+        ],
+        &envs,
+        None,
+    );
+    assert_eq!(render_out.status.code(), Some(3));
+
+    // TB-P0-4: mindmap tree & list omit blocked page node; mindmap get rejects blocked node with exit code 3
+    let tree_out = run_cli(
+        &fx.db_path,
+        &["mindmap", "tree", "--studyset", &fx.study_id, "--json"],
+        &envs,
+        None,
+    );
+    assert!(tree_out.status.success());
+    let tree_str = String::from_utf8_lossy(&tree_out.stdout);
+    assert!(tree_str.contains("Allowed Node"));
+    assert!(!tree_str.contains("Blocked Node P5"));
+
+    let get_blocked = run_cli(
+        &fx.db_path,
+        &["mindmap", "get", &blocked_node_id, "--studyset", &fx.study_id, "--json"],
+        &envs,
+        None,
+    );
+    assert_eq!(get_blocked.status.code(), Some(3));
+
+    // TB-P0-4: doc bookmarks & doc info filter out blocked page 5 bookmark; doc bookmark on page 5 rejected
+    let bms_out = run_cli(&fx.db_path, &["doc", "bookmarks", &fx.doc_id, "--json"], &envs, None);
+    assert!(bms_out.status.success());
+    let bms: Value = serde_json::from_slice(&bms_out.stdout).unwrap();
+    assert_eq!(bms.as_array().unwrap().len(), 1);
+    assert_eq!(bms[0]["pageIndex"], 0);
+
+    let bm_denied = run_cli(
+        &fx.db_path,
+        &["doc", "bookmark", &fx.doc_id, "--page", "4", "--json"],
+        &envs,
+        None,
+    );
+    assert_eq!(bm_denied.status.code(), Some(3));
+
+    // TB-P0-4: doc toc --import-to-mindmap rejects nested blocked child with exit code 3
+    let toc_import_denied = run_cli(
+        &fx.db_path,
+        &["doc", "toc", &fx.doc_id, "--import-to-mindmap", "--studyset", &fx.study_id, "--json"],
+        &envs,
+        None,
+    );
+    assert_eq!(toc_import_denied.status.code(), Some(3));
+}

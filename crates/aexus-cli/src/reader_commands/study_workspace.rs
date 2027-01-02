@@ -219,7 +219,8 @@ fn state(db: &AexusDatabase, out: &Output, requested: Option<String>, offline: b
         });
     let mut docs = Vec::new();
     for id in ids {
-        if let Some(doc) = db.get_document(&id)?.filter(|d| !d.is_trashed) {
+        if let Some(mut doc) = db.get_document(&id)?.filter(|d| !d.is_trashed) {
+            ai_guard::sanitize_document(&mut doc);
             docs.push(doc);
         }
     }

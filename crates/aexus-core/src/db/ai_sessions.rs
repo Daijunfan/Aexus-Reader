@@ -80,6 +80,14 @@ pub struct CreateAiSessionInput {
     pub permission: Option<AiPermissionPolicy>,
 }
 
+fn deserialize_some_option<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateAiSessionPatch {
@@ -87,11 +95,11 @@ pub struct UpdateAiSessionPatch {
     pub title: Option<String>,
     #[serde(default)]
     pub scope_kind: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_some_option")]
     pub scope_id: Option<Option<String>>,
     #[serde(default)]
     pub engine_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_some_option")]
     pub model: Option<Option<String>>,
     #[serde(default)]
     pub permission: Option<AiPermissionPolicy>,
@@ -111,7 +119,13 @@ fn validate_scope_kind(kind: &str) -> Result<&str> {
 fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiSession> {
     let permission_raw: String = row.get(7)?;
     let permission: AiPermissionPolicy =
-        serde_json::from_str(&permission_raw).unwrap_or_else(|_| AiPermissionPolicy::full());
+        serde_json::from_str(&permission_raw).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(
+                7,
+                rusqlite::types::Type::Text,
+                Box::new(err),
+            )
+        })?;
     Ok(AiSession {
         id: row.get(0)?,
         title: row.get(1)?,
@@ -314,7 +328,10 @@ impl AexusDatabase {
                 permission
                     .validate()
                     .map_err(|msg| anyhow!("invalid permission policy: {msg}"))?;
-                session.permission = permission;
+                if session.permission != permission {
+                    session.permission = permission;
+                    session.native_session_id = None;
+                }
             }
             session.updated_at = now_iso8601_utc();
             let perm_json = serde_json::to_string(&session.permission)?;
@@ -559,6 +576,62 @@ mod tests {
         assert!(db.delete_ai_session(&session.id)?);
         assert!(db.get_ai_session(&session.id)?.is_none());
         assert!(db.list_ai_messages(&session.id)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn patch_explicit_null_clears_model_and_permission_change_clears_native_session_id() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let session = db.create_ai_session(
+            CreateAiSessionInput {
+                title: Some("Model Reset".into()),
+                scope_kind: Some("document".into()),
+                scope_id: Some("doc-1".into()),
+                engine_id: Some("claude".into()),
+                model: Some("opus".into()),
+                permission: None,
+            },
+            "claude",
+        )?;
+        db.set_ai_session_native_id(&session.id, Some("native-thread-1"))?;
+
+        let patch_clear: UpdateAiSessionPatch =
+            serde_json::from_str(r#"{"model": null, "scopeId": null}"#)?;
+        assert_eq!(patch_clear.model, Some(None));
+        assert_eq!(patch_clear.scope_id, Some(None));
+        let cleared = db.update_ai_session(&session.id, patch_clear)?;
+        assert!(cleared.model.is_none());
+        assert!(cleared.scope_id.is_none());
+        assert_eq!(cleared.native_session_id.as_deref(), Some("native-thread-1"));
+
+        let patch_omitted: UpdateAiSessionPatch = serde_json::from_str(r#"{"title":"Renamed"}"#)?;
+        assert_eq!(patch_omitted.model, None);
+        let renamed = db.update_ai_session(&session.id, patch_omitted)?;
+        assert_eq!(renamed.title, "Renamed");
+
+        let perm_updated = db.update_ai_session(
+            &session.id,
+            UpdateAiSessionPatch {
+                permission: Some(AiPermissionPolicy::read_only()),
+                ..Default::default()
+            },
+        )?;
+        assert!(
+            perm_updated.native_session_id.is_none(),
+            "changing permission must clear native_session_id"
+        );
+
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE ai_sessions SET permission_json = '{corrupt' WHERE id = ?1",
+                [&session.id],
+            )?;
+            Ok(())
+        })?;
+        assert!(
+            db.get_ai_session(&session.id).is_err(),
+            "corrupt permission_json must fail closed, never escalate to Full"
+        );
         Ok(())
     }
 }

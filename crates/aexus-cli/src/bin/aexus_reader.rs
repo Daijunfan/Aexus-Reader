@@ -155,6 +155,12 @@ fn main() {
     {
         std::process::exit(ai_broker_client::run_broker_exec(&args[2..]));
     }
+    if std::env::var_os("AEXUS_AI_BROKER_ADDR").is_some()
+        && std::env::var_os("AEXUS_AI_BROKER_TOKEN").is_some()
+        && std::env::var_os("AEXUS_AI_POLICY_FILE").is_none()
+    {
+        std::process::exit(ai_broker_client::run_broker_exec(&args[1..]));
+    }
     // Swift accepts the lowercase short version flag as well as clap’s default.
     for arg in args.iter_mut().skip(1) {
         if arg == "--" {

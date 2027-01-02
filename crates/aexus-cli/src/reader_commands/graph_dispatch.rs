@@ -102,6 +102,16 @@ pub(super) fn outline(
             let topic = wb.sheets[i]
                 .find(&id)
                 .ok_or_else(|| anyhow!("topic disappeared"))?;
+            if ai_guard::is_page_restricted() {
+                let caps = db.with_conn(|c| excerpt_merge::all_captures(c, &study.id))?;
+                if !ai_guard::topic_allowed(topic, Some(&caps)) {
+                    return Err(ai_guard::PolicyDenied(format!(
+                        "topic '{}' references a page outside the allowed AI page scope",
+                        topic.id
+                    ))
+                    .into());
+                }
+            }
             return output.emit(topic, || format!("{}  {}", topic.id, topic.title));
         }
         OutlineAction::Rename { id, title } => {
@@ -109,6 +119,13 @@ pub(super) fn outline(
             let topic = wb.sheets[i]
                 .find_mut(&id)
                 .ok_or_else(|| anyhow!("topic disappeared"))?;
+            if ai_guard::is_page_restricted() && !ai_guard::topic_allowed(topic, None) {
+                return Err(ai_guard::PolicyDenied(format!(
+                    "topic '{}' references a page outside the allowed AI page scope",
+                    topic.id
+                ))
+                .into());
+            }
             topic.title = nonempty(&title, "title")?.into();
             json!({"id":id,"title":topic.title})
         }

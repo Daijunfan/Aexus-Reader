@@ -336,7 +336,7 @@ pub struct AiAgentManager {
 impl AiAgentManager {
     pub async fn list_engines(
         &self,
-        db: &AexusDatabase,
+        db: Arc<AexusDatabase>,
         refresh: bool,
     ) -> Result<Vec<AiEngineInfo>> {
         if !refresh {
@@ -346,7 +346,7 @@ impl AiAgentManager {
                 }
             }
         }
-        let customs = load_custom_engines(db)?;
+        let customs = tokio::task::spawn_blocking(move || load_custom_engines(&db)).await??;
         let probed = probe_all_engines(customs).await;
         if let Ok(mut guard) = self.engine_cache.lock() {
             *guard = Some(probed.clone());
@@ -356,10 +356,10 @@ impl AiAgentManager {
 
     pub async fn test_engine(
         &self,
-        db: &AexusDatabase,
+        db: Arc<AexusDatabase>,
         engine_id: &str,
     ) -> Result<AiEngineInfo> {
-        let customs = load_custom_engines(db)?;
+        let customs = tokio::task::spawn_blocking(move || load_custom_engines(&db)).await??;
         let info = probe_single_engine(engine_id, &customs).await?;
         if let Ok(mut guard) = self.engine_cache.lock() {
             if let Some(list) = guard.as_mut() {
@@ -375,19 +375,22 @@ impl AiAgentManager {
 
     pub async fn save_custom_engine(
         &self,
-        db: &AexusDatabase,
+        db: Arc<AexusDatabase>,
         profile: AiCustomEngineProfile,
     ) -> Result<Vec<AiEngineInfo>> {
-        let _ = save_custom_engine(db, profile)?;
+        let db_save = Arc::clone(&db);
+        tokio::task::spawn_blocking(move || save_custom_engine(&db_save, profile)).await??;
         self.list_engines(db, true).await
     }
 
     pub async fn delete_custom_engine(
         &self,
-        db: &AexusDatabase,
+        db: Arc<AexusDatabase>,
         id: &str,
     ) -> Result<Vec<AiEngineInfo>> {
-        let _ = delete_custom_engine(db, id)?;
+        let db_del = Arc::clone(&db);
+        let id_owned = id.to_owned();
+        tokio::task::spawn_blocking(move || delete_custom_engine(&db_del, &id_owned)).await??;
         self.list_engines(db, true).await
     }
 
@@ -426,51 +429,61 @@ impl AiAgentManager {
         db: Arc<AexusDatabase>,
         request: AiSendMessageRequest,
     ) -> Result<AiSendMessageResponse> {
-        let prompt_trimmed = request.prompt.trim();
+        let prompt_trimmed = request.prompt.trim().to_owned();
         ensure!(!prompt_trimmed.is_empty(), "消息内容不能为空");
 
-        let session = db
-            .get_ai_session(&request.session_id)?
-            .ok_or_else(|| anyhow!("AI 会话不存在: {}", request.session_id))?;
-        let customs = load_custom_engines(&db)?;
+        let db_prep = Arc::clone(&db);
+        let req_session_id = request.session_id.clone();
+        let req_context = request.context.clone();
+        let req_quick_action = request.quick_action.clone();
+        let req_attach_context = request.attach_context;
+        let prompt_for_prep = prompt_trimmed.clone();
 
-        let prompt_bundle = build_prompt(
-            prompt_trimmed,
-            &session.permission,
-            request.context.as_ref(),
-            request.quick_action.as_deref(),
-            request.attach_context,
-        );
-
-        let now = now_iso8601_utc();
-        let user_message = AiMessage {
-            id: uuid::Uuid::new_v4().to_string(),
-            session_id: session.id.clone(),
-            role: "user".into(),
-            content: prompt_trimmed.to_owned(),
-            reasoning: None,
-            status: "completed".into(),
-            error: None,
-            context_snapshot: prompt_bundle.sanitized_context.clone(),
-            tool_calls: Vec::new(),
-            deep_links: Vec::new(),
-            created_at: now.clone(),
-        };
-        let assistant_message = AiMessage {
-            id: uuid::Uuid::new_v4().to_string(),
-            session_id: session.id.clone(),
-            role: "assistant".into(),
-            content: String::new(),
-            reasoning: None,
-            status: "streaming".into(),
-            error: None,
-            context_snapshot: None,
-            tool_calls: Vec::new(),
-            deep_links: Vec::new(),
-            created_at: now,
-        };
-        db.insert_ai_message(&user_message)?;
-        db.insert_ai_message(&assistant_message)?;
+        let (session, customs, prompt_bundle, user_message, assistant_message) =
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                let session = db_prep
+                    .get_ai_session(&req_session_id)?
+                    .ok_or_else(|| anyhow!("AI 会话不存在: {req_session_id}"))?;
+                let customs = load_custom_engines(&db_prep)?;
+                let prompt_bundle = build_prompt(
+                    &prompt_for_prep,
+                    &session.permission,
+                    req_context.as_ref(),
+                    req_quick_action.as_deref(),
+                    req_attach_context,
+                );
+                let now = now_iso8601_utc();
+                let user_message = AiMessage {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    session_id: session.id.clone(),
+                    role: "user".into(),
+                    content: prompt_for_prep,
+                    reasoning: None,
+                    status: "completed".into(),
+                    error: None,
+                    context_snapshot: prompt_bundle.sanitized_context.clone(),
+                    tool_calls: Vec::new(),
+                    deep_links: Vec::new(),
+                    created_at: now.clone(),
+                };
+                let assistant_message = AiMessage {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    session_id: session.id.clone(),
+                    role: "assistant".into(),
+                    content: String::new(),
+                    reasoning: None,
+                    status: "streaming".into(),
+                    error: None,
+                    context_snapshot: None,
+                    tool_calls: Vec::new(),
+                    deep_links: Vec::new(),
+                    created_at: now,
+                };
+                db_prep.insert_ai_message(&user_message)?;
+                db_prep.insert_ai_message(&assistant_message)?;
+                Ok((session, customs, prompt_bundle, user_message, assistant_message))
+            })
+            .await??;
 
         let _ = self.cancel_run(&session.id);
 
@@ -556,13 +569,18 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
     let accumulator = Arc::new(RunAccumulator::default());
     emitter.emit_turn_started();
 
+    if cancel_rx.try_recv().is_ok() {
+        finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
+        return;
+    }
+
     let sandbox_dir = match tempfile::Builder::new()
         .prefix("aexus-ai-sandbox-")
         .tempdir()
     {
         Ok(dir) => dir,
         Err(err) => {
-            finish_with_error(&db, &accumulator, assistant_template, &emitter, format!("创建沙箱工作目录失败: {err}"));
+            finish_with_error(&db, &accumulator, assistant_template, &emitter, format!("创建沙箱工作目录失败: {err}")).await;
             return;
         }
     };
@@ -577,7 +595,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
     {
         Ok(broker) => broker,
         Err(err) => {
-            finish_with_error(&db, &accumulator, assistant_template, &emitter, format!("启动权限代理失败: {err}"));
+            finish_with_error(&db, &accumulator, assistant_template, &emitter, format!("启动权限代理失败: {err}")).await;
             return;
         }
     };
@@ -596,12 +614,23 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         Ok(inv) => inv,
         Err(err) => {
             broker.shutdown();
-            finish_with_error(&db, &accumulator, assistant_template, &emitter, err.to_string());
+            finish_with_error(&db, &accumulator, assistant_template, &emitter, err.to_string()).await;
             return;
         }
     };
 
+    if cancel_rx.try_recv().is_ok() {
+        broker.shutdown();
+        finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
+        return;
+    }
+
     let mut cmd = Command::new(&invocation.program);
+    // Apply custom engine env BEFORE security-critical PATH & broker env vars so custom
+    // profiles can never override the broker shim PATH or smuggle DB/policy env vars.
+    for (k, v) in &invocation.env {
+        cmd.env(k, v);
+    }
     cmd.args(&invocation.args)
         .current_dir(sandbox_dir.path())
         .stdout(Stdio::piped())
@@ -615,9 +644,6 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         .env_remove("AEXUS_AI_POLICY_FILE")
         .env_remove("AEXUS_AI_POLICY_KEY")
         .kill_on_drop(true);
-    for (k, v) in &invocation.env {
-        cmd.env(k, v);
-    }
     if invocation.stdin_payload.is_some() {
         cmd.stdin(Stdio::piped());
     } else {
@@ -645,12 +671,24 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
                 assistant_template,
                 &emitter,
                 format!("启动 AI CLI 进程失败: {err}"),
-            );
+            )
+            .await;
             return;
         }
     };
     if let Some(pid) = child.id() {
         pid_slot.store(pid, Ordering::SeqCst);
+    }
+    if cancel_rx.try_recv().is_ok() {
+        let pid = pid_slot.load(Ordering::SeqCst);
+        if pid != 0 {
+            kill_process_group(pid);
+        }
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        broker.shutdown();
+        finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
+        return;
     }
 
     if let (Some(payload), Some(mut stdin)) = (invocation.stdin_payload, child.stdin.take()) {
@@ -660,11 +698,23 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         });
     }
 
-    let stderr_handle = child.stderr.take().map(|stderr| {
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
         tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let _ = stderr.take(65_536).read_to_end(&mut buf).await;
-            String::from_utf8_lossy(&buf).into_owned()
+            const MAX_STDERR_BYTES: usize = 65_536;
+            let mut retained = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stderr.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if retained.len() < MAX_STDERR_BYTES {
+                            let take = (MAX_STDERR_BYTES - retained.len()).min(n);
+                            retained.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                }
+            }
+            String::from_utf8_lossy(&retained).into_owned()
         })
     });
 
@@ -674,19 +724,20 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
 
     if let Some(stdout) = stdout {
         let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
+        let mut raw_line = Vec::new();
         loop {
-            line.clear();
+            raw_line.clear();
             tokio::select! {
                 _ = &mut cancel_rx => {
                     cancelled = true;
                     break;
                 }
-                read_res = reader.read_line(&mut line) => {
+                read_res = reader.read_until(b'\n', &mut raw_line) => {
                     match read_res {
                         Ok(0) => break,
                         Ok(_) => {
-                            let stripped = line.trim_end_matches(['\r', '\n']);
+                            let decoded = String::from_utf8_lossy(&raw_line);
+                            let stripped = decoded.trim_end_matches(['\r', '\n']);
                             for ev in parser.parse_line(stripped) {
                                 apply_parsed_event(ev, &accumulator, &emitter);
                             }
@@ -706,10 +757,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         let _ = child.start_kill();
         let _ = child.wait().await;
         broker.shutdown();
-        let (final_msg, _) =
-            accumulator.finalize_into_message(assistant_template, "cancelled", None);
-        let _ = db.update_ai_message(&final_msg);
-        emitter.emit_turn_cancelled();
+        finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
         return;
     }
 
@@ -722,10 +770,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
             let _ = child.start_kill();
             let _ = child.wait().await;
             broker.shutdown();
-            let (final_msg, _) =
-                accumulator.finalize_into_message(assistant_template, "cancelled", None);
-            let _ = db.update_ai_message(&final_msg);
-            emitter.emit_turn_cancelled();
+            finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
             return;
         }
         res = child.wait() => res,
@@ -755,10 +800,17 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         accumulator.finalize_into_message(assistant_template, "error", Some(detail))
     };
 
-    if let Some(sid) = native_sid.as_deref() {
-        let _ = db.set_ai_session_native_id(&session.id, Some(sid));
-    }
-    let _ = db.update_ai_message(&final_msg);
+    let db_persist = Arc::clone(&db);
+    let session_id_persist = session.id.clone();
+    let native_sid_persist = native_sid.clone();
+    let msg_persist = final_msg.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Some(sid) = native_sid_persist.as_deref() {
+            let _ = db_persist.set_ai_session_native_id(&session_id_persist, Some(sid));
+        }
+        let _ = db_persist.update_ai_message(&msg_persist);
+    })
+    .await;
 
     if final_msg.status == "completed" {
         emitter.emit_turn_completed(native_sid, final_msg.deep_links);
@@ -771,8 +823,21 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
     }
 }
 
-fn finish_with_error<R: Runtime>(
-    db: &AexusDatabase,
+async fn finish_cancelled<R: Runtime>(
+    db: &Arc<AexusDatabase>,
+    accumulator: &RunAccumulator,
+    assistant_template: AiMessage,
+    emitter: &AiStreamEmitter<R>,
+) {
+    let (final_msg, _) =
+        accumulator.finalize_into_message(assistant_template, "cancelled", None);
+    let db_save = Arc::clone(db);
+    let _ = tokio::task::spawn_blocking(move || db_save.update_ai_message(&final_msg)).await;
+    emitter.emit_turn_cancelled();
+}
+
+async fn finish_with_error<R: Runtime>(
+    db: &Arc<AexusDatabase>,
     accumulator: &RunAccumulator,
     assistant_template: AiMessage,
     emitter: &AiStreamEmitter<R>,
@@ -780,7 +845,8 @@ fn finish_with_error<R: Runtime>(
 ) {
     let (final_msg, _) =
         accumulator.finalize_into_message(assistant_template, "error", Some(error.clone()));
-    let _ = db.update_ai_message(&final_msg);
+    let db_save = Arc::clone(db);
+    let _ = tokio::task::spawn_blocking(move || db_save.update_ai_message(&final_msg)).await;
     emitter.emit_turn_error(error);
 }
 

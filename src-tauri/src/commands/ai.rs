@@ -17,7 +17,7 @@ pub async fn ai_list_engines(
     refresh: Option<bool>,
 ) -> CmdResult<Vec<AiEngineInfo>> {
     manager
-        .list_engines(&state.db, refresh.unwrap_or(false))
+        .list_engines(state.db.clone(), refresh.unwrap_or(false))
         .await
         .map_err(map_err)
 }
@@ -29,7 +29,7 @@ pub async fn ai_test_engine(
     engine_id: String,
 ) -> CmdResult<AiEngineInfo> {
     manager
-        .test_engine(&state.db, &engine_id)
+        .test_engine(state.db.clone(), &engine_id)
         .await
         .map_err(map_err)
 }
@@ -41,7 +41,7 @@ pub async fn ai_save_custom_engine(
     profile: AiCustomEngineProfile,
 ) -> CmdResult<Vec<AiEngineInfo>> {
     manager
-        .save_custom_engine(&state.db, profile)
+        .save_custom_engine(state.db.clone(), profile)
         .await
         .map_err(map_err)
 }
@@ -53,7 +53,7 @@ pub async fn ai_delete_custom_engine(
     id: String,
 ) -> CmdResult<Vec<AiEngineInfo>> {
     manager
-        .delete_custom_engine(&state.db, &id)
+        .delete_custom_engine(state.db.clone(), &id)
         .await
         .map_err(map_err)
 }

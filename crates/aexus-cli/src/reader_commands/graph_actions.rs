@@ -274,6 +274,9 @@ fn input(path: &std::path::Path) -> Result<String> {
     if path == std::path::Path::new("-") {
         std::io::stdin().read_to_string(&mut s)?;
     } else {
+        crate::ai_guard::deny_if_restricted(
+            "--file/--text-file path reads are blocked under restricted AI policy",
+        )?;
         s = std::fs::read_to_string(path)?;
     }
     Ok(s)
@@ -473,6 +476,11 @@ impl CommentArgs {
         } else {
             String::new()
         };
+        if self.image.is_some() {
+            crate::ai_guard::deny_if_restricted(
+                "--image-path is blocked under restricted AI policy",
+            )?;
+        }
         let image = self.image.as_ref().map(std::fs::canonicalize).transpose()?;
         ensure!(
             !text.trim().is_empty() || image.is_some(),
@@ -493,6 +501,7 @@ pub(super) fn excerpt_comment(db: &AexusDatabase, args: CommentArgs) -> Result<V
     db.with_transaction(|c|{
         let study=args.target.studyset.as_deref().map(|s|ex::resolve_study(c,s)).transpose()?;
         let e=ex::excerpt(c,&args.target.id,study.as_deref())?.context("excerpt not found")?;
+        crate::ai_guard::check_page(&e.document_id, e.page_index)?;
         let now=now_millis();
         if e.study_set_id.is_empty(){
             ensure!(args.kind!="image"&&args.kind!="drawing"&&args.image.is_none(),"document notes require text, Markdown or LaTeX");

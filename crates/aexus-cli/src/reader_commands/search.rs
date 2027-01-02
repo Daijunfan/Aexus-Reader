@@ -46,7 +46,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
     let page_restricted = ai_guard::is_page_restricted();
     if names {
         let needle = query.trim().to_lowercase();
-        let docs: Vec<_> = documents
+        let mut docs: Vec<_> = documents
             .iter()
             .filter(|d| in_scope(&d.id))
             .filter(|d| {
@@ -64,7 +64,11 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
                     || (!filename.is_empty() && filename.to_lowercase().contains(&needle))
             })
             .take(limit)
+            .cloned()
             .collect();
+        for d in &mut docs {
+            ai_guard::sanitize_document(d);
+        }
         return output.emit_rows(&docs, |d| format!("{}  {}", d.id, d.title));
     }
     nonempty(&query, "search query")?;
@@ -100,12 +104,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
             if page_restricted {
                 let page_ok = match h.page_index {
                     Some(page) => ai_guard::allows_page(h.document_id.as_deref(), page),
-                    None => !matches!(
-                        h.kind,
-                        SearchHitKind::DocumentPage
-                            | SearchHitKind::OcrText
-                            | SearchHitKind::Excerpt
-                    ),
+                    None => false,
                 };
                 if !page_ok {
                     return false;
