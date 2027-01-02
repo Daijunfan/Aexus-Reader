@@ -261,6 +261,23 @@ impl AiPermissionPolicy {
         }
         if !self.capabilities.read {
             sanitized.selected_node_titles.clear();
+            sanitized.selected_items.clear();
+            sanitized.active_card = None;
+        } else if let Some(card) = sanitized.active_card.as_ref() {
+            let card_blocked = if self.is_page_restricted() {
+                match card.page_index {
+                    Some(p) => !self.allows_page(card.document_id.as_deref(), p),
+                    None => self.page_scope.mode == AiPageScopeMode::AllowOnly,
+                }
+            } else {
+                false
+            };
+            if card_blocked {
+                sanitized.active_card = None;
+            }
+        }
+        if !self.is_full() {
+            sanitized.workbook_path = None;
         }
         (sanitized, page_blocked)
     }
@@ -321,6 +338,42 @@ pub fn filter_toc_items_by_policy(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct AiSelectedLibraryItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AiActiveReviewCard {
+    #[serde(default)]
+    pub card_id: String,
+    #[serde(default)]
+    pub deck_name: String,
+    #[serde(default)]
+    pub front_title: String,
+    #[serde(default)]
+    pub front_prompt: String,
+    #[serde(default)]
+    pub back_content: String,
+    #[serde(default)]
+    pub cloze_markup: String,
+    #[serde(default)]
+    pub flipped: bool,
+    #[serde(default)]
+    pub source_node_id: Option<String>,
+    #[serde(default)]
+    pub document_id: Option<String>,
+    #[serde(default)]
+    pub page_index: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct AiLiveContext {
     #[serde(default)]
     pub workspace: String,
@@ -352,6 +405,22 @@ pub struct AiLiveContext {
     pub selected_node_ids: Vec<String>,
     #[serde(default)]
     pub selected_node_titles: Vec<String>,
+    #[serde(default)]
+    pub library_section: Option<String>,
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub folder_name: Option<String>,
+    #[serde(default)]
+    pub active_tag: Option<String>,
+    #[serde(default)]
+    pub selected_items: Vec<AiSelectedLibraryItem>,
+    #[serde(default)]
+    pub review_deck_name: Option<String>,
+    #[serde(default)]
+    pub active_card: Option<AiActiveReviewCard>,
+    #[serde(default)]
+    pub workbook_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

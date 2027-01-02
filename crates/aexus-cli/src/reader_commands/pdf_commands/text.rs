@@ -118,7 +118,9 @@ pub(super) fn text_pages(
         } else {
             old_ocr.clone()
         };
-        if raw != old_raw || ocr != old_ocr {
+        let skip_cache_write = crate::ai_guard::active_policy()
+            .is_some_and(|p| !p.capabilities.any_write());
+        if !skip_cache_write && (raw != old_raw || ocr != old_ocr) {
             db.upsert_document_page(&reader.doc.id, page, &reader.doc.title, &raw, &ocr)?;
         }
         let combined = if !raw.is_empty() && !ocr.is_empty() && raw != ocr {

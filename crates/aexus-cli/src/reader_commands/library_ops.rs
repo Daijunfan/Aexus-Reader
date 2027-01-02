@@ -77,6 +77,21 @@ fn normalized(tags: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 impl Tags {
+    pub(super) fn mutates(&self) -> bool {
+        match self {
+            Self::Tag(a) => {
+                if a.clear || !a.add.is_empty() || !a.remove.is_empty() || !a.set.is_empty() {
+                    return true;
+                }
+                match a.words.first() {
+                    None => false,
+                    Some(first) => !matches!(first.to_ascii_lowercase().as_str(), "list" | "ls"),
+                }
+            }
+            Self::TagAdd(_) | Self::TagRemove(_) | Self::TagSet(_) | Self::TagClear(_) => true,
+        }
+    }
+
     fn parts(self) -> (&'static str, TagArgs) {
         match self {
             Self::Tag(a) => ("tag", a),
@@ -88,11 +103,16 @@ impl Tags {
     }
 }
 pub(super) fn tags(db: &AexusDatabase, out: &Output, is_study: bool, action: Tags) -> Result<()> {
+    let mutates = action.mutates();
     let (op, a) = action.parts();
     let id = if is_study {
         study_set(db, &a.id, false)?.id
     } else {
-        document(db, &a.id, false)?.id
+        let doc = document(db, &a.id, false)?;
+        if mutates {
+            super::ai_guard::check_document_allowed(&doc.id)?;
+        }
+        doc.id
     };
     let table = if is_study { "study_sets" } else { "documents" };
     let result = db.with_conn(|conn| {
@@ -119,12 +139,16 @@ pub(super) fn tags(db: &AexusDatabase, out: &Output, is_study: bool, action: Tag
             old.clone()
         };
         let mut words = a.words;
-        let verb = words.first().map(|s| s.to_lowercase()).filter(|s| {
-            matches!(
-                s.as_str(),
-                "clear" | "list" | "ls" | "set" | "remove" | "rm" | "del" | "add"
-            )
-        });
+        let verb = if op == "tag" {
+            words.first().map(|s| s.to_lowercase()).filter(|s| {
+                matches!(
+                    s.as_str(),
+                    "clear" | "list" | "ls" | "set" | "remove" | "rm" | "del" | "add"
+                )
+            })
+        } else {
+            None
+        };
         if verb.is_some() {
             words.remove(0);
         }
@@ -151,9 +175,7 @@ pub(super) fn tags(db: &AexusDatabase, out: &Output, is_study: bool, action: Tag
             }
         }
         if tags != old {
-            if is_study {
-                super::categories::register(&tx, old.iter().chain(&tags))?;
-            }
+            super::categories::register(&tx, old.iter().chain(&tags))?;
             let now = now_millis();
             doc["tags"] = json!(tags);
             doc["updatedAt"] = json!(now);

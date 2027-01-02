@@ -91,6 +91,8 @@ pub(super) enum DocAction {
         page: Option<i32>,
         #[arg(long)]
         remove: bool,
+        #[arg(long)]
+        note: Option<String>,
     },
     Toc {
         id: String,
@@ -113,6 +115,8 @@ pub(super) enum DocAction {
         id: String,
         #[arg(long, alias = "pinned")]
         pin: Option<bool>,
+        #[arg(long, conflicts_with = "pin")]
+        toggle: bool,
     },
     Unpin {
         id: String,
@@ -122,6 +126,8 @@ pub(super) enum DocAction {
         id: String,
         #[arg(long, alias = "enabled")]
         enable: Option<bool>,
+        #[arg(long, conflicts_with = "enable")]
+        toggle: bool,
     },
     Move {
         id: String,
@@ -222,7 +228,10 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
             pages.sort_unstable();
             let items: Vec<_> = pages
                 .iter()
-                .map(|p| json!({"documentID":doc.id,"pageIndex":p,"pageNumber":p+1}))
+                .map(|p| {
+                    let note = db.bookmark_note(&doc.id, *p).ok().flatten();
+                    json!({"documentID":doc.id,"pageIndex":p,"pageNumber":p+1,"note":note})
+                })
                 .collect();
             output.emit(&items, || {
                 pages
@@ -232,7 +241,12 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
                     .join("\n")
             })?;
         }
-        DocAction::Bookmark { id, page, remove } => {
+        DocAction::Bookmark {
+            id,
+            page,
+            remove,
+            note,
+        } => {
             let doc = document(db, &id, false)?;
             let page = page.unwrap_or(doc.current_page);
             check_page(&doc, page)?;
@@ -248,6 +262,11 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
             if changed {
                 patch_document(db, &doc, json!({"bookmarks":pages}))?;
             }
+            if !remove {
+                if let Some(ref note_text) = note {
+                    db.set_bookmark_note(&doc.id, page, note_text)?;
+                }
+            }
             let mut updated = db
                 .get_document(&doc.id)?
                 .ok_or_else(|| anyhow!("document disappeared"))?;
@@ -256,7 +275,14 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
                 .into_iter()
                 .filter(|&p| super::ai_guard::allows_page(Some(&doc.id), p))
                 .collect();
-            output.emit(&updated, || format!("{}: {visible_pages:?}", doc.title))?;
+            if let Some(note_text) = note.filter(|_| !remove) {
+                let mut value = serde_json::to_value(&updated)?;
+                value["bookmarkPageIndex"] = json!(page);
+                value["bookmarkNote"] = json!(note_text);
+                output.emit(&value, || format!("{}: {visible_pages:?}", doc.title))?;
+            } else {
+                output.emit(&updated, || format!("{}: {visible_pages:?}", doc.title))?;
+            }
         }
         DocAction::Toc {
             id,
@@ -268,9 +294,14 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
             &id,
             studyset.as_deref().filter(|_| import_to_mindmap),
         )?,
-        DocAction::Pin { id, pin } => {
+        DocAction::Pin { id, pin, toggle } => {
             let doc = document(db, &id, false)?;
-            let pin = pin.unwrap_or(!doc.is_pinned);
+            super::ai_guard::check_document_allowed(&doc.id)?;
+            let pin = if toggle {
+                !doc.is_pinned
+            } else {
+                pin.unwrap_or(true)
+            };
             patch_document(db, &doc, json!({"isPinned":pin}))?;
             let mut updated = db.get_document(&doc.id)?;
             if let Some(ref mut d) = updated {
@@ -282,6 +313,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
         }
         DocAction::Unpin { id } => {
             let doc = document(db, &id, false)?;
+            super::ai_guard::check_document_allowed(&doc.id)?;
             patch_document(db, &doc, json!({"isPinned":false}))?;
             let mut updated = db.get_document(&doc.id)?;
             if let Some(ref mut d) = updated {
@@ -291,9 +323,14 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
                 format!("{} unpinned", doc.title)
             })?;
         }
-        DocAction::SmartCrop { id, enable } => {
+        DocAction::SmartCrop { id, enable, toggle } => {
             let doc = document(db, &id, false)?;
-            let enabled = enable.unwrap_or(!doc.smart_crop_enabled);
+            super::ai_guard::check_document_allowed(&doc.id)?;
+            let enabled = if toggle {
+                !doc.smart_crop_enabled
+            } else {
+                enable.unwrap_or(true)
+            };
             patch_document(db, &doc, json!({"smartCropEnabled":enabled}))?;
             let mut updated = db.get_document(&doc.id)?;
             if let Some(ref mut d) = updated {
@@ -309,6 +346,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
             explicit_title,
         } => {
             let doc = document(db, &id, false)?;
+            super::ai_guard::check_document_allowed(&doc.id)?;
             let value = explicit_title.or(title).unwrap_or_default();
             let title = nonempty(&value, "title")?;
             patch_document(db, &doc, json!({"title":title}))?;
@@ -316,12 +354,14 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
         }
         DocAction::Move { id, to } => {
             let doc = document(db, &id, false)?;
+            super::ai_guard::check_document_allowed(&doc.id)?;
             let dest = destination(db, &to)?;
             patch_document(db, &doc, json!({"folderID":dest}))?;
             output.emit(&json!({"id":doc.id, "folderID":dest}), || doc.title.clone())?;
         }
         DocAction::Restore { id } => {
             let doc = document(db, &id, true)?;
+            super::ai_guard::check_document_allowed(&doc.id)?;
             anyhow::ensure!(doc.is_trashed, "document is not in trash");
             patch_document(db, &doc, json!({"isTrashed":false}))?;
             output.emit(&json!({"id":doc.id,"restored":true}), || doc.title.clone())?;
@@ -386,6 +426,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
         }
         DocAction::Delete { id, permanent } => {
             let doc = document(db, &id, true)?;
+            super::ai_guard::check_document_allowed(&doc.id)?;
             let id = doc.id.clone();
             if permanent {
                 db.delete_document_permanently(&id)?;

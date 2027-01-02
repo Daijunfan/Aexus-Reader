@@ -33,12 +33,44 @@ pub(super) struct LinkCreate {
     #[arg(long, short = 'c', default_value = "8")]
     color: String,
 }
+#[derive(clap::Args)]
+#[group(skip)]
+pub(super) struct FrameUpdate {
+    id: String,
+    #[arg(long, short = 't')]
+    title: Option<String>,
+    #[arg(long, visible_alias = "node", value_delimiter = ',')]
+    nodes: Option<Vec<String>>,
+    #[arg(long, visible_alias = "bounds", allow_hyphen_values = true)]
+    rect: Option<String>,
+    #[arg(long, short = 'c')]
+    color: Option<String>,
+}
+#[derive(clap::Args)]
+#[group(skip)]
+pub(super) struct LinkUpdate {
+    id: String,
+    #[arg(long, visible_alias = "title")]
+    label: Option<String>,
+    #[arg(long)]
+    style: Option<String>,
+    #[arg(long)]
+    bidirectional: Option<bool>,
+    #[arg(long, short = 'c')]
+    color: Option<String>,
+}
 #[derive(clap::Subcommand)]
 pub(super) enum Flat {
     #[command(visible_alias = "frame-add")]
     FrameCreate {
         #[command(flatten)]
         args: FrameCreate,
+        #[arg(long)]
+        studyset: Option<String>,
+    },
+    FrameUpdate {
+        #[command(flatten)]
+        args: FrameUpdate,
         #[arg(long)]
         studyset: Option<String>,
     },
@@ -55,6 +87,12 @@ pub(super) enum Flat {
     LinkCreate {
         #[command(flatten)]
         args: LinkCreate,
+        #[arg(long)]
+        studyset: Option<String>,
+    },
+    LinkUpdate {
+        #[command(flatten)]
+        args: LinkUpdate,
         #[arg(long)]
         studyset: Option<String>,
     },
@@ -77,12 +115,18 @@ impl Flat {
             Self::FrameCreate { args, studyset } => {
                 (studyset, GraphAction::Frame(FrameAction::Create(args)))
             }
+            Self::FrameUpdate { args, studyset } => {
+                (studyset, GraphAction::Frame(FrameAction::Update(args)))
+            }
             Self::FrameList { studyset } => (studyset, GraphAction::Frame(FrameAction::List)),
             Self::FrameDelete { id, studyset } => {
                 (studyset, GraphAction::Frame(FrameAction::Delete { id }))
             }
             Self::LinkCreate { args, studyset } => {
                 (studyset, GraphAction::Link(LinkAction::Create(args)))
+            }
+            Self::LinkUpdate { args, studyset } => {
+                (studyset, GraphAction::Link(LinkAction::Update(args)))
             }
             Self::LinkList { studyset } => (studyset, GraphAction::Link(LinkAction::List)),
             Self::LinkDelete { id, studyset } => {
@@ -259,6 +303,149 @@ fn records(c: &Connection, study: &str, wb: &Workbook, frames: bool) -> Result<V
     Ok(result)
 }
 
+fn update_frame(c: &Connection, study: &str, wb: &mut Workbook, a: FrameUpdate) -> Result<Value> {
+    anyhow::ensure!(
+        a.title.is_some() || a.nodes.is_some() || a.rect.is_some() || a.color.is_some(),
+        "supply at least one field to update (--title, --nodes, --rect, --color)"
+    );
+    let rows = records(c, study, wb, true)?;
+    let ix = select(
+        &a.id,
+        rows.iter()
+            .map(|v| (v["id"].as_str().unwrap_or(""), v["title"].as_str().unwrap_or(""))),
+        "frame",
+    )?;
+    let target_id = rows[ix]["id"]
+        .as_str()
+        .context("missing frame ID")?
+        .to_owned();
+    let mut resolved_nodes: Option<(usize, Vec<String>)> = None;
+    if let Some(tokens) = a.nodes {
+        let mut ids = Vec::new();
+        let mut sheet = None;
+        for token in tokens {
+            let (i, id) = resolve_topic(wb, &token)?;
+            anyhow::ensure!(
+                *sheet.get_or_insert(i) == i,
+                "frame members must belong to the same sheet"
+            );
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        resolved_nodes = Some((sheet.unwrap_or(0), ids));
+    }
+    let parsed_rect = a.rect.as_deref().map(manual_rect).transpose()?;
+    let parsed_color = a.color.as_deref().map(excerpt_merge::color).transpose()?;
+    for (sheet_idx, sheet) in wb.sheets.iter_mut().enumerate() {
+        if let Some(b) = sheet.boundaries.iter_mut().find(|b| {
+            b.id.eq_ignore_ascii_case(&target_id)
+                || b.native_fields
+                    .get("aexus.margin.legacyFrameID")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v.eq_ignore_ascii_case(&target_id))
+        }) {
+            if let Some(ref title) = a.title {
+                b.title = nonempty(title, "frame title")?.to_owned();
+            }
+            if let Some((node_sheet, ids)) = resolved_nodes {
+                anyhow::ensure!(
+                    node_sheet == sheet_idx,
+                    "frame members must belong to the same sheet as the frame"
+                );
+                b.topics = ids;
+            }
+            if let Some(rect) = parsed_rect {
+                b.native_fields.insert(
+                    "aexus.margin.frameRect".into(),
+                    json!({"x":rect.x,"y":rect.y,"width":rect.width,"height":rect.height}),
+                );
+            }
+            if let Some(color) = parsed_color {
+                let swatch = &aexus_core::tokens::highlight_palette()[color as usize];
+                b.border_color = Some(swatch.base.to_owned());
+                b.fill_color = Some(swatch.card_tint_light.to_owned());
+                b.native_fields
+                    .insert("aexus.margin.colorIndex".into(), json!(color));
+            }
+            return Ok(serde_json::to_value(b)?);
+        }
+    }
+    anyhow::bail!("frame not found in workbook: {target_id}")
+}
+
+fn update_link(c: &Connection, study: &str, wb: &mut Workbook, a: LinkUpdate) -> Result<Value> {
+    anyhow::ensure!(
+        a.label.is_some() || a.style.is_some() || a.bidirectional.is_some() || a.color.is_some(),
+        "supply at least one field to update (--label, --style, --bidirectional, --color)"
+    );
+    let rows = records(c, study, wb, false)?;
+    let ix = select(
+        &a.id,
+        rows.iter()
+            .map(|v| (v["id"].as_str().unwrap_or(""), v["label"].as_str().unwrap_or(""))),
+        "link",
+    )?;
+    let target_id = rows[ix]["id"]
+        .as_str()
+        .context("missing link ID")?
+        .to_owned();
+    let parsed_color = a.color.as_deref().map(excerpt_merge::color).transpose()?;
+    let parsed_style = if a.bidirectional == Some(true) {
+        Some(CrossLinkStyle::Bidirectional)
+    } else if let Some(ref s) = a.style {
+        Some(match s.to_ascii_lowercase().as_str() {
+            "curvedarrow" | "curved" | "arrow" | "single" => CrossLinkStyle::CurvedArrow,
+            "both" | "double" | "bidirectional" => CrossLinkStyle::Bidirectional,
+            "dashed" | "dash" => CrossLinkStyle::Dashed,
+            _ => anyhow::bail!("unknown relationship style {s}"),
+        })
+    } else if a.bidirectional == Some(false) {
+        Some(CrossLinkStyle::CurvedArrow)
+    } else {
+        None
+    };
+    for sheet in &mut wb.sheets {
+        if let Some(rel) = sheet.relationships.iter_mut().find(|r| {
+            r.id.eq_ignore_ascii_case(&target_id)
+                || r.native_fields
+                    .get("aexus.margin.legacyLinkID")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v.eq_ignore_ascii_case(&target_id))
+        }) {
+            if let Some(label) = a.label {
+                rel.title = label;
+            }
+            if let Some(style) = parsed_style {
+                rel.line_style = Some(
+                    if style == CrossLinkStyle::Dashed {
+                        "dashed"
+                    } else {
+                        "solid"
+                    }
+                    .into(),
+                );
+                rel.start_arrow = if style == CrossLinkStyle::Bidirectional {
+                    Some("arrow".into())
+                } else {
+                    None
+                };
+            }
+            if let Some(color) = parsed_color {
+                rel.line_color = Some(
+                    aexus_core::tokens::highlight_palette()[color as usize]
+                        .base
+                        .to_owned(),
+                );
+                rel.native_fields
+                    .insert("aexus.margin.colorIndex".into(), json!(color));
+            }
+            return Ok(serde_json::to_value(rel)?);
+        }
+    }
+    anyhow::bail!("link not found in workbook: {target_id}")
+}
+
 fn delete(
     c: &Connection,
     wb: &mut Workbook,
@@ -314,7 +501,14 @@ pub(super) fn run(
         | GraphAction::Link(LinkAction::Delete { id }) => Some(id.clone()),
         _ => None,
     };
-    let global = del.is_some() && scope.is_none();
+    let lookup_token = match &action {
+        GraphAction::Frame(FrameAction::Delete { id })
+        | GraphAction::Link(LinkAction::Delete { id }) => Some(id.clone()),
+        GraphAction::Frame(FrameAction::Update(u)) => Some(u.id.clone()),
+        GraphAction::Link(LinkAction::Update(u)) => Some(u.id.clone()),
+        _ => None,
+    };
+    let global = lookup_token.is_some() && scope.is_none();
     let studies = if global {
         db.list_study_sets(false)?
     } else {
@@ -340,7 +534,7 @@ pub(super) fn run(
             let study: StudySet = serde_json::from_str(&latest)?;
             let wb = aexus_core::db::snapshot_study_workbook(&tx, &study)?;
             if global {
-                let token = del.as_deref().context("missing annotation selector")?;
+                let token = lookup_token.as_deref().context("missing annotation selector")?;
                 let found = records(&tx, &study.id, &wb, frames)?.iter().any(|v| {
                     v["id"].as_str().is_some_and(|s| {
                         s.to_ascii_lowercase()
@@ -372,7 +566,13 @@ pub(super) fn run(
                 let (graph, rect) = insert_frame(&tx, &id, &mut wb, a)?;
                 (graph, Some(rect))
             }
+            GraphAction::Frame(FrameAction::Update(a)) => {
+                (update_frame(&tx, &id, &mut wb, a)?, None)
+            }
             GraphAction::Link(LinkAction::Create(a)) => (insert_link(&mut wb, a)?, None),
+            GraphAction::Link(LinkAction::Update(a)) => {
+                (update_link(&tx, &id, &mut wb, a)?, None)
+            }
             GraphAction::Frame(FrameAction::Delete { id: t })
             | GraphAction::Link(LinkAction::Delete { id: t }) => {
                 (delete(&tx, &mut wb, &id, frames, &t)?, None)

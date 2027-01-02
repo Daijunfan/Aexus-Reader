@@ -1,5 +1,5 @@
 use super::{
-    annotations, command_line::Commands, document_cli::DocAction, documents,
+    annotations, categories, command_line::Commands, document_cli::DocAction, documents,
     graph_args::*, library_cli::{FolderAction, LibraryAction}, notes,
     pdf_commands, study_cli::StudyAction, ui_cli::SettingsAction,
 };
@@ -329,6 +329,9 @@ pub(super) fn check_command_with_policy(
             }
         },
         Commands::Undo | Commands::Redo => {
+            if policy.is_page_restricted() {
+                return deny_restricted(policy, "undo/redo");
+            }
             if !policy.capabilities.any_write() {
                 return Err(PolicyDenied("undo/redo requires write capability".into()).into());
             }
@@ -343,10 +346,13 @@ pub(super) fn check_command_with_policy(
             | LibraryAction::Folders { .. }
             | LibraryAction::Studysets { .. }
             | LibraryAction::Tags => require_cap(policy, AiCapability::Read, "library read"),
-            LibraryAction::EmptyTrash | LibraryAction::SeedDemo => {
+            LibraryAction::EmptyTrash { .. } | LibraryAction::SeedDemo => {
                 deny_restricted(policy, "library empty-trash/seed-demo")
             }
-            LibraryAction::RestoreTrash => {
+            LibraryAction::RestoreTrash { .. } => {
+                if policy.is_page_restricted() {
+                    return deny_restricted(policy, "library restore-trash");
+                }
                 require_cap(policy, AiCapability::Studyset, "library restore-trash")
             }
         },
@@ -354,7 +360,15 @@ pub(super) fn check_command_with_policy(
             FolderAction::List { .. } => require_cap(policy, AiCapability::Read, "folder list"),
             _ => require_cap(policy, AiCapability::Studyset, "folder mutate"),
         },
-        Commands::Category { .. } => require_cap(policy, AiCapability::Read, "category"),
+        Commands::Category { action } => match action {
+            categories::Action::List => require_cap(policy, AiCapability::Read, "category list"),
+            categories::Action::Delete {
+                recursive: true, ..
+            } if policy.is_page_restricted() => {
+                deny_restricted(policy, "category delete --recursive")
+            }
+            _ => require_cap(policy, AiCapability::Studyset, "category mutate"),
+        },
         Commands::Search(_) => require_cap(policy, AiCapability::Read, "search"),
         Commands::Doc { action } => check_doc_action(policy, action),
         Commands::Study { action } => check_study_action(policy, action),
@@ -363,13 +377,13 @@ pub(super) fn check_command_with_policy(
         Commands::Outline { action, .. } => check_outline_action(policy, action),
         Commands::Frame { action, .. } => match action {
             FrameAction::List => require_cap(policy, AiCapability::Read, "frame list"),
-            FrameAction::Create(_) | FrameAction::Delete { .. } => {
+            FrameAction::Create(_) | FrameAction::Update(_) | FrameAction::Delete { .. } => {
                 require_cap(policy, AiCapability::Mindmap, "frame mutate")
             }
         },
         Commands::Link { action, .. } => match action {
             LinkAction::List => require_cap(policy, AiCapability::Read, "link list"),
-            LinkAction::Create(_) | LinkAction::Delete { .. } => {
+            LinkAction::Create(_) | LinkAction::Update(_) | LinkAction::Delete { .. } => {
                 require_cap(policy, AiCapability::Mindmap, "link mutate")
             }
         },
@@ -392,6 +406,17 @@ fn check_doc_action(policy: &AiPermissionPolicy, action: &DocAction) -> Result<(
         DocAction::Delete {
             permanent: true, ..
         } => deny_restricted(policy, "doc delete --permanent"),
+        DocAction::Delete {
+            permanent: false, ..
+        }
+        | DocAction::Restore { .. }
+            if policy.is_page_restricted() =>
+        {
+            deny_restricted(policy, "doc delete/restore")
+        }
+        DocAction::Tags(tags) if !tags.mutates() => {
+            require_cap(policy, AiCapability::Read, "doc tags list")
+        }
         DocAction::Delete {
             permanent: false, ..
         }
@@ -461,6 +486,13 @@ fn check_doc_action(policy: &AiPermissionPolicy, action: &DocAction) -> Result<(
             }
             _ => require_cap(policy, AiCapability::Outline, "doc fold edit"),
         },
+        DocAction::Reorg { action } if !action.mutates_history() => {
+            if policy.is_page_restricted() {
+                deny_restricted(policy, "doc reorg read")
+            } else {
+                require_cap(policy, AiCapability::Read, "doc reorg list/source")
+            }
+        }
         DocAction::Reorg { .. } => deny_restricted(policy, "doc reorg"),
     }
 }
@@ -471,6 +503,20 @@ fn check_study_action(policy: &AiPermissionPolicy, action: &StudyAction) -> Resu
         | StudyAction::Info { .. }
         | StudyAction::VerifyLinkage { .. } => {
             require_cap(policy, AiCapability::Read, "study read")
+        }
+        StudyAction::Tags(tags) if !tags.mutates() => {
+            require_cap(policy, AiCapability::Read, "study tags list")
+        }
+        StudyAction::Layout(args) if !args.mutates_history() => {
+            require_cap(policy, AiCapability::Read, "study layout read")
+        }
+        StudyAction::AutoAdd { id, value, .. }
+            if !StudyAction::auto_add_mutates(id.as_deref(), value.as_deref()) =>
+        {
+            require_cap(policy, AiCapability::Read, "study auto-add read")
+        }
+        StudyAction::Clone { .. } | StudyAction::Merge { .. } if policy.is_page_restricted() => {
+            deny_restricted(policy, "study clone/merge")
         }
         StudyAction::Delete {
             permanent: true, ..
@@ -497,6 +543,9 @@ fn check_mindmap_action(policy: &AiPermissionPolicy, action: &MindmapAction) -> 
     match action {
         MindmapAction::Get { .. } | MindmapAction::VerifyLinkage { .. } => {
             require_cap(policy, AiCapability::Read, "mindmap read")
+        }
+        MindmapAction::LayoutMode(args) if !args.mutates_history() => {
+            require_cap(policy, AiCapability::Read, "mindmap layout read")
         }
         MindmapAction::Extended(extra) if !extra.mutates_history() => {
             require_cap(policy, AiCapability::Read, "mindmap read")
@@ -623,5 +672,66 @@ mod tests {
         let plain = serde_json::to_string(&policy).unwrap();
         assert!(parse_policy_payload(&plain, Some(key)).is_err());
         assert_eq!(parse_policy_payload(&plain, None).unwrap(), policy);
+    }
+
+    #[test]
+    fn category_mutations_blocked_in_read_only_and_read_only_queries_allowed() {
+        let ro = AiPermissionPolicy::read_only();
+        assert!(check_command_with_policy(&ro, &parse_cmd(&["category", "list"])).is_ok());
+        for blocked in [
+            vec!["category", "create", "Physics"],
+            vec!["category", "rename", "Physics", "--name", "Math"],
+            vec!["category", "move", "Math", "--root"],
+            vec!["category", "delete", "Math", "--recursive"],
+        ] {
+            assert!(
+                check_command_with_policy(&ro, &parse_cmd(&blocked)).is_err(),
+                "ReadOnly must block {blocked:?}"
+            );
+        }
+
+        // Read-only queries must NOT be falsely blocked in ReadOnly mode
+        for allowed in [
+            vec!["doc", "tag", "d1", "list"],
+            vec!["study", "tag", "s1", "list"],
+            vec!["study", "auto-add", "s1"],
+            vec!["study", "layout", "s1"],
+            vec!["mindmap", "layout-mode", "s1"],
+            vec!["doc", "reorg", "list", "d1"],
+            vec!["doc", "reorg", "source", "d1", "--page", "1"],
+            vec!["review", "membership", "--studyset", "s1"],
+        ] {
+            assert!(
+                check_command_with_policy(&ro, &parse_cmd(&allowed)).is_ok(),
+                "ReadOnly must allow read query {allowed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_page_restriction_blocks_clone_merge_undo_redo_doc_delete_restore_and_recursive_cat() {
+        let scoped = AiPermissionPolicy {
+            preset: AiPermissionPreset::Scoped,
+            page_scope: AiPageScope {
+                mode: AiPageScopeMode::AllowOnly,
+                ranges: "1-5".into(),
+                document_id: Some("doc-1".into()),
+            },
+            capabilities: AiCapabilities::all(),
+        };
+        for blocked in [
+            vec!["study", "clone", "s1"],
+            vec!["study", "merge", "s1", "s2"],
+            vec!["undo"],
+            vec!["redo"],
+            vec!["doc", "delete", "doc-1"],
+            vec!["doc", "restore", "doc-1"],
+            vec!["library", "restore-trash"],
+            vec!["category", "delete", "Physics", "--recursive"],
+        ] {
+            let err = check_command_with_policy(&scoped, &parse_cmd(&blocked))
+                .expect_err(&format!("Scoped must block {blocked:?}"));
+            assert!(err.downcast_ref::<PolicyDenied>().is_some());
+        }
     }
 }

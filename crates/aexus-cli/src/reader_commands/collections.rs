@@ -98,7 +98,57 @@ pub(super) fn trash(db: &AexusDatabase, out: &Output) -> Result<()> {
     )
 }
 
-pub(super) fn restore(db: &AexusDatabase, out: &Output) -> Result<()> {
+pub(super) fn resolve_trash_selection(
+    db: &AexusDatabase,
+    doc_tokens: &[String],
+    study_tokens: &[String],
+) -> Result<aexus_core::db::TrashSelection> {
+    let mut document_ids = std::collections::BTreeSet::new();
+    for token in doc_tokens {
+        let doc = document(db, token, true)?;
+        anyhow::ensure!(doc.is_trashed, "document '{}' is not in trash", doc.id);
+        document_ids.insert(doc.id);
+    }
+    let mut study_set_ids = std::collections::BTreeSet::new();
+    for token in study_tokens {
+        let study = study_set(db, token, true)?;
+        anyhow::ensure!(study.is_trashed, "study set '{}' is not in trash", study.id);
+        study_set_ids.insert(study.id);
+    }
+    Ok(aexus_core::db::TrashSelection {
+        document_ids,
+        study_set_ids,
+    })
+}
+
+pub(super) fn restore(
+    db: &AexusDatabase,
+    out: &Output,
+    doc_tokens: &[String],
+    study_tokens: &[String],
+) -> Result<()> {
+    if !doc_tokens.is_empty() || !study_tokens.is_empty() {
+        let selection = resolve_trash_selection(db, doc_tokens, study_tokens)?;
+        let restored = db.restore_trash(&selection)?;
+        let doc_ids: Vec<&String> = selection.document_ids.iter().collect();
+        let study_ids: Vec<&String> = selection.study_set_ids.iter().collect();
+        return out.emit(
+            &json!({
+                "restoredDocumentIDs": doc_ids,
+                "restoredStudySetIDs": study_ids,
+                "restoredDocumentCount": selection.document_ids.len(),
+                "restoredStudySetCount": selection.study_set_ids.len(),
+                "restoredCount": restored,
+            }),
+            || {
+                format!(
+                    "Restored {} documents and {} study sets",
+                    selection.document_ids.len(),
+                    selection.study_set_ids.len()
+                )
+            },
+        );
+    }
     let (docs, studies) = db.with_conn(|conn|{
         let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // JSON setters retain unknown properties from native and future projects.

@@ -165,7 +165,10 @@ pub(super) fn move_item(
     )?;
     let (kind, i, id, _) = entries[index];
     match kind {
-        "doc" => patch_document(db,&docs[i],json!({"folderID":dest}))?,
+        "doc" => {
+            super::ai_guard::check_document_allowed(id)?;
+            patch_document(db,&docs[i],json!({"folderID":dest}))?
+        }
         "studyset" => patch_study(db,&studies[i],json!({"folderID":dest}))?,
         _ => db.with_conn(|conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

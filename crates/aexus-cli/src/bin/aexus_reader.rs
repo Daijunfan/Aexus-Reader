@@ -155,7 +155,8 @@ fn main() {
     {
         std::process::exit(ai_broker_client::run_broker_exec(&args[2..]));
     }
-    if std::env::var_os("AEXUS_AI_BROKER_ADDR").is_some()
+    if (std::env::var_os("AEXUS_AI_BROKER_ADDR").is_some()
+        || std::env::var_os("AEXUS_AI_BROKER_SOCK").is_some())
         && std::env::var_os("AEXUS_AI_BROKER_TOKEN").is_some()
         && std::env::var_os("AEXUS_AI_POLICY_FILE").is_none()
     {
@@ -399,7 +400,7 @@ fn run(cli: Cli) -> Result<()> {
                 | ExcerptAction::Create { studyset: Some(_), .. }
                 | ExcerptAction::CreateClip { studyset: Some(_), .. }
         } | Commands::Library {
-            action: LibraryAction::EmptyTrash
+            action: LibraryAction::EmptyTrash { .. }
         }
     ) || matches!(&cli.command, Commands::Excerpt { action: ExcerptAction::Pdf(action) } if action.uses_host())
         || matches!(&cli.command, Commands::Review { action } if action.uses_host())

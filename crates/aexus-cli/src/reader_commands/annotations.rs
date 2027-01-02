@@ -439,9 +439,11 @@ pub(super) fn run(
         Some(mark) => output.emit(&mark, || format!("{}  {:?}", mark.id, mark.kind)),
         None => {
             let a = old.ok_or_else(|| anyhow!("annotation disappeared"))?;
-            output.emit(&json!({"id":a.id,"deleted":true}), || {
-                format!("Removed {}", a.id)
-            })
+            let mut receipt = json!({"id": a.id, "documentID": a.document_id, "deleted": true});
+            if !a.study_set_id.is_empty() {
+                receipt["studySetID"] = json!(a.study_set_id);
+            }
+            output.emit(&receipt, || format!("Removed {}", a.id))
         }
     }
 }

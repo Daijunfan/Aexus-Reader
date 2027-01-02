@@ -26,8 +26,18 @@ pub(super) enum LibraryAction {
     },
     Trash,
     #[command(visible_aliases=["purge-trash","clean-trash"])]
-    EmptyTrash,
-    RestoreTrash,
+    EmptyTrash {
+        #[arg(long = "doc", alias = "docs", value_delimiter = ',')]
+        doc: Vec<String>,
+        #[arg(long = "studyset", aliases = ["studysets", "study-set"], value_delimiter = ',')]
+        studyset: Vec<String>,
+    },
+    RestoreTrash {
+        #[arg(long = "doc", alias = "docs", value_delimiter = ',')]
+        doc: Vec<String>,
+        #[arg(long = "studyset", aliases = ["studysets", "study-set"], value_delimiter = ',')]
+        studyset: Vec<String>,
+    },
     SeedDemo,
     Tags,
 }
@@ -93,9 +103,14 @@ pub(super) fn library(db: &AexusDatabase, output: &Output, action: LibraryAction
                 )
             })?;
         }
-        LibraryAction::EmptyTrash => {
-            let (docs, studies) = db.empty_trash()?;
-            let n = docs.len() + studies.len();
+        LibraryAction::EmptyTrash { doc, studyset } => {
+            let selection = if !doc.is_empty() || !studyset.is_empty() {
+                Some(collections::resolve_trash_selection(db, &doc, &studyset)?)
+            } else {
+                None
+            };
+            let result = db.purge_trash(selection.as_ref())?;
+            let n = result.deleted_document_ids.len() + result.deleted_study_set_ids.len();
             let live = if n > 0 {
                 study_workspace::optional_live(db, offline, "app.reload", json!({}))
                     .ok()
@@ -104,7 +119,15 @@ pub(super) fn library(db: &AexusDatabase, output: &Output, action: LibraryAction
             } else {
                 false
             };
-            let rec = json!({"purgedDocumentIDs":docs,"purgedStudySetIDs":studies,"purgedDocumentCount":docs.len(),"purgedStudySetCount":studies.len(),"ipcSynced":live});
+            let rec = json!({
+                "purgedDocumentIDs": result.deleted_document_ids,
+                "purgedStudySetIDs": result.deleted_study_set_ids,
+                "purgedDocumentCount": result.deleted_document_ids.len(),
+                "purgedStudySetCount": result.deleted_study_set_ids.len(),
+                "failedCount": result.failed_count,
+                "firstFailure": result.first_failure,
+                "ipcSynced": live,
+            });
             if output.quiet {
                 output.emit(&n, || n.to_string())?
             } else {
@@ -112,7 +135,9 @@ pub(super) fn library(db: &AexusDatabase, output: &Output, action: LibraryAction
             }
         }
         LibraryAction::Trash => collections::trash(db, output)?,
-        LibraryAction::RestoreTrash => collections::restore(db, output)?,
+        LibraryAction::RestoreTrash { doc, studyset } => {
+            collections::restore(db, output, &doc, &studyset)?
+        }
         LibraryAction::Folders { tree } => collections::folders(db, output, tree)?,
         LibraryAction::Studysets { folder, trash } => {
             let target = folder.as_deref().map(|f| destination(db, f)).transpose()?;

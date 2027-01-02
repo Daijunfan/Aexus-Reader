@@ -373,6 +373,101 @@ pub(super) fn run(
             let ex = capture(db, study.as_ref(), ex, add_to_map, sheet, parent.as_deref(), offline)?;
             output.emit(&ex, || format!("Created excerpt {}", ex.id))?;
         }
+        ExcerptAction::Update {
+            id,
+            text,
+            color,
+            tag_add,
+            tag_remove,
+            tags,
+        } => {
+            anyhow::ensure!(
+                text.is_some()
+                    || color.is_some()
+                    || tags.is_some()
+                    || !tag_add.is_empty()
+                    || !tag_remove.is_empty(),
+                "supply at least one field to update (--text, --color, --tags, --tag-add, --tag-remove)"
+            );
+            let old = excerpt(db, &id)?;
+            ai_guard::check_page(&old.document_id, old.page_index)?;
+            let mut ex = old.clone();
+            if let Some(new_text) = text {
+                ex.text = nonempty(&new_text, "excerpt text")?.to_owned();
+            }
+            if let Some(c) = color {
+                ex.color_index = c;
+            }
+            if let Some(explicit_tags) = tags {
+                let mut seen = HashSet::new();
+                ex.tags = explicit_tags
+                    .into_iter()
+                    .map(|s| s.trim().trim_start_matches('#').trim().to_owned())
+                    .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+                    .collect();
+            } else if !tag_add.is_empty() || !tag_remove.is_empty() {
+                let drop: HashSet<String> = tag_remove
+                    .into_iter()
+                    .map(|s| s.trim().trim_start_matches('#').trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                ex.tags.retain(|t| !drop.contains(t));
+                for raw in tag_add {
+                    let clean = raw.trim().trim_start_matches('#').trim().to_owned();
+                    if !clean.is_empty() && !ex.tags.contains(&clean) {
+                        ex.tags.push(clean);
+                    }
+                }
+            }
+            ex.updated_at = now_millis();
+            db.edit_excerpt_if_current(&old, &ex)?;
+            output.emit(&ex, || format!("Updated excerpt {}", ex.id))?;
+        }
+        ExcerptAction::Attach {
+            id,
+            sheet,
+            parent,
+            mode,
+        } => {
+            let ex = excerpt(db, &id)?;
+            ai_guard::check_page(&ex.document_id, ex.page_index)?;
+            anyhow::ensure!(
+                !ex.study_set_id.is_empty(),
+                "excerpt does not belong to a study set"
+            );
+            let (sheet_index, target_id) = if let Some(raw_parent) = parent.as_deref() {
+                let (_, book) = db.load_or_create_workbook(&ex.study_set_id)?;
+                let (si, tid) = resolve_topic(&book, raw_parent)?;
+                (si, Some(tid))
+            } else {
+                (sheet, None)
+            };
+            let insertion_mode = mode
+                .as_deref()
+                .map(|m| match m.trim().to_ascii_lowercase().as_str() {
+                    "child" => Ok(ExcerptInsertionMode::Child),
+                    "sibling" => Ok(ExcerptInsertionMode::Sibling),
+                    "floating" => Ok(ExcerptInsertionMode::Floating),
+                    _ => Err(anyhow!("unknown insertion mode: {m} (expected child, sibling, floating)")),
+                })
+                .transpose()?;
+            let attached = db.attach_existing_excerpt_with_mode(
+                &ex.id,
+                ex.updated_at,
+                ExcerptPlacement {
+                    sheet_index,
+                    target_id: target_id.as_deref(),
+                    mode: insertion_mode,
+                },
+            )?;
+            let _ = study_workspace::optional_live(
+                db,
+                offline,
+                "study.reload-workspace",
+                json!({"studySetID": attached.study_set_id}),
+            );
+            output.emit(&attached, || format!("Attached excerpt {}", attached.id))?;
+        }
         ExcerptAction::Delete { id } => {
             let ex = excerpt(db, &id)?;
             ai_guard::check_page(&ex.document_id, ex.page_index)?;

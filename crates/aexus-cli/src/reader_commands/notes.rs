@@ -389,9 +389,11 @@ pub(super) fn run(
         }
         Action::Remove { .. } => {
             db.delete_extended_note_if_revision(&note.id, Some(note.revision))?;
-            return output.emit(&json!({"id":note.id,"deleted":true}), || {
-                format!("Removed {}", note.id)
-            });
+            let mut receipt = json!({"id": note.id, "documentID": note.document_id, "deleted": true});
+            if !note.study_set_id.is_empty() {
+                receipt["studySetID"] = json!(note.study_set_id);
+            }
+            return output.emit(&receipt, || format!("Removed {}", note.id));
         }
         Action::BlockAdd { block, .. } => {
             let mut entry = plain_block(String::new());

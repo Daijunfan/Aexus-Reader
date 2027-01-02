@@ -140,7 +140,13 @@ pub(crate) fn excerpt(db: &AexusDatabase, out: &Output, action: ExcerptCmd, offl
             let d = document(db, id.selector()?, false)?;
             let study = scoped(db, &d, args.studyset.as_deref())?;
             let reader = ReaderPage::new(db, d)?;
-            let page = args.page.clamp(0, reader.total - 1);
+            ensure!(
+                args.page >= 0 && args.page < reader.total,
+                "page {} outside document ({} pages, indexed from zero)",
+                args.page,
+                reader.total
+            );
+            let page = args.page;
             crate::ai_guard::check_page(&reader.doc.id, page)?;
             let region = args
                 .region

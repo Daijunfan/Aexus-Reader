@@ -3,11 +3,15 @@ use aexus_core::{AexusDatabase, PreferenceCatalog};
 use anyhow::{anyhow, ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
+#[cfg(target_os = "windows")]
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(not(target_os = "windows"))]
 const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
 
 #[cfg(target_os = "windows")]
@@ -308,8 +312,10 @@ async fn probe_custom(profile: &AiCustomEngineProfile) -> AiEngineInfo {
 }
 
 async fn probe_binary_version(path: &Path) -> (String, Option<String>, Option<String>) {
-    let mut cmd = Command::new(path);
-    cmd.arg("--version")
+    let (program, args) = unwrap_platform_shim(path.to_path_buf(), vec!["--version".into()]);
+    let mut cmd = Command::new(&program);
+    cmd.args(&args)
+        .env("PATH", augmented_path(None))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -347,7 +353,10 @@ async fn probe_binary_version(path: &Path) -> (String, Option<String>, Option<St
         Err(_) => (
             "broken".into(),
             None,
-            Some("健康检查超时 (--version > 2.5s)".into()),
+            Some(format!(
+                "健康检查超时 (--version > {:.1}s)",
+                PROBE_TIMEOUT.as_secs_f32()
+            )),
         ),
     }
 }
@@ -403,11 +412,8 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-fn search_directories() -> Vec<PathBuf> {
+fn extra_search_directories() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(path_os) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&path_os));
-    }
     if let Some(home) = dirs::home_dir() {
         #[cfg(not(target_os = "windows"))]
         {
@@ -418,32 +424,99 @@ fn search_directories() -> Vec<PathBuf> {
                 ".cargo/bin",
                 ".volta/bin",
                 ".bun/bin",
+                ".local/share/mise/shims",
+                ".mise/shims",
+                ".local/share/fnm/aliases/default/bin",
+                ".fnm/aliases/default/bin",
+                ".nvm/current/bin",
             ] {
                 dirs.push(home.join(rel));
             }
-            for sys in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+            let nvm_nodes = home.join(".nvm").join("versions").join("node");
+            if let Ok(entries) = std::fs::read_dir(&nvm_nodes) {
+                let mut versions: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path().join("bin"))
+                    .filter(|p| p.is_dir())
+                    .collect();
+                versions.sort();
+                versions.reverse();
+                dirs.extend(versions);
+            }
+            for sys in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
                 dirs.push(PathBuf::from(sys));
             }
         }
         #[cfg(target_os = "windows")]
         {
             dirs.push(home.join(".local").join("bin"));
+            dirs.push(home.join(".local").join("node-current").join("bin"));
             dirs.push(home.join(".cargo").join("bin"));
+            dirs.push(home.join(".volta").join("bin"));
+            dirs.push(home.join(".bun").join("bin"));
+            dirs.push(home.join(".local").join("share").join("mise").join("shims"));
             if let Ok(appdata) = std::env::var("APPDATA") {
-                dirs.push(PathBuf::from(appdata).join("npm"));
+                dirs.push(PathBuf::from(&appdata).join("npm"));
+                dirs.push(PathBuf::from(&appdata).join("nvm"));
+                dirs.push(
+                    PathBuf::from(&appdata)
+                        .join("fnm")
+                        .join("aliases")
+                        .join("default"),
+                );
             }
             if let Ok(local) = std::env::var("LOCALAPPDATA") {
-                dirs.push(PathBuf::from(local).join("Programs"));
+                dirs.push(PathBuf::from(&local).join("Programs"));
+                dirs.push(PathBuf::from(&local).join("mise").join("shims"));
+            }
+            if let Ok(pf) = std::env::var("ProgramFiles") {
+                dirs.push(PathBuf::from(pf).join("nodejs"));
             }
         }
     }
+    dirs
+}
+
+fn search_directories() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(path_os) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_os));
+    }
+    dirs.extend(extra_search_directories());
+    dedup_paths(dirs)
+}
+
+fn dedup_paths(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut deduped = Vec::with_capacity(dirs.len());
     for dir in dirs {
-        if !deduped.contains(&dir) {
+        if !dir.as_os_str().is_empty() && !deduped.contains(&dir) {
             deduped.push(dir);
         }
     }
     deduped
+}
+
+fn augmented_path_from(prepend_dir: Option<&Path>, existing_path: Option<&OsStr>) -> OsString {
+    let mut dirs = Vec::new();
+    if let Some(dir) = prepend_dir {
+        dirs.push(dir.to_path_buf());
+    }
+    if let Some(existing) = existing_path {
+        dirs.extend(std::env::split_paths(existing));
+    }
+    dirs.extend(extra_search_directories());
+    let deduped = dedup_paths(dirs);
+    std::env::join_paths(&deduped).unwrap_or_else(|_| {
+        prepend_dir
+            .map(|d| d.as_os_str().to_os_string())
+            .or_else(|| existing_path.map(OsStr::to_os_string))
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn augmented_path(prepend_dir: Option<&Path>) -> OsString {
+    let existing = std::env::var_os("PATH");
+    augmented_path_from(prepend_dir, existing.as_deref())
 }
 
 fn lookup_binary(name: &str) -> BinaryLookup {
@@ -681,6 +754,11 @@ fn build_builtin_args(
             let mut args = vec!["exec".to_owned()];
             if is_full {
                 args.push("--dangerously-bypass-approvals-and-sandbox".into());
+            } else if any_cli {
+                args.push("-s".into());
+                args.push("workspace-write".into());
+                args.push("-c".into());
+                args.push("sandbox_workspace_write.network_access=true".into());
             } else {
                 args.push("-s".into());
                 args.push("read-only".into());
@@ -751,9 +829,11 @@ fn build_builtin_args(
             ];
             if is_full {
                 args.push("--dangerously-skip-permissions".into());
-            } else {
+            } else if !any_cli {
                 args.push("--mode".into());
                 args.push("plan".into());
+                args.push("--sandbox".into());
+            } else {
                 args.push("--sandbox".into());
             }
             if let Some(m) = model {
@@ -782,6 +862,10 @@ fn build_builtin_args(
                 args.push("--sandbox".into());
                 args.push("read-only".into());
             }
+            if let Some(m) = model {
+                args.push("--model".into());
+                args.push(m.to_owned());
+            }
             if let Some(sid) = resume {
                 args.push("--resume".into());
                 args.push(sid.to_owned());
@@ -798,8 +882,18 @@ fn build_builtin_args(
             let mut args = vec!["-p".into(), "--mode".into(), "json".into()];
             if is_full {
                 args.push("--approve".into());
-            } else {
+            } else if !any_cli {
                 args.push("--no-tools".into());
+                args.push("--no-approve".into());
+                args.push("--no-extensions".into());
+                args.push("--no-context-files".into());
+            } else {
+                args.push("--tools".into());
+                args.push(if cfg!(target_os = "windows") {
+                    "powershell".into()
+                } else {
+                    "bash".into()
+                });
                 args.push("--no-approve".into());
                 args.push("--no-extensions".into());
                 args.push("--no-context-files".into());
@@ -821,9 +915,11 @@ fn build_builtin_args(
             let mut args = vec!["run".into(), "--format".into(), "json".into()];
             if is_full {
                 args.push("--auto".into());
-            } else {
+            } else if !any_cli {
                 args.push("--agent".into());
                 args.push("plan".into());
+                args.push("--pure".into());
+            } else {
                 args.push("--pure".into());
             }
             if let Some(m) = model {
@@ -848,7 +944,7 @@ fn build_builtin_args(
             let mut args = vec!["--json".into()];
             if is_full {
                 args.push("--yolo".into());
-            } else {
+            } else if !any_cli {
                 args.push("--plan".into());
             }
             if let Some(m) = model {
@@ -925,32 +1021,78 @@ mod tests {
         let (codex_resume, _) =
             build_builtin_args("codex", &make_params(scoped, Some("o3"), Some("th-99"))).unwrap();
         assert!(codex_resume.contains(&"-s".into()));
-        assert!(codex_resume.contains(&"read-only".into()));
+        assert!(codex_resume.contains(&"workspace-write".into()));
+        assert!(codex_resume.contains(&"sandbox_workspace_write.network_access=true".into()));
         assert!(codex_resume.contains(&"-m".into()));
         assert!(codex_resume.contains(&"o3".into()));
         assert!(codex_resume.contains(&"resume".into()));
         assert!(!codex_resume.contains(&"--dangerously-bypass-approvals-and-sandbox".into()));
 
+        let (codex_none, _) =
+            build_builtin_args("codex", &make_params(no_tools, None, None)).unwrap();
+        assert!(codex_none.contains(&"read-only".into()));
+
         let (agy, _) = build_builtin_args("agy", &make_params(scoped, None, None)).unwrap();
         assert!(!agy.contains(&"--dangerously-skip-permissions".into()));
         assert!(agy.contains(&"--sandbox".into()));
+        assert!(!agy.contains(&"plan".into()));
+
+        let (agy_none, _) = build_builtin_args("agy", &make_params(no_tools, None, None)).unwrap();
+        assert!(agy_none.contains(&"plan".into()));
+        assert!(agy_none.contains(&"--sandbox".into()));
 
         let (kilo, _) = build_builtin_args("kilocode", &make_params(scoped, None, None)).unwrap();
         assert!(!kilo.contains(&"--auto".into()));
         assert!(kilo.contains(&"--pure".into()));
+        assert!(!kilo.contains(&"plan".into()));
+
+        let (kilo_none, _) =
+            build_builtin_args("kilocode", &make_params(no_tools, None, None)).unwrap();
+        assert!(kilo_none.contains(&"plan".into()));
 
         let (cline, _) = build_builtin_args("cline", &make_params(scoped, None, None)).unwrap();
         assert!(!cline.contains(&"--yolo".into()));
-        assert!(cline.contains(&"--plan".into()));
+        assert!(!cline.contains(&"--plan".into()));
+
+        let (cline_none, _) =
+            build_builtin_args("cline", &make_params(no_tools, None, None)).unwrap();
+        assert!(cline_none.contains(&"--plan".into()));
 
         let (pi, _) = build_builtin_args("pi", &make_params(scoped, None, None)).unwrap();
         assert!(pi.contains(&"-p".into()));
-        assert!(pi.contains(&"--no-tools".into()));
+        assert!(!pi.contains(&"--no-tools".into()));
+        assert!(pi.contains(&"--tools".into()));
+
+        let (pi_none, _) = build_builtin_args("pi", &make_params(no_tools, None, None)).unwrap();
+        assert!(pi_none.contains(&"--no-tools".into()));
+
+        let (dsh, _) = build_builtin_args(
+            "deepseekharness",
+            &make_params(scoped, Some("deepseek-reasoner"), None),
+        )
+        .unwrap();
+        assert!(dsh.contains(&"--model".into()));
+        assert!(dsh.contains(&"deepseek-reasoner".into()));
 
         let (claude_none, _) =
             build_builtin_args("claude", &make_params(no_tools, None, None)).unwrap();
         assert!(claude_none.contains(&"--restricted".into()));
         assert!(claude_none.contains(&"--tools".into()));
+    }
+
+    #[test]
+    fn augmented_path_includes_search_directories_under_minimal_path() {
+        let shim = Path::new("/tmp/aexus-test-shim");
+        let joined = augmented_path_from(Some(shim), Some(OsStr::new("/usr/bin:/bin")));
+        let entries: Vec<PathBuf> = std::env::split_paths(&joined).collect();
+        assert_eq!(entries.first().map(PathBuf::as_path), Some(shim));
+        for dir in extra_search_directories() {
+            assert!(
+                entries.contains(&dir),
+                "augmented_path must include {:?} even under minimal PATH",
+                dir
+            );
+        }
     }
 
     #[test]

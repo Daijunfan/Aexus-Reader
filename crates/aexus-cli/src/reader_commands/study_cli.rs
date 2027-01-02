@@ -88,6 +88,13 @@ pub(super) enum StudyAction {
 }
 
 
+impl StudyAction {
+    pub(super) fn auto_add_mutates(id: Option<&str>, value: Option<&str>) -> bool {
+        value.is_some()
+            || id.is_some_and(|s| matches!(s, "toggle" | "on" | "off" | "true" | "false"))
+    }
+}
+
 pub(super) fn run(db: &AexusDatabase, output: &Output, action: StudyAction, offline: bool) -> Result<()> {
     match action {
         StudyAction::Workspace(action) => {

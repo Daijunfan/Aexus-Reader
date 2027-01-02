@@ -316,9 +316,12 @@ impl StreamParser {
                 if v["is_error"].as_bool().unwrap_or(false) {
                     let msg = v["result"]
                         .as_str()
-                        .or_else(|| v["error"].as_str())
-                        .unwrap_or("执行失败");
-                    out.push(ParsedStreamEvent::Error(msg.to_owned()));
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| v["error"].as_str().filter(|s| !s.trim().is_empty()))
+                        .map(str::to_owned)
+                        .or_else(|| extract_errors_array(&v["errors"]))
+                        .unwrap_or_else(|| "执行失败".into());
+                    out.push(ParsedStreamEvent::Error(msg));
                 } else if !self.emitted_any_text {
                     if let Some(res) = v["result"].as_str().filter(|s| !s.is_empty()) {
                         self.emitted_partial_text = true;
@@ -515,6 +518,7 @@ impl StreamParser {
         }
         let kind = v["type"].as_str().unwrap_or("");
         let say = v["say"].as_str().unwrap_or("");
+        let ask = v["ask"].as_str().unwrap_or("");
         if kind == "error" || say == "error" {
             let msg = v["text"]
                 .as_str()
@@ -529,13 +533,55 @@ impl StreamParser {
             }
             return out;
         }
-        if let Some(text) = v["delta"]
-            .as_str()
-            .or_else(|| v["text"].as_str())
-            .or_else(|| v["content"].as_str())
-        {
-            if !text.is_empty() {
-                out.push(ParsedStreamEvent::TextDelta(text.to_owned()));
+        if say == "command" || ask == "command" {
+            let cmd = v["text"].as_str().map(str::to_owned);
+            if !cmd.as_deref().is_some_and(is_brokered_aexus_command) {
+                let id = v["ts"]
+                    .as_i64()
+                    .map(|t| format!("cline-cmd-{t}"))
+                    .unwrap_or_else(|| "cline-cmd".into());
+                let summary = cmd
+                    .as_deref()
+                    .map(|c| format!("执行命令: {}", truncate_inline(c, 64)))
+                    .unwrap_or_else(|| "执行命令".into());
+                self.tool_names
+                    .insert("cline-cmd".into(), (id.clone(), summary.clone()));
+                out.push(ParsedStreamEvent::ToolStarted {
+                    tool_id: id,
+                    tool_name: "shell".into(),
+                    tool_summary: summary,
+                    command: cmd,
+                });
+            }
+            return out;
+        }
+        if say == "command_output" {
+            if let Some((id, summary)) = self.tool_names.remove("cline-cmd") {
+                let output = v["text"].as_str().map(|s| truncate_inline(s, 1200));
+                out.push(ParsedStreamEvent::ToolCompleted {
+                    tool_id: id,
+                    tool_name: "shell".into(),
+                    tool_summary: summary,
+                    output,
+                    status: "success".into(),
+                    deep_links: Vec::new(),
+                });
+            }
+            return out;
+        }
+        let is_assistant_text = matches!(say, "text" | "completion_result")
+            || (say.is_empty()
+                && ask.is_empty()
+                && matches!(kind, "say" | "text" | "text_delta" | "content_delta" | "message"));
+        if is_assistant_text {
+            if let Some(text) = v["delta"]
+                .as_str()
+                .or_else(|| v["text"].as_str())
+                .or_else(|| v["content"].as_str())
+            {
+                if !text.is_empty() {
+                    out.push(ParsedStreamEvent::TextDelta(text.to_owned()));
+                }
             }
         }
         out
@@ -573,27 +619,31 @@ impl StreamParser {
                 let name = v["name"].as_str().unwrap_or("tool").to_owned();
                 let cmd = v["command"].as_str().map(str::to_owned);
                 if !cmd.as_deref().is_some_and(is_brokered_aexus_command) {
+                    let summary = format!("调用 {name}");
+                    self.tool_names
+                        .insert(id.clone(), (name.clone(), summary.clone()));
                     out.push(ParsedStreamEvent::ToolStarted {
                         tool_id: id,
-                        tool_name: name.clone(),
-                        tool_summary: format!("调用 {name}"),
+                        tool_name: name,
+                        tool_summary: summary,
                         command: cmd,
                     });
                 }
             }
             "tool_end" | "tool_result" => {
                 let id = v["id"].as_str().unwrap_or("dsh-tool").to_owned();
-                let name = v["name"].as_str().unwrap_or("tool").to_owned();
-                let is_err = v["isError"].as_bool().unwrap_or(false);
-                let output = v["output"].as_str().map(|s| truncate_inline(s, 1200));
-                out.push(ParsedStreamEvent::ToolCompleted {
-                    tool_id: id,
-                    tool_name: name.clone(),
-                    tool_summary: format!("调用 {name}"),
-                    output,
-                    status: if is_err { "error" } else { "success" }.into(),
-                    deep_links: Vec::new(),
-                });
+                if let Some((name, summary)) = self.tool_names.remove(&id) {
+                    let is_err = v["isError"].as_bool().unwrap_or(false);
+                    let output = v["output"].as_str().map(|s| truncate_inline(s, 1200));
+                    out.push(ParsedStreamEvent::ToolCompleted {
+                        tool_id: id,
+                        tool_name: name,
+                        tool_summary: summary,
+                        output,
+                        status: if is_err { "error" } else { "success" }.into(),
+                        deep_links: Vec::new(),
+                    });
+                }
             }
             "error" => {
                 let msg = v["message"]
@@ -667,167 +717,616 @@ fn truncate_inline(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn is_help_query(args: &[String], positional: &[&str]) -> bool {
-    args.iter().any(|a| a == "--help" || a == "-h") || positional.first() == Some(&"help")
+fn extract_errors_array(v: &Value) -> Option<String> {
+    let arr = v.as_array()?;
+    let parts: Vec<&str> = arr
+        .iter()
+        .filter_map(|item| {
+            item.as_str()
+                .or_else(|| item["message"].as_str())
+                .or_else(|| item["error"].as_str())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("; "))
+    }
+}
+
+fn is_value_taking_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--db"
+            | "--database"
+            | "--sock"
+            | "--socket"
+            | "--studyset"
+            | "--study-set"
+            | "--studyset-id"
+            | "-s"
+            | "--if-revision"
+            | "--doc"
+            | "--docs"
+            | "--document"
+            | "-d"
+            | "--title"
+            | "-t"
+            | "--name"
+            | "--to"
+            | "--parent"
+            | "--folder"
+            | "--tag"
+            | "--tags"
+            | "--add"
+            | "--remove"
+            | "--set"
+            | "--page"
+            | "--pages"
+            | "--color"
+            | "-c"
+            | "--text"
+            | "--items"
+            | "--note"
+            | "--deck"
+            | "--card"
+            | "--cards"
+            | "--id"
+            | "--rating"
+            | "-r"
+            | "--grade"
+            | "--algorithm"
+            | "--algo"
+            | "--scheduler"
+            | "--retention"
+            | "--duration-ms"
+            | "--limit"
+            | "-n"
+            | "--sort"
+            | "--search"
+            | "--query"
+            | "--type"
+            | "--ext"
+            | "--doc-format"
+            | "--icon"
+            | "--order"
+            | "--paper"
+            | "--layout"
+            | "--orientation"
+            | "--split"
+            | "--ori"
+            | "--dir"
+            | "--mode"
+            | "--view-mode"
+            | "--style"
+            | "--mindmap-style"
+            | "--ratio"
+            | "--from"
+            | "--source"
+            | "--sources"
+            | "--studysets"
+            | "--target"
+            | "--label"
+            | "--nodes"
+            | "--node"
+            | "--rect"
+            | "--bounds"
+            | "--out"
+            | "--output"
+            | "-o"
+            | "--value"
+            | "--category"
+            | "--shell"
+            | "--sheet"
+            | "--cloze"
+            | "--kind"
+            | "--state"
+            | "--days"
+            | "--branch"
+            | "--root"
+            | "--due"
+            | "--due-date"
+            | "--front-title"
+            | "--front-prompt"
+            | "--back"
+            | "--back-content"
+            | "--cloze-markup"
+            | "--question-mode"
+            | "--new-name"
+            | "--tab"
+            | "--view"
+            | "--drawer"
+            | "--context"
+            | "--selected-cards"
+            | "--start-ms"
+            | "--end-ms"
+            | "--active"
+            | "--if-order"
+            | "--chapter"
+            | "--selections-file"
+            | "--excerpt"
+            | "--occurrence"
+            | "--occurrences"
+            | "--scale"
+            | "--theme"
+            | "--languages"
+            | "--lang"
+            | "--format"
+            | "--width"
+            | "--points"
+            | "--item"
+            | "--block"
+            | "--stroke"
+            | "--content"
+            | "--body"
+            | "--comment"
+            | "--file"
+            | "--image-path"
+            | "--notes"
+            | "--position"
+            | "--index"
+            | "--insertion-mode"
+    )
+}
+
+fn canonical_group(raw: &str) -> &str {
+    match raw {
+        "library" | "lib" | "shelf" => "library",
+        "doc" | "document" | "book" | "books" | "docs" => "doc",
+        "folder" | "folders" => "folder",
+        "category" | "categories" => "category",
+        "study" | "studyset" | "studysets" | "ss" => "study",
+        "excerpt" | "ex" | "excerpts" => "excerpt",
+        "mindmap" | "node" | "nodes" | "map" | "card" => "mindmap",
+        "outline" | "outlines" => "outline",
+        "frame" | "frames" => "frame",
+        "link" | "links" => "link",
+        "review" | "srs" | "flashcard" => "review",
+        "search" | "find" => "search",
+        "settings" | "prefs" => "settings",
+        "versions" | "version-library" => "versions",
+        other => other,
+    }
+}
+
+struct ParsedAexusCommand<'a> {
+    raw_group: &'a str,
+    group: &'a str,
+    sub: &'a str,
+    positional: Vec<&'a str>,
+    is_help: bool,
+}
+
+fn parse_aexus_command<'a>(args: &'a [String]) -> ParsedAexusCommand<'a> {
+    let mut positional: Vec<&'a str> = Vec::new();
+    let mut skip_next = false;
+    let mut after_double_dash = false;
+    let mut is_help = false;
+    for raw in args {
+        let arg = raw.as_str();
+        if after_double_dash {
+            positional.push(arg);
+            continue;
+        }
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        if arg == "--help" || arg == "-h" {
+            is_help = true;
+            continue;
+        }
+        if arg.starts_with('-') {
+            if !arg.contains('=') && is_value_taking_flag(arg) {
+                skip_next = true;
+            }
+            continue;
+        }
+        positional.push(arg);
+    }
+    if positional.first() == Some(&"help") {
+        is_help = true;
+    }
+    let raw_group = positional.first().copied().unwrap_or("");
+    let group = canonical_group(raw_group);
+    let sub = positional.get(1).copied().unwrap_or("");
+    ParsedAexusCommand {
+        raw_group,
+        group,
+        sub,
+        positional,
+        is_help,
+    }
+}
+
+fn has_any_flag(args: &[String], flags: &[&str]) -> bool {
+    args.iter().any(|arg| {
+        flags
+            .iter()
+            .any(|f| arg == f || arg.starts_with(&format!("{f}=")))
+    })
+}
+
+fn is_tag_sub_mutating(args: &[String], cmd: &ParsedAexusCommand<'_>) -> bool {
+    match cmd.sub {
+        "tag-add" | "tag-remove" | "tag-set" | "tag-clear" => true,
+        "tag" | "tags" => {
+            if has_any_flag(args, &["--add", "--remove", "--rm", "--delete", "--set", "--clear"]) {
+                return true;
+            }
+            match cmd.positional.get(3).copied() {
+                None => false,
+                Some(word) => !matches!(word.to_ascii_lowercase().as_str(), "list" | "ls"),
+            }
+        }
+        _ => false,
+    }
+}
+
+fn is_study_auto_add_mutating(cmd: &ParsedAexusCommand<'_>) -> bool {
+    cmd.positional
+        .iter()
+        .skip(2)
+        .any(|arg| matches!(*arg, "toggle" | "on" | "off" | "true" | "false"))
+}
+
+fn is_layout_mutating(args: &[String], cmd: &ParsedAexusCommand<'_>) -> bool {
+    has_any_flag(
+        args,
+        &[
+            "--orientation",
+            "--split",
+            "--ori",
+            "--dir",
+            "--mode",
+            "--view-mode",
+            "--style",
+            "--mindmap-style",
+            "--layout",
+            "--ratio",
+        ],
+    ) || cmd.positional.len() >= 4
+        || cmd.positional.get(2).is_some_and(|tok| {
+            matches!(
+                tok.to_ascii_lowercase().as_str(),
+                "leftmaprightdoc"
+                    | "mapleft"
+                    | "rightleft"
+                    | "rl"
+                    | "classic"
+                    | "leftdocrightmap"
+                    | "docleft"
+                    | "leftright"
+                    | "lr"
+                    | "horizontal"
+                    | "topdocbottommap"
+                    | "doctop"
+                    | "topbottom"
+                    | "tb"
+                    | "vertical"
+                    | "topmapbottomdoc"
+                    | "maptop"
+                    | "bottomtop"
+                    | "bt"
+                    | "split"
+                    | "splitdocandmindmap"
+                    | "both"
+                    | "mapdoc"
+                    | "docmap"
+                    | "doc"
+                    | "doconly"
+                    | "reader"
+                    | "readeronly"
+                    | "map"
+                    | "mindmap"
+                    | "mindmaponly"
+                    | "docoutline"
+                    | "splitdocandoutline"
+                    | "outline"
+                    | "outlineonly"
+                    | "treeright"
+                    | "tree-right"
+                    | "tree"
+                    | "right"
+                    | "framework"
+                    | "brace"
+                    | "frame"
+                    | "treedown"
+                    | "tree-down"
+                    | "down"
+                    | "org"
+                    | "radial"
+                    | "star"
+                    | "center"
+                    | "freeform"
+                    | "free"
+                    | "canvas"
+                    | "manual"
+            )
+        })
 }
 
 pub(crate) fn summarize_aexus_command(args: &[String]) -> (String, String) {
-    let positional: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|a| !a.starts_with('-'))
-        .collect();
-    let group = positional.first().copied().unwrap_or("aexus-reader");
-    let sub = positional.get(1).copied().unwrap_or("");
-    let tool_name = if sub.is_empty() {
-        group.to_owned()
+    let cmd = parse_aexus_command(args);
+    let display_group = if cmd.raw_group.is_empty() {
+        "aexus-reader"
     } else {
-        format!("{group} {sub}")
+        cmd.raw_group
     };
-    if is_help_query(args, &positional) {
+    let tool_name = if cmd.sub.is_empty() {
+        display_group.to_owned()
+    } else {
+        format!("{display_group} {}", cmd.sub)
+    };
+    if cmd.is_help {
         return (tool_name.clone(), format!("查看 {tool_name} 帮助"));
     }
-    let summary = match (group, sub) {
-        ("doc" | "document" | "book", "page-text" | "text" | "pages") => {
-            if let Some(range) = positional.get(3) {
+    let summary = match (cmd.group, cmd.sub) {
+        ("library", "list") => "列出文库内容".into(),
+        ("library", "stats") => "查看文库统计".into(),
+        ("library", "tags") => "查看文库标签".into(),
+        ("library", "folders") => "查看文件夹列表".into(),
+        ("library", "studysets") => "列出学习集".into(),
+        ("library", "trash") => "查看回收站".into(),
+        ("library", "restore-trash") => "恢复回收站项目".into(),
+        ("library", "empty-trash" | "purge-trash" | "clean-trash") => "清空回收站".into(),
+        ("library", "seed-demo") => "初始化示例文库".into(),
+        ("library", "search" | "find") => "检索文库内容".into(),
+        ("folder", "list") => "查看文件夹列表".into(),
+        ("folder", "create") => "新建文件夹".into(),
+        ("folder", "rename") => "重命名文件夹".into(),
+        ("folder", "move") => "移动项目到文件夹".into(),
+        ("folder", "delete") => "删除文件夹".into(),
+        ("category", "list") => "查看文库分类".into(),
+        ("category", "create") => "新建分类".into(),
+        ("category", "rename") => "重命名分类".into(),
+        ("category", "move") => "移动分类".into(),
+        ("category", "delete") => "删除分类".into(),
+        ("doc", "page-text" | "text" | "pages") => {
+            if let Some(range) = cmd.positional.get(3) {
                 format!("读取页面 ({range})")
             } else {
                 "读取文档页面文本".into()
             }
         }
-        ("doc" | "document" | "book", "info") => "获取文档信息".into(),
-        ("doc" | "document" | "book", "list") => "列出文库文档".into(),
-        ("doc" | "document" | "book", "toc") => {
-            if args.iter().any(|a| a == "--import-to-mindmap" || a == "--import-map") {
+        ("doc", "info") => "获取文档信息".into(),
+        ("doc", "list") => "列出文库文档".into(),
+        ("doc", "rename") => "重命名文档".into(),
+        ("doc", "move") => "移动文档".into(),
+        ("doc", "delete") => "删除文档".into(),
+        ("doc", "restore") => "恢复文档".into(),
+        ("doc", "pin") => "置顶文档".into(),
+        ("doc", "unpin") => "取消置顶文档".into(),
+        ("doc", "smart-crop" | "crop") => "调整智能切边".into(),
+        ("doc", "bookmarks") => "查看文档书签".into(),
+        ("doc", "bookmark") => "更新文档书签".into(),
+        ("doc", "tag" | "tags") if !is_tag_sub_mutating(args, &cmd) => "查看文档标签".into(),
+        ("doc", "tag" | "tags" | "tag-add" | "tag-remove" | "tag-set" | "tag-clear") => {
+            "管理文档标签".into()
+        }
+        ("doc", "import" | "add") | ("import", _) => "导入文档".into(),
+        ("doc", "notebook") => "新建笔记本".into(),
+        ("doc", "cover") => "更新文档封面".into(),
+        ("doc", "fold") => "操作页面折叠".into(),
+        ("doc", "reorg") => "重组文档页面".into(),
+        ("doc", "toc") => {
+            if has_any_flag(args, &["--import-to-mindmap", "--import-map"]) {
                 "将文档目录导入脑图".into()
             } else {
                 "读取文档目录".into()
             }
         }
-        ("doc" | "document" | "book", "toc-replace" | "toc-add" | "toc-rename" | "toc-delete" | "toc-indent" | "toc-outdent" | "toc-reset") => {
-            "更新文档目录".into()
-        }
-        ("doc" | "document" | "book", "annotation") => "操作文档批注".into(),
-        ("doc" | "document" | "book", "note") => "操作扩展笔记".into(),
-        ("doc" | "document" | "book", "ocr" | "render-page") => "渲染 / OCR 文档页面".into(),
-        ("search" | "find", _) => "检索文库内容".into(),
-        ("excerpt" | "ex" | "excerpts", "create" | "create-text" | "create-rect" | "create-clip") => {
+        (
+            "doc",
+            "toc-replace" | "toc-add" | "toc-rename" | "toc-delete" | "toc-indent"
+            | "toc-outdent" | "toc-reset",
+        ) => "更新文档目录".into(),
+        ("doc", "annotation") => "操作文档批注".into(),
+        ("doc", "note") => "操作扩展笔记".into(),
+        ("doc", "ocr" | "ocr-image" | "render-page") => "渲染 / OCR 文档页面".into(),
+        ("doc", "search" | "find") | ("search", _) => "检索文库内容".into(),
+        ("excerpt", "create" | "create-text" | "create-rect" | "create-clip") => {
             "创建摘录".into()
         }
-        ("excerpt" | "ex" | "excerpts", "list" | "get") => "查看摘录".into(),
-        ("excerpt" | "ex" | "excerpts", _) => "更新摘录".into(),
-        ("mindmap" | "node" | "map" | "card" | "outline", "import-tree" | "import") => {
-            "批量导入脑图树".into()
-        }
-        ("mindmap" | "node" | "map" | "card" | "outline", "node-create" | "create" | "add") => {
-            "创建脑图节点".into()
-        }
-        ("mindmap" | "node" | "map" | "card" | "outline", "tree" | "list" | "get" | "stats" | "filter") => {
+        ("excerpt", "list" | "get") => "查看摘录".into(),
+        ("excerpt", "attach") => "将摘录挂载到脑图".into(),
+        ("excerpt", "delete") => "删除摘录".into(),
+        ("excerpt", _) => "更新摘录".into(),
+        ("mindmap" | "outline", "import-tree" | "import") => "批量导入脑图树".into(),
+        ("mindmap" | "outline", "node-create" | "create" | "add") => "创建脑图节点".into(),
+        ("mindmap" | "outline", "tree" | "list" | "get" | "node-get" | "stats" | "filter") => {
             "读取脑图结构".into()
         }
-        ("mindmap" | "node" | "map" | "card" | "outline" | "frame" | "link", _) => {
-            "编辑脑图结构".into()
-        }
-        ("study" | "studyset" | "ss", "create") => "创建学习集".into(),
-        ("study" | "studyset" | "ss", "attach-doc" | "detach-doc") => "调整学习集文档".into(),
-        ("study" | "studyset" | "ss", "list" | "info") => "查看学习集".into(),
-        ("study" | "studyset" | "ss", _) => "更新学习集".into(),
-        ("review" | "srs" | "flashcard", "sync" | "generate-from-study" | "rate") => {
-            "更新复习卡片".into()
-        }
-        ("review" | "srs" | "flashcard", _) => "查看复习状态".into(),
+        ("mindmap" | "outline", _) => "编辑脑图结构".into(),
+        ("frame", "list" | "ls") => "查看脑图外框".into(),
+        ("frame", "create" | "add") => "创建脑图外框".into(),
+        ("frame", "update") => "更新脑图外框".into(),
+        ("frame", "delete" | "rm") => "删除脑图外框".into(),
+        ("link", "list" | "ls") => "查看脑图连线".into(),
+        ("link", "create" | "add") => "创建脑图连线".into(),
+        ("link", "update") => "更新脑图连线".into(),
+        ("link", "delete" | "rm") => "删除脑图连线".into(),
+        ("study", "create") => "创建学习集".into(),
+        ("study", "attach-doc" | "detach-doc") => "调整学习集文档".into(),
+        ("study", "list" | "info" | "status" | "state" | "workspace") => "查看学习集".into(),
+        ("study", "restore") => "恢复学习集".into(),
+        ("study", "delete") => "删除学习集".into(),
+        ("study", _) => "更新学习集".into(),
+        (
+            "review",
+            "sync" | "generate-from-study" | "generate" | "gen" | "refresh"
+            | "refresh-existing" | "refresh-questions" | "rate" | "answer" | "grade"
+            | "reset-deck" | "reset" | "delete" | "rm" | "undo" | "create" | "edit" | "star"
+            | "reschedule" | "deck-rename" | "deck-delete" | "node-add" | "node-remove",
+        ) => "更新复习卡片".into(),
+        ("review", _) => "查看复习状态".into(),
+        ("settings", "get" | "list") => "查看应用设置".into(),
+        ("settings", "set" | "reset") => "修改应用设置".into(),
+        ("undo", _) => "撤销上一步操作".into(),
+        ("redo", _) => "重做操作".into(),
+        ("undo-status" | "history", _) => "查看撤销历史".into(),
         _ => format!("执行 {tool_name}"),
     };
     (tool_name, summary)
 }
 
 pub(crate) fn infer_data_changed(args: &[String], stdout: &str) -> Option<AiDataChangedEvent> {
-    let positional: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|a| !a.starts_with('-'))
-        .collect();
-    if is_help_query(args, &positional) {
+    let cmd = parse_aexus_command(args);
+    if cmd.is_help {
         return None;
     }
-    let group = positional.first().copied().unwrap_or("");
-    let sub = positional.get(1).copied().unwrap_or("");
 
     let mut domains: Vec<String> = Vec::new();
-    match (group, sub) {
-        ("doc" | "document" | "book", "toc")
-            if args
-                .iter()
-                .any(|a| a == "--import-to-mindmap" || a == "--import-map") =>
-        {
+    let mut doc_entity_fallback = false;
+    let mut doc_positional_fallback = false;
+    match (cmd.group, cmd.sub) {
+        ("doc", "toc") if has_any_flag(args, &["--import-to-mindmap", "--import-map"]) => {
             domains.push("mindmap".into());
             domains.push("library".into());
+            doc_positional_fallback = true;
         }
         (
-            "doc" | "document" | "book",
+            "doc",
             "toc-add" | "toc-rename" | "toc-delete" | "toc-indent" | "toc-outdent" | "toc-reset"
             | "toc-replace",
         ) => {
             domains.push("toc".into());
+            doc_positional_fallback = true;
         }
-        ("doc" | "document" | "book", "annotation")
-            if !matches!(positional.get(2).copied(), Some("list" | "get")) =>
+        ("doc", "annotation")
+            if !matches!(cmd.positional.get(2).copied(), Some("list" | "get")) =>
         {
             domains.push("annotations".into());
         }
-        ("doc" | "document" | "book", "note")
-            if !matches!(positional.get(2).copied(), Some("list" | "get" | "export")) =>
+        ("doc", "note")
+            if !matches!(cmd.positional.get(2).copied(), Some("list" | "get" | "export")) =>
         {
             domains.push("notes".into());
         }
         (
-            "doc" | "document" | "book",
-            "rename" | "move" | "pin" | "unpin" | "smart-crop" | "restore" | "delete" | "notebook"
-            | "tag" | "tags" | "tag-add" | "tag-remove" | "tag-set" | "tag-clear",
+            "doc",
+            "rename" | "move" | "pin" | "unpin" | "smart-crop" | "crop" | "restore" | "delete"
+            | "notebook" | "import" | "add" | "cover" | "ocr",
+        ) => {
+            domains.push("library".into());
+            doc_entity_fallback = true;
+            if matches!(
+                cmd.sub,
+                "rename" | "move" | "pin" | "unpin" | "smart-crop" | "crop" | "restore" | "delete" | "cover" | "ocr"
+            ) {
+                doc_positional_fallback = true;
+            }
+        }
+        ("doc", "tag" | "tags" | "tag-add" | "tag-remove" | "tag-set" | "tag-clear")
+            if is_tag_sub_mutating(args, &cmd) =>
+        {
+            domains.push("library".into());
+            doc_entity_fallback = true;
+            doc_positional_fallback = true;
+        }
+        ("doc", "reorg") if !matches!(cmd.positional.get(2).copied(), Some("list" | "source")) => {
+            domains.push("library".into());
+            doc_entity_fallback = true;
+        }
+        ("doc", "bookmark") => {
+            domains.push("library".into());
+            domains.push("toc".into());
+            doc_entity_fallback = true;
+            doc_positional_fallback = true;
+        }
+        ("doc", "fold") if !matches!(cmd.positional.get(2).copied(), Some("list" | "export")) => {
+            domains.push("toc".into());
+        }
+        ("import", _) => {
+            domains.push("library".into());
+            doc_entity_fallback = true;
+        }
+        (
+            "library",
+            "restore-trash" | "empty-trash" | "purge-trash" | "clean-trash" | "seed-demo",
         ) => {
             domains.push("library".into());
         }
-        ("doc" | "document" | "book", "bookmark") => {
+        ("category", s) if !s.is_empty() && s != "list" => {
             domains.push("library".into());
-            domains.push("toc".into());
         }
-        ("doc" | "document" | "book", "fold")
-            if !matches!(positional.get(2).copied(), Some("list" | "export")) =>
+        ("settings", "set" | "reset") => {
+            domains.push("settings".into());
+            domains.push("library".into());
+        }
+        ("versions", s) if !matches!(s, "" | "list" | "ls" | "inspect" | "preview") => {
+            domains.push("library".into());
+            domains.push("mindmap".into());
+        }
+        ("excerpt", s)
+            if !matches!(
+                s,
+                "" | "list" | "get" | "jump-source" | "source" | "locate" | "goto-source"
+            ) =>
         {
-            domains.push("toc".into());
-        }
-        ("library" | "lib" | "shelf", "restore-trash" | "empty-trash" | "purge-trash" | "clean-trash") => {
-            domains.push("library".into());
-        }
-        ("excerpt" | "ex" | "excerpts", s) if !matches!(s, "list" | "get" | "jump-source") => {
             domains.push("excerpts".into());
             domains.push("mindmap".into());
         }
-        ("mindmap" | "node" | "map" | "card" | "outline", s)
-            if !matches!(s, "tree" | "list" | "filter" | "stats" | "get" | "verify-linkage") =>
+        ("mindmap" | "outline", "layout-mode" | "layout") if !is_layout_mutating(args, &cmd) => {}
+        ("mindmap" | "outline", s)
+            if !matches!(
+                s,
+                "" | "tree"
+                    | "list"
+                    | "filter"
+                    | "stats"
+                    | "get"
+                    | "node-get"
+                    | "verify-linkage"
+                    | "frame-list"
+                    | "link-list"
+            ) =>
         {
             domains.push("mindmap".into());
         }
-        ("frame" | "link", s) if s != "list" && s != "ls" => {
+        ("frame" | "link", s) if !matches!(s, "" | "list" | "ls") => {
             domains.push("mindmap".into());
         }
-        ("study" | "studyset" | "ss", s)
-            if !matches!(s, "list" | "info" | "verify-linkage" | "state") =>
+        ("study", "tag" | "tags") if !is_tag_sub_mutating(args, &cmd) => {}
+        ("study", "auto-add") if !is_study_auto_add_mutating(&cmd) => {}
+        ("study", "layout") if !is_layout_mutating(args, &cmd) => {}
+        ("study", s)
+            if !matches!(
+                s,
+                "" | "list" | "info" | "verify-linkage" | "state" | "status" | "workspace"
+            ) =>
         {
             domains.push("library".into());
             domains.push("mindmap".into());
         }
-        ("folder" | "folders", s) if s != "list" => {
+        ("folder", s) if !matches!(s, "" | "list") => {
             domains.push("library".into());
         }
         (
-            "review" | "srs" | "flashcard",
-            "sync" | "generate-from-study" | "refresh" | "rate" | "reset-deck" | "delete" | "undo",
+            "review",
+            "sync" | "generate-from-study" | "generate" | "gen" | "refresh"
+            | "refresh-existing" | "refresh-questions" | "rate" | "answer" | "grade"
+            | "reset-deck" | "reset" | "delete" | "rm" | "undo" | "create" | "edit" | "star"
+            | "reschedule" | "deck-rename" | "deck-delete" | "node-add" | "node-remove",
         ) => {
             domains.push("review".into());
         }
         ("undo" | "redo", _) => {
-            domains.extend(["library".into(), "excerpts".into(), "mindmap".into(), "toc".into()]);
+            domains.extend([
+                "library".into(),
+                "excerpts".into(),
+                "mindmap".into(),
+                "toc".into(),
+                "annotations".into(),
+                "notes".into(),
+                "review".into(),
+            ]);
         }
         _ => {}
     }
@@ -844,7 +1343,7 @@ pub(crate) fn infer_data_changed(args: &[String], stdout: &str) -> Option<AiData
                 .or_else(|| v["documentId"].as_str())
                 .or_else(|| v["excerpt"]["documentID"].as_str())
                 .or_else(|| {
-                    if matches!(group, "doc" | "document" | "book") {
+                    if doc_entity_fallback {
                         v["id"].as_str()
                     } else {
                         None
@@ -852,7 +1351,14 @@ pub(crate) fn infer_data_changed(args: &[String], stdout: &str) -> Option<AiData
                 })
         })
         .map(str::to_owned)
-        .or_else(|| find_flag_value(args, &["--doc", "--document", "-d"]));
+        .or_else(|| find_flag_value(args, &["--doc", "--document", "-d"]))
+        .or_else(|| {
+            if doc_positional_fallback {
+                cmd.positional.get(2).map(|s| (*s).to_owned())
+            } else {
+                None
+            }
+        });
     let study_set_id = parsed
         .as_ref()
         .and_then(|v| {
@@ -861,15 +1367,16 @@ pub(crate) fn infer_data_changed(args: &[String], stdout: &str) -> Option<AiData
                 .or_else(|| v["studySetId"].as_str())
                 .or_else(|| v["studySet"]["id"].as_str())
                 .or_else(|| {
-                    if matches!(group, "study" | "studyset" | "ss") {
+                    if cmd.group == "study" {
                         v["id"].as_str()
                     } else {
                         None
                     }
                 })
         })
+        .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .or_else(|| find_flag_value(args, &["--studyset", "--study-set", "-s"]));
+        .or_else(|| find_flag_value(args, &["--studyset", "--study-set", "--studyset-id", "-s"]));
 
     Some(AiDataChangedEvent {
         domains,
@@ -882,24 +1389,22 @@ pub(crate) fn extract_deep_links(args: &[String], stdout: &str) -> Vec<AiDeepLin
     let Ok(v) = serde_json::from_str::<Value>(stdout.trim()) else {
         return Vec::new();
     };
-    let positional: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|a| !a.starts_with('-'))
-        .collect();
-    let group = positional.first().copied().unwrap_or("");
-    let sub = positional.get(1).copied().unwrap_or("");
+    let cmd = parse_aexus_command(args);
+    if cmd.is_help {
+        return Vec::new();
+    }
 
     let mut links = Vec::new();
-    match (group, sub) {
+    match (cmd.group, cmd.sub) {
         (
-            "doc" | "document" | "book",
-            "toc-replace" | "toc-add" | "toc-rename" | "toc-delete" | "toc-reset",
+            "doc",
+            "toc-replace" | "toc-add" | "toc-rename" | "toc-delete" | "toc-indent"
+            | "toc-outdent" | "toc-reset",
         ) => {
             if let Some(doc_id) = v["documentID"]
                 .as_str()
                 .map(str::to_owned)
-                .or_else(|| positional.get(2).map(|s| (*s).to_owned()))
+                .or_else(|| cmd.positional.get(2).map(|s| (*s).to_owned()))
             {
                 links.push(AiDeepLink {
                     kind: "toc".into(),
@@ -911,7 +1416,24 @@ pub(crate) fn extract_deep_links(args: &[String], stdout: &str) -> Vec<AiDeepLin
                 });
             }
         }
-        ("doc" | "document" | "book", "page-text" | "text" | "pages") => {
+        ("doc", "import" | "add" | "notebook") | ("import", _) => {
+            let doc_id = v["id"]
+                .as_str()
+                .or_else(|| v["documentID"].as_str())
+                .or_else(|| v["documents"][0]["id"].as_str())
+                .map(str::to_owned);
+            if let Some(doc_id) = doc_id {
+                links.push(AiDeepLink {
+                    kind: "document".into(),
+                    label: "打开文档".into(),
+                    document_id: Some(doc_id),
+                    page_index: Some(0),
+                    study_set_id: None,
+                    node_id: None,
+                });
+            }
+        }
+        ("doc", "page-text" | "text" | "pages") => {
             let item = if let Some(arr) = v.as_array() {
                 arr.first()
             } else {
@@ -932,7 +1454,7 @@ pub(crate) fn extract_deep_links(args: &[String], stdout: &str) -> Vec<AiDeepLin
                 }
             }
         }
-        ("excerpt" | "ex" | "excerpts", "create" | "create-text" | "create-rect") => {
+        ("excerpt", "create" | "create-text" | "create-rect") => {
             let ex = if v.get("excerpt").is_some() {
                 &v["excerpt"]
             } else {
@@ -954,7 +1476,7 @@ pub(crate) fn extract_deep_links(args: &[String], stdout: &str) -> Vec<AiDeepLin
                 });
             }
         }
-        ("study" | "studyset" | "ss", "create" | "attach-doc" | "clone" | "merge") => {
+        ("study", "create" | "attach-doc" | "clone" | "merge") => {
             let sid = v["studySet"]["id"]
                 .as_str()
                 .or_else(|| v["id"].as_str())
@@ -970,11 +1492,11 @@ pub(crate) fn extract_deep_links(args: &[String], stdout: &str) -> Vec<AiDeepLin
                 });
             }
         }
-        ("mindmap" | "node" | "map" | "card" | "outline", "import-tree" | "import" | "node-create" | "create" | "add") => {
+        ("mindmap" | "outline", "import-tree" | "import" | "node-create" | "create" | "add") => {
             let sid = v["studySetID"]
                 .as_str()
                 .map(str::to_owned)
-                .or_else(|| find_flag_value(args, &["--studyset", "--study-set"]));
+                .or_else(|| find_flag_value(args, &["--studyset", "--study-set", "-s"]));
             let node_id = v["rootNodeIDs"]
                 .as_array()
                 .and_then(|arr| arr.first())
@@ -1229,6 +1751,129 @@ mod tests {
         assert_eq!(
             custom_events,
             vec![ParsedStreamEvent::TextDelta("{\"unclosed\n".into())]
+        );
+    }
+
+    #[test]
+    fn flag_value_aware_parsing_and_canonical_aliases_work_accurately() {
+        let to_vec = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+        // Flag values must not pollute positional subcommand detection
+        assert!(infer_data_changed(&to_vec(&["outline", "--studyset", "s1", "get", "n1"]), "{}").is_none());
+        assert!(infer_data_changed(&to_vec(&["doc", "annotation", "--studyset", "s1", "list", "d1"]), "[]").is_none());
+        assert!(infer_data_changed(&to_vec(&["doc", "tags", "d1", "list"]), "[]").is_none());
+        assert!(infer_data_changed(&to_vec(&["study", "status"]), "{}").is_none());
+        assert!(infer_data_changed(&to_vec(&["study", "workspace"]), "{}").is_none());
+
+        // doc annotation remove must NOT confuse annotation id with documentID
+        let ann_rm = infer_data_changed(
+            &to_vec(&["doc", "annotation", "--studyset", "s1", "remove", "ann-1"]),
+            r#"{"id":"ann-1","documentID":"doc-42","studySetID":"s1","deleted":true}"#,
+        )
+        .unwrap();
+        assert_eq!(ann_rm.domains, vec!["annotations"]);
+        assert_eq!(ann_rm.document_id.as_deref(), Some("doc-42"));
+        assert_eq!(ann_rm.study_set_id.as_deref(), Some("s1"));
+
+        let ann_rm_no_doc = infer_data_changed(
+            &to_vec(&["doc", "annotation", "remove", "ann-1"]),
+            r#"{"id":"ann-1","deleted":true}"#,
+        )
+        .unwrap();
+        assert_eq!(ann_rm_no_doc.document_id, None);
+
+        // doc toc-add returns bare array, must fall back to positional[2]
+        let toc_add = infer_data_changed(
+            &to_vec(&["docs", "toc-add", "doc-99", "--title", "Ch1", "--page", "0"]),
+            "[]",
+        )
+        .unwrap();
+        assert_eq!(toc_add.domains, vec!["toc"]);
+        assert_eq!(toc_add.document_id.as_deref(), Some("doc-99"));
+
+        // doc import, top-level import, category, settings, undo/redo, review aliases
+        assert_eq!(
+            infer_data_changed(&to_vec(&["doc", "import", "a.pdf"]), r#"{"id":"d1"}"#)
+                .unwrap()
+                .domains,
+            vec!["library"]
+        );
+        assert_eq!(
+            infer_data_changed(&to_vec(&["import", "a.pdf"]), r#"{"id":"d1"}"#)
+                .unwrap()
+                .domains,
+            vec!["library"]
+        );
+        assert_eq!(
+            infer_data_changed(&to_vec(&["categories", "create", "Math"]), "{}")
+                .unwrap()
+                .domains,
+            vec!["library"]
+        );
+        assert!(infer_data_changed(&to_vec(&["category", "list"]), "[]").is_none());
+        assert!(infer_data_changed(&to_vec(&["prefs", "set", "theme", "dark"]), "{}")
+            .unwrap()
+            .domains
+            .contains(&"settings".to_owned()));
+        let undo_ev = infer_data_changed(&to_vec(&["undo"]), "{}").unwrap();
+        for d in ["library", "excerpts", "mindmap", "toc", "annotations", "notes", "review"] {
+            assert!(undo_ev.domains.contains(&d.to_owned()), "undo missing {d}");
+        }
+        assert_eq!(
+            infer_data_changed(&to_vec(&["review", "grade", "c1", "good"]), "{}")
+                .unwrap()
+                .domains,
+            vec!["review"]
+        );
+
+        // Chinese summaries for library/folder/category/doc/undo
+        assert_eq!(summarize_aexus_command(&to_vec(&["folder", "create", "AI"])).1, "新建文件夹");
+        assert_eq!(summarize_aexus_command(&to_vec(&["doc", "delete", "d1"])).1, "删除文档");
+        assert_eq!(summarize_aexus_command(&to_vec(&["library", "trash"])).1, "查看回收站");
+        assert_eq!(summarize_aexus_command(&to_vec(&["category", "rename", "A", "--name", "B"])).1, "重命名分类");
+        assert_eq!(summarize_aexus_command(&to_vec(&["undo"])).1, "撤销上一步操作");
+    }
+
+    #[test]
+    fn dsh_dedups_brokered_tools_cline_filters_metadata_and_claude_extracts_errors_array() {
+        let mut dsh = StreamParser::new("deepseekharness");
+        assert!(dsh
+            .parse_line(r#"{"type":"tool_start","id":"t1","name":"bash","command":"aexus-reader doc info d1"}"#)
+            .is_empty());
+        assert!(
+            dsh.parse_line(r#"{"type":"tool_end","id":"t1","name":"bash","output":"ok"}"#)
+                .is_empty(),
+            "brokered dsh tool_end must not emit orphan ToolCompleted"
+        );
+        let started = dsh.parse_line(r#"{"type":"tool_start","id":"t2","name":"python","command":"python3 -V"}"#);
+        assert!(matches!(started.as_slice(), [ParsedStreamEvent::ToolStarted { .. }]));
+        let ended = dsh.parse_line(r#"{"type":"tool_end","id":"t2","name":"python","output":"3.11"}"#);
+        assert!(matches!(ended.as_slice(), [ParsedStreamEvent::ToolCompleted { .. }]));
+
+        let mut cline = StreamParser::new("cline");
+        assert!(cline
+            .parse_line(r#"{"type":"say","say":"api_req_started","text":"{\"tokens\":100}"}"#)
+            .is_empty());
+        assert!(cline
+            .parse_line(r#"{"type":"say","say":"command","text":"aexus-reader library list"}"#)
+            .is_empty());
+        assert!(cline
+            .parse_line(r#"{"type":"say","say":"command_output","text":"{\"documents\":[]}"}"#)
+            .is_empty());
+        assert_eq!(
+            cline.parse_line(r#"{"type":"say","say":"text","text":"Real answer"}"#),
+            vec![ParsedStreamEvent::TextDelta("Real answer".into())]
+        );
+
+        let mut claude = StreamParser::new("claude");
+        let errs = claude.parse_line(
+            r#"{"type":"result","is_error":true,"errors":["Quota exceeded","Invalid API key"]}"#,
+        );
+        assert_eq!(
+            errs,
+            vec![ParsedStreamEvent::Error(
+                "Quota exceeded; Invalid API key".into()
+            )]
         );
     }
 }
