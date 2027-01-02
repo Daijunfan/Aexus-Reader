@@ -4,7 +4,7 @@
 
 <h1>Aexus Reader</h1>
 
-<p><strong>v1.0.27 · 从一篇论文到一张脑图，内置全能 AI Agent 协作，再从每张卡片回到原文。</strong></p>
+<p><strong>v1.0.28 · 从一篇论文到一张脑图，内置全能 AI Agent 协作，再从每张卡片回到原文。</strong></p>
 
 <p>
   <a href="README.md"><strong>简体中文</strong></a> ·

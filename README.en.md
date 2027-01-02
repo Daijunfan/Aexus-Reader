@@ -4,7 +4,7 @@
 
 <h1>Aexus Reader</h1>
 
-<p><strong>v1.0.27 · Map a paper as you read, collaborate with a built-in AI Agent, and follow any card back to its source.</strong></p>
+<p><strong>v1.0.28 · Map a paper as you read, collaborate with a built-in AI Agent, and follow any card back to its source.</strong></p>
 
 <p>
   <a href="README.md">简体中文</a> ·
