@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
-import { TextCursor } from "lucide-react";
+import { MousePointer2, TextCursor } from "lucide-react";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { ReviewToolbarGlyph } from "./ReviewToolbarGlyph";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -66,29 +66,44 @@ function touched(stroke: Stroke, p: Point, w: number, h: number) {
   return false;
 }
 
-function paint(c: HTMLCanvasElement, drawing: Drawing, pointRun?: Point[]) {
+function paintStrokePoints(ctx: CanvasRenderingContext2D, points: Point[], w: number, h: number) {
+  const first = points[0];
+  if (!first) return;
+  ctx.beginPath();
+  if (points.length === 1) {
+    ctx.arc(first.x * w, first.y * h, ctx.lineWidth / 2, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.moveTo(first.x * w, first.y * h);
+    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x * w, points[i].y * h);
+    ctx.stroke();
+  }
+}
+
+function configureCanvas(c: HTMLCanvasElement): CanvasRenderingContext2D | null {
   const ctx = c.getContext("2d");
-  if (!ctx) return;
-  const w = c.width, h = c.height;
+  if (!ctx) return null;
   const ink = getComputedStyle(c).getPropertyValue("--primary-text").trim();
   ctx.globalCompositeOperation = "source-over";
   ctx.strokeStyle = ctx.fillStyle = ink || "#222";
-  ctx.lineWidth = 2.1 * w / Math.max(1, c.clientWidth);
+  ctx.lineWidth = 2.1 * c.width / Math.max(1, c.clientWidth);
   ctx.lineCap = ctx.lineJoin = "round";
-  if (!pointRun) ctx.clearRect(0, 0, w, h);
-  for (const {points} of pointRun ? [{points: pointRun}] : drawing) {
-    const first = points[0];
-    if (!first) continue;
-    ctx.beginPath();
-    if (points.length === 1) {
-      ctx.arc(first.x*w, first.y*h, ctx.lineWidth/2, 0, Math.PI*2);
-      ctx.fill();
-    } else {
-      ctx.moveTo(first.x*w, first.y*h);
-      for (let i=1; i<points.length; i++) ctx.lineTo(points[i].x*w, points[i].y*h);
-      ctx.stroke();
-    }
-  }
+  return ctx;
+}
+
+function paint(c: HTMLCanvasElement, drawing: Drawing, activePoints?: Point[]) {
+  const ctx = configureCanvas(c);
+  if (!ctx) return;
+  const w = c.width, h = c.height;
+  ctx.clearRect(0, 0, w, h);
+  for (const { points } of drawing) paintStrokePoints(ctx, points, w, h);
+  if (activePoints?.length) paintStrokePoints(ctx, activePoints, w, h);
+}
+
+function paintSegment(c: HTMLCanvasElement, points: Point[]) {
+  const ctx = configureCanvas(c);
+  if (!ctx) return;
+  paintStrokePoints(ctx, points, c.width, c.height);
 }
 
 export function Scratch({ session, cardId, t, close }: {
@@ -96,6 +111,7 @@ export function Scratch({ session, cardId, t, close }: {
 }) {
   const [draft, setDraft] = useState<Draft>(() => session.get(cardId) ?? {text:"", strokes:[], undo:[], redo:[]});
   const [tool, setTool] = useState<"pen"|"typing"|"eraser">("pen");
+  const [paused, setPaused] = useState(false);
   const typing = tool === "typing";
   const canvas = useRef<HTMLCanvasElement>(null), active = useRef<Gesture | null>(null);
   const theme = useAexusStore(s => s.theme);
@@ -159,20 +175,25 @@ export function Scratch({ session, cardId, t, close }: {
     }
     const last = g.points.at(-1);
     if (last && Math.hypot((p.x-last.x)*g.width, (p.y-last.y)*g.height) < .35) return;
-    if (g.points.length >= 2048) g.points = g.points.filter((_,index)=>index%2===0);
+    if (g.points.length >= 2048) {
+      const tail = g.points[g.points.length - 1];
+      g.points = g.points.filter((_,index)=>index%2===0);
+      if (g.points.at(-1) !== tail) g.points.push(tail);
+    }
     g.points.push(p);
-    paint(c, [], last ? [last,p] : [p]);
+    paintSegment(c, last ? [last,p] : [p]);
   }
   function finish(event: PointerEvent<HTMLCanvasElement>) {
     const g = active.current;
     if (!g || g.id !== event.pointerId) return;
     active.current = null;
-    commit(g.erase ? g.strokes : [...g.strokes,strokeOf(g.points)]);
+    if (g.erase) commit(g.strokes);
+    else if (g.points.length > 0) commit([...g.strokes,strokeOf(g.points)]);
   }
-  return <div className="rv-scratch" data-typing={typing}>
+  return <div className="rv-scratch" data-typing={typing} data-paused={paused}>
     <canvas ref={canvas} aria-label={t("当前复习卡片的手写草稿","Scratch canvas")}
       onPointerDown={e=>{
-        if (active.current || e.button !== 0) return;
+        if (paused || active.current || e.button !== 0) return;
         e.preventDefault();
         const c = e.currentTarget, b = c.getBoundingClientRect();
         if (!b.width || !b.height) return;
@@ -181,16 +202,19 @@ export function Scratch({ session, cardId, t, close }: {
         sample(e);
       }}
       onPointerMove={sample} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}/>
-    {typing ? <textarea autoFocus maxLength={16384} aria-label={t("当前复习卡片的文字草稿","Scratch notes")}
+    {typing && !paused ? <textarea autoFocus maxLength={16384} aria-label={t("当前复习卡片的文字草稿","Scratch notes")}
+      placeholder={t("在此记下思路、公式草稿或关键词（上方题面可正常阅读与点击）…","Jot down notes, steps, or formulas (question above stays interactive)…")}
       value={draft.text} onChange={e => setDraft({...draft,text:e.target.value})}/> :
       draft.text && <div className="rv-scratch-preview">{draft.text}</div>}
     <div className="rv-scratch-bar">
-      <button title={t("画笔","Pen")} aria-pressed={tool==="pen"} onClick={()=>setTool("pen")}><ReviewToolbarGlyph kind="pencil"/></button>
-      <button title={t("文字草稿","Type")} aria-pressed={typing} onClick={()=>setTool("typing")}><TextCursor size={15}/></button>
-      <button title={t("橡皮","Eraser")} aria-pressed={tool==="eraser"} onClick={()=>setTool("eraser")}><ReaderGlyph kind="eraser" size={15}/></button>
+      <button title={t("画笔","Pen")} aria-pressed={!paused && tool==="pen"} onClick={()=>{setPaused(false);setTool("pen");}}><ReviewToolbarGlyph kind="pencil"/></button>
+      <button title={t("文字草稿","Type")} aria-pressed={!paused && typing} onClick={()=>{setPaused(false);setTool("typing");}}><TextCursor size={15}/></button>
+      <button title={t("橡皮","Eraser")} aria-pressed={!paused && tool==="eraser"} onClick={()=>{setPaused(false);setTool("eraser");}}><ReaderGlyph kind="eraser" size={15}/></button>
+      <button title={paused ? t("恢复草稿绘制","Resume scratchpad") : t("暂停草稿以滚动或点选卡片","Pause scratchpad to interact with card")} aria-pressed={paused} onClick={()=>setPaused(v=>!v)}><MousePointer2 size={14}/></button>
       <button title={t("撤销手写草稿","Undo drawing")} disabled={typing||!draft.undo.length} onClick={()=>undoStep(false)}><ReviewToolbarGlyph kind="undo"/></button>
       <button title={t("重做手写草稿","Redo drawing")} disabled={typing||!draft.redo.length} onClick={()=>undoStep(true)}><ReaderGlyph kind="redo" size={15}/></button>
-      <button disabled={typing||!draft.strokes.length} onClick={()=>commit([])}>{t("清空手写","Clear ink")}</button>
+      {typing ? <button disabled={!draft.text} onClick={()=>setDraft({...draft,text:""})}>{t("清空文字","Clear text")}</button>
+        : <button disabled={!draft.strokes.length} onClick={()=>commit([])}>{t("清空手写","Clear ink")}</button>}
       <button title={t("关闭草稿","Close scratchpad")} onClick={close}><ReaderGlyph kind="close" size={12}/></button>
     </div>
   </div>;

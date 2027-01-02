@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Check, Network, X } from "lucide-react";
@@ -20,7 +20,7 @@ import { useAexusFields, useAexusStore } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
 import { finishPresentation } from "../../store/presentationAck";
 import type { PresentationRequest } from "../../types/presentation";
-import { HIGHLIGHT_PALETTE, type Flashcard, type ReviewLog } from "../../types/aexus";
+import type { Flashcard, ReviewLog } from "../../types/aexus";
 import { isDarkTheme } from "../../types/themePresets";
 import { RichMarkdown, RichText, splitClozes, cardClozes, useResource, type ClozePart } from "./ReviewContent";
 import { ReviewRetentionSelect } from "../common/ReviewRetentionSelect";
@@ -34,32 +34,19 @@ import { ReviewDeckActions, type DeckAction, type ReviewChange } from "./ReviewD
 import { hasInputFocus } from "../../store/desktopCommands";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import { ReviewSource, type Perspective } from "./ReviewSource";
-import { openReviewMapNode, openReviewSource, reviewSourcePage } from "./reviewSourceNavigation";
+import { consumeReviewReturnSnapshot, openReviewMapNode, openReviewSource, registerReviewSnapshotProvider, reviewSourcePage, type ReviewReturnSnapshot } from "./reviewSourceNavigation";
 import { createReviewResources, type ReviewBranch } from "./reviewSourceContext";
 import { deckDisplayLabel, deckFilterFromName, deckFilterMatches, deckNameFromFilter, drawerNames, reviewDeckTotals, filterReviewCards, initialOptions, latestRatings, sortNames, studyQueue, type Order, type QueuedReview, type ReviewOptions, type ReviewTab } from "./ReviewQueueState";
 import { ReviewWorkbench, ReviewQueueFilters, tabLabel } from "./ReviewWorkbench";
 import { useReviewReload, type ReviewRead } from "./useReviewReload";
 import { languageKey, rateFor, reviewSpeechLanguages, reviewSpeechRates, speedKey, useReviewSpeech } from "./ReviewSpeech";
 import type { DeckHomeAction, DeckTarget } from "./ReviewDeckHome";
+import { clozeColors, isCardVisibleInQueue, nextLocalMidnightMs } from "./reviewWorkspaceHelpers";
 import "./review.css";
 
 type Pane = DeckAction | "deck" | "sort" | "filter" | "settings" | "stats" | "export" | "edit" | "speech" | null;
 
 type RevealMode = "step" | "all" | "group";
-
-function clozeColors(index: number, dark: boolean): CSSProperties & Record<`--rv-cloze-${string}`, string> {
-  const count = HIGHLIGHT_PALETTE.length;
-  const swatch = Number.isSafeInteger(index) ? HIGHLIGHT_PALETTE[((index % count) + count) % count] : undefined;
-  const neutral = !swatch || swatch.index === 12 || swatch.index === 13;
-  const tint = (color: string, percent: number) => `color-mix(in srgb, ${color} ${percent}%, transparent)`;
-  const stroke = neutral ? "var(--accent)" : dark ? swatch.base : swatch.cardHeader;
-  return {
-    "--rv-cloze-stroke": stroke,
-    "--rv-cloze-mask": neutral ? "var(--selection-fill)" : dark ? tint(swatch.cardHeader, 24) : tint(swatch.base, 32),
-    "--rv-cloze-revealed": neutral ? "var(--selection-fill)" : dark ? tint(swatch.headerBandDark, 65) : tint(swatch.headerBandLight, 72),
-    "--rv-cloze-underline": tint(stroke, dark ? 88 : 82),
-  };
-}
 
 const panelAnchors:Partial<Record<NonNullable<Pane>,string>>={
   deck:".rv-deck",newCard:".rv-chrome",generate:".rv-chrome",
@@ -93,22 +80,27 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     window.addEventListener("aexus-ai-data-changed", onAiData);
     return () => window.removeEventListener("aexus-ai-data-changed", onAiData);
   }, [studyId]);
+  const [restoredSnap] = useState<ReviewReturnSnapshot | null>(() => consumeReviewReturnSnapshot(studyId, dbPath));
   const [exportDefault,setExportDefault]=useState<ReviewExportFormat>("md");
   const [all, setAll] = useState<Flashcard[] | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [focus, setFocus] = useState("");
-  const [cramDone, setCramDone] = useState<string[]>([]);
-  const [reviewed, setReviewed] = useState(0);
-  const [undo, setUndo] = useState<{ id: string; logId: string; wasIncorrect:boolean }[]>([]);
+  const [focus, setFocus] = useState(restoredSnap?.focus ?? "");
+  const [cramDone, setCramDone] = useState<string[]>(restoredSnap?.cramDone ?? []);
+  const [reviewed, setReviewed] = useState(restoredSnap?.reviewed ?? 0);
+  const [undo, setUndo] = useState<{ id: string; logId: string; wasIncorrect:boolean }[]>(restoredSnap?.undo ?? []);
   const [queueOpen, setQueueOpen] = useState(false);
-  const [contextOpen, setContextOpen] = useState(false);
-  const [perspective, setPerspective] = useState<Perspective>("card");
+  const [contextOpen, setContextOpen] = useState(restoredSnap?.contextOpen ?? false);
+  const [perspective, setPerspective] = useState<Perspective>((restoredSnap?.perspective as Perspective) ?? "card");
   const [scratchOpen, setScratchOpen] = useState(false);
   const [revealedImage, setRevealedImage] = useState<string|null>(null);
 
   const [branch,setBranch]=useState<ReviewBranch|null>(null);
   const [pane, setPane] = useState<Pane>(null);
-  const [opt,setOptions]=useState<ReviewOptions>(()=>({...initialOptions,tab:initialTab??initialOptions.tab,deckName:initialDeckName??""}));
+  const [opt,setOptions]=useState<ReviewOptions>(()=>({
+    ...initialOptions,
+    tab:(restoredSnap?.tab as ReviewTab)??initialTab??initialOptions.tab,
+    deckName:restoredSnap?.deckName??initialDeckName??"",
+  }));
   const [logs,setLogs]=useState<ReviewLog[]>([]);
   const [logsLoaded,setLogsLoaded]=useState<"none"|"today"|"full">("none");
   const [logsError,setLogsError]=useState("");
@@ -182,7 +174,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const closePane=useCallback(()=>guardUnsaved(()=>setPane(null)),[guardUnsaved]);
   const switchPane=useCallback((next:Pane)=>guardUnsaved(()=>setPane(next)),[guardUnsaved]);
   const togglePane=useCallback((target:NonNullable<Pane>)=>switchPane(pane===target?null:target),[pane,switchPane]);
-  const [incorrect,setIncorrect]=useState<Set<string>>(()=>new Set());
+  const [incorrect,setIncorrect]=useState<Set<string>>(()=>new Set(restoredSnap?.incorrect ?? []));
   const patch=(values:Partial<ReviewOptions>)=>setOptions(previous=>({...previous,...values}));
   const {search,starredOnly:stars,tag,sort}=opt;
   const setSort=(value:Order)=>patch({sort:value});
@@ -236,11 +228,15 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   // Refresh once at the next local deadline, even when the last card was rated Again.
   // Preserve the frontmost card while newly due cards enter the selected sort order.
   const deadline=useMemo(()=>{
-    if(opt.tab!=="dueStage" && !opt.dueOnly)return Infinity;
     let next=Infinity;
-    for(const row of scoped)if(row.dueAt>asOf && row.dueAt<next)next=row.dueAt;
+    if(opt.tab==="dueStage" || opt.dueOnly) {
+      for(const row of scoped)if(row.dueAt>asOf && row.dueAt<next)next=row.dueAt;
+    }
+    if(opt.tab==="statsHeatmap" || pane==="stats") {
+      next = Math.min(next, nextLocalMidnightMs(asOf));
+    }
     return next;
-  },[scoped,opt.tab,opt.dueOnly,asOf]);
+  },[scoped,opt.tab,opt.dueOnly,pane,asOf]);
   useEffect(()=>{
     if(!Number.isFinite(deadline))return;
     let timer:number;
@@ -385,11 +381,11 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     for (let i = 0; i < selectedIndex; i++) if (left[i].id !== card?.id) return left[i].id;
     return "";
   };
+  const canSubmitGrade = (grade: number) => !working && (cram || Boolean(preview?.data?.some(item => item.rating === grade)));
   async function rate(grade: number) {
     if (!card || inFlight.current) return;
     if (!flipped) { flipCard(); return; }
-    // Keyboard grading uses the scheduler directly. Preview IPC only supplies the interval labels.
-    if (!cram && preview?.error) return;
+    if (!canSubmitGrade(grade)) return;
     const advanceQueue = () => {
       setIncorrect(old=>{
         const next=new Set(old);
@@ -459,23 +455,30 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   async function undoRating() {
     const last = undo.at(-1);
     if (cram || !last || !lock()) return;
-    const targetCard = all?.find(c => c.id === last.id);
-    if (opt.deckName && targetCard && !deckFilterMatches(opt.deckName, targetCard.deckName)) {
-      setUndo(prev => prev.slice(0, -1));
-      unlock();
-      return;
-    }
     try {
       const restored = await invoke<Flashcard>("undo_flashcard_rating",{ reviewLogId: last.logId });
       if (!alive.current) return;
+      const now = Date.now();
+      const nextLogs = logs.filter(row=>row.id!==last.logId);
+      const nextRatings = opt.rating ? latestRatings(nextLogs) : ratings;
+      const visible = isCardVisibleInQueue(restored, opt, branch, mode, now, seed, nextRatings, documentTitles);
       setAll(old => old?.map(c => c.id === restored.id ? restored : c) ?? []);
-      setLogs(rows=>rows.filter(row=>row.id!==last.logId));
+      setLogs(nextLogs);
       setIncorrect(old=>{const next=new Set(old);if(last.wasIncorrect)next.add(last.id);else next.delete(last.id);return next;});
-      setReviewed(count=>Math.max(0,count-1)); setAsOf(Date.now());
+      setReviewed(count=>Math.max(0,count-1)); setAsOf(now);
       setUndo(prev => prev.slice(0,-1));
       bumpEditRevision(value => value + 1);
+      if (!visible) {
+        if (branch && !branch.includes(restored)) setBranch(null);
+        const clearDeck = Boolean(opt.deckName && !deckFilterMatches(opt.deckName, restored.deckName));
+        patch({
+          starredOnly: false, tag: "", search: "", documentID: "", colorIndex: -1, rating: 0, dueOnly: false,
+          ...(clearDeck ? { deckName: "" } : {}),
+        });
+        setMode("");
+      }
       setFocus(restored.id); setReveal(null);
-      showToast(t("已撤销评分","Rating undone"));
+      showToast(visible ? t("已撤销评分","Rating undone") : t("已撤销评分并调整筛选以定位该卡片","Rating undone; cleared filters to focus card"));
     } catch(e) {
       if (!alive.current) return;
       setUndo(prev => prev.filter(item => item.logId !== last.logId));
@@ -993,6 +996,16 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
     : cram && reviewed === 0 && activeCramDoneCount > 0 ? t("本轮演练已跳过全部卡片","All cards skipped")
     : opt.tab==="incorrect" ? t("错题演练已完成","Mistakes practice complete")
     : cram ? t("本轮演练已完成","Practice complete") : t("今日待复习卡片已完成","All due cards reviewed");
+  const returnSnapRef = useRef<ReviewReturnSnapshot | null>(null);
+  returnSnapRef.current = {
+    studySetId: studyId, dbPath, focus: card?.id ?? focus, tab: opt.tab, deckName: opt.deckName,
+    undo, reviewed, cramDone, incorrect: [...incorrect], contextOpen, perspective,
+  };
+  useEffect(() => {
+    registerReviewSnapshotProvider(() => returnSnapRef.current);
+    return () => registerReviewSnapshotProvider(null);
+  }, []);
+
   const title = opt.deckName ? deckDisplayLabel(opt.deckName, t) : (set?.title || card?.deckName || t("复习","Review"));
   const deckRows = useMemo(()=>pane==="deck" ? reviewDeckTotals(all ?? [], asOf) : [], [all,pane,asOf]);
   return <main ref={reviewRoot} className="rv-workspace" onClickCapture={event=>{
@@ -1043,7 +1056,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       {!alternative && queueOpen && <ReviewQueue scope={scoped} cards={left} current={card} opt={opt} patch={patch} mode={mode}
         setMode={setMode} select={setFocus} busy={working} t={t}/>}
       <div ref={stage} tabIndex={-1} className={"rv-stage"+(opt.tab==="statsHeatmap"?" rv-analytics-stage":opt.tab==="deckHome"?" rv-deck-home-stage":"")} data-review-page={alternative?undefined:currentTab}>{alternative&&all?
-        <ReviewWorkbench scopedStats={scopedStats} activeFilterCount={activeFilterCount} onClearFilters={resetFilters} opt={opt} patch={patch} onSelectDeck={selectDeck} cards={filtered} all={all} card={card} studyId={studyId} select={setFocus} image={image} back={flipped} t={t} revision={resourceRevision} logs={logs} logsLoading={logsLoading} todayLogsReady={todayLogsReady} logsError={logsError} onRetryLogs={()=>setLogsRetry(v=>v+1)} deckControls={{activate:activateDeck,action:deckHomeAction,busy:working}}
+        <ReviewWorkbench scopedStats={scopedStats} asOf={asOf} activeFilterCount={activeFilterCount} onClearFilters={resetFilters} opt={opt} patch={patch} onSelectDeck={selectDeck} cards={filtered} all={all} card={card} studyId={studyId} select={setFocus} image={image} back={flipped} t={t} revision={resourceRevision} logs={logs} logsLoading={logsLoading} todayLogsReady={todayLogsReady} logsError={logsError} onRetryLogs={()=>setLogsRetry(v=>v+1)} deckControls={{activate:activateDeck,action:deckHomeAction,busy:working}}
           onEdit={openEditor}
           onReviewNow={target=>{
             const now = Date.now();
@@ -1165,7 +1178,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
           <button type="button" aria-label={t("取消","Cancel")} onClick={()=>setAddingNote(false)}><X size={12}/></button>
         </form>}
         </div>
-      </article></ReviewPaper>{!flipped ? <button className="rv-primary-reveal" data-review-show-answer disabled={working} onClick={advance} aria-label={revealLabel} title={revealHelp}><span>{revealLabel}</span><kbd>Space</kbd></button> : <div className="rv-ratings">{words.map((word,i) => { const p=preview?.data?.find(p => p.rating===i+1); return <button key={i} disabled={working || (!cram && !p)} onClick={() => rate(i+1)} aria-label={word + (!cram && p ? " " + t(p.formattedInterval,p.compactEnglishInterval) : "")}><kbd>{i+1}</kbd> {word} {!cram && <span>{p ? t(p.formattedInterval,p.compactEnglishInterval) : "…"}</span>}</button>; })}</div>}
+      </article></ReviewPaper>{!flipped ? <button className="rv-primary-reveal" data-review-show-answer disabled={working} onClick={advance} aria-label={revealLabel} title={revealHelp}><span>{revealLabel}</span><kbd>Space</kbd></button> : <div className="rv-ratings">{words.map((word,i) => { const p=preview?.data?.find(p => p.rating===i+1); return <button key={i} disabled={!canSubmitGrade(i+1)} onClick={() => rate(i+1)} aria-label={word + (!cram && p ? " " + t(p.formattedInterval,p.compactEnglishInterval) : "")}><kbd>{i+1}</kbd> {word} {!cram && <span>{p ? t(p.formattedInterval,p.compactEnglishInterval) : "…"}</span>}</button>; })}</div>}
       {preview?.error && <div className="rv-error" role="alert">{preview.error}<button onClick={()=>bumpEditRevision(value=>value+1)}>{t("重试","Retry")}</button></div>}</>}</>}</div>
       {!alternative && card && contextOpen && <ReviewSource key={JSON.stringify([dbPath,card.id])} resources={resources} revision={resourceRevision} card={card} perspective={perspective}
         logs={logs} logsLoading={logsLoading} logsError={logsError} onRetryLogs={()=>setLogsRetry(v=>v+1)} back={flipped} preview={()=>chooseContext("document")} onBranch={changeBranch} close={()=>setContextOpen(false)} t={t}/>}
@@ -1213,7 +1226,7 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
         {pane==="speech" && (speech.phase==="paused"||speech.phase==="speaking") && <button className="rv-row" onClick={speech.pause}>{speech.phase==="paused"?t("继续朗读","Resume reading"):t("暂停朗读","Pause reading")}</button>}
         {pane==="speech" && speech.phase!=="off" && <button className="rv-row" onClick={speech.stop}>{t("停止朗读","Stop reading")}</button>}
       </>}
-      {pane==="stats" && <Stats studyId={studyId} scopedCards={scopedStats ? filtered : undefined} scopedLogs={logs} logsLoading={logsLoading} logsError={logsError} onRetryLogs={()=>setLogsRetry(v=>v+1)} scopeLabel={branch?.title || (opt.deckName ? deckDisplayLabel(opt.deckName, t) : undefined)} t={t} onExpand={()=>{patch({tab:"statsHeatmap"});setPane(null);}}/>}
+      {pane==="stats" && <Stats studyId={studyId} scopedCards={scopedStats ? filtered : undefined} scopedLogs={logs} logsLoading={logsLoading} logsError={logsError} onRetryLogs={()=>setLogsRetry(v=>v+1)} scopeLabel={branch?.title || (opt.deckName ? deckDisplayLabel(opt.deckName, t) : undefined)} asOf={asOf} t={t} onExpand={()=>{patch({tab:"statsHeatmap"});setPane(null);}}/>}
       {pane==="export" && <ReviewExportConfiguration initialFormat={exportDefault} initial={deckDialogTarget?.studySetID ?? studyId ?? card?.studySetID ?? null} initialDeck={deckDialogTarget ? deckFilterFromName(deckDialogTarget.deckName) : undefined} t={t} busyChanged={value=>{inFlight.current=value;setWorking(value);}} onClose={()=>{if(!inFlight.current)setPane(null);}}/>}
       {pane==="edit" && (editCard ? <Editor key={editCard.id} card={editCard} t={t} onDirtyChange={setFormDirty} onCancel={closePane} onDelete={deleteCard} onSave={(original,draft)=>saveFields(original,draft,true)}/> : <p>{t("没有选中的卡片","No card selected")}</p>)}
     </Panel>}

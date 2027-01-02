@@ -241,7 +241,6 @@ export function ReviewExportConfiguration({initial,initialFormat="md",initialDec
             {checkbox("progress",t("保留复习调度间隔与记忆记录","Keep scheduling intervals and review history"),progress,setProgress)}
             {checkbox("media",t("打包摘录截图与卡片图片到 .apkg 媒体库","Package excerpt and card images in the .apkg media library"),media,setMedia)}
             {checkbox("citation",t("包含来源文档与页码","Include source documents and page numbers"),citation,setCitation)}
-            {checkbox("anki-package",t("同时封装为开放学习包 (.opkg，完整学习集 + 按范围导出 Anki)","Package the complete study set and scoped Anki cards as .opkg"),format==="anki-opkg",value=>selectFormat(value?"anki-opkg":"apkg"))}
             {format==="anki-opkg"&&checkbox("package-source",t("学习包包含关联的原始文档","Include linked source documents in the learning package"),source,setSource,
               t("包含原始文档时也会打包学习集历史版本。","Including source documents also packages the study set’s version history."))}
           </>}

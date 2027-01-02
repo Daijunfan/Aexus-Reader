@@ -73,19 +73,33 @@ impl FSRSv5Scheduler {
         }
     }
 
-    pub fn retrievability_of(&self, card: &Flashcard, now_ms: f64) -> f64 {
-        let effective_stability = if card.stability > 0.0 {
-            card.stability
-        } else if card.sm2_interval > 0.0 {
-            card.sm2_interval
+    fn finite_positive(v: f64) -> f64 {
+        if v.is_finite() && v > 0.0 {
+            v
         } else {
             0.0
+        }
+    }
+
+    pub fn retrievability_of(&self, card: &Flashcard, now_ms: f64) -> f64 {
+        let stability = Self::finite_positive(card.stability);
+        let sm2_interval = Self::finite_positive(card.sm2_interval);
+        let effective_stability = if stability > 0.0 {
+            stability
+        } else if sm2_interval > 0.0 {
+            sm2_interval
+        } else {
+            Self::finite_positive(card.scheduled_days)
         };
         if card.state == FlashcardState::New || effective_stability <= 0.0 {
             return 0.0;
         }
         let ref_ms = card.last_reviewed_at.unwrap_or(card.created_at);
-        let elapsed_days = ((now_ms - ref_ms) / 86_400_000.0).max(0.0);
+        let elapsed_days = if now_ms.is_finite() && ref_ms.is_finite() {
+            ((now_ms - ref_ms) / 86_400_000.0).max(0.0)
+        } else {
+            0.0
+        };
         self.retrievability(effective_stability, elapsed_days)
     }
 
@@ -115,7 +129,7 @@ impl FSRSv5Scheduler {
     pub fn next_short_term_stability(&self, current_s: f64, rating: ReviewRating) -> f64 {
         let w = |index| self.fsrs_parameters.weight(index);
         let g = rating.raw_value() as f64;
-        let base_s = current_s.max(0.01);
+        let base_s = Self::finite_positive(current_s).max(0.01);
         let next = base_s * (w(17) * (g - 3.0 + w(18))).exp();
         if next.is_finite() {
             next.max(0.01)
@@ -132,9 +146,13 @@ impl FSRSv5Scheduler {
         rating: ReviewRating,
     ) -> f64 {
         let w = |index| self.fsrs_parameters.weight(index);
-        let base_s = stability.max(0.01);
+        let base_s = Self::finite_positive(stability).max(0.01);
         let clamped_d = Self::clamp_difficulty(difficulty);
-        let clamped_r = retrievability.clamp(0.0, 1.0);
+        let clamped_r = if retrievability.is_finite() {
+            retrievability.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let hard_penalty = if rating == ReviewRating::Hard {
             w(15)
         } else {
@@ -166,9 +184,13 @@ impl FSRSv5Scheduler {
         retrievability: f64,
     ) -> f64 {
         let w = |index| self.fsrs_parameters.weight(index);
-        let base_s = stability.max(0.01);
+        let base_s = Self::finite_positive(stability).max(0.01);
         let clamped_d = Self::clamp_difficulty(difficulty);
-        let clamped_r = retrievability.clamp(0.0, 1.0);
+        let clamped_r = if retrievability.is_finite() {
+            retrievability.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let raw = w(11)
             * clamped_d.powf(-w(12))
             * ((base_s + 1.0).powf(w(13)) - 1.0)
@@ -218,15 +240,18 @@ impl FSRSv5Scheduler {
         now_ms: f64,
     ) -> ReviewSchedulePreview {
         let algorithm = override_algorithm.unwrap_or(self.algorithm);
-        let prev_interval = match algorithm {
-            ReviewAlgorithm::Fsrs => card.sm2_interval.max(0.0),
-            ReviewAlgorithm::Sm2 if card.sm2_interval > 0.0 => card.sm2_interval,
-            ReviewAlgorithm::Sm2 => card.scheduled_days.max(0.0),
-        };
-        let stability_before = if card.stability > 0.0 { card.stability } else { prev_interval };
+        let sm2_ivl = Self::finite_positive(card.sm2_interval);
+        let sched_days = Self::finite_positive(card.scheduled_days);
+        let prev_interval = if sm2_ivl > 0.0 { sm2_ivl } else { sched_days };
+        let card_stability = Self::finite_positive(card.stability);
+        let stability_before = if card_stability > 0.0 { card_stability } else { prev_interval };
         let difficulty_before = Self::clamp_difficulty(card.difficulty);
         let elapsed_days = card.last_reviewed_at.map_or(0.0, |last| {
-            ((now_ms - last) / 86_400_000.0).max(0.0)
+            if now_ms.is_finite() && last.is_finite() {
+                ((now_ms - last) / 86_400_000.0).max(0.0)
+            } else {
+                0.0
+            }
         });
         let r_before = if card.state == FlashcardState::New || stability_before <= 0.0 {
             1.0
@@ -424,7 +449,7 @@ impl FSRSv5Scheduler {
         let state_before = updated.state;
         let maximum = parameters::interval_limit(self.sm2_parameters.maximum_interval_days);
         let minimum_ease = self.sm2_parameters.minimum_ease_factor.max(1.3);
-        let prev_ef = if updated.sm2_ease_factor > 0.0 {
+        let prev_ef = if updated.sm2_ease_factor.is_finite() && updated.sm2_ease_factor > 0.0 {
             updated.sm2_ease_factor
         } else {
             self.sm2_parameters.initial_ease_factor
@@ -436,8 +461,11 @@ impl FSRSv5Scheduler {
             ReviewRating::Good => 4.0,
             ReviewRating::Easy => 5.0,
         };
-        let next_ef = (prev_ef + (0.1 - (5.0 - q) * (0.08 + (5.0 - q) * 0.02)))
-            .max(minimum_ease);
+        let next_ef = if matches!(state_before, FlashcardState::New | FlashcardState::Learning) {
+            prev_ef
+        } else {
+            (prev_ef + (0.1 - (5.0 - q) * (0.08 + (5.0 - q) * 0.02))).max(minimum_ease)
+        };
         updated.sm2_ease_factor = next_ef;
 
         let interval_seconds: f64;
@@ -460,10 +488,16 @@ impl FSRSv5Scheduler {
                 updated.sm2_interval = interval_seconds / 86_400.0;
             }
             ReviewRating::Hard => {
-                if matches!(state_before, FlashcardState::New | FlashcardState::Learning)
-                    || prev_interval < 1.0
+                if matches!(
+                    state_before,
+                    FlashcardState::New | FlashcardState::Learning | FlashcardState::Relearning
+                ) || prev_interval < 1.0
                 {
-                    updated.state = FlashcardState::Learning;
+                    updated.state = if state_before == FlashcardState::Relearning {
+                        FlashcardState::Relearning
+                    } else {
+                        FlashcardState::Learning
+                    };
                     interval_seconds = 6.0 * 60.0;
                     updated.sm2_interval = interval_seconds / 86_400.0;
                 } else {
@@ -478,12 +512,12 @@ impl FSRSv5Scheduler {
             ReviewRating::Good => {
                 let good_days = if matches!(
                     state_before,
-                    FlashcardState::New | FlashcardState::Learning
+                    FlashcardState::New | FlashcardState::Learning | FlashcardState::Relearning
                 ) || prev_interval < 1.0
                 {
-                    self.sm2_parameters.graduating_interval_days.max(1.0)
+                    self.sm2_parameters.graduating_interval_days.max(1.0).min(maximum)
                 } else if prev_interval < 2.0 {
-                    6.0
+                    6.0_f64.min(maximum)
                 } else {
                     (prev_interval * next_ef).round().max(prev_interval + 1.0)
                         .min(maximum)
@@ -495,12 +529,12 @@ impl FSRSv5Scheduler {
             ReviewRating::Easy => {
                 let easy_days = if matches!(
                     state_before,
-                    FlashcardState::New | FlashcardState::Learning
+                    FlashcardState::New | FlashcardState::Learning | FlashcardState::Relearning
                 ) || prev_interval < 1.0
                 {
-                    self.sm2_parameters.easy_interval_days.max(1.0)
+                    self.sm2_parameters.easy_interval_days.max(1.0).min(maximum)
                 } else if prev_interval < 2.0 {
-                    8.0
+                    8.0_f64.min(maximum)
                 } else {
                     (prev_interval * next_ef * 1.3)
                         .round()
@@ -681,7 +715,8 @@ mod tests {
         let scheduler = FSRSv5Scheduler::new(ReviewAlgorithm::Sm2, 0.90);
         let card = Flashcard::new("study", "Deck", "Title", "Question", "Answer");
         let now = 1_700_000_000_000.0;
-        let expected = [(6.04, 0.2), (3.64, 0.2), (2.8, 1.0), (2.2, 4.0)];
+        // New/Learning cards freeze EF to prevent pre-graduation ease hell.
+        let expected = [(2.8, 0.2), (2.8, 0.2), (2.8, 1.0), (2.8, 4.0)];
         for (&grade, &(difficulty, stability)) in ReviewRating::ALL.iter().zip(&expected) {
             let preview = scheduler.schedule(&card, grade, None, 1000, now);
             assert!((preview.updated_card.difficulty - difficulty).abs() < 1e-10);
@@ -695,6 +730,35 @@ mod tests {
         let first = scheduler.schedule(&card, ReviewRating::Good, None, 1000, now).updated_card;
         let easy = scheduler.schedule(&first, ReviewRating::Easy, None, 1000, now + 86_400_000.0);
         assert_eq!(easy.updated_card.sm2_interval, 8.0);
+        assert!((easy.updated_card.difficulty - 2.2).abs() < 1e-10);
+    }
+
+    #[test]
+    fn fsrs_and_sm2_sanitize_non_finite_and_preserve_relearning_and_max_clamp() {
+        let mut scheduler = FSRSv5Scheduler::default();
+        scheduler.sm2_parameters.maximum_interval_days = 3.0;
+        let mut card = Flashcard::new("study", "Deck", "T", "P", "B");
+        card.state = FlashcardState::Review;
+        card.stability = f64::INFINITY;
+        card.sm2_ease_factor = f64::NAN;
+        card.sm2_interval = f64::NAN;
+        card.scheduled_days = 10.0;
+        card.last_reviewed_at = Some(1_700_000_000_000.0 - 5.0 * 86_400_000.0);
+        let now = 1_700_000_000_000.0;
+
+        let fsrs_p = scheduler.schedule(&card, ReviewRating::Good, Some(ReviewAlgorithm::Fsrs), 1000, now);
+        assert!(fsrs_p.updated_card.stability.is_finite() && fsrs_p.updated_card.stability > 5.0);
+        assert!(fsrs_p.updated_card.due_at.is_finite());
+
+        let mut relearn = Flashcard::new("study", "Deck", "T", "P", "B");
+        relearn.state = FlashcardState::Relearning;
+        relearn.sm2_interval = 0.01;
+        let hard = scheduler.schedule(&relearn, ReviewRating::Hard, Some(ReviewAlgorithm::Sm2), 1000, now);
+        assert_eq!(hard.updated_card.state, FlashcardState::Relearning);
+
+        let new_card = Flashcard::new("study", "Deck", "T", "P", "B");
+        let easy_clamped = scheduler.schedule(&new_card, ReviewRating::Easy, Some(ReviewAlgorithm::Sm2), 1000, now);
+        assert_eq!(easy_clamped.updated_card.scheduled_days, 3.0);
     }
 
     #[test]

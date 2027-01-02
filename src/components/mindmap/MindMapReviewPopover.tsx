@@ -137,12 +137,6 @@ export function MindMapReviewPopover({
   const effectiveIncludeDescendants = nodeIds.length === 1 && hasChildren && includeDescendants;
   const targetNodeIds = effectiveIncludeDescendants ? branchNodeIds : singleNodeIds;
 
-  const enrolledCount = useMemo(
-    () => targetNodeIds.filter(id => (membership.byNodeId.get(id)?.cardCount ?? 0) > 0).length,
-    [targetNodeIds, membership.byNodeId],
-  );
-  const newCount = targetNodeIds.length - enrolledCount;
-
   const [customDecks, setCustomDecks] = useState<string[]>([]);
   const [newDeckDraft, setNewDeckDraft] = useState("");
   const defaultDeckFallback = studyTitle?.trim() || t("默认卡片组", "Default Deck");
@@ -175,7 +169,22 @@ export function MindMapReviewPopover({
     }
   }, [availableDecks, selectedDeck, defaultDeckFallback]);
 
-  const [busy, setBusy] = useState<"add" | "study" | "remove" | null>(null);
+  const effectiveDeck = newDeckDraft.trim() || selectedDeck.trim();
+  const enrolledCount = useMemo(
+    () => targetNodeIds.filter(id => membership.byNodeId.get(id)?.deckNames.includes(effectiveDeck)).length,
+    [targetNodeIds, membership.byNodeId, effectiveDeck],
+  );
+  const enrolledAnyDeckCount = useMemo(
+    () => targetNodeIds.filter(id => (membership.byNodeId.get(id)?.cardCount ?? 0) > 0).length,
+    [targetNodeIds, membership.byNodeId],
+  );
+  const enrolledOtherDecksCount = useMemo(
+    () => targetNodeIds.filter(id => (membership.byNodeId.get(id)?.deckNames ?? []).some(d => d !== effectiveDeck)).length,
+    [targetNodeIds, membership.byNodeId, effectiveDeck],
+  );
+  const newCount = targetNodeIds.length - enrolledCount;
+
+  const [busy, setBusy] = useState<"add" | "study" | "remove" | "removeAll" | null>(null);
   const [error, setError] = useState("");
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
@@ -234,6 +243,13 @@ export function MindMapReviewPopover({
 
   const handleAdd = async (openReview: boolean) => {
     if (busy || !targetNodeIds.length) return;
+    const draftName = newDeckDraft.trim();
+    const targetDeck = draftName || selectedDeck.trim();
+    if (draftName) {
+      setCustomDecks(prev => (prev.includes(draftName) ? prev : [...prev, draftName]));
+      setSelectedDeck(draftName);
+      setNewDeckDraft("");
+    }
     setBusy(openReview ? "study" : "add");
     setError("");
     try {
@@ -246,7 +262,7 @@ export function MindMapReviewPopover({
         studySetId,
         nodeIds: [...nodeIds],
         includeDescendants: effectiveIncludeDescendants,
-        deckName: selectedDeck.trim() || null,
+        deckName: targetDeck || null,
         preferredMode: "auto",
         splitCloze: true,
         onlyMarked: false,
@@ -260,9 +276,9 @@ export function MindMapReviewPopover({
     }
   };
 
-  const handleRemove = async () => {
-    if (busy || enrolledCount === 0) return;
-    setBusy("remove");
+  const handleRemove = async (allDecks: boolean) => {
+    if (busy || (allDecks ? enrolledAnyDeckCount === 0 : enrolledCount === 0)) return;
+    setBusy(allDecks ? "removeAll" : "remove");
     setError("");
     try {
       const flushed = await flushWorkbook();
@@ -274,7 +290,7 @@ export function MindMapReviewPopover({
         studySetId,
         nodeIds: [...nodeIds],
         includeDescendants: effectiveIncludeDescendants,
-        deckName: null,
+        deckName: allDecks ? null : (effectiveDeck || null),
       });
       notifyReviewMembershipChanged(studySetId);
       onDone({ kind: "removed", data });
@@ -316,7 +332,12 @@ export function MindMapReviewPopover({
         </header>
 
         <div className="mm-rev-body">
-          {nodeIds.length === 1 && hasChildren ? (
+          <div className="mm-rev-selection-pill">
+            {nodeIds.length > 1
+              ? t(`已选 ${singleNodeIds.length} 个节点`, `${singleNodeIds.length} nodes selected`)
+              : t(`当前节点：${singleTopic?.title || "1"}`, `Selected: ${singleTopic?.title || "1 node"}`)}
+          </div>
+          {nodeIds.length === 1 && hasChildren && (
             <div className="mm-rev-scope" role="group" aria-label={t("添加范围", "Selection scope")}>
               <button
                 type="button"
@@ -337,16 +358,13 @@ export function MindMapReviewPopover({
                 {t(`整个分支 (${branchNodeIds.length})`, `Entire branch (${branchNodeIds.length})`)}
               </button>
             </div>
-          ) : (
-            <div className="mm-rev-selection-pill">
-              {nodeIds.length > 1
-                ? t(`已选 ${singleNodeIds.length} 个节点`, `${singleNodeIds.length} nodes selected`)
-                : t(`当前节点：${singleTopic?.title || "1"}`, `Selected: ${singleTopic?.title || "1 node"}`)}
-            </div>
           )}
 
           <div className="mm-rev-preview" data-control-id="mindmap.review.preview">
-            {t(`将新增 ${newCount} 张 · 同步更新 ${enrolledCount} 张`, `${newCount} new · ${enrolledCount} existing updated`)}
+            {t(
+              `目标「${effectiveDeck}」：将新增 ${newCount} 张 · 同步更新 ${enrolledCount} 张`,
+              `Deck "${effectiveDeck}": ${newCount} new · ${enrolledCount} existing updated`,
+            )}
           </div>
 
           <div className="mm-rev-deck-section">
@@ -395,10 +413,23 @@ export function MindMapReviewPopover({
               {busy === "study" ? t("准备中…", "Opening…") : t("添加并开始复习", "Add & Study")}
             </button>
           </div>
-          {enrolledCount > 0 && (
-            <button type="button" className="mm-rev-btn mm-rev-btn-danger" data-control-id="mindmap.review.remove" disabled={busy !== null} onClick={() => void handleRemove()}>
+          {enrolledCount > 0 ? (
+            <>
+              <button type="button" className="mm-rev-btn mm-rev-btn-danger" data-control-id="mindmap.review.remove" disabled={busy !== null} onClick={() => void handleRemove(false)}>
+                <Trash2 size={12} aria-hidden="true" />
+                <span>{busy === "remove" ? t("移出中…", "Removing…") : t(`从「${effectiveDeck}」移出`, `Remove from "${effectiveDeck}"`)}</span>
+              </button>
+              {enrolledOtherDecksCount > 0 && (
+                <button type="button" className="mm-rev-btn mm-rev-btn-danger" data-control-id="mindmap.review.removeAll" disabled={busy !== null} onClick={() => void handleRemove(true)}>
+                  <Trash2 size={12} aria-hidden="true" />
+                  <span>{busy === "removeAll" ? t("移出中…", "Removing…") : t("从全部卡片组移出", "Remove from all decks")}</span>
+                </button>
+              )}
+            </>
+          ) : enrolledOtherDecksCount > 0 && (
+            <button type="button" className="mm-rev-btn mm-rev-btn-danger" data-control-id="mindmap.review.remove" disabled={busy !== null} onClick={() => void handleRemove(true)}>
               <Trash2 size={12} aria-hidden="true" />
-              <span>{busy === "remove" ? t("移出中…", "Removing…") : t("移出复习", "Remove from Review")}</span>
+              <span>{busy === "removeAll" ? t("移出中…", "Removing…") : t("从全部卡片组移出", "Remove from all decks")}</span>
             </button>
           )}
         </footer>

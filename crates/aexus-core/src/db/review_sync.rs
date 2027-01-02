@@ -237,7 +237,7 @@ impl Existing {
         rows
     }
 
-    fn pool_for(&self, study: &StudySet, source: &Source) -> BTreeSet<usize> {
+    fn pool_for(&self, source: &Source) -> BTreeSet<usize> {
         let mut pool = BTreeSet::new();
         for id in source.node.iter().chain(&source.aliases) {
             pool.extend(self.nodes.get(id).into_iter().flatten().copied());
@@ -248,15 +248,11 @@ impl Existing {
             }
         }
         pool.retain(|id| !self.consumed.contains(id));
-        let decks: HashSet<_> = pool.iter().map(|&i| self.cards[i].deck_name.as_str()).collect();
-        if decks.contains(study.title.as_str()) || decks.len() > 1 {
-            pool.retain(|&i| self.cards[i].deck_name == study.title);
-        }
         pool
     }
 
-    fn preferred_mode(&self, study: &StudySet, source: &Source) -> Option<Mode> {
-        let pool = self.pool_for(study, source);
+    fn preferred_mode(&self, source: &Source) -> Option<Mode> {
+        let pool = self.pool_for(source);
         pool.iter().map(|&i| &self.cards[i]).max_by(|a,b| {
             (a.reps>0 || a.state!=FlashcardState::New).cmp(&(b.reps>0 || b.state!=FlashcardState::New))
                 .then(a.reps.cmp(&b.reps)).then(a.stability.total_cmp(&b.stability))
@@ -265,20 +261,44 @@ impl Existing {
     }
 
     fn save(&mut self, conn: &Connection, study: &StudySet, source: Source, q: Question) -> Result<usize> {
-        let pool = self.pool_for(study, &source);
+        let pool = self.pool_for(&source);
         self.consumed.extend(&pool);
-        let split_peers: Vec<&Flashcard> = pool.iter().map(|&i| &self.cards[i]).filter(|c| split_stem(&c.id).is_some()).collect();
-        if !split_peers.is_empty() {
-            // Preserve existing split-cloze cards, custom answers, and independent FSRS/SM-2 schedules
-            // during ordinary study sync; apply manual-question protection per sibling card.
-            let mut by_deck: std::collections::BTreeMap<&str, Vec<&Flashcard>> = std::collections::BTreeMap::new();
-            for old in &split_peers {
-                by_deck.entry(old.deck_name.as_str()).or_default().push(*old);
-            }
-            let mut synced = 0usize;
-            for deck_peers in by_deck.values() {
-                let assignments = super::review_deck::split_assignments(deck_peers, &q.markup);
-                for old in deck_peers {
+        if pool.is_empty() {
+            let mut card = Flashcard::new(&study.id, &study.title, "", "", "");
+            card.source_node_id = source.node;
+            card.source_excerpt_id = source.excerpt;
+            card.document_id = source.document;
+            card.page_index = source.page;
+            card.highlight_rect = source.rect;
+            card.image_path = source.image;
+            card.color_index = source.color;
+            card.tags = source.tags;
+            card.front_title = q.title;
+            card.front_prompt = q.prompt;
+            card.back_content = q.answer;
+            card.cloze_markup = q.markup;
+            card.question_mode = q.mode;
+            write_card(conn, &card)?;
+            return Ok(1);
+        }
+        let mut by_deck: std::collections::BTreeMap<&str, Vec<&Flashcard>> = std::collections::BTreeMap::new();
+        for &i in &pool {
+            let card = &self.cards[i];
+            by_deck.entry(card.deck_name.as_str()).or_default().push(card);
+        }
+        let mut synced = 0usize;
+        for (deck_name, deck_cards) in by_deck {
+            let split_peers: Vec<&Flashcard> = deck_cards
+                .iter()
+                .copied()
+                .filter(|c| split_stem(&c.id).is_some())
+                .collect();
+            if !split_peers.is_empty() {
+                // Preserve existing split-cloze cards, custom answers, and independent FSRS/SM-2 schedules
+                // during ordinary study sync; apply manual-question protection per sibling card.
+                let assignments = super::review_deck::split_assignments(&split_peers, &q.markup);
+                let mut covered_groups = HashSet::new();
+                for old in &split_peers {
                     let mut card = (*old).clone();
                     if let Some(original) = card.source_node_id.as_deref().filter(|prev| Some(*prev) != source.node.as_deref()) {
                         conn.execute("INSERT OR IGNORE INTO card_link_origins(card_id,study_set_id,original_node_id) VALUES (?1,?2,?3)",
@@ -293,11 +313,19 @@ impl Existing {
                     card.color_index = source.color;
                     card.tags = source.tags.clone();
                     if let Some(&(group, pos, total)) = assignments.get(&card.id) {
+                        covered_groups.insert(group);
                         if old.is_question_manually_edited != Some(true) {
                             card.question_mode = aexus_review::FlashcardQuestionMode::Cloze;
                             card.front_title = format!("{} ({pos}/{total})", q.title);
                             card.cloze_markup = super::review_deck::isolate_cloze_markup(&q.markup, group);
                             card.front_prompt = super::review_deck::masked_cloze_text(&card.cloze_markup);
+                        }
+                        if old.is_answer_manually_edited != Some(true) {
+                            card.back_content = q.answer.clone();
+                        }
+                    } else {
+                        if let Some(ord) = old.id.rsplit_once("#c").and_then(|(_, s)| s.parse::<usize>().ok()) {
+                            covered_groups.insert(ord);
                         }
                         if old.is_answer_manually_edited != Some(true) {
                             card.back_content = q.answer.clone();
@@ -310,40 +338,97 @@ impl Existing {
                         synced += 1;
                     }
                 }
+                if q.mode == Mode::Cloze {
+                    let groups: Vec<usize> = parse_cloze_tokens(&q.markup)
+                        .iter()
+                        .map(|t| t.index)
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                    if groups.len() > 1 {
+                        let base_stem = split_peers
+                            .first()
+                            .and_then(|c| split_stem(&c.id))
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                let src = source.node.as_deref().or(source.excerpt.as_deref()).unwrap_or("card");
+                                format!("{src}#{deck_name}")
+                            });
+                        for (pos, &group) in groups.iter().enumerate() {
+                            if covered_groups.contains(&group) {
+                                continue;
+                            }
+                            let mut candidate = format!("{base_stem}#c{group}");
+                            loop {
+                                let exists: bool = conn.query_row(
+                                    "SELECT EXISTS(SELECT 1 FROM flashcards WHERE id=?1)",
+                                    [&candidate],
+                                    |r| r.get(0),
+                                )?;
+                                if !exists {
+                                    break;
+                                }
+                                let suffix = uuid::Uuid::new_v4().simple().to_string();
+                                candidate = format!("{base_stem}#{}#c{group}", &suffix[..8]);
+                            }
+                            let mut card = Flashcard::new(&study.id, deck_name, "", "", "");
+                            card.id = candidate;
+                            card.source_node_id = source.node.clone();
+                            card.source_excerpt_id = source.excerpt.clone();
+                            card.document_id = source.document.clone();
+                            card.page_index = source.page;
+                            card.highlight_rect = source.rect.clone();
+                            card.image_path = source.image.clone();
+                            card.color_index = source.color;
+                            card.tags = source.tags.clone();
+                            card.question_mode = Mode::Cloze;
+                            card.front_title = format!("{} ({}/{})", q.title, pos + 1, groups.len());
+                            card.cloze_markup = super::review_deck::isolate_cloze_markup(&q.markup, group);
+                            card.front_prompt = super::review_deck::masked_cloze_text(&card.cloze_markup);
+                            card.back_content = q.answer.clone();
+                            write_card(conn, &card)?;
+                            synced += 1;
+                        }
+                    }
+                }
+                continue;
             }
-            return Ok(synced);
+            let best = deck_cards.iter().copied().max_by(|a,b| {
+                (a.reps>0 || a.state!=FlashcardState::New).cmp(&(b.reps>0 || b.state!=FlashcardState::New))
+                    .then(a.reps.cmp(&b.reps)).then(a.stability.total_cmp(&b.stability))
+                    .then(a.sm2_interval.total_cmp(&b.sm2_interval)).then(a.last_reviewed_at.unwrap_or(0.0).total_cmp(&b.last_reviewed_at.unwrap_or(0.0)))
+            }).unwrap();
+            let mut card = best.clone();
+            // Keep the durable native alias while pointing the card at the currently mounted topic.
+            if let Some(original) = card.source_node_id.as_deref().filter(|old| Some(*old) != source.node.as_deref()) {
+                conn.execute("INSERT OR IGNORE INTO card_link_origins(card_id,study_set_id,original_node_id) VALUES (?1,?2,?3)",
+                    rusqlite::params![card.id,study.id,original])?;
+            }
+            card.source_node_id = source.node.clone();
+            card.source_excerpt_id = source.excerpt.clone();
+            card.document_id = source.document.clone();
+            card.page_index = source.page;
+            card.highlight_rect = source.rect.clone();
+            card.image_path = source.image.clone();
+            card.color_index = source.color;
+            card.tags = source.tags.clone();
+            if best.is_question_manually_edited != Some(true) {
+                card.front_title = q.title.clone();
+                card.front_prompt = q.prompt.clone();
+                card.cloze_markup = q.markup.clone();
+                card.question_mode = q.mode;
+            }
+            if best.is_answer_manually_edited != Some(true) {
+                card.back_content = q.answer.clone();
+            }
+            if *best != card {
+                write_card(conn, &card)?;
+            }
+            if best.is_question_manually_edited != Some(true) || *best != card {
+                synced += 1;
+            }
         }
-        if pool.iter().any(|&i| self.cards[i].is_question_manually_edited == Some(true)) { return Ok(0); }
-        let best = pool.iter().map(|&i| &self.cards[i]).max_by(|a,b| {
-            (a.reps>0 || a.state!=FlashcardState::New).cmp(&(b.reps>0 || b.state!=FlashcardState::New))
-                .then(a.reps.cmp(&b.reps)).then(a.stability.total_cmp(&b.stability))
-                .then(a.sm2_interval.total_cmp(&b.sm2_interval)).then(a.last_reviewed_at.unwrap_or(0.0).total_cmp(&b.last_reviewed_at.unwrap_or(0.0)))
-        });
-        let mut card = best.cloned().unwrap_or_else(|| Flashcard::new(&study.id,&study.title,"","",""));
-        // Keep the durable native alias while pointing the card at the currently mounted topic.
-        if let Some(original) = card.source_node_id.as_deref().filter(|old| Some(*old) != source.node.as_deref()) {
-            conn.execute("INSERT OR IGNORE INTO card_link_origins(card_id,study_set_id,original_node_id) VALUES (?1,?2,?3)",
-                rusqlite::params![card.id,study.id,original])?;
-        }
-        card.source_node_id = source.node;
-        card.source_excerpt_id = source.excerpt;
-        card.document_id = source.document;
-        card.page_index = source.page;
-        card.highlight_rect = source.rect;
-        card.image_path = source.image;
-        card.color_index = source.color;
-        card.tags = source.tags;
-        card.front_title = q.title;
-        card.front_prompt = q.prompt;
-        if best.is_none_or(|old| old.is_answer_manually_edited != Some(true)) {
-            card.back_content = q.answer;
-        }
-        card.cloze_markup = q.markup;
-        card.question_mode = q.mode;
-        if best.is_none_or(|old| *old != card) {
-            write_card(conn,&card)?;
-        }
-        Ok(1)
+        Ok(synced)
     }
 }
 
@@ -421,7 +506,7 @@ pub(super) fn sync(conn: &Connection, id: &str) -> Result<usize> {
                 document:topic.document_id().map(str::to_owned).or_else(||first.map(|e|e.document_id.clone())),
                 page:topic.page_index().or_else(||first.map(|e|e.page_index)).and_then(source_page),
                 color:topic.color_index().or_else(||first.map(|e|e.color_index)).unwrap_or(0),rect,image:image.clone(),tags };
-            let existing_mode = existing.preferred_mode(&study, &source);
+            let existing_mode = existing.preferred_mode(&source);
             let Some(q) = node_question(topic,&captures,&comments,image.is_some(),existing_mode) else { continue; };
             count += existing.save(conn,&study,source,q)?;
         }
@@ -435,7 +520,7 @@ pub(super) fn sync(conn: &Connection, id: &str) -> Result<usize> {
     for ex in &all {
         if !linked.contains(ex.id.as_str()) && !covered.contains(ex.id.as_str()) {
             let source = excerpt_source(ex);
-            let existing_mode = existing.preferred_mode(&study, &source);
+            let existing_mode = existing.preferred_mode(&source);
             if let Some(q) = excerpt_question(ex, existing_mode) { count += existing.save(conn,&study,source,q)?; }
         }
     }

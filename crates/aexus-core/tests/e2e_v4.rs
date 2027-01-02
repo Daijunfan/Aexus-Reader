@@ -134,7 +134,7 @@ fn full_cross_platform_lifecycle_e2e() {
 
     let apkg_path = tmp.path().join("deck.apkg");
     let apkg_n = export_apkg(&cards, &apkg_path, &ApkgExportOptions::default()).unwrap();
-    assert_eq!(apkg_n, cards.len());
+    assert_eq!(apkg_n, 6, "5 showcase notes expand to 6 Anki cards (multi-group cloze)");
     assert!(apkg_path.is_file());
 
     let opkg_path = tmp.path().join("study.opkg");

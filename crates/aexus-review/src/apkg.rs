@@ -44,8 +44,7 @@ pub fn export_apkg_with_history(
     out_path: &Path,
     options: &ApkgExportOptions,
 ) -> Result<usize> {
-    export_apkg_with_sources(cards, logs, &BTreeMap::new(), out_path, options)?;
-    Ok(cards.len())
+    export_apkg_with_sources(cards, logs, &BTreeMap::new(), out_path, options)
 }
 
 /// A source resolved against the exporting library, including the original and merged excerpts.
@@ -199,16 +198,24 @@ pub fn export_apkg_with_report(
             .find(|(i, value)| (*i < 2 || card.question_mode == FlashcardQuestionMode::Cloze)
                 && !parse_cloze_tokens(value).is_empty())
             .map(|(_, value)| normalize_cloze_markup(value));
-        let ordinals: BTreeSet<_> = source.as_deref().map(parse_cloze_tokens)
-            .unwrap_or_default().iter().map(|t| (t.index - 1) as i64).collect();
-        let mut front = format!("<b>{}</b>", field_html(&card.front_title));
-        if let Some(cloze) = &source {
-            front.push_str("<br>");
-            front.push_str(&field_html(cloze));
-        } else if !card.front_prompt.is_empty() && card.front_title != card.front_prompt {
-            front.push_str("<br>");
-            front.push_str(&field_html(&card.front_prompt));
-        }
+        let source_tokens = source.as_deref().map(parse_cloze_tokens).unwrap_or_default();
+        let ordinals: BTreeSet<_> = source_tokens
+            .iter()
+            .map(|t| (t.index - 1) as i64)
+            .collect();
+        let mut front = if let Some(cloze) = &source {
+            match cloze_safe_heading(&card.front_title, cloze, &source_tokens) {
+                Some(heading) => format!("<b>{}</b><br>{}", field_html(&heading), field_html(cloze)),
+                None => field_html(cloze),
+            }
+        } else {
+            let mut f = format!("<b>{}</b>", field_html(&card.front_title));
+            if !card.front_prompt.is_empty() && card.front_title != card.front_prompt {
+                f.push_str("<br>");
+                f.push_str(&field_html(&card.front_prompt));
+            }
+            f
+        };
         let linked = sources.get(&card.id);
         let mut back = field_html(&card.back_content);
         if let Some(linked) = linked {
@@ -233,12 +240,12 @@ pub fn export_apkg_with_report(
                 (index, format!("aexus-{index}.{extension}"))
             });
             let target = if source.is_some() { &mut front } else { &mut back };
-            target.push_str(&format!("<div class=\"mn-media\"><img src=\"{}\"></div>", escape_html(name)));
+            target.push_str(&format!("<div class=\"aexus-media\"><img src=\"{}\"></div>", escape_html(name)));
         }
         if options.include_source_ref {
             if let Some(page) = card.page_index.or_else(|| linked.and_then(|s| s.page_index)) {
                 let title = linked.and_then(|s| s.document_title.as_deref()).unwrap_or(&options.deck_name);
-                back.push_str(&format!("<div class=\"mn-source\">📖 {} · p. {}</div>", escape_html(title), i64::from(page) + 1));
+                back.push_str(&format!("<div class=\"aexus-source\">📖 {} · p. {}</div>", escape_html(title), i64::from(page) + 1));
             }
         }
         let tags: Vec<_> = card.tags.iter().filter(|_| options.include_tags)
@@ -257,13 +264,13 @@ pub fn export_apkg_with_report(
             next_card += 1;
             primary_cards.entry(&card.id).or_insert(next_card);
             let position=next_card-now_ms;
-            let (kind, queue, due, interval, factor, reps, lapses) = if preserve_progress {
+            let (kind, queue, due, interval, factor, reps, lapses, left) = if preserve_progress {
                 anki_schedule(card,position,midnight)
             } else {
-                (0,0,position,0,2500,0,0)
+                (0,0,position,0,2500,0,0,0)
             };
-            tx.execute("INSERT INTO cards VALUES (?, ?, ?, ?, ?, -1, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, '')",
-                params![next_card,nid,deck_id,ord,now_sec,kind,queue,due,interval,factor,reps,lapses])?;
+            tx.execute("INSERT INTO cards VALUES (?, ?, ?, ?, ?, -1, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, '')",
+                params![next_card,nid,deck_id,ord,now_sec,kind,queue,due,interval,factor,reps,lapses,left])?;
         }
     }
     let mut log_ids = BTreeSet::new();
@@ -271,10 +278,23 @@ pub fn export_apkg_with_report(
         if let Some(cid) = primary_cards.get(&log.card_id) {
             let mut id = log.reviewed_at as i64;
             while !log_ids.insert(id) { id += 1; }
+            let ivl = anki_revlog_ivl(log.scheduled_days);
+            let last_ivl = if log.state_before == FlashcardState::New || log.stability_before <= 0.0 {
+                0
+            } else if matches!(log.state_before, FlashcardState::Learning | FlashcardState::Relearning)
+                && log.stability_before < 1.0
+            {
+                anki_revlog_ivl(log.stability_before)
+            } else {
+                log.stability_before.round().max(1.0) as i64
+            };
+            let factor = (crate::fsrs::FSRSv5Scheduler::map_difficulty_to_sm2_ease(log.difficulty_after) * 1000.0)
+                .round()
+                .max(1300.0) as i64;
+            let revlog_type = anki_revlog_type(log.state_before);
             tx.execute("INSERT INTO revlog VALUES (?, ?, -1, ?, ?, ?, ?, ?, ?)",
-                params![id,cid,log.rating.raw_value(),log.scheduled_days.round().max(1.0) as i64,
-                    log.stability_before.round().max(0.0) as i64,((11.0-log.difficulty_after)*250.0).round().max(1300.0) as i64,
-                    log.duration_ms.clamp(100,60_000),log.state_before.raw_value()])?;
+                params![id,cid,log.rating.raw_value(),ivl,last_ivl,factor,
+                    log.duration_ms.clamp(100,60_000),revlog_type])?;
         }
     }
     tx.commit()?;
@@ -319,17 +339,98 @@ fn plain_field(front: &str) -> String {
         .replace("&quot;", "\"").replace("&amp;", "&").trim().to_owned()
 }
 
-fn anki_schedule(card: &Flashcard, position: i64, midnight: i64) -> (i32, i32, i64, i64, i64, i32, i32) {
-    if card.state == FlashcardState::New || card.reps <= 0 { return (0, 0, position, 0, 2500, 0, 0); }
+fn cloze_plain_or_mask(text: &str, mask: bool) -> String {
+    let mut out = String::new();
+    let mut cursor = 0;
+    for tok in parse_cloze_tokens(text) {
+        out.push_str(&text[cursor..tok.start]);
+        if mask {
+            out.push('[');
+            out.push_str(tok.hint.as_deref().unwrap_or("…"));
+            out.push(']');
+        } else {
+            out.push_str(&tok.answer);
+        }
+        cursor = tok.end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn cloze_safe_heading(
+    title: &str,
+    cloze: &str,
+    tokens: &[crate::cloze::ClozeToken],
+) -> Option<String> {
+    let raw = title.trim();
+    if raw.is_empty() || raw == "挖空记忆卡" || raw == "重点回忆卡" {
+        return None;
+    }
+    let masked_title = cloze_plain_or_mask(raw, true);
+    let norm_title = masked_title
+        .trim()
+        .trim_end_matches('…')
+        .trim_end_matches("...")
+        .trim_end()
+        .to_lowercase();
+    if norm_title.is_empty() {
+        return None;
+    }
+    let plain_cloze = cloze_plain_or_mask(cloze, false).trim().to_lowercase();
+    let masked_cloze = cloze_plain_or_mask(cloze, true).trim().to_lowercase();
+    let plain_title = cloze_plain_or_mask(raw, false)
+        .trim()
+        .trim_end_matches('…')
+        .trim_end_matches("...")
+        .trim_end()
+        .to_lowercase();
+    if (!plain_title.is_empty() && plain_cloze.starts_with(&plain_title))
+        || masked_cloze.starts_with(&norm_title)
+    {
+        return None;
+    }
+    if tokens.iter().any(|t| {
+        let ans = t.answer.trim().to_lowercase();
+        !ans.is_empty() && norm_title.contains(&ans)
+    }) {
+        return None;
+    }
+    Some(masked_title)
+}
+
+fn anki_revlog_type(state_before: FlashcardState) -> i32 {
+    match state_before {
+        FlashcardState::New | FlashcardState::Learning => 0,
+        FlashcardState::Review => 1,
+        FlashcardState::Relearning => 2,
+    }
+}
+
+fn anki_revlog_ivl(scheduled_days: f64) -> i64 {
+    if !scheduled_days.is_finite() || scheduled_days <= 0.0 {
+        return 0;
+    }
+    if scheduled_days < 1.0 {
+        -((scheduled_days * 86_400.0).round().max(1.0) as i64)
+    } else {
+        scheduled_days.round().max(1.0) as i64
+    }
+}
+
+fn anki_schedule(card: &Flashcard, position: i64, midnight: i64) -> (i32, i32, i64, i64, i64, i32, i32, i64) {
+    if card.state == FlashcardState::New || card.reps <= 0 { return (0, 0, position, 0, 2500, 0, 0, 0); }
     let epoch = ((card.due_at / 1000.0) as i64).max(midnight);
     let factor = (card.sm2_ease_factor * 1000.0).round().max(1300.0) as i64;
     let interval = if card.scheduled_days > 0.0 { card.scheduled_days } else { card.stability };
-    let (kind, queue, due, interval) = match card.state {
-        FlashcardState::Review => (2, 2, (epoch - midnight) / 86_400, interval.round().max(1.0) as i64),
-        FlashcardState::Relearning => (3, 1, epoch, card.scheduled_days.round().max(1.0) as i64),
-        _ => (1, 1, epoch, 0),
+    let (kind, queue, due, interval, left) = match card.state {
+        FlashcardState::Review => (2, 2, (epoch - midnight) / 86_400, interval.round().max(1.0) as i64, 0),
+        FlashcardState::Relearning => (3, 1, epoch, card.stability.round().max(1.0) as i64, 1001),
+        _ => {
+            let steps_left = if card.scheduled_days * 86_400.0 <= 120.0 { 2002 } else { 1001 };
+            (1, 1, epoch, 0, steps_left)
+        }
     };
-    (kind, queue, due, interval, factor, card.reps, card.lapses)
+    (kind, queue, due, interval, factor, card.reps, card.lapses, left)
 }
 
 fn native_guid(id: &str) -> String {
@@ -371,19 +472,46 @@ fn sha1(bytes: &[u8]) -> [u8; 20] {
 
 fn convert_latex_for_anki(s: &str) -> String {
     // Convert $$...$$ to \[...\] and $...$ to \(...\) for Anki MathJax compatibility
+    // without mangling currency ($10 to $20), escaped \$, or inline code spans.
     let mut out = String::with_capacity(s.len());
     let chars: Vec<char> = s.chars().collect();
+    let len = chars.len();
     let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '$' && i + 1 < chars.len() && chars[i + 1] == '$' {
-            if let Some(end) = find_double_dollar(&chars, i + 2) {
-                out.push_str("\\[");
-                for &c in &chars[i + 2..end] {
+    while i < len {
+        if chars[i] == '\\' && i + 1 < len && chars[i + 1] == '$' {
+            out.push('\\');
+            out.push('$');
+            i += 2;
+            continue;
+        }
+        if chars[i] == '`' {
+            let mut ticks = 0;
+            while i + ticks < len && chars[i + ticks] == '`' {
+                ticks += 1;
+            }
+            if let Some(close) = find_closing_ticks(&chars, i + ticks, ticks) {
+                for &c in &chars[i..close] {
                     out.push(c);
                 }
-                out.push_str("\\]");
-                i = end + 2;
+                i = close;
                 continue;
+            }
+            for &c in &chars[i..i + ticks] {
+                out.push(c);
+            }
+            i += ticks;
+            continue;
+        }
+        if chars[i] == '$' && i + 1 < len && chars[i + 1] == '$' {
+            if let Some(end) = find_double_dollar(&chars, i + 2) {
+                let inner: String = chars[i + 2..end].iter().collect();
+                if !inner.trim().is_empty() {
+                    out.push_str("\\[");
+                    out.push_str(&inner);
+                    out.push_str("\\]");
+                    i = end + 2;
+                    continue;
+                }
             }
         } else if chars[i] == '$' {
             if let Some(end) = find_single_dollar(&chars, i + 1) {
@@ -402,9 +530,31 @@ fn convert_latex_for_anki(s: &str) -> String {
     out
 }
 
+fn find_closing_ticks(chars: &[char], start: usize, ticks: usize) -> Option<usize> {
+    let mut i = start;
+    while i < chars.len() {
+        if chars[i] == '`' {
+            let run = i;
+            while i < chars.len() && chars[i] == '`' {
+                i += 1;
+            }
+            if i - run == ticks {
+                return Some(i);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
 fn find_double_dollar(chars: &[char], start: usize) -> Option<usize> {
     let mut i = start;
     while i + 1 < chars.len() {
+        if chars[i] == '\\' {
+            i += 2;
+            continue;
+        }
         if chars[i] == '$' && chars[i + 1] == '$' {
             return Some(i);
         }
@@ -414,12 +564,107 @@ fn find_double_dollar(chars: &[char], start: usize) -> Option<usize> {
 }
 
 fn find_single_dollar(chars: &[char], start: usize) -> Option<usize> {
+    if start >= chars.len() || chars[start].is_whitespace() || chars[start] == '$' {
+        return None;
+    }
     let mut i = start;
     while i < chars.len() {
-        if chars[i] == '$' && i > start {
-            return Some(i);
+        let c = chars[i];
+        if c == '\n' || c == '\r' {
+            return None;
+        }
+        if c == '\\' {
+            i += 2;
+            continue;
+        }
+        if c == '$' {
+            if i > start
+                && !chars[i - 1].is_whitespace()
+                && !chars.get(i + 1).is_some_and(|next| next.is_ascii_digit())
+            {
+                return Some(i);
+            }
+            return None;
         }
         i += 1;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fsrs::{FSRSv5Scheduler, ReviewAlgorithm, ReviewRating};
+
+    #[test]
+    fn latex_conversion_preserves_currency_and_escaped_dollars() {
+        assert_eq!(convert_latex_for_anki("Price is $10 to $20 today"), "Price is $10 to $20 today");
+        assert_eq!(convert_latex_for_anki(r"Escaped \$x\$ stays"), r"Escaped \$x\$ stays");
+        assert_eq!(convert_latex_for_anki("Formula $x^2 + y^2$ ok"), r"Formula \(x^2 + y^2\) ok");
+        assert_eq!(convert_latex_for_anki("Block $$\\frac{a}{b}$$ ok"), r"Block \[\frac{a}{b}\] ok");
+        assert_eq!(convert_latex_for_anki("Code `$x$` stays"), "Code `$x$` stays");
+    }
+
+    #[test]
+    fn apkg_export_uses_anki_v11_revlog_left_factor_and_spoiler_safe_cloze() -> Result<()> {
+        let scheduler = FSRSv5Scheduler::new(ReviewAlgorithm::Fsrs, 0.90);
+        let mut card = Flashcard::new(
+            "study",
+            "Deck",
+            "合意困难",
+            "Bjork 提出 […] 和 […]",
+            "Bjork 提出 合意困难 和 检索练习",
+        );
+        card.question_mode = FlashcardQuestionMode::Cloze;
+        card.cloze_markup = "Bjork 提出 {{c1::合意困难}} 和 {{c2::检索练习}}".into();
+        card.page_index = Some(4);
+        let now = 1_700_000_000_000.0;
+        let p1 = scheduler.schedule(&card, ReviewRating::Good, None, 1200, now);
+        let p2 = scheduler.schedule(&p1.updated_card, ReviewRating::Good, None, 1200, now + 600_000.0);
+        let p3 = scheduler.schedule(&p2.updated_card, ReviewRating::Again, None, 1200, now + 2.0 * 86_400_000.0);
+
+        let dir = tempfile::tempdir()?;
+        let out = dir.path().join("test.apkg");
+        let count = export_apkg_with_history(
+            std::slice::from_ref(&p3.updated_card),
+            &[p1.review_log.clone(), p2.review_log.clone(), p3.review_log.clone()],
+            &out,
+            &ApkgExportOptions::default(),
+        )?;
+        assert_eq!(count, 2, "multi-group cloze exports 2 Anki cards");
+
+        let mut zip = zip::ZipArchive::new(File::open(&out)?)?;
+        let db_path = dir.path().join("collection.anki2");
+        std::io::copy(&mut zip.by_name("collection.anki2")?, &mut File::create(&db_path)?)?;
+        let conn = Connection::open(&db_path)?;
+
+        let flds: String = conn.query_row("SELECT flds FROM notes LIMIT 1", [], |r| r.get(0))?;
+        assert!(!flds.contains("<b>合意困难</b>"), "spoiler cloze heading omitted: {flds}");
+        assert!(flds.contains("class=\"aexus-source\""), "aexus-source class used: {flds}");
+        assert!(!flds.contains("mn-source"), "legacy mn-source removed: {flds}");
+
+        let lefts: Vec<i64> = {
+            let mut s = conn.prepare("SELECT left FROM cards")?;
+            let rows = s.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            rows
+        };
+        assert_eq!(lefts, vec![1001, 1001]);
+
+        let mut rev_stmt = conn.prepare("SELECT ivl, factor, type FROM revlog ORDER BY id")?;
+        let rows: Vec<(i64, i64, i32)> = rev_stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].0, -600, "10-minute learning step uses negative seconds");
+        assert_eq!(rows[0].2, 0, "New->Learn revlog.type == 0");
+        assert!(rows[1].0 >= 1, "graduated review uses positive days");
+        assert_eq!(rows[1].2, 0, "Learning->Learn revlog.type == 0");
+        assert_eq!(rows[2].0, -600, "Relearning 10-minute step uses negative seconds");
+        assert_eq!(rows[2].2, 1, "Review card lapsed has revlog.type == 1");
+        let expected_factor = (FSRSv5Scheduler::map_difficulty_to_sm2_ease(p1.review_log.difficulty_after) * 1000.0)
+            .round()
+            .max(1300.0) as i64;
+        assert_eq!(rows[0].1, expected_factor);
+        Ok(())
+    }
 }

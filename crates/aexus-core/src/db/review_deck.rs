@@ -130,14 +130,13 @@ impl AexusDatabase {
             let n=&sources.nodes[id];
             linked.extend(n.excerpt.iter().chain(&n.merged).cloned());
             if branch.is_some()&&!allowed.contains(id) || !matches(n.color,&n.tags){continue;}
-            let structural=!children.is_empty() && sources.parents.get(id).is_none_or(Vec::is_empty);
+            let structural = n.is_root && !children.is_empty() && sources.parents.get(id).is_none_or(Vec::is_empty);
             if structural && n.excerpt.is_none() && n.merged.is_empty() && n.comments.is_empty() && !has_cloze_markup(&n.title)
                 && matches!(n.body.trim(),""|"核心知识框架根节点"){continue;}
             if emphasis {
                 let yes=std::iter::once(&n.title).chain(std::iter::once(&n.body)).chain(&n.comments).any(|s|has_cloze_markup(s))
                     || n.excerpt.iter().chain(&n.merged).filter_map(|id|sources.excerpts.get(id))
-                        .any(|e|has_cloze_markup(&e.effective_cloze_markup()))
-                    || n.excerpt.as_ref().and_then(|id|sources.excerpts.get(id)).is_some_and(|e|e.is_emphasis);
+                        .any(|e|e.is_emphasis || has_cloze_markup(&e.effective_cloze_markup()));
                 if !yes {continue;}
             }
             jobs.push((true,id.clone()));

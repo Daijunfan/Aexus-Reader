@@ -10,9 +10,14 @@ use std::path::{Component, Path, PathBuf};
 /// Collect the related records in one read transaction, then release SQLite before compressing.
 pub fn export_study_apkg(db: &AexusDatabase, study_id: &str, out: &Path) -> Result<usize> {
     let bundle = capture_study(db, study_id)?;
-    let cards: Vec<Flashcard> = serde_json::from_value(bundle["flashcards"].clone())?;
-    let logs: Vec<ReviewLog> = serde_json::from_value(bundle["reviewLogs"].clone())?;
-    export_snapshot_apkg(&db.storage_root(), &bundle, &cards, &logs, out)
+    Ok(scoped_snapshot(
+        &db.storage_root(),
+        &bundle,
+        out,
+        &AnkiStudyExportOptions::default(),
+        true,
+    )?
+    .card_count)
 }
 
 fn capture_study(db: &AexusDatabase, study_id: &str) -> Result<Value> {
@@ -155,6 +160,21 @@ fn source_nodes(bundle: &Value) -> HashMap<String, NodeSource> {
                 .or(node.page);
             if let Some(old_id) = legacy {
                 nodes.insert(old_id.to_owned(), node.clone());
+            }
+            if let Some(fid) = text(topic, "foreignID") {
+                nodes.insert(fid.to_owned(), node.clone());
+            }
+            for merged in list(&extras["aexusMergedTopics"]) {
+                for alias in [
+                    text(merged, "id"),
+                    text(merged, "foreignID"),
+                    text(&merged["extras"], "aexus.margin.legacyNodeID"),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    nodes.insert(alias.to_owned(), node.clone());
+                }
             }
             nodes.insert(id.to_owned(), node);
         }
@@ -383,6 +403,21 @@ impl Outline {
                     .unwrap_or(topic_id)
                     .to_owned();
                 aliases.insert(topic_id.to_owned(), key.clone());
+                if let Some(fid) = text(t, "foreignID") {
+                    aliases.insert(fid.to_owned(), key.clone());
+                }
+                for merged in list(&extras["aexusMergedTopics"]) {
+                    for alias in [
+                        text(merged, "id"),
+                        text(merged, "foreignID"),
+                        text(&merged["extras"], "aexus.margin.legacyNodeID"),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        aliases.insert(alias.to_owned(), key.clone());
+                    }
+                }
                 let source = nodes.entry(key.clone()).or_insert_with(|| {
                     if extras["aexus.margin.nodeDetails"].is_object() {
                         extras["aexus.margin.nodeDetails"].clone()

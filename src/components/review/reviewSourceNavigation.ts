@@ -3,10 +3,103 @@ import { dispatchLiveCommand, type LiveResult } from "../../store/liveCommands";
 import { guardLiveDeparture } from "../../store/liveReaderActions";
 import { waitForLiveValue } from "../../store/liveWait";
 import { openSourceSearchHit } from "../common/searchSourceNavigation";
+import { joinedSourceRects } from "../reader/readerSourceJump";
 import { useAexusStore, type AppRoute } from "../../store/useAexusStore";
 import type { AexusDocument, CodableRect, Flashcard, Topic } from "../../types/aexus";
 import { sourcesFor } from "../mindmap/SourceMerge";
 import type { Translate } from "./ReviewContent";
+
+export interface ReviewReturnSnapshot {
+  studySetId: string | null;
+  dbPath: string;
+  focus: string;
+  tab: string;
+  deckName: string;
+  undo: { id: string; logId: string; wasIncorrect: boolean }[];
+  reviewed: number;
+  cramDone: string[];
+  incorrect: string[];
+  contextOpen: boolean;
+  perspective: string;
+}
+
+let activeReturnSnapshot: ReviewReturnSnapshot | null = null;
+let snapshotProvider: (() => ReviewReturnSnapshot | null) | null = null;
+let cleanupReturnPill: (() => void) | null = null;
+
+export function registerReviewSnapshotProvider(provider: (() => ReviewReturnSnapshot | null) | null): void {
+  snapshotProvider = provider;
+}
+
+export function consumeReviewReturnSnapshot(studySetId: string | null, dbPath: string): ReviewReturnSnapshot | null {
+  if (!activeReturnSnapshot) return null;
+  if (activeReturnSnapshot.studySetId !== studySetId || activeReturnSnapshot.dbPath !== dbPath) return null;
+  const snap = activeReturnSnapshot;
+  activeReturnSnapshot = null;
+  return snap;
+}
+
+function mountReviewReturnPill(origin: Extract<AppRoute, { kind: "review" }>, destination: AppRoute, dbPath: string, t: Translate) {
+  cleanupReturnPill?.();
+  if (typeof document === "undefined" || !document.body) return;
+  const snapshot = snapshotProvider?.() ?? null;
+  if (snapshot) activeReturnSnapshot = snapshot;
+
+  const pill = document.createElement("div");
+  pill.className = "rv-return-pill";
+  pill.setAttribute("role", "region");
+  pill.setAttribute("aria-label", t("返回复习", "Return to Review"));
+  pill.style.cssText = [
+    "position:fixed",
+    "right:18px",
+    "bottom:18px",
+    "z-index:1200",
+    "display:inline-flex",
+    "align-items:center",
+    "gap:6px",
+    "padding:6px 10px 6px 12px",
+    "border-radius:999px",
+    "background:var(--floating-bar-bg, var(--card-elevated, #fff))",
+    "color:var(--primary-text, #111)",
+    "border:1px solid var(--card-border, rgba(128,128,128,.28))",
+    "box-shadow:var(--shadow-popover, 0 8px 24px rgba(0,0,0,.18))",
+    "font:500 12.5px/1.3 var(--font-sans, -apple-system, BlinkMacSystemFont, sans-serif)",
+    "backdrop-filter:blur(12px)",
+  ].join(";");
+
+  const backBtn = document.createElement("button");
+  backBtn.type = "button";
+  backBtn.dataset.controlId = "review.returnFromSource";
+  backBtn.textContent = "← " + t("返回复习", "Back to Review");
+  backBtn.style.cssText = "border:0;background:transparent;color:var(--accent, #2563eb);font:inherit;font-weight:600;cursor:pointer;padding:2px 4px;";
+
+  const dismissBtn = document.createElement("button");
+  dismissBtn.type = "button";
+  dismissBtn.setAttribute("aria-label", t("关闭返回提示", "Dismiss return pill"));
+  dismissBtn.textContent = "×";
+  dismissBtn.style.cssText = "border:0;background:transparent;color:var(--muted-text, #888);font:inherit;font-size:15px;line-height:1;cursor:pointer;padding:0 3px;";
+
+  const remove = () => {
+    unsubscribe();
+    pill.remove();
+    if (cleanupReturnPill === remove) cleanupReturnPill = null;
+  };
+  const unsubscribe = useAexusStore.subscribe(state => {
+    if (state.dbPath !== dbPath || state.route !== destination) remove();
+  });
+  backBtn.addEventListener("click", () => {
+    remove();
+    useAexusStore.getState().setRoute(origin);
+  });
+  dismissBtn.addEventListener("click", () => {
+    activeReturnSnapshot = null;
+    remove();
+  });
+
+  pill.append(backBtn, dismissBtn);
+  document.body.appendChild(pill);
+  cleanupReturnPill = remove;
+}
 
 const NAVIGATION_TIMEOUT = 25000;
 const PACKED_PAGE_THRESHOLD = 0x10000, PACKED_PAGE_MASK = 0xff;
@@ -91,7 +184,8 @@ async function navigate(card: Flashcard, ownsReview: () => boolean, t: Translate
   const timeout = window.setTimeout(() => { timedOut = true; navigation.abort(); }, NAVIGATION_TIMEOUT);
   const unsubscribe = useAexusStore.subscribe(({ route }) => {
     if (departing && !destination && (target
-      ? route.kind === "document" && route.documentId === target.id
+      ? (route.kind === "document" && route.documentId === target.id)
+        || (route.kind === "study" && route.studySetId === card.studySetID)
       : route.kind === "study" && route.studySetId === card.studySetID)) destination = route;
     if (!owned()) navigation.abort();
   });
@@ -113,6 +207,7 @@ async function navigate(card: Flashcard, ownsReview: () => boolean, t: Translate
     check();
     await action({ signal: navigation.signal, check, depart });
     check();
+    if (destination) mountReviewReturnPill(origin, destination, state.dbPath, t);
     return !!destination;
   } catch (error) {
     if (activeNavigation === navigation && owned() && (!navigation.signal.aborted || timedOut) && (destination || ownsReview()))
@@ -141,23 +236,28 @@ export async function openReviewSource(card: Flashcard, ownsReview: () => boolea
     const sourceNode = node?.documentID === target.id ? node : undefined;
     const pageIndex = reviewSourcePage(card.pageIndex ?? direct?.pageIndex ?? sourceNode?.pageIndex, target.pageCount);
     const occurrence = target.virtualPDF?.pages[pageIndex];
-    const fromExcerpt = excerpt && (direct ? excerpt.pageIndex === pageIndex :
-      occurrence?.documentID === excerpt.documentID && occurrence.pageIndex === excerpt.pageIndex && occurrence.sourceExcerptIds?.includes(excerpt.id));
+    const excerptPage = excerpt ? reviewSourcePage(excerpt.pageIndex, target.pageCount) : -1;
+    const fromExcerpt = excerpt && (direct ? excerptPage === pageIndex :
+      occurrence?.documentID === excerpt.documentID && occurrence.pageIndex === excerptPage && occurrence.sourceExcerptIds?.includes(excerpt.id));
     const fromNode = sourceNode?.pageIndex != null && reviewSourcePage(sourceNode.pageIndex, target.pageCount) === pageIndex;
     const reflow = fromExcerpt && (target.format === "epub" || target.format === "markdown");
-    const rect = reflow || target.format === "media" ? undefined : sourceRect(card.highlightRect ??
-      (fromExcerpt ? excerpt.rects[0] : undefined) ?? (fromNode ? sourceNode?.highlightRect : undefined));
+    const multiRect = fromExcerpt && excerpt.rects.length > 0 ? joinedSourceRects(excerpt.rects) : undefined;
+    const rect = reflow || target.format === "media" ? undefined : sourceRect(multiRect ?? card.highlightRect ??
+      (fromNode ? sourceNode?.highlightRect : undefined));
     const args: Record<string, string> = { pageIndex: String(pageIndex) };
     if (fromExcerpt) args.excerptID = excerpt.id;
     // Reflow changes the geometry. Let the mounted reader project the live quote instead.
     if (rect) {
       args.rect = [rect.x, rect.y, rect.width, rect.height].join(","); args.rectNormalized = String(rect.isNormalized);
     }
+    const currentState = useAexusStore.getState();
+    const boundStudy = currentState.studySets.find(s => s.id === card.studySetID && !s.isTrashed && s.documentIDs.includes(target.id));
+    const jumpStudyID = boundStudy ? boundStudy.id : null;
     depart(target);
-    const result = await dispatchLiveCommand({ id: crypto.randomUUID(), command: "reader.jump", documentID: target.id, studySetID: null, args, signal });
+    const result = await dispatchLiveCommand({ id: crypto.randomUUID(), command: "reader.jump", documentID: target.id, studySetID: jumpStudyID, args, signal });
     check();
     const viewport = result.viewport as LiveResult | undefined;
-    if (result.documentID !== target.id || result.studySetID != null || result.pageIndex !== pageIndex ||
+    if (result.documentID !== target.id || (result.studySetID ?? null) !== jumpStudyID || result.pageIndex !== pageIndex ||
         viewport?.documentID !== target.id || viewport.pageIndex !== pageIndex || args.excerptID && result.excerptID !== args.excerptID)
       throw new Error(t("阅读器未确认原书位置", "The reader did not confirm the original source location"));
     if ((rect || args.excerptID) && target.format !== "media" && (result.pulse as LiveResult | undefined)?.applied !== true)

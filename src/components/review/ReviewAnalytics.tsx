@@ -38,14 +38,14 @@ function ActivityCalendar({ stats: s, t }: { stats: ReviewStats; t: Translate })
   const day = inspected == null ? undefined : s.heatmap[inspected];
   const firstFuture = s.heatmap.findIndex(d => d.isFuture);
   const lastPast = firstFuture < 0 ? s.heatmap.length - 1 : firstFuture - 1;
-  const months: { column: number; month: number }[] = [];
+  const months: { column: number; year: number; month: number }[] = [];
   const seen = new Set<string>();
   s.heatmap.forEach((d, index) => {
     const [year, month, date] = d.date.split("-").map(Number), column = Math.floor(index / 7);
     const key = year + "-" + month;
     if (seen.has(key) || (date !== 1 && column !== 0)) return;
     seen.add(key);
-    const prior = months.at(-1), next = { column, month };
+    const prior = months.at(-1), next = { column, year, month };
     if (prior && column - prior.column < 3) { if (months.length === 1) months[0] = next; }
     else months.push(next);
   });
@@ -78,7 +78,14 @@ function ActivityCalendar({ stats: s, t }: { stats: ReviewStats; t: Translate })
           else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); const i = inspected ?? lastPast; setPinned(pinned === i ? null : i); }
           else if (e.key === "Escape") { e.preventDefault(); setPinned(null); setHover(null); }
         }}>
-        {months.map(m => <text key={m.column} x={Math.min(26 + m.column * step, 26 + gridWidth - 28)} y={11} fill="var(--muted-text)">{t(m.month + "月", new Date(Date.UTC(2024, m.month - 1)).toLocaleString("en", { month: "short", timeZone: "UTC" }))}</text>)}
+        {months.map((m, idx) => {
+          const showYear = idx === 0 || m.month === 1 || (idx > 0 && months[idx - 1].year !== m.year);
+          const enMonth = new Date(Date.UTC(2024, m.month - 1)).toLocaleString("en", { month: "short", timeZone: "UTC" });
+          const label = showYear
+            ? t(`${m.year}/${m.month}月`, `${enMonth} '${String(m.year).slice(-2)}`)
+            : t(m.month + "月", enMonth);
+          return <text key={m.column} x={Math.min(26 + m.column * step, 26 + gridWidth - (showYear ? 44 : 28))} y={11} fill="var(--muted-text)">{label}</text>;
+        })}
         {[1, 3, 5].map((row, i) => <text key={row} x={20} y={20 + row * step + size / 2 + 3.5} textAnchor="end" fill="var(--muted-text)">{t(["一", "三", "五"][i], ["M", "W", "F"][i])}</text>)}
         {s.heatmap.map((d, index) => <rect key={d.date} data-review-day={d.date} x={26 + Math.floor(index / 7) * step} y={20 + index % 7 * step}
           width={size} height={size} rx={radius} fill={reviewHeatColor(d)}
@@ -109,26 +116,48 @@ export function MemoryCurve({ stability, t }: { stability: number; t: Translate 
 
 function Forecast({ stats: s, t }: { stats: ReviewStats; t: Translate }) {
   const rawMax = Math.max(0, ...s.forecast.map(d => d.dueCount)), yMax = rawMax <= 4 ? 4 : rawMax + rawMax % 2;
+  const maxBarHeight = 82;
+  const laterToday = Math.max(0, (s.forecast[0]?.dueCount ?? 0) - s.dueCards);
+  const allEmpty = s.forecast.every(d => d.dueCount === 0);
+  const futureEmpty = !allEmpty && s.forecast.slice(1).every(d => d.dueCount === 0);
   return <section className="rv-analytics-card rv-forecast"><h3>{t("接下来 14 天", "Next 14 days")}</h3>
     <div className="rv-chart-legend"><span><i style={{ background: "var(--accent)" }}/>{t("复习卡", "Review cards")}</span>
       <span><i style={{ background: "var(--status-success)" }}/>{t("新卡与学习中", "New and learning")}</span></div>
     <div className="rv-forecast-chart"><div className="rv-forecast-axis"><span>{yMax}</span><span>{yMax / 2}</span><span>0</span></div>
       <div className="rv-forecast-plot"><i className="rv-grid-top"/><i className="rv-grid-mid"/>
-        {s.forecast.slice(1).every(d => d.dueCount === 0) && <span className="rv-forecast-empty">{t("未来几天暂无到期", "No upcoming cards due")}</span>}
-        {s.forecast.map(d => <div className="rv-forecast-column" data-review-forecast-day={d.date} key={d.date}
-          title={t(d.date + "：共 " + d.dueCount + " 张，复习 " + d.reviewCount + " 张，新卡与学习中 " + d.learningCount + " 张",
-            d.date + ": " + d.dueCount + " cards, " + d.reviewCount + " review, " + d.learningCount + " new or learning")}>
-          {d.dueCount > 0 && <><b>{d.dueCount}</b><div className="rv-forecast-stack">
-            {d.learningCount > 0 && <i style={{ height: Math.max(3, d.learningCount / yMax * 88), background: "var(--status-success)" }}/>}
-            {d.reviewCount > 0 && <i style={{ height: Math.max(3, d.reviewCount / yMax * 88), background: "var(--accent)" }}/>}</div></>}</div>)}</div>
+        {(allEmpty || futureEmpty) && <span className="rv-forecast-empty">{allEmpty ? t("未来 14 天暂无到期", "No cards due in the next 14 days") : t("明日及之后 13 天暂无到期", "No upcoming cards due after today")}</span>}
+        {s.forecast.map((d, idx) => {
+          const totalBar = d.dueCount > 0 ? Math.max(4, Math.round(d.dueCount / yMax * maxBarHeight)) : 0;
+          const learningH = d.learningCount > 0
+            ? (d.reviewCount > 0 ? Math.max(2, Math.min(totalBar - 2, Math.round((d.learningCount / d.dueCount) * totalBar))) : totalBar)
+            : 0;
+          const reviewH = d.reviewCount > 0 ? Math.max(2, totalBar - learningH) : 0;
+          const todayDetail = idx === 0 && laterToday > 0
+            ? t(`（现在到期 ${s.dueCards} 张，今日稍后学习中 ${laterToday} 张）`, ` (${s.dueCards} due now, ${laterToday} due later today)`)
+            : "";
+          return <div className="rv-forecast-column" data-review-forecast-day={d.date} key={d.date}
+            title={t(d.date + "：共 " + d.dueCount + " 张" + todayDetail + "，复习 " + d.reviewCount + " 张，新卡与学习中 " + d.learningCount + " 张",
+              d.date + ": " + d.dueCount + " cards" + todayDetail + ", " + d.reviewCount + " review, " + d.learningCount + " new or learning")}>
+            {d.dueCount > 0 && <><b>{d.dueCount}</b><div className="rv-forecast-stack">
+              {learningH > 0 && <i style={{ height: learningH, background: "var(--status-success)" }}/>}
+              {reviewH > 0 && <i style={{ height: reviewH, background: "var(--accent)" }}/>}</div></>}</div>;
+        })}</div>
       <div className="rv-forecast-labels">{s.forecast.map((d, i) => <span key={d.date}>{[0, 3, 7, 13].includes(i) && <><i/>{i === 0 ? t("今日", "Today") : t("+" + i + "天", "+" + i + "d")}</>}</span>)}</div></div>
   </section>;
 }
 
 export function ReviewAnalytics({ stats: s, t, onSelectDeck }: { stats: ReviewStats; t: Translate; onSelectDeck?: (name: string) => void }) {
   const totals = s.heatmap.reduce((sum, day) => sum.map((n, i) => n + numeric(day.ratings[i])), [0, 0, 0, 0]);
-  const reviewCount = totals.reduce((a, b) => a + b, 0);
-  const titles = [[t("今日待复习", "Due today"), s.dueCards, s.reviewedToday === 0 && reviewCount > 0 ? t("今日待完成 · 累计 " + reviewCount + " 次", "Not yet reviewed today · " + reviewCount + " reviews") : t("今日已完成 " + s.reviewedToday + " 次 · 共 " + s.totalCards + " 张", s.reviewedToday + " reviews today · " + s.totalCards + " cards")],
+  const windowReviewCount = totals.reduce((a, b) => a + b, 0);
+  const allTimeCount = Math.max(numeric(s.totalReviews), windowReviewCount);
+  const todayForecast = s.forecast[0]?.dueCount ?? s.dueCards;
+  const laterToday = Math.max(0, todayForecast - s.dueCards);
+  const dueSubtitle = laterToday > 0
+    ? t(`今日稍后学习中 ${laterToday} 张 · 今日共 ${todayForecast} 张`, `+${laterToday} learning later today · ${todayForecast} total today`)
+    : s.reviewedToday === 0 && allTimeCount > 0
+      ? t("今日待完成 · 累计 " + allTimeCount + " 次", "Not yet reviewed today · " + allTimeCount + " total reviews")
+      : t("今日已完成 " + s.reviewedToday + " 次 · 共 " + s.totalCards + " 张", s.reviewedToday + " reviews today · " + s.totalCards + " cards");
+  const titles = [[t("现在到期", "Due now"), s.dueCards, dueSubtitle],
     [t("新卡片", "New cards"), s.newCards, s.newCards ? t("待首次学习", "Awaiting first review") : t("全部已进入复习", "All cards have been studied")],
     [t("学习中", "Learning"), s.learningCards + s.relearningCards, s.relearningCards ? t("包含重新学习 " + s.relearningCards + " 张", "Includes " + s.relearningCards + " relearning") : t("正在巩固记忆", "Consolidating memory")],
     [t("进入复习", "In review"), s.reviewCards, s.totalCards > s.newCards ? t("平均回忆率 " + Math.round(100 * s.averageRetrievability) + "%", "Average recall " + Math.round(100 * s.averageRetrievability) + "%") : t("暂无记忆数据", "No memory data yet")]];
@@ -140,9 +169,9 @@ export function ReviewAnalytics({ stats: s, t, onSelectDeck }: { stats: ReviewSt
       <section className="rv-analytics-card rv-stability"><h3>{t("记忆状态", "Memory state")}</h3>
         {buckets.map(([label, i]) => <div className="rv-stability-row" key={i}><span>{label}</span><i><b style={{ width: 100 * s.stabilityDistribution[i] / Math.max(1, s.totalCards) + "%", opacity: .42 + i * .14 }}/></i><small>{s.stabilityDistribution[i]}</small></div>)}
         <hr/><MemoryCurve stability={s.averageStability} t={t}/></section></div>
-    <section className="rv-analytics-card rv-grade-breakdown"><header><h3>{t("复习评分", "Review ratings")}</h3><small>{reviewCount ? t("过去一年 · " + reviewCount + " 次", "Past year · " + reviewCount + " reviews") : t("暂无评分", "No ratings yet")}</small></header>
-      <div className="rv-grade-bar">{totals.map((n, i) => n > 0 && <i key={i} style={{ width: 100 * n / reviewCount + "%", background: gradeColors[i] }}/>)}</div>
-      <div className="rv-grade-legend">{gradeNames.map(([zh, en], i) => <span key={i}><i style={{ background: gradeColors[i] }}/>{t(zh, en)}<small>{totals[i]}{reviewCount ? " · " + Math.round(100 * totals[i] / reviewCount) + "%" : ""}</small></span>)}</div></section>
+    <section className="rv-analytics-card rv-grade-breakdown"><header><h3>{t("复习评分", "Review ratings")}</h3><small>{windowReviewCount ? t("近一年热力图 · " + windowReviewCount + " 次" + (allTimeCount > windowReviewCount ? `（累计 ${allTimeCount} 次）` : ""), "Calendar window · " + windowReviewCount + " reviews" + (allTimeCount > windowReviewCount ? ` (${allTimeCount} all-time)` : "")) : t("暂无评分", "No ratings yet")}</small></header>
+      <div className="rv-grade-bar">{totals.map((n, i) => n > 0 && <i key={i} style={{ width: 100 * n / windowReviewCount + "%", background: gradeColors[i] }}/>)}</div>
+      <div className="rv-grade-legend">{gradeNames.map(([zh, en], i) => <span key={i}><i style={{ background: gradeColors[i] }}/>{t(zh, en)}<small>{totals[i]}{windowReviewCount ? " · " + Math.round(100 * totals[i] / windowReviewCount) + "%" : ""}</small></span>)}</div></section>
     {!!s.decks.length && <section className="rv-analytics-card rv-analytics-decks"><h3>{t("卡片组", "Decks")}</h3>{s.decks.map(deck => {
       const content = <><span><LibraryGlyph name="review" size={18}/><strong>{deck.name || t("未命名卡片组", "Untitled deck")}</strong><small>{t(deck.totalCards + " 张", deck.totalCards + " cards")}</small>{onSelectDeck && <ChevronRight size={12}/>}</span>
         <span className="rv-deck-counts">{[[t("新卡", "New"), deck.newDue, "var(--accent)"], [t("学习中", "Learning"), deck.learningDue, "var(--danger-text)"], [t("待复习", "Due"), deck.reviewDue, "var(--status-success)"]].map(([label, count, color]) =>

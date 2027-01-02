@@ -203,15 +203,19 @@ pub fn compute_review_stats(cards: &[Flashcard], logs: &[ReviewLog], now_ms: f64
     while count_on(today - Duration::days(start_offset + streak_days as i64)) > 0 {
         streak_days += 1;
     }
+    let mut all_dates: Vec<NaiveDate> = days.keys().copied().filter(|&d| d <= today).collect();
+    all_dates.sort_unstable();
     let mut longest_streak_days = streak_days;
-    let mut run = 0;
-    for offset in (0..=365).rev() {
-        if count_on(today - Duration::days(offset)) > 0 {
+    let mut run = 0usize;
+    let mut prev: Option<NaiveDate> = None;
+    for date in all_dates {
+        if prev.is_some_and(|p| date == p + Duration::days(1)) {
             run += 1;
-            longest_streak_days = longest_streak_days.max(run);
         } else {
-            run = 0;
+            run = 1;
         }
+        longest_streak_days = longest_streak_days.max(run);
+        prev = Some(date);
     }
     ReviewStats {
         total_cards: cards.len(),

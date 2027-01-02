@@ -266,3 +266,141 @@ fn patching_composite_card_back_marks_manual_answer_and_survives_sync() -> Resul
     assert_eq!(db.get_flashcard(&card.id)?.unwrap().back_content, "Curated synthesis answer");
     Ok(())
 }
+
+#[test]
+fn multi_deck_sync_latex_comments_manual_edit_and_floating_topics() -> Result<()> {
+    use super::ReviewDeckGenerationOptions;
+    use crate::models::MindMapNode;
+    use aexus_mind::{Sheet, Topic, Workbook};
+
+    let db = AexusDatabase::open_in_memory()?;
+    let study = StudySet::new("MultiDeckStudy", vec![]);
+    let mut root = Topic::new("Root");
+    let mut child = Topic::new("Key Concept");
+    child.notes = "Initial body".into();
+    let child_id = child.id.clone();
+    root.children.push(child);
+
+    let mut floating = Topic::new("Floating Important");
+    floating.notes = "Floating detail".into();
+    let floating_id = floating.id.clone();
+
+    let mut sheet = Sheet::new("Main", root);
+    sheet.floating.push(floating);
+    db.create_study_with_workbook(&study, &Workbook::single_sheet(sheet))?;
+
+    // Enroll the same node in two custom decks (neither is study.title).
+    db.generate_review_deck(
+        &study.id,
+        &ReviewDeckGenerationOptions {
+            deck_name: Some("Deck A".into()),
+            ..Default::default()
+        },
+    )?;
+    db.generate_review_deck(
+        &study.id,
+        &ReviewDeckGenerationOptions {
+            deck_name: Some("Deck B".into()),
+            ..Default::default()
+        },
+    )?;
+    // Floating topic must NOT be skipped as structural.
+    let all_before = db.list_flashcards(Some(&study.id), None)?;
+    assert!(all_before.iter().any(|c| c.deck_name == "Deck A" && c.source_node_id.as_deref() == Some(floating_id.as_str())));
+
+    // Update workbook node notes and sync: BOTH Deck A and Deck B must sync, and NO duplicate card created in study.title!
+    let (rev, mut wb) = db.load_or_create_workbook(&study.id)?;
+    wb.sheets[0].root.children[0].notes = "Updated body from mindmap".into();
+    db.save_study_workbook(&study.id, &wb, Some(rev))?;
+    db.sync_flashcards_from_study(&study.id)?;
+
+    let child_cards: Vec<_> = db
+        .list_flashcards(Some(&study.id), None)?
+        .into_iter()
+        .filter(|c| c.source_node_id.as_deref() == Some(child_id.as_str()))
+        .collect();
+    assert_eq!(child_cards.len(), 2, "no duplicate card under study.title");
+    assert!(child_cards.iter().all(|c| c.back_content == "Updated body from mindmap"));
+
+    // set_flashcard_due_date must clear review_undo.
+    let card_a = &child_cards[0];
+    db.rate_flashcard(&card_a.id, ReviewRating::Good, 500)?;
+    db.set_flashcard_due_date(&card_a.id, 1_800_000_000_000)?;
+    let undo_count: i64 = db.with_conn(|c| {
+        Ok(c.query_row("SELECT COUNT(*) FROM review_undo WHERE card_id=?1", [&card_a.id], |r| r.get(0))?)
+    })?;
+    assert_eq!(undo_count, 0);
+
+    // LaTeX comments must survive Sources::load without being cleared.
+    let latex_study = StudySet::new("LatexComments", vec![]);
+    let node: MindMapNode = serde_json::from_value(json!({
+        "id": "node-euler",
+        "studySetID": latex_study.id,
+        "title": "Euler",
+        "bodyText": "Identity",
+        "comments": [{
+            "id": "c-latex",
+            "kind": "latex",
+            "content": "e^{i\\pi} + 1 = 0",
+            "createdAt": 1.0
+        }],
+        "colorIndex": 1,
+        "tags": [],
+        "createdAt": 1.0,
+        "updatedAt": 2.0
+    }))?;
+    let mut latex_root = Topic::new("Root");
+    let mut latex_topic = Topic::new("Euler");
+    latex_topic.id = node.id.clone();
+    latex_topic.notes = crate::db::node_notes("Identity", [(r"e^{i\pi} + 1 = 0", true)]);
+    latex_topic.extras.insert("aexus.margin.nodeDetails".into(), serde_json::to_value(&node)?);
+    latex_root.children.push(latex_topic);
+    db.create_study_with_workbook(&latex_study, &Workbook::single_sheet(Sheet::new("Main", latex_root)))?;
+
+    let latex_cards = db.generate_review_deck(
+        &latex_study.id,
+        &ReviewDeckGenerationOptions {
+            deck_name: Some("Math".into()),
+            preferred_mode: Some("excerptToComment".into()),
+            ..Default::default()
+        },
+    )?;
+    let euler_card = latex_cards.iter().find(|c| c.front_title == "Euler").expect("euler card");
+    assert_eq!(euler_card.question_mode, Mode::ExcerptToComment);
+    assert!(euler_card.back_content.contains(r"e^{i\pi} + 1 = 0"));
+
+    // Split cloze with one manually-edited sibling still creates newly added {{c3}}.
+    let split_study = StudySet::new("SplitC3", vec![]);
+    db.upsert_study_set(&split_study)?;
+    let mut ex: Excerpt = serde_json::from_value(json!({
+        "id": "ex-c3",
+        "studySetID": split_study.id,
+        "documentID": "doc-1",
+        "pageIndex": 0,
+        "text": "{{c1::One}} and {{c2::Two}}",
+        "colorIndex": 1,
+        "tags": [],
+        "createdAt": 1,
+        "updatedAt": 2
+    }))?;
+    db.upsert_excerpt(&ex)?;
+    let opts = ReviewDeckGenerationOptions {
+        deck_name: Some("SplitDeck".into()),
+        split_cloze: true,
+        ..Default::default()
+    };
+    let gen = db.generate_review_deck(&split_study.id, &opts)?;
+    assert_eq!(gen.len(), 2);
+    let mut edited = gen[0].clone();
+    edited.front_title = "Custom C1".into();
+    edited.is_question_manually_edited = Some(true);
+    db.upsert_flashcard(&edited)?;
+
+    ex.text = "{{c1::One}} and {{c2::Two}} and {{c3::Three}}".into();
+    ex.updated_at = 3.0;
+    db.upsert_excerpt(&ex)?;
+    let after_c3 = db.generate_review_deck(&split_study.id, &opts)?;
+    assert_eq!(after_c3.len(), 3, "newly added c3 split card must be created");
+    assert!(after_c3.iter().any(|c| c.cloze_markup.contains("Three")));
+    Ok(())
+}
