@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Calendar, ChevronLeft, ChevronRight } from "lucide-react";
 import { useText } from "../../store/i18n";
 import { topLayerPortalHost } from "./AxSelect";
+import { trapTabFocus } from "./focusTrap";
 import "./AxDateInput.css";
 
 export interface AxDateInputProps {
@@ -141,9 +142,9 @@ export function AxDateInput({
   useEffect(() => {
     if (!open) return;
     const raf = requestAnimationFrame(() => {
-      const target = menuRef.current?.querySelector<HTMLButtonElement>(
-        '.ax-date-day.is-selected:not(:disabled), .ax-date-day.is-today:not(:disabled), .ax-date-day:not(:disabled)',
-      );
+      const target = menuRef.current?.querySelector<HTMLButtonElement>('.ax-date-day[data-selected="true"]:not(:disabled)')
+        ?? menuRef.current?.querySelector<HTMLButtonElement>('.ax-date-day[data-today="true"]:not(:disabled)')
+        ?? menuRef.current?.querySelector<HTMLButtonElement>('.ax-date-day:not(:disabled)');
       (target ?? menuRef.current)?.focus({ preventScroll: true });
     });
     const onPointerDown = (event: PointerEvent) => {
@@ -153,8 +154,8 @@ export function AxDateInput({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === "Tab") {
-        close(false);
+      if (event.key === "Tab" && menuRef.current) {
+        trapTabFocus(menuRef.current, event);
         return;
       }
       if (event.key !== "Escape") return;

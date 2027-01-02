@@ -63,6 +63,14 @@ test("Track A L2 structural guard: zero native date/color inputs in mindmap, zer
     const src = fs.readFileSync(path.join(rootDir, rel), "utf8");
     assert.match(src, /destructive:\s*true/, `${rel} must explicitly mark destructive menu items`);
   }
+
+  for (const rel of [
+    "src/components/library/LibrarySheet.tsx",
+    "src/components/ai/AiCustomEngineDialog.tsx",
+  ]) {
+    const src = fs.readFileSync(path.join(rootDir, rel), "utf8");
+    assert.doesNotMatch(src, /[\u4e00-\u9fff]\?/, `${rel} must use full-width Chinese ？ (U+FF1F), never ASCII ?`);
+  }
 });
 
 test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating popovers, AxDateInput, AppConfirmHost Tab trap, AppContextMenu destructive flag, toast clear on setRoute, focusout auto-hide", {
@@ -254,21 +262,27 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
   assert.equal(await page.textContent("#pop-open"), "true", "Selecting AxSelect option must not close parent popover");
   assert.equal(await page.textContent("#sel-val"), "s2", "AxSelect click must commit new value");
 
-  // 2. AxDateInput opens calendar popover inside floating popover, focuses calendar day, closes on Escape or Tab without closing parent
+  // 2. AxDateInput opens calendar popover inside floating popover, focuses selected day, traps Tab inside calendar, and closes cleanly on Escape
   await page.click("#floating-pop .ax-date-trigger");
   await page.waitForSelector(".ax-date-menu");
   await page.waitForTimeout(30);
-  const dateFocusedInMenu = await page.evaluate(() => Boolean(document.activeElement?.closest(".ax-date-menu")));
-  assert.equal(dateFocusedInMenu, true, "Opening AxDateInput calendar must focus a day inside the calendar");
+  const dateFocusInfo = await page.evaluate(() => ({
+    inMenu: Boolean(document.activeElement?.closest(".ax-date-menu")),
+    isSelected: document.activeElement?.getAttribute("data-selected"),
+    text: document.activeElement?.textContent?.trim(),
+  }));
+  assert.equal(dateFocusInfo.inMenu, true, "Opening AxDateInput calendar must focus a day inside the calendar");
+  assert.equal(dateFocusInfo.isSelected, "true", "Initial focus must land on data-selected day (2026-05-10)");
+  assert.equal(dateFocusInfo.text, "10", "Initial focus must land on day 10");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(30);
+  const afterTabInMenu = await page.evaluate(() => Boolean(document.activeElement?.closest(".ax-date-menu")));
+  assert.equal(await page.locator(".ax-date-menu").count(), 1, "Tab inside AxDateInput calendar must keep calendar open");
+  assert.equal(afterTabInMenu, true, "Tab inside AxDateInput calendar must trap focus within the calendar");
   await page.keyboard.press("Escape");
   await page.waitForTimeout(40);
   assert.equal(await page.locator(".ax-date-menu").count(), 0, "Escape must close AxDateInput calendar");
   assert.equal(await page.textContent("#pop-open"), "true", "Escape on AxDateInput must not close parent popover");
-  await page.click("#floating-pop .ax-date-trigger");
-  await page.waitForSelector(".ax-date-menu");
-  await page.keyboard.press("Tab");
-  await page.waitForTimeout(40);
-  assert.equal(await page.locator(".ax-date-menu").count(), 0, "Tab must dismiss AxDateInput calendar");
 
   // 3. Multi-tab open-tabs switcher trigger has opacity 1 and is hit-testable
   const tabSwitcher = await page.evaluate(() => {
@@ -324,8 +338,13 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
   await page.click("#body-focus-btn");
   await page.waitForFunction(() => document.querySelector("[data-top-visible]")?.getAttribute("data-top-visible") === "false", null, { timeout: 1500 });
 
-  // 8. CommonDialog Escape while AxSelect is open closes ONLY the listbox, not the modal
-  await page.evaluate(() => window.__ta.openDialog());
+  // 8. CommonDialog Escape while AxSelect is open closes ONLY the listbox; second Escape is handled & stopped by CommonDialog itself
+  await page.evaluate(() => {
+    window.__taWindowEscCount = 0;
+    window.__taWindowEscListener = (e) => { if (e.key === "Escape") window.__taWindowEscCount += 1; };
+    window.addEventListener("keydown", window.__taWindowEscListener, false);
+    window.__ta.openDialog();
+  });
   await page.waitForSelector('[data-control-id="test.dlgSelect"]');
   await page.click('[data-control-id="test.dlgSelect"]');
   await page.waitForSelector('[role="listbox"]');
@@ -336,6 +355,11 @@ test("Track A L3 headless behavioral: silent PDF OCR, AxSelect inside floating p
   await page.keyboard.press("Escape");
   await page.waitForTimeout(40);
   assert.equal(await page.textContent("#dlg-open"), "false", "Second Escape must dismiss CommonDialog");
+  const leakedEsc = await page.evaluate(() => {
+    window.removeEventListener("keydown", window.__taWindowEscListener, false);
+    return window.__taWindowEscCount;
+  });
+  assert.equal(leakedEsc, 0, "CommonDialog capture Escape must stopPropagation instead of leaking to window");
 
   // 9. AppContextMenu nested submenu ArrowRight/ArrowLeft steps one level at a time
   await page.evaluate(() => window.__ta.openNestedContextMenu());

@@ -87,7 +87,7 @@ export function CommonDialog({ title, variant, appearanceExpanded, position, res
     }}
     onKeyDownCapture={event => {
       if (event.key === "Escape" && !ime.isImeActive(event)) {
-        if (hasOpenFloatingOverlay() || isInsideFloatingOverlay(event.target)) return;
+        if (hasOpenFloatingOverlay()) return;
         event.preventDefault();
         event.stopPropagation();
         onDismiss();
