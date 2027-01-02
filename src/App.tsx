@@ -23,7 +23,7 @@ import { AppConfirmHost } from "./components/common/AppConfirmHost";
 import { installWindowDragRegion } from "./utils/windowDragRegion";
 import { useAiAgentStore } from "./store/useAiAgentStore";
 import { useAiSyncListener } from "./store/useAiSyncListener";
-import { useAiWorkspaceContext } from "./components/ai/useAiWorkspaceContext";
+import { AiWorkspaceContextObserver } from "./components/ai/useAiWorkspaceContext";
 
 const AiAgentSidebar = lazy(() => import("./components/ai/AiAgentSidebar").then(m => ({ default: m.AiAgentSidebar })));
 
@@ -242,19 +242,21 @@ function ReaderApp() {
         if (!active) return;
         const paths = await api.takePendingOpenFiles().catch(() => []);
         if (!paths.length || !active) return;
-        let lastDocId: string | null = null;
+        let lastTarget: AppRoute | null = null;
         for (const path of paths) {
           if (!active) return;
           try {
-            const doc = await api.openExternalDocument(path);
-            lastDocId = doc.id;
+            const opened = await api.openExternalItem(path);
+            lastTarget = opened.kind === "study"
+              ? { kind: "study", studySetId: opened.item.id }
+              : { kind: "document", documentId: opened.item.id };
           } catch (err) {
             useAexusStore.getState().showToast(String(err));
           }
         }
-        if (lastDocId && active) {
+        if (lastTarget && active) {
           await useAexusStore.getState().refreshLibrary().catch(() => {});
-          if (active) useAexusStore.getState().setRoute({ kind: "document", documentId: lastDocId });
+          if (active) useAexusStore.getState().setRoute(lastTarget);
         }
       });
     };
@@ -277,7 +279,6 @@ function ReaderApp() {
   const mounted = workspace.mounted && desktop.ready;
   const aiSidebarOpen = useAiAgentStore(s => s.open);
   useAiSyncListener(ready && desktop.ready);
-  useAiWorkspaceContext(ready && desktop.ready);
   useEffect(() => {
     if (!ready || !desktop.ready) return;
     if (useAexusStore.getState().settings["ai.sidebar-open"] === "true" && !useAiAgentStore.getState().open) {
@@ -315,6 +316,7 @@ function ReaderApp() {
     </div>
     {mounted && aiSidebarOpen && route.kind !== "workbook" && <Suspense fallback={null}><AiAgentSidebar /></Suspense>}
     {ready && desktop.ready && <>
+      <AiWorkspaceContextObserver enabled />
       <LiveWindow />
       <OmniSearchModal />
       <ShortcutsModal />

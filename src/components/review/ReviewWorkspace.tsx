@@ -7,6 +7,7 @@ import { AxSegmented, AxSelect } from "../common/AxSelect";
 import { useDialogImeGuard } from "../common/useDialogImeGuard";
 import { StudyCardGlyph } from "../study/StudyCardGlyph";
 import { AiSidebarToggleButton } from "../ai/AiSidebarToggleButton";
+import { publishAiReviewCard } from "../ai/useAiWorkspaceContext";
 import { LibraryGlyph } from "../library/LibraryGlyph";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { MiddleEllipsis } from "../common/MiddleEllipsis";
@@ -41,7 +42,7 @@ import { ReviewWorkbench, ReviewQueueFilters, tabLabel } from "./ReviewWorkbench
 import { useReviewReload, type ReviewRead } from "./useReviewReload";
 import { languageKey, rateFor, reviewSpeechLanguages, reviewSpeechRates, speedKey, useReviewSpeech } from "./ReviewSpeech";
 import type { DeckHomeAction, DeckTarget } from "./ReviewDeckHome";
-import { clozeColors, isCardVisibleInQueue, nextLocalMidnightMs } from "./reviewWorkspaceHelpers";
+import { buildAiReviewCardPayload, clozeColors, isCardVisibleInQueue, nextLocalMidnightMs } from "./reviewWorkspaceHelpers";
 import "./review.css";
 
 type Pane = DeckAction | "deck" | "sort" | "filter" | "settings" | "stats" | "export" | "edit" | "speech" | null;
@@ -78,7 +79,12 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
       if (detail?.domains?.includes("review") && (!detail.studySetId || !studyId || detail.studySetId === studyId)) setEpoch(v => v + 1);
     };
     window.addEventListener("aexus-ai-data-changed", onAiData);
-    return () => window.removeEventListener("aexus-ai-data-changed", onAiData);
+    const onAiOpened = () => { setContextOpen(false); setQueueOpen(false); };
+    window.addEventListener("aexus-ai-sidebar-opened", onAiOpened);
+    return () => {
+      window.removeEventListener("aexus-ai-data-changed", onAiData);
+      window.removeEventListener("aexus-ai-sidebar-opened", onAiOpened);
+    };
   }, [studyId]);
   const [restoredSnap] = useState<ReviewReturnSnapshot | null>(() => consumeReviewReturnSnapshot(studyId, dbPath));
   const [exportDefault,setExportDefault]=useState<ReviewExportFormat>("md");
@@ -301,6 +307,9 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const activeGroup = revealed?.group && groups.includes(revealed.group) ? revealed.group : groups[0];
   const targets = order.filter(p => revealMode !== "group" || p.group === activeGroup);
   const flipped = !!revealed?.back;
+  useEffect(() => {
+    publishAiReviewCard(buildAiReviewCardPayload(card, opt.tab, flipped, documents), { studySetId: studyId, reviewDeckName: deckNameFromFilter(opt.deckName) || set?.title || null });
+  }, [card, flipped, opt.tab, opt.deckName, studyId, set?.title, documents]);
   const hasCloze = blanks.length > 0;
   const prompt = card ? frontPrompt(card) : "";
   const heading = card && hasCloze ? clozeHeading(card, tokens, flipped) : "";

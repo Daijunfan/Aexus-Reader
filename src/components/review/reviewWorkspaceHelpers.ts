@@ -1,6 +1,8 @@
 import type { CSSProperties } from "react";
-import { HIGHLIGHT_PALETTE, type Flashcard, type ReviewLog } from "../../types/aexus";
-import { filterReviewCards, type ReviewOptions } from "./ReviewQueueState";
+import { HIGHLIGHT_PALETTE, type AexusDocument, type Flashcard, type ReviewLog } from "../../types/aexus";
+import type { AiActiveReviewCard } from "../../types/aiAgent";
+import { filterReviewCards, type ReviewOptions, type ReviewTab } from "./ReviewQueueState";
+import { reviewSourcePage } from "./reviewSourceNavigation";
 import type { ReviewBranch } from "./reviewSourceContext";
 
 export function clozeColors(index: number, dark: boolean): CSSProperties & Record<`--rv-cloze-${string}`, string> {
@@ -35,4 +37,27 @@ export function isCardVisibleInQueue(
 ): boolean {
   if (branch && !branch.includes(card)) return false;
   return filterReviewCards([card], opt, mode, now, seed, ratings, documentTitles).length > 0;
+}
+
+export function buildAiReviewCardPayload(
+  card: Flashcard | undefined,
+  tab: ReviewTab,
+  flipped: boolean,
+  documents: readonly AexusDocument[],
+): AiActiveReviewCard | null {
+  if (!card || (tab !== "dueStage" && tab !== "cramAllStage" && tab !== "incorrect" && tab !== "cardBrowser")) return null;
+  const sourceDoc = card.documentID ? documents.find(d => d.id === card.documentID && !d.isTrashed) : undefined;
+  const pageCount = sourceDoc ? (sourceDoc.virtualPDF?.pages.length ?? sourceDoc.pageCount) : 0;
+  return {
+    cardId: card.id,
+    deckName: card.deckName || null,
+    frontTitle: card.frontTitle,
+    frontPrompt: card.frontPrompt,
+    backContent: card.backContent,
+    clozeMarkup: card.clozeMarkup,
+    flipped,
+    sourceNodeId: card.sourceNodeID ?? null,
+    documentId: card.documentID ?? null,
+    pageIndex: card.pageIndex != null ? reviewSourcePage(card.pageIndex, pageCount) : null,
+  };
 }

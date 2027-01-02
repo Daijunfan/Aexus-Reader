@@ -194,20 +194,6 @@ pub async fn open_external_item(
         .map_err(|e| format!("{e:#}"))
 }
 
-#[tauri::command]
-pub async fn open_external_document(
-    path: String,
-    state: State<'_, AppState>,
-) -> Result<AexusDocument, String> {
-    match open_external_item(path, state).await? {
-        ExternalOpenResult::Document(doc) => Ok(*doc),
-        ExternalOpenResult::Study(study) => Err(format!(
-            "该文件已作为学习集「{}」导入，请使用 open_external_item 打开学习集结果",
-            study.title
-        )),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

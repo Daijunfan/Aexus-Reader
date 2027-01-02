@@ -6,6 +6,7 @@ import type { AexusDocument, ReaderToolMode } from "../../types/aexus";
 import { nextThemePreset, THEME_OPTIONS } from "../../types/themePresets";
 import { ActionMenu, type ActionItem } from "../common/ActionMenu";
 import { ReaderGlyph } from "../common/ReaderGlyph";
+import { AiSidebarToggleButton } from "../ai/AiSidebarToggleButton";
 import { StudyReaderGlyph } from "../study/StudyReaderGlyph";
 import { toolsForReader } from "../study/StudyControls";
 import type { DirectReaderActions } from "./DocumentReaderPane";
@@ -118,6 +119,7 @@ export function ReaderImmersiveChrome({ documents, document, actions, tool, supp
       ])}><FileText size={19}/><ChevronDown size={8}/></button>{divider}
       {actions.pageIndicator && <><span className="reader-immersive-page-pill" data-control-id="document.immersive.pageIndicator" aria-live="polite">{actions.pageIndicator}</span>{divider}</>}
       {button(t("加入学习集", "Add to study set"), "document.immersive.studySet", <Network size={20}/>, onAttach)}{divider}
+      <AiSidebarToggleButton compact />{divider}
       <button type="button" disabled={document.format === "media"} aria-label={t("文档内查找", "Find in document")} title={t("文档内查找", "Find in document")} data-control-id="document.immersive.search" onClick={actions.openFind}
         onContextMenu={e=>{e.preventDefault();showMenu(e,[{title:t("书页查找", "Page finder"),run:()=>actions.selectNavigatorTab(0)},{title:t("搜索全部文档与摘录", "Search all documents and excerpts"),run:()=>store.setShowOmniSearch(true)}]);}}><ReaderGlyph kind="search" size={20}/></button>
     </div>

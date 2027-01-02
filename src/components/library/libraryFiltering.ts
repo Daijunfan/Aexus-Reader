@@ -163,3 +163,25 @@ export function sortStudies(
     return (ascending ? -cmp : cmp) || a.id.localeCompare(b.id);
   });
 }
+
+export function resolveSelectedLibraryItems(
+  selected: string[],
+  section: string,
+  trash: boolean,
+  docsById: Map<string, AexusDocument>,
+  studySets: StudySet[],
+): Array<{ id: string; kind: "document" | "study"; title: string }> {
+  return selected.flatMap(key => {
+    if (trash) {
+      const sep = key.indexOf(":");
+      if (sep < 0) return [];
+      const kind = key.slice(0, sep) === "study" ? "study" as const : "document" as const;
+      const id = key.slice(sep + 1);
+      const title = kind === "study" ? studySets.find(s => s.id === id)?.title : docsById.get(id)?.title;
+      return title ? [{ id, kind, title }] : [];
+    }
+    const kind = section === "documents" ? "document" as const : "study" as const;
+    const title = kind === "document" ? docsById.get(key)?.title : studySets.find(s => s.id === key)?.title;
+    return title ? [{ id: key, kind, title }] : [];
+  });
+}

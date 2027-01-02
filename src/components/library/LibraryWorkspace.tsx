@@ -9,6 +9,7 @@ import { api, type LibraryReviewSummary, type LibraryStudyPreview } from "../../
 import { isNativeDocumentDragActive, isStagedNativeDragPath, resolveOwnNativeDomDrop, resolveOwnNativeDragDrop, subscribeNativeDragEnd } from "../../store/nativeFileDrag";
 import { useAexusFields, useAexusStore } from "../../store/useAexusStore";
 import { useAiAgentStore } from "../../store/useAiAgentStore";
+import { publishAiLibraryContext } from "../ai/useAiWorkspaceContext";
 import { hasInputFocus, hasModalFocus, isMacPlatform } from "../../store/desktopCommands";
 import { useText } from "../../store/i18n";
 import { useLiveCommands } from "../../store/liveCommands";
@@ -41,7 +42,7 @@ import {
 import { libraryPackageExtensions as packageExtensions, libraryDocumentExtensions as documentExtensions } from "./libraryDocumentImport";
 import {
   compareLibraryFolders, filterAndSortDocuments, filterStudies, isFolderDescendant, LIBRARY_SORTS,
-  naturalOrder, pruneInvisibleSelection, sortStudies,
+  naturalOrder, pruneInvisibleSelection, resolveSelectedLibraryItems, sortStudies,
   type LibraryFormatFilter as Format, type LibraryReadStatusFilter as ReadStatus,
   type LibraryScopeFilter as Scope, type LibrarySort,
 } from "./libraryFiltering";
@@ -841,6 +842,15 @@ export function LibraryWorkspace() {
   useEffect(() => {
     setSelection(previous => pruneInvisibleSelection(previous, orderedIDs));
   }, [orderedIDs]);
+  useEffect(() => {
+    publishAiLibraryContext({
+      section,
+      folderId: activeFolderId ?? null,
+      folderName: folder?.name ?? null,
+      activeTag: activeTag ?? null,
+      selectedItems: resolveSelectedLibraryItems(selected, section, trash, docsById, studySets),
+    });
+  }, [section, activeFolderId, folder?.name, activeTag, selected, trash, docsById, studySets]);
   const scrollPane = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const pane = scrollPane.current;

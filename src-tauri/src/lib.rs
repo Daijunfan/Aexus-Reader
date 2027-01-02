@@ -46,7 +46,6 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             native_file_drag::start_native_file_drag,
             open_file::take_pending_open_files,
             open_file::open_external_item,
-            open_file::open_external_document,
             updater::get_app_version,
             updater::check_app_update,
             updater::install_app_update,

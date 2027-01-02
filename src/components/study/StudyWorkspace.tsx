@@ -1296,6 +1296,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       <i aria-hidden="true"/>
       <button type="button" title={isOutlineActive ? t("切换到脑图","Mind Map") : t("切换到大纲","Outline")} onClick={() => action(async () => { if (await setImmersive(false)) await setMode(isOutlineActive ? "splitDocAndMindMap" : "splitDocAndOutline"); })}><ReaderGlyph kind={isOutlineActive ? "mindMapTree" : "outline"} size={16}/></button>
       <button type="button" title={t("全局搜索","Search")} onClick={() => setShowOmniSearch(true)}><ReaderGlyph kind="search" size={16}/></button>
+      <AiSidebarToggleButton compact />
       <i aria-hidden="true"/>
       <button type="button" className="study-exit-immersive study-exit-immersive-btn" onClick={()=>action(()=>setImmersive(false))}>{t("退出沉浸","Exit immersive")}</button>
     </div>}
