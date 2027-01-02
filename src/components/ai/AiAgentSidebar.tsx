@@ -60,6 +60,7 @@ export function AiAgentSidebar() {
   const permTriggerRef = useRef<HTMLButtonElement>(null);
   const dragOrigin = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null);
   const modelDebounceBySession = useRef<Map<string, number>>(new Map());
+  const pendingModelValueBySession = useRef<Map<string, string | null>>(new Map());
   const [modelDraftBySession, setModelDraftBySession] = useState<Record<string, string | null>>({});
 
   const activeSession = sessions.find(s => s.id === activeSessionId) ?? sessions[0] ?? null;
@@ -118,13 +119,26 @@ export function AiAgentSidebar() {
     return () => window.removeEventListener("resize", onResize);
   }, [setWidth]);
 
-  useEffect(() => {
+  const flushPendingModelDebounces = useCallback(() => {
     const timers = modelDebounceBySession.current;
-    return () => {
-      for (const timer of timers.values()) window.clearTimeout(timer);
-      timers.clear();
-    };
+    const pendingValues = pendingModelValueBySession.current;
+    for (const [sid, timer] of timers.entries()) {
+      window.clearTimeout(timer);
+      const pendingVal = pendingValues.get(sid);
+      pendingValues.delete(sid);
+      if (pendingVal !== undefined && useAiAgentStore.getState().sessions.some(s => s.id === sid)) {
+        void useAiAgentStore.getState().saveSessionModel(sid, pendingVal);
+      }
+    }
+    timers.clear();
+    pendingValues.clear();
   }, []);
+
+  useEffect(() => {
+    if (!open) flushPendingModelDebounces();
+  }, [open, flushPendingModelDebounces]);
+
+  useEffect(() => () => flushPendingModelDebounces(), [flushPendingModelDebounces]);
 
   const closePopover = useCallback(() => setPopover(null), [setPopover]);
 
@@ -173,8 +187,10 @@ export function AiAgentSidebar() {
     const normalized = nextModel?.trim() ? nextModel.trim() : null;
     const prevTimer = modelDebounceBySession.current.get(targetSessionId);
     if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+    pendingModelValueBySession.current.set(targetSessionId, normalized);
     const timer = window.setTimeout(() => {
       modelDebounceBySession.current.delete(targetSessionId);
+      pendingModelValueBySession.current.delete(targetSessionId);
       if (!useAiAgentStore.getState().sessions.some(s => s.id === targetSessionId)) return;
       void saveSessionModel(targetSessionId, normalized);
     }, 280);
@@ -195,6 +211,7 @@ export function AiAgentSidebar() {
     if (targetSessionId && hadTimer) {
       window.clearTimeout(modelDebounceBySession.current.get(targetSessionId));
       modelDebounceBySession.current.delete(targetSessionId);
+      pendingModelValueBySession.current.delete(targetSessionId);
     }
     const hasModelOverride = Boolean(
       targetSessionId
@@ -331,6 +348,7 @@ export function AiAgentSidebar() {
               window.clearTimeout(timer);
               modelDebounceBySession.current.delete(activeSession.id);
             }
+            pendingModelValueBySession.current.delete(activeSession.id);
             setModelDraftBySession(prev => ({ ...prev, [activeSession.id]: null }));
           }
           void updateActiveEngine(nextEngineId, null);

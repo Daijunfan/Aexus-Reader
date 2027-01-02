@@ -16,7 +16,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Runtime};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
@@ -845,27 +845,13 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         })
     });
 
-    let mut stdout_handle = child.stdout.take().map(|stdout| {
-        let mut parser = StreamParser::new(invocation.kind);
-        let acc = Arc::clone(&accumulator);
-        let em = emitter.clone();
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout);
-            let mut raw_line = Vec::new();
-            loop {
-                raw_line.clear();
-                match reader.read_until(b'\n', &mut raw_line).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        let decoded = String::from_utf8_lossy(&raw_line);
-                        let stripped = decoded.trim_end_matches(['\r', '\n']);
-                        for ev in parser.parse_line(stripped) {
-                            apply_parsed_event(ev, &acc, &em);
-                        }
-                    }
-                }
-            }
-        })
+    let mut stdout_reader = child.stdout.take().map(|stdout| {
+        spawn_stdout_reader(
+            stdout,
+            StreamParser::new(invocation.kind),
+            Arc::clone(&accumulator),
+            emitter.clone(),
+        )
     });
 
     // Await parent process exit FIRST rather than stdout EOF so background grandchildren
@@ -879,7 +865,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
             let _ = child.start_kill();
             let _ = child.wait().await;
             emitter.close_streaming();
-            if let Some(h) = stdout_handle.take() {
+            if let Some((h, _)) = stdout_reader.take() {
                 h.abort();
                 let _ = h.await;
             }
@@ -896,8 +882,9 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
 
     let stderr_text = drain_pipes_and_reap_group(
         pid_slot.load(Ordering::SeqCst),
-        stdout_handle,
+        stdout_reader,
         stderr_handle,
+        &accumulator,
         &emitter,
     )
     .await;
@@ -974,54 +961,95 @@ fn emit_final_turn_outcome<R: Runtime>(
     }
 }
 
-async fn drain_pipes_and_reap_group<R: Runtime>(
-    pid: u32,
-    stdout_handle: Option<tokio::task::JoinHandle<()>>,
-    stderr_handle: Option<tokio::task::JoinHandle<String>>,
-    emitter: &AiStreamEmitter<R>,
-) -> String {
-    drain_pipes_and_reap_group_with_timeouts(
-        pid,
-        stdout_handle,
-        stderr_handle,
-        emitter,
-        std::time::Duration::from_millis(80),
-        std::time::Duration::from_millis(100),
-    )
-    .await
+struct StdoutPipeState {
+    parser: StreamParser,
+    pending: Vec<u8>,
 }
 
-async fn drain_pipes_and_reap_group_with_timeouts<R: Runtime>(
-    pid: u32,
-    mut stdout_handle: Option<tokio::task::JoinHandle<()>>,
-    stderr_handle: Option<tokio::task::JoinHandle<String>>,
-    emitter: &AiStreamEmitter<R>,
-    grace_window: std::time::Duration,
-    post_kill_timeout: std::time::Duration,
-) -> String {
-    // Allow a brief grace window for any last buffered parent stdout bytes before terminating
-    // lingering grandchildren that may still hold inherited stdout/stderr pipe FDs open.
-    if let Some(ref mut handle) = stdout_handle {
-        if tokio::time::timeout(grace_window, handle).await.is_ok() {
-            stdout_handle = None;
+fn flush_stdout_trailing<R: Runtime>(
+    state: &Arc<Mutex<StdoutPipeState>>,
+    acc: &RunAccumulator,
+    em: &AiStreamEmitter<R>,
+) {
+    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.pending.is_empty() {
+        return;
+    }
+    let tail = std::mem::take(&mut guard.pending);
+    let decoded = String::from_utf8_lossy(&tail);
+    let stripped = decoded.trim_end_matches(['\r', '\n']);
+    if !stripped.is_empty() {
+        let events = guard.parser.parse_line(stripped);
+        drop(guard);
+        for ev in events {
+            apply_parsed_event(ev, acc, em);
         }
     }
+}
+
+fn spawn_stdout_reader<R: Runtime>(
+    mut stdout: tokio::process::ChildStdout,
+    parser: StreamParser,
+    acc: Arc<RunAccumulator>,
+    em: AiStreamEmitter<R>,
+) -> (tokio::task::JoinHandle<()>, Arc<Mutex<StdoutPipeState>>) {
+    let state = Arc::new(Mutex::new(StdoutPipeState {
+        parser,
+        pending: Vec::new(),
+    }));
+    let state_bg = Arc::clone(&state);
+    let handle = tokio::spawn(async move {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stdout.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let events = {
+                        let mut guard = state_bg.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.pending.extend_from_slice(&chunk[..n]);
+                        let mut out = Vec::new();
+                        while let Some(pos) = guard.pending.iter().position(|&b| b == b'\n') {
+                            let line_bytes: Vec<u8> = guard.pending.drain(..=pos).collect();
+                            let decoded = String::from_utf8_lossy(&line_bytes);
+                            let stripped = decoded.trim_end_matches(['\r', '\n']);
+                            out.extend(guard.parser.parse_line(stripped));
+                        }
+                        out
+                    };
+                    for ev in events {
+                        apply_parsed_event(ev, &acc, &em);
+                    }
+                }
+            }
+        }
+        flush_stdout_trailing(&state_bg, &acc, &em);
+    });
+    (handle, state)
+}
+
+async fn drain_pipes_and_reap_group<R: Runtime>(
+    pid: u32,
+    stdout_reader: Option<(tokio::task::JoinHandle<()>, Arc<Mutex<StdoutPipeState>>)>,
+    stderr_handle: Option<tokio::task::JoinHandle<String>>,
+    accumulator: &RunAccumulator,
+    emitter: &AiStreamEmitter<R>,
+) -> String {
+    // Parent already exited via child.wait(). Immediately terminate any in-group grandchildren
+    // holding inherited pipes, then drain only bytes already buffered in the OS kernel pipe.
     if pid != 0 {
         kill_process_group(pid);
     }
-    if let Some(mut handle) = stdout_handle {
-        if tokio::time::timeout(post_kill_timeout, &mut handle)
-            .await
-            .is_err()
-        {
-            emitter.close_streaming();
+    let drain_cap = std::time::Duration::from_millis(50);
+    if let Some((mut handle, state)) = stdout_reader {
+        if tokio::time::timeout(drain_cap, &mut handle).await.is_err() {
             handle.abort();
             let _ = handle.await;
+            flush_stdout_trailing(&state, accumulator, emitter);
         }
     }
     emitter.close_streaming();
     match stderr_handle {
-        Some(mut handle) => match tokio::time::timeout(post_kill_timeout, &mut handle).await {
+        Some(mut handle) => match tokio::time::timeout(drain_cap, &mut handle).await {
             Ok(Ok(text)) => text,
             Ok(Err(_)) => String::new(),
             Err(_) => {
@@ -1274,23 +1302,21 @@ mod tests {
 
             let mut child = cmd.spawn()?;
             let pgid = child.id().expect("spawned child pid");
-            let collected_out = Arc::new(Mutex::new(String::new()));
-            let out_sink = Arc::clone(&collected_out);
-            let stdout_handle = child.stdout.take().map(|stdout| {
-                tokio::spawn(async move {
-                    let mut reader = BufReader::new(stdout);
-                    let mut line = Vec::new();
-                    while let Ok(n) = reader.read_until(b'\n', &mut line).await {
-                        if n == 0 {
-                            break;
-                        }
-                        out_sink
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push_str(&String::from_utf8_lossy(&line));
-                        line.clear();
-                    }
-                })
+            let app = tauri::test::mock_app();
+            let emitter = AiStreamEmitter::new(
+                app.handle().clone(),
+                "run-reap".into(),
+                "sess-reap".into(),
+                "msg-reap".into(),
+            );
+            let accumulator = Arc::new(RunAccumulator::default());
+            let stdout_reader = child.stdout.take().map(|stdout| {
+                spawn_stdout_reader(
+                    stdout,
+                    StreamParser::new("custom"),
+                    Arc::clone(&accumulator),
+                    emitter.clone(),
+                )
             });
             let stderr_handle = child.stderr.take().map(|mut stderr| {
                 tokio::spawn(async move {
@@ -1300,17 +1326,16 @@ mod tests {
                 })
             });
 
-            let app = tauri::test::mock_app();
-            let emitter = AiStreamEmitter::new(
-                app.handle().clone(),
-                "run-reap".into(),
-                "sess-reap".into(),
-                "msg-reap".into(),
-            );
             let status = child.wait().await?;
             assert!(status.success());
-            let _stderr_text =
-                drain_pipes_and_reap_group(pgid, stdout_handle, stderr_handle, &emitter).await;
+            let _stderr_text = drain_pipes_and_reap_group(
+                pgid,
+                stdout_reader,
+                stderr_handle,
+                &accumulator,
+                &emitter,
+            )
+            .await;
 
             assert!(
                 started.elapsed() < std::time::Duration::from_secs(3),
@@ -1318,11 +1343,9 @@ mod tests {
                 started.elapsed()
             );
 
-            let bg_pid: u32 = collected_out
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .trim()
-                .parse()?;
+            let (final_msg, _) =
+                accumulator.finalize_into_message(sample_assistant_template(), "completed", None);
+            let bg_pid: u32 = final_msg.content.trim().parse()?;
             let mut alive = true;
             for _ in 0..20 {
                 let probe = std::process::Command::new("/bin/kill")
@@ -1374,17 +1397,26 @@ mod tests {
             );
             let accumulator = Arc::new(RunAccumulator::default());
 
-            // Spawn a parent that creates a detached (new-session) helper holding stdout open
-            // and writing "Late\n" 500ms after parent exits.
+            let marker = std::env::temp_dir().join(format!(
+                "aexus-detached-helper-{}.marker",
+                uuid::Uuid::new_v4()
+            ));
+            let _ = std::fs::remove_file(&marker);
+            let marker_str = marker.to_string_lossy().to_string();
+
+            // Spawn a parent that creates a detached (new-session) helper holding stdout open,
+            // writing a marker file to prove valid execution, then writing "Late\n" at 125ms.
             let mut cmd = Command::new("/usr/bin/python3");
             cmd.args([
                 "-c",
                 r#"import subprocess, sys
-child_code = "import time, sys\ntime.sleep(0.5)\nsys.stdout.write('Late\\n')\nsys.stdout.flush()\n"
-subprocess.Popen([sys.executable, "-c", child_code], start_new_session=True)
+marker = sys.argv[1]
+child_code = "import pathlib, time, sys\npathlib.Path(sys.argv[1]).write_text('ran')\ntime.sleep(0.125)\ntry:\n    sys.stdout.write('Late\\n')\n    sys.stdout.flush()\nexcept BrokenPipeError:\n    pass\n"
+subprocess.Popen([sys.executable, "-c", child_code, marker], start_new_session=True)
 sys.stdout.write("Early\n")
 sys.stdout.flush()
 "#,
+                &marker_str,
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1393,25 +1425,13 @@ sys.stdout.flush()
 
             let mut child = cmd.spawn()?;
             let pgid = child.id().expect("child pid");
-            let stdout_handle = child.stdout.take().map(|stdout| {
-                let mut parser = StreamParser::new("custom");
-                let acc = Arc::clone(&accumulator);
-                let em = emitter.clone();
-                tokio::spawn(async move {
-                    let mut reader = BufReader::new(stdout);
-                    let mut raw_line = Vec::new();
-                    while let Ok(n) = reader.read_until(b'\n', &mut raw_line).await {
-                        if n == 0 {
-                            break;
-                        }
-                        let decoded = String::from_utf8_lossy(&raw_line);
-                        let stripped = decoded.trim_end_matches(['\r', '\n']);
-                        for ev in parser.parse_line(stripped) {
-                            apply_parsed_event(ev, &acc, &em);
-                        }
-                        raw_line.clear();
-                    }
-                })
+            let stdout_reader = child.stdout.take().map(|stdout| {
+                spawn_stdout_reader(
+                    stdout,
+                    StreamParser::new("custom"),
+                    Arc::clone(&accumulator),
+                    emitter.clone(),
+                )
             });
             let stderr_handle = child.stderr.take().map(|mut stderr| {
                 tokio::spawn(async move {
@@ -1423,19 +1443,33 @@ sys.stdout.flush()
 
             let status = child.wait().await?;
             assert!(status.success());
-            let _ = drain_pipes_and_reap_group(pgid, stdout_handle, stderr_handle, &emitter).await;
+            let _ = drain_pipes_and_reap_group(
+                pgid,
+                stdout_reader,
+                stderr_handle,
+                &accumulator,
+                &emitter,
+            )
+            .await;
 
             let (final_msg, _) =
                 accumulator.finalize_into_message(sample_assistant_template(), "completed", None);
             assert!(
                 !final_msg.content.contains("Late"),
-                "detached helper output at 500ms must not pollute final answer: {:?}",
+                "detached helper output at 125ms must not pollute final answer: {:?}",
                 final_msg.content
             );
             emit_final_turn_outcome(&emitter, &final_msg, None);
 
-            // Wait past the detached helper's 500ms write to prove zero late events arrive.
-            tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+            // Wait past the detached helper's 125ms write to prove it actually executed (marker exists)
+            // yet emitted zero late events after turnCompleted.
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let helper_ran = marker.exists();
+            let _ = std::fs::remove_file(&marker);
+            assert!(
+                helper_ran,
+                "detached helper script must actually execute without SyntaxError"
+            );
 
             let snapshot = events.lock().unwrap_or_else(|e| e.into_inner()).clone();
             assert!(
@@ -1454,6 +1488,76 @@ sys.stdout.flush()
                     .iter()
                     .any(|(_, t)| t.as_deref().is_some_and(|s| s.contains("Late"))),
                 "detached helper 'Late' output must never be emitted: {snapshot:?}"
+            );
+            Ok(())
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_newline_terminated_codex_json_survives_detached_helper_holding_stdout() -> Result<()> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        rt.block_on(async {
+            let app = tauri::test::mock_app();
+            let emitter = AiStreamEmitter::new(
+                app.handle().clone(),
+                "run-nonl".into(),
+                "sess-nonl".into(),
+                "msg-nonl".into(),
+            );
+            let accumulator = Arc::new(RunAccumulator::default());
+
+            let mut cmd = Command::new("/usr/bin/python3");
+            cmd.args([
+                "-c",
+                r#"import subprocess, sys
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"], start_new_session=True)
+sys.stdout.write('{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Early"}}')
+sys.stdout.flush()
+"#,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+
+            let mut child = cmd.spawn()?;
+            let pgid = child.id().expect("child pid");
+            let stdout_reader = child.stdout.take().map(|stdout| {
+                spawn_stdout_reader(
+                    stdout,
+                    StreamParser::new("codex"),
+                    Arc::clone(&accumulator),
+                    emitter.clone(),
+                )
+            });
+            let stderr_handle = child.stderr.take().map(|mut stderr| {
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let _ = stderr.read_to_end(&mut buf).await;
+                    String::from_utf8_lossy(&buf).into_owned()
+                })
+            });
+
+            let status = child.wait().await?;
+            assert!(status.success());
+            let _ = drain_pipes_and_reap_group(
+                pgid,
+                stdout_reader,
+                stderr_handle,
+                &accumulator,
+                &emitter,
+            )
+            .await;
+
+            let (final_msg, _) =
+                accumulator.finalize_into_message(sample_assistant_template(), "completed", None);
+            assert_eq!(
+                final_msg.content, "Early",
+                "non-newline-terminated parent JSON output must be flushed on timeout"
             );
             Ok(())
         })

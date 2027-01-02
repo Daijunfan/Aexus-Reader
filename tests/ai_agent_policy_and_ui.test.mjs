@@ -938,48 +938,79 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
   assert.equal(reqB.attachContext, true, "Session B must use its own attachContext=true snapshot");
   assert.equal(concResult.afterLate, "Final text", "Terminal assistant message must ignore stray late textDelta");
 
-  // (e) Stop during __pending__ cancels queued send cleanly (zero ai_send_message calls)
-  // (f) Post-send model edit ("later") is queued AFTER earlier send ("nn") and NEVER overwritten back to "nn"
+  // (e) Real UI Stop button click during __pending__ cancels queued send cleanly,
+  //     and immediate resend keeps Stop button alive even when cancelled #1 cleans up!
+  const stopUiSetup = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    const origUpdate = window.__aiApi.updateSession.bind(window.__aiApi);
+    const origSend = window.__aiApi.sendMessage.bind(window.__aiApi);
+    const sStop = await store.getState().createSession({ title: "Pending Stop UI Test", model: "init-m" });
+    await store.getState().selectSession(sStop.id);
+    window.__stopUiSent = [];
+    const resolvers = [];
+    window.__aiApi.updateSession = async (id, patch) => {
+      if (id === sStop.id && (patch.model === "blocked-stop" || patch.model === "blocked-resend")) {
+        await new Promise(r => resolvers.push(r));
+      }
+      return origUpdate(id, patch);
+    };
+    window.__aiApi.sendMessage = async req => {
+      if (req.sessionId === sStop.id) window.__stopUiSent.push(req);
+      return origSend(req);
+    };
+    window.__releaseStopStep = () => resolvers.shift()?.();
+    window.__restoreStopUi = () => {
+      window.__aiApi.updateSession = origUpdate;
+      window.__aiApi.sendMessage = origSend;
+    };
+    return sStop.id;
+  });
+  await page.locator('[data-control-id="ai.model_input"]').fill("blocked-stop");
+  await page.locator('[data-control-id="ai.composer_input"]').fill("MUST-NOT-SEND-UI");
+  await page.locator('[data-control-id="ai.send_message"]').click();
+  await page.locator('[data-control-id="ai.stop_run"]').waitFor({ state: "visible" });
+  // Click the ACTUAL DOM Stop button while send #1 is blocked in __pending__
+  await page.locator('[data-control-id="ai.stop_run"]').click();
+  await page.locator('[data-control-id="ai.send_message"]').waitFor({ state: "visible" });
+  // Immediately resend #2 while #1's blocked update is still unwinding -> Stop must stay visible for #2!
+  await page.locator('[data-control-id="ai.model_input"]').fill("blocked-resend");
+  await page.locator('[data-control-id="ai.composer_input"]').fill("RESEND-AFTER-STOP");
+  await page.locator('[data-control-id="ai.send_message"]').click();
+  await page.locator('[data-control-id="ai.stop_run"]').waitFor({ state: "visible" });
+  // Unblock #1 -> #1 cleans up WITHOUT clearing #2's Stop button and WITHOUT sending MUST-NOT-SEND-UI!
+  await page.evaluate(() => window.__releaseStopStep());
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator('[data-control-id="ai.stop_run"]').isVisible(), true, "Cancelled #1 cleanup must NOT clear Stop button owned by resend #2");
+  // Unblock #2 -> #2 sends cleanly!
+  await page.evaluate(() => window.__releaseStopStep());
+  await page.waitForTimeout(100);
+  const stopUiResult = await page.evaluate(() => {
+    const sent = [...window.__stopUiSent];
+    window.__restoreStopUi();
+    return sent;
+  });
+  assert.deepEqual(stopUiResult.map(r => r.prompt), ["RESEND-AFTER-STOP"], "Real UI Stop must abort #1 and allow #2 to send cleanly");
+
+  // (f) Post-send model edit ("later") is queued AFTER earlier send ("nn") and NEVER overwritten back to "nn",
+  //     AND closing sidebar before the 280ms debounce flushes "later" cleanly!
   const fifoResult = await page.evaluate(async () => {
     const store = window.__aiStore;
     const origUpdate = window.__aiApi.updateSession.bind(window.__aiApi);
     const origSend = window.__aiApi.sendMessage.bind(window.__aiApi);
-    const sStop = await store.getState().createSession({ title: "Pending Stop Test", model: "init-m" });
     const sFifo = await store.getState().createSession({ title: "FIFO Order Test", model: "nn" });
-    const sentStop = [];
     const sentFifo = [];
-    let releaseStop;
     let releaseFifo;
     window.__aiApi.updateSession = async (id, patch) => {
-      if (id === sStop.id && patch.model === "blocked-stop") {
-        await new Promise(r => { releaseStop = r; });
-      }
       if (id === sFifo.id && patch.model === "nny") {
         await new Promise(r => { releaseFifo = r; });
       }
       return origUpdate(id, patch);
     };
     window.__aiApi.sendMessage = async req => {
-      if (req.sessionId === sStop.id) sentStop.push(req);
       if (req.sessionId === sFifo.id) sentFifo.push(req);
       return origSend(req);
     };
-
     try {
-      // (e) Queue blocked model save, submit, click Stop before unblock -> must NEVER call sendMessage
-      await store.getState().selectSession(sStop.id);
-      const stopSaveP = store.getState().saveSessionModel(sStop.id, "blocked-stop");
-      const stopSendP = store.getState().sendMessage("MUST-NOT-SEND", {
-        sessionId: sStop.id,
-        model: "blocked-stop",
-        hasModelOverride: true,
-      });
-      await new Promise(r => setTimeout(r, 15));
-      await store.getState().cancelRun(sStop.id);
-      releaseStop?.();
-      await Promise.all([stopSaveP, stopSendP]);
-
-      // (f) Block nny -> send restored nn -> edit to later -> unblock -> engine gets nn, final model is later
       await store.getState().selectSession(sFifo.id);
       const nnyP = store.getState().saveSessionModel(sFifo.id, "nny");
       const sendNnP = store.getState().sendMessage("USE-NN", {
@@ -992,15 +1023,24 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       releaseFifo?.();
       await Promise.all([nnyP, sendNnP, laterP]);
       const finalFifoModel = store.getState().sessions.find(s => s.id === sFifo.id)?.model ?? null;
-      return { sentStopCount: sentStop.length, sentFifoModels: sentFifo.map(r => r.model), finalFifoModel };
+      return { sid: sFifo.id, sentFifoModels: sentFifo.map(r => r.model), finalFifoModel };
     } finally {
       window.__aiApi.updateSession = origUpdate;
       window.__aiApi.sendMessage = origSend;
     }
   });
-  assert.equal(fifoResult.sentStopCount, 0, "Clicking Stop while send is __pending__ must abort send before IPC");
   assert.deepEqual(fifoResult.sentFifoModels, ["nn"], "FIFO send must dispatch restored nn");
   assert.equal(fifoResult.finalFifoModel, "later", "Post-send model edit 'later' must NOT be overwritten by earlier send 'nn'");
+
+  // Verify quick sidebar close (< 280ms debounce) flushes pending model edit instead of dropping it
+  await page.locator('[data-control-id="ai.model_input"]').fill("flushed-on-close");
+  await page.waitForTimeout(30);
+  await page.locator('[data-control-id="ai.close_sidebar"]').click();
+  await page.waitForTimeout(60);
+  await page.locator('[data-control-id="ai.toggle_sidebar"]').click();
+  await page.locator(".ai-sidebar").waitFor({ state: "visible" });
+  const flushedModel = await page.evaluate(sid => window.__aiStore.getState().sessions.find(s => s.id === sid)?.model ?? null, fifoResult.sid);
+  assert.equal(flushedModel, "flushed-on-close", "Closing sidebar before 280ms debounce must flush pending model edit");
 
   // Restore session with deep-links for 5-theme checks
   await page.evaluate(async () => {
