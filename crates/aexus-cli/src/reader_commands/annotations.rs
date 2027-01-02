@@ -241,6 +241,7 @@ fn edit(
         .or_else(|| old.map(|a| a.page_index))
         .ok_or_else(|| anyhow!("supply --page"))?;
     check_page(doc, page)?;
+    ai_guard::check_page(&doc.id, page)?;
     let mut mark = old.cloned().unwrap_or_else(|| PageAnnotation {
         id: uuid::Uuid::new_v4().to_string().to_uppercase(),
         study_set_id: owner.into(),
@@ -362,6 +363,7 @@ pub(super) fn run(
         } => {
             if let Some(page) = page {
                 check_page(&doc, page)?;
+                ai_guard::check_page(&doc.id, page)?;
             }
             let k = filter.as_deref().map(kind).transpose()?;
             let layer = layer
@@ -369,7 +371,8 @@ pub(super) fn run(
                 .map(|raw| layer_id(raw, &layers))
                 .transpose()?;
             rows.retain(|a| {
-                page.is_none_or(|p| p == a.page_index)
+                ai_guard::allows_page(Some(&doc.id), a.page_index)
+                    && page.is_none_or(|p| p == a.page_index)
                     && k.is_none_or(|k| k == a.kind)
                     && layer.as_ref().is_none_or(|l| {
                         let effective =
@@ -389,12 +392,21 @@ pub(super) fn run(
         }
         AnnotationAction::Get { .. } => {
             let a = old.ok_or_else(|| anyhow!("annotation missing"))?;
+            ai_guard::check_page(&doc.id, a.page_index)?;
             return output.emit(&a, || format!("{}  {:?}", a.id, a.kind));
         }
         AnnotationAction::Add { changes, .. } | AnnotationAction::Update { changes, .. } => {
+            if let Some(prev) = old.as_ref() {
+                ai_guard::check_page(&doc.id, prev.page_index)?;
+            }
             Some(edit(&doc, owner, &layers, old.as_ref(), changes)?)
         }
-        AnnotationAction::Remove { .. } => None,
+        AnnotationAction::Remove { .. } => {
+            if let Some(prev) = old.as_ref() {
+                ai_guard::check_page(&doc.id, prev.page_index)?;
+            }
+            None
+        }
     };
     if let Some(before) = &old {
         db.with_conn(|conn| {

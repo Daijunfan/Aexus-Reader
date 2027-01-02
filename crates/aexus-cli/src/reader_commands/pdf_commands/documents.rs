@@ -28,6 +28,7 @@ pub(crate) fn doc(db: &AexusDatabase, out: &Output, action: Doc) -> Result<()> {
             out: dest,
         } => {
             let d = document(db, target.selector()?, false)?;
+            crate::ai_guard::check_page(&d.id, page)?;
             let scope = scoped(db, &d, studyset.as_deref())?;
             let theme = ThemePreset::from_str_loose(&theme).context("Unknown reader theme")?;
             let reader = ReaderPage::new(db, d)?;

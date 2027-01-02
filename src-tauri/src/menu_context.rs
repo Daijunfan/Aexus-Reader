@@ -73,6 +73,7 @@ fn shortcut(id: &str) -> Option<&'static str> {
         "view.zoom_out" => "CmdOrCtrl+-",
         "view.zoom_reset" => "CmdOrCtrl+0",
         "view.toggle_sidebar" => "CmdOrCtrl+\\",
+        "view.toggle_ai_sidebar" => "CmdOrCtrl+J",
         "study.toggle_card_inspector" => "CmdOrCtrl+Alt+I",
         "review.undo_rating" | "edit.undo" => "CmdOrCtrl+Z",
         "edit.redo" => "CmdOrCtrl+Shift+Z",
@@ -124,6 +125,8 @@ impl Context {
             && matches!(id, "app.quit" | "review.sync_current" | "help.shortcuts" | "edit.select_all")
         {
             true // Disabled AppKit items retain their key-equivalent hint; Select All always stays active.
+        } else if id == "view.toggle_ai_sidebar" {
+            enabled && !self.modal
         } else if id == "view.zoom_reset" {
             enabled && self.has_zoomable_document && !self.map_focused
         } else if matches!(id, "view.zoom_in" | "view.zoom_out") {
@@ -393,6 +396,17 @@ mod tests {
         assert!(context.shortcut_enabled("app.quit", true));
         context.modal = true;
         assert!(!context.enabled("app.quit"));
+    }
+
+    #[test]
+    fn toggle_ai_sidebar_shortcut_stays_active_while_editing_but_not_in_modal() {
+        let mut context = Context { editing: true, modal: false, ..Context::default() };
+        assert_eq!(shortcut("view.toggle_ai_sidebar"), Some("CmdOrCtrl+J"));
+        assert!(context.enabled("view.toggle_ai_sidebar"));
+        assert!(context.shortcut_enabled("view.toggle_ai_sidebar", true));
+        context.modal = true;
+        assert!(!context.enabled("view.toggle_ai_sidebar"));
+        assert!(!context.shortcut_enabled("view.toggle_ai_sidebar", false));
     }
 
     #[test]

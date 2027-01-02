@@ -1,3 +1,4 @@
+pub(crate) mod ai;
 pub(crate) mod archive;
 pub(crate) mod backup;
 pub(crate) mod clipboard_graph;

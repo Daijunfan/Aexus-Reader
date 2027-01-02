@@ -1,3 +1,4 @@
+pub mod ai_policy;
 pub mod backup;
 pub mod db;
 pub mod document_folds;

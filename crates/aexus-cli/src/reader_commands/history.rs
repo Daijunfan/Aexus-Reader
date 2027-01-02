@@ -28,7 +28,8 @@ pub(super) fn edit_label(command: &Commands) -> Option<&'static str> {
             | DocAction::TocDelete { .. }
             | DocAction::TocIndent { .. }
             | DocAction::TocOutdent { .. }
-            | DocAction::TocReset { .. } => Some("Edit document outline"),
+            | DocAction::TocReset { .. }
+            | DocAction::TocReplace { .. } => Some("Edit document outline"),
             DocAction::Fold { action }
                 if !matches!(
                     action,

@@ -250,6 +250,40 @@ impl AexusDatabase {
                 CREATE INDEX IF NOT EXISTS idx_notebook_version_file_cache_hash
                     ON notebook_version_file_cache(hash);
 
+                CREATE TABLE IF NOT EXISTS ai_sessions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    scope_kind TEXT NOT NULL DEFAULT 'global',
+                    scope_id TEXT,
+                    engine_id TEXT NOT NULL,
+                    model TEXT,
+                    native_session_id TEXT,
+                    permission_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_ai_sessions_scope
+                    ON ai_sessions(scope_kind, scope_id, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_ai_sessions_updated
+                    ON ai_sessions(updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS ai_messages (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL DEFAULT '',
+                    reasoning TEXT,
+                    tool_calls_json TEXT NOT NULL DEFAULT '[]',
+                    deep_links_json TEXT NOT NULL DEFAULT '[]',
+                    context_json TEXT,
+                    status TEXT NOT NULL DEFAULT 'completed',
+                    error_text TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_ai_messages_session
+                    ON ai_messages(session_id, created_at ASC);
+
                 CREATE VIRTUAL TABLE IF NOT EXISTS aexus_fts USING fts5(
                     entity_kind,
                     entity_id,

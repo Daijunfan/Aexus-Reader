@@ -100,10 +100,14 @@ pub(super) fn text_pages(
         Err(e) => return Err(e),
     };
     let reader = ReaderPage::new(db, doc)?;
+    let requested_pages = pages(spec, reader.total)?;
+    for &page in &requested_pages {
+        crate::ai_guard::check_page(&reader.doc.id, page)?;
+    }
     let mut result = Vec::new();
     let mut human = Vec::new();
     let mut ids = Vec::new();
-    for page in pages(spec, reader.total)? {
+    for page in requested_pages {
         let (old_raw, old_ocr) = db.get_document_page_text(&reader.doc.id, page)?;
         let raw = reader.raw(page, &old_raw)?;
         let ocr = if ocr_only || (live_ocr && old_ocr.is_empty()) {

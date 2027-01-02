@@ -141,6 +141,7 @@ pub(crate) fn excerpt(db: &AexusDatabase, out: &Output, action: ExcerptCmd, offl
             let study = scoped(db, &d, args.studyset.as_deref())?;
             let reader = ReaderPage::new(db, d)?;
             let page = args.page.clamp(0, reader.total - 1);
+            crate::ai_guard::check_page(&reader.doc.id, page)?;
             let region = args
                 .region
                 .rect()?
@@ -224,6 +225,7 @@ fn excerpt_ocr(db: &AexusDatabase, out: &Output, a: OcrArgs, require_rect: bool,
         None
     };
     if let Some(original) = existing {
+        crate::ai_guard::check_page(&original.document_id, original.page_index)?;
         let d = db
             .get_document(&original.document_id)?
             .filter(|d| !d.is_trashed)
@@ -301,6 +303,7 @@ fn excerpt_ocr(db: &AexusDatabase, out: &Output, a: OcrArgs, require_rect: bool,
     }
     let reader = ReaderPage::new(db, d)?;
     let page = args.page.clamp(0, reader.total - 1);
+    crate::ai_guard::check_page(&reader.doc.id, page)?;
     let tile = render(
         &reader,
         page,

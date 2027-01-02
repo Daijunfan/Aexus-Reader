@@ -95,6 +95,7 @@ pub(super) fn run(
         ExcerptAction::Cloze(args) => excerpt_text::cloze(db, output, args)?,
         ExcerptAction::Get { id } => {
             let ex = excerpt(db, &id)?;
+            ai_guard::check_page(&ex.document_id, ex.page_index)?;
             output.emit(&ex, || format!("{}  {}", ex.id, ex.text))?;
         }
         ExcerptAction::Color {
@@ -107,6 +108,7 @@ pub(super) fn run(
                 .ok_or_else(|| anyhow!("color is required"))?;
             anyhow::ensure!((0..=15).contains(&color), "color must be 0..=15");
             let old = excerpt(db, &id)?;
+            ai_guard::check_page(&old.document_id, old.page_index)?;
             let mut ex = old.clone();
             ex.color_index = color;
             ex.updated_at = now_millis();
@@ -285,6 +287,7 @@ pub(super) fn run(
             let mut list = db.list_excerpts(owner, doc.as_deref())?;
             list.retain(|ex| {
                 visible(ex)
+                    && ai_guard::allows_page(Some(&ex.document_id), ex.page_index)
                     && page.is_none_or(|value| ex.page_index == value)
                     && color.is_none_or(|value| ex.color_index == value)
                     && kind.is_none_or(|value| ex.kind == value)
@@ -313,6 +316,7 @@ pub(super) fn run(
             let study = studyset.map(|id| study_set(db, &id, false)).transpose()?;
             let doc = document(db, &doc, false)?;
             check_page(&doc, page)?;
+            ai_guard::check_page(&doc.id, page)?;
             let text = if let Some(text) = text {
                 text
             } else {
@@ -369,7 +373,9 @@ pub(super) fn run(
             output.emit(&ex, || format!("Created excerpt {}", ex.id))?;
         }
         ExcerptAction::Delete { id } => {
-            let id = excerpt(db, &id)?.id;
+            let ex = excerpt(db, &id)?;
+            ai_guard::check_page(&ex.document_id, ex.page_index)?;
+            let id = ex.id;
             db.delete_excerpt(&id)?;
             output.emit(&json!({ "ok": true, "id": id }), || {
                 format!("Deleted excerpt {id}")

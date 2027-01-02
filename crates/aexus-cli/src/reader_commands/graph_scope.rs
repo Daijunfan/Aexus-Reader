@@ -280,6 +280,9 @@ fn props(c: &Connection, g: &mut Graph, k: &Key, p: &Properties) -> Result<()> {
         let rows=stmt.query_map([s],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let first=rows.first().context("unknown document")?;ensure!(rows.len()==1||first.eq_ignore_ascii_case(s),"ambiguous document");Ok(first.clone())
     }).transpose()?;
+    if let (Some(doc_id), Some(page)) = (doc.as_deref(), p.page) {
+        crate::ai_guard::check_page(doc_id, page.max(0))?;
+    }
     let t = g.edit(k)?;
     if let Some(title) = &p.title {
         t.title = title.clone();
@@ -383,6 +386,7 @@ pub(super) fn apply(c: &Connection, g: &mut Graph, a: &GraphExtras) -> Result<Va
             props(c, g, &key, fields)?;
             Ok(json!({"id":key.1,"title":name}))
         }
+        ImportTree { parent, items, .. } => import_tree(c, g, parent.as_deref(), items.as_deref()),
         NodeEdit { target, fields } => {
             let k = g.resolve(&target.id)?;
             props(c, g, &k, fields)?;
@@ -597,4 +601,155 @@ pub(super) fn apply(c: &Connection, g: &mut Graph, a: &GraphExtras) -> Result<Va
         ),
         _ => bail!("not an editing command"),
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportTreeNode {
+    title: String,
+    #[serde(default, alias = "body", alias = "bodyText", alias = "content")]
+    notes: Option<String>,
+    #[serde(default, alias = "colorIndex")]
+    color: Option<Value>,
+    #[serde(default, alias = "labels")]
+    tags: Vec<String>,
+    #[serde(default, alias = "documentID", alias = "doc")]
+    document_id: Option<String>,
+    #[serde(default, alias = "page")]
+    page_index: Option<i32>,
+    #[serde(default)]
+    collapsed: Option<bool>,
+    #[serde(default)]
+    children: Vec<ImportTreeNode>,
+}
+
+fn build_import_topics(
+    c: &Connection,
+    nodes: Vec<ImportTreeNode>,
+    depth: usize,
+    counter: &mut usize,
+    all_ids: &mut Vec<String>,
+) -> Result<Vec<Topic>> {
+    ensure!(depth <= 64, "mindmap import tree exceeds max depth (64)");
+    let mut out = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let title = node.title.trim();
+        ensure!(!title.is_empty(), "mindmap node title cannot be empty");
+        let mut topic = Topic::new(title);
+        if let Some(body) = node.notes {
+            put(&mut topic, "bodyText", json!(body));
+            topic.notes = body;
+        }
+        let hue = match &node.color {
+            Some(Value::Number(n)) => n
+                .as_i64()
+                .map(|v| {
+                    ensure!((0..=15).contains(&v), "color index must be 0..=15");
+                    Ok(v as i32)
+                })
+                .transpose()?,
+            Some(Value::String(s)) => Some(ex::color(s)?),
+            _ => None,
+        };
+        let resolved_doc = node
+            .document_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| -> Result<String> {
+                let mut stmt = c.prepare(
+                    "SELECT id FROM documents WHERE is_trashed=0 AND (substr(id,1,length(?1))=?1 COLLATE NOCASE OR title=?1) ORDER BY (id=?1 COLLATE NOCASE) DESC LIMIT 2",
+                )?;
+                let rows = stmt
+                    .query_map([s], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let first = rows.first().context("unknown document")?;
+                ensure!(
+                    rows.len() == 1 || first.eq_ignore_ascii_case(s),
+                    "ambiguous document"
+                );
+                Ok(first.clone())
+            })
+            .transpose()?;
+        if let (Some(doc_id), Some(page)) = (resolved_doc.as_deref(), node.page_index) {
+            crate::ai_guard::check_page(doc_id, page.max(0))?;
+        }
+        topic.set_source_metadata(
+            None,
+            resolved_doc.as_deref(),
+            node.page_index.map(|v| v.max(0)),
+            hue,
+        );
+        if let Some(color) = hue {
+            topic.style.fill = Some(
+                aexus_core::tokens::highlight_palette()[color as usize]
+                    .card_header
+                    .into(),
+            );
+        }
+        if let Some(collapsed) = node.collapsed {
+            topic.collapsed = collapsed;
+        }
+        tag_edit(&mut topic, &node.tags, &[], false);
+        let x = (120 + depth * 280) as f64;
+        let y = (100 + (*counter) * 100) as f64;
+        topic.position = Some(Point2D::new(x, y));
+        *counter += 1;
+        all_ids.push(topic.id.clone());
+        topic.children = build_import_topics(c, node.children, depth + 1, counter, all_ids)?;
+        out.push(topic);
+    }
+    Ok(out)
+}
+
+fn import_tree(
+    c: &Connection,
+    g: &mut Graph,
+    parent: Option<&str>,
+    items: Option<&str>,
+) -> Result<Value> {
+    let raw = if let Some(s) = items {
+        s.to_owned()
+    } else {
+        ensure!(
+            !std::io::stdin().is_terminal(),
+            "supply --items <json> or pipe tree JSON on stdin"
+        );
+        input(std::path::Path::new("-"))?
+    };
+    let val: Value = serde_json::from_str(raw.trim()).context("invalid mindmap tree JSON")?;
+    let nodes: Vec<ImportTreeNode> = if val.is_array() {
+        serde_json::from_value(val).context("invalid mindmap tree array")?
+    } else if let Some(arr) = val.get("items").or_else(|| val.get("nodes")) {
+        serde_json::from_value(arr.clone()).context("invalid mindmap items array")?
+    } else if val.is_object() {
+        vec![serde_json::from_value(val).context("invalid mindmap tree root object")?]
+    } else {
+        bail!("mindmap tree JSON must be an array or object");
+    };
+    ensure!(!nodes.is_empty(), "mindmap tree must contain at least one node");
+
+    let parent_key = match parent {
+        Some("root" | "none") => None,
+        Some(sel) => Some(target_parent(g, &g.resolve(sel)?)?),
+        None => {
+            let i = active(&g.book);
+            Some((i, g.book.sheets[i].root.id.clone()))
+        }
+    };
+    let si = parent_key.as_ref().map(|p| p.0).unwrap_or_else(|| roots(g));
+    let mut counter = 0usize;
+    let mut all_ids = Vec::new();
+    let topics = build_import_topics(c, nodes, 1, &mut counter, &mut all_ids)?;
+    let root_node_ids: Vec<String> = topics.iter().map(|t| t.id.clone()).collect();
+    let parent_id = parent_key.as_ref().map(|p| p.1.clone());
+    for topic in topics {
+        insert(g, si, parent_id.as_deref(), None, topic)?;
+    }
+    Ok(json!({
+        "parentID": parent_id,
+        "importedCount": all_ids.len(),
+        "rootNodeIDs": root_node_ids,
+        "nodeIDs": all_ids,
+    }))
 }

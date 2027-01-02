@@ -124,6 +124,7 @@ pub(crate) fn install_native_menu<R: tauri::Runtime>(
         .item(&split_menu)
         .text("study.cycle_split", label("切换四向分屏方向", "Rotate Split View"))
         .text("view.toggle_sidebar", label("显示 / 隐藏左侧栏", "Toggle Sidebar"))
+        .text("view.toggle_ai_sidebar", label("显示 / 隐藏 AI 助手", "Toggle AI Assistant"))
         .item(&fullscreen)
         .build()?;
 

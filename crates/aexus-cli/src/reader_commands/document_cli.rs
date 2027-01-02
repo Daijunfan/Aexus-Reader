@@ -75,6 +75,13 @@ pub(super) enum DocAction {
     TocReset {
         id: String,
     },
+    TocReplace {
+        id: String,
+        #[arg(long)]
+        items: Option<String>,
+        #[arg(long)]
+        one_based: bool,
+    },
     Bookmarks {
         id: String,
     },
@@ -203,6 +210,11 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, action: DocAction, stdin:
         DocAction::TocReset { id } => {
             documents::toc(db, output, &id, documents::TocEdit::Reset)?
         }
+        DocAction::TocReplace {
+            id,
+            items,
+            one_based,
+        } => documents::toc_replace(db, output, &id, items, stdin, one_based)?,
         DocAction::Bookmarks { id } => {
             let doc = document(db, &id, false)?;
             let mut pages = doc.bookmarks.clone();

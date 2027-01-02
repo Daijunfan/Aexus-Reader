@@ -176,6 +176,7 @@ fn new_note(
     db: &AexusDatabase,
 ) -> Result<PdfExtendedNote> {
     check_page(doc, page)?;
+    ai_guard::check_page(&doc.id, page)?;
     let default =
         PreferenceCatalog::get(db, "reader.extended-note-mode")?.unwrap_or_else(|| "margin".into());
     Ok(PdfExtendedNote {
@@ -298,7 +299,10 @@ pub(super) fn run(
     if let Action::List { page, .. } = &action {
         if let Some(page) = page {
             check_page(&doc, *page)?;
+            ai_guard::check_page(&doc.id, *page)?;
             rows.retain(|r| r.page_index == *page);
+        } else {
+            rows.retain(|r| ai_guard::allows_page(Some(&doc.id), r.page_index));
         }
         return output.emit_rows(&rows, |n| {
             format!("{}  P.{}  rev {}", n.id, n.page_index + 1, n.revision)
@@ -350,6 +354,7 @@ pub(super) fn run(
         }
         Action::List { .. } | Action::Export { .. } => unreachable!(),
     };
+    ai_guard::check_page(&doc.id, note.page_index)?;
     anyhow::ensure!(
         expected.is_none_or(|r| r == note.revision),
         "note revision conflict: current {}",
@@ -373,6 +378,7 @@ pub(super) fn run(
         Action::Update { fields, page, .. } => {
             if let Some(page) = page {
                 check_page(&doc, page)?;
+                ai_guard::check_page(&doc.id, page)?;
                 note.page_index = page;
             }
             apply_fields(&doc, &mut note, fields)?;

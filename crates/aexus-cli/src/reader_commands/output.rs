@@ -11,6 +11,20 @@ pub(super) fn error(yaml_mode: bool, code: i32, detail: &str) {
     }
 }
 
+pub(super) fn policy_denied(yaml_mode: bool, detail: &str) {
+    let record = serde_json::json!({
+        "ok": false,
+        "code": "POLICY_DENIED",
+        "exitCode": super::ai_guard::POLICY_EXIT_CODE,
+        "error": detail
+    });
+    if yaml_mode {
+        let _ = yaml(&mut io::stderr().lock(), &record);
+    } else {
+        eprintln!("{record}");
+    }
+}
+
 pub(super) fn yaml(writer: &mut impl Write, value: &Value) -> Result<()> {
     block(writer, value, 0, false)?;
     writeln!(writer)?;
@@ -120,53 +134,58 @@ impl Output {
 
     pub(super) fn emit<T: serde::Serialize>(&self, record: &T, human: impl FnOnce() -> String) -> Result<()> {
         let mut writer = io::stdout().lock();
-        if self.yaml {
-            yaml(&mut writer, &serde_json::to_value(record)?)?;
-        } else if self.json {
-            if std::io::IsTerminal::is_terminal(&writer) {
-                serde_json::to_writer_pretty(&mut writer, record)?;
-            } else {
-                serde_json::to_writer(&mut writer, record)?;
+        if self.yaml || self.json || self.jsonl || self.quiet {
+            let mut value = serde_json::to_value(record)?;
+            if super::ai_guard::should_redact_paths() {
+                aexus_core::ai_policy::redact_paths_in_json(&mut value);
             }
-            writeln!(writer)?;
-        } else if self.jsonl || self.quiet {
-            let value = serde_json::to_value(record)?;
-            let rows = value
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_else(|| std::slice::from_ref(&value));
-            for row in rows {
-                if self.jsonl {
-                    serde_json::to_writer(&mut writer, row)?;
-                    writeln!(writer)?;
+            if self.yaml {
+                yaml(&mut writer, &value)?;
+            } else if self.json {
+                if std::io::IsTerminal::is_terminal(&writer) {
+                    serde_json::to_writer_pretty(&mut writer, &value)?;
                 } else {
-                    let id = [
-                        "id",
-                        "topicId",
-                        "fileExtension",
-                        "studySetID",
-                        "excerptID",
-                        "entityID",
-                        "key",
-                        "tag",
-                        "name",
-                        "out",
-                        "outputPath",
-                        "database",
-                        "snapshotID",
-                        "snapshotId",
-                        "path",
-                    ]
-                    .iter()
-                    .find_map(|k| row.get(*k).and_then(|v| v.as_str()))
-                    .or_else(|| row.pointer("/studySet/id").and_then(|v| v.as_str()))
-                    .or_else(|| row.as_str());
-                    if let Some(id) = id {
-                        writeln!(writer, "{id}")?;
-                    } else if let Some(page) = row.get("pageIndex").and_then(|v| v.as_i64()) {
-                        writeln!(writer, "{page}")?;
-                    } else if row.is_number() {
-                        writeln!(writer, "{row}")?;
+                    serde_json::to_writer(&mut writer, &value)?;
+                }
+                writeln!(writer)?;
+            } else {
+                let rows = value
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_else(|| std::slice::from_ref(&value));
+                for row in rows {
+                    if self.jsonl {
+                        serde_json::to_writer(&mut writer, row)?;
+                        writeln!(writer)?;
+                    } else {
+                        let id = [
+                            "id",
+                            "topicId",
+                            "fileExtension",
+                            "studySetID",
+                            "excerptID",
+                            "entityID",
+                            "key",
+                            "tag",
+                            "name",
+                            "out",
+                            "outputPath",
+                            "database",
+                            "snapshotID",
+                            "snapshotId",
+                            "path",
+                        ]
+                        .iter()
+                        .find_map(|k| row.get(*k).and_then(|v| v.as_str()))
+                        .or_else(|| row.pointer("/studySet/id").and_then(|v| v.as_str()))
+                        .or_else(|| row.as_str());
+                        if let Some(id) = id {
+                            writeln!(writer, "{id}")?;
+                        } else if let Some(page) = row.get("pageIndex").and_then(|v| v.as_i64()) {
+                            writeln!(writer, "{page}")?;
+                        } else if row.is_number() {
+                            writeln!(writer, "{row}")?;
+                        }
                     }
                 }
             }

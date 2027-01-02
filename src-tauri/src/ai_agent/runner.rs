@@ -1,0 +1,874 @@
+use super::broker::AiCliBroker;
+use super::engines::{
+    build_invocation, delete_custom_engine, load_custom_engines, probe_all_engines,
+    probe_single_engine, save_custom_engine, AiCustomEngineProfile, AiEngineInfo,
+    InvocationParams,
+};
+use super::prompt::build_prompt;
+use super::stream_parser::{ParsedStreamEvent, StreamParser};
+use aexus_core::ai_policy::AiLiveContext;
+use aexus_core::db::{now_iso8601_utc, AiDeepLink, AiMessage, AiToolCall};
+use aexus_core::AexusDatabase;
+use anyhow::{anyhow, ensure, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Runtime};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::oneshot;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSendMessageRequest {
+    pub session_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub context: Option<AiLiveContext>,
+    #[serde(default)]
+    pub quick_action: Option<String>,
+    #[serde(default = "default_true")]
+    pub attach_context: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSendMessageResponse {
+    pub run_id: String,
+    pub session_id: String,
+    pub user_message: AiMessage,
+    pub assistant_message: AiMessage,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStreamEvent {
+    pub run_id: String,
+    pub session_id: String,
+    pub message_id: String,
+    pub seq: u64,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deep_links: Option<Vec<AiDeepLink>>,
+}
+
+pub(crate) struct AiStreamEmitter<R: Runtime> {
+    pub app: AppHandle<R>,
+    pub run_id: String,
+    pub session_id: String,
+    pub message_id: String,
+    seq: Arc<AtomicU64>,
+}
+
+impl<R: Runtime> Clone for AiStreamEmitter<R> {
+    fn clone(&self) -> Self {
+        Self {
+            app: self.app.clone(),
+            run_id: self.run_id.clone(),
+            session_id: self.session_id.clone(),
+            message_id: self.message_id.clone(),
+            seq: Arc::clone(&self.seq),
+        }
+    }
+}
+
+impl<R: Runtime> AiStreamEmitter<R> {
+    fn new(app: AppHandle<R>, run_id: String, session_id: String, message_id: String) -> Self {
+        Self {
+            app,
+            run_id,
+            session_id,
+            message_id,
+            seq: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn emit_event(&self, event: AiStreamEvent) {
+        let _ = self.app.emit("aexus://ai-stream", &event);
+    }
+
+    fn base(&self, kind: &str) -> AiStreamEvent {
+        AiStreamEvent {
+            run_id: self.run_id.clone(),
+            session_id: self.session_id.clone(),
+            message_id: self.message_id.clone(),
+            seq: self.next_seq(),
+            kind: kind.to_owned(),
+            text: None,
+            tool_id: None,
+            tool_name: None,
+            tool_summary: None,
+            command: None,
+            output: None,
+            status: None,
+            error: None,
+            native_session_id: None,
+            deep_links: None,
+        }
+    }
+
+    pub(crate) fn emit_turn_started(&self) {
+        self.emit_event(self.base("turnStarted"));
+    }
+
+    pub(crate) fn emit_text_delta(&self, text: String) {
+        let mut ev = self.base("textDelta");
+        ev.text = Some(text);
+        self.emit_event(ev);
+    }
+
+    pub(crate) fn emit_reasoning_delta(&self, text: String) {
+        let mut ev = self.base("reasoningDelta");
+        ev.text = Some(text);
+        self.emit_event(ev);
+    }
+
+    pub(crate) fn emit_tool_started(
+        &self,
+        tool_id: String,
+        tool_name: String,
+        tool_summary: String,
+        command: Option<String>,
+    ) {
+        let mut ev = self.base("toolStarted");
+        ev.tool_id = Some(tool_id);
+        ev.tool_name = Some(tool_name);
+        ev.tool_summary = Some(tool_summary);
+        ev.command = command;
+        ev.status = Some("running".into());
+        self.emit_event(ev);
+    }
+
+    pub(crate) fn emit_tool_completed(
+        &self,
+        tool_id: String,
+        tool_name: String,
+        tool_summary: String,
+        output: Option<String>,
+        status: String,
+        deep_links: Vec<AiDeepLink>,
+    ) {
+        let mut ev = self.base("toolCompleted");
+        ev.tool_id = Some(tool_id);
+        ev.tool_name = Some(tool_name);
+        ev.tool_summary = Some(tool_summary);
+        ev.output = output;
+        ev.status = Some(status);
+        if !deep_links.is_empty() {
+            ev.deep_links = Some(deep_links);
+        }
+        self.emit_event(ev);
+    }
+
+    pub(crate) fn emit_turn_completed(
+        &self,
+        native_session_id: Option<String>,
+        deep_links: Vec<AiDeepLink>,
+    ) {
+        let mut ev = self.base("turnCompleted");
+        ev.native_session_id = native_session_id;
+        if !deep_links.is_empty() {
+            ev.deep_links = Some(deep_links);
+        }
+        self.emit_event(ev);
+    }
+
+    pub(crate) fn emit_turn_error(&self, error: String) {
+        let mut ev = self.base("turnError");
+        ev.error = Some(error);
+        self.emit_event(ev);
+    }
+
+    pub(crate) fn emit_turn_cancelled(&self) {
+        self.emit_event(self.base("turnCancelled"));
+    }
+}
+
+#[derive(Default)]
+struct RunAccumulatorState {
+    content: String,
+    reasoning: String,
+    tool_calls: Vec<AiToolCall>,
+    deep_links: Vec<AiDeepLink>,
+    native_session_id: Option<String>,
+    stream_error: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct RunAccumulator {
+    state: Mutex<RunAccumulatorState>,
+}
+
+impl RunAccumulator {
+    pub(crate) fn append_text(&self, delta: &str) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.content.push_str(delta);
+        }
+    }
+
+    pub(crate) fn append_reasoning(&self, delta: &str) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.reasoning.push_str(delta);
+        }
+    }
+
+    pub(crate) fn set_native_session_id(&self, sid: String) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.native_session_id = Some(sid);
+        }
+    }
+
+    pub(crate) fn set_error(&self, err: String) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.stream_error = Some(err);
+        }
+    }
+
+    pub(crate) fn record_tool_started(
+        &self,
+        id: String,
+        name: String,
+        summary: String,
+        command: Option<String>,
+    ) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.tool_calls.push(AiToolCall {
+                id,
+                name,
+                summary,
+                command,
+                output: None,
+                status: "running".into(),
+            });
+        }
+    }
+
+    pub(crate) fn record_tool_completed(
+        &self,
+        id: &str,
+        summary: &str,
+        output: Option<String>,
+        status: &str,
+        links: &[AiDeepLink],
+    ) {
+        if let Ok(mut guard) = self.state.lock() {
+            if let Some(call) = guard.tool_calls.iter_mut().find(|c| c.id == id) {
+                call.summary = summary.to_owned();
+                call.output = output;
+                call.status = status.to_owned();
+            }
+            for link in links {
+                if !guard.deep_links.contains(link) {
+                    guard.deep_links.push(link.clone());
+                }
+            }
+        }
+    }
+
+    fn finalize_into_message(&self, mut msg: AiMessage, status: &str, error: Option<String>) -> (AiMessage, Option<String>) {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        msg.content = guard.content.clone();
+        msg.reasoning = if guard.reasoning.trim().is_empty() {
+            None
+        } else {
+            Some(guard.reasoning.clone())
+        };
+        msg.tool_calls = guard.tool_calls.clone();
+        msg.deep_links = guard.deep_links.clone();
+        msg.status = status.to_owned();
+        msg.error = error.or_else(|| guard.stream_error.clone());
+        (msg, guard.native_session_id.clone())
+    }
+}
+
+struct ActiveRunHandle {
+    run_id: String,
+    cancel_tx: Option<oneshot::Sender<()>>,
+    pid: Arc<AtomicU32>,
+}
+
+impl ActiveRunHandle {
+    fn terminate(&mut self) {
+        if let Some(tx) = self.cancel_tx.take() {
+            let _ = tx.send(());
+        }
+        let pid = self.pid.load(Ordering::SeqCst);
+        if pid != 0 {
+            kill_process_group(pid);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct AiAgentManager {
+    active_runs: Arc<Mutex<HashMap<String, ActiveRunHandle>>>,
+    engine_cache: Mutex<Option<Vec<AiEngineInfo>>>,
+}
+
+impl AiAgentManager {
+    pub async fn list_engines(
+        &self,
+        db: &AexusDatabase,
+        refresh: bool,
+    ) -> Result<Vec<AiEngineInfo>> {
+        if !refresh {
+            if let Ok(guard) = self.engine_cache.lock() {
+                if let Some(cached) = guard.as_ref() {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+        let customs = load_custom_engines(db)?;
+        let probed = probe_all_engines(customs).await;
+        if let Ok(mut guard) = self.engine_cache.lock() {
+            *guard = Some(probed.clone());
+        }
+        Ok(probed)
+    }
+
+    pub async fn test_engine(
+        &self,
+        db: &AexusDatabase,
+        engine_id: &str,
+    ) -> Result<AiEngineInfo> {
+        let customs = load_custom_engines(db)?;
+        let info = probe_single_engine(engine_id, &customs).await?;
+        if let Ok(mut guard) = self.engine_cache.lock() {
+            if let Some(list) = guard.as_mut() {
+                if let Some(existing) = list.iter_mut().find(|e| e.id == info.id) {
+                    *existing = info.clone();
+                } else {
+                    list.push(info.clone());
+                }
+            }
+        }
+        Ok(info)
+    }
+
+    pub async fn save_custom_engine(
+        &self,
+        db: &AexusDatabase,
+        profile: AiCustomEngineProfile,
+    ) -> Result<Vec<AiEngineInfo>> {
+        let _ = save_custom_engine(db, profile)?;
+        self.list_engines(db, true).await
+    }
+
+    pub async fn delete_custom_engine(
+        &self,
+        db: &AexusDatabase,
+        id: &str,
+    ) -> Result<Vec<AiEngineInfo>> {
+        let _ = delete_custom_engine(db, id)?;
+        self.list_engines(db, true).await
+    }
+
+    pub fn cached_first_ready_engine(&self) -> Option<String> {
+        self.engine_cache
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.as_ref()?
+                    .iter()
+                    .find(|e| e.status == "ready")
+                    .map(|e| e.id.clone())
+            })
+    }
+
+    pub fn cancel_run(&self, session_id: &str) -> bool {
+        let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut handle) = runs.remove(session_id) {
+            handle.terminate();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn cancel_all(&self) {
+        let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, mut handle) in runs.drain() {
+            handle.terminate();
+        }
+    }
+
+    pub async fn send_message<R: Runtime>(
+        &self,
+        app: AppHandle<R>,
+        db: Arc<AexusDatabase>,
+        request: AiSendMessageRequest,
+    ) -> Result<AiSendMessageResponse> {
+        let prompt_trimmed = request.prompt.trim();
+        ensure!(!prompt_trimmed.is_empty(), "消息内容不能为空");
+
+        let session = db
+            .get_ai_session(&request.session_id)?
+            .ok_or_else(|| anyhow!("AI 会话不存在: {}", request.session_id))?;
+        let customs = load_custom_engines(&db)?;
+
+        let prompt_bundle = build_prompt(
+            prompt_trimmed,
+            &session.permission,
+            request.context.as_ref(),
+            request.quick_action.as_deref(),
+            request.attach_context,
+        );
+
+        let now = now_iso8601_utc();
+        let user_message = AiMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            session_id: session.id.clone(),
+            role: "user".into(),
+            content: prompt_trimmed.to_owned(),
+            reasoning: None,
+            status: "completed".into(),
+            error: None,
+            context_snapshot: prompt_bundle.sanitized_context.clone(),
+            tool_calls: Vec::new(),
+            deep_links: Vec::new(),
+            created_at: now.clone(),
+        };
+        let assistant_message = AiMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            session_id: session.id.clone(),
+            role: "assistant".into(),
+            content: String::new(),
+            reasoning: None,
+            status: "streaming".into(),
+            error: None,
+            context_snapshot: None,
+            tool_calls: Vec::new(),
+            deep_links: Vec::new(),
+            created_at: now,
+        };
+        db.insert_ai_message(&user_message)?;
+        db.insert_ai_message(&assistant_message)?;
+
+        let _ = self.cancel_run(&session.id);
+
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let pid_slot = Arc::new(AtomicU32::new(0));
+        {
+            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            runs.insert(
+                session.id.clone(),
+                ActiveRunHandle {
+                    run_id: run_id.clone(),
+                    cancel_tx: Some(cancel_tx),
+                    pid: Arc::clone(&pid_slot),
+                },
+            );
+        }
+
+        let emitter = AiStreamEmitter::new(
+            app,
+            run_id.clone(),
+            session.id.clone(),
+            assistant_message.id.clone(),
+        );
+        let active_runs = Arc::clone(&self.active_runs);
+        let run_id_task = run_id.clone();
+        let session_id_task = session.id.clone();
+        let assistant_for_task = assistant_message.clone();
+
+        tauri::async_runtime::spawn(async move {
+            execute_turn(TurnExecution {
+                db,
+                session,
+                customs,
+                prompt_bundle,
+                assistant_template: assistant_for_task,
+                emitter,
+                cancel_rx,
+                pid_slot,
+            })
+            .await;
+
+            let mut runs = active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            if runs
+                .get(&session_id_task)
+                .is_some_and(|h| h.run_id == run_id_task)
+            {
+                runs.remove(&session_id_task);
+            }
+        });
+
+        Ok(AiSendMessageResponse {
+            run_id,
+            session_id: request.session_id,
+            user_message,
+            assistant_message,
+        })
+    }
+}
+
+struct TurnExecution<R: Runtime> {
+    db: Arc<AexusDatabase>,
+    session: aexus_core::db::AiSession,
+    customs: Vec<AiCustomEngineProfile>,
+    prompt_bundle: super::prompt::PromptBundle,
+    assistant_template: AiMessage,
+    emitter: AiStreamEmitter<R>,
+    cancel_rx: oneshot::Receiver<()>,
+    pid_slot: Arc<AtomicU32>,
+}
+
+async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
+    let TurnExecution {
+        db,
+        session,
+        customs,
+        prompt_bundle,
+        assistant_template,
+        emitter,
+        mut cancel_rx,
+        pid_slot,
+    } = exec;
+    let accumulator = Arc::new(RunAccumulator::default());
+    emitter.emit_turn_started();
+
+    let sandbox_dir = match tempfile::Builder::new()
+        .prefix("aexus-ai-sandbox-")
+        .tempdir()
+    {
+        Ok(dir) => dir,
+        Err(err) => {
+            finish_with_error(&db, &accumulator, assistant_template, &emitter, format!("创建沙箱工作目录失败: {err}"));
+            return;
+        }
+    };
+
+    let mut broker = match AiCliBroker::start(
+        db.db_path.clone(),
+        session.permission.clone(),
+        emitter.clone(),
+        Arc::clone(&accumulator),
+    )
+    .await
+    {
+        Ok(broker) => broker,
+        Err(err) => {
+            finish_with_error(&db, &accumulator, assistant_template, &emitter, format!("启动权限代理失败: {err}"));
+            return;
+        }
+    };
+
+    let invocation = match build_invocation(InvocationParams {
+        engine_id: &session.engine_id,
+        customs: &customs,
+        model: session.model.as_deref(),
+        native_session_id: session.native_session_id.as_deref(),
+        policy: &session.permission,
+        sandbox_cwd: sandbox_dir.path(),
+        system_prompt: &prompt_bundle.system_prompt,
+        user_prompt: &prompt_bundle.user_prompt,
+        combined_prompt: &prompt_bundle.combined_prompt,
+    }) {
+        Ok(inv) => inv,
+        Err(err) => {
+            broker.shutdown();
+            finish_with_error(&db, &accumulator, assistant_template, &emitter, err.to_string());
+            return;
+        }
+    };
+
+    let mut cmd = Command::new(&invocation.program);
+    cmd.args(&invocation.args)
+        .current_dir(sandbox_dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("PATH", prepend_path(broker.shim_dir.path()))
+        .env("AEXUS_AI_BROKER_ADDR", broker.addr.to_string())
+        .env("AEXUS_AI_BROKER_TOKEN", &broker.token)
+        .env_remove("AEXUS_READER_DB")
+        .env_remove("AEXUS_READER_SOCK")
+        .env_remove("AEXUS_AI_POLICY")
+        .env_remove("AEXUS_AI_POLICY_FILE")
+        .env_remove("AEXUS_AI_POLICY_KEY")
+        .kill_on_drop(true);
+    for (k, v) in &invocation.env {
+        cmd.env(k, v);
+    }
+    if invocation.stdin_payload.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(
+            super::engines::CREATE_NO_WINDOW | super::engines::CREATE_NEW_PROCESS_GROUP,
+        );
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            broker.shutdown();
+            finish_with_error(
+                &db,
+                &accumulator,
+                assistant_template,
+                &emitter,
+                format!("启动 AI CLI 进程失败: {err}"),
+            );
+            return;
+        }
+    };
+    if let Some(pid) = child.id() {
+        pid_slot.store(pid, Ordering::SeqCst);
+    }
+
+    if let (Some(payload), Some(mut stdin)) = (invocation.stdin_payload, child.stdin.take()) {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(payload.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        });
+    }
+
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = stderr.take(65_536).read_to_end(&mut buf).await;
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+
+    let stdout = child.stdout.take();
+    let mut parser = StreamParser::new(invocation.kind);
+    let mut cancelled = false;
+
+    if let Some(stdout) = stdout {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            tokio::select! {
+                _ = &mut cancel_rx => {
+                    cancelled = true;
+                    break;
+                }
+                read_res = reader.read_line(&mut line) => {
+                    match read_res {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let stripped = line.trim_end_matches(['\r', '\n']);
+                            for ev in parser.parse_line(stripped) {
+                                apply_parsed_event(ev, &accumulator, &emitter);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+    }
+
+    if cancelled {
+        let pid = pid_slot.load(Ordering::SeqCst);
+        if pid != 0 {
+            kill_process_group(pid);
+        }
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        broker.shutdown();
+        let (final_msg, _) =
+            accumulator.finalize_into_message(assistant_template, "cancelled", None);
+        let _ = db.update_ai_message(&final_msg);
+        emitter.emit_turn_cancelled();
+        return;
+    }
+
+    let status = tokio::select! {
+        _ = &mut cancel_rx => {
+            let pid = pid_slot.load(Ordering::SeqCst);
+            if pid != 0 {
+                kill_process_group(pid);
+            }
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            broker.shutdown();
+            let (final_msg, _) =
+                accumulator.finalize_into_message(assistant_template, "cancelled", None);
+            let _ = db.update_ai_message(&final_msg);
+            emitter.emit_turn_cancelled();
+            return;
+        }
+        res = child.wait() => res,
+    };
+
+    broker.shutdown();
+    let stderr_text = match stderr_handle {
+        Some(h) => h.await.unwrap_or_default(),
+        None => String::new(),
+    };
+
+    let exit_ok = status.as_ref().is_ok_and(|s| s.success());
+    let (final_msg, native_sid) = if exit_ok {
+        accumulator.finalize_into_message(assistant_template, "completed", None)
+    } else {
+        let code = status
+            .ok()
+            .and_then(|s| s.code())
+            .map(|c| format!("exit code {c}"))
+            .unwrap_or_else(|| "process terminated".into());
+        let detail = stderr_text
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .map(|l| l.trim().to_owned())
+            .unwrap_or_else(|| format!("AI CLI 执行失败 ({code})"));
+        accumulator.finalize_into_message(assistant_template, "error", Some(detail))
+    };
+
+    if let Some(sid) = native_sid.as_deref() {
+        let _ = db.set_ai_session_native_id(&session.id, Some(sid));
+    }
+    let _ = db.update_ai_message(&final_msg);
+
+    if final_msg.status == "completed" {
+        emitter.emit_turn_completed(native_sid, final_msg.deep_links);
+    } else {
+        emitter.emit_turn_error(
+            final_msg
+                .error
+                .unwrap_or_else(|| "AI CLI 执行失败".into()),
+        );
+    }
+}
+
+fn finish_with_error<R: Runtime>(
+    db: &AexusDatabase,
+    accumulator: &RunAccumulator,
+    assistant_template: AiMessage,
+    emitter: &AiStreamEmitter<R>,
+    error: String,
+) {
+    let (final_msg, _) =
+        accumulator.finalize_into_message(assistant_template, "error", Some(error.clone()));
+    let _ = db.update_ai_message(&final_msg);
+    emitter.emit_turn_error(error);
+}
+
+fn apply_parsed_event<R: Runtime>(
+    ev: ParsedStreamEvent,
+    accumulator: &RunAccumulator,
+    emitter: &AiStreamEmitter<R>,
+) {
+    match ev {
+        ParsedStreamEvent::SessionId(sid) => accumulator.set_native_session_id(sid),
+        ParsedStreamEvent::TextDelta(delta) => {
+            accumulator.append_text(&delta);
+            emitter.emit_text_delta(delta);
+        }
+        ParsedStreamEvent::ReasoningDelta(delta) => {
+            accumulator.append_reasoning(&delta);
+            emitter.emit_reasoning_delta(delta);
+        }
+        ParsedStreamEvent::ToolStarted {
+            tool_id,
+            tool_name,
+            tool_summary,
+            command,
+        } => {
+            accumulator.record_tool_started(
+                tool_id.clone(),
+                tool_name.clone(),
+                tool_summary.clone(),
+                command.clone(),
+            );
+            emitter.emit_tool_started(tool_id, tool_name, tool_summary, command);
+        }
+        ParsedStreamEvent::ToolCompleted {
+            tool_id,
+            tool_name,
+            tool_summary,
+            output,
+            status,
+            deep_links,
+        } => {
+            accumulator.record_tool_completed(
+                &tool_id,
+                &tool_summary,
+                output.clone(),
+                &status,
+                &deep_links,
+            );
+            emitter.emit_tool_completed(tool_id, tool_name, tool_summary, output, status, deep_links);
+        }
+        ParsedStreamEvent::Error(err) => {
+            accumulator.set_error(err);
+        }
+    }
+}
+
+fn prepend_path(dir: &std::path::Path) -> std::ffi::OsString {
+    let mut paths = vec![dir.to_path_buf()];
+    if let Some(existing) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&existing));
+    }
+    std::env::join_paths(paths).unwrap_or_else(|_| dir.as_os_str().to_os_string())
+}
+
+pub(crate) fn kill_process_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-KILL", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .creation_flags(super::engines::CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}

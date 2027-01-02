@@ -1,5 +1,10 @@
 mod connection;
 mod schema;
+pub mod ai_sessions;
+pub use ai_sessions::{
+    now_iso8601_utc, AiDeepLink, AiMessage, AiSession, AiToolCall, CreateAiSessionInput,
+    UpdateAiSessionPatch,
+};
 mod library;
 mod library_actions;
 mod library_study_edit;

@@ -1,0 +1,785 @@
+use aexus_core::ai_policy::AiPermissionPolicy;
+use aexus_core::{AexusDatabase, PreferenceCatalog};
+use anyhow::{anyhow, ensure, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::Command;
+
+const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
+
+#[cfg(target_os = "windows")]
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(target_os = "windows")]
+pub(crate) const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiEngineInfo {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub binary_path: Option<String>,
+    pub status: String,
+    pub version: Option<String>,
+    pub health_error: Option<String>,
+    pub supports_resume: bool,
+    pub supports_streaming: bool,
+    pub is_custom: bool,
+    pub default_models: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCustomEngineProfile {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default = "default_prompt_arg_mode")]
+    pub prompt_arg_mode: String,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+}
+
+fn default_prompt_arg_mode() -> String {
+    "arg".into()
+}
+
+pub(crate) struct BuiltInEngineSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub kind: &'static str,
+    pub binaries: &'static [&'static str],
+    pub default_models: &'static [&'static str],
+}
+
+pub(crate) const BUILTIN_ENGINES: &[BuiltInEngineSpec] = &[
+    BuiltInEngineSpec {
+        id: "codex",
+        name: "Codex",
+        kind: "codex",
+        binaries: &["codex"],
+        default_models: &["gpt-5.4", "gpt-5.3-codex", "o3"],
+    },
+    BuiltInEngineSpec {
+        id: "claude",
+        name: "Claude Code",
+        kind: "claude",
+        binaries: &["claude"],
+        default_models: &["sonnet", "opus", "haiku"],
+    },
+    BuiltInEngineSpec {
+        id: "agy",
+        name: "Antigravity (agy)",
+        kind: "agy",
+        binaries: &["agy", "antigravity"],
+        default_models: &["gemini-2.5-pro", "gemini-2.5-flash"],
+    },
+    BuiltInEngineSpec {
+        id: "deepseekharness",
+        name: "DeepSeek Harness",
+        kind: "deepseekharness",
+        binaries: &["dsh", "deepseekharness"],
+        default_models: &["deepseek-reasoner", "deepseek-chat"],
+    },
+    BuiltInEngineSpec {
+        id: "pi",
+        name: "Pi",
+        kind: "pi",
+        binaries: &["pi"],
+        default_models: &["anthropic/claude-sonnet-4-5", "openai/gpt-5"],
+    },
+    BuiltInEngineSpec {
+        id: "cline",
+        name: "Cline",
+        kind: "cline",
+        binaries: &["cline"],
+        default_models: &["claude-sonnet-4-5", "gpt-5"],
+    },
+    BuiltInEngineSpec {
+        id: "kilocode",
+        name: "Kilo Code",
+        kind: "kilocode",
+        binaries: &["kilo", "kilocode"],
+        default_models: &["anthropic/claude-sonnet-4-5", "openai/gpt-5"],
+    },
+];
+
+pub(crate) struct EngineInvocation {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub stdin_payload: Option<String>,
+    pub env: HashMap<String, String>,
+    pub kind: String,
+}
+
+enum BinaryLookup {
+    Found(PathBuf),
+    BrokenSymlink(PathBuf, String),
+    Missing,
+}
+
+pub(crate) fn load_custom_engines(db: &AexusDatabase) -> Result<Vec<AiCustomEngineProfile>> {
+    let raw = PreferenceCatalog::get(db, "ai.custom-engines")?.unwrap_or_else(|| "[]".into());
+    let profiles: Vec<AiCustomEngineProfile> =
+        serde_json::from_str(&raw).unwrap_or_default();
+    Ok(profiles)
+}
+
+pub(crate) fn save_custom_engine(
+    db: &AexusDatabase,
+    mut profile: AiCustomEngineProfile,
+) -> Result<Vec<AiCustomEngineProfile>> {
+    profile.name = profile.name.trim().to_owned();
+    profile.command = profile.command.trim().to_owned();
+    ensure!(!profile.name.is_empty(), "自定义引擎名称不能为空");
+    ensure!(!profile.command.is_empty(), "自定义引擎命令不能为空");
+    if profile.prompt_arg_mode != "stdin" && profile.prompt_arg_mode != "arg" {
+        profile.prompt_arg_mode = "arg".into();
+    }
+    profile.id = profile.id.trim().to_owned();
+    if profile.id.is_empty() {
+        profile.id = format!("custom-{}", uuid::Uuid::new_v4().simple());
+    }
+    ensure!(
+        !BUILTIN_ENGINES.iter().any(|e| e.id == profile.id),
+        "自定义引擎 ID 不能与内置引擎冲突"
+    );
+
+    let mut list = load_custom_engines(db)?;
+    if let Some(existing) = list.iter_mut().find(|item| item.id == profile.id) {
+        *existing = profile;
+    } else {
+        list.push(profile);
+    }
+    let serialized = serde_json::to_string(&list)?;
+    PreferenceCatalog::set(db, "ai.custom-engines", &serialized)?;
+    Ok(list)
+}
+
+pub(crate) fn delete_custom_engine(
+    db: &AexusDatabase,
+    id: &str,
+) -> Result<Vec<AiCustomEngineProfile>> {
+    let mut list = load_custom_engines(db)?;
+    list.retain(|item| item.id != id);
+    let serialized = serde_json::to_string(&list)?;
+    PreferenceCatalog::set(db, "ai.custom-engines", &serialized)?;
+    Ok(list)
+}
+
+pub(crate) async fn probe_all_engines(customs: Vec<AiCustomEngineProfile>) -> Vec<AiEngineInfo> {
+    let mut handles = Vec::with_capacity(BUILTIN_ENGINES.len() + customs.len());
+    for spec in BUILTIN_ENGINES {
+        handles.push(tokio::spawn(async move { probe_builtin(spec).await }));
+    }
+    for profile in customs {
+        handles.push(tokio::spawn(async move { probe_custom(&profile).await }));
+    }
+    let mut results = Vec::with_capacity(handles.len());
+    for handle in handles {
+        if let Ok(info) = handle.await {
+            results.push(info);
+        }
+    }
+    results
+}
+
+pub(crate) async fn probe_single_engine(
+    engine_id: &str,
+    customs: &[AiCustomEngineProfile],
+) -> Result<AiEngineInfo> {
+    if let Some(spec) = BUILTIN_ENGINES.iter().find(|s| s.id == engine_id) {
+        return Ok(probe_builtin(spec).await);
+    }
+    if let Some(profile) = customs.iter().find(|p| p.id == engine_id) {
+        return Ok(probe_custom(profile).await);
+    }
+    Err(anyhow!("未知的 AI 引擎: {engine_id}"))
+}
+
+async fn probe_builtin(spec: &BuiltInEngineSpec) -> AiEngineInfo {
+    let mut broken_candidate: Option<(PathBuf, String)> = None;
+    for bin in spec.binaries {
+        match lookup_binary(bin) {
+            BinaryLookup::Found(path) => {
+                let (status, version, health_error) = probe_binary_version(&path).await;
+                return AiEngineInfo {
+                    id: spec.id.into(),
+                    name: spec.name.into(),
+                    kind: spec.kind.into(),
+                    binary_path: Some(path.display().to_string()),
+                    status,
+                    version,
+                    health_error,
+                    supports_resume: true,
+                    supports_streaming: true,
+                    is_custom: false,
+                    default_models: spec.default_models.iter().map(|s| (*s).to_owned()).collect(),
+                };
+            }
+            BinaryLookup::BrokenSymlink(path, reason) => {
+                if broken_candidate.is_none() {
+                    broken_candidate = Some((path, reason));
+                }
+            }
+            BinaryLookup::Missing => {}
+        }
+    }
+    if let Some((path, reason)) = broken_candidate {
+        return AiEngineInfo {
+            id: spec.id.into(),
+            name: spec.name.into(),
+            kind: spec.kind.into(),
+            binary_path: Some(path.display().to_string()),
+            status: "broken".into(),
+            version: None,
+            health_error: Some(reason),
+            supports_resume: true,
+            supports_streaming: true,
+            is_custom: false,
+            default_models: spec.default_models.iter().map(|s| (*s).to_owned()).collect(),
+        };
+    }
+    AiEngineInfo {
+        id: spec.id.into(),
+        name: spec.name.into(),
+        kind: spec.kind.into(),
+        binary_path: None,
+        status: "missing".into(),
+        version: None,
+        health_error: None,
+        supports_resume: true,
+        supports_streaming: true,
+        is_custom: false,
+        default_models: spec.default_models.iter().map(|s| (*s).to_owned()).collect(),
+    }
+}
+
+async fn probe_custom(profile: &AiCustomEngineProfile) -> AiEngineInfo {
+    match lookup_binary(&profile.command) {
+        BinaryLookup::Found(path) => {
+            let (status, version, health_error) = probe_binary_version(&path).await;
+            AiEngineInfo {
+                id: profile.id.clone(),
+                name: profile.name.clone(),
+                kind: "custom".into(),
+                binary_path: Some(path.display().to_string()),
+                status,
+                version,
+                health_error,
+                supports_resume: false,
+                supports_streaming: true,
+                is_custom: true,
+                default_models: Vec::new(),
+            }
+        }
+        BinaryLookup::BrokenSymlink(path, reason) => AiEngineInfo {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+            kind: "custom".into(),
+            binary_path: Some(path.display().to_string()),
+            status: "broken".into(),
+            version: None,
+            health_error: Some(reason),
+            supports_resume: false,
+            supports_streaming: true,
+            is_custom: true,
+            default_models: Vec::new(),
+        },
+        BinaryLookup::Missing => AiEngineInfo {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+            kind: "custom".into(),
+            binary_path: None,
+            status: "missing".into(),
+            version: None,
+            health_error: Some(format!("未找到可执行文件: {}", profile.command)),
+            supports_resume: false,
+            supports_streaming: true,
+            is_custom: true,
+            default_models: Vec::new(),
+        },
+    }
+}
+
+async fn probe_binary_version(path: &Path) -> (String, Option<String>, Option<String>) {
+    let mut cmd = Command::new(path);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            return (
+                "broken".into(),
+                None,
+                Some(format!("无法启动进程: {err}")),
+            );
+        }
+    };
+    match tokio::time::timeout(PROBE_TIMEOUT, child.wait_with_output()).await {
+        Ok(Ok(output)) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if output.status.success() {
+                let version = first_nonempty_line(&stdout)
+                    .or_else(|| first_nonempty_line(&stderr))
+                    .map(|s| truncate_chars(s, 120));
+                ("ready".into(), version, None)
+            } else {
+                let detail = first_nonempty_line(&stderr)
+                    .or_else(|| first_nonempty_line(&stdout))
+                    .map(|s| truncate_chars(s, 180))
+                    .unwrap_or_else(|| format!("退出码 {:?}", output.status.code()));
+                ("broken".into(), None, Some(detail))
+            }
+        }
+        Ok(Err(err)) => ("broken".into(), None, Some(format!("探测失败: {err}"))),
+        Err(_) => (
+            "broken".into(),
+            None,
+            Some("健康检查超时 (--version > 2.5s)".into()),
+        ),
+    }
+}
+
+fn first_nonempty_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| !line.is_empty())
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut out: String = s.chars().take(max_chars).collect();
+    if s.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+fn search_directories() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(path_os) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_os));
+    }
+    if let Some(home) = dirs::home_dir() {
+        #[cfg(not(target_os = "windows"))]
+        {
+            for rel in [
+                ".local/bin",
+                ".local/node-current/bin",
+                ".npm-global/bin",
+                ".cargo/bin",
+                ".volta/bin",
+                ".bun/bin",
+            ] {
+                dirs.push(home.join(rel));
+            }
+            for sys in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+                dirs.push(PathBuf::from(sys));
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            dirs.push(home.join(".local").join("bin"));
+            dirs.push(home.join(".cargo").join("bin"));
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                dirs.push(PathBuf::from(appdata).join("npm"));
+            }
+            if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                dirs.push(PathBuf::from(local).join("Programs"));
+            }
+        }
+    }
+    let mut deduped = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        if !deduped.contains(&dir) {
+            deduped.push(dir);
+        }
+    }
+    deduped
+}
+
+fn lookup_binary(name: &str) -> BinaryLookup {
+    let direct = PathBuf::from(name);
+    if direct.components().count() > 1 {
+        return inspect_candidate(&direct);
+    }
+    let mut broken: Option<(PathBuf, String)> = None;
+    let candidates_names: Vec<String> = {
+        #[cfg(target_os = "windows")]
+        {
+            if name.contains('.') {
+                vec![name.to_owned()]
+            } else {
+                vec![
+                    format!("{name}.exe"),
+                    format!("{name}.cmd"),
+                    format!("{name}.bat"),
+                    name.to_owned(),
+                ]
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            vec![name.to_owned()]
+        }
+    };
+
+    for dir in search_directories() {
+        for cand_name in &candidates_names {
+            let candidate = dir.join(cand_name);
+            match inspect_candidate(&candidate) {
+                BinaryLookup::Found(p) => return BinaryLookup::Found(p),
+                BinaryLookup::BrokenSymlink(p, reason) => {
+                    if broken.is_none() {
+                        broken = Some((p, reason));
+                    }
+                }
+                BinaryLookup::Missing => {}
+            }
+        }
+    }
+    if let Some((path, reason)) = broken {
+        BinaryLookup::BrokenSymlink(path, reason)
+    } else {
+        BinaryLookup::Missing
+    }
+}
+
+fn inspect_candidate(path: &Path) -> BinaryLookup {
+    let Ok(sym_meta) = std::fs::symlink_metadata(path) else {
+        return BinaryLookup::Missing;
+    };
+    if sym_meta.file_type().is_symlink() && !path.exists() {
+        let target = std::fs::read_link(path)
+            .map(|t| t.display().to_string())
+            .unwrap_or_else(|_| "unknown".into());
+        return BinaryLookup::BrokenSymlink(
+            path.to_path_buf(),
+            format!("符号链接失效（目标不存在: {target}）"),
+        );
+    }
+    if path.is_file() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(path) {
+                if meta.permissions().mode() & 0o111 == 0 {
+                    return BinaryLookup::BrokenSymlink(
+                        path.to_path_buf(),
+                        "文件缺少可执行权限".into(),
+                    );
+                }
+            }
+        }
+        return BinaryLookup::Found(path.to_path_buf());
+    }
+    BinaryLookup::Missing
+}
+
+pub(crate) struct InvocationParams<'a> {
+    pub engine_id: &'a str,
+    pub customs: &'a [AiCustomEngineProfile],
+    pub model: Option<&'a str>,
+    pub native_session_id: Option<&'a str>,
+    pub policy: &'a AiPermissionPolicy,
+    pub sandbox_cwd: &'a Path,
+    pub system_prompt: &'a str,
+    pub user_prompt: &'a str,
+    pub combined_prompt: &'a str,
+}
+
+pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInvocation> {
+    let InvocationParams {
+        engine_id,
+        customs,
+        model,
+        native_session_id,
+        policy,
+        sandbox_cwd,
+        system_prompt,
+        user_prompt,
+        combined_prompt,
+    } = params;
+    if let Some(profile) = customs.iter().find(|p| p.id == engine_id) {
+        let program = match lookup_binary(&profile.command) {
+            BinaryLookup::Found(p) => p,
+            BinaryLookup::BrokenSymlink(_, reason) => {
+                return Err(anyhow!("自定义引擎 {} 不可用: {reason}", profile.name));
+            }
+            BinaryLookup::Missing => {
+                return Err(anyhow!("未找到自定义引擎命令: {}", profile.command));
+            }
+        };
+        let mut substituted = false;
+        let mut args: Vec<String> = profile
+            .args
+            .iter()
+            .map(|arg| {
+                if arg.contains("{{prompt}}") {
+                    substituted = true;
+                    arg.replace("{{prompt}}", combined_prompt)
+                } else {
+                    arg.clone()
+                }
+            })
+            .collect();
+        let stdin_payload = if profile.prompt_arg_mode == "stdin" {
+            Some(combined_prompt.to_owned())
+        } else {
+            if !substituted {
+                args.push(combined_prompt.to_owned());
+            }
+            None
+        };
+        return Ok(EngineInvocation {
+            program,
+            args,
+            stdin_payload,
+            env: profile.env.clone(),
+            kind: "custom".into(),
+        });
+    }
+
+    let spec = BUILTIN_ENGINES
+        .iter()
+        .find(|s| s.id == engine_id)
+        .ok_or_else(|| anyhow!("未知 AI 引擎: {engine_id}"))?;
+    let program = spec
+        .binaries
+        .iter()
+        .find_map(|bin| match lookup_binary(bin) {
+            BinaryLookup::Found(p) => Some(p),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow!("AI 引擎 {} 未安装或已损坏，请先检测安装状态", spec.name))?;
+
+    let is_full = policy.is_full();
+    let any_cli = policy.capabilities.any_enabled();
+    let is_read_only = !policy.capabilities.any_write();
+    let model = model.map(str::trim).filter(|m| !m.is_empty());
+    let resume = native_session_id.map(str::trim).filter(|s| !s.is_empty());
+
+    let (args, stdin_payload) = match spec.kind {
+        "codex" => {
+            let mut args = vec!["exec".to_owned()];
+            if let Some(sid) = resume {
+                args.push("resume".into());
+                args.push("--json".into());
+                args.push("--skip-git-repo-check".into());
+                args.push(sid.to_owned());
+                args.push("-".into());
+                (args, Some(user_prompt.to_owned()))
+            } else {
+                args.push("--json".into());
+                args.push("--skip-git-repo-check".into());
+                if is_full {
+                    args.push("--dangerously-bypass-approvals-and-sandbox".into());
+                } else if is_read_only {
+                    args.push("-s".into());
+                    args.push("read-only".into());
+                } else {
+                    args.push("-s".into());
+                    args.push("workspace-write".into());
+                }
+                if let Some(m) = model {
+                    args.push("-m".into());
+                    args.push(m.to_owned());
+                }
+                args.push("-C".into());
+                args.push(sandbox_cwd.display().to_string());
+                args.push("-c".into());
+                args.push(format!(
+                    "developer_instructions={}",
+                    serde_json::to_string(system_prompt)?
+                ));
+                args.push("-".into());
+                (args, Some(user_prompt.to_owned()))
+            }
+        }
+        "claude" => {
+            let mut args = vec![
+                "-p".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--verbose".into(),
+                "--include-partial-messages".into(),
+            ];
+            if is_full {
+                args.push("--dangerously-skip-permissions".into());
+            } else if !any_cli {
+                args.push("--restricted".into());
+            } else {
+                args.push("--allowedTools".into());
+                args.push("Bash(aexus-reader:*)".into());
+                args.push("--disallowedTools".into());
+                args.push("Read,Edit,Write,Glob,Grep,WebFetch,WebSearch,NotebookEdit".into());
+            }
+            if let Some(m) = model {
+                args.push("--model".into());
+                args.push(m.to_owned());
+            }
+            if let Some(sid) = resume {
+                args.push("--resume".into());
+                args.push(sid.to_owned());
+            }
+            args.push("--append-system-prompt".into());
+            args.push(system_prompt.to_owned());
+            (args, Some(user_prompt.to_owned()))
+        }
+        "agy" => {
+            let mut args = vec![
+                "-p".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+            ];
+            if is_full {
+                args.push("--dangerously-skip-permissions".into());
+            } else if is_read_only && !any_cli {
+                args.push("--mode".into());
+                args.push("plan".into());
+                args.push("--sandbox".into());
+            } else {
+                args.push("--dangerously-skip-permissions".into());
+            }
+            if let Some(m) = model {
+                args.push("--model".into());
+                args.push(m.to_owned());
+            }
+            if let Some(sid) = resume {
+                args.push("--resume".into());
+                args.push(sid.to_owned());
+            }
+            let payload = if resume.is_some() {
+                user_prompt.to_owned()
+            } else {
+                combined_prompt.to_owned()
+            };
+            args.push(payload);
+            (args, None)
+        }
+        "deepseekharness" => {
+            let mut args = vec![
+                "--profile".into(),
+                "headless".into(),
+                "--json".into(),
+            ];
+            if let Some(sid) = resume {
+                args.push("--resume".into());
+                args.push(sid.to_owned());
+            }
+            let payload = if resume.is_some() {
+                user_prompt.to_owned()
+            } else {
+                combined_prompt.to_owned()
+            };
+            args.push(payload);
+            (args, None)
+        }
+        "pi" => {
+            let mut args = vec!["--mode".into(), "json".into()];
+            if is_full {
+                args.push("--approve".into());
+            } else if !any_cli {
+                args.push("--no-tools".into());
+                args.push("--no-approve".into());
+                args.push("--no-extensions".into());
+                args.push("--no-context-files".into());
+            } else {
+                args.push("--tools".into());
+                args.push("bash".into());
+                args.push("--no-approve".into());
+                args.push("--no-extensions".into());
+                args.push("--no-context-files".into());
+            }
+            if let Some(m) = model {
+                args.push("--model".into());
+                args.push(m.to_owned());
+            }
+            if let Some(sid) = resume {
+                args.push("--session-id".into());
+                args.push(sid.to_owned());
+            }
+            args.push("--append-system-prompt".into());
+            args.push(system_prompt.to_owned());
+            args.push(user_prompt.to_owned());
+            (args, None)
+        }
+        "kilocode" => {
+            let mut args = vec!["run".into(), "--format".into(), "json".into()];
+            if is_full {
+                args.push("--auto".into());
+            } else if is_read_only && !any_cli {
+                args.push("--agent".into());
+                args.push("plan".into());
+                args.push("--pure".into());
+            } else {
+                args.push("--auto".into());
+                args.push("--pure".into());
+            }
+            if let Some(m) = model {
+                args.push("--model".into());
+                args.push(m.to_owned());
+            }
+            if let Some(sid) = resume {
+                args.push("--session".into());
+                args.push(sid.to_owned());
+            }
+            args.push("--dir".into());
+            args.push(sandbox_cwd.display().to_string());
+            let payload = if resume.is_some() {
+                user_prompt.to_owned()
+            } else {
+                combined_prompt.to_owned()
+            };
+            args.push(payload);
+            (args, None)
+        }
+        "cline" => {
+            let mut args = vec!["--json".into()];
+            if is_full {
+                args.push("--yolo".into());
+            } else if is_read_only && !any_cli {
+                args.push("--plan".into());
+            } else {
+                args.push("--yolo".into());
+            }
+            if let Some(m) = model {
+                args.push("--model".into());
+                args.push(m.to_owned());
+            }
+            if let Some(sid) = resume {
+                args.push("--id".into());
+                args.push(sid.to_owned());
+            }
+            args.push("--cwd".into());
+            args.push(sandbox_cwd.display().to_string());
+            let payload = if resume.is_some() {
+                user_prompt.to_owned()
+            } else {
+                combined_prompt.to_owned()
+            };
+            args.push(payload);
+            (args, None)
+        }
+        other => return Err(anyhow!("未实现的引擎类型: {other}")),
+    };
+
+    Ok(EngineInvocation {
+        program,
+        args,
+        stdin_payload,
+        env: HashMap::new(),
+        kind: spec.kind.into(),
+    })
+}

@@ -43,21 +43,25 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
                 .as_ref()
                 .is_none_or(|s| s.document_ids.iter().any(|d| d == id))
     };
+    let page_restricted = ai_guard::is_page_restricted();
     if names {
         let needle = query.trim().to_lowercase();
         let docs: Vec<_> = documents
             .iter()
             .filter(|d| in_scope(&d.id))
             .filter(|d| {
-                let filename = d
-                    .original_file_path
-                    .as_deref()
-                    .unwrap_or(&d.file_path)
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or_default();
+                let filename = if page_restricted {
+                    ""
+                } else {
+                    d.original_file_path
+                        .as_deref()
+                        .unwrap_or(&d.file_path)
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or_default()
+                };
                 d.title.to_lowercase().contains(&needle)
-                    || filename.to_lowercase().contains(&needle)
+                    || (!filename.is_empty() && filename.to_lowercase().contains(&needle))
             })
             .take(limit)
             .collect();
@@ -70,7 +74,7 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
         .into_iter()
         .map(|s| s.id)
         .collect();
-    if doc.is_none() && study.is_none() && scope == "all" {
+    if !page_restricted && doc.is_none() && study.is_none() && scope == "all" {
         let hits = db.search_full_text(&query, limit)?;
         return output.emit_rows(&hits, |h| {
             format!("[{:?}] {} — {}", h.kind, h.title, h.snippet)
@@ -93,6 +97,20 @@ pub(super) fn run(db: &AexusDatabase, output: &Output, args: Args) -> Result<()>
             _ => true,
         })
         .filter(|h| {
+            if page_restricted {
+                let page_ok = match h.page_index {
+                    Some(page) => ai_guard::allows_page(h.document_id.as_deref(), page),
+                    None => !matches!(
+                        h.kind,
+                        SearchHitKind::DocumentPage
+                            | SearchHitKind::OcrText
+                            | SearchHitKind::Excerpt
+                    ),
+                };
+                if !page_ok {
+                    return false;
+                }
+            }
             h.document_id
                 .as_ref()
                 .is_none_or(|id| live_docs.contains(id.as_str()))

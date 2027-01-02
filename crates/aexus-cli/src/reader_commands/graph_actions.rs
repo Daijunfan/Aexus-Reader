@@ -116,6 +116,15 @@ pub(super) enum GraphExtras {
         #[command(flatten)]
         fields: Properties,
     },
+    #[command(alias = "import")]
+    ImportTree {
+        #[command(flatten)]
+        study: Study,
+        #[arg(long)]
+        parent: Option<String>,
+        #[arg(long)]
+        items: Option<String>,
+    },
     #[command(aliases=["edit","update","set"])]
     NodeEdit {
         #[command(flatten)]
@@ -529,9 +538,10 @@ impl GraphExtras {
             | Self::Indent(target)
             | Self::Outdent(target) => target,
             Self::CommentAdd(a) => &a.target,
-            Self::NodeCreate { study, .. } | Self::Stats(study) | Self::Tree { study, .. } => {
-                return (study.studyset.as_deref(), None)
-            }
+            Self::NodeCreate { study, .. }
+            | Self::ImportTree { study, .. }
+            | Self::Stats(study)
+            | Self::Tree { study, .. } => return (study.studyset.as_deref(), None),
             Self::Filter(f) | Self::List(f) => return (f.study.studyset.as_deref(), None),
             Self::NodeFocus { id, study, clear } => {
                 return (

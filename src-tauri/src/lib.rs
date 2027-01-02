@@ -1,3 +1,4 @@
+mod ai_agent;
 mod commands;
 mod workspace_actions;
 mod research;
@@ -237,6 +238,18 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::archive::export_document_pdf,
             commands::settings::get_setting,
             commands::settings::set_setting,
+            commands::ai::ai_list_engines,
+            commands::ai::ai_test_engine,
+            commands::ai::ai_save_custom_engine,
+            commands::ai::ai_delete_custom_engine,
+            commands::ai::ai_list_sessions,
+            commands::ai::ai_create_session,
+            commands::ai::ai_update_session,
+            commands::ai::ai_delete_session,
+            commands::ai::ai_get_messages,
+            commands::ai::ai_send_message,
+            commands::ai::ai_cancel_run,
+            commands::ai::ai_validate_page_scope,
             commands::reader::read_media_bytes,
             commands::reader::save_note_image,
             get_window_fullscreen,
@@ -245,6 +258,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
         .manage(commands::toc_edit::TocEditSessions::default())
         .manage(commands::backup::RestoredLibrary::default())
         .manage(Arc::new(commands::reader::OcrJobRegistry::default()))
+        .manage(Arc::new(ai_agent::AiAgentManager::default()))
         .manage(fold_export::FoldExportJobs::default())
         .manage(system_accent::SystemAccentObservers::default())
         .manage(presentation::ControlListener::default())
@@ -459,6 +473,9 @@ fn run_desktop() -> anyhow::Result<i32> {
             }
             if let Some(ocr_jobs) = handle.try_state::<Arc<commands::reader::OcrJobRegistry>>() {
                 ocr_jobs.cancel_all();
+            }
+            if let Some(ai_mgr) = handle.try_state::<Arc<ai_agent::AiAgentManager>>() {
+                ai_mgr.cancel_all();
             }
             if let Some(host) = handle.try_state::<Arc<aexus_core::presentation::PresentationHost>>() {
                 host.begin_shutdown();

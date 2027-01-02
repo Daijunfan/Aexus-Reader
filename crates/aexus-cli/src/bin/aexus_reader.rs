@@ -1,3 +1,7 @@
+#[path = "../reader_commands/ai_broker_client.rs"]
+mod ai_broker_client;
+#[path = "../reader_commands/ai_guard.rs"]
+mod ai_guard;
 #[path = "../reader_commands/record_access.rs"]
 mod record_access;
 #[path = "../reader_commands/command_line.rs"]
@@ -145,6 +149,12 @@ impl std::error::Error for ReportedFailure {}
 fn main() {
     use clap::{CommandFactory, FromArgMatches};
     let mut args = std::env::args_os().collect::<Vec<_>>();
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "__ai-broker-exec")
+    {
+        std::process::exit(ai_broker_client::run_broker_exec(&args[2..]));
+    }
     // Swift accepts the lowercase short version flag as well as clap’s default.
     for arg in args.iter_mut().skip(1) {
         if arg == "--" {
@@ -183,6 +193,15 @@ fn main() {
         if err.downcast_ref::<ReportedFailure>().is_some() {
             std::process::exit(1);
         }
+        if let Some(denied) = err.downcast_ref::<ai_guard::PolicyDenied>() {
+            let detail = denied.to_string();
+            if yaml || structured {
+                output::policy_denied(yaml, &detail);
+            } else {
+                eprintln!("{detail}");
+            }
+            std::process::exit(ai_guard::POLICY_EXIT_CODE);
+        }
         if err
             .downcast_ref::<io::Error>()
             .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
@@ -200,6 +219,8 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    ai_guard::init_from_env()?;
+    ai_guard::check_command(&cli.command)?;
     let output = Output {
         json: cli.json,
         jsonl: cli.jsonl,

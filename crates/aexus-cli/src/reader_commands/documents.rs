@@ -240,6 +240,7 @@ fn edit_toc(db: &AexusDatabase, token: &str, edit: TocEdit) -> Result<Vec<TocIte
         } => {
             nonempty(&title, "TOC title")?;
             check_page(doc, page)?;
+            ai_guard::check_page(&doc.id, page)?;
             let parent = parent
                 .map(|p| toc_path(&items, &p))
                 .transpose()?
@@ -302,6 +303,137 @@ pub(super) fn toc(db: &AexusDatabase, output: &Output, token: &str, edit: TocEdi
             format!("Saved {} top-level entries", items.len())
         }
     })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TocReplaceEntry {
+    #[serde(default)]
+    id: Option<String>,
+    title: String,
+    #[serde(default)]
+    page_index: Option<i32>,
+    #[serde(default)]
+    page: Option<i32>,
+    #[serde(default)]
+    page_number: Option<i32>,
+    #[serde(default)]
+    anchor: Option<String>,
+    #[serde(default)]
+    children: Vec<TocReplaceEntry>,
+}
+
+fn convert_toc_entries(
+    doc: &AexusDocument,
+    entries: Vec<TocReplaceEntry>,
+    one_based: bool,
+    depth: usize,
+) -> Result<Vec<TocItem>> {
+    anyhow::ensure!(depth <= 64, "TOC nesting exceeds maximum depth (64)");
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let title = nonempty(&entry.title, "TOC title")?.to_owned();
+        let raw_page = if one_based {
+            let p = entry
+                .page_number
+                .or(entry.page)
+                .or(entry.page_index)
+                .ok_or_else(|| anyhow!("TOC entry '{title}' is missing page/pageIndex"))?;
+            anyhow::ensure!(p >= 1, "one-based TOC page must be >= 1 for '{title}'");
+            p - 1
+        } else if let Some(p) = entry.page_index.or(entry.page) {
+            p
+        } else if let Some(p) = entry.page_number {
+            anyhow::ensure!(p >= 1, "TOC pageNumber must be >= 1 for '{title}'");
+            p - 1
+        } else {
+            anyhow::bail!("TOC entry '{title}' is missing pageIndex/page");
+        };
+        check_page(doc, raw_page)?;
+        ai_guard::check_page(&doc.id, raw_page)?;
+        let id = entry
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(new_id);
+        let children = convert_toc_entries(doc, entry.children, one_based, depth + 1)?;
+        out.push(TocItem {
+            id,
+            title,
+            page_index: raw_page,
+            level: depth as i32,
+            anchor: entry.anchor,
+            children,
+        });
+    }
+    Ok(out)
+}
+
+pub(super) fn toc_replace(
+    db: &AexusDatabase,
+    output: &Output,
+    token: &str,
+    items_json: Option<String>,
+    stdin_flag: bool,
+    one_based: bool,
+) -> Result<()> {
+    let raw = if let Some(json_str) = items_json {
+        json_str
+    } else {
+        use std::io::{IsTerminal, Read};
+        anyhow::ensure!(
+            stdin_flag || !io::stdin().is_terminal(),
+            "supply --items <json> or pipe TOC JSON on stdin"
+        );
+        let mut buf = String::new();
+        io::stdin().read_to_string(&mut buf)?;
+        buf
+    };
+    let parsed_value: serde_json::Value =
+        serde_json::from_str(raw.trim()).context("invalid TOC JSON payload")?;
+    let entries_val = if parsed_value.is_array() {
+        parsed_value
+    } else if let Some(arr) = parsed_value.get("items") {
+        arr.clone()
+    } else {
+        anyhow::bail!("TOC payload must be a JSON array or an object with an 'items' array");
+    };
+    let entries: Vec<TocReplaceEntry> =
+        serde_json::from_value(entries_val).context("invalid TOC item structure")?;
+
+    let doc = available_pdf(db, token)?;
+    let snapshot = aexus_core::toc::capture_toc_snapshot(db, &doc.id)?;
+    let live_doc = snapshot.document();
+    anyhow::ensure!(
+        live_doc.format == DocumentFormat::Pdf && !live_doc.is_trashed,
+        "select an available PDF document"
+    );
+    let toc_items = convert_toc_entries(live_doc, entries, one_based, 0)?;
+    let result = aexus_core::toc::replace_toc_items(db, snapshot, toc_items).map_err(|error| {
+        if error.downcast_ref::<aexus_core::toc::TocConflict>().is_some() {
+            anyhow!("document changed; retry")
+        } else {
+            error
+        }
+    })?;
+    let count = count_toc_items(&result.items);
+    output.emit(
+        &json!({
+            "documentID": result.document.id,
+            "count": count,
+            "items": result.items,
+        }),
+        || format!("Replaced TOC with {count} entries"),
+    )
+}
+
+fn count_toc_items(items: &[TocItem]) -> usize {
+    items
+        .iter()
+        .map(|item| 1 + count_toc_items(&item.children))
+        .sum()
 }
 
 fn new_id() -> String {

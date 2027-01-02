@@ -1,0 +1,564 @@
+use super::AexusDatabase;
+use crate::ai_policy::{AiLiveContext, AiPermissionPolicy};
+use anyhow::{anyhow, ensure, Result};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDeepLink {
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub document_id: Option<String>,
+    #[serde(default)]
+    pub page_index: Option<i32>,
+    #[serde(default)]
+    pub study_set_id: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiToolCall {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub output: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSession {
+    pub id: String,
+    pub title: String,
+    pub scope_kind: String,
+    pub scope_id: Option<String>,
+    pub engine_id: String,
+    pub model: Option<String>,
+    pub native_session_id: Option<String>,
+    pub permission: AiPermissionPolicy,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiMessage {
+    pub id: String,
+    pub session_id: String,
+    pub role: String,
+    pub content: String,
+    pub reasoning: Option<String>,
+    pub status: String,
+    pub error: Option<String>,
+    pub context_snapshot: Option<AiLiveContext>,
+    pub tool_calls: Vec<AiToolCall>,
+    pub deep_links: Vec<AiDeepLink>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAiSessionInput {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub scope_kind: Option<String>,
+    #[serde(default)]
+    pub scope_id: Option<String>,
+    #[serde(default)]
+    pub engine_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub permission: Option<AiPermissionPolicy>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAiSessionPatch {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub scope_kind: Option<String>,
+    #[serde(default)]
+    pub scope_id: Option<Option<String>>,
+    #[serde(default)]
+    pub engine_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<Option<String>>,
+    #[serde(default)]
+    pub permission: Option<AiPermissionPolicy>,
+}
+
+pub fn now_iso8601_utc() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn validate_scope_kind(kind: &str) -> Result<&str> {
+    match kind {
+        "global" | "document" | "study" => Ok(kind),
+        other => Err(anyhow!("unsupported ai session scope kind: {other}")),
+    }
+}
+
+fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiSession> {
+    let permission_raw: String = row.get(7)?;
+    let permission: AiPermissionPolicy =
+        serde_json::from_str(&permission_raw).unwrap_or_else(|_| AiPermissionPolicy::full());
+    Ok(AiSession {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        scope_kind: row.get(2)?,
+        scope_id: row.get(3)?,
+        engine_id: row.get(4)?,
+        model: row.get(5)?,
+        native_session_id: row.get(6)?,
+        permission,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+    })
+}
+
+fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiMessage> {
+    let tool_calls_raw: String = row.get(5)?;
+    let deep_links_raw: String = row.get(6)?;
+    let context_raw: Option<String> = row.get(7)?;
+    let tool_calls = serde_json::from_str(&tool_calls_raw).unwrap_or_default();
+    let deep_links = serde_json::from_str(&deep_links_raw).unwrap_or_default();
+    let context_snapshot = context_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<AiLiveContext>(s).ok());
+    Ok(AiMessage {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        role: row.get(2)?,
+        content: row.get(3)?,
+        reasoning: row.get(4)?,
+        tool_calls,
+        deep_links,
+        context_snapshot,
+        status: row.get(8)?,
+        error: row.get(9)?,
+        created_at: row.get(10)?,
+    })
+}
+
+impl AexusDatabase {
+    pub fn list_ai_sessions(
+        &self,
+        scope_kind: Option<&str>,
+        scope_id: Option<&str>,
+    ) -> Result<Vec<AiSession>> {
+        if let Some(kind) = scope_kind {
+            validate_scope_kind(kind)?;
+        }
+        self.with_conn(|conn| {
+            let mut sql = String::from(
+                "SELECT id, title, scope_kind, scope_id, engine_id, model, native_session_id, permission_json, created_at, updated_at
+                 FROM ai_sessions WHERE 1=1",
+            );
+            let mut args: Vec<&dyn rusqlite::ToSql> = Vec::new();
+            if let Some(kind) = &scope_kind {
+                sql.push_str(" AND scope_kind = ?");
+                args.push(kind);
+            }
+            if let Some(sid) = &scope_id {
+                sql.push_str(" AND scope_id = ?");
+                args.push(sid);
+            }
+            sql.push_str(" ORDER BY updated_at DESC, rowid DESC");
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(args.as_slice(), row_to_session)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn get_ai_session(&self, id: &str) -> Result<Option<AiSession>> {
+        self.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT id, title, scope_kind, scope_id, engine_id, model, native_session_id, permission_json, created_at, updated_at
+                     FROM ai_sessions WHERE id = ?1",
+                    [id],
+                    row_to_session,
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn create_ai_session(
+        &self,
+        input: CreateAiSessionInput,
+        fallback_engine_id: &str,
+    ) -> Result<AiSession> {
+        let scope_kind = validate_scope_kind(input.scope_kind.as_deref().unwrap_or("global"))?
+            .to_owned();
+        let scope_id = if scope_kind == "global" {
+            None
+        } else {
+            input
+                .scope_id
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        };
+        let title = input
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("新对话")
+            .to_owned();
+        let engine_id = input
+            .engine_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_engine_id)
+            .to_owned();
+        let model = input
+            .model
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let permission = input.permission.unwrap_or_else(AiPermissionPolicy::full);
+        permission
+            .validate()
+            .map_err(|msg| anyhow!("invalid permission policy: {msg}"))?;
+        let now = now_iso8601_utc();
+        let session = AiSession {
+            id: uuid::Uuid::new_v4().to_string(),
+            title,
+            scope_kind,
+            scope_id,
+            engine_id,
+            model,
+            native_session_id: None,
+            permission,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let perm_json = serde_json::to_string(&session.permission)?;
+        self.with_transaction(|conn| {
+            conn.execute(
+                "INSERT INTO ai_sessions (id, title, scope_kind, scope_id, engine_id, model, native_session_id, permission_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    session.id,
+                    session.title,
+                    session.scope_kind,
+                    session.scope_id,
+                    session.engine_id,
+                    session.model,
+                    session.native_session_id,
+                    perm_json,
+                    session.created_at,
+                    session.updated_at,
+                ],
+            )?;
+            Ok(session)
+        })
+    }
+
+    pub fn update_ai_session(&self, id: &str, patch: UpdateAiSessionPatch) -> Result<AiSession> {
+        self.with_transaction(|conn| {
+            let mut session = conn
+                .query_row(
+                    "SELECT id, title, scope_kind, scope_id, engine_id, model, native_session_id, permission_json, created_at, updated_at
+                     FROM ai_sessions WHERE id = ?1",
+                    [id],
+                    row_to_session,
+                )
+                .optional()?
+                .ok_or_else(|| anyhow!("AI 会话不存在: {id}"))?;
+
+            if let Some(title) = patch.title {
+                let trimmed = title.trim();
+                ensure!(!trimmed.is_empty(), "会话标题不能为空");
+                session.title = trimmed.to_owned();
+            }
+            if let Some(scope_kind) = patch.scope_kind {
+                session.scope_kind = validate_scope_kind(&scope_kind)?.to_owned();
+                if session.scope_kind == "global" {
+                    session.scope_id = None;
+                }
+            }
+            if let Some(scope_id) = patch.scope_id {
+                session.scope_id = if session.scope_kind == "global" {
+                    None
+                } else {
+                    scope_id
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                };
+            }
+            if let Some(engine_id) = patch.engine_id {
+                let trimmed = engine_id.trim();
+                ensure!(!trimmed.is_empty(), "引擎 ID 不能为空");
+                if session.engine_id != trimmed {
+                    session.engine_id = trimmed.to_owned();
+                    session.native_session_id = None;
+                }
+            }
+            if let Some(model) = patch.model {
+                session.model = model
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+            }
+            if let Some(permission) = patch.permission {
+                permission
+                    .validate()
+                    .map_err(|msg| anyhow!("invalid permission policy: {msg}"))?;
+                session.permission = permission;
+            }
+            session.updated_at = now_iso8601_utc();
+            let perm_json = serde_json::to_string(&session.permission)?;
+            conn.execute(
+                "UPDATE ai_sessions
+                 SET title = ?2, scope_kind = ?3, scope_id = ?4, engine_id = ?5, model = ?6,
+                     native_session_id = ?7, permission_json = ?8, updated_at = ?9
+                 WHERE id = ?1",
+                params![
+                    session.id,
+                    session.title,
+                    session.scope_kind,
+                    session.scope_id,
+                    session.engine_id,
+                    session.model,
+                    session.native_session_id,
+                    perm_json,
+                    session.updated_at,
+                ],
+            )?;
+            Ok(session)
+        })
+    }
+
+    pub fn set_ai_session_native_id(
+        &self,
+        session_id: &str,
+        native_session_id: Option<&str>,
+    ) -> Result<()> {
+        let now = now_iso8601_utc();
+        self.with_transaction(|conn| {
+            conn.execute(
+                "UPDATE ai_sessions SET native_session_id = ?2, updated_at = ?3 WHERE id = ?1",
+                params![session_id, native_session_id, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_ai_session(&self, id: &str) -> Result<bool> {
+        self.with_transaction(|conn| {
+            let deleted = conn.execute("DELETE FROM ai_sessions WHERE id = ?1", [id])?;
+            Ok(deleted > 0)
+        })
+    }
+
+    pub fn list_ai_messages(&self, session_id: &str) -> Result<Vec<AiMessage>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, session_id, role, content, reasoning, tool_calls_json, deep_links_json, context_json, status, error_text, created_at
+                 FROM ai_messages WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
+            )?;
+            let rows = stmt.query_map([session_id], row_to_message)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn insert_ai_message(&self, msg: &AiMessage) -> Result<()> {
+        let tool_calls_json = serde_json::to_string(&msg.tool_calls)?;
+        let deep_links_json = serde_json::to_string(&msg.deep_links)?;
+        let context_json = msg
+            .context_snapshot
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let updated_at = now_iso8601_utc();
+        self.with_transaction(|conn| {
+            conn.execute(
+                "INSERT INTO ai_messages (id, session_id, role, content, reasoning, tool_calls_json, deep_links_json, context_json, status, error_text, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    msg.id,
+                    msg.session_id,
+                    msg.role,
+                    msg.content,
+                    msg.reasoning,
+                    tool_calls_json,
+                    deep_links_json,
+                    context_json,
+                    msg.status,
+                    msg.error,
+                    msg.created_at,
+                    updated_at,
+                ],
+            )?;
+            conn.execute(
+                "UPDATE ai_sessions SET updated_at = ?2 WHERE id = ?1",
+                params![msg.session_id, updated_at],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_ai_message(&self, msg: &AiMessage) -> Result<()> {
+        let tool_calls_json = serde_json::to_string(&msg.tool_calls)?;
+        let deep_links_json = serde_json::to_string(&msg.deep_links)?;
+        let context_json = msg
+            .context_snapshot
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let updated_at = now_iso8601_utc();
+        self.with_transaction(|conn| {
+            conn.execute(
+                "UPDATE ai_messages
+                 SET content = ?2, reasoning = ?3, tool_calls_json = ?4, deep_links_json = ?5,
+                     context_json = ?6, status = ?7, error_text = ?8, updated_at = ?9
+                 WHERE id = ?1",
+                params![
+                    msg.id,
+                    msg.content,
+                    msg.reasoning,
+                    tool_calls_json,
+                    deep_links_json,
+                    context_json,
+                    msg.status,
+                    msg.error,
+                    updated_at,
+                ],
+            )?;
+            conn.execute(
+                "UPDATE ai_sessions SET updated_at = ?2 WHERE id = ?1",
+                params![msg.session_id, updated_at],
+            )?;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai_policy::{AiCapabilities, AiPageScope, AiPageScopeMode, AiPermissionPreset};
+
+    #[test]
+    fn ai_sessions_and_messages_crud_with_cascade_and_engine_switch() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let session = db.create_ai_session(
+            CreateAiSessionInput {
+                title: Some("Paper Reading".into()),
+                scope_kind: Some("document".into()),
+                scope_id: Some("doc-123".into()),
+                engine_id: Some("claude".into()),
+                model: Some("sonnet".into()),
+                permission: None,
+            },
+            "codex",
+        )?;
+        assert_eq!(session.title, "Paper Reading");
+        assert_eq!(session.engine_id, "claude");
+        assert!(session.permission.is_full());
+
+        db.set_ai_session_native_id(&session.id, Some("native-claude-abc"))?;
+        let loaded = db.get_ai_session(&session.id)?.unwrap();
+        assert_eq!(loaded.native_session_id.as_deref(), Some("native-claude-abc"));
+
+        let scoped_policy = AiPermissionPolicy {
+            preset: AiPermissionPreset::Scoped,
+            page_scope: AiPageScope {
+                mode: AiPageScopeMode::AllowOnly,
+                ranges: "1-10".into(),
+                document_id: Some("doc-123".into()),
+            },
+            capabilities: AiCapabilities::read_only(),
+        };
+        let updated = db.update_ai_session(
+            &session.id,
+            UpdateAiSessionPatch {
+                engine_id: Some("codex".into()),
+                permission: Some(scoped_policy.clone()),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(updated.engine_id, "codex");
+        assert!(
+            updated.native_session_id.is_none(),
+            "switching engines must atomically clear native_session_id"
+        );
+        assert_eq!(updated.permission, scoped_policy);
+
+        let user_msg = AiMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            session_id: session.id.clone(),
+            role: "user".into(),
+            content: "Summarize pages 1-10".into(),
+            reasoning: None,
+            status: "completed".into(),
+            error: None,
+            context_snapshot: Some(AiLiveContext {
+                workspace: "document".into(),
+                document_id: Some("doc-123".into()),
+                page_index: Some(0),
+                ..Default::default()
+            }),
+            tool_calls: vec![],
+            deep_links: vec![],
+            created_at: now_iso8601_utc(),
+        };
+        db.insert_ai_message(&user_msg)?;
+
+        let mut assistant_msg = AiMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            session_id: session.id.clone(),
+            role: "assistant".into(),
+            content: String::new(),
+            reasoning: Some("Thinking...".into()),
+            status: "streaming".into(),
+            error: None,
+            context_snapshot: None,
+            tool_calls: vec![AiToolCall {
+                id: "t1".into(),
+                name: "doc page-text".into(),
+                summary: "读取第 1–10 页".into(),
+                command: Some("aexus-reader doc page-text doc-123 0-9 --json".into()),
+                output: Some("ok".into()),
+                status: "success".into(),
+            }],
+            deep_links: vec![AiDeepLink {
+                kind: "document".into(),
+                label: "跳至 P.1".into(),
+                document_id: Some("doc-123".into()),
+                page_index: Some(0),
+                study_set_id: None,
+                node_id: None,
+            }],
+            created_at: now_iso8601_utc(),
+        };
+        db.insert_ai_message(&assistant_msg)?;
+        assistant_msg.content = "Done summary.".into();
+        assistant_msg.status = "completed".into();
+        db.update_ai_message(&assistant_msg)?;
+
+        let msgs = db.list_ai_messages(&session.id)?;
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1].content, "Done summary.");
+        assert_eq!(msgs[1].tool_calls.len(), 1);
+        assert_eq!(msgs[1].deep_links.len(), 1);
+
+        let scoped_list = db.list_ai_sessions(Some("document"), Some("doc-123"))?;
+        assert_eq!(scoped_list.len(), 1);
+
+        assert!(db.delete_ai_session(&session.id)?);
+        assert!(db.get_ai_session(&session.id)?.is_none());
+        assert!(db.list_ai_messages(&session.id)?.is_empty());
+        Ok(())
+    }
+}

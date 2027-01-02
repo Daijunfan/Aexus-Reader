@@ -105,8 +105,13 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, id: &str, target: Option<&st
         "document not found: {}",
         id.trim()
     );
-    let items = snapshot.items();
+    let items = super::ai_guard::filter_toc_items(&doc.id, snapshot.items().to_vec());
     if let Some(target) = target {
+        if super::ai_guard::is_page_restricted() {
+            for item in snapshot.items() {
+                super::ai_guard::check_page(&doc.id, item.page_index)?;
+            }
+        }
         import_outline(db, &snapshot, target)?;
     }
     fn flatten<'a>(items: &'a [TocItem], flat: &mut Vec<&'a TocItem>) {
@@ -116,7 +121,7 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, id: &str, target: Option<&st
         }
     }
     let mut rows = Vec::new();
-    flatten(items, &mut rows);
+    flatten(&items, &mut rows);
     if out.quiet {
         return out.emit(
             &rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),

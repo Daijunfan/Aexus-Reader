@@ -22,6 +22,8 @@ enum Rule {
     Choice(&'static [&'static str]),
     UrlTemplate,
     OcrLanguages,
+    Text(usize),
+    JsonArray,
 }
 macro_rules! catalog {
     ($(($key:literal,$storage:literal,$category:literal,$default:expr,$description:literal,$rule:expr)),+ $(,)?) => {
@@ -99,6 +101,11 @@ catalog! {
     ("reader.ocr-merge-lines", "reader.ocr_merge_lines", "reader", "true", "Smart-merge wrapped OCR lines and hyphens", Rule::Bool),
     ("study.title-links", "study.title_links", "study", "true", "Enable automatic title links and concept backlinks in study cards", Rule::Bool),
     ("study.auto-excerpt-as-title", "study.auto_excerpt_as_title", "study", "false", "Automatically set new excerpts as mind map card titles", Rule::Bool),
+    ("ai.sidebar-open", "ai.sidebar_open", "ai", "false", "AI agent sidebar visibility", Rule::Bool),
+    ("ai.sidebar-width", "ai.sidebar_width", "ai", "380", "AI agent sidebar width in pixels (300-720)", Rule::Integer(300, 720)),
+    ("ai.default-engine", "ai.default_engine", "ai", "auto", "Default external AI CLI engine id", Rule::Text(128)),
+    ("ai.default-model", "ai.default_model", "ai", "", "Default AI model override", Rule::Text(256)),
+    ("ai.custom-engines", "ai.custom_engines", "ai", "[]", "Custom external AI CLI engine profiles (JSON array)", Rule::JsonArray),
 }
 
 impl ExcerptInsertionMode {
@@ -229,6 +236,19 @@ impl PreferenceCatalog {
                 } else {
                     Ok(tags.join("+"))
                 }
+            }
+            Rule::Text(max_len) => {
+                ensure!(
+                    value.len() <= max_len && !value.chars().any(char::is_control),
+                    "{key} exceeds {max_len} bytes or contains control characters"
+                );
+                Ok(value.to_owned())
+            }
+            Rule::JsonArray => {
+                let parsed: serde_json::Value = serde_json::from_str(value)
+                    .with_context(|| format!("{key} expects a JSON array"))?;
+                ensure!(parsed.is_array(), "{key} expects a JSON array");
+                Ok(serde_json::to_string(&parsed)?)
             }
         }
     }
