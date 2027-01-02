@@ -33,32 +33,51 @@ type Draft = { kind: "insert"; title: string } | { kind: "rename"; id: string; t
 type Menu = { kind: "toc"; anchor: DOMRect } | { kind: "row"; anchor: DOMRect; row: ReaderTocRow; base: Base };
 
 function SelectionCircle({ selected }: { selected: boolean }) {
-  // ReaderIcons.swift selectionCircleOn / Off, at the native 17pt row size.
   return <svg width="17" height="17" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
-    {selected ? <><circle cx="50" cy="50" r="44" fill="white" stroke="currentColor" strokeWidth={.35 * 100 / 17}/>
-      <circle cx="50" cy="50" r="39" fill="#458ff4"/><path d="M20.5 52L25 47.5L40.5 63L75 28.5L79.5 33L40.5 72Z" fill="white"/></>
+    {selected ? <><circle cx="50" cy="50" r="41" fill="var(--accent)"/>
+      <path d="M24 52L28.5 47.5L42 61L73 30L77.5 34.5L42 70Z" fill="var(--primary-btn-fg, #ffffff)"/></>
       : <circle cx="50" cy="50" r="39" fill="none" stroke="currentColor" strokeWidth="8.5"/>}
   </svg>;
 }
 
-function rowKey(row: ReaderTocRow) {
-  return JSON.stringify([row.item.id, row.parentID, row.siblingIndex]);
+function renderHighlightedTitle(title: string, needle: string): ReactNode {
+  if (!needle) return title;
+  const lower = title.toLocaleLowerCase();
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  let matchAt = lower.indexOf(needle, cursor);
+  let key = 0;
+  while (matchAt >= 0) {
+    if (matchAt > cursor) parts.push(title.slice(cursor, matchAt));
+    parts.push(<mark key={key++}>{title.slice(matchAt, matchAt + needle.length)}</mark>);
+    cursor = matchAt + needle.length;
+    matchAt = lower.indexOf(needle, cursor);
+  }
+  if (cursor < title.length) parts.push(title.slice(cursor));
+  return parts.length ? parts : title;
+}
+
+function rowKey(row: ReaderTocRow, hasCards = false) {
+  return JSON.stringify([row.item.id, row.parentID, row.siblingIndex, hasCards ? 1 : 0]);
 }
 
 function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing: boolean, hasTree: boolean, active?: string) {
   const list = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, width: 230, height: 640 });
-  const measured = useMemo(() => new Map<string, number>(), [view.width, editing, counts]);
-  const heights = useMemo(() => new TocHeightIndex(rows.map(row => measured.get(rowKey(row))
-    ?? estimateTocRowHeight(row, view.width, (counts.get(row.item.id) ?? 0) > 0, editing, hasTree))), [rows, measured, counts, view.width, editing, hasTree]);
+  const measured = useMemo(() => new Map<string, number>(), [view.width, editing]);
+  const heights = useMemo(() => new TocHeightIndex(rows.map(row => {
+    const hasCards = (counts.get(row.item.id) ?? 0) > 0;
+    return measured.get(rowKey(row, hasCards)) ?? estimateTocRowHeight(row, view.width, hasCards, editing, hasTree);
+  })), [rows, measured, counts, view.width, editing, hasTree]);
   const { indices, first } = useMemo(() => {
     const indices = new Map<string, number>(), first = new Map<string, number>();
     rows.forEach((row, i) => {
-      indices.set(rowKey(row), i);
+      const hasCards = (counts.get(row.item.id) ?? 0) > 0;
+      indices.set(rowKey(row, hasCards), i);
       if (!first.has(row.item.id)) first.set(row.item.id, i);
     });
     return { indices, first };
-  }, [rows]);
+  }, [rows, counts]);
   const range = heights.window(view.top, view.height);
   const suppressedUntil = useRef(0), programmatic = useRef<number | null>(null), focusIndex = useRef<number | null>(null);
   const pendingReveal = useRef<number | null>(null);
@@ -74,12 +93,12 @@ function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing
   }, []);
   const onScroll = () => {
     const top = list.current!.scrollTop;
-    if (top !== programmatic.current) suppress();
+    if (programmatic.current === null || Math.abs(top - programmatic.current) > 1) suppress();
     programmatic.current = null;
-    setView(old => old.top === top ? old : { ...old, top });
+    setView(old => Math.abs(old.top - top) < 0.5 ? old : { ...old, top });
   };
-  const tocRef = useRef({ heights, rows, indices, measured, width: view.width });
-  tocRef.current = { heights, rows, indices, measured, width: view.width };
+  const tocRef = useRef({ heights, rows, indices, measured, counts, width: view.width });
+  tocRef.current = { heights, rows, indices, measured, counts, width: view.width };
   const observer = useMemo(() => new ResizeObserver(entries => {
     const host = list.current;
     if (!host) return;
@@ -88,10 +107,11 @@ function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing
     let widthChanged = false;
     for (const entry of entries) {
       if (entry.target === host) {
-        const { width, height } = entry.contentRect;
+        const width = Math.round(entry.contentRect.width);
+        const height = host.clientHeight || Math.round(entry.contentRect.height);
         if (width && height) {
-          if (width !== state.width) widthChanged = true;
-          setView(old => old.width === width && old.height === height + 8 ? old : { ...old, width, height: height + 8 });
+          if (Math.abs(width - state.width) >= 1) widthChanged = true;
+          setView(old => old.width === width && old.height === height ? old : { ...old, width, height });
         }
       } else if (entry.target instanceof HTMLElement && entry.target.isConnected) {
         const i = state.indices.get(entry.target.dataset.rowKey ?? "");
@@ -102,14 +122,17 @@ function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing
     }
     if (widthChanged || changes.size === 0) return;
     const { delta, changed } = state.heights.measure(changes, state.heights.indexAtOffset(host.scrollTop));
-    for (const i of changes.keys()) state.measured.set(rowKey(state.rows[i]), state.heights.rowHeight(i));
+    for (const i of changes.keys()) {
+      const row = state.rows[i];
+      state.measured.set(rowKey(row, (state.counts.get(row.item.id) ?? 0) > 0), state.heights.rowHeight(i));
+    }
     let top = host.scrollTop + delta;
     const requested = pendingReveal.current;
     if (requested !== null && state.rows[requested] && changes.size > 0) {
       if (!changed) pendingReveal.current = null;
       top = shouldRevealActiveTocRow(state.heights, requested, top, host.clientHeight, false).targetScrollTop;
     }
-    if (top !== host.scrollTop) scrollTo(top);
+    if (Math.abs(top - host.scrollTop) >= 0.5) scrollTo(top);
     else if (changed) setView(old => ({ ...old }));
   }), [scrollTo]);
   useLayoutEffect(() => {
@@ -119,9 +142,9 @@ function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing
   }, [observer]);
   useLayoutEffect(() => {
     const host = list.current!;
-    if (host.scrollTop !== view.top && host.scrollTop !== programmatic.current) suppress();
+    if (Math.abs(host.scrollTop - view.top) > 1 && (programmatic.current === null || Math.abs(host.scrollTop - programmatic.current) > 1)) suppress();
     const top = Math.min(host.scrollTop, Math.max(0, heights.rowTop(rows.length) + 8 - host.clientHeight));
-    if (top !== view.top) scrollTo(top);
+    if (Math.abs(top - view.top) >= 0.5) scrollTo(top);
   }, [heights, rows, scrollTo]);
   const observeRow = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
@@ -130,9 +153,10 @@ function useTocWindow(rows: ReaderTocRow[], counts: Map<string, number>, editing
   }, [observer]);
   function reveal(i: number, suppressed: boolean) {
     pendingReveal.current = suppressed ? null : i;
-    const top = list.current!.scrollTop;
-    const next = shouldRevealActiveTocRow(heights, i, top, view.height, suppressed);
-    if (next.shouldScroll || top !== view.top) scrollTo(next.shouldScroll ? next.targetScrollTop : top);
+    const host = list.current!;
+    const top = host.scrollTop;
+    const next = shouldRevealActiveTocRow(heights, i, top, host.clientHeight || view.height, suppressed);
+    if (next.shouldScroll || Math.abs(top - view.top) >= 0.5) scrollTo(next.shouldScroll ? next.targetScrollTop : top);
   }
   const activeIndex = active ? first.get(active) : undefined;
   useLayoutEffect(() => {
@@ -182,7 +206,6 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
   const changed = ready && !!activeBase && activeBase.signature !== signature;
   const roots = useMemo(() => selected.size ? selectedReaderTocRoots(toc.items, selected) : [], [toc.items, selected]);
   const selectedMissing = selected.size > 0 && [...selected].some(id => !rowsByID.has(id));
-  const allSelected = rows.length > 0 && selected.size === rows.length && !selectedMissing;
   const parents = useMemo(() => rows.filter(row => row.item.children?.length).map(row => row.item.id), [rows]);
   const allCollapsed = useMemo(() => parents.length > 0 && parents.every(id => collapsed.has(id)), [parents, collapsed]);
   const needle = query.trim().toLocaleLowerCase();
@@ -196,6 +219,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
     });
   }, [rows, needle, collapsed]);
   const visibleIDs = useMemo(() => new Set(visible.map(row => row.item.id)), [visible]);
+  const allVisibleSelected = visible.length > 0 && visible.every(row => selected.has(row.item.id)) && !selectedMissing;
   const activeIndex = useMemo(() => toc.jumpToHeading ? [] : buildActiveTocIndex(toc.items, visibleIDs), [toc.items, visibleIDs, toc.jumpToHeading]);
   const pageHeadingID = !toc.jumpToHeading && toc.headingID && rowsByID.get(toc.headingID)?.item.pageIndex === page ? toc.headingID : undefined;
   const active = toc.jumpToHeading
@@ -219,7 +243,6 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
   }
   function collapseAll(value: boolean) {
     windowed.resumeReveal();
-    setQuery("");
     collapse(new Set(value ? parents : []));
   }
   const toggleLabel = allCollapsed ? t("展开全部章节", "Expand all chapters") : t("收起全部章节", "Collapse all chapters");
@@ -230,12 +253,17 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
   }
   function onTargetClick(item: TocItem, detail: number) {
     if (editing) return toggle(item.id);
-    const parent = item.children?.length && !needle;
+    const parent = Boolean(item.children?.length && !needle);
     if (parent && detail >= 2) {
       if (lastNavigated.current === item.id) toggleCollapse(item.id);
       return;
     }
-    if (parent && (toc.jumpToHeading ? toc.headingID === item.id : pageHeadingID ? pageHeadingID === item.id : active === item.id)) return toggleCollapse(item.id);
+    const onCurrentLocation = toc.jumpToHeading
+      ? toc.headingID === item.id
+      : pageHeadingID
+        ? pageHeadingID === item.id
+        : (active === item.id || item.pageIndex === page);
+    if (parent && onCurrentLocation) return toggleCollapse(item.id);
     lastNavigated.current = parent ? item.id : null;
     navigate(item);
   }
@@ -303,6 +331,20 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
   }
   function apply(kind: "indent" | "outdent" | "delete", ids: string[], expected: Base) {
     if (!writable || !ids.length) return;
+    if (kind === "delete") {
+      const targetRoots = selectedReaderTocRoots(expected.items, new Set(ids));
+      const countText = targetRoots.length > 1 ? `${targetRoots.length}` : `${ids.length}`;
+      void confirmAction({
+        title: t("删除目录项", "Delete TOC items"),
+        message: t(`确定要删除选中的 ${countText} 个目录项及其子目录吗？`, `Delete ${countText} selected chapter(s) and any sub-chapters?`),
+        kind: "warning",
+        okLabel: t("删除", "Delete"),
+        cancelLabel: t("取消", "Cancel"),
+      }).then(ok => {
+        if (ok && alive.current) void run(() => onApply({ kind, ids }, expected.items), clearSelection);
+      });
+      return;
+    }
     void run(() => onApply({ kind, ids }, expected.items), clearSelection);
   }
   function submit() {
@@ -365,7 +407,7 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
   return <div id={panelID} className="ar-toc-editor" data-has-tree={parents.length > 0} onPointerDownCapture={suppress} onWheelCapture={suppress} onTouchStartCapture={suppress} onKeyDownCapture={suppress} role="tabpanel" data-nav-tab="0" aria-labelledby={labelledBy} aria-label={labelledBy ? undefined : t("目录", "Contents")} data-toc-editing={editing} data-toc-menu-open={menu ? "" : undefined} data-standalone={standalone} aria-busy={pending}>
     <div className="ar-nav-search">
       <div className="ar-toc-search-line"><label><ReaderGlyph kind="search" size={12}/><input type="search" disabled={!ready} aria-label={t("搜索章节标题", "Search chapter titles")} placeholder={t("搜索章节标题", "Search chapter titles")} value={query} onChange={event => setQuery(event.target.value)}/></label>
-        <button type="button" className="ar-toc-toggle" data-control-id="reader.drawer.toc.toggleAll" disabled={!ready || !parents.length}
+        <button type="button" className="ar-toc-toggle" data-control-id="reader.drawer.toc.toggleAll" disabled={!ready || !parents.length || Boolean(needle)}
           aria-label={toggleLabel} title={toggleLabel} onClick={() => collapseAll(!allCollapsed)}>{allCollapsed ? <ChevronsUpDown size={14}/> : <ChevronsDownUp size={14}/>}</button>
         {doc.format === "pdf" && <button type="button" className="ar-toc-add" disabled={!writable} aria-expanded={draft !== null} aria-label={draft ? t("关闭目录编辑", "Close chapter editing") : t("在当前页新增目录项", "Add chapter at this page")} title={draft ? t("关闭目录编辑", "Close chapter editing") : t("在当前页 (P." + (page + 1) + ") 新增目录项", "Add chapter at page " + (page + 1))} onClick={() => {
           void confirmDiscardDraft().then(ok => {
@@ -397,35 +439,38 @@ export function ReaderTocEditor({ doc, toc, page, excerpts, scopeKey, collapseSc
         const index = windowed.start + offset;
         const { item, depth } = row;
         const count = excerptCounts.get(item.id) ?? 0;
-        const key = rowKey(row);
+        const key = rowKey(row, count > 0);
         return <div key={key} ref={windowed.observeRow} data-row-key={key} data-has-cards={count > 0 || undefined}
-          onKeyDown={event => arrow(event, row, index)} className="ar-toc-row" data-active={active === item.id} style={{ paddingLeft: tocIndent(depth, windowed.width, editing) }} onContextMenu={event => {
+          onKeyDown={event => arrow(event, row, index)} className="ar-toc-row" data-active={active === item.id} style={{ paddingLeft: needle ? 6 : tocIndent(depth, windowed.width, editing) }} onContextMenu={event => {
           event.preventDefault(); event.currentTarget.querySelector<HTMLButtonElement>(".ar-toc-target")?.focus({ preventScroll: true }); openRowMenu(row, new DOMRect(event.clientX, event.clientY, 0, 0));
         }}>
           {editing && <button type="button" className="ar-toc-select" disabled={!writable || changed} aria-label={t("选择 " + item.title + " 及子目录", "Select " + item.title + " and descendants")} aria-pressed={selected.has(item.id)} data-control-id={"reader.drawer.toc.select." + item.id} onClick={() => toggle(item.id)}><SelectionCircle selected={selected.has(item.id)}/></button>}
-          {item.children?.length && !query.trim() ? <button className="ar-toc-disclosure" type="button" aria-label={(collapsed.has(item.id) ? t("展开 ", "Expand ") : t("收起 ", "Collapse ")) + item.title} aria-expanded={!collapsed.has(item.id)} onClick={e => { e.stopPropagation(); toggleCollapse(item.id); }}>{collapsed.has(item.id) ? <ChevronRight size={13}/> : <ChevronDown size={13}/>}</button> : <span className="ar-toc-disclosure"/>}
+          {item.children?.length && !needle ? <button className="ar-toc-disclosure" type="button" aria-label={(collapsed.has(item.id) ? t("展开 ", "Expand ") : t("收起 ", "Collapse ")) + item.title} aria-expanded={!collapsed.has(item.id)} onClick={e => { e.stopPropagation(); toggleCollapse(item.id); }}>{collapsed.has(item.id) ? <ChevronRight size={13}/> : <ChevronDown size={13}/>}</button> : <span className="ar-toc-disclosure"/>}
           <button className="ar-toc-target" type="button" disabled={editing && (!writable || changed)} aria-current={active === item.id ? "location" : undefined} aria-pressed={editing ? selected.has(item.id) : undefined} aria-label={item.title + "，" + t("第 ", "page ") + tocPageNumber(toc, item) + (doc.format === "epub" ? t(" 章", "") : t(" 页", ""))} title={item.title} data-toc-index={index} data-control-id={"reader.drawer.toc.item." + item.id} onClick={event => onTargetClick(item, event.detail)} onKeyDown={event => {
             if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") { event.preventDefault(); event.stopPropagation(); openRowMenu(row, event.currentTarget.getBoundingClientRect()); }
-          }}><span>{item.title}{count > 0 && <em>{count}{t(" 张卡片", " cards")}</em>}</span><small>{tocPageNumber(toc, item)}</small></button>
+          }}><span><b className="ar-toc-title-text">{renderHighlightedTitle(item.title, needle)}</b>{count > 0 && <em>{count}{t(" 张卡片", " cards")}</em>}</span><small>{tocPageNumber(toc, item)}</small></button>
         </div>;
       })}
       {ready && <div className="ar-toc-spacer" style={{ height: windowed.bottom }}/> }
-      {ready && !visible.length && <div className="ar-nav-empty"><ReaderGlyph kind="contents" size={24}/><p>{query ? t("没有匹配的章节", "No matching chapters") : t("这份文档没有目录", "This document has no table of contents")}</p></div>}
+      {ready && !visible.length && <div className="ar-nav-empty"><ReaderGlyph kind="contents" size={24}/><p>{query ? t("没有匹配的章节", "No matching chapters") : t("这份文档没有目录", "This document has no table of contents")}</p>
+        {!query && doc.format === "pdf" && writable && <button type="button" className="ar-nav-action-btn" data-control-id="reader.drawer.toc.emptyAdd" onClick={() => { setEditing(false); clearSelection(); setDraft({ kind: "insert", title: "" }); }}>{t("新增目录项", "Add chapter")}</button>}
+      </div>}
     </div>
     <footer className="ar-nav-footer">
-      {doc.format === "pdf" && <><button type="button" data-control-id="reader.drawer.toc.edit" disabled={!writable} onClick={toggleEditing}>{editing ? t("完成", "Done") : t("编辑", "Edit")}</button>{foldControls ?? <button type="button" disabled={blocked} onClick={showFolds}>{t("折叠", "Folds")}</button>}</>}
-      <span title={ready && visible.length < rows.length ? t(`显示 ${visible.length} / 共 ${rows.length} 节`, `Showing ${visible.length} of ${rows.length} chapters`) : undefined}>{ready ? (visible.length < rows.length ? `${visible.length}/${rows.length}${t(" 节", "")}` : <>{standalone ? t("共 ", "") : ""}{rows.length}{t(" 节", " chapters")}</>) : toc.status === "error" ? "—" : "…"}</span>
+      {doc.format === "pdf" && <><button type="button" data-control-id="reader.drawer.toc.edit" disabled={!writable || rows.length === 0} onClick={toggleEditing}>{editing ? t("完成", "Done") : t("编辑", "Edit")}</button>{foldControls ?? <button type="button" disabled={blocked} onClick={showFolds}>{t("折叠", "Folds")}</button>}</>}
+      <span title={ready && visible.length < rows.length ? t(`显示 ${visible.length} / 共 ${rows.length} 节`, `Showing ${visible.length} of ${rows.length} chapters`) : undefined}>{ready ? (needle ? t(`匹配 ${visible.length}/${rows.length}`, `${visible.length}/${rows.length} match`) : visible.length < rows.length ? `${visible.length}/${rows.length}${t(" 节", "")}` : <>{standalone ? t("共 ", "") : ""}{rows.length}{t(" 节", " chapters")}</>) : toc.status === "error" ? "—" : "…"}</span>
       <button ref={menuButton} type="button" className="ar-toc-menu-trigger" data-control-id="reader.drawer.toc.actions" aria-label={t("目录操作", "Contents actions")} aria-haspopup="menu" aria-expanded={menu?.kind === "toc"} disabled={!ready || blocked} onClick={event => setMenu(menu?.kind === "toc" ? null : { kind: "toc", anchor: event.currentTarget.getBoundingClientRect() })}>{t("目录", "Contents")}<ChevronDown size={9.5}/></button>
       {((!standalone && onImportAll) || onOpenTocDialog) && <button type="button" className="ar-toc-import" data-control-id="reader.drawer.toc.import"
         title={t("目录一键生成脑图", "Generate mind map from contents")} aria-label={t("目录一键生成脑图", "Generate mind map from contents")}
-        disabled={!ready || blocked} onClick={() => {
+        disabled={!ready || blocked || rows.length === 0} onClick={() => {
           if (onOpenTocDialog) { onOpenTocDialog(); return; }
           if (onImportAll) void run(() => onImportAll(base.items));
         }}><ReaderGlyph kind="mindMapTree" size={11}/>{t("入脑图", "To map")}</button>}
     </footer>
     {editing && <div className="ar-toc-batch" role="group" aria-label={t("目录批量编辑", "Batch chapter editing")}>
-      <button type="button" disabled={!writable || changed} data-control-id="reader.drawer.toc.selectAll" onClick={() => { const next = allSelected ? new Set<string>() : new Set(rows.map(row => row.item.id)); setSelected(next); setSelectionBase(next.size ? base : null); }}>{allSelected ? t("取消全选", "Deselect all") : t("全选", "Select all")}</button>
+      <button type="button" disabled={!writable || changed || !visible.length} data-control-id="reader.drawer.toc.selectAll" onClick={() => { const next = allVisibleSelected ? new Set<string>() : new Set(visible.map(row => row.item.id)); setSelected(next); setSelectionBase(next.size ? base : null); }}>{allVisibleSelected ? t("取消全选", "Deselect all") : t("全选", "Select all")}</button>
       <span>{t("已选 ", "Selected ")}{selected.size}</span>
+      <button type="button" disabled={!canBatch || selected.size !== 1} aria-label={t("重命名所选目录项", "Rename selected chapter")} data-control-id="reader.drawer.toc.rename" onClick={() => { const id = [...selected][0]; const row = id ? rowsByID.get(id) : undefined; if (row) rename(row, selectionBase ?? base); }}>{t("重命名", "Rename")}</button>
       <button type="button" disabled={!canBatch || roots.some(row => row.siblingIndex === 0)} aria-label={t("增加所选目录缩进", "Indent selected chapters")} data-control-id="reader.drawer.toc.indent" onClick={() => apply("indent", [...selected], selectionBase ?? base)}>{t("缩进", "Indent")}</button>
       <button type="button" disabled={!canBatch || roots.some(row => row.depth === 0)} aria-label={t("减少所选目录缩进", "Outdent selected chapters")} data-control-id="reader.drawer.toc.outdent" onClick={() => apply("outdent", [...selected], selectionBase ?? base)}>{t("反缩进", "Outdent")}</button>
       <button type="button" className="ar-toc-delete" disabled={!canBatch} aria-label={t("删除所选目录及子目录", "Delete selected chapters and descendants")} data-control-id="reader.drawer.toc.delete" onClick={() => apply("delete", [...selected], selectionBase ?? base)}><ReaderGlyph kind="trash" size={13}/></button>

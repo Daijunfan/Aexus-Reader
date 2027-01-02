@@ -327,10 +327,10 @@ function resolveLanguages(available, requested) {
     if (requested.length) {
         for (const tag of requested) {
             const match = lookup(tag);
-            if (!match) throw Error('Apple Vision does not support ' + tag + '. Available: ' + available.join(', '));
-            if (!chosen.includes(match)) chosen.push(match);
+            if (match && !chosen.includes(match)) chosen.push(match);
         }
-    } else {
+    }
+    if (chosen.length === 0) {
         for (const fallback of ['zh-Hans', 'zh-Hant', 'en-US']) {
             const match = lookup(fallback);
             if (match && !chosen.includes(match)) chosen.push(match);
@@ -351,15 +351,15 @@ function recognizeOne(req) {
     const available = getAvailableLanguages(request);
     const requested = Array.isArray(req.languages) ? req.languages : [];
     const hasAuto = request.respondsToSelector($.NSSelectorFromString('setAutomaticallyDetectsLanguage:'));
-    if (requested.length === 0) {
-        if (hasAuto) request.automaticallyDetectsLanguage = true;
-        const chosen = resolveLanguages(available, []);
-        if (chosen.length) request.recognitionLanguages = $(chosen);
-    } else {
-        if (hasAuto) request.automaticallyDetectsLanguage = false;
-        const chosen = resolveLanguages(available, requested);
-        if (chosen.length) request.recognitionLanguages = $(chosen);
+    const chosen = resolveLanguages(available, requested);
+    const matchedRequested = requested.some(tag => {
+        const key = tag.toLowerCase();
+        return chosen.some(c => c.toLowerCase() === key || c.toLowerCase().startsWith(key.split('-')[0]));
+    });
+    if (hasAuto) {
+        request.automaticallyDetectsLanguage = requested.length === 0 || !matchedRequested;
     }
+    if (chosen.length) request.recognitionLanguages = $(chosen);
     const error = Ref();
     if (!handler.performRequestsError($([request]), error)) {
         throw Error(error[0] ? ObjC.unwrap(error[0].localizedDescription) : 'Vision failed to recognize this image');
@@ -490,11 +490,7 @@ while ($null -ne ($rawLine = [Console]::In.ReadLine())) {
         $requested = @($req.languages | Where-Object { $_ -and -not [string]::IsNullOrWhiteSpace($_) })
         $engines = @()
         $seen = @{}
-        if ($requested.Count -eq 0) {
-            $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-            if ($null -eq $engine) { throw 'No OCR language is installed. Install a language with optical character recognition in Windows Settings.' }
-            $engines += @($engine)
-        } else {
+        if ($requested.Count -gt 0) {
             foreach ($tag in $requested) {
                 $exact = @($available | Where-Object { $_.LanguageTag -eq $tag })
                 if ($exact.Count -eq 0) {
@@ -503,14 +499,20 @@ while ($null -ne ($rawLine = [Console]::In.ReadLine())) {
                     $exact = @($available | Where-Object { ($_.LanguageTag -split '-')[0] -eq $base -and
                         (($tag -notmatch '-') -or ($base -eq 'zh' -and $_.Script -eq $lang.Script)) })
                 }
-                if ($exact.Count -eq 0) { throw ("Windows OCR language {0} is unavailable. Installed: {1}" -f $tag,(($available|ForEach-Object LanguageTag) -join ', ')) }
+                if ($exact.Count -eq 0) { continue }
                 $selected = $exact[0]
                 if (!$seen.ContainsKey($selected.LanguageTag)) {
                     $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($selected)
-                    if ($null -eq $engine) { throw "Windows could not initialize OCR language $tag" }
-                    $engines += @($engine); $seen[$selected.LanguageTag] = $true
+                    if ($null -ne $engine) {
+                        $engines += @($engine); $seen[$selected.LanguageTag] = $true
+                    }
                 }
             }
+        }
+        if ($engines.Count -eq 0) {
+            $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+            if ($null -eq $engine) { throw 'No OCR language is installed. Install a language with optical character recognition in Windows Settings.' }
+            $engines += @($engine)
         }
         $file = AwaitResult ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
         $stream = AwaitResult ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])

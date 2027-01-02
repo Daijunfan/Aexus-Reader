@@ -193,7 +193,8 @@ export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layer
     <button type="button" data-pen-action={button} title={label} aria-label={label} aria-pressed={selected} disabled={disabled} onClick={act}>{item}</button>;
   const swatch = (index: number, selected: boolean, size = 14.5) => {
     const value = HIGHLIGHT_PALETTE[index] ?? HIGHLIGHT_PALETTE[0];
-    return <span className="ar-pen-swatch" style={{ width: size, height: size, background: value.base, borderColor: selected ? "#FF80FF" : value.cardHeader + "40", borderWidth: selected ? size * .1 : .5 }}/>;
+    const isLight = value.base.toUpperCase() === "#FFFFFF" || value.base.toUpperCase() === "#FFF";
+    return <span className="ar-pen-swatch" style={{ width: size, height: size, background: value.base, borderColor: selected ? "var(--accent)" : isLight ? "color-mix(in srgb, var(--primary-text) 32%, transparent)" : value.cardHeader + "55", borderWidth: selected ? Math.max(1.5, size * .12) : isLight ? 1 : .75 }}/>;
   };
   const separator = <span className="ar-pen-separator" aria-hidden="true"/>;
   function rule(icon: ReactNode, title: string, enabled: boolean, action: () => void) {
@@ -255,21 +256,19 @@ export function ReaderPenBox({ tool, tools, color, onTool, onColor, close, layer
         </>}
         {isSide && separator}
         {onColor && icon(text("brush"), <>{swatch(color, false, 16)}{!isSide && <ChevronDown size={8}/>}</>, () => openPanel("brush"), panel === "brush", "brush")}
-        {!isSide && <>
-          {separator}
-          {icon(t("撤销批注", "Undo annotation"), <svg width="16.5" height="16.5" viewBox="0 0 100 100" fill="none" stroke="currentColor" strokeWidth={1.58 * 100 / 16.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M22 42H58A18 18 0 0 1 58 78H34 M38 25L20 42L38 59"/></svg>, undo, undefined, "undo", !canUndo)}
-        </>}
+        {separator}
+        {icon(t("撤销批注", "Undo annotation"), <svg width="16.5" height="16.5" viewBox="0 0 100 100" fill="none" stroke="currentColor" strokeWidth={1.58 * 100 / 16.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M22 42H58A18 18 0 0 1 58 78H34 M38 25L20 42L38 59"/></svg>, undo, undefined, "undo", !canUndo)}
         {icon(text("overview"), <Ellipsis size={18}/>, () => openPanel("overview"), panel === "overview", "overview")}
         {!isSide && !compact && icon(t("收起笔盒", "Collapse pen box"), <ReaderGlyph kind="immersive" size={15.5}/>, miniBox, undefined, "collapse")}
         {icon(t("关闭笔盒", "Close pen box"), <ReaderGlyph kind="close" size={14}/>, close, undefined, "close")}
       </>}
     </div>
     {panel && !mini && <div className="ar-pen-panel" data-pen-panel={panel} data-side={isSide}>
-      <header><button type="button" title={t("返回","Back")} onClick={()=>setPanel(panel==="overview"?null:"overview")}><ChevronLeft size={13}/></button><strong>{panel==="rules" ? (studyRules?t("摘录联动与阅读辅助","Excerpt and reading options"):t("高亮与阅读辅助","Highlight and reading options")) : text(panel)}</strong>
+      <header>{panel !== "overview" && <button type="button" title={t("返回","Back")} onClick={()=>setPanel("overview")}><ChevronLeft size={13}/></button>}<strong>{panel==="rules" ? (studyRules?t("摘录联动与阅读辅助","Excerpt and reading options"):t("高亮与阅读辅助","Highlight and reading options")) : text(panel)}</strong>
         <button type="button" title={t("收起","Dismiss")} onClick={()=>setPanel(null)}><ChevronDown size={13}/></button></header>
       {panel==="overview"&&<>{(["brush","tools","rules","dock"] as const).map(p=><button type="button" key={p} disabled={p==="brush"&&!onColor} data-pen-link={p} onClick={()=>setPanel(p)}>{text(p)}<ChevronRight size={12}/></button>)}{layers}<button type="button" onClick={miniBox}>{t("收起为迷你笔盒","Collapse to a mini pen box")}</button></>}
       {panel==="brush"&&<><strong>{t("标注颜色","Annotation color")}</strong><div className="ar-swatches">{HIGHLIGHT_PALETTE.map(sw=><button key={sw.index} type="button" title={t(sw.name,"Color "+(sw.index+1))}
-        aria-pressed={sw.index===color} style={{background:sw.base}} onClick={()=>onColor?.(sw.index)}/>)}</div>
+        aria-pressed={sw.index===color} data-light-swatch={sw.base.toUpperCase()==="#FFFFFF"||undefined} style={{background:sw.base}} onClick={()=>onColor?.(sw.index)}/>)}</div>
         <strong>{t("填充样式","Fill style")}</strong><div className="ar-fill-styles">{(["borderAndFill","fillOnly","borderOnly"] as const).map((k,i)=><button type="button" key={k} aria-pressed={(settings["excerpt.fill-style"]??"borderAndFill")===k} onClick={()=>change("excerpt.fill-style",k)}>{t(["边框与填充","仅填充","仅边框"][i],["Border and fill","Fill","Border"][i])}</button>)}</div>
         <label className="ar-pen-slider-row"><span>{t("钢笔线宽","Pen width")}</span><PenRange setting="reader.pen-width" fallback={2.6} min={1} max={12} step={.5} formatValue={v=>`${Number(v.toFixed(1))} px`}/></label>
         <label className="ar-pen-slider-row"><span>{t("荧光笔宽","Highlighter width")}</span><PenRange setting="reader.highlighter-width" fallback={14} min={8} max={28} step={1} formatValue={v=>`${Math.round(v)} px`}/></label>

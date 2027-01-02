@@ -27,7 +27,6 @@ export function PdfScrollbars({port,documentId}:{port:{current:HTMLDivElement|nu
     }
     function mirror(){
       if(!classic)return;
-      syncTracks();
       if(!barX.hidden && barX.scrollLeft!==main.scrollLeft){barX.scrollLeft=main.scrollLeft;writtenX=barX.scrollLeft;}
       if(!barY.hidden && barY.scrollTop!==main.scrollTop){barY.scrollTop=main.scrollTop;writtenY=barY.scrollTop;}
     }

@@ -1,4 +1,4 @@
-use super::{target_width, PdfPngTile, PdfTextSpan};
+use super::{target_width, PdfPageLink, PdfPngTile, PdfTextSpan};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,6 +21,10 @@ pub(crate) struct SourceStamp {
 }
 
 impl SourceStamp {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub(crate) fn read(path: &Path) -> Option<Self> {
         let path = path.canonicalize().ok()?;
         #[cfg(windows)]
@@ -125,13 +129,21 @@ struct SpanEntry {
     spans: Arc<Vec<PdfTextSpan>>,
 }
 
+struct LinkEntry {
+    source: SourceStamp,
+    page_index: i32,
+    links: Arc<Vec<PdfPageLink>>,
+}
+
 type SpanCache = VecDeque<SpanEntry>;
+type LinkCache = VecDeque<LinkEntry>;
 
 #[derive(Default)]
 struct RenderCache {
     entries: VecDeque<Entry>,
     bytes: usize,
     spans: SpanCache,
+    links: LinkCache,
     last_access: Option<Instant>,
 }
 
@@ -160,16 +172,20 @@ impl RenderCache {
     }
 
     fn accept_source(&mut self, source: &SourceStamp) -> bool {
-        let mut stamps = self.entries.iter().map(|e| &e.source)
-            .chain(self.spans.iter().map(|e| &e.source));
-        let Some(old) = stamps.find(|old| old.path == source.path) else { return true };
+        let mut stamps = self
+            .entries
+            .iter()
+            .map(|e| &e.source)
+            .chain(self.spans.iter().map(|e| &e.source))
+            .chain(self.links.iter().map(|e| &e.source));
+        let Some(old) = stamps.find(|old| old.path == source.path) else {
+            return true;
+        };
         if old == source {
             return true;
         }
-        if old.modified > source.modified {
-            return false;
-        }
         self.spans.retain(|e| e.source.path != source.path);
+        self.links.retain(|e| e.source.path != source.path);
         self.entries.retain(|e| e.source.path != source.path);
         self.bytes = self.entries.iter().map(Entry::bytes).sum();
         true
@@ -193,6 +209,27 @@ impl RenderCache {
             self.spans.pop_front();
         }
         self.spans.push_back(entry);
+        self.last_access.replace(Instant::now()).is_none()
+    }
+
+    fn get_links(&mut self, source: &SourceStamp, page_index: i32) -> Option<Arc<Vec<PdfPageLink>>> {
+        let index = self.links.iter().rposition(|e| e.page_index == page_index && e.source == *source)?;
+        let entry = self.links.remove(index)?;
+        let links = Arc::clone(&entry.links);
+        self.links.push_back(entry);
+        self.last_access = Some(Instant::now());
+        Some(links)
+    }
+
+    fn insert_links(&mut self, entry: LinkEntry) -> bool {
+        if !self.accept_source(&entry.source) {
+            return false;
+        }
+        self.links.retain(|e| e.page_index != entry.page_index || e.source != entry.source);
+        if self.links.len() == MAX_ENTRIES {
+            self.links.pop_front();
+        }
+        self.links.push_back(entry);
         self.last_access.replace(Instant::now()).is_none()
     }
 
@@ -229,7 +266,8 @@ impl RenderCache {
         if idle >= TRIM {
             while self.bytes > WARM_BYTES { self.evict(); }
             self.spans.drain(..self.spans.len().saturating_sub(WARM_SPANS));
-            if self.entries.is_empty() && self.spans.is_empty() {
+            self.links.drain(..self.links.len().saturating_sub(WARM_SPANS));
+            if self.entries.is_empty() && self.spans.is_empty() && self.links.is_empty() {
                 self.last_access = None;
                 return None;
             }
@@ -241,9 +279,39 @@ impl RenderCache {
 
 fn cache() -> MutexGuard<'static, RenderCache> {
     static CACHE: Mutex<RenderCache> = Mutex::new(RenderCache {
-        entries: VecDeque::new(), bytes: 0, spans: SpanCache::new(), last_access: None,
+        entries: VecDeque::new(),
+        bytes: 0,
+        spans: SpanCache::new(),
+        links: LinkCache::new(),
+        last_access: None,
     });
     CACHE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn get_cached_spans(source: &SourceStamp, page_index: i32) -> Option<Arc<Vec<PdfTextSpan>>> {
+    cache().get_spans(source, page_index)
+}
+
+pub(super) fn insert_cached_spans(source: SourceStamp, page_index: i32, spans: Vec<PdfTextSpan>) {
+    let wake = cache().insert_spans(SpanEntry {
+        source,
+        page_index,
+        spans: Arc::new(spans),
+    });
+    if wake {
+        super::worker::wake_idle();
+    }
+}
+
+pub(super) fn insert_cached_links(source: SourceStamp, page_index: i32, links: Vec<PdfPageLink>) {
+    let wake = cache().insert_links(LinkEntry {
+        source,
+        page_index,
+        links: Arc::new(links),
+    });
+    if wake {
+        super::worker::wake_idle();
+    }
 }
 
 pub(super) fn get(source: &SourceStamp, page_index: i32, scale: f32, style: Style, foreground: bool) -> Option<Arc<PdfPngTile>> {
@@ -357,6 +425,117 @@ pub(super) fn page_spans(
             spans: Arc::clone(&shared),
         };
         let wake = cache().insert_spans(entry);
+        if wake {
+            super::worker::wake_idle();
+        }
+        Ok(shared)
+    })();
+    match outcome {
+        Ok(shared) => {
+            flight_guard.publish(Ok(Arc::clone(&shared)));
+            Ok((*shared).clone())
+        }
+        Err(err) => {
+            flight_guard.publish(Err(err.to_string()));
+            Err(err)
+        }
+    }
+}
+
+pub(super) fn page_links(
+    path: &Path,
+    page_index: i32,
+    extract: impl FnOnce() -> anyhow::Result<Vec<PdfPageLink>>,
+) -> anyhow::Result<Vec<PdfPageLink>> {
+    let Some(source) = SourceStamp::read(path) else {
+        return extract();
+    };
+    if let Some(links) = cache().get_links(&source, page_index) {
+        return Ok((*links).clone());
+    }
+    struct InFlightLinks {
+        state: Mutex<Option<Result<Arc<Vec<PdfPageLink>>, String>>>,
+        ready: std::sync::Condvar,
+    }
+    type InFlightLinkMap = std::collections::HashMap<(SourceStamp, i32), Arc<InFlightLinks>>;
+    static INFLIGHT: std::sync::OnceLock<Mutex<InFlightLinkMap>> = std::sync::OnceLock::new();
+    let inflight = INFLIGHT.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let key = (source.clone(), page_index);
+    let (slot, leader) = {
+        let mut map = inflight.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = map.get(&key) {
+            (Arc::clone(existing), false)
+        } else {
+            let created = Arc::new(InFlightLinks {
+                state: Mutex::new(None),
+                ready: std::sync::Condvar::new(),
+            });
+            map.insert(key.clone(), Arc::clone(&created));
+            (created, true)
+        }
+    };
+    if !leader {
+        let mut guard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.is_none() {
+            guard = slot.ready.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        return match guard.as_ref().unwrap() {
+            Ok(links) => Ok((**links).clone()),
+            Err(message) => Err(anyhow::anyhow!("{message}")),
+        };
+    }
+    struct Guard<'a> {
+        inflight: &'a Mutex<InFlightLinkMap>,
+        key: (SourceStamp, i32),
+        slot: Arc<InFlightLinks>,
+        published: bool,
+    }
+    impl Guard<'_> {
+        fn publish(&mut self, result: Result<Arc<Vec<PdfPageLink>>, String>) {
+            self.published = true;
+            *self.slot.state.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            self.slot.ready.notify_all();
+        }
+    }
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            {
+                let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+                if map.get(&self.key).is_some_and(|cur| Arc::ptr_eq(cur, &self.slot)) {
+                    map.remove(&self.key);
+                }
+            }
+            if !self.published {
+                let mut state = self.slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                if state.is_none() {
+                    *state = Some(Err("PDF link extraction aborted".into()));
+                }
+                self.slot.ready.notify_all();
+            }
+        }
+    }
+    let mut flight_guard = Guard {
+        inflight,
+        key,
+        slot: Arc::clone(&slot),
+        published: false,
+    };
+    if let Some(links) = cache().get_links(&source, page_index) {
+        flight_guard.publish(Ok(Arc::clone(&links)));
+        return Ok((*links).clone());
+    }
+    let outcome = (|| -> anyhow::Result<Arc<Vec<PdfPageLink>>> {
+        let links = extract()?;
+        anyhow::ensure!(
+            SourceStamp::read(path).as_ref() == Some(&source),
+            "PDF source changed during link extraction"
+        );
+        let shared = Arc::new(links);
+        let wake = cache().insert_links(LinkEntry {
+            source: source.clone(),
+            page_index,
+            links: Arc::clone(&shared),
+        });
         if wake {
             super::worker::wake_idle();
         }

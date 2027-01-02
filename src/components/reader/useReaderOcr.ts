@@ -23,6 +23,22 @@ const SETTING_LANGUAGES = "reader.ocr-languages";
 const SETTING_MODE = "reader.ocr-mode";
 const SETTING_MERGE_LINES = "reader.ocr-merge-lines";
 
+interface ExtendedBatchBreakdown {
+  skippedCached?: number;
+  skippedEmbedded?: number;
+  emptyPages?: number;
+}
+
+function readBatchBreakdown(summary: unknown): ExtendedBatchBreakdown {
+  if (!summary || typeof summary !== "object") return {};
+  const obj = summary as Record<string, unknown>;
+  return {
+    skippedCached: typeof obj.skippedCached === "number" ? obj.skippedCached : undefined,
+    skippedEmbedded: typeof obj.skippedEmbedded === "number" ? obj.skippedEmbedded : undefined,
+    emptyPages: typeof obj.emptyPages === "number" ? obj.emptyPages : undefined,
+  };
+}
+
 function isEmptyOcrReason(reason: unknown): boolean {
   const raw = reason instanceof Error ? reason.message : String(reason ?? "");
   return /ocr returned no text|no readable text|no text (?:was )?found|empty ocr/i.test(raw);
@@ -95,9 +111,12 @@ export function useReaderOcr(
     setMetadataRequested(false);
     batchActive.current = false;
     return () => {
-      job.current?.abort();
-      job.current = null;
-      batchActive.current = false;
+      if (job.current || batchActive.current) {
+        job.current?.abort();
+        job.current = null;
+        batchActive.current = false;
+        void Promise.resolve().then(() => api.cancelDocumentOcr(doc.id)).catch(() => undefined);
+      }
     };
   }, [db, doc.id, doc.filePath, doc.fileSize, doc.pageCount, available]);
 
@@ -111,7 +130,7 @@ export function useReaderOcr(
   }, [available, metadataRequested]);
 
   useEffect(() => {
-    if (!available || !metadataRequested || doc.format !== "pdf") { if (!available || doc.format !== "pdf") setStatus(null); return; }
+    if (!available || !metadataRequested) { if (!available) setStatus(null); return; }
     let alive = true;
     void Promise.resolve().then(() => api.getDocumentOcrStatus(doc.id))
       .then((next) => { if (alive && next) setStatus(next); })
@@ -156,15 +175,14 @@ export function useReaderOcr(
   const cancel = useCallback(() => {
     const active = job.current;
     if (batchActive.current || batch?.status === "running") {
+      setProgress(t("正在停止…", "Stopping…"));
       void Promise.resolve().then(() => api.cancelDocumentOcr(doc.id)).catch(() => undefined);
     } else if (active) {
       active.abort();
-      job.current = null;
-      setBusy(false);
-      setProgress("");
+      setProgress(t("正在停止…", "Stopping…"));
       void Promise.resolve().then(() => api.cancelDocumentOcr(doc.id)).catch(() => undefined);
     }
-  }, [batch?.status, doc.id]);
+  }, [batch?.status, doc.id, t]);
 
   const start = useCallback(
     async (all: boolean, opts?: { forceReocr?: boolean }) => {
@@ -211,13 +229,15 @@ export function useReaderOcr(
           : summary.status === "failed"
             ? t("离线 OCR 失败", "Offline OCR failed")
             : t("离线 OCR 完成", "Offline OCR finished");
-        const detail = summary.skipped > 0 && summary.status !== "failed"
-          ? t(
-              `本次识别 ${summary.indexed} 页，已缓存跳过 ${summary.skipped} 页（共 ${summary.totalPages} 页）`,
-              `Recognized ${summary.indexed}, skipped ${summary.skipped} cached (${summary.totalPages} total)`,
-            )
-          : `${t("已索引 ", "Indexed ")}${summary.indexed}/${summary.totalPages}` +
-            (summary.skipped > 0 ? ` · ${t("已跳过 ", "Skipped ")}${summary.skipped}` : "");
+        const breakdown = readBatchBreakdown(summary);
+        const skippedCached = breakdown.skippedCached ?? summary.skipped;
+        const skippedEmbedded = breakdown.skippedEmbedded ?? 0;
+        const emptyPages = breakdown.emptyPages ?? 0;
+        const parts = [t(`本次识别 ${summary.indexed} 页`, `Recognized ${summary.indexed}`)];
+        if (skippedCached > 0) parts.push(t(`已缓存跳过 ${skippedCached} 页`, `${skippedCached} cached skipped`));
+        if (skippedEmbedded > 0) parts.push(t(`已有文字跳过 ${skippedEmbedded} 页`, `${skippedEmbedded} embedded text skipped`));
+        if (emptyPages > 0) parts.push(t(`空白无字 ${emptyPages} 页`, `${emptyPages} blank`));
+        const detail = `${parts.join("，")}（${t(`共 ${summary.totalPages} 页`, `${summary.totalPages} total`)}）`;
         toast(
           `${label} · ${detail}` +
             (summary.failed > 0 ? ` · ${t("失败 ", "Failed ")}${summary.failed}` : "") +
@@ -241,7 +261,7 @@ export function useReaderOcr(
   );
 
   return {
-    available, progress, busy, batch, status, languages, selectedLanguage, mode, mergeLines,
+    available, progress, busy, batch, status, totalPages: status?.totalPages ?? doc.pageCount, languages, selectedLanguage, mode, mergeLines,
     scannedBannerVisible: false, dismissScannedBanner, setLanguagePreset, setMode, setMergeLines,
     start, cancel, refreshStatus, ensureLoaded,
   };

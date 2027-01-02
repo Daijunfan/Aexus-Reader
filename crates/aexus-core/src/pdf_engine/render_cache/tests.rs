@@ -221,3 +221,42 @@ fn page_spans_coalesces_concurrent_inflight_extractions() -> Result<()> {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     Ok(())
 }
+
+#[test]
+fn older_mtime_restored_file_evicts_stale_cache_and_caches_links() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let newer = SourceStamp::read(file.path()).context("missing stamp")?;
+    let mut older = newer.clone();
+    older.modified = newer
+        .modified
+        .checked_sub(Duration::from_secs(60))
+        .unwrap_or(newer.modified);
+    older.length = newer.length.wrapping_add(1);
+    let mut cache = RenderCache::default();
+    let tile = entry(&newer, 0, false);
+    let style = tile.style;
+    cache.insert(tile);
+    cache.insert_links(LinkEntry {
+        source: newer.clone(),
+        page_index: 0,
+        links: Arc::new(vec![PdfPageLink {
+            x: 0.1,
+            y: 0.1,
+            width: 0.2,
+            height: 0.05,
+            uri: Some("https://example.com".into()),
+            target_page: None,
+        }]),
+    });
+    cache.insert(entry(&older, 0, false));
+    assert!(cache.get(&newer, 0, 1.0, style, true).is_none());
+    assert!(cache.get_links(&newer, 0).is_none());
+    assert!(cache.get(&older, 0, 1.0, style, true).is_some());
+    cache.insert_links(LinkEntry {
+        source: older.clone(),
+        page_index: 0,
+        links: Arc::new(Vec::new()),
+    });
+    assert!(cache.get_links(&older, 0).is_some());
+    Ok(())
+}

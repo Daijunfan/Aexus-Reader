@@ -4,8 +4,12 @@
 .ar-reader[data-reader-format="epub"] .ar-reader-scroll.ar-pdf-overlay-host{scrollbar-width:none}
 .ar-reader[data-reader-format="epub"] .ar-reader-scroll.ar-pdf-overlay-host::-webkit-scrollbar{display:none;width:0;height:0}
 .ar-reader[data-reader-format="epub"] .ar-page-stack:not(.ar-epub-spread){background:var(--reader-paper-bg);box-shadow:var(--shadow-paper);border-inline:.5px solid var(--divider)}
-.ar-reader[data-reader-format="epub"] .ar-mode-single::before{content:"";display:block;position:sticky;top:0;height:var(--epub-single-top-mask,0px);margin-bottom:calc(-1 * var(--epub-single-top-mask,0px));background:var(--reader-paper-bg);pointer-events:none;z-index:2}
-.ar-reader[data-reader-format="epub"] .ar-mode-single::after{content:"";display:block;position:sticky;bottom:0;height:var(--epub-single-bottom-mask,14px);margin-top:calc(-1 * var(--epub-single-bottom-mask,14px));background:var(--reader-paper-bg);pointer-events:none;z-index:2}
+.ar-reader[data-reader-format="epub"] .ar-mode-single::before,.ar-reader[data-reader-format="markdown"] .ar-mode-single::before{content:"";display:block;position:sticky;top:0;height:var(--epub-single-top-mask,0px);margin-bottom:calc(-1 * var(--epub-single-top-mask,0px));background:var(--reader-paper-bg);pointer-events:none;z-index:2}
+.ar-reader[data-reader-format="epub"] .ar-mode-single::after,.ar-reader[data-reader-format="markdown"] .ar-mode-single::after{content:"";display:block;position:sticky;bottom:0;height:var(--epub-single-bottom-mask,14px);margin-top:calc(-1 * var(--epub-single-bottom-mask,14px));background:var(--reader-paper-bg);pointer-events:none;z-index:2}
+.ar-reader[data-reader-format="markdown"] .ar-mode-single{display:flex;flex-direction:column}
+.ar-reader[data-reader-format="markdown"] .ar-mode-single>.ar-reader-sheet{flex:1 0 auto;display:flex;flex-direction:column;width:100%}
+.ar-reader[data-reader-format="markdown"] .ar-mode-single .ar-reader-page{flex:1 0 auto;display:flex;flex-direction:column}
+.ar-reader[data-reader-format="markdown"] .ar-mode-single .ar-reader-article{flex:1 0 auto}
 .ar-reader[data-reader-format="epub"] .ar-mode-continuous>.ar-reader-sheet + .ar-reader-sheet{margin-top:0}
 .ar-reader-article.ar-epub-article{max-width:none;width:100%;min-height:0;margin:0;padding:var(--ar-block-inset) var(--ar-inline-inset)}
 .ar-epub-article :is(h1,h2,h3,h4,h5,h6){font-family:"Times New Roman","Songti SC","Noto Serif CJK SC","STSong","SimSun",serif;text-align:center;position:relative;line-height:1.66;white-space:normal;margin:0;padding-bottom:calc(var(--ar-text-size)*.42);font-weight:400}
@@ -31,7 +35,7 @@
 .ar-epub-flow .ar-reader-article :is(table,figure,pre,.katex-display){break-inside:avoid;overflow:visible}
 .ar-epub-flow .ar-reader-article :is(pre,code){white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;max-width:100%}
 .ar-epub-flow .ar-reader-article pre{font-size:min(1em,calc(var(--epub-column-width) / 9.5))}
-.ar-epub-flow .ar-reader-article table{display:table;width:100%;table-layout:auto;zoom:var(--epub-table-fit,1)}
+.ar-epub-flow .ar-reader-article table{display:table;width:100%;max-width:100%;table-layout:auto;zoom:var(--epub-table-fit,1)}
 .ar-epub-flow[data-narrow-columns] .ar-reader-article table{font-size:.84em}
 .ar-epub-flow[data-narrow-columns] .ar-reader-article :is(td,th){padding:.2em .25em}
 .ar-epub-flow .ar-reader-article img{vertical-align:top}

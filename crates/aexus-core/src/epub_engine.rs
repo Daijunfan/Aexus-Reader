@@ -1,4 +1,5 @@
 use crate::models::TocItem;
+use crate::pdf_engine::SourceStamp;
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine as _;
 use quick_xml::{
@@ -6,7 +7,13 @@ use quick_xml::{
     Reader,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs::File, io::Read, path::Path};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs::File,
+    io::Read,
+    path::Path,
+    sync::{Arc, Mutex, OnceLock},
+};
 use zip::ZipArchive;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -658,8 +665,85 @@ fn allowed(tag: &str) -> bool {
     )
 }
 
+struct CachedEpubAsset {
+    source: SourceStamp,
+    asset_path: String,
+    mime: String,
+    data: Arc<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct EpubAssetCache {
+    entries: VecDeque<CachedEpubAsset>,
+    bytes: usize,
+}
+
+impl EpubAssetCache {
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+    const MAX_ENTRIES: usize = 48;
+
+    fn get(&mut self, source: &SourceStamp, asset_path: &str) -> Option<(String, Vec<u8>)> {
+        let idx = self
+            .entries
+            .iter()
+            .position(|entry| entry.source == *source && entry.asset_path == asset_path)?;
+        let entry = self.entries.remove(idx)?;
+        let out = (entry.mime.clone(), (*entry.data).clone());
+        self.entries.push_back(entry);
+        Some(out)
+    }
+
+    fn insert(&mut self, source: SourceStamp, asset_path: String, mime: String, data: Vec<u8>) {
+        if data.len() > Self::MAX_BYTES {
+            return;
+        }
+        if self
+            .entries
+            .iter()
+            .any(|e| e.source.path() == source.path() && e.source != source)
+        {
+            self.entries.retain(|e| e.source.path() != source.path());
+            self.bytes = self.entries.iter().map(|e| e.data.len()).sum();
+        }
+        self.entries
+            .retain(|e| !(e.source == source && e.asset_path == asset_path));
+        self.bytes = self.entries.iter().map(|e| e.data.len()).sum();
+        while self.bytes.saturating_add(data.len()) > Self::MAX_BYTES
+            || self.entries.len() >= Self::MAX_ENTRIES
+        {
+            if let Some(evicted) = self.entries.pop_front() {
+                self.bytes = self.bytes.saturating_sub(evicted.data.len());
+            } else {
+                break;
+            }
+        }
+        self.bytes += data.len();
+        self.entries.push_back(CachedEpubAsset {
+            source,
+            asset_path,
+            mime,
+            data: Arc::new(data),
+        });
+    }
+}
+
+fn epub_asset_cache() -> &'static Mutex<EpubAssetCache> {
+    static CACHE: OnceLock<Mutex<EpubAssetCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(EpubAssetCache::default()))
+}
+
 /// Reads a single image asset from an EPUB archive on demand for illustrated books.
 pub fn read_epub_asset(path: &Path, asset_path: &str) -> Result<(String, Vec<u8>)> {
+    let stamp = SourceStamp::read(path);
+    if let Some(source) = stamp.as_ref() {
+        if let Some(hit) = epub_asset_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(source, asset_path)
+        {
+            return Ok(hit);
+        }
+    }
     let file = File::open(path).with_context(|| format!("open EPUB {}", path.display()))?;
     let mut archive = ZipArchive::new(file).context("read EPUB archive")?;
     let data = read_part(&mut archive, asset_path)?;
@@ -681,7 +765,16 @@ pub fn read_epub_asset(path: &Path, asset_path: &str) -> Result<(String, Vec<u8>
             _ => anyhow::bail!("Unsupported EPUB image asset"),
         },
     };
-    Ok((mime.to_string(), data))
+    let mime_string = mime.to_string();
+    if let Some(source) = stamp {
+        if SourceStamp::read(path).as_ref() == Some(&source) {
+            epub_asset_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(source, asset_path.to_owned(), mime_string.clone(), data.clone());
+        }
+    }
+    Ok((mime_string, data))
 }
 
 /// Resources available only when rendering chapter HTML. Indexing reads XHTML text without opening inline media.
@@ -724,7 +817,10 @@ impl HtmlResources<'_> {
             }
         }
         if tag == "img" {
-            if let Some(src) = attr(e, b"src")? {
+            let src = attr(e, b"src")?
+                .or(attr(e, b"href")?)
+                .or(attr(e, b"xlink:href")?);
+            if let Some(src) = src {
                 if let Ok(target) = resolve(path, &src) {
                     if let Some(&mime) = self.media.get(target.as_str()) {
                         if matches!(
@@ -837,6 +933,12 @@ fn render_chapter(
                 {
                     if !empty {
                         skip += 1;
+                    }
+                    continue;
+                }
+                if tag == "image" {
+                    if let Some(resources) = &mut resources {
+                        resources.open_tag(&mut html, path, e, "img", true)?;
                     }
                     continue;
                 }

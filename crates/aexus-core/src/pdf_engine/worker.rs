@@ -1,14 +1,81 @@
-use super::{bind_pdfium, Pdfium};
+use super::{bind_pdfium, render_cache::SourceStamp, PdfDocument, Pdfium};
 use anyhow::{anyhow, Context, Result};
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub(super) type Foreground = Arc<AtomicBool>;
 pub(super) const CAPACITY: usize = 64;
 pub(super) const PREFETCH_LIMIT: usize = 48;
+const MAX_CACHED_DOCS: usize = 3;
+const DOC_IDLE_TTL: Duration = Duration::from_secs(30);
 
-type Work = Box<dyn FnOnce(Result<&Pdfium, &str>) + Send>;
+pub(super) struct PdfWorker<'a> {
+    pdfium: &'a Pdfium,
+    docs: VecDeque<(SourceStamp, PdfDocument<'a>)>,
+    last_doc_use: Option<Instant>,
+}
+
+impl<'a> PdfWorker<'a> {
+    fn new(pdfium: &'a Pdfium) -> Self {
+        Self {
+            pdfium,
+            docs: VecDeque::with_capacity(MAX_CACHED_DOCS),
+            last_doc_use: None,
+        }
+    }
+
+    pub(super) fn pdfium(&self) -> &'a Pdfium {
+        self.pdfium
+    }
+
+    pub(super) fn with_document<T>(
+        &mut self,
+        path: &Path,
+        known_stamp: Option<&SourceStamp>,
+        work: impl FnOnce(&PdfDocument<'a>) -> Result<T>,
+    ) -> Result<T> {
+        let stamp = known_stamp.cloned().or_else(|| SourceStamp::read(path));
+        let Some(stamp) = stamp else {
+            let doc = self
+                .pdfium
+                .load_pdf_from_file(path, None)
+                .map_err(|e| anyhow!("open PDF {}: {e}", path.display()))?;
+            return work(&doc);
+        };
+        if let Some(pos) = self.docs.iter().position(|(cached, _)| *cached == stamp) {
+            let entry = self.docs.remove(pos).expect("valid cached PDF index");
+            self.docs.push_back(entry);
+            self.last_doc_use = Some(Instant::now());
+            return work(&self.docs.back().expect("just pushed PDF").1);
+        }
+        self.docs.retain(|(cached, _)| cached.path() != stamp.path());
+        while self.docs.len() >= MAX_CACHED_DOCS {
+            self.docs.pop_front();
+        }
+        let doc = self
+            .pdfium
+            .load_pdf_from_file(path, None)
+            .map_err(|e| anyhow!("open PDF {}: {e}", path.display()))?;
+        self.docs.push_back((stamp, doc));
+        self.last_doc_use = Some(Instant::now());
+        work(&self.docs.back().expect("just cached PDF").1)
+    }
+
+    fn idle_wait(&mut self, now: Instant) -> Option<Duration> {
+        let last = self.last_doc_use?;
+        let idle = now.saturating_duration_since(last);
+        if idle >= DOC_IDLE_TTL {
+            self.docs.clear();
+            self.last_doc_use = None;
+            return None;
+        }
+        Some(DOC_IDLE_TTL.saturating_sub(idle))
+    }
+}
+
+type Work = Box<dyn FnOnce(Result<&mut PdfWorker<'_>, &str>) + Send>;
 struct Job { foreground: Foreground, work: Work }
 
 #[derive(Default)]
@@ -34,11 +101,21 @@ impl Queue {
     }
 
     fn next(&self) -> Job {
+        self.next_with_idle(|| None)
+    }
+
+    fn next_with_idle(&self, mut doc_idle: impl FnMut() -> Option<Duration>) -> Job {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         while state.jobs.is_empty() {
             // Cache hits bypass the queue. Recheck the last access time after
             // each wake, and stop scheduling wakeups once all entries are gone.
-            state = match super::render_cache::idle_wait() {
+            let cache_wait = super::render_cache::idle_wait();
+            let handle_wait = doc_idle();
+            let wait = match (cache_wait, handle_wait) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            state = match wait {
                 Some(delay) => self.changed.wait_timeout(state, delay).unwrap_or_else(|e| e.into_inner()).0,
                 None => self.changed.wait(state).unwrap_or_else(|e| e.into_inner()),
             };
@@ -73,9 +150,20 @@ struct Owner(Arc<Queue>);
 impl Owner {
     fn run(self) -> ! {
         let mut engine = Retry::new();
-        loop {
+        let (pdfium, first_job) = loop {
             let job = self.0.next();
-            (job.work)(engine.get(Instant::now(), bind_pdfium));
+            if let Err(err) = engine.get(Instant::now(), bind_pdfium) {
+                (job.work)(Err(err));
+                continue;
+            }
+            let bound = engine.value.take().expect("bound pdfium");
+            break (bound, job);
+        };
+        let mut worker = PdfWorker::new(&pdfium);
+        (first_job.work)(Ok(&mut worker));
+        loop {
+            let job = self.0.next_with_idle(|| worker.idle_wait(Instant::now()));
+            (job.work)(Ok(&mut worker));
         }
     }
 }
@@ -125,10 +213,23 @@ pub(super) fn with_pdfium<T: Send + 'static>(work: impl FnOnce(&Pdfium) -> Resul
 
 pub(super) fn with_priority<T: Send + 'static>(foreground: Foreground,
     work: impl FnOnce(&Pdfium) -> Result<T> + Send + 'static) -> Result<T> {
+    with_worker_priority(foreground, move |worker| work(worker.pdfium()))
+}
+
+pub(super) fn with_worker<T: Send + 'static>(
+    work: impl FnOnce(&mut PdfWorker<'_>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    with_worker_priority(Arc::new(AtomicBool::new(true)), work)
+}
+
+pub(super) fn with_worker_priority<T: Send + 'static>(
+    foreground: Foreground,
+    work: impl FnOnce(&mut PdfWorker<'_>) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let queue = queue()?;
     let (reply, result) = mpsc::sync_channel(1);
-    queue.push(Job { foreground, work: Box::new(move |engine| {
-        let _ = reply.send(engine.map_err(|e| anyhow!("{e}")).and_then(work));
+    queue.push(Job { foreground, work: Box::new(move |worker| {
+        let _ = reply.send(worker.map_err(|e| anyhow!("{e}")).and_then(work));
     }) })?;
     result.recv().context("PDF worker stopped")?
 }

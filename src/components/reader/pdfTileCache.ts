@@ -1,4 +1,5 @@
-import type { AexusDocument, PdfRenderedTile, ThemePreset } from "../../types/aexus";
+import type { AexusDocument, PdfRenderedTile, PdfTextSpan, ThemePreset } from "../../types/aexus";
+import type { PdfPageLink } from "./pdfLinks";
 
 type Geometry = { w: number; h: number; matrix?: readonly number[] };
 type Tile = { source: string; theme: ThemePreset; preserve: boolean; paint: string; tile: PdfRenderedTile };
@@ -9,6 +10,8 @@ export function pdfSourceKey(db: string, doc: AexusDocument, index: number, sour
 
 class Registry<T> {
   private readonly entries = new Map<string, T>();
+  private readonly limit: number;
+  constructor(limit = 4096) { this.limit = limit; }
   clear() { this.entries.clear(); }
   get(key: string) {
     const value = this.entries.get(key);
@@ -18,12 +21,14 @@ class Registry<T> {
   set(key: string, value: T) {
     this.entries.delete(key);
     this.entries.set(key, value);
-    if (this.entries.size > 4096) this.entries.delete(this.entries.keys().next().value!);
+    if (this.entries.size > this.limit) this.entries.delete(this.entries.keys().next().value!);
   }
 }
 
 export const pdfGeometryCache = new Registry<Geometry>();
 export const sheetAspectCache = new Registry<number>();
+export const pdfSpansCache = new Registry<PdfTextSpan[]>(192);
+export const pdfLinksCache = new Registry<PdfPageLink[]>(192);
 
 const MAX_ENTRIES = 36, MAX_BYTES = 64 * 1024 * 1024;
 const tiles = new Map<string, { value: Tile; bytes: number; release: () => void }>();
@@ -41,10 +46,18 @@ export function clearPdfCache() {
   for (const key of tiles.keys()) evict(key);
   pdfGeometryCache.clear();
   sheetAspectCache.clear();
+  pdfSpansCache.clear();
+  pdfLinksCache.clear();
+}
+
+export function decodedTileBytes(tile: PdfRenderedTile): number {
+  const rgba = tile.widthPx > 0 && tile.heightPx > 0 ? tile.widthPx * tile.heightPx * 4 : 0;
+  const encoded = tile.pngBlob?.size ?? tile.pngBase64.length;
+  return Math.max(rgba, encoded, 1);
 }
 
 export function cachePdfTile(value: Tile, lease: { release: () => void }) {
-  const size = value.tile.pngBlob?.size ?? value.tile.pngBase64.length;
+  const size = decodedTileBytes(value.tile);
   evict(value.paint);
   if (size > MAX_BYTES) { lease.release(); return; }
   tiles.set(value.paint, { value, bytes: size, release: lease.release });

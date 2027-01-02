@@ -63,6 +63,7 @@ export function articleHTML(source: string, markdown: boolean) {
       }
       if(tag==="a"&&!markdown){const chapter=from.getAttribute("data-aexus-chapter");if(chapter&&/^\d+$/.test(chapter)){out.dataset.readerChapter=chapter;const fragment=from.getAttribute("data-aexus-fragment");if(fragment)out.dataset.readerFragment=fragment;}}
       if(tag==="a"){
+        out.setAttribute("draggable","false");
         const href=from.getAttribute("href");
         const externalUrl=href?parseSafeDocumentExternalUrl(href):null;
         if(externalUrl){
@@ -108,7 +109,7 @@ function anchorID(fragment?:string){
   if(!fragment)return undefined;
   try{return decodeURIComponent(fragment);}catch{return fragment;}
 }
-export function ReaderArticle({source,markdown,documentId,plainText=false,smartCrop=false,zoom=1,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,linksInteractive=true,chapters,index,onNavigate,onError}:{source:string;markdown:boolean;documentId?:string;plainText?:boolean;smartCrop?:boolean;zoom?:number;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;linksInteractive?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void;onError?:(error:unknown)=>void}){
+export function ReaderArticle({source,markdown,documentId,plainText=false,smartCrop=false,mode,layoutSig,zoom=1,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,linksInteractive=true,chapters,index,onNavigate,onError}:{source:string;markdown:boolean;documentId?:string;plainText?:boolean;smartCrop?:boolean;mode?:string;layoutSig?:string;zoom?:number;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;linksInteractive?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void;onError?:(error:unknown)=>void}){
   const article=useRef<HTMLElement>(null);
   const html=useMemo(()=>plainText?"":articleHTML(source,markdown),[source,markdown,plainText]);
   const markup=useMemo(()=>({__html:html}),[html]);
@@ -201,10 +202,10 @@ export function ReaderArticle({source,markdown,documentId,plainText=false,smartC
   useLayoutEffect(()=>{
     if(markdown)return;
     let alive=true;
-    const align=()=>{if(alive&&article.current)alignEpubBaselines(article.current,fontSize,lineHeight,family);};
+    const align=()=>{if(alive&&article.current&&!article.current.closest('[data-reader-wheel-zoom="preview"]'))alignEpubBaselines(article.current,fontSize,lineHeight,family);};
     align();void document.fonts.ready.then(align);return()=>{alive=false;};
   },[html,markdown,fontSize,lineHeight,family]);
-  useEpubSinglePageGuard(article,!markdown&&!plainText);
+  useEpubSinglePageGuard(article,!plainText&&mode==="single",layoutSig??[mode,zoom,fontSize,lineHeight,family,margin].join("|"));
   useLayoutEffect(()=>{
     const el=article.current;
     if(!el||!el.querySelector("img"))return;
@@ -241,6 +242,10 @@ export function ReaderArticle({source,markdown,documentId,plainText=false,smartC
       const name=anchor.toLowerCase();
       const match=Array.from(headings).find(h=>h.id==="reader-anchor-"+name||(h.textContent??"").trim().toLowerCase()===name);
       if(match){onNavigate(index,match.id.slice("reader-anchor-".length));return;}
+    }
+    if(markdown && path){
+      useAexusStore.getState().showToast(`无法打开相对链接：${href}`);
+      return;
     }
     if(next>=0)onNavigate(next,anchor);
   }} dangerouslySetInnerHTML={markup}/>;

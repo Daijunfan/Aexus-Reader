@@ -6,20 +6,21 @@ import { ActionMenu, type ActionItem } from "../common/ActionMenu";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { ReaderThumbnailImage } from "./ReaderThumbnailImage";
 import { useText } from "../../store/i18n";
-import { useAexusFields } from "../../store/useAexusStore";
+import { useAexusStore } from "../../store/useAexusStore";
 import { api } from "../../api/tauri";
 import { HIGHLIGHT_PALETTE, type AexusDocument, type Excerpt, type PageAnnotation, type PdfExtendedNote, type ReaderInkLayerState } from "../../types/aexus";
 import "./ReaderPageFinderPanels.css";
 
-type Props={doc:AexusDocument;page:number;tab:number;excerpts:Excerpt[];ink:PageAnnotation[];inkLayers?:ReaderInkLayerState|null;notes:PdfExtendedNote[];panelID?:string;labelledBy?:string;
+type Props={doc:AexusDocument;page:number;spreadPages?:readonly number[];tab:number;excerpts:Excerpt[];ink:PageAnnotation[];inkLayers?:ReaderInkLayerState|null;notes:PdfExtendedNote[];panelID?:string;labelledBy?:string;
   go:(page:number)=>void;toggleBookmark:(page?:number)=>void;locateInk:(annotation:PageAnnotation)=>void;
   editNote:(note:PdfExtendedNote)=>void;reorganize:(page:number)=>void;layers:ReactNode;onDirtyChange?:(dirty:boolean)=>void;onDirtyBookmarkPage?:(page:number|null)=>void};
 const titles:Record<PageAnnotation["kind"],[string,string]>={inkPen:["手写笔","Pen"],highlighterStroke:["荧光笔","Highlighter"],textbox:["文本框","Text box"],rect:["矩形","Rectangle"],ellipse:["椭圆","Ellipse"],arrow:["箭头","Arrow"],line:["直线","Line"]};
 function timestamp(value:number){const date=new Date(value),pad=(n:number)=>String(n).padStart(2,"0");return pad(date.getMonth()+1)+"-"+pad(date.getDate())+" "+pad(date.getHours())+":"+pad(date.getMinutes());}
 
-export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,notes,go,toggleBookmark,locateInk,editNote,reorganize,layers,panelID,labelledBy,onDirtyChange,onDirtyBookmarkPage}:Props){
-  const t=useText(),store=useAexusFields("showToast","settings");
-  const recalling = store.settings["excerpt.recall-mask"] === "true";
+export function ReaderPageFinderPanels({doc,page,spreadPages,tab,excerpts,ink,inkLayers,notes,go,toggleBookmark,locateInk,editNote,reorganize,layers,panelID,labelledBy,onDirtyChange,onDirtyBookmarkPage}:Props){
+  const t=useText();
+  const showToast=useAexusStore(s=>s.showToast);
+  const recalling=useAexusStore(s=>s.settings["excerpt.recall-mask"]==="true");
   const [savedNote,setSavedNote]=useState("");
   const [onlyAnnotated,setOnlyAnnotated]=useState(false),[editing,setEditing]=useState<number|null>(null),[draft,setDraft]=useState(""),[saving,setSaving]=useState(false),[showLayers,setShowLayers]=useState(false);
   const noteRequestRef=useRef(0),draftRevisionRef=useRef(0),aliveRef=useRef(true);
@@ -105,7 +106,7 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
           if(!aliveRef.current||noteRequestRef.current!==reqId)return;
           draftRevisionRef.current++;
           setSavedNote(value??"");setDraft(value??"");setEditing(p);
-        }).catch(error=>{if(aliveRef.current&&noteRequestRef.current===reqId)store.showToast(String(error));});
+        }).catch(error=>{if(aliveRef.current&&noteRequestRef.current===reqId)showToast(String(error));});
       });
     }}]:[]),
     {title:bookmarks.includes(p)?(tab===1?t("移除书签","Remove bookmark"):t("取消书签","Remove bookmark")):t("添加书签","Add bookmark"),destructive:tab===1,disabled:saving&&editing===p,run:()=>toggleBookmark(p)},
@@ -125,21 +126,36 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
       setSavedNote(submittedDraft);
       if(draftRevisionRef.current===submittedRev)setEditing(null);
     }catch(error){
-      if(aliveRef.current&&saveSeqRef.current===reqId&&docIdRef.current===targetDoc)store.showToast(String(error));
+      if(aliveRef.current&&saveSeqRef.current===reqId&&docIdRef.current===targetDoc)showToast(String(error));
     }finally{
       if(aliveRef.current&&saveSeqRef.current===reqId&&docIdRef.current===targetDoc)setSaving(false);
     }
   }
   return <div id={panelID} className="ar-finder-panel" role="tabpanel" aria-labelledby={labelledBy} aria-label={labelledBy?undefined:tab===1?t("书签","Bookmarks"):tab===3?t("标注","Annotations"):t("缩略图","Thumbnails")} data-nav-tab={tab} data-finder-tab={tab}>
-    {tab===1&&<header className="ar-bookmark-header"><span>{t("当前第 ","Current ")}{page+1} {unit}</span><button type="button" disabled={saving&&editing===page} data-bookmarked={bookmarks.includes(page)} onClick={()=>toggleBookmark(page)}><ReaderGlyph kind="bookmark" size={14}/>{bookmarks.includes(page)?t("取消书签","Remove bookmark"):t("添加书签","Add bookmark")}</button></header>}
+    {tab===1&&<header className="ar-bookmark-header">
+      {spreadPages && spreadPages.length===2 ? <>
+        <span>{t("当前 ","Current ")}P.{spreadPages[0]+1}-{spreadPages[1]+1}</span>
+        <div className="ar-bookmark-spread-actions">
+          {spreadPages.map(sp=><button key={sp} type="button" disabled={saving&&editing===sp} data-bookmarked={bookmarks.includes(sp)}
+            title={(bookmarks.includes(sp)?t("取消书签 ","Remove bookmark "):t("添加书签 ","Add bookmark "))+"P."+(sp+1)}
+            onClick={()=>toggleBookmark(sp)}><ReaderGlyph kind="bookmark" size={12}/>P.{sp+1}</button>)}
+        </div>
+      </> : <>
+        <span>{t("当前第 ","Current ")}{page+1} {unit}</span>
+        <button type="button" disabled={saving&&editing===page} data-bookmarked={bookmarks.includes(page)} onClick={()=>toggleBookmark(page)}><ReaderGlyph kind="bookmark" size={14}/>{bookmarks.includes(page)?t("取消书签","Remove bookmark"):t("添加书签","Add bookmark")}</button>
+      </>}
+    </header>}
     {tab===5&&<header className="ar-thumbnail-header"><button type="button" aria-pressed={!onlyAnnotated} onClick={()=>setOnlyAnnotated(false)}>{t("全部","All")} ({count})</button><button type="button" aria-pressed={onlyAnnotated} onClick={()=>setOnlyAnnotated(true)}>{t("已批注","Annotated")} ({annotated.size})</button>{doc.format==="pdf"&&<button type="button" className="ar-finder-organize" aria-label={t("重组书页","Organize pages")} onClick={()=>reorganize(page)}><ReaderGlyph kind="copy" size={15}/></button>}</header>}
     {tab===3&&<header className="ar-annotation-header"><ReaderGlyph kind="pen" size={12}/><span>{annotationPageCount} {t("页","pages")} · {annotationTotalCount} {t("处标注","annotations")}</span><button ref={layerTrigger} type="button" aria-label={t("笔迹图层","Ink layers")} aria-haspopup="dialog" aria-expanded={showLayers} onClick={()=>setShowLayers(v=>!v)}><Layers size={14}/></button></header>}
     {showLayers&&<div ref={layerPanel} className="ar-finder-layers" role="dialog" tabIndex={-1} aria-label={t("笔迹图层","Ink layers")}>{layers}</div>}
     <div ref={scroll} className="ar-finder-scroll">
-      {(tab===1||tab===5)&&(pages.length?<div className="ar-page-grid">{pages.map(p=><button key={p} type="button" className="ar-page-preview" data-current-page={p===page} aria-current={p===page?"page":undefined} aria-label={title(p)} title={title(p)+" · "+(excerptCounts.get(p)??0)+t(" 张卡片"," cards")} onClick={()=>go(p)} onContextMenu={e=>show(e,pageMenu(p))}
+      {(tab===1||tab===5)&&(pages.length?<div className="ar-page-grid">{pages.map(p=><div key={p} className="ar-page-preview-wrap">
+        <button type="button" className="ar-page-preview" data-current-page={p===page} aria-current={p===page?"page":undefined} aria-label={title(p)} title={title(p)+" · "+(excerptCounts.get(p)??0)+t(" 张卡片"," cards")} onClick={()=>go(p)} onContextMenu={e=>show(e,pageMenu(p))}
         draggable={doc.format==="pdf"} onDragStart={e=>{e.dataTransfer.effectAllowed="copy";e.dataTransfer.setData("application/x-aexus-pdf-page",JSON.stringify({documentID:doc.id,pageIndex:p}));}}>
         <span className="ar-preview-paper"><ReaderThumbnailImage doc={doc} page={p}/>{bookmarks.includes(p)&&<span className="ar-preview-bookmark"><ReaderGlyph kind="bookmark" size={12}/></span>}{(excerptCounts.get(p)??0)>0?<span className="ar-preview-count">{excerptCounts.get(p)} {t("张卡片","cards")}</span>:(inkCounts.get(p)??0)>0?<span className="ar-preview-count"><ReaderGlyph kind="pen" size={11}/></span>:null}<span className="ar-preview-number">{p+1}</span></span>
-      </button>)}</div>:<div className="ar-finder-empty"><ReaderGlyph kind={tab===1?"bookmark":"highlighter"} size={24}/><p>{tab===1?t("尚未添加书签","No bookmarks yet"):t("暂无含摘录或批注的页面","No pages with excerpts or annotations")}</p></div>)}
+      </button>
+      {tab===1&&<button type="button" className="ar-preview-remove" data-control-id={`reader.bookmarks.remove.${p}`} disabled={saving&&editing===p} aria-label={t("移除第 ","Remove bookmark on page ")+(p+1)+t(" 页书签","")} title={t("移除书签","Remove bookmark")} onClick={e=>{e.stopPropagation();toggleBookmark(p);}}><X size={11}/></button>}
+      </div>)}</div>:<div className="ar-finder-empty"><ReaderGlyph kind={tab===1?"bookmark":"highlighter"} size={24}/><p>{tab===1?t("尚未添加书签","No bookmarks yet"):t("暂无含摘录或批注的页面","No pages with excerpts or annotations")}</p></div>)}
       {tab===3&&(groups.length||notes.length?<>{groups.map(([p,rows])=><section key={p} className="ar-annotation-group" data-current-page={p===page}><button type="button" className="ar-annotation-page" onClick={()=>go(p)} data-active={p===page}><ReaderThumbnailImage doc={doc} page={p}/><span>{title(p)}</span><small>{rows.length} {t("处","")}</small></button>{rows.map(annotation=><button type="button" key={annotation.id} className="ar-annotation-row" data-annotation-id={annotation.id} aria-label={title(p)+"，"+t(...titles[annotation.kind])} onClick={()=>locateInk(annotation)} onContextMenu={e=>show(e,[{title:t("定位到标注位置","Locate annotation"),run:()=>locateInk(annotation)},...(doc.format==="pdf"?[{title:t("将标注所在原页加入重组清单","Organize annotation source page"),run:()=>reorganize(p)}]:[])])}>
         <span style={{color:HIGHLIGHT_PALETTE[annotation.colorIndex]?.cardHeader??"var(--accent)"}}><ReaderGlyph kind="pen" size={14}/></span><span>{t(...titles[annotation.kind])}</span><time dateTime={new Date(annotation.createdAt).toISOString()}>{timestamp(annotation.createdAt)}</time></button>)}</section>)}{notes.map(note=><button type="button" className="ar-annotation-row" key={note.id} onClick={()=>editNote(note)}><ReaderGlyph kind="outline" size={14}/><span>{note.blocks.map(b=>b.content).join(" ")||t("页边笔记","Margin note")}</span><small>{note.pageIndex+1}</small></button>)}</>:<div className="ar-finder-empty"><ReaderGlyph kind="pen" size={24}/><p>{t("当前文档暂无手写标注","No handwritten annotations in this document")}</p></div>)}
     </div>

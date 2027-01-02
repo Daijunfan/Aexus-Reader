@@ -21,7 +21,6 @@ import { Bookmark, BookOpen, Crop, ExternalLink, FilePlus2, FileText, FolderKanb
 import { api } from "../../api/tauri";
 import { invalidateEpubAssetCache } from "../../api/epubAssetCache";
 import { acquirePdfTileUrl } from "../../api/pdfRaster";
-import { finishPresentation } from "../../store/presentationAck";
 import { useText } from "../../store/i18n";
 import { leaveNotebookFor } from "../../store/useNotebookSession";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -49,7 +48,9 @@ import { resolveGlobalInsertionMode } from "../study/excerptInsertionModes";
 import { useReaderInkLayerControls } from "./ReaderInkLayerControls";
 import { useExcerptToolbar } from "./excerptToolbar";
 import { ReaderPenBox } from "./ReaderPenBox";
-import { findEpubTocItem, stepReaderPage, usePagedWheel, usePagingFocus, useReadingProgress, useSpacePanTurn } from "./readerPaging";
+import { findEpubTocItem, isSpreadPairMode, stepReaderPage, usePagedWheel, usePagingFocus, useReadingProgress, useSpacePanTurn } from "./readerPaging";
+import { boundedPage as bounded, computeMultiLineNoteAnchor, computeReaderProgressFraction, currentExcerpt, decodeReaderFragment as decodeFragment, formatImmersivePageIndicator, formatReaderTime as formatTime, groupByPage, reportPenBox as reportBox, supportedReaderTools } from "./readerPaneHelpers";
+export { supportedReaderTools };
 import { ReaderEdgeTurns } from "./ReaderEdgeTurns";
 import { ReaderProgressRail } from "./ReaderProgressRail";
 import { ReaderNavigator } from "./ReaderNavigator";
@@ -82,6 +83,7 @@ export interface DirectReaderActions {
   focusViewport:()=>void;
   navigatorOpen:boolean; navigatorTab:number; penOpen:boolean; displayOpen:boolean; findOpen:boolean;
   canUndoInk:boolean; canRedoInk:boolean; undoInk:()=>void; redoInk:()=>void; resetRecall:()=>void; setPenOpen:(open:boolean)=>void;
+  canGoBack?:boolean; canGoForward?:boolean; goBack?:()=>void; goForward?:()=>void; pageIndicator?:string;
   toggleNavigator:()=>void; selectNavigatorTab:(index:number)=>void;
   togglePen:()=>void; toggleDisplay:()=>void; openPageJump:()=>void; openFind:()=>void; toggleOcr?:()=>void;
 }
@@ -112,32 +114,11 @@ interface Props {
   getFocusedTopicId?:()=>string|null;
   autoAddToMindMap?:boolean;beforeCreateExcerpt?:()=>Promise<boolean>;
 }
-export function supportedReaderTools(format:AexusDocument["format"]):ReaderToolMode[]{
-  if(format==="media")return [];
-  const tools:ReaderToolMode[]=["hand","selectText","rectExcerpt","lassoExcerpt","pen","highlighter","eraser","shapeRect","shapeArrow","textbox"];
-  if(format==="pdf")tools.push("extendNote");
-  return format==="pdf"||format==="image"?[...tools,"ocrBox"]:tools;
-}
 export function DocumentReaderPane(props:Props) {
   return <ReaderSession key={(props.role??"primary")+"|"+props.studySetId+"|"+props.document.id} {...props}/>;
 }
-// A study recolor transaction increments each affected excerpt's updatedAt. A delayed
-// page read must not restore an older color or replace a newer reader-side edit.
-function currentExcerpt(row:Excerpt,committed?:ReadonlyMap<string,Excerpt>) {
-  const saved=committed?.get(row.id);
-  return saved && saved.studySetID===row.studySetID && saved.documentID===row.documentID && saved.updatedAt>row.updatedAt ? saved : row;
-}
 const emptyPage: never[] = [];
-function groupByPage<T extends { pageIndex: number }>(rows: readonly T[]) {
-  const pages = new Map<number, T[]>();
-  for (const item of rows) {
-    const page = pages.get(item.pageIndex);
-    if (page) page.push(item); else pages.set(item.pageIndex, [item]);
-  }
-  return pages;
-}
 type Menu="display"|"pen"|"jump"|"ocr"|null;
-const bounded=(page:number,count:number)=>Math.max(0,Math.min(Math.max(0,count-1),Math.trunc(page)||0));
 
 function ReaderSession(props:Props){
   const t=useText(), {document:input,studySetId:study,toolMode,activeColorIndex:color}=props;
@@ -281,7 +262,7 @@ function ReaderSession(props:Props){
   useEffect(()=>{
     if(prevToolRef.current===toolMode)return;
     prevToolRef.current=toolMode;
-    if(!excerptPendingRef.current){selectionOwner.cancel();setDraft(null);}
+    if(!excerptPendingRef.current){selectionOwner.cancel();setDraft(null);setPick(null);}
   },[toolMode,selectionOwner]);
   useEffect(()=>{setFullPalette(false);setMoreExcerpt(false);},[pick?.id,draft]);
   useExcerptToolbar(root,hud,selectedExcerpt);
@@ -390,8 +371,10 @@ function ReaderSession(props:Props){
   useEffect(()=>{
     let current=true;if(!reload)setLoaded(false);
     const load=async()=>{
+      const reuseCommitted=Boolean(study && props.committedExcerpts && props.committedExcerptsReady && reload===0);
       const [items,annotations,pageNotes]=await Promise.all([
-        api.listExcerpts(study,doc.id),api.listAnnotations(study,doc.id,null),api.listExtendedNotes(study,doc.id)]);
+        reuseCommitted?Promise.resolve(Array.from(props.committedExcerpts!.values()).filter(row=>row.documentID===doc.id)):api.listExcerpts(study,doc.id),
+        api.listAnnotations(study,doc.id,null),api.listExtendedNotes(study,doc.id)]);
       if(current){
         setExcerpts(items);setInk(annotations);setNotes(pageNotes);setLoaded(true);
         setPick(old=>old?items.find(e=>e.id===old.id)??null:old);
@@ -467,7 +450,7 @@ function ReaderSession(props:Props){
     if(doc.format==="pdf"&&viewport&&!viewport.dataset.readerWheelZoom&&(spreadPage!==undefined||continuousSpread)){
       revealSpreadPage(viewport,page);
     }
-  },[pagedJump,spreadPage,continuousSpread,doc.format,zoom,viewportWidth]);
+  },[pagedJump,spreadPage,continuousSpread,doc.format,viewportWidth]);
   const previewedFolds=useMemo(()=>(doc.pdfReadingFolds??[]).filter(value=>folds.previewed.has(value.id)),[doc.pdfReadingFolds,folds.previewed]);
   async function prepareFoldEdge(value:PdfReadingFold,owns:()=>boolean):Promise<ReaderFoldEdgeEdit|null>{
     const session=await folds.prepare(value.id,value,owns);
@@ -500,7 +483,7 @@ function ReaderSession(props:Props){
       ? Math.max(0, Math.min(1, explicitProgress))
       : duration && ms!==undefined
         ? Math.min(1,ms/duration)
-        : count>1 ? p/(count-1) : 1;
+        : computeReaderProgressFraction(p, count, isSpreadPairMode(paging));
     position.current={page:p,book:epub,progress:computedProgress,ms};
     window.clearTimeout(timer.current);timer.current=window.setTimeout(flush,360);
   }
@@ -516,13 +499,6 @@ function ReaderSession(props:Props){
     const maxScroll=el.scrollHeight-el.clientHeight;
     const fraction=maxScroll>0?Math.max(0,Math.min(1,el.scrollTop/maxScroll)):0;
     remember(0,undefined,undefined,fraction);
-  }
-  function decodeFragment(raw?:string){
-    if(!raw)return undefined;
-    let decoded=raw;
-    try{decoded=decodeURIComponent(raw);}catch{decoded=raw;}
-    decoded=decoded.replace(/^#/,"");
-    return decoded||undefined;
   }
   function go(value:number,scroll=true,synchronize=true,scrollTarget:"sheet"|"source"|"find"="sheet",fragment?:string){
     if(scroll)cancelWheelZoom();
@@ -640,7 +616,7 @@ function ReaderSession(props:Props){
     else if(menu==="pen" || !request.open){pendingBox.current=null;reportBox(request.id,false,"Reader pen box is unavailable");}
   },[boxVersion,menu]);
   useEffect(()=>{
-    if(!menu||menu==="pen")return;
+    if(!menu||menu==="pen"||menu==="ocr")return;
     const close=(e:PointerEvent)=>{if(!(e.target as Element).closest('.ar-reader-pop,.ar-menu-trigger,[data-control-id="reader.ocr.progressPill"],[data-control-id="reader.ocr.openPanel"]'))setMenu(null);};
     window.addEventListener("pointerdown",close,true);return()=>window.removeEventListener("pointerdown",close,true);
   },[menu]);
@@ -1098,10 +1074,9 @@ function ReaderSession(props:Props){
       if(existing)openSavedNote(existing);
       else if(doc.format!=="pdf"){openNote(selected.pageIndex,.25,0,"margin",selected.id);}
       else {
-        const paper=port.current?.querySelector<HTMLElement>('[data-reader-sheet="'+selected.pageIndex+'"] .ar-reader-page'),box=paper?.getBoundingClientRect();
-        const width=Number(paper?.dataset.paperWidth)||612,height=box&&box.width?width*box.height/box.width:792;
-        const rect=selected.rects[0]?pageRect(selected.rects[0],width,height,paper?.dataset.displayToPage?.split(",").map(Number)):null;
-        openNote(selected.pageIndex,Math.max(0,Math.min(.99,rect?rect.y+rect.height:.5)),rect?.x??0,undefined,selected.id);
+        const paper=port.current?.querySelector<HTMLElement>('[data-reader-sheet="'+selected.pageIndex+'"] .ar-reader-page');
+        const anchorPt=computeMultiLineNoteAnchor(paper,selected.rects);
+        openNote(selected.pageIndex,anchorPt.y,anchorPt.x,undefined,selected.id);
       }
       clearExcerptSelection();
     });
@@ -1437,7 +1412,7 @@ function ReaderSession(props:Props){
       onNote={openNote} onNavigatePage={target=>go(target,true,true,"sheet")} onError={report} imageUrl={doc.format==="image"?source:undefined}
       focus={focus?.page===p?focus:undefined} activePage={p===page||priority} continuous={continuous}
       onExpand={id=>folds.preview(id,false)}>
-      {(doc.format==="markdown"||doc.format==="epub") && <ReaderArticle documentId={doc.id} smartCrop={doc.format==="epub"&&doc.smartCropEnabled} source={doc.format==="markdown"?source:epub?.chapters[p]?.html||epub?.chapters[p]?.plainText||""}
+      {(doc.format==="markdown"||doc.format==="epub") && <ReaderArticle documentId={doc.id} mode={mode} layoutSig={layoutSig} smartCrop={doc.format==="epub"&&doc.smartCropEnabled} source={doc.format==="markdown"?source:epub?.chapters[p]?.html||epub?.chapters[p]?.plainText||""}
         markdown={doc.format==="markdown"} plainText={doc.format==="markdown"&&/\.txt$/i.test(doc.filePath)} zoom={zoom} fontSize={textSize*zoom} lineHeight={leading}
         family={family} margin={margin} paragraphSpacing={paragraphSpacing} justified={justified} linksInteractive={!spacePan&&(toolMode==="selectText"||toolMode==="hand")} chapters={epub?.chapters} index={p} onError={report} onNavigate={(to,id)=>{
           if(to===p && id && doc.format==="markdown"){jumpToHeading(id);return;}
@@ -1535,6 +1510,11 @@ function ReaderSession(props:Props){
     if(mod && !e.shiftKey && ["[","]"].includes(e.key)){
       e.preventDefault();if(e.key==="["?readerControls.canGoBack:readerControls.canGoForward)void readerControls.run("history",e.key==="["?"back":"forward").catch(report);return;
     }
+    if(mod && !e.shiftKey && e.key.toLowerCase()==="d" && doc.format!=="media"){
+      const target=e.target as Element;
+      if(e.repeat||target.closest('input,textarea,select,[contenteditable="true"],[role="menu"],[role="dialog"]'))return;
+      e.preventDefault();bookmark();return;
+    }
     if(mod && !e.shiftKey && e.key.toLowerCase()==="g" && !props.immersive && doc.format!=="media"){
       const target=e.target as Element;
       if(target.closest(".ar-jump")){e.preventDefault();return;}
@@ -1597,6 +1577,10 @@ function ReaderSession(props:Props){
     focusViewport,
     navigatorOpen:nav,navigatorTab:navTab,penOpen:menu==="pen",displayOpen:menu==="display",findOpen,
     canUndoInk:inkHistory.canUndo,canRedoInk:inkHistory.canRedo,undoInk:()=>void inkHistory.undo(),redoInk:()=>void inkHistory.redo(),
+    canGoBack:readerControls.canGoBack,canGoForward:readerControls.canGoForward,
+    goBack:()=>{if(readerControls.canGoBack)void readerControls.run("history","back").catch(report);},
+    goForward:()=>{if(readerControls.canGoForward)void readerControls.run("history","forward").catch(report);},
+    pageIndicator:formatImmersivePageIndicator(doc,page,count,mode,continuousSpread,progress),
     resetRecall:()=>window.dispatchEvent(new CustomEvent("aexus-reader-recall-reset",{detail:{documentID:doc.id}})),setPenOpen:open=>setMenu(open?"pen":null),
     toggleNavigator:()=>requestNavigator(value=>!value),
     selectNavigatorTab:index=>requestNavigator(true,index),
@@ -1613,7 +1597,8 @@ function ReaderSession(props:Props){
       }
       setMenu(null);setFindOpen(false);clearExcerptSelection();flush();return true;
     }});
-  const finder=nav && <ReaderNavigator onDirtyChange={setNavDirty} onDirtyBookmarkPage={handleDirtyBookmarkPage} onExpandOrganizer={props.immersive?undefined:surface.expand} removeExcerpt={removeExcerpt} openCard={openLinkedCard} doc={doc} standalone={directDocument} tab={navTab} setTab={setNavTab} toc={toc} tocBusy={busy} tocScope={tocScope} collapseScope={JSON.stringify([db,doc.id,props.role??"primary"])} tocEditing={tocEditing} tocChapters={tocChapters} tocImport={props.onImportTOC&&study?tocImport:undefined} onOpenTocDialog={props.onRequestTocImportDialog} foldControls={foldControls} page={page}
+  const spreadBookmarkPages=isSpreadPairMode(paging)?[Math.floor(page/2)*2,Math.floor(page/2)*2+1].filter(n=>n<count):undefined;
+  const finder=nav && <ReaderNavigator onDirtyChange={setNavDirty} onDirtyBookmarkPage={handleDirtyBookmarkPage} onExpandOrganizer={props.immersive?undefined:surface.expand} removeExcerpt={removeExcerpt} openCard={openLinkedCard} doc={doc} standalone={directDocument} tab={navTab} setTab={setNavTab} toc={toc} tocBusy={busy} tocScope={tocScope} collapseScope={JSON.stringify([db,doc.id,props.role??"primary"])} tocEditing={tocEditing} tocChapters={tocChapters} tocImport={props.onImportTOC&&study?tocImport:undefined} onOpenTocDialog={props.onRequestTocImportDialog} foldControls={foldControls} page={page} spreadPages={spreadBookmarkPages}
         excerpts={excerpts} ink={visibleInk} inkLayers={activeInkLayers} notes={notes} go={(p,frag)=>go(p,true,true,"sheet",frag)} pick={select} toggleBookmark={bookmarkAt} locateInk={locateInk} reorganize={organizePage} layers={layerControls}
         editNote={editNote} addFold={()=>openFoldEditor()} onAddExcerptsToReview={study?list=>void exclusive(()=>reviewBridge.addExcerptsToReview(list)):undefined}
         removeFold={removeFold}/>;
@@ -1704,7 +1689,7 @@ function ReaderSession(props:Props){
         </div>}
         {contentReady && count>0 && doc.format!=="media" && <PdfPageTransition enabled={doc.format==="pdf"&&mode!=="continuous"} scope={pdfScope}
           mode={mode} epubLayout={doc.format==="epub"?layoutSig:undefined} reflowLayout={doc.format==="markdown"?layoutSig:undefined}
-          layoutKey={[mode,paperPages.length,paperPages[0],paperPages.at(-1),viewportWidth,paperWidth].join("|")} target={[mode,paperPages.join(","),zoom,viewportWidth,paperWidth].join("|")} pages={paperPages} className={"ar-page-stack ar-mode-"+mode+(continuousSpread?" ar-pdf-continuous-spread":"")+(doc.format==="epub"&&mode==="spread"?" ar-epub-spread":"")} style={{width:stackWidth}}>
+          layoutKey={[mode,paperPages.length,paperPages[0],paperPages.at(-1),viewportWidth,paperWidth].join("|")} target={[mode,paperPages.join(",")].join("|")} pages={paperPages} className={"ar-page-stack ar-mode-"+mode+(continuousSpread?" ar-pdf-continuous-spread":"")+(doc.format==="epub"&&mode==="spread"?" ar-epub-spread":"")} style={{width:stackWidth}}>
           {continuous?continuousSheets(page,renderPage):paperPages.map(p=>renderPage(p))}
         </PdfPageTransition>}
       </div>
@@ -1760,5 +1745,3 @@ function ReaderSession(props:Props){
     {fold&&fold.scope===foldScope&&<ReaderPDFFoldEditor key={fold.session.key} scopeKey={foldScope} pageCount={fold.session.document.pageCount} page={fold.page} initial={fold.session.previous} newFoldID={fold.session.expected.foldID} busy={busy} error={folds.error} conflict={folds.conflict} onSave={value=>folds.savePrepared(fold.session,value)} onClose={()=>{foldRequest.current++;setFold(current=>current===fold?null:current);}}/>}
   </section></EpubThumbnailSource>;
 }
-function formatTime(ms:number){const s=Math.floor(Math.max(0,ms)/1000);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+"."+String(Math.floor(ms%1000)).padStart(3,"0");}
-function reportBox(id:string,applied:boolean,error?:string){finishPresentation({id},applied,error);}

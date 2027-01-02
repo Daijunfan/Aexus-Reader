@@ -181,13 +181,16 @@ fn with_pdf_page_work<T: Send + 'static>(
     work: impl FnOnce(&PdfPage<'_>, &Path, &PdfExportWork) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let path = path.to_owned();
-    execution.with_pdfium(move |engine, execution| {
-        let doc = engine.load_pdf_from_file(&path, None).map_err(|e| anyhow!("open PDF {}: {e}", path.display()))?;
-        execution.check()?;
-        let page = doc.pages().get(checked_page_index(index, doc.pages().len())?)
-            .map_err(|e| anyhow!("read PDF page {index}: {e}"))?;
-        execution.check()?;
-        work(&page, &path, execution)
+    execution.with_worker(move |pdf_worker, execution| {
+        pdf_worker.with_document(&path, None, |doc| {
+            execution.check()?;
+            let page = doc
+                .pages()
+                .get(checked_page_index(index, doc.pages().len())?)
+                .map_err(|e| anyhow!("read PDF page {index}: {e}"))?;
+            execution.check()?;
+            work(&page, &path, execution)
+        })
     })
 }
 
@@ -216,44 +219,45 @@ pub type PdfInspection = (i32, Vec<PdfPageInfo>, Vec<TocItem>, Vec<String>);
 pub fn inspect_pdf(path: &Path) -> Result<PdfInspection> {
     if pdfium_available() {
         let path = path.to_owned();
-        return with_pdfium(move |pdfium| {
+        return worker::with_worker(move |pdf_worker| {
             let stamp = render_cache::SourceStamp::read(&path);
-            let doc = pdfium
-                .load_pdf_from_file(&path, None)
-                .map_err(|e| anyhow!("open PDF {}: {e}", path.display()))?;
-            let count = doc.pages().len();
-            anyhow::ensure!(count > 0, "PDF contains no pages");
-            let toc = outline::pdfium_outline(&doc)?;
-            let mut headings = if toc.is_empty() {
-                Some(crate::toc::heuristic::PdfHeadings::new()?)
-            } else {
-                None
-            };
-            let mut infos = Vec::with_capacity(count as usize);
-            let mut texts = Vec::with_capacity(count as usize);
-            for (idx, page) in doc.pages().iter().enumerate() {
-                infos.push(PdfPageInfo {
-                    page_index: idx as i32,
-                    width: page.width().value.into(),
-                    height: page.height().value.into(),
-                });
-                let raw = if let Ok(text) = page.text() {
-                    let raw = text.all();
-                    if let Some(headings) = &mut headings {
-                        source_toc::push_page(headings, idx as i32, &page, &text, &raw);
-                    }
-                    raw
+            let stamp_for_toc = stamp.clone();
+            pdf_worker.with_document(&path, stamp.as_ref(), |doc| {
+                let count = doc.pages().len();
+                anyhow::ensure!(count > 0, "PDF contains no pages");
+                let toc = outline::pdfium_outline(doc)?;
+                let mut headings = if toc.is_empty() {
+                    Some(crate::toc::heuristic::PdfHeadings::new()?)
                 } else {
-                    String::new()
+                    None
                 };
-                texts.push(raw);
-            }
-            let source = headings.map(crate::toc::heuristic::PdfHeadings::finish)
-                .unwrap_or_else(|| toc.clone());
-            toc_cache::remember(&path, stamp, &source)?;
-            // Import retains embedded outlines only. Heuristic results stay in the
-            // derived cache, never in a user-editable document.custom_toc payload.
-            Ok((i32::from(count), infos, toc, texts))
+                let mut infos = Vec::with_capacity(count as usize);
+                let mut texts = Vec::with_capacity(count as usize);
+                for (idx, page) in doc.pages().iter().enumerate() {
+                    infos.push(PdfPageInfo {
+                        page_index: idx as i32,
+                        width: page.width().value.into(),
+                        height: page.height().value.into(),
+                    });
+                    let raw = if let Ok(text) = page.text() {
+                        let raw = text.all();
+                        if let Some(headings) = &mut headings {
+                            source_toc::push_page(headings, idx as i32, &page, &text, &raw);
+                        }
+                        raw
+                    } else {
+                        String::new()
+                    };
+                    texts.push(raw);
+                }
+                let source = headings
+                    .map(crate::toc::heuristic::PdfHeadings::finish)
+                    .unwrap_or_else(|| toc.clone());
+                toc_cache::remember(&path, stamp_for_toc, &source)?;
+                // Import retains embedded outlines only. Heuristic results stay in the
+                // derived cache, never in a user-editable document.custom_toc payload.
+                Ok((i32::from(count), infos, toc, texts))
+            })
         });
     }
     // The CLI can still index an actual PDF on a machine without a rasterizer.
@@ -388,9 +392,9 @@ pub fn render_pdf_page_bytes_with_priority(
     render_requests::share(path, page_index, scale, style, background, |foreground, geometry| {
         let path_owned = path.to_owned();
         let geometry_for_worker = geometry.clone();
-        let outcome = worker::with_priority(foreground, move |pdfium| {
+        let outcome = worker::with_worker_priority(foreground, move |pdf_worker| {
             rasterize_page(
-                pdfium,
+                pdf_worker,
                 &path_owned,
                 page_index,
                 scale,
@@ -412,8 +416,8 @@ pub(crate) fn render_pdf_page_png_for_export(
     let style = render_cache::Style::new(false, None, true);
     let geometry = render_requests::Geometry::unshared();
     let geometry_for_worker = geometry.clone();
-    let outcome = work.with_pdfium(move |pdfium, work| {
-        rasterize_page(pdfium, &path_owned, page_index, scale, style, geometry_for_worker, work)
+    let outcome = work.with_worker(move |pdf_worker, work| {
+        rasterize_page(pdf_worker, &path_owned, page_index, scale, style, geometry_for_worker, work)
     })?;
     encode_rendered_page(path, page_index, style, &geometry, work, outcome)
 }
@@ -428,30 +432,29 @@ pub fn render_pdf_page_rgba_uncached(
     anyhow::ensure!(scale.is_finite(), "invalid PDF render geometry");
     let path_owned = path.to_owned();
     let foreground = Arc::new(std::sync::atomic::AtomicBool::new(!background));
-    worker::with_priority(foreground, move |pdfium| {
-        let doc = pdfium
-            .load_pdf_from_file(&path_owned, None)
-            .map_err(|e| anyhow!("pdfium open {}: {e}", path_owned.display()))?;
-        let page = doc
-            .pages()
-            .get(checked_page_index(page_index, doc.pages().len())?)
-            .map_err(|e| anyhow!("pdf page {page_index} out of range: {e}"))?;
-        let w_pt = f64::from(page.width().value);
-        let h_pt = f64::from(page.height().value);
-        anyhow::ensure!(
-            w_pt.is_finite() && h_pt.is_finite() && w_pt > 0.0 && h_pt > 0.0,
-            "invalid PDF render geometry"
-        );
-        let target_w =
-            target_width(scale, w_pt, h_pt).context("PDF page cannot fit the raster bounds")?;
-        let render_config = PdfRenderConfig::new()
-            .set_target_width(target_w)
-            .render_form_data(true)
-            .render_annotations(true);
-        let bitmap = page
-            .render_with_config(&render_config)
-            .map_err(|e| anyhow!("pdfium render error: {e}"))?;
-        Ok(bitmap.as_image().into_rgba8())
+    worker::with_worker_priority(foreground, move |pdf_worker| {
+        pdf_worker.with_document(&path_owned, None, |doc| {
+            let page = doc
+                .pages()
+                .get(checked_page_index(page_index, doc.pages().len())?)
+                .map_err(|e| anyhow!("pdf page {page_index} out of range: {e}"))?;
+            let w_pt = f64::from(page.width().value);
+            let h_pt = f64::from(page.height().value);
+            anyhow::ensure!(
+                w_pt.is_finite() && h_pt.is_finite() && w_pt > 0.0 && h_pt > 0.0,
+                "invalid PDF render geometry"
+            );
+            let target_w =
+                target_width(scale, w_pt, h_pt).context("PDF page cannot fit the raster bounds")?;
+            let render_config = PdfRenderConfig::new()
+                .set_target_width(target_w)
+                .render_form_data(true)
+                .render_annotations(true);
+            let bitmap = page
+                .render_with_config(&render_config)
+                .map_err(|e| anyhow!("pdfium render error: {e}"))?;
+            Ok(bitmap.as_image().into_rgba8())
+        })
     })
 }
 
@@ -512,7 +515,7 @@ enum RasterOutcome {
 }
 
 fn rasterize_page(
-    pdfium: &Pdfium, path: &Path, page_index: i32, scale: f32, style: render_cache::Style, geometry: render_requests::Geometry,
+    pdf_worker: &mut worker::PdfWorker<'_>, path: &Path, page_index: i32, scale: f32, style: render_cache::Style, geometry: render_requests::Geometry,
     work: &PdfExportWork,
 ) -> Result<RasterOutcome> {
     let source = render_cache::SourceStamp::read(path);
@@ -522,47 +525,46 @@ fn rasterize_page(
         geometry.publish(tile.page_width_pt, tile.page_height_pt);
         return Ok(RasterOutcome::Cached(tile));
     }
-    let doc = pdfium
-        .load_pdf_from_file(path, None)
-        .map_err(|e| anyhow!("pdfium open {}: {e}", path.display()))?;
-    let page = doc
-        .pages()
-        .get(checked_page_index(page_index, doc.pages().len())?)
-        .map_err(|e| anyhow!("pdf page {page_index} out of range: {e}"))?;
+    pdf_worker.with_document(path, source.as_ref(), |doc| {
+        let page = doc
+            .pages()
+            .get(checked_page_index(page_index, doc.pages().len())?)
+            .map_err(|e| anyhow!("pdf page {page_index} out of range: {e}"))?;
 
-    let w_pt = f64::from(page.width().value);
-    let h_pt = f64::from(page.height().value);
-    anyhow::ensure!(
-        w_pt.is_finite() && h_pt.is_finite() && w_pt > 0.0 && h_pt > 0.0,
-        "invalid PDF render geometry"
-    );
-    geometry.publish(w_pt, h_pt);
-    let target_w = target_width(scale, w_pt, h_pt).context("PDF page cannot fit the raster bounds")?;
-    let (width_px, height_px) = raster_dimensions(target_w, w_pt, h_pt);
-    work.charge_raster(width_px.try_into()?, height_px.try_into()?)?;
-    let render_config = PdfRenderConfig::new()
-        .set_target_width(target_w)
-        .render_form_data(true)
-        .render_annotations(true);
-    let bitmap = page
-        .render_with_config(&render_config)
-        .map_err(|e| anyhow!("pdfium render error: {e}"))?;
-    work.check()?;
-    let rgba = bitmap.as_image().into_rgba8();
-    drop(bitmap);
-    let (width_px, height_px) = rgba.dimensions();
-    // Ask the same PDFium page and render config that produced the pixels.
-    let display_to_page = display_transform(&page, &render_config, width_px.try_into()?, height_px.try_into()?)?;
-    Ok(RasterOutcome::Raw(Box::new(RawRenderedPage {
-        rgba,
-        width_px,
-        height_px,
-        w_pt,
-        h_pt,
-        display_to_page,
-        source,
-        target_w,
-    })))
+        let w_pt = f64::from(page.width().value);
+        let h_pt = f64::from(page.height().value);
+        anyhow::ensure!(
+            w_pt.is_finite() && h_pt.is_finite() && w_pt > 0.0 && h_pt > 0.0,
+            "invalid PDF render geometry"
+        );
+        geometry.publish(w_pt, h_pt);
+        let target_w = target_width(scale, w_pt, h_pt).context("PDF page cannot fit the raster bounds")?;
+        let (width_px, height_px) = raster_dimensions(target_w, w_pt, h_pt);
+        work.charge_raster(width_px.try_into()?, height_px.try_into()?)?;
+        let render_config = PdfRenderConfig::new()
+            .set_target_width(target_w)
+            .render_form_data(true)
+            .render_annotations(true);
+        let bitmap = page
+            .render_with_config(&render_config)
+            .map_err(|e| anyhow!("pdfium render error: {e}"))?;
+        work.check()?;
+        let rgba = bitmap.as_image().into_rgba8();
+        drop(bitmap);
+        let (width_px, height_px) = rgba.dimensions();
+        // Ask the same PDFium page and render config that produced the pixels.
+        let display_to_page = display_transform(&page, &render_config, width_px.try_into()?, height_px.try_into()?)?;
+        Ok(RasterOutcome::Raw(Box::new(RawRenderedPage {
+            rgba,
+            width_px,
+            height_px,
+            w_pt,
+            h_pt,
+            display_to_page,
+            source: source.clone(),
+            target_w,
+        })))
+    })
 }
 
 /// Runs paper theme transformation and fast PNG compression off the sole PDFium worker thread.
@@ -837,7 +839,27 @@ pub(crate) fn viewport_size(path:&Path,index:i32)->Result<(f64,f64)>{
 
 /// PDFium maps cropped and rotated page points into the same upper-left device space as the bitmap.
 pub fn extract_pdf_page_spans(path: &Path, page_index: i32) -> Result<Vec<PdfTextSpan>> {
-    render_cache::page_spans(path, page_index, || extract_page_text_boxes(path, page_index, false))
+    render_cache::page_spans(path, page_index, || {
+        let source = render_cache::SourceStamp::read(path);
+        let (spans, page_links) = with_pdf_page_work(
+            path,
+            page_index,
+            &PdfExportWork::default(),
+            move |page, _, work| {
+                let text = page.text().map_err(|e| anyhow!("extract PDF text: {e}"))?;
+                work.check()?;
+                let spans = text_boxes::page_text_boxes(page, &text, false)?;
+                let links = links::page_links(page).unwrap_or_default();
+                Ok((spans, links))
+            },
+        )?;
+        if let Some(stamp) = source {
+            if render_cache::SourceStamp::read(path).as_ref() == Some(&stamp) {
+                render_cache::insert_cached_links(stamp, page_index, page_links);
+            }
+        }
+        Ok(spans)
+    })
 }
 
 /// Visible glyphs in PDFium text order, with tight normalized upper-left bounds.
@@ -878,38 +900,73 @@ pub fn extract_pdf_pages_text_batch(path: &Path, page_indices: &[i32]) -> Result
     if page_indices.is_empty() {
         return Ok(Vec::new());
     }
+    let stamp = render_cache::SourceStamp::read(path);
+    let mut cached_map = std::collections::HashMap::new();
+    let mut missing = Vec::new();
+    for &page_index in page_indices {
+        if let Some(spans) = stamp
+            .as_ref()
+            .and_then(|s| render_cache::get_cached_spans(s, page_index))
+        {
+            let mut joined = String::new();
+            for (i, span) in spans.iter().enumerate() {
+                if i > 0 {
+                    joined.push('\n');
+                }
+                joined.push_str(&span.text);
+            }
+            cached_map.insert(page_index, joined);
+        } else {
+            missing.push(page_index);
+        }
+    }
     const CHUNK_SIZE: usize = 8;
-    let mut results = Vec::with_capacity(page_indices.len());
-    for chunk in page_indices.chunks(CHUNK_SIZE) {
+    for chunk in missing.chunks(CHUNK_SIZE) {
         let path_owned = path.to_owned();
         let indices = chunk.to_vec();
+        let stamp_for_worker = stamp.clone();
         let foreground = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut partial = worker::with_priority(foreground, move |engine| {
-            let doc = engine
-                .load_pdf_from_file(&path_owned, None)
-                .map_err(|e| anyhow!("open PDF {}: {e}", path_owned.display()))?;
-            let count = doc.pages().len();
-            let mut batch = Vec::with_capacity(indices.len());
-            for page_index in indices {
-                let idx = checked_page_index(page_index, count)?;
-                let page = doc
-                    .pages()
-                    .get(idx)
-                    .map_err(|e| anyhow!("read PDF page {page_index}: {e}"))?;
-                let text = page.text().map_err(|e| anyhow!("extract PDF text: {e}"))?;
-                let spans = text_boxes::page_text_boxes(&page, &text, false)?;
-                let mut joined = String::new();
-                for (i, span) in spans.into_iter().enumerate() {
-                    if i > 0 {
-                        joined.push('\n');
+        let partial = worker::with_worker_priority(foreground, move |pdf_worker| {
+            pdf_worker.with_document(&path_owned, stamp_for_worker.as_ref(), |doc| {
+                let count = doc.pages().len();
+                let mut batch = Vec::with_capacity(indices.len());
+                for page_index in indices {
+                    let idx = checked_page_index(page_index, count)?;
+                    let page = doc
+                        .pages()
+                        .get(idx)
+                        .map_err(|e| anyhow!("read PDF page {page_index}: {e}"))?;
+                    let text = page.text().map_err(|e| anyhow!("extract PDF text: {e}"))?;
+                    let spans = text_boxes::page_text_boxes(&page, &text, false)?;
+                    let mut joined = String::new();
+                    for (i, span) in spans.iter().enumerate() {
+                        if i > 0 {
+                            joined.push('\n');
+                        }
+                        joined.push_str(&span.text);
                     }
-                    joined.push_str(&span.text);
+                    batch.push((page_index, spans, joined));
                 }
-                batch.push((page_index, joined));
-            }
-            Ok(batch)
+                Ok(batch)
+            })
         })?;
-        results.append(&mut partial);
+        let still_current = stamp
+            .as_ref()
+            .is_some_and(|s| render_cache::SourceStamp::read(path).as_ref() == Some(s));
+        for (page_index, spans, joined) in partial {
+            if still_current {
+                if let Some(s) = stamp.as_ref() {
+                    render_cache::insert_cached_spans(s.clone(), page_index, spans);
+                }
+            }
+            cached_map.insert(page_index, joined);
+        }
+    }
+    let mut results = Vec::with_capacity(page_indices.len());
+    for &page_index in page_indices {
+        if let Some(text) = cached_map.remove(&page_index) {
+            results.push((page_index, text));
+        }
     }
     Ok(results)
 }

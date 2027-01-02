@@ -4,7 +4,7 @@ import { acquirePdfTileUrl, usePdfTileUrl } from "../../api/pdfRaster";
 import { useAexusStore } from "../../store/useAexusStore";
 import type { AexusDocument, PdfRenderedTile, PdfTextSpan, ThemePreset } from "../../types/aexus";
 import type { PdfPageLink } from "./pdfLinks";
-import { cachePdfTile, clearPdfCache, findFallbackCachedTile, getCachedPdfTile, pdfSourceKey } from "./pdfTileCache";
+import { cachePdfTile, clearPdfCache, findFallbackCachedTile, getCachedPdfTile, pdfLinksCache, pdfSourceKey, pdfSpansCache } from "./pdfTileCache";
 import { pdfPageSource } from "./pdfSelectionLines";
 
 useAexusStore.subscribe((state, previous) => {
@@ -52,14 +52,23 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
     const initial=pdf && findFallbackCachedTile(source,theme,preserve);
     return initial?{physical,paint:initial.paint,tile:initial.tile,error:""}:null;
   });
-  const [text,setText]=useState<TextResult|null>(null);
-  const [linksState,setLinksState]=useState<LinksResult|null>(null);
+  const [text,setText]=useState<TextResult|null>(()=>{
+    const cached=pdf?pdfSpansCache.get(source):undefined;
+    return cached?{source,spans:cached,error:""}:null;
+  });
+  const [linksState,setLinksState]=useState<LinksResult|null>(()=>{
+    const cached=pdf?pdfLinksCache.get(source):undefined;
+    return cached?{source,items:cached}:null;
+  });
   const lastPaint=useRef(rendered?.paint??"");
+  const activeRef=useRef(active);
+  activeRef.current=active;
+  const promoteRef=useRef<(() => void) | null>(null);
   const handlers=useRef({onTile,onError});
   useLayoutEffect(()=>{handlers.current={onTile,onError};},[onTile,onError]);
-  // Only use a preview from this exact source. Upgrade small-format pages after PDFium
-  // reports their width, without issuing a second request just to downsample a larger page.
   const displayed=rendered?.physical===physical?rendered:null;
+  const displayedTileRef=useRef(displayed?.tile??null);
+  displayedTileRef.current=displayed?.tile??null;
   const tile=displayed?.tile??null;
   const tileUrl=usePdfTileUrl(tile);
   useLayoutEffect(()=>{if(tile)handlers.current.onTile(tile);},[tile,active]);
@@ -69,7 +78,7 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
     const el=paper.current;
     if(!pdf||!el)return;
     const port=el.closest<HTMLElement>(".ar-reader-scroll");
-    if(!scale)return; // Wait for the measured width, including a newly revealed pane.
+    if(!scale)return;
     const paint=paintKey;
     if(lastPaint.current===paint)return;
     const cached=getCachedPdfTile(paint);
@@ -87,13 +96,12 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
       if(!background)foreground=true;
       const owns=()=>current&&(!background||!foreground);
       try {
-        const tile=await requestTile(paint,()=>api.renderPdfPage(sourceId,sourcePage,scale,theme,background),background);
+        const nextTile=await requestTile(paint,()=>api.renderPdfPage(sourceId,sourcePage,scale,theme,background),background);
+        cachePdfTile({source,theme,preserve,paint,tile:nextTile},acquirePdfTileUrl(nextTile));
         if(!owns())return;
-        // A fresh continuous sheet keeps the previous viewport until its own
-        // mounted image decodes. Avoid decoding a second, detached copy first.
-        // When replacing an existing raster, hold the old image until ready.
-        if(displayed?.tile || !el?.closest(".ar-mode-continuous")){
-          const nextImage=new Image(),lease=acquirePdfTileUrl(tile);
+        // Only pre-decode offscreen when replacing an already painted raster so we avoid double decode memory spikes.
+        if(displayedTileRef.current){
+          const nextImage=new Image(),lease=acquirePdfTileUrl(nextTile);
           try { nextImage.src=lease.url;await nextImage.decode(); }
           finally { lease.release(); }
           if(!owns())return;
@@ -101,19 +109,18 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
         complete=true;
         observer?.disconnect();
         lastPaint.current=paint;
-        cachePdfTile({source,theme,preserve,paint,tile},acquirePdfTileUrl(tile));
-        setRendered({physical,paint,tile,error:""});
+        setRendered({physical,paint,tile:nextTile,error:""});
       }catch(error){
         if(!owns())return;
-        // Background admission may fail under load. Only a visible page gets one promotion.
         if(background){promote();return;}
         lastPaint.current="";
         setRendered(old=>({physical,paint,tile:old?.physical===physical?old.tile:null,error:String(error)}));
       }
     }
     function promote(){
-      if(current&&!complete&&!foreground&&el&&port&&intersectsPort(el,port))void draw(false);
+      if(current&&!complete&&!foreground&&el&&(activeRef.current||!port||intersectsPort(el,port)))void draw(false);
     }
+    promoteRef.current=promote;
     function prefetch(){
       if(started||timer!==undefined)return;
       timer=window.setTimeout(()=>{
@@ -123,7 +130,7 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
         void draw(true);
       },0);
     }
-    if(active||!port||intersectsPort(el,port))void draw(false);
+    if(activeRef.current||!port||intersectsPort(el,port))void draw(false);
     else {
       if(typeof IntersectionObserver==="function"){
         observer=new IntersectionObserver(entries=>{
@@ -140,12 +147,17 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
       port.addEventListener("aexus-primary-raster",prefetch);
     }
     return ()=>{
-      current=false;window.clearTimeout(timer);observer?.disconnect();
+      current=false;if(promoteRef.current===promote)promoteRef.current=null;
+      window.clearTimeout(timer);observer?.disconnect();
       port?.removeEventListener("load",prefetch,true);port?.removeEventListener("error",prefetch,true);
       port?.removeEventListener("scroll",promote);window.removeEventListener("resize",promote);
       port?.removeEventListener("aexus-primary-raster",prefetch);
     };
-  },[pdf,source,physical,paintKey,theme,scale,preserve,active,sourceId,sourcePage,paper]);
+  },[pdf,source,physical,paintKey,theme,scale,preserve,sourceId,sourcePage,paper]);
+
+  useLayoutEffect(()=>{
+    if(active)promoteRef.current?.();
+  },[active,paintKey]);
 
   const raster=paintKey && rendered?.paint===paintKey ? rendered : null;
   useEffect(()=>{
@@ -157,41 +169,50 @@ export function usePdfPageContent(doc:AexusDocument,index:number,generation:numb
   const finishedLinks=linksState?.source===source?linksState:null;
   useEffect(()=>{
     const el=paper.current,img=image.current;
-    if(!pdf||!raster?.tile||raster.error||!tileUrl||finished||!el||!img)return;
+    if(!pdf||!raster?.tile||raster.error||!tileUrl||(finished&&finishedLinks)||!el||!img)return;
+    const cachedSpans=pdfSpansCache.get(source),cachedLinks=pdfLinksCache.get(source);
+    if(cachedSpans&&!finished)setText({source,spans:cachedSpans,error:""});
+    if(cachedLinks&&!finishedLinks)setLinksState({source,items:cachedLinks});
+    if(cachedSpans&&cachedLinks)return;
     const port=el.closest<HTMLElement>(".ar-reader-scroll");
     let current=true,started=false,timer:number|undefined;
     function schedule(){
       if(started||timer!==undefined||!decoded(img))return;
       if(!active&&port&&el&&!intersectsPort(el,port))return;
-      // Let the decoded page, viewport receipt and input commit before submitting synchronous native text extraction.
       timer=window.setTimeout(()=>{
         timer=undefined;
         if(!current||!decoded(img)||(!active&&port&&el&&!intersectsPort(el,port)))return;
         started=true;
-        void requestText(source,()=>api.getPdfTextSpans(sourceId,sourcePage)).then(spans=>{
-          if(current)setText({source,spans,error:""});
-        },reason=>{
-          if(current)setText({source,spans:emptySpans,error:String(reason)});
-        });
-        void requestLinks(source,()=>api.getPdfPageLinks(sourceId,sourcePage)).then(items=>{
-          if(current)setLinksState({source,items});
-        },()=>{
-          if(current)setLinksState({source,items:emptyLinks});
-        });
+        if(!cachedSpans){
+          void requestText(source,()=>api.getPdfTextSpans(sourceId,sourcePage)).then(spans=>{
+            pdfSpansCache.set(source,spans);
+            if(current)setText({source,spans,error:""});
+          },reason=>{
+            if(current)setText({source,spans:emptySpans,error:String(reason)});
+          });
+        }
+        if(!cachedLinks){
+          void requestLinks(source,()=>api.getPdfPageLinks(sourceId,sourcePage)).then(items=>{
+            pdfLinksCache.set(source,items);
+            if(current)setLinksState({source,items});
+          },()=>{
+            if(current)setLinksState({source,items:emptyLinks});
+          });
+        }
       },0);
     }
     img.addEventListener("load",schedule);
-    port?.addEventListener("scroll",schedule,{passive:true});
     window.addEventListener("resize",schedule);
-    const observer=typeof IntersectionObserver==="function"?new IntersectionObserver(schedule,{root:port}):null;
+    const observer=typeof IntersectionObserver==="function"?new IntersectionObserver(entries=>{
+      if(entries.some(e=>e.isIntersecting))schedule();
+    },{root:port}):null;
     observer?.observe(el);schedule();
     return ()=>{
       current=false;window.clearTimeout(timer);observer?.disconnect();
-      img.removeEventListener("load",schedule);port?.removeEventListener("scroll",schedule);window.removeEventListener("resize",schedule);
+      img.removeEventListener("load",schedule);window.removeEventListener("resize",schedule);
     };
-  },[pdf,source,sourceId,sourcePage,raster,tileUrl,finished,active,paper,image]);
+  },[pdf,source,sourceId,sourcePage,raster,tileUrl,finished,finishedLinks,active,paper,image]);
 
-  // A previous scale/theme of this exact source is safe to display, but cannot acknowledge the requested paint.
   return {paintKey:raster&&!raster.error&&tileUrl?paintKey:"",tile,tileUrl,tileGeneration:raster?generation:-1,tileError:raster?.error??"",
     spans:finished?.spans??emptySpans,links:finishedLinks?.items??emptyLinks,textGeneration:finished?generation:-1,
     textStatus:finished?(finished.error?"error":"ready"):"loading",textError:finished?.error??""};

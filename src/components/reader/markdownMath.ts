@@ -31,6 +31,14 @@ function looksLikeCurrency(body: string): boolean {
   return /^\d[\d,.]*\s/.test(body) && !/[\\^_=+\-*/<>(){}[\]]/.test(body);
 }
 
+function stripBlockquotePrefix(source: string, openIndex: number, tex: string): string {
+  if (!tex.includes("\n")) return tex;
+  const lineStart = source.lastIndexOf("\n", openIndex - 1) + 1;
+  const lead = source.slice(lineStart, openIndex);
+  if (!/^[ \t]*(?:>[ \t]?)+$/.test(lead)) return tex;
+  return tex.replace(/(\r?\n)[ \t]*(?:>[ \t]?)+/g, "$1");
+}
+
 function findClosingDelimiter(source: string, from: number, close: string, allowBlankLine: boolean): number {
   let i = from;
   while (i < source.length) {
@@ -149,7 +157,8 @@ export function protectMarkdownMath(source: string): ProtectedMarkdownMath {
       if (next === "[") {
         const close = findClosingDelimiter(source, i + 2, "\\]", true);
         if (close > i + 2) {
-          emitToken(source.slice(i, close + 2), source.slice(i + 2, close), true);
+          const body = stripBlockquotePrefix(source, i, source.slice(i + 2, close));
+          emitToken(source.slice(i, close + 2), body, true);
           i = close + 2;
           continue;
         }
@@ -175,7 +184,8 @@ export function protectMarkdownMath(source: string): ProtectedMarkdownMath {
       if (source[i + 1] === "$") {
         const close = findClosingDelimiter(source, i + 2, "$$", true);
         if (close > i + 2) {
-          emitToken(source.slice(i, close + 2), source.slice(i + 2, close), true);
+          const body = stripBlockquotePrefix(source, i, source.slice(i + 2, close));
+          emitToken(source.slice(i, close + 2), body, true);
           i = close + 2;
           continue;
         }
@@ -338,7 +348,7 @@ export function splitProtectedMathSegments(
 }
 
 export function renderMathHtml(tex: string, displayMode: boolean): string {
-  return katex.renderToString(tex, { displayMode, throwOnError: false, trust: false });
+  return katex.renderToString(tex, { displayMode, throwOnError: false, trust: false, errorColor: "var(--katex-error-color, var(--status-danger, #cc0000))" });
 }
 
 export function appendProtectedMathNodes(
@@ -354,7 +364,7 @@ export function appendProtectedMathNodes(
     }
     const math = document.createElement("span");
     math.dataset.readerMathSource = segment.raw;
-    katex.render(segment.tex, math, { displayMode: segment.display, throwOnError: false, trust: false });
+    katex.render(segment.tex, math, { displayMode: segment.display, throwOnError: false, trust: false, errorColor: "var(--katex-error-color, var(--status-danger, #cc0000))" });
     to.appendChild(math);
   }
 }

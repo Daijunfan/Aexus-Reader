@@ -14,19 +14,23 @@ export function scaleArticleImages(article: HTMLElement, zoom: number) {
   const sized: HTMLImageElement[] = [];
   for (const image of article.querySelectorAll("img")) {
     if (!(column > 0 && image.naturalWidth && image.naturalHeight)) {
-      image.style.maxWidth = Math.min(1, zoom) * 100 + "%";
+      image.style.maxWidth = spread ? Math.min(1, zoom) * 100 + "%" : "100%";
       image.style.width = "";
       image.style.height = "auto";
       continue;
     }
     const ratio = image.naturalWidth / image.naturalHeight;
-    const fitted = Math.min(image.naturalWidth * zoom, column * Math.min(1, zoom), height > 0 ? height * ratio : Infinity);
+    const maxColumn = spread ? column * Math.min(1, zoom) : column;
+    const fitted = Math.min(image.naturalWidth * zoom, maxColumn, height > 0 ? height * ratio : Infinity);
     image.style.maxWidth = "100%";
     image.style.width = fitted + "px";
     sized.push(image);
   }
-  const heights = sized.map(image => parseFloat(getComputedStyle(image).width) * image.naturalHeight / image.naturalWidth);
-  sized.forEach((image, i) => { image.style.height = heights[i] + "px"; });
+  const widths = sized.map(image => parseFloat(getComputedStyle(image).width));
+  sized.forEach((image, i) => {
+    const w = widths[i];
+    image.style.height = Number.isFinite(w) && w > 0 ? (w * image.naturalHeight / image.naturalWidth) + "px" : "auto";
+  });
 }
 
 export function useEpubColumns(ref:RefObject<HTMLDivElement|null>,enabled:boolean,pageMargin:ExcerptPageMargin="none",layoutSig?:string){
@@ -65,9 +69,25 @@ export function useEpubColumns(ref:RefObject<HTMLDivElement|null>,enabled:boolea
       if(article.querySelector("img"))scaleArticleImages(article,Number(style.getPropertyValue("--ar-zoom"))||1);
       const tables=Array.from(article.querySelectorAll("table"));
       for(const table of tables)table.style.removeProperty("--epub-table-fit");
-      const widths=tables.map(table=>table.getBoundingClientRect().width);
+      const previewing=Boolean(port.dataset.readerWheelZoom);
+      const widths=tables.map(table=>{
+        let maxRow=0;
+        for(const row of Array.from(table.rows)){
+          const rw=Math.max(row.scrollWidth,row.offsetWidth);
+          if(rw>maxRow)maxRow=rw;
+        }
+        if(previewing)return maxRow||Math.max(table.scrollWidth,table.offsetWidth);
+        const rects=Array.from(table.getClientRects()).filter(r=>r.width>0&&r.height>0);
+        if(rects.length>1&&maxRow>0)return maxRow+2;
+        const maxRect=rects.reduce((m,r)=>Math.max(m,r.width),0);
+        return Math.max(maxRow,maxRect||table.scrollWidth||table.offsetWidth);
+      });
       tables.forEach((table,i)=>{
-        if(widths[i]>column+.5)table.style.setProperty("--epub-table-fit",String(column/widths[i]));
+        const measured=widths[i];
+        if(measured>column+.5 && column>0){
+          const fit=Math.min(1,column/measured);
+          table.style.setProperty("--epub-table-fit",String(fit));
+        }
       });
       const leaves=measureSpread(article,stride);
       const maximum=(Math.ceil(leaves/2)-1)*stride;
@@ -87,7 +107,28 @@ export function textPageAt(top:number, maximum:number, stride:number) {
   return top>=maximum-.5?Math.ceil(maximum/stride):Math.max(0,Math.floor(top/stride+.001));
 }
 
-export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabled: boolean) {
+function collectBoundaryRects(article: HTMLElement, bandTop: number, bandBottom: number, range: Range): DOMRect[] {
+  const rects: DOMRect[] = [];
+  const blocks = article.querySelectorAll<HTMLElement>("p,li,h1,h2,h3,h4,h5,h6,blockquote,pre,td,th,dt,dd,figcaption");
+  const candidates: HTMLElement[] = blocks.length ? Array.from(blocks) : [article];
+  for (const el of candidates) {
+    const box = el.getBoundingClientRect();
+    if (box.bottom < bandTop || box.top > bandBottom || box.height <= 0) continue;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue;
+      range.selectNodeContents(node);
+      const lineRects = range.getClientRects();
+      for (let i = 0; i < lineRects.length; i++) {
+        const r = lineRects[i];
+        if (r.height > 0 && r.bottom >= bandTop && r.top <= bandBottom) rects.push(r);
+      }
+    }
+  }
+  return rects;
+}
+
+export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabled: boolean, layoutSig?: string) {
   useLayoutEffect(() => {
     const article = ref.current;
     if (!enabled || !article) return;
@@ -105,20 +146,16 @@ export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabl
       let straddleTop: number | null = null;
       let topStraddleBottom: number | null = null;
       const range = document.createRange();
-      const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!node.textContent?.trim()) continue;
-        range.selectNodeContents(node);
-        const rects = range.getClientRects();
-        for (let i = 0; i < rects.length; i++) {
-          const r = rects[i];
-          if (r.height <= 0) continue;
-          if (scrolled && r.bottom > portRect.top && r.top < safeTop && r.bottom < portRect.top + 68) {
+      if (scrolled) {
+        for (const r of collectBoundaryRects(article, portRect.top - 4, portRect.top + 68, range)) {
+          if (r.bottom > portRect.top && r.top < safeTop && r.bottom < portRect.top + 68) {
             topStraddleBottom = topStraddleBottom === null ? r.bottom : Math.max(topStraddleBottom, r.bottom);
           }
-          if (r.bottom > safeBottom && r.top < portRect.bottom && r.top > portRect.bottom - 72) {
-            straddleTop = straddleTop === null ? r.top : Math.min(straddleTop, r.top);
-          }
+        }
+      }
+      for (const r of collectBoundaryRects(article, portRect.bottom - 72, portRect.bottom + 4, range)) {
+        if (r.bottom > safeBottom && r.top < portRect.bottom && r.top > portRect.bottom - 72) {
+          straddleTop = straddleTop === null ? r.top : Math.min(straddleTop, r.top);
         }
       }
       const topMask = scrolled
@@ -148,7 +185,7 @@ export function useEpubSinglePageGuard(ref: RefObject<HTMLElement | null>, enabl
       delete port.dataset.epubSingleTopMask;
       delete port.dataset.epubSingleMask;
     };
-  }, [ref, enabled]);
+  }, [ref, enabled, layoutSig]);
 }
 
 export function epubViewport(port:HTMLElement){
@@ -160,10 +197,31 @@ export function epubViewport(port:HTMLElement){
   }
   const height=Math.max(1,port.clientHeight),maximum=Math.max(0,port.scrollHeight-height);
   const mask=Number(port.dataset.epubSingleMask)||0;
-  const topMask=Number(port.dataset.epubSingleTopMask)||0;
-  const stride=Math.max(1,height-Math.max(mask?mask+6:0,Math.min(32,height*.08))-Math.min(topMask,24));
+  const stride=Math.max(1,height-Math.max(mask?mask+6:0,Math.min(32,height*.08)));
   const pages=Math.ceil(maximum/stride)+1,index=textPageAt(port.scrollTop,maximum,stride);
   return {axis:"y" as const,pages,index,views:pages,step:index,stride,maximum,fraction:maximum?Math.max(0,Math.min(1,port.scrollTop/maximum)):0};
+}
+
+export async function stepEpubView(port: HTMLElement, direction: number, animate = false): Promise<boolean> {
+  const v = epubViewport(port);
+  if (v.axis === "x") {
+    const next = v.step + direction;
+    if (next < 0 || next >= v.views) return false;
+    await scrollEpubView(port, next, animate);
+    return true;
+  }
+  if (direction > 0 && port.scrollTop >= v.maximum - 1) return false;
+  if (direction < 0 && port.scrollTop <= 1) return false;
+  const mask = Number(port.dataset.epubSingleMask) || 0;
+  const topMask = Number(port.dataset.epubSingleTopMask) || 0;
+  const stepSize = mask || topMask
+    ? Math.max(Math.min(port.clientHeight, 80), Math.round(port.clientHeight - topMask - mask))
+    : v.stride;
+  let target = Math.max(0, Math.min(v.maximum, Math.round(port.scrollTop + direction * stepSize)));
+  if (direction < 0 && target <= topMask + 24) target = 0;
+  if (direction > 0 && v.maximum - target <= 24) target = v.maximum;
+  port.scrollTo({ top: target, behavior: "instant" });
+  return true;
 }
 function chapterArticle(port:HTMLElement,page:number) {
   return port.querySelector<HTMLElement>('[data-reader-sheet="'+page+'"] .ar-epub-article');
@@ -174,8 +232,15 @@ export function readEpubPosition(port:HTMLElement,page:number,book:ParsedEpub) {
   if(!article)return;
   const view=port.getBoundingClientRect(),bounds=article.getBoundingClientRect();
   const spread=!!article.closest(".ar-epub-flow");
-  const fraction=spread?epubViewport(port).fraction:
-    Math.max(0,Math.min(1,(view.top-bounds.top)/Math.max(1,bounds.height-port.clientHeight)));
+  const isLastChapter=page>=book.chapters.length-1;
+  let fraction:number;
+  if(spread){
+    const vp=epubViewport(port);
+    fraction=vp.views<=1&&isLastChapter?1:vp.fraction;
+  } else {
+    const maxScroll=bounds.height-port.clientHeight;
+    fraction=maxScroll<=1?(isLastChapter?1:0):Math.max(0,Math.min(1,(view.top-bounds.top)/maxScroll));
+  }
   const anchor=captureReflowAnchor(port,page,{spread});
   const offset=anchor?.page===page&&anchor.marker instanceof Range?epubOffset(article,anchor.marker):undefined;
   let total=0,read=0;

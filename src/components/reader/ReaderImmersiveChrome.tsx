@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { BookOpen, Brain, ChevronDown, FileText, Minimize2, Network, RefreshCw } from "lucide-react";
+import { BookOpen, Brain, ChevronDown, ChevronUp, FileText, Minimize2, Network, RefreshCw } from "lucide-react";
 import { useText } from "../../store/i18n";
 import { useAexusFields } from "../../store/useAexusStore";
 import type { AexusDocument, ReaderToolMode } from "../../types/aexus";
@@ -114,8 +114,9 @@ export function ReaderImmersiveChrome({ documents, document, actions, tool, supp
       {button(t("退出沉浸阅读", "Exit immersive reading"), "document.immersive.exit", <Minimize2 size={20}/>, onExit, false, false, "doc-immersive-exit")}{divider}
       <button type="button" className="reader-immersive-document-menu" aria-label={t("切换文档或查看书页", "Switch document or find a page")} title={t("切换文档、目录、缩略图与书签", "Documents, contents, thumbnails and bookmarks")} data-control-id="document.immersive.documents" aria-haspopup="menu" onClick={e=>showMenu(e,[
         ...documents.map(doc => ({title:doc.title,checked:doc.id===document.id,run:()=>onOpen(doc.id)})),
-        ...finderLabels.map(([zh,en,index]) => ({title:t(zh,en),run:()=>actions.selectNavigatorTab(index)}))
+        ...finderLabels.map(([zh,en,index],i) => ({title:t(zh,en),separatorBefore:i===0&&documents.length>0,run:()=>actions.selectNavigatorTab(index)}))
       ])}><FileText size={19}/><ChevronDown size={8}/></button>{divider}
+      {actions.pageIndicator && <><span className="reader-immersive-page-pill" data-control-id="document.immersive.pageIndicator" aria-live="polite">{actions.pageIndicator}</span>{divider}</>}
       {button(t("加入学习集", "Add to study set"), "document.immersive.studySet", <Network size={20}/>, onAttach)}{divider}
       <button type="button" disabled={document.format === "media"} aria-label={t("文档内查找", "Find in document")} title={t("文档内查找", "Find in document")} data-control-id="document.immersive.search" onClick={actions.openFind}
         onContextMenu={e=>{e.preventDefault();showMenu(e,[{title:t("书页查找", "Page finder"),run:()=>actions.selectNavigatorTab(0)},{title:t("搜索全部文档与摘录", "Search all documents and excerpts"),run:()=>store.setShowOmniSearch(true)}]);}}><ReaderGlyph kind="search" size={20}/></button>
@@ -143,7 +144,7 @@ export function ReaderImmersiveChrome({ documents, document, actions, tool, supp
         </>}
         {mode==="recall" && <>{button(t("重新遮挡已揭示的摘录", "Mask revealed excerpts again"), "document.immersive.recall.reset", <RefreshCw size={20}/>, actions.resetRecall)}{themeButton}</>}
       </>}
-      {button(collapsed?t("展开沉浸工具栏", "Expand immersive toolbar"):t("收起沉浸工具栏", "Collapse immersive toolbar"), "document.immersive.tools.collapse", <ReaderGlyph kind="ellipsis" size={20}/>, ()=>setCollapsed(v=>!v))}
+      {button(collapsed?t("展开沉浸工具栏", "Expand immersive toolbar"):t("收起沉浸工具栏", "Collapse immersive toolbar"), "document.immersive.tools.collapse", collapsed ? <ChevronUp size={18}/> : <ChevronDown size={18}/>, ()=>setCollapsed(v=>!v))}
     </div>
     {menu && <ActionMenu anchor={menu.anchor} items={menu.items} trigger={menu.trigger} close={closeMenu}/>}
   </>;

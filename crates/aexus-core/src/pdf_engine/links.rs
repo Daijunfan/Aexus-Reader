@@ -126,8 +126,10 @@ pub(super) fn page_links(page: &PdfPage<'_>) -> Result<Vec<PdfPageLink>> {
 
 /// Extracts clickable PDF link annotations (external URIs and internal destinations) for one page.
 pub fn extract_pdf_page_links(path: &Path, page_index: i32) -> Result<Vec<PdfPageLink>> {
-    with_pdf_page_work(path, page_index, &PdfExportWork::default(), move |page, _, _| {
-        page_links(page).map_err(|e| anyhow!("extract PDF links: {e}"))
+    super::render_cache::page_links(path, page_index, || {
+        with_pdf_page_work(path, page_index, &PdfExportWork::default(), move |page, _, _| {
+            page_links(page).map_err(|e| anyhow!("extract PDF links: {e}"))
+        })
     })
 }
 

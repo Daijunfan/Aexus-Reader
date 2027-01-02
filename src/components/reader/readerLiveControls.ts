@@ -5,7 +5,7 @@ import { readMountedReaderStatus } from "./readerControlStatus";
 import { clampReaderZoom, readerPhysicalZoom as scale, readerPhysicalZoomReady } from "./readerZoom";
 import { beginContinuousJump, releaseContinuousAnchor } from "./readerContinuousViewport";
 import { epubFaces,epubLineHeight } from "./epubTextMetrics";
-import { epubViewport,scrollEpubView } from "./epubPagination";
+import { epubViewport,scrollEpubView,stepEpubView } from "./epubPagination";
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { useLiveCommands, type LiveRequest, type LiveResult } from "../../store/liveCommands";
@@ -218,10 +218,17 @@ function capture(v:LiveReader):Anchor{
 const same=(a:Anchor,b:Anchor)=>a.documentID===b.documentID && a.page===b.page&&Math.abs(a.x-b.x)<1&&Math.abs(a.y-b.y)<1&&Math.abs(a.zoom-b.zoom)<.001&&a.mode===b.mode;
 type Trail={back:Anchor[];forward:Anchor[];last?:Anchor;restoring:boolean;owner?:()=>LiveReader;listeners:Set<()=>void>};
 const trails=new Map<string,Trail>();
+const MAX_TRAILS=24;
+useAexusStore.subscribe((state,previous)=>{if(state.dbPath!==previous.dbPath)trails.clear();});
 function trailFor(study:string){
   const key=study?"study|"+study:"document";
   let trail=trails.get(key);
-  if(!trail){trail={back:[],forward:[],restoring:false,listeners:new Set()};trails.set(key,trail);}
+  if(trail){trails.delete(key);trails.set(key,trail);}
+  else{
+    trail={back:[],forward:[],restoring:false,listeners:new Set()};
+    trails.set(key,trail);
+    if(trails.size>MAX_TRAILS)trails.delete(trails.keys().next().value!);
+  }
   return trail;
 }
 function pushLocation(stack:Anchor[],value:Anchor){
@@ -246,10 +253,13 @@ export function useReaderLiveControls(view:LiveReader) {
     const owner=()=>({...latest.current,port:latest.current.getPort()});
     if(trail.last && trail.last.documentID!==view.doc.id)remember(trail.last);
     trail.owner=owner;
+    let raf=0;
     const snapshot=()=>{const value={...latest.current,port};if(trail.owner===owner && port.isConnected && readerPhysicalZoomReady(value))trail.last=capture(value);};
-    snapshot();port.addEventListener("scroll",snapshot,{passive:true});
+    const onScroll=()=>{if(raf)return;raf=requestAnimationFrame(()=>{raf=0;snapshot();});};
+    snapshot();port.addEventListener("scroll",onScroll,{passive:true});
     return ()=>{
-      snapshot();port.removeEventListener("scroll",snapshot);if(trail.owner===owner)trail.owner=undefined;mounted.current=false;
+      if(raf)cancelAnimationFrame(raf);
+      snapshot();port.removeEventListener("scroll",onScroll);if(trail.owner===owner)trail.owner=undefined;mounted.current=false;
       const next=useAexusStore.getState().route;
       if(next.kind!=="study" && next.kind!=="document"){trail.back=[];trail.forward=[];trail.last=undefined;notify();}
     };
@@ -360,7 +370,7 @@ export function useReaderLiveControls(view:LiveReader) {
     async function step(d:number){
       const v=check(),p=v.port!,max=p.scrollHeight-p.clientHeight;
       const paged=(v.doc.format==="epub"||v.doc.format==="markdown")&&v.display!=="continuous"?epubViewport(p):null;
-      if(paged&&paged.step+d>=0&&paged.step+d<paged.views){await scrollEpubView(p,paged.step+d,paged.axis==="x");await frame();return;}
+      if(paged && await stepEpubView(p,d,paged.axis==="x")){await frame();return;}
       if((v.doc.format==="epub"||v.doc.format==="markdown") && !paged && ((d>0 && p.scrollTop<max-1)||(d<0 && p.scrollTop>1))){
         p.scrollBy({top:d*p.clientHeight,behavior:"instant"});await frame();await frame();return;
       }

@@ -44,37 +44,53 @@
 .ar-note-inline-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 5px 10px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 5px;
+  padding: 4px 8px;
   background: var(--toolbar-bg);
   border-bottom: 1px solid var(--divider);
   font: 11.5px/1.2 var(--font-sans);
   user-select: none;
 }
+.ar-note-inline-bar::-webkit-scrollbar { display: none; }
 .ar-note-bar-group,
 .ar-note-bar-actions,
 .ar-note-swatches,
 .ar-note-widths {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 3px;
 }
 .ar-note-bar-actions { margin-left: auto; }
 .ar-note-paper-unit[data-mode="margin"] .ar-note-inline-bar {
   flex-wrap: wrap;
-  row-gap: 4px;
+  row-gap: 3px;
   column-gap: 4px;
-  padding: 4px 6px;
-  overflow-x: visible;
+  padding: 3px 5px;
+  overflow-x: auto;
 }
 .ar-note-paper-unit[data-mode="margin"] .ar-note-bar-group,
-.ar-note-paper-unit[data-mode="margin"] .ar-note-bar-actions { gap: 2px; flex-shrink: 0; max-width: 100%; }
-.ar-note-paper-unit[data-mode="margin"] .ar-note-pen-options { border-inline: 0; padding-inline: 0; gap: 6px; flex-wrap: wrap; }
-.ar-note-paper-unit[data-mode="margin"] .ar-note-tool-btn { width: 22px; height: 22px; }
+.ar-note-paper-unit[data-mode="margin"] .ar-note-bar-actions { gap: 2px; flex-shrink: 0; }
+.ar-note-paper-unit[data-mode="margin"] .ar-note-pen-options {
+  order: 4;
+  flex-basis: 100%;
+  border-inline: 0;
+  border-top: .5px solid var(--divider);
+  padding: 3px 0 0;
+  gap: 4px;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+.ar-note-paper-unit[data-mode="margin"] .ar-note-swatch { width: 12px; height: 12px; }
+.ar-note-paper-unit[data-mode="margin"] .ar-note-width-btn { width: 18px; height: 18px; }
+.ar-note-paper-unit[data-mode="margin"] .ar-note-tool-btn { width: 20px; height: 20px; }
 .ar-note-paper-unit[data-mode="margin"] .ar-note-segment { flex-shrink: 0; padding: 1px; }
-.ar-note-paper-unit[data-mode="margin"] .ar-note-segment > button { padding: 0 5px; height: 19px; font-size: 10.5px; white-space: nowrap; }
-.ar-note-paper-unit[data-mode="margin"] .ar-note-save-btn { height: 22px; padding: 0 7px; font-size: 11px; gap: 3px; white-space: nowrap; }
+.ar-note-paper-unit[data-mode="margin"] .ar-note-segment > button { padding: 0 4px; height: 18px; font-size: 10px; white-space: nowrap; }
+.ar-note-paper-unit[data-mode="margin"] .ar-note-save-btn { height: 20px; padding: 0 6px; font-size: 10.5px; gap: 2px; white-space: nowrap; }
 .ar-note-tool-btn {
   display: inline-flex;
   align-items: center;

@@ -10,6 +10,7 @@
 .ar-reader .reader-immersive-capsule>button[aria-pressed=true] svg{color:var(--accent)}
 .ar-reader .reader-immersive-capsule>button:disabled{opacity:.38}
 .ar-reader .reader-immersive-capsule>.reader-immersive-document-menu{width:44px;min-width:44px}
+.reader-immersive-page-pill{padding:0 8px;font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--secondary-text);white-space:nowrap;flex:none}
 .reader-immersive-divider{width:1px;height:18px;margin:0 2px;flex:none;background:color-mix(in srgb,var(--primary-text) 22%,transparent)}
 :is([data-theme=darkBlack],[data-theme=softGray]) .reader-immersive-divider{background:color-mix(in srgb,var(--primary-text) 28%,transparent)}
 .doc-ws[data-immersive=true] .ar-reader-body{padding-top:90px;padding-bottom:76px;transition:padding-top 160ms,padding-bottom 140ms}

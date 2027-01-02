@@ -28,6 +28,10 @@ export interface InlineNoteEditorProps {
 }
 
 const PEN_WIDTHS = [1.5, 2.5, 4.5] as const;
+const noteToolMemory = new Map<string, { tool: Tool; color: number; penWidth: number }>();
+useAexusStore.subscribe((state, previous) => {
+  if (state.dbPath !== previous.dbPath) noteToolMemory.clear();
+});
 
 function segmentDistance(p: CodablePoint, a: CodablePoint, b: CodablePoint) {
   const dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
@@ -105,9 +109,15 @@ export function NotePaper({
   const gesture = useRef<Gesture | null>(null);
   const resizeDrag = useRef<{ id: number; startY: number; startHeight: number; scale: number } | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
-  const [tool, setTool] = useState<Tool>("text");
-  const [color, setColor] = useState(2);
-  const [penWidth, setPenWidth] = useState<number>(2.5);
+  const initialTool = noteToolMemory.get(note.id);
+  const [tool, setTool] = useState<Tool>(initialTool?.tool ?? "text");
+  const [color, setColor] = useState(initialTool?.color ?? 2);
+  const [penWidth, setPenWidth] = useState<number>(initialTool?.penWidth ?? 2.5);
+  useEffect(() => {
+    if (!editor) return;
+    noteToolMemory.set(note.id, { tool, color, penWidth });
+    if (noteToolMemory.size > 64) noteToolMemory.delete(noteToolMemory.keys().next().value!);
+  }, [editor, note.id, tool, color, penWidth]);
   const [preview, setPreview] = useState<PaperStroke | null>(null);
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [uploadingImage, setUploadingImage] = useState(false);

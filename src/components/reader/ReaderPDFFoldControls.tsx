@@ -252,6 +252,7 @@ export function ReaderPDFFoldControls({ document: doc, page, scopeKey, busy, con
       <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <path d="M5 8H3V3H21V8H19M5 16H3V21H21V16H19M12 2V10M8.5 6.5L12 10L15.5 6.5M12 22V14M8.5 17.5L12 14L15.5 17.5"/>
       </svg>
+      <span>{t("折叠", "Folds")}</span>
     </button>
     {currentAnchor && createPortal(<div ref={menuRoot} data-reader-fold-menu>
       {panels.map((panel, depth) => <FoldMenuPanel key={panel.id} {...panel} depth={depth} childID={panelID(depth + 1)}
