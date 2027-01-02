@@ -986,7 +986,7 @@ async fn drain_pipes_and_reap_group<R: Runtime>(
         stderr_handle,
         emitter,
         std::time::Duration::from_millis(80),
-        std::time::Duration::from_millis(500),
+        std::time::Duration::from_millis(100),
     )
     .await
 }
@@ -1375,11 +1375,16 @@ mod tests {
             let accumulator = Arc::new(RunAccumulator::default());
 
             // Spawn a parent that creates a detached (new-session) helper holding stdout open
-            // and writing "Late" 500ms after parent exits.
+            // and writing "Late\n" 500ms after parent exits.
             let mut cmd = Command::new("/usr/bin/python3");
             cmd.args([
                 "-c",
-                "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time, sys; time.sleep(0.5); sys.stdout.write(\"Late\\n\"); sys.stdout.flush()'], start_new_session=True); sys.stdout.write('Early\\n'); sys.stdout.flush()",
+                r#"import subprocess, sys
+child_code = "import time, sys\ntime.sleep(0.5)\nsys.stdout.write('Late\\n')\nsys.stdout.flush()\n"
+subprocess.Popen([sys.executable, "-c", child_code], start_new_session=True)
+sys.stdout.write("Early\n")
+sys.stdout.flush()
+"#,
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1418,18 +1423,15 @@ mod tests {
 
             let status = child.wait().await?;
             assert!(status.success());
-            let _ = drain_pipes_and_reap_group_with_timeouts(
-                pgid,
-                stdout_handle,
-                stderr_handle,
-                &emitter,
-                std::time::Duration::from_millis(80),
-                std::time::Duration::from_millis(120),
-            )
-            .await;
+            let _ = drain_pipes_and_reap_group(pgid, stdout_handle, stderr_handle, &emitter).await;
 
             let (final_msg, _) =
                 accumulator.finalize_into_message(sample_assistant_template(), "completed", None);
+            assert!(
+                !final_msg.content.contains("Late"),
+                "detached helper output at 500ms must not pollute final answer: {:?}",
+                final_msg.content
+            );
             emit_final_turn_outcome(&emitter, &final_msg, None);
 
             // Wait past the detached helper's 500ms write to prove zero late events arrive.

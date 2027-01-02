@@ -180,6 +180,39 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiMessage> {
     })
 }
 
+fn insert_ai_message_in_tx(
+    conn: &rusqlite::Connection,
+    msg: &AiMessage,
+    updated_at: &str,
+) -> Result<()> {
+    let tool_calls_json = serde_json::to_string(&msg.tool_calls)?;
+    let deep_links_json = serde_json::to_string(&msg.deep_links)?;
+    let context_json = msg
+        .context_snapshot
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    conn.execute(
+        "INSERT INTO ai_messages (id, session_id, role, content, reasoning, tool_calls_json, deep_links_json, context_json, status, error_text, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            msg.id,
+            msg.session_id,
+            msg.role,
+            msg.content,
+            msg.reasoning,
+            tool_calls_json,
+            deep_links_json,
+            context_json,
+            msg.status,
+            msg.error,
+            msg.created_at,
+            updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
 impl AexusDatabase {
     pub fn list_ai_sessions(
         &self,
@@ -397,37 +430,6 @@ impl AexusDatabase {
         })
     }
 
-    pub fn auto_title_ai_session_if_default(
-        &self,
-        session_id: &str,
-        prompt: &str,
-    ) -> Result<Option<String>> {
-        let Some(candidate) = derive_auto_session_title(prompt) else {
-            return Ok(None);
-        };
-        let now = now_iso8601_utc();
-        self.with_transaction(|conn| {
-            let current: Option<String> = conn
-                .query_row(
-                    "SELECT title FROM ai_sessions WHERE id = ?1",
-                    [session_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let Some(current_title) = current else {
-                return Ok(None);
-            };
-            if !is_default_ai_session_title(&current_title) {
-                return Ok(None);
-            }
-            conn.execute(
-                "UPDATE ai_sessions SET title = ?2, updated_at = ?3 WHERE id = ?1",
-                params![session_id, candidate, now],
-            )?;
-            Ok(Some(candidate))
-        })
-    }
-
     pub fn delete_ai_session(&self, id: &str) -> Result<bool> {
         self.with_transaction(|conn| {
             let deleted = conn.execute("DELETE FROM ai_sessions WHERE id = ?1", [id])?;
@@ -447,33 +449,9 @@ impl AexusDatabase {
     }
 
     pub fn insert_ai_message(&self, msg: &AiMessage) -> Result<()> {
-        let tool_calls_json = serde_json::to_string(&msg.tool_calls)?;
-        let deep_links_json = serde_json::to_string(&msg.deep_links)?;
-        let context_json = msg
-            .context_snapshot
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
         let updated_at = now_iso8601_utc();
         self.with_transaction(|conn| {
-            conn.execute(
-                "INSERT INTO ai_messages (id, session_id, role, content, reasoning, tool_calls_json, deep_links_json, context_json, status, error_text, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    msg.id,
-                    msg.session_id,
-                    msg.role,
-                    msg.content,
-                    msg.reasoning,
-                    tool_calls_json,
-                    deep_links_json,
-                    context_json,
-                    msg.status,
-                    msg.error,
-                    msg.created_at,
-                    updated_at,
-                ],
-            )?;
+            insert_ai_message_in_tx(conn, msg, &updated_at)?;
             conn.execute(
                 "UPDATE ai_sessions SET updated_at = ?2 WHERE id = ?1",
                 params![msg.session_id, updated_at],
@@ -570,31 +548,7 @@ impl AexusDatabase {
 
             let (user_message, assistant_message) = build_messages(&session)?;
             for msg in [&user_message, &assistant_message] {
-                let tool_calls_json = serde_json::to_string(&msg.tool_calls)?;
-                let deep_links_json = serde_json::to_string(&msg.deep_links)?;
-                let context_json = msg
-                    .context_snapshot
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()?;
-                conn.execute(
-                    "INSERT INTO ai_messages (id, session_id, role, content, reasoning, tool_calls_json, deep_links_json, context_json, status, error_text, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                    params![
-                        msg.id,
-                        msg.session_id,
-                        msg.role,
-                        msg.content,
-                        msg.reasoning,
-                        tool_calls_json,
-                        deep_links_json,
-                        context_json,
-                        msg.status,
-                        msg.error,
-                        msg.created_at,
-                        now,
-                    ],
-                )?;
+                insert_ai_message_in_tx(conn, msg, &now)?;
             }
             conn.execute(
                 "UPDATE ai_sessions SET updated_at = ?2 WHERE id = ?1",
@@ -840,9 +794,42 @@ mod tests {
         let default_zh = db.create_ai_session(CreateAiSessionInput::default(), "claude")?;
         assert_eq!(default_zh.title, "新对话");
 
-        let updated = db.auto_title_ai_session_if_default(
+        let make_pair = |session: &AiSession, tag: &str| {
+            let now = now_iso8601_utc();
+            let user = AiMessage {
+                id: format!("u-{tag}"),
+                session_id: session.id.clone(),
+                role: "user".into(),
+                content: tag.into(),
+                reasoning: None,
+                status: "completed".into(),
+                error: None,
+                context_snapshot: None,
+                tool_calls: Vec::new(),
+                deep_links: Vec::new(),
+                created_at: now.clone(),
+            };
+            let assistant = AiMessage {
+                id: format!("a-{tag}"),
+                session_id: session.id.clone(),
+                role: "assistant".into(),
+                content: String::new(),
+                reasoning: None,
+                status: "streaming".into(),
+                error: None,
+                context_snapshot: None,
+                tool_calls: Vec::new(),
+                deep_links: Vec::new(),
+                created_at: now,
+            };
+            Ok((user, assistant))
+        };
+
+        let (_, updated, _, _) = db.prepare_ai_turn(
             &default_zh.id,
+            None,
             "  Reply with ONLY\n one word PONG  ",
+            |s| make_pair(s, "t1"),
         )?;
         assert_eq!(updated.as_deref(), Some("Reply with ONLY one word PON"));
         assert_eq!(
@@ -850,7 +837,8 @@ mod tests {
             "Reply with ONLY one word PON"
         );
 
-        let unchanged = db.auto_title_ai_session_if_default(&default_zh.id, "Second prompt")?;
+        let (_, unchanged, _, _) =
+            db.prepare_ai_turn(&default_zh.id, None, "Second prompt", |s| make_pair(s, "t2"))?;
         assert!(unchanged.is_none());
         assert_eq!(
             db.get_ai_session(&default_zh.id)?.unwrap().title,
@@ -864,7 +852,12 @@ mod tests {
             },
             "claude",
         )?;
-        let updated_en = db.auto_title_ai_session_if_default(&default_en.id, "HelloSessionTwo")?;
+        let (_, updated_en, _, _) = db.prepare_ai_turn(
+            &default_en.id,
+            None,
+            "HelloSessionTwo",
+            |s| make_pair(s, "t3"),
+        )?;
         assert_eq!(updated_en.as_deref(), Some("HelloSessionTwo"));
         assert_eq!(
             db.get_ai_session(&default_en.id)?.unwrap().title,

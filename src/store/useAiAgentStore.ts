@@ -106,8 +106,26 @@ interface AiAgentStore {
 const NEW_SESSION_DRAFT_KEY = "__new__";
 let initPromise: Promise<void> | null = null;
 let selectSessionReqSeq = 0;
+let sendTokenSeq = 0;
 const pendingSendSessions = new Set<string>();
+const pendingSendTokenBySession = new Map<string, string>();
+const cancelledSendTokens = new Set<string>();
 const modelWriteTailBySession = new Map<string, Promise<void>>();
+
+function enqueueSessionMutation<T>(id: string, task: () => Promise<T>): Promise<T> {
+  const prev = modelWriteTailBySession.get(id) ?? Promise.resolve();
+  const run = prev.catch(() => {}).then(task);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  ).finally(() => {
+    if (modelWriteTailBySession.get(id) === tail) {
+      modelWriteTailBySession.delete(id);
+    }
+  });
+  modelWriteTailBySession.set(id, tail);
+  return run;
+}
 
 export function hasPendingModelWrite(sessionId: string): boolean {
   return modelWriteTailBySession.has(sessionId);
@@ -380,26 +398,19 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     }
   },
 
-  saveSessionModel: async (id, model) => {
-    const prev = modelWriteTailBySession.get(id) ?? Promise.resolve();
-    let result: AiSession | null = null;
-    const run = prev.catch(() => {}).then(async () => {
-      if (!get().sessions.some(s => s.id === id)) return;
-      result = await get().updateSession(id, { model });
-    });
-    const tail = run.finally(() => {
-      if (modelWriteTailBySession.get(id) === tail) {
-        modelWriteTailBySession.delete(id);
-      }
-    });
-    modelWriteTailBySession.set(id, tail);
-    await tail;
-    return result;
-  },
+  saveSessionModel: async (id, model) => enqueueSessionMutation(id, async () => {
+    if (!get().sessions.some(s => s.id === id)) return null;
+    return await get().updateSession(id, { model });
+  }),
 
   deleteSession: async id => {
     try {
       await aiAgentApi.deleteSession(id);
+      const pendingToken = pendingSendTokenBySession.get(id);
+      if (pendingToken) {
+        cancelledSendTokens.add(pendingToken);
+        pendingSendTokenBySession.delete(id);
+      }
       modelWriteTailBySession.delete(id);
       const remaining = get().sessions.filter(s => s.id !== id);
       const nextMessages = { ...get().messagesBySession };
@@ -455,9 +466,10 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       await get().createSession({ engineId, model: model ?? null });
       return;
     }
-    const pendingModelWrite = modelWriteTailBySession.get(sessionId);
-    if (pendingModelWrite) await pendingModelWrite;
-    await get().updateSession(sessionId, { engineId, ...(model !== undefined ? { model } : {}) });
+    await enqueueSessionMutation(sessionId, async () => {
+      if (!get().sessions.some(s => s.id === sessionId)) return;
+      await get().updateSession(sessionId, { engineId, ...(model !== undefined ? { model } : {}) });
+    });
   },
 
   sendMessage: async (prompt, options) => {
@@ -474,59 +486,28 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     if (requestedSessionId && (pendingSendSessions.has(requestedSessionId) || get().runningSessionIds[requestedSessionId])) {
       return;
     }
-    if (requestedSessionId) {
-      pendingSendSessions.add(requestedSessionId);
-      set(state => ({
-        error: null,
-        draftBySession: { ...state.draftBySession, [initialDraftKey]: "" },
-        runningSessionIds: { ...state.runningSessionIds, [requestedSessionId]: "__pending__" },
-      }));
-    }
-
+    const sendToken = `send-${++sendTokenSeq}`;
     let boundSessionId: string | null = requestedSessionId ?? null;
     let prevTitle: string | undefined;
     let autoTitle: string | null = null;
     const restoreSessionDraft = (key: string) => (drafts: Record<string, string>) => (
       drafts[key]?.trim() ? drafts : { ...drafts, [key]: trimmed }
     );
+    const isCancelled = () => cancelledSendTokens.has(sendToken);
 
-    try {
-      if (!get().initialized) await get().initialize();
-      let sessionId = boundSessionId ?? get().activeSessionId;
-      if (boundSessionId && !get().sessions.some(s => s.id === boundSessionId)) return;
-      if (!sessionId) {
-        const created = await get().createSession();
-        if (!created) return;
-        sessionId = created.id;
-      }
-      if (!boundSessionId) {
-        if (pendingSendSessions.has(sessionId) || get().runningSessionIds[sessionId]) return;
-        pendingSendSessions.add(sessionId);
-        boundSessionId = sessionId;
-        set(state => ({
-          error: null,
-          draftBySession: { ...state.draftBySession, [initialDraftKey]: "", [sessionId!]: "" },
-          runningSessionIds: { ...state.runningSessionIds, [sessionId!]: "__pending__" },
-        }));
-      }
-
-      // Drain any prior in-flight model writes for this session so earlier writes cannot overwrite modelSnapshot.
-      const pendingModelWrite = modelWriteTailBySession.get(sessionId);
-      if (pendingModelWrite) {
-        await pendingModelWrite;
-      }
-      if (!get().sessions.some(s => s.id === sessionId)) return;
+    const runQueuedTurn = (sessionId: string) => enqueueSessionMutation(sessionId, async () => {
+      if (isCancelled() || !get().sessions.some(s => s.id === sessionId)) return;
 
       if (hasModelOverride) {
         const currentStoredModel = get().sessions.find(s => s.id === sessionId)?.model ?? null;
         if (currentStoredModel !== (modelSnapshot ?? null)) {
-          const updated = await get().saveSessionModel(sessionId, modelSnapshot ?? null);
+          const updated = await get().updateSession(sessionId, { model: modelSnapshot ?? null });
           if (!updated) {
             set(state => {
               const nextRunning = { ...state.runningSessionIds };
-              if (nextRunning[sessionId!] === "__pending__") delete nextRunning[sessionId!];
+              if (nextRunning[sessionId] === "__pending__") delete nextRunning[sessionId];
               return {
-                draftBySession: restoreSessionDraft(sessionId!)(state.draftBySession),
+                draftBySession: restoreSessionDraft(sessionId)(state.draftBySession),
                 runningSessionIds: nextRunning,
               };
             });
@@ -534,6 +515,8 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
           }
         }
       }
+
+      if (isCancelled() || !get().sessions.some(s => s.id === sessionId)) return;
 
       prevTitle = get().sessions.find(s => s.id === sessionId)?.title;
       autoTitle = isDefaultSessionTitle(prevTitle) ? trimmed.replace(/\s+/g, " ").slice(0, 28) : null;
@@ -551,13 +534,16 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         attachContext,
         ...(hasModelOverride ? { model: modelSnapshot ?? null } : {}),
       });
+      if (isCancelled()) {
+        void aiAgentApi.cancelRun(sessionId).catch(() => {});
+      }
       set(state => {
         if (!state.sessions.some(s => s.id === sessionId)) {
           const cleaned = { ...state.runningSessionIds };
-          delete cleaned[sessionId!];
+          delete cleaned[sessionId];
           return { runningSessionIds: cleaned };
         }
-        const prev = state.messagesBySession[sessionId!] ?? [];
+        const prev = state.messagesBySession[sessionId] ?? [];
         const mergedAssistant = mergeAssistantWithStreamed(response.assistantMessage, prev.find(m => m.id === response.assistantMessage.id));
         const deduped = prev.filter(m => m.id !== response.userMessage.id && m.id !== response.assistantMessage.id);
         const nextSessions = state.sessions.map(s =>
@@ -570,14 +556,52 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
           },
         );
         const nextRunning = { ...state.runningSessionIds };
-        if (mergedAssistant.status === "streaming") nextRunning[sessionId!] = response.runId;
-        else delete nextRunning[sessionId!];
+        if (mergedAssistant.status === "streaming" && !isCancelled()) nextRunning[sessionId] = response.runId;
+        else delete nextRunning[sessionId];
         return {
           sessions: nextSessions,
-          messagesBySession: { ...state.messagesBySession, [sessionId!]: [...deduped, response.userMessage, mergedAssistant] },
+          messagesBySession: { ...state.messagesBySession, [sessionId]: [...deduped, response.userMessage, mergedAssistant] },
           runningSessionIds: nextRunning,
         };
       });
+    });
+
+    if (requestedSessionId) {
+      pendingSendSessions.add(requestedSessionId);
+      pendingSendTokenBySession.set(requestedSessionId, sendToken);
+      set(state => ({
+        error: null,
+        draftBySession: { ...state.draftBySession, [initialDraftKey]: "" },
+        runningSessionIds: { ...state.runningSessionIds, [requestedSessionId]: "__pending__" },
+      }));
+    }
+
+    // When sessionId is already known, chain onto the per-session FIFO queue synchronously
+    // at click time so any subsequent model edit ("later") is strictly ordered AFTER this send.
+    const prequeued = requestedSessionId ? runQueuedTurn(requestedSessionId) : null;
+
+    try {
+      if (prequeued) {
+        await prequeued;
+      } else {
+        if (!get().initialized) await get().initialize();
+        let sessionId = get().activeSessionId;
+        if (!sessionId) {
+          const created = await get().createSession();
+          if (!created) return;
+          sessionId = created.id;
+        }
+        if (pendingSendSessions.has(sessionId) || get().runningSessionIds[sessionId]) return;
+        pendingSendSessions.add(sessionId);
+        pendingSendTokenBySession.set(sessionId, sendToken);
+        boundSessionId = sessionId;
+        set(state => ({
+          error: null,
+          draftBySession: { ...state.draftBySession, [initialDraftKey]: "", [sessionId!]: "" },
+          runningSessionIds: { ...state.runningSessionIds, [sessionId!]: "__pending__" },
+        }));
+        await runQueuedTurn(sessionId);
+      }
     } catch (err) {
       const rollbackTitle = prevTitle;
       const rollbackAuto = autoTitle;
@@ -597,8 +621,12 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         };
       });
     } finally {
+      cancelledSendTokens.delete(sendToken);
       if (boundSessionId) {
-        pendingSendSessions.delete(boundSessionId);
+        if (pendingSendTokenBySession.get(boundSessionId) === sendToken) {
+          pendingSendTokenBySession.delete(boundSessionId);
+          pendingSendSessions.delete(boundSessionId);
+        }
         if (get().runningSessionIds[boundSessionId] === "__pending__") {
           set(state => {
             const nextRunning = { ...state.runningSessionIds };
@@ -613,16 +641,23 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
   cancelRun: async sessionId => {
     const targetId = sessionId ?? get().activeSessionId;
     if (!targetId) return;
+    const currentRunId = get().runningSessionIds[targetId];
+    const pendingToken = pendingSendTokenBySession.get(targetId);
+    if (pendingToken) {
+      cancelledSendTokens.add(pendingToken);
+      pendingSendTokenBySession.delete(targetId);
+      pendingSendSessions.delete(targetId);
+    }
+    set(state => {
+      const nextRunning = { ...state.runningSessionIds };
+      delete nextRunning[targetId];
+      return { runningSessionIds: nextRunning };
+    });
+    if (currentRunId === "__pending__") return;
     try {
       await aiAgentApi.cancelRun(targetId);
     } catch (err) {
       set({ error: errMsg(err) });
-    } finally {
-      set(state => {
-        const nextRunning = { ...state.runningSessionIds };
-        delete nextRunning[targetId];
-        return { runningSessionIds: nextRunning };
-      });
     }
   },
 

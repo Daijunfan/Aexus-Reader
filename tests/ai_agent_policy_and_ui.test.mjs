@@ -874,15 +874,22 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
     window.__aiStore.getState().setAttachContext(true);
     await window.__aiStore.getState().selectSession(bId);
   }, multiSessSetup.bId);
+  await page.locator('[data-control-id="ai.composer_input"]').fill("Message sent in B while A blocked");
+  // Submit Session B BEFORE releasing Session A -> B must complete independently while A is still blocked!
+  await page.locator('[data-control-id="ai.send_message"]').click();
+  await page.waitForTimeout(100);
+  const bSentWhileABlocked = await page.evaluate(bId => ({
+    bCount: window.__concRequests.filter(r => r.sessionId === bId).length,
+    aCount: window.__concRequests.filter(r => r.sessionId !== bId).length,
+  }), multiSessSetup.bId);
+  assert.equal(bSentWhileABlocked.bCount, 1, "Session B must submit independently while Session A is still blocked");
+  assert.equal(bSentWhileABlocked.aCount, 0, "Session A must still be blocked when B completes");
   await page.locator('[data-control-id="ai.composer_input"]').fill("Draft kept in B");
   // Release A while B has an unsaved draft -> B's draft must NOT be cleared!
   await page.evaluate(() => window.__releaseConcA());
   await page.waitForTimeout(100);
   const draftInBAfterA = await page.locator('[data-control-id="ai.composer_input"]').inputValue();
   assert.equal(draftInBAfterA, "Draft kept in B", "Session A send completion must never wipe Session B draft");
-  // Submit in Session B independently
-  await page.locator('[data-control-id="ai.send_message"]').click();
-  await page.waitForTimeout(100);
   // (d) Terminal assistant message ignores stray late textDelta
   const concResult = await page.evaluate(() => {
     const store = window.__aiStore;
@@ -927,9 +934,73 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
   assert.ok(reqA && reqB, `Both Session A and Session B must send independently (got ${JSON.stringify(concResult.reqs)})`);
   assert.equal(reqA.attachContext, false, "Session A must preserve attachContext=false captured at click time");
   assert.equal(reqA.contextIsNull, true, "Session A must preserve context=null captured at click time");
-  assert.equal(reqB.prompt, "Draft kept in B");
+  assert.equal(reqB.prompt, "Message sent in B while A blocked");
   assert.equal(reqB.attachContext, true, "Session B must use its own attachContext=true snapshot");
   assert.equal(concResult.afterLate, "Final text", "Terminal assistant message must ignore stray late textDelta");
+
+  // (e) Stop during __pending__ cancels queued send cleanly (zero ai_send_message calls)
+  // (f) Post-send model edit ("later") is queued AFTER earlier send ("nn") and NEVER overwritten back to "nn"
+  const fifoResult = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    const origUpdate = window.__aiApi.updateSession.bind(window.__aiApi);
+    const origSend = window.__aiApi.sendMessage.bind(window.__aiApi);
+    const sStop = await store.getState().createSession({ title: "Pending Stop Test", model: "init-m" });
+    const sFifo = await store.getState().createSession({ title: "FIFO Order Test", model: "nn" });
+    const sentStop = [];
+    const sentFifo = [];
+    let releaseStop;
+    let releaseFifo;
+    window.__aiApi.updateSession = async (id, patch) => {
+      if (id === sStop.id && patch.model === "blocked-stop") {
+        await new Promise(r => { releaseStop = r; });
+      }
+      if (id === sFifo.id && patch.model === "nny") {
+        await new Promise(r => { releaseFifo = r; });
+      }
+      return origUpdate(id, patch);
+    };
+    window.__aiApi.sendMessage = async req => {
+      if (req.sessionId === sStop.id) sentStop.push(req);
+      if (req.sessionId === sFifo.id) sentFifo.push(req);
+      return origSend(req);
+    };
+
+    try {
+      // (e) Queue blocked model save, submit, click Stop before unblock -> must NEVER call sendMessage
+      await store.getState().selectSession(sStop.id);
+      const stopSaveP = store.getState().saveSessionModel(sStop.id, "blocked-stop");
+      const stopSendP = store.getState().sendMessage("MUST-NOT-SEND", {
+        sessionId: sStop.id,
+        model: "blocked-stop",
+        hasModelOverride: true,
+      });
+      await new Promise(r => setTimeout(r, 15));
+      await store.getState().cancelRun(sStop.id);
+      releaseStop?.();
+      await Promise.all([stopSaveP, stopSendP]);
+
+      // (f) Block nny -> send restored nn -> edit to later -> unblock -> engine gets nn, final model is later
+      await store.getState().selectSession(sFifo.id);
+      const nnyP = store.getState().saveSessionModel(sFifo.id, "nny");
+      const sendNnP = store.getState().sendMessage("USE-NN", {
+        sessionId: sFifo.id,
+        model: "nn",
+        hasModelOverride: true,
+      });
+      const laterP = store.getState().saveSessionModel(sFifo.id, "later");
+      await new Promise(r => setTimeout(r, 15));
+      releaseFifo?.();
+      await Promise.all([nnyP, sendNnP, laterP]);
+      const finalFifoModel = store.getState().sessions.find(s => s.id === sFifo.id)?.model ?? null;
+      return { sentStopCount: sentStop.length, sentFifoModels: sentFifo.map(r => r.model), finalFifoModel };
+    } finally {
+      window.__aiApi.updateSession = origUpdate;
+      window.__aiApi.sendMessage = origSend;
+    }
+  });
+  assert.equal(fifoResult.sentStopCount, 0, "Clicking Stop while send is __pending__ must abort send before IPC");
+  assert.deepEqual(fifoResult.sentFifoModels, ["nn"], "FIFO send must dispatch restored nn");
+  assert.equal(fifoResult.finalFifoModel, "later", "Post-send model edit 'later' must NOT be overwritten by earlier send 'nn'");
 
   // Restore session with deep-links for 5-theme checks
   await page.evaluate(async () => {
