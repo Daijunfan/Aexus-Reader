@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Minus, Plus } from "lucide-react";
 
 interface Props {
   value: number;
@@ -6,6 +7,7 @@ interface Props {
   max: number;
   step?: number;
   ariaLabel?: string;
+  stepper?: boolean;
   onCommit: (value: number) => void;
 }
 
@@ -22,7 +24,7 @@ function clampFinite(raw: string, min: number, max: number, step: number): numbe
   return clamped;
 }
 
-export function NumberSettingInput({ value, min, max, step = 1, ariaLabel, onCommit }: Props) {
+export function NumberSettingInput({ value, min, max, step = 1, ariaLabel, stepper = false, onCommit }: Props) {
   const [draft, setDraft] = useState(() => String(value));
   const focused = useRef(false);
   const draftRef = useRef(draft);
@@ -64,7 +66,12 @@ export function NumberSettingInput({ value, min, max, step = 1, ariaLabel, onCom
     }
   }, []);
 
-  return (
+  const stepBy = (delta: number) => {
+    const base = clampFinite(draftRef.current, min, max, step) ?? value;
+    commitValue(String(base + delta), true);
+  };
+
+  const input = (
     <input
       type="number"
       min={min}
@@ -95,5 +102,14 @@ export function NumberSettingInput({ value, min, max, step = 1, ariaLabel, onCom
         }
       }}
     />
+  );
+
+  if (!stepper) return input;
+  return (
+    <span className="ar-number-stepper">
+      <button type="button" aria-label={ariaLabel ? `${ariaLabel} -` : "-"} disabled={value <= min} onClick={() => stepBy(-step)}><Minus size={12} /></button>
+      {input}
+      <button type="button" aria-label={ariaLabel ? `${ariaLabel} +` : "+"} disabled={value >= max} onClick={() => stepBy(step)}><Plus size={12} /></button>
+    </span>
   );
 }

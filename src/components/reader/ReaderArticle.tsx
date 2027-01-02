@@ -4,9 +4,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { marked } from "marked";
 import { appendProtectedMathNodes, protectMarkdownMath, restoreProtectedMathRaw, type ProtectedMarkdownMath } from "./markdownMath";
 import { acquireEpubAssetUrl } from "../../api/epubAssetCache";
+import { useText } from "../../store/i18n";
 import { useAexusStore } from "../../store/useAexusStore";
 import { openSafeExternalUrl, parseSafeDocumentExternalUrl } from "../../utils/externalUrl";
 import { alignEpubBaselines, epubFaces, epubLineHeight } from "./epubTextMetrics";
+import { markdownHeadingText } from "./readerToc";
 import type { ParsedEpub } from "../../types/aexus";
 
 const MAX_EPUB_CONCURRENT_FETCH = 6;
@@ -50,6 +52,17 @@ export function articleHTML(source: string, markdown: boolean) {
     }
     if(!(from instanceof Element))return;
     const tag=from.localName.toLowerCase();
+    if(markdown && tag==="input" && from.getAttribute("type")?.toLowerCase()==="checkbox"){
+      const checked=from.hasAttribute("checked");
+      const box=document.createElement("span");
+      box.className="ar-task-box";
+      box.dataset.checked=checked?"true":"false";
+      box.setAttribute("role","img");
+      box.setAttribute("aria-label",checked?"checked":"unchecked");
+      if(to instanceof Element && to.localName==="li")to.setAttribute("data-task-item","true");
+      to.appendChild(box);
+      return;
+    }
     if(["script","style","iframe","object","embed","form","svg","math","link","meta","base"].includes(tag))return;
     const out=allowed.has(tag)?document.createElement(tag):null;
     if(out){
@@ -97,7 +110,7 @@ export function articleHTML(source: string, markdown: boolean) {
     const seen=new Map<string,number>();
     for(const heading of root.querySelectorAll("h1,h2,h3,h4,h5,h6")){
       if(heading.id)continue;
-      const slug=(heading.textContent??"").trim().toLowerCase().replace(/\s/g,"-").replace(/[^\p{L}\p{N}_-]/gu,"");
+      const slug=markdownHeadingText(heading).trim().toLowerCase().replace(/\s/g,"-").replace(/[^\p{L}\p{N}_-]/gu,"");
       const count=seen.get(slug)??0;
       seen.set(slug,count+1);
       heading.id="reader-anchor-"+slug+(count?"-"+count:"");
@@ -110,6 +123,7 @@ function anchorID(fragment?:string){
   try{return decodeURIComponent(fragment);}catch{return fragment;}
 }
 export function ReaderArticle({source,markdown,documentId,plainText=false,smartCrop=false,mode,layoutSig,zoom=1,fontSize,lineHeight,family="system",margin,paragraphSpacing=.6,justified=false,linksInteractive=true,chapters,index,onNavigate,onError}:{source:string;markdown:boolean;documentId?:string;plainText?:boolean;smartCrop?:boolean;mode?:string;layoutSig?:string;zoom?:number;fontSize:number;lineHeight:number;family?:string;margin?:number;paragraphSpacing?:number;justified?:boolean;linksInteractive?:boolean;chapters?:ParsedEpub["chapters"];index:number;onNavigate:(index:number,anchor?:string)=>void;onError?:(error:unknown)=>void}){
+  const t=useText();
   const article=useRef<HTMLElement>(null);
   const html=useMemo(()=>plainText?"":articleHTML(source,markdown),[source,markdown,plainText]);
   const markup=useMemo(()=>({__html:html}),[html]);
@@ -237,15 +251,15 @@ export function ReaderArticle({source,markdown,documentId,plainText=false,smartC
     const absolute=(p:string,from="")=>new URL(p,new URL(from,"https://reader.invalid/")).pathname;
     let next=index;
     if(path && chapters)next=chapters.findIndex(c=>absolute(c.href)===absolute(path,base) || c.href===path);
+    if(markdown && path){
+      useAexusStore.getState().showToast(t(`无法打开相对链接：${href}`,`Cannot open relative link: ${href}`));
+      return;
+    }
     if(markdown&&anchor){
       const headings=e.currentTarget.querySelectorAll("h1,h2,h3,h4,h5,h6");
       const name=anchor.toLowerCase();
-      const match=Array.from(headings).find(h=>h.id==="reader-anchor-"+name||(h.textContent??"").trim().toLowerCase()===name);
+      const match=Array.from(headings).find(h=>h.id==="reader-anchor-"+name||markdownHeadingText(h).trim().toLowerCase()===name||(h.textContent??"").trim().toLowerCase()===name);
       if(match){onNavigate(index,match.id.slice("reader-anchor-".length));return;}
-    }
-    if(markdown && path){
-      useAexusStore.getState().showToast(`无法打开相对链接：${href}`);
-      return;
     }
     if(next>=0)onNavigate(next,anchor);
   }} dangerouslySetInnerHTML={markup}/>;

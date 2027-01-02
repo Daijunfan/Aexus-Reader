@@ -43,12 +43,13 @@ export function ReaderProgressRail({doc,epub,toc:contents,page,count,display,con
   const prefix=useMemo(()=>{const values=[0];for(const n of lengths)values.push(values[values.length-1]+n);return values;},[lengths]);
   const total=prefix.at(-1)||1,book=doc.format==="epub";
   const pairedPdf=isSpreadPairMode({format:doc.format,mode:display,continuousSpread});
-  const spreadSteps=Math.max(1,Math.ceil(count/2)-1);
+  const spreadCount=Math.ceil(count/2);
+  const spreadSteps=Math.max(1,spreadCount-1);
   const maximum=scroll.reflow?1:pairedPdf?spreadSteps:Math.max(1,count-1);
-  const enabled=count>1||scroll.reflow&&scroll.pages>1;
+  const enabled=scroll.reflow?(count>1||scroll.pages>1):pairedPdf?spreadCount>1:count>1;
   const {scrub,onPointerDown,onChange}=useRangeDrag(commit,maximum);
-  const epubLocal=book && page>=count-1 && scroll.pages<=1 ? 1 : scroll.local;
-  const fraction=markdown?scroll.local:book&&lengths.length?clamp(((prefix[page]??0)+epubLocal*(lengths[page]??1))/total):pairedPdf?clamp(Math.floor(page/2)/spreadSteps):page/Math.max(1,count-1);
+  const epubLocal=book && page>=count-1 && (!scroll.next || scroll.pages<=1) ? 1 : scroll.local;
+  const fraction=markdown?scroll.local:book&&lengths.length?clamp(((prefix[page]??0)+epubLocal*(lengths[page]??1))/total):pairedPdf?(spreadCount<=1?1:clamp(Math.floor(page/2)/spreadSteps)):count<=1?1:page/Math.max(1,count-1);
   const preview=scrub??hover,shown=preview??fraction;
   function sectionAt(f:number){
     if(pairedPdf)return Math.min(count-1,Math.round(clamp(f)*spreadSteps)*2);
@@ -99,24 +100,7 @@ export function ReaderProgressRail({doc,epub,toc:contents,page,count,display,con
     if(!rail||!bar)return undefined;
     return Math.max(Math.min(88,rail.width/2),Math.min(rail.width-88,bar.left-rail.left+clamp(shown)*bar.width));
   };
-  if(immersive)return <ReaderImmersiveLocator fraction={fraction} reference={reference} enabled={enabled} label={label}
-    previewLabel={value=>markdown?textProgress(value):(sectionAt(value)+1)+" / "+count+(book?" · "+Math.round(value*100)+"%":"")} onCommit={commit}/>;
-  return <footer ref={footer} className="ar-reader-footer">
-    <button type="button" className="ar-page-counter ar-menu-trigger" aria-expanded={open} aria-label={t("页码或百分比跳转","Go to page or percentage")}
-      title={t("页码与阅读进度 · 跳转","Page and reading progress · Go to page")+" (Ctrl/⌘ G)"} onClick={()=>setOpen(!open)}>{label}</button>
-    <div className="ar-page-track">
-      <button type="button" disabled={!scroll.canPrev} data-control-id={reference?undefined:"reader.rail.prevPage"} aria-label={t("上一页","Previous page")} onClick={()=>turn(false)}><ChevronLeft size={15}/></button>
-      <input ref={track} type="range" min="0" max={maximum} step={scroll.reflow ? .005 : 1} value={scroll.reflow?scrub??fraction:Math.round((scrub??fraction)*maximum)}
-        disabled={!enabled} aria-label={t("阅读进度","Reading progress")} aria-valuetext={label} onPointerDown={onPointerDown} onChange={onChange}
-        onPointerMove={e=>{const b=e.currentTarget.getBoundingClientRect();setHover(clamp((e.clientX-b.left)/Math.max(1,b.width)));}}
-        onPointerLeave={()=>setHover(null)}/>
-      <button type="button" disabled={!scroll.canNext} data-control-id={reference?undefined:"reader.rail.nextPage"} aria-label={t("下一页","Next page")} onClick={()=>turn(true)}><ChevronRight size={15}/></button>
-    </div>
-    {preview!==null&&!open&&<aside className="ar-rail-preview" style={{left:hoverPosition()}} aria-hidden="true">
-      <ReaderThumbnailImage doc={doc} page={displayed}/>{previewTitle&&<strong>{previewTitle}</strong>}
-      <small>{markdown?textProgress(shown):book?t("第 "+(displayed+1)+" 章 · 章内 "+sectionPercent+"%","Chapter "+(displayed+1)+" · "+sectionPercent+"%"):
-        t("第 "+(displayed+1)+" 页 / "+count,"Page "+(displayed+1)+" / "+count)}</small></aside>}
-    {open && <form role="dialog" aria-label={t("跳转页码","Go to page")} data-toc-status={contents.status} className="ar-reader-pop ar-jump" onKeyDown={e=>{
+  const jumpDialog = open ? <form role="dialog" aria-label={t("跳转页码","Go to page")} data-toc-status={contents.status} className="ar-reader-pop ar-jump" onKeyDown={e=>{
       if(e.key==="Escape" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode!==229){e.preventDefault();e.stopPropagation();dismiss();}
     }} onSubmit={e=>{e.preventDefault();submit();}}>
       <header className="ar-jump-heading"><strong>{book?t("章节与阅读进度","Chapter and reading progress"):t("跳转页码","Go to page")}</strong><small>{current+1} / {totalPages}</small></header>
@@ -134,6 +118,24 @@ export function ReaderProgressRail({doc,epub,toc:contents,page,count,display,con
       {contents.status==="ready"&&!toc.length&&<small>{t("这份文档没有目录","This document has no table of contents")}</small>}
       {contents.status==="ready"&&toc.length>0&&<div className="ar-jump-chapters">{toc.map(c=><button type="button" key={c.id} aria-current={(contents.jumpToHeading?c.id===(contents.headingID??toc[0]?.id):c.pageIndex===page)?"page":undefined}
         style={{paddingInlineStart:Math.max(0,Math.min(c.level,6))*9}} onClick={()=>{if(contents.jumpToHeading){dismiss();contents.jumpToHeading(c);}else if(c.anchor&&go){dismiss();go(c.pageIndex,c.anchor);}else send("page",String(c.pageIndex),true);}}><span>{c.title}</span><small>{tocPageNumber(contents,c)}</small></button>)}</div>}
-    </form>}
+    </form> : null;
+  if(immersive)return <><ReaderImmersiveLocator fraction={fraction} reference={reference} enabled={enabled} label={label}
+    previewLabel={value=>markdown?textProgress(value):(sectionAt(value)+1)+" / "+count+(book?" · "+Math.round(value*100)+"%":"")} onCommit={commit}/>{jumpDialog}</>;
+  return <footer ref={footer} className="ar-reader-footer">
+    <button type="button" className="ar-page-counter ar-menu-trigger" aria-expanded={open} aria-label={t("页码或百分比跳转","Go to page or percentage")}
+      title={t("页码与阅读进度 · 跳转","Page and reading progress · Go to page")+" (Ctrl/⌘ G)"} onClick={()=>setOpen(!open)}>{label}</button>
+    <div className="ar-page-track">
+      <button type="button" disabled={!scroll.canPrev} data-control-id={reference?undefined:"reader.rail.prevPage"} aria-label={t("上一页","Previous page")} onClick={()=>turn(false)}><ChevronLeft size={15}/></button>
+      <input ref={track} type="range" min="0" max={maximum} step={scroll.reflow ? .005 : 1} value={scroll.reflow?scrub??fraction:Math.round((scrub??fraction)*maximum)}
+        disabled={!enabled} aria-label={t("阅读进度","Reading progress")} aria-valuetext={label} onPointerDown={onPointerDown} onChange={onChange}
+        onPointerMove={e=>{const b=e.currentTarget.getBoundingClientRect();setHover(clamp((e.clientX-b.left)/Math.max(1,b.width)));}}
+        onPointerLeave={()=>setHover(null)}/>
+      <button type="button" disabled={!scroll.canNext} data-control-id={reference?undefined:"reader.rail.nextPage"} aria-label={t("下一页","Next page")} onClick={()=>turn(true)}><ChevronRight size={15}/></button>
+    </div>
+    {preview!==null&&!open&&<aside className="ar-rail-preview" style={{left:hoverPosition()}} aria-hidden="true">
+      <ReaderThumbnailImage doc={doc} page={displayed}/>{previewTitle&&<strong>{previewTitle}</strong>}
+      <small>{markdown?textProgress(shown):book?t("第 "+(displayed+1)+" 章 · 章内 "+sectionPercent+"%","Chapter "+(displayed+1)+" · "+sectionPercent+"%"):
+        t("第 "+(displayed+1)+" 页 / "+count,"Page "+(displayed+1)+" / "+count)}</small></aside>}
+    {jumpDialog}
   </footer>;
 }

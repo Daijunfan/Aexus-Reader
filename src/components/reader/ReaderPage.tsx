@@ -47,11 +47,11 @@ interface PageProps {
   onPick: (item: Excerpt) => void; onDraft: (draft: ExcerptDraft, token: ReaderSelectionToken) => boolean | void;
   onDeleteExcerpt?: (item: Excerpt) => void;
   onOpenCard?: (item: Excerpt) => void;
-  onTextbox: (value:PageAnnotation)=>void; onInk: (value: PageAnnotation) => void; onErase: (id: string) => void;
+  onTextbox: (value:PageAnnotation)=>void; onInk: (value: PageAnnotation) => void; onErase: (id: string) => void; onEraseBatch?: (ids: string[]) => void;
   onNote: (page: number, anchorY: number,anchorX:number,mode?:"embedded"|"margin") => void;
   onNavigatePage?: (pageIndex: number) => void;
   onError: (error: unknown) => void;
-  onRatio?: (heightOverWidth: number, widthPt:number,heightPt:number,matrix?:readonly number[]) => void;
+  onRatio?: (heightOverWidth: number, widthPt:number,heightPt:number,matrix?:readonly number[],pageIndex?:number) => void;
   jumpRect?: CodableRect; jumpKey?: number; jumpColor?: number; jumpQuoteId?: string; jumpInkId?: string;
   jumpMarkerRef?: RefCallback<HTMLSpanElement>;
   imageUrl?: string; children?: ReactNode;
@@ -112,6 +112,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
   const recall=useAexusStore(s=>s.settings["excerpt.recall-mask"]==="true"),expand=useAexusStore(s=>s.settings["excerpt.auto-horizontal-expand"]==="true");
   const opacity=useAexusStore(s=>Number(s.settings["reader.stroke-opacity"])||.92);
   const [revealed,setRevealed]=useState<Set<string>>(new Set());useEffect(()=>{setRevealed(new Set());},[recall,doc.id,index]);
+  const [erasing,setErasing]=useState<ReadonlySet<string>>(()=>new Set());
   useEffect(()=>{const reset=(event:Event)=>{if((event as CustomEvent<{documentID:string}>).detail?.documentID===doc.id)setRevealed(new Set());};window.addEventListener("aexus-reader-recall-reset",reset);return()=>window.removeEventListener("aexus-reader-recall-reset",reset);},[doc.id]);
   const annotationsVisible=useAexusStore(s=>(s.settings["reader.shows-annotations"]??s.settings["reader.shows_annotations"])!=="false");
   const paper = useRef<HTMLDivElement>(null), image = useRef<HTMLImageElement>(null);
@@ -206,50 +207,35 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
     const img=image.current;
     if(!isPdf||!src||!paintKey||!img)return;
     const controller=new AbortController(),{signal}=controller;
-    let pending=false, retryFrame=0;
-    const matches=()=>!signal.aborted&&image.current===img&&img.isConnected&&img.dataset.pdfPaintKey===paintKey&&
-      (img.currentSrc||img.src)===src&&img.naturalWidth>0&&img.naturalHeight>0;
+    let pending=false, retryFrame=0, retryCount=0;
+    const matches=()=>!signal.aborted&&image.current===img&&img.isConnected&&img.dataset.pdfPaintKey===paintKey&&(img.currentSrc||img.src)===src&&img.naturalWidth>0&&img.naturalHeight>0;
+    const scheduleRetry=()=>{if(!signal.aborted&&!retryFrame&&retryCount<2){retryCount++;retryFrame=requestAnimationFrame(()=>{retryFrame=0;void present();});}};
     async function present(){
-      if(pending||signal.aborted||img!.dataset.pdfPaintReady===paintKey)return;
+      if(pending||signal.aborted||img!.dataset.pdfPaintReady===paintKey||!img!.getBoundingClientRect().width)return;
       pending=true;
+      try{await img!.decode();}catch{if(!signal.aborted)setDecodeError({src,retry,message:t("无法解码此页图像","This image could not be decoded")});pending=false;return;}
       try{
-        await img!.decode();
-      }catch{
-        if(!signal.aborted)setDecodeError({src,retry,message:t("无法解码此页图像","This image could not be decoded")});
-        pending=false;return;
-      }
-      try{
-        if(!matches()){
-          if(!signal.aborted&&!retryFrame)retryFrame=requestAnimationFrame(()=>{retryFrame=0;void present();});
-          return;
-        }
+        if(!matches()){scheduleRetry();return;}
+        if(!img!.getBoundingClientRect().width)return;
         const painting=afterPdfPaint(img!,signal,performance.now()+8000);
         img!.dataset.pdfDecoded=paintKey;
         await painting;
-        if(!matches()||!img!.getBoundingClientRect().width){
-          if(!signal.aborted&&!retryFrame)retryFrame=requestAnimationFrame(()=>{retryFrame=0;void present();});
-          return;
-        }
+        if(!img!.getBoundingClientRect().width)return;
+        if(!matches()){scheduleRetry();return;}
         img!.dataset.pdfPaintReady=paintKey;
         img!.dispatchEvent(new Event("aexus-pdf-painted",{bubbles:true}));
-      }catch{
-        // A hidden or detached owner cannot acknowledge a frame. Visibility may resume it.
-      }finally{pending=false;}
+      }catch{/* A hidden or detached owner cannot acknowledge a frame. Visibility may resume it. */}finally{pending=false;}
     }
+    const wake=()=>{retryCount=0;if(!img.dataset.pdfPaintReady)void present();};
     delete img.dataset.pdfDecoded;delete img.dataset.pdfPaintReady;
     void present();
-    const ro=typeof ResizeObserver==="function"?new ResizeObserver(()=>{if(!img.dataset.pdfPaintReady)void present();}):null;
+    const ro=typeof ResizeObserver==="function"?new ResizeObserver(wake):null;
     ro?.observe(img);
-    img.addEventListener("load",present);
-    document.addEventListener("visibilitychange",present);
-    window.addEventListener("pageshow",present);
+    img.addEventListener("load",wake);document.addEventListener("visibilitychange",wake);window.addEventListener("pageshow",wake);
     return()=>{
       if(retryFrame)cancelAnimationFrame(retryFrame);
-      ro?.disconnect();
-      controller.abort();delete img.dataset.pdfDecoded;delete img.dataset.pdfPaintReady;
-      img.removeEventListener("load",present);
-      document.removeEventListener("visibilitychange",present);
-      window.removeEventListener("pageshow",present);
+      ro?.disconnect();controller.abort();delete img.dataset.pdfDecoded;delete img.dataset.pdfPaintReady;
+      img.removeEventListener("load",wake);document.removeEventListener("visibilitychange",wake);window.removeEventListener("pageshow",wake);
     };
   },[isPdf,src,paintKey,retry]);
   useLayoutEffect(()=>{
@@ -300,6 +286,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
   function cancelSelection() {
     const token=draftToken.current;draftToken.current=null;
     if(token)props.selectionOwner.cancel(token);
+    if(gesture.current?.erased?.size)setErasing(new Set());
     gesture.current=null;press.current=null;updateLivePreview([]);
   }
   function pickText() {
@@ -322,7 +309,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
     const hit = nearestInk(candidates, p, box, w, h, displayToPage);
     if (hit) {
       erased.add(hit.id);
-      props.onErase(hit.id);
+      setErasing(new Set(erased));
     }
   }
   function hitExcerptAt(p: Point) {
@@ -467,12 +454,19 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
     const g=gesture.current;
     if(g&&g.id===e.pointerId&&(g.tool==="eraser"||g.tool==="hand")){
       gesture.current=null;
-      if(g.tool==="hand"&&!g.moved&&pendingLink&&pendingLink.pointerId===e.pointerId&&!(e.target as Element).closest("a.ar-pdf-link")){
+      if(g.tool==="eraser"){
+        const ids=g.erased?[...g.erased]:[];
+        setErasing(prev=>prev.size?new Set():prev);
+        if(ids.length){if(props.onEraseBatch)props.onEraseBatch(ids);else ids.forEach(id=>props.onErase(id));}
+        return;
+      }
+      if(!g.moved&&pendingLink&&pendingLink.pointerId===e.pointerId&&!(e.target as Element).closest("a.ar-pdf-link")){
+        suppressNextClickRef.current=true;
         activatePdfLink(pendingLink.link);
       }
       return;
     }
-    const shortClick=clickDown&&clickDown.pointerId===e.pointerId&&Math.hypot(e.clientX-clickDown.x,e.clientY-clickDown.y)<=4;
+    const shortClick=clickDown&&clickDown.pointerId===e.pointerId&&e.detail<2&&Math.hypot(e.clientX-clickDown.x,e.clientY-clickDown.y)<=4;
     if(pendingLink&&pendingLink.pointerId===e.pointerId&&Math.hypot(e.clientX-pendingLink.x,e.clientY-pendingLink.y)<=4){
       if(g&&g.id===e.pointerId){gesture.current=null;updateLivePreview([]);}
       window.getSelection()?.removeAllRanges();
@@ -483,7 +477,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
       if(shortClick){
         const p=atPointer(e.clientX,e.clientY,e.currentTarget.getBoundingClientRect());
         const hit=hitExcerptAt(p);
-        if(hit){
+        if(hit && (recall && !revealed.has(hit.id) || !window.getSelection()?.toString().trim())){
           if(!recall){ props.onPick(hit); return; }
           setRevealed(previous=>{const next=new Set(previous);if(next.has(hit.id))next.delete(hit.id);else next.add(hit.id);return next;});
           return;
@@ -732,7 +726,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
       return <button key={ex.id+"-"+index} type="button" tabIndex={index===0?0:-1} aria-label={label} title={label}
         data-excerpt-id={ex.id} data-excerpt-kind={ex.kind} data-fill-style={fillStyle} data-recall-masked={masked}
         className={"ar-highlight"+(ex.id===props.activeExcerpt?" ar-highlight-current":"")}
-        style={{...box,"--excerpt-stroke":palette(ex.colorIndex).cardHeader,pointerEvents:tool==="hand" || (recall && masked) ? "auto":"none"} as CSSProperties}
+        style={{...box,"--excerpt-stroke":palette(ex.colorIndex).cardHeader,pointerEvents:tool==="hand"?"auto":"none"} as CSSProperties}
         onClick={()=>{
           if (suppressNextClickRef.current) { suppressNextClickRef.current = false; return; }
           if (!recall) { props.onPick(ex); return; }
@@ -768,7 +762,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
       }}
       onClick={()=>props.onEditNote(note)}>✎</button>)}
     <svg className="ar-ink" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
-      {annotationsVisible && projectedInk.map(a=>a.kind==="textbox"?null:<g key={a.id} data-ink-id={a.id} data-ink-reference={!isEditableAnnotation(a)||undefined} opacity={isEditableAnnotation(a)?undefined:0.35}><Ink a={a} w={w} h={h} matrix={displayToPage} scale={pageScale} theme={theme}/></g>)}
+      {annotationsVisible && projectedInk.map(a=>a.kind==="textbox"||erasing.has(a.id)?null:<g key={a.id} data-ink-id={a.id} data-ink-reference={!isEditableAnnotation(a)||undefined} opacity={isEditableAnnotation(a)?undefined:0.35}><Ink a={a} w={w} h={h} matrix={displayToPage} scale={pageScale} theme={theme}/></g>)}
       {draft && draft.page === index && (
         draft.kind === "lassoImage" && hasUsableOutline(draft.outline) ? (
           <path data-draft-selection="lasso" className="ar-region ar-draft-lasso" d={smoothInkPath(draft.outline, true)} vectorEffect="non-scaling-stroke"/>
@@ -782,8 +776,8 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
       <rect ref={liveRectRef} className="ar-region" style={{display:"none"}}/>
       <path ref={livePathRef} style={{display:"none"}} vectorEffect="non-scaling-stroke"/>
     </svg>
-    {annotationsVisible && projectedInk.some(a=>a.kind==="textbox") && <div className="ar-ink-textboxes" aria-hidden="true">
-      {projectedInk.filter(a=>a.kind==="textbox").map(a=>{
+    {annotationsVisible && projectedInk.some(a=>a.kind==="textbox"&&!erasing.has(a.id)) && <div className="ar-ink-textboxes" aria-hidden="true">
+      {projectedInk.filter(a=>a.kind==="textbox"&&!erasing.has(a.id)).map(a=>{
         const r=pageRect(a.rect,w,h,displayToPage);
         const editable=isEditableAnnotation(a);
         return <div key={a.id} className="ar-ink-textbox" data-ink-id={a.id} data-ink-reference={!editable||undefined}

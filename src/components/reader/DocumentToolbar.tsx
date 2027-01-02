@@ -87,7 +87,7 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
       <button type="button" className="doc-icon" style={{width:16,minWidth:16,padding:0}} title={t("选择书页查找分栏","Page Finder category")} aria-label={t("选择书页查找分栏","Page Finder category")} aria-haspopup="dialog" aria-expanded={pop?.kind==="finder"} onClick={e=>openPop("finder",e.currentTarget)}><ChevronDown size={10}/></button>
     </div>
     <button className="doc-icon doc-research-button" title={t("研究","Research")} aria-label={t("研究","Research")} aria-pressed={research} onPointerDown={captureSelection} onClick={onResearch}><ReaderGlyph kind="research" size={18}/></button>
-    <AiSidebarToggleButton className="doc-icon" size={17} />
+    <AiSidebarToggleButton size={17} />
     <button className="doc-icon ar-menu-trigger" title={t("文档更多设置","More document settings")} aria-label={t("阅读显示","Reader display")} aria-expanded={actions.displayOpen} onClick={actions.toggleDisplay}><ReaderGlyph kind="ellipsis" size={18}/></button>
     {pop && <Popup className="sp-popover" anchor={pop.anchor} trigger={pop.trigger} restoreFocus={restoreTrigger} close={closePop} label={pop.kind==="tools"?t("阅读工具","Reading tools"):pop.kind==="mode"?t("阅读模式","Reading mode"):pop.kind==="lasso"?t("套索摘录模式","Lasso excerpt mode"):t("书页查找","Page finder")}>
       {pop.kind==="lasso" && <ReaderPopoverMenu minWidth={256} onClose={closePop} sections={[{

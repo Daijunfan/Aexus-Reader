@@ -76,7 +76,7 @@
 .doc-page-thumb > .ar-thumb-image {width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--muted-text)}
 .doc-page-thumb img {width:100%;height:100%;object-fit:contain;display:block}
 .doc-page-check {position:absolute;left:-6px;top:-6px;background:var(--card-bg);border-radius:50%;color:var(--muted-text)}
-.doc-page-grid button[aria-pressed=true] .doc-page-check {color:var(--accent)}
+.doc-page-grid button[aria-pressed=true] .doc-page-check {color:var(--accent-text)}
 .doc-page-footer {flex:none;padding:8px 12px;border-top:.5px solid var(--divider);display:flex;gap:10px;color:var(--secondary-text);font-size:11px;line-height:13px;font-variant-numeric:tabular-nums}
 .doc-page-footer span {min-width:0;overflow-wrap:anywhere}
 .doc-page-pop {position:absolute;z-index:2;inset:100px auto auto 15px;width:min(380px,calc(100% - 30px));max-height:calc(100% - 126px);
@@ -88,5 +88,5 @@
 .doc-page-outline {overflow:auto;min-height:0}
 .doc-page-outline > div {display:flex;align-items:center}
 .doc-page-outline button:first-child {flex:1;justify-content:space-between;text-align:start;gap:8px}
-.doc-page-outline button[aria-pressed=true],.doc-page-outline button[aria-pressed=mixed] {color:var(--accent)}
+.doc-page-outline button[aria-pressed=true],.doc-page-outline button[aria-pressed=mixed] {color:var(--accent-text)}
 .doc-page-outline small {white-space:nowrap}

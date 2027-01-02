@@ -56,6 +56,12 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   useEffect(()=>{if(immersive){setImmersiveDockVisible(true);setImmersiveTopVisible(headlessHost || doc?.format !== "pdf");}},[immersive,headlessHost,doc?.format]);
   const tabsPreference = useAexusStore(s => (s.settings["reader.shows-tabs"] ?? s.settings["reader.shows_tabs"]) !== "false");
   const research = useAexusStore(s => (s.settings["reader.inspector-visible"] ?? s.settings["reader.inspector_visible"]) === "true");
+  const [navOpen, setNavOpen] = useState(false);
+  const lastRightPane = useRef<"nav" | "research">("research");
+  const handleNavigatorOpenChange = useCallback((open: boolean) => {
+    setNavOpen(open);
+    if (open) lastRightPane.current = "nav";
+  }, []);
   const [researchRequest,setResearchRequest] = useState<{id:string;text:string} | null>(null);
   const [sourceExcerpts,setSourceExcerpts] = useState<{docId:string;rows:Excerpt[]} | null>(null);
   const [excerptRevision,setExcerptRevision] = useState(0);
@@ -107,6 +113,25 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
       setJump({ documentId, pageIndex: initialPage, nonce: ++pageNonce.current });
     }
   }, [documentId, initialPage]);
+
+  useEffect(() => {
+    if (!navOpen || !research || immersive) return;
+    const body = root.current?.querySelector<HTMLElement>(".doc-ws-body");
+    if (!body) return;
+    const enforceMinReadingWidth = () => {
+      const viewport = root.current?.querySelector<HTMLElement>(".ar-reader-viewport-column");
+      if (!viewport || !viewport.clientWidth || viewport.clientWidth >= 520) return;
+      if (lastRightPane.current === "research") {
+        window.dispatchEvent(new CustomEvent("aexus-reader-navigator", { detail: { documentID: documentId, isPresented: false } }));
+      } else {
+        changeVisibility("reader.inspector-visible", false);
+      }
+    };
+    enforceMinReadingWidth();
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(enforceMinReadingWidth) : null;
+    ro?.observe(body);
+    return () => ro?.disconnect();
+  }, [navOpen, research, immersive, documentId]);
 
   useEffect(() => {
     if (!research || immersive) return;
@@ -447,6 +472,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
         await setSetting("reader.immersive","false");
       }
       assertLiveDocument(request,host,documentId);
+      lastRightPane.current = "research";
       if (!research) await setSetting("reader.inspector-visible","true");
       await confirmReaderChrome(request,host,documentId,() => {
         const drawer = host.querySelector<HTMLElement>(".study-research[data-browser-owner]");
@@ -501,6 +527,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   function toggleResearch() {
     const next=immersive || !research, query=selectedTerm.current;
     if (immersive && !canLeaveReader()) return;
+    if (next) lastRightPane.current = "research";
     void (async()=>{
       if (immersive) await setSetting("reader.immersive","false");
       if (mountedDocument.current!==documentId || !root.current?.isConnected) return;
@@ -624,7 +651,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
       {sidebar && !immersive && <DocumentBrowser {...browserProps} kind="sidebar" onClose={() => setSidebar(false)} />}
       <main className="doc-ws-stage">
         <DocumentReaderPane key={doc.id} organizer={organizer} document={doc} studySetId="" toolMode={activeTool}
-          onToolChange={setTool} onExcerptCreated={()=>setExcerptRevision(v=>v+1)} onExcerptChanged={()=>setExcerptRevision(v=>v+1)} activeColorIndex={color} onSelectColor={setColor}
+          onToolChange={setTool} onNavigatorOpenChange={handleNavigatorOpenChange} onExcerptCreated={()=>setExcerptRevision(v=>v+1)} onExcerptChanged={()=>setExcerptRevision(v=>v+1)} activeColorIndex={color} onSelectColor={setColor}
           initialPage={initialPage ?? (researchLocation.current?.docId===documentId ? researchLocation.current.pageIndex : tabPages.current.get(documentId))}
           onPageCommitted={rememberPage} jumpRequest={jump?.documentId === documentId ? jump : null} immersive={immersive}
           onRequestTocImportDialog={doc.format !== "media" && doc.format !== "image" ? () => {

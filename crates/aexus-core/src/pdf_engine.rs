@@ -14,6 +14,7 @@ mod text_lines;
 mod toc_cache;
 mod worker;
 mod work;
+pub use worker::{clear_documents, evict_document};
 pub(crate) use work::PdfExportWork;
 pub(crate) use source_toc::source_pdf_toc;
 use worker::with_pdfium;
@@ -182,7 +183,7 @@ fn with_pdf_page_work<T: Send + 'static>(
 ) -> Result<T> {
     let path = path.to_owned();
     execution.with_worker(move |pdf_worker, execution| {
-        pdf_worker.with_document(&path, None, |doc| {
+        pdf_worker.with_document(&path, |doc| {
             execution.check()?;
             let page = doc
                 .pages()
@@ -222,7 +223,7 @@ pub fn inspect_pdf(path: &Path) -> Result<PdfInspection> {
         return worker::with_worker(move |pdf_worker| {
             let stamp = render_cache::SourceStamp::read(&path);
             let stamp_for_toc = stamp.clone();
-            pdf_worker.with_document(&path, stamp.as_ref(), |doc| {
+            pdf_worker.with_document(&path, |doc| {
                 let count = doc.pages().len();
                 anyhow::ensure!(count > 0, "PDF contains no pages");
                 let toc = outline::pdfium_outline(doc)?;
@@ -433,7 +434,7 @@ pub fn render_pdf_page_rgba_uncached(
     let path_owned = path.to_owned();
     let foreground = Arc::new(std::sync::atomic::AtomicBool::new(!background));
     worker::with_worker_priority(foreground, move |pdf_worker| {
-        pdf_worker.with_document(&path_owned, None, |doc| {
+        pdf_worker.with_document(&path_owned, |doc| {
             let page = doc
                 .pages()
                 .get(checked_page_index(page_index, doc.pages().len())?)
@@ -525,7 +526,7 @@ fn rasterize_page(
         geometry.publish(tile.page_width_pt, tile.page_height_pt);
         return Ok(RasterOutcome::Cached(tile));
     }
-    pdf_worker.with_document(path, source.as_ref(), |doc| {
+    pdf_worker.with_document(path, |doc| {
         let page = doc
             .pages()
             .get(checked_page_index(page_index, doc.pages().len())?)
@@ -924,10 +925,9 @@ pub fn extract_pdf_pages_text_batch(path: &Path, page_indices: &[i32]) -> Result
     for chunk in missing.chunks(CHUNK_SIZE) {
         let path_owned = path.to_owned();
         let indices = chunk.to_vec();
-        let stamp_for_worker = stamp.clone();
         let foreground = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let partial = worker::with_worker_priority(foreground, move |pdf_worker| {
-            pdf_worker.with_document(&path_owned, stamp_for_worker.as_ref(), |doc| {
+            pdf_worker.with_document(&path_owned, |doc| {
                 let count = doc.pages().len();
                 let mut batch = Vec::with_capacity(indices.len());
                 for page_index in indices {
@@ -1075,6 +1075,7 @@ pub fn generate_blank_notebook_pdf(out_path: &Path, paper_style: &str, pages: us
     if let Some(p) = out_path.parent() {
         std::fs::create_dir_all(p)?;
     }
+    evict_document(out_path);
     doc.save(out_path)?;
     Ok(())
 }
@@ -1106,7 +1107,11 @@ pub(crate) fn materialize_virtual_pdf_with_work(
     let layout = layout.clone();
     let doc_paths = doc_paths.clone();
     let out_path = out_path.to_owned();
-    work.with_pdfium(move |pdfium, work| copy_virtual_pages(pdfium, &layout, &doc_paths, &out_path, work))
+    evict_document(&out_path);
+    work.with_worker(move |pdf_worker, work| {
+        pdf_worker.evict_document(&out_path);
+        copy_virtual_pages(pdf_worker.pdfium(), &layout, &doc_paths, &out_path, work)
+    })
 }
 
 fn copy_virtual_pages(

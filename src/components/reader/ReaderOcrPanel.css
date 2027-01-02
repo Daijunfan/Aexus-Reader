@@ -20,7 +20,7 @@
   color: var(--secondary-text);
 }
 .ar-ocr-banner-copy svg,
-.ar-ocr-progress-text svg { flex: none; color: var(--accent); }
+.ar-ocr-progress-text svg { flex: none; color: var(--accent-text); }
 .ar-ocr-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ar-reader .ar-ocr-banner .ar-ocr-banner-btn {
   display: inline-flex;
@@ -164,7 +164,7 @@
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
-.ar-ocr-status-progress { color: var(--accent); font-weight: 600; }
+.ar-ocr-status-progress { color: var(--accent-text); font-weight: 600; }
 .ar-ocr-actions { display: flex; flex-direction: column; gap: 6px; }
 .ar-reader .ar-ocr-panel .ar-ocr-action {
   display: inline-flex;
