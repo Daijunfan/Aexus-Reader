@@ -38,6 +38,7 @@ fn local_path(source: &str) -> Result<PathBuf, String> {
     }
     // The URL implementation owns percent decoding and platform drive/UNC semantics.
     let path = url.to_file_path().map_err(|_| "链接无法转换为当前平台的本地路径".to_owned())?;
+    let path = aexus_core::portable_path::strip_windows_verbatim(&path);
     if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) {
         return Err("本地文件链接没有有效的绝对路径".into());
     }
@@ -54,7 +55,7 @@ pub fn topic_file_url(path: String) -> Result<String, String> {
     if path.contains('\0') {
         return Err("本地文件路径包含无效空字符".into());
     }
-    let path = PathBuf::from(path);
+    let path = aexus_core::portable_path::strip_windows_verbatim(&PathBuf::from(path));
     if !path.is_absolute() {
         return Err("本地文件路径必须为绝对路径".into());
     }

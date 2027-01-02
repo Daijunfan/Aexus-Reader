@@ -1,11 +1,24 @@
 use crate::AppState;
+use aexus_core::exporters::{
+    import_notebook_package, import_xmind_as_study, ImportedNotebookPackage,
+};
 use aexus_core::import::import_local_document;
-use aexus_core::models::AexusDocument;
-use aexus_core::portable_path::canonicalize_portable;
+use aexus_core::models::{AexusDocument, StudySet};
+use aexus_core::portable_path::{
+    canonicalize_portable, file_names_equivalent, paths_equivalent, strip_windows_verbatim,
+};
 use aexus_core::AexusDatabase;
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", content = "item", rename_all = "camelCase")]
+pub enum ExternalOpenResult {
+    Document(Box<AexusDocument>),
+    Study(Box<StudySet>),
+}
 
 #[derive(Default)]
 pub struct OpenFileQueue {
@@ -17,13 +30,14 @@ impl OpenFileQueue {
         let valid: Vec<PathBuf> = incoming
             .into_iter()
             .filter(|p| is_supported_open_file(p) && p.is_file())
+            .map(|p| canonicalize_portable(&p).unwrap_or_else(|_| strip_windows_verbatim(&p)))
             .collect();
         if valid.is_empty() {
             return false;
         }
         let mut guard = self.paths.lock().unwrap_or_else(|e| e.into_inner());
         for path in valid {
-            if !guard.iter().any(|existing| existing == &path) {
+            if !guard.iter().any(|existing| paths_equivalent(existing, &path)) {
                 guard.push(path);
             }
         }
@@ -34,7 +48,16 @@ impl OpenFileQueue {
         let mut guard = self.paths.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .drain(..)
-            .filter_map(|p| p.into_os_string().into_string().ok())
+            .filter_map(|p| match p.into_os_string().into_string() {
+                Ok(s) => Some(s),
+                Err(os) => {
+                    eprintln!(
+                        "[open-file] skipped non-UTF-8 external path: {}",
+                        os.to_string_lossy()
+                    );
+                    None
+                }
+            })
             .collect()
     }
 }
@@ -93,17 +116,11 @@ pub fn enqueue_and_emit<R: Runtime>(app: &AppHandle<R>, paths: Vec<PathBuf>) {
     focus_main_window(app);
 }
 
-fn find_or_import_external_document(db: &AexusDatabase, path: &Path) -> anyhow::Result<AexusDocument> {
-    if !is_supported_open_file(path) {
-        anyhow::bail!("不支持打开该文件格式：{}", path.display());
-    }
-    let canonical = canonicalize_portable(path)?;
-    if !canonical.is_file() {
-        anyhow::bail!("文件不存在：{}", path.display());
-    }
-
+fn find_or_import_external_document_canonical(
+    db: &AexusDatabase,
+    canonical: &Path,
+) -> anyhow::Result<AexusDocument> {
     // Reuse an existing non-trashed library document if this exact source file was already imported.
-    let canonical_name = canonical.file_name();
     let existing = db.list_documents(false)?;
     for doc in existing {
         let matched = [doc.original_file_path.as_deref(), Some(doc.file_path.as_str())]
@@ -112,12 +129,12 @@ fn find_or_import_external_document(db: &AexusDatabase, path: &Path) -> anyhow::
             .filter(|candidate| !candidate.is_empty())
             .any(|candidate| {
                 let candidate_path = Path::new(candidate);
-                if candidate_path == canonical {
+                if paths_equivalent(candidate_path, canonical) {
                     return true;
                 }
-                if canonical_name.is_some() && candidate_path.file_name() == canonical_name {
+                if file_names_equivalent(candidate_path, canonical) {
                     return canonicalize_portable(candidate_path)
-                        .map(|existing_canonical| existing_canonical == canonical)
+                        .map(|existing_canonical| paths_equivalent(&existing_canonical, canonical))
                         .unwrap_or(false);
                 }
                 false
@@ -127,7 +144,37 @@ fn find_or_import_external_document(db: &AexusDatabase, path: &Path) -> anyhow::
         }
     }
 
-    import_local_document(db, &canonical, None)
+    import_local_document(db, canonical, None)
+}
+
+fn find_or_import_external_item(
+    db: &AexusDatabase,
+    path: &Path,
+) -> anyhow::Result<ExternalOpenResult> {
+    if !is_supported_open_file(path) {
+        anyhow::bail!("不支持打开该文件格式：{}", path.display());
+    }
+    let canonical = canonicalize_portable(path)?;
+    if !canonical.is_file() {
+        anyhow::bail!("文件不存在：{}", path.display());
+    }
+    let ext = canonical
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "xmind" => Ok(ExternalOpenResult::Study(Box::new(import_xmind_as_study(
+            db, &canonical,
+        )?))),
+        "opkg" | "marginpkg" => match import_notebook_package(db, &canonical)? {
+            ImportedNotebookPackage::Study(study) => Ok(ExternalOpenResult::Study(study)),
+            ImportedNotebookPackage::Document(doc) => Ok(ExternalOpenResult::Document(doc)),
+        },
+        _ => Ok(ExternalOpenResult::Document(Box::new(
+            find_or_import_external_document_canonical(db, &canonical)?,
+        ))),
+    }
 }
 
 #[tauri::command]
@@ -136,15 +183,29 @@ pub fn take_pending_open_files(queue: State<'_, OpenFileQueue>) -> Vec<String> {
 }
 
 #[tauri::command]
+pub async fn open_external_item(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<ExternalOpenResult, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || find_or_import_external_item(&db, Path::new(&path)))
+        .await
+        .map_err(|e| format!("打开外部文件任务失败：{e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
 pub async fn open_external_document(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<AexusDocument, String> {
-    let db = state.db.clone();
-    tokio::task::spawn_blocking(move || find_or_import_external_document(&db, Path::new(&path)))
-        .await
-        .map_err(|e| format!("打开外部文件任务失败：{e}"))?
-        .map_err(|e| format!("{e:#}"))
+    match open_external_item(path, state).await? {
+        ExternalOpenResult::Document(doc) => Ok(*doc),
+        ExternalOpenResult::Study(study) => Err(format!(
+            "该文件已作为学习集「{}」导入，请使用 open_external_item 打开学习集结果",
+            study.title
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -176,8 +237,16 @@ mod tests {
         let md_path = temp.path().join("TestNote.md");
         std::fs::write(&md_path, "# Hello Aexus\n\nBody text.").unwrap();
 
-        let first = find_or_import_external_document(&db, &md_path).unwrap();
-        let second = find_or_import_external_document(&db, &md_path).unwrap();
+        let ExternalOpenResult::Document(first) =
+            find_or_import_external_item(&db, &md_path).unwrap()
+        else {
+            panic!("expected document result");
+        };
+        let ExternalOpenResult::Document(second) =
+            find_or_import_external_item(&db, &md_path).unwrap()
+        else {
+            panic!("expected document result");
+        };
         assert_eq!(first.id, second.id);
         assert_eq!(db.list_documents(false).unwrap().len(), 1);
     }
@@ -189,10 +258,49 @@ mod tests {
         let txt_path = temp.path().join("PlainNotes.txt");
         std::fs::write(&txt_path, "Plain text line 1\nLine 2.").unwrap();
 
-        let first = find_or_import_external_document(&db, &txt_path).unwrap();
+        let ExternalOpenResult::Document(first) =
+            find_or_import_external_item(&db, &txt_path).unwrap()
+        else {
+            panic!("expected document result");
+        };
         assert_eq!(first.format, aexus_core::models::DocumentFormat::Markdown);
-        let second = find_or_import_external_document(&db, &txt_path).unwrap();
+        let ExternalOpenResult::Document(second) =
+            find_or_import_external_item(&db, &txt_path).unwrap()
+        else {
+            panic!("expected document result");
+        };
         assert_eq!(first.id, second.id);
         assert_eq!(db.list_documents(false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn find_or_import_external_item_routes_xmind_and_opkg_to_study_sets() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = AexusDatabase::open(temp.path().join("reader.sqlite")).unwrap();
+
+        let xmind_path = temp.path().join("SampleMap.xmind");
+        let wb = aexus_mind::Workbook::single_sheet(aexus_mind::Sheet::new(
+            "Main",
+            aexus_mind::Topic::new("Root Topic"),
+        ));
+        aexus_mind::write_xmind_file(&wb, &xmind_path).unwrap();
+
+        let ExternalOpenResult::Study(xmind_study) =
+            find_or_import_external_item(&db, &xmind_path).unwrap()
+        else {
+            panic!("expected Study result for .xmind");
+        };
+        assert!(!xmind_study.id.is_empty());
+
+        let opkg_path = temp.path().join("Exported.opkg");
+        aexus_core::exporters::export_study_opkg(&db, &xmind_study.id, &opkg_path).unwrap();
+        let db2 = AexusDatabase::open(temp.path().join("reader2.sqlite")).unwrap();
+        let ExternalOpenResult::Study(opkg_study) =
+            find_or_import_external_item(&db2, &opkg_path).unwrap()
+        else {
+            panic!("expected Study result for .opkg");
+        };
+        assert_eq!(opkg_study.title, xmind_study.title);
+        assert_eq!(db2.list_study_sets(false).unwrap().len(), 1);
     }
 }

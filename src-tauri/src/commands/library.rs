@@ -200,6 +200,45 @@ pub async fn create_library_category(state: State<'_, AppState>,name:String,pare
     }).await
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum LibraryCategoryEditRequest {
+    #[serde(rename_all = "camelCase")]
+    Rename { new_name: String },
+    #[serde(rename_all = "camelCase")]
+    Move { parent_name: Option<String> },
+    #[serde(rename_all = "camelCase")]
+    Delete {
+        #[serde(default)]
+        recursive: bool,
+    },
+}
+
+#[tauri::command]
+pub async fn edit_library_category(
+    state: State<'_, AppState>,
+    name: String,
+    edit: LibraryCategoryEditRequest,
+) -> CmdResult<serde_json::Value> {
+    db_work(state, move |db| {
+        let op = match &edit {
+            LibraryCategoryEditRequest::Rename { new_name } => {
+                aexus_core::db::categories::CategoryEdit::Rename(new_name)
+            }
+            LibraryCategoryEditRequest::Move { parent_name } => {
+                aexus_core::db::categories::CategoryEdit::Move(parent_name.as_deref())
+            }
+            LibraryCategoryEditRequest::Delete { recursive } => {
+                aexus_core::db::categories::CategoryEdit::Delete {
+                    recursive: *recursive,
+                }
+            }
+        };
+        db.edit_library_category(&name, op).map_err(map_err)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn apply_library_category_assignments(state: State<'_, AppState>,kind:String,ids:Vec<String>,changes:std::collections::BTreeMap<String,bool>) -> CmdResult<usize> {
     db_work(state, move |db| {

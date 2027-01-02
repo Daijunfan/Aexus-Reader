@@ -164,7 +164,8 @@ impl AexusDatabase {
     }
 
     pub fn has_registered_document_path(&self, canonical_target: &std::path::Path) -> Result<bool> {
-        let target_str = canonical_target.to_string_lossy().into_owned();
+        let target_norm = crate::portable_path::canonicalize_portable(canonical_target)
+            .unwrap_or_else(|_| crate::portable_path::strip_windows_verbatim(canonical_target));
         let candidates: Vec<String> = self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT file_path, json_extract(payload_json, '$.coverImagePath') FROM documents",
@@ -189,14 +190,18 @@ impl AexusDatabase {
             }
             Ok(out)
         })?;
-        // Check exact matches before running filesystem canonicalize outside the DB lock.
-        if candidates.iter().any(|c| c == &target_str) {
+        // Check direct normalized matches first, then stat only entries with matching filenames.
+        if candidates
+            .iter()
+            .any(|c| crate::portable_path::paths_equivalent(std::path::Path::new(c), &target_norm))
+        {
             return Ok(true);
         }
         Ok(candidates.iter().any(|c| {
-            std::path::Path::new(c)
-                .canonicalize()
-                .is_ok_and(|p| p == canonical_target)
+            let candidate_path = std::path::Path::new(c);
+            crate::portable_path::file_names_equivalent(candidate_path, &target_norm)
+                && crate::portable_path::canonicalize_portable(candidate_path)
+                    .is_ok_and(|p| crate::portable_path::paths_equivalent(&p, &target_norm))
         }))
     }
 
@@ -267,7 +272,7 @@ fn shelf_stats(conn: &Connection, document_count: usize, trashed_document_count:
     let mut stmt = conn.prepare_cached("SELECT count(*), count(*) FILTER (WHERE json_extract(f.payload_json,'$.dueAt') <= ?1),
         (SELECT count(*) FROM excerpts), (SELECT count(*) FROM page_annotations),
         (SELECT count(*) FROM pdf_extended_notes WHERE payload_json IS NOT NULL), (SELECT count(*) FROM notebook_versions)
-        FROM flashcards f LEFT JOIN study_sets s ON s.id=f.study_set_id WHERE coalesce(s.is_trashed,0)=0")?;
+        FROM flashcards f INNER JOIN study_sets s ON s.id=f.study_set_id WHERE s.is_trashed=0")?;
     let mut stats = stmt.query_row([now_millis()], |r| Ok(LibraryStats {
         document_count, trashed_document_count, study_set_count, folder_count,
         flashcard_count: r.get(0)?, due_flashcard_count: r.get(1)?, excerpt_count: r.get(2)?,
@@ -286,8 +291,8 @@ fn sidebar_tag_counts(conn: &Connection) -> Result<HashMap<String,usize>> {
         WITH owners(item, active, payload) AS (
             SELECT 'document:' || id, is_trashed=0, payload_json FROM documents
             UNION ALL SELECT 'study:' || id, is_trashed=0, payload_json FROM study_sets
-            UNION ALL SELECT 'card:' || f.id, COALESCE(s.is_trashed,1)=0, f.payload_json
-                      FROM flashcards f LEFT JOIN study_sets s ON s.id=f.study_set_id
+            UNION ALL SELECT 'card:' || f.id, s.is_trashed=0, f.payload_json
+                      FROM flashcards f INNER JOIN study_sets s ON s.id=f.study_set_id
         )
         SELECT NULL, 0, value FROM app_kv WHERE key='library.category-catalog.v1'
         UNION ALL
@@ -387,5 +392,46 @@ fn deleting_a_subfolder_retains_the_parent_and_epub_position() -> Result<()> {
     assert_eq!(db.get_study_set(&study.id)?.unwrap().folder_id.as_ref(), Some(&parent.id));
     assert_eq!(db.list_folders()?.iter().find(|f| f.id==nested.id).unwrap().parent_id.as_ref(), Some(&parent.id));
     assert_eq!(db.patch_document_progress(&doc.id, 2, 0.8, None)?.epub_character_offset, None);
+    Ok(())
+}
+
+#[test]
+fn orphan_flashcards_are_excluded_from_stats_and_tag_counts() -> Result<()> {
+    let db = AexusDatabase::open_in_memory()?;
+    let study = db.create_study_set("Live".into(), vec![], None)?;
+    db.with_transaction(|conn| {
+        let now = now_millis();
+        conn.execute(
+            "INSERT INTO flashcards(id,study_set_id,deck_name,due_at,state,payload_json)
+             VALUES('c-live',?1,'Deck',?2,0,?3),('c-orphan','deleted-study','Deck',?2,0,?4)",
+            params![
+                study.id,
+                now - 1000.0,
+                serde_json::json!({"id":"c-live","studySetID":study.id,"dueAt":now - 1000.0,"tags":["LiveTag"]}).to_string(),
+                serde_json::json!({"id":"c-orphan","studySetID":"deleted-study","dueAt":now - 1000.0,"tags":["OrphanTag"]}).to_string(),
+            ],
+        )?;
+        Ok(())
+    })?;
+    let stats = db.library_stats()?;
+    assert_eq!(stats.flashcard_count, 1);
+    assert_eq!(stats.due_flashcard_count, 1);
+    assert_eq!(stats.tag_counts.get("LiveTag"), Some(&1));
+    assert!(!stats.tag_counts.contains_key("OrphanTag"));
+    Ok(())
+}
+
+#[test]
+fn create_folder_validates_name_and_parent_and_increments_sort_order() -> Result<()> {
+    let db = AexusDatabase::open_in_memory()?;
+    assert!(db.create_folder("   ".into(), None).is_err());
+    assert!(db.create_folder("BadParent".into(), Some("missing-id".into())).is_err());
+    let first = db.create_folder(" First ".into(), None)?;
+    let second = db.create_folder("Second".into(), None)?;
+    let child = db.create_folder("Child".into(), Some(first.id.clone()))?;
+    assert_eq!(first.name, "First");
+    assert_eq!(first.sort_order, 0);
+    assert_eq!(second.sort_order, 1);
+    assert_eq!(child.sort_order, 0);
     Ok(())
 }

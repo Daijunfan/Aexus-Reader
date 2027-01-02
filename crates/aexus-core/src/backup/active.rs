@@ -69,6 +69,8 @@ const ROWS: &[&str] = &[
     "card_link_origins",
     "review_undo",
     "native_geometry",
+    "ai_sessions",
+    "ai_messages",
     "aexus_fts",
 ];
 const HISTORY: &[&str] = &[
@@ -76,7 +78,9 @@ const HISTORY: &[&str] = &[
     "notebook_versions",
     "notebook_version_refs",
 ];
-const LOCAL: &[&str] = &["cli_history_entries", "cli_history_rows"];
+const LOCAL: &[&str] = &["cli_history_entries", "cli_history_rows", "presentation_hosts"];
+#[cfg(test)]
+const SPECIAL_TABLES: &[&str] = &["app_kv", "notebook_version_file_cache"];
 
 fn exists(c: &Connection, table: &str) -> Result<bool> {
     Ok(c.query_row(

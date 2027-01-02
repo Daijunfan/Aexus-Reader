@@ -18,6 +18,82 @@ fn substring(term: &str, values: &mut Vec<Value>) -> String {
     format!("(instr(lower(coalesce(aexus_fts.title,'')),{p})>0 OR instr(lower(coalesce(aexus_fts.body,'')),{p})>0 OR instr(lower(coalesce(aexus_fts.tags,'')),{p})>0)")
 }
 
+fn fts_subquery(expression: &str, values: &mut Vec<Value>) -> String {
+    let p = bind(values, content_match(expression));
+    format!("aexus_fts.rowid IN (SELECT rowid FROM aexus_fts WHERE aexus_fts MATCH {p})")
+}
+
+fn fallback_predicate(
+    expr: &search::Expr,
+    values: &mut Vec<Value>,
+    needs_rust_verify: &mut bool,
+) -> String {
+    match expr {
+        search::Expr::Atom(a) => {
+            if a.needs_substring() {
+                if a.has_non_ascii_cased() {
+                    // SQLite lower() only folds ASCII; defer non-ASCII case folding to Rust.
+                    *needs_rust_verify = true;
+                    "1".into()
+                } else {
+                    substring(&a.text, values)
+                }
+            } else if let Some(fts) = a.fts() {
+                // In CJK-mixed text (e.g. "高效PDF全文批注"), unicode61 glues adjacent ASCII
+                // words onto surrounding CJK runs, so FTS MATCH alone misses them. Broaden
+                // candidate selection with substring and enforce exact word boundaries in Rust.
+                *needs_rust_verify = true;
+                if a.has_non_ascii_cased() {
+                    "1".into()
+                } else {
+                    let fts_pred = fts_subquery(&fts, values);
+                    let sub_pred = substring(&a.text, values);
+                    format!("({fts_pred} OR {sub_pred})")
+                }
+            } else {
+                substring(&a.text, values)
+            }
+        }
+        search::Expr::And(xs) => {
+            let parts: Vec<String> = xs
+                .iter()
+                .map(|x| fallback_predicate(x, values, needs_rust_verify))
+                .collect();
+            format!("({})", parts.join(" AND "))
+        }
+        search::Expr::Or(xs) => {
+            let parts: Vec<String> = xs
+                .iter()
+                .map(|x| fallback_predicate(x, values, needs_rust_verify))
+                .collect();
+            format!("({})", parts.join(" OR "))
+        }
+        search::Expr::Not(a, b) => {
+            let left = fallback_predicate(a, values, needs_rust_verify);
+            let right = fallback_predicate(b, values, needs_rust_verify);
+            if *needs_rust_verify {
+                // If an inner non-ASCII cased atom deferred to "1", avoid negating "1" in SQL
+                // and let Rust's exact `expr.matches_text` evaluate the full tree.
+                left
+            } else {
+                format!("({left} AND NOT ({right}))")
+            }
+        }
+        search::Expr::Near(a, b, n) => {
+            if !a.needs_substring() && !b.needs_substring() {
+                if let (Some(fa), Some(fb)) = (a.fts(), b.fts()) {
+                    return fts_subquery(&format!("NEAR({fa} {fb}, {n})"), values);
+                }
+            }
+            *needs_rust_verify = true;
+            let pa = fallback_predicate(&search::Expr::Atom(a.clone()), values, needs_rust_verify);
+            let pb = fallback_predicate(&search::Expr::Atom(b.clone()), values, needs_rust_verify);
+            format!("({pa} AND {pb})")
+        }
+        search::Expr::File(_) => "1".into(),
+    }
+}
+
 fn file_predicate(files: &[String], values: &mut Vec<Value>) -> String {
     let mut out = String::new();
     for file in files {
@@ -195,19 +271,25 @@ fn visit_indexed_pass(
 ) -> Result<bool> {
     let mut values = Vec::new();
     let mut predicates = Vec::new();
+    let mut needs_rust_verify = false;
     if ranked {
-        if plan.parsed.fts_expression.is_empty() {
+        if plan.parsed.fts_expression.is_empty()
+            || plan
+                .expression
+                .as_ref()
+                .is_some_and(|expr| !expr.safe_for_fts_pass())
+        {
             return Ok(true);
         }
         predicates.push(format!(
-            "aexus_fts MATCH {}", bind(&mut values, content_match(&plan.parsed.fts_expression))
+            "aexus_fts MATCH {}",
+            bind(&mut values, content_match(&plan.parsed.fts_expression))
         ));
-    } else {
-        let Some(terms) = &plan.substring_terms else { return Ok(true) };
-        if let Some(required) = &plan.residual_match {
-            predicates.push(format!("aexus_fts MATCH {}", bind(&mut values, content_match(required))));
+    } else if let Some(expr) = &plan.expression {
+        if !expr.needs_fallback() {
+            return Ok(true);
         }
-        predicates.extend(terms.iter().map(|term| substring(term, &mut values)));
+        predicates.push(fallback_predicate(expr, &mut values, &mut needs_rust_verify));
     }
     restrict_scope(&mut predicates, &mut values, scope, kinds, policy.validation)?;
     let clause = if predicates.is_empty() { "1".into() } else { predicates.join(" AND ") };
@@ -248,6 +330,17 @@ fn visit_indexed_pass(
         let mut read = 0_i64;
         while let Some(row) = rows.next()? {
             read += 1;
+            if needs_rust_verify {
+                if let Some(expr) = &plan.expression {
+                    let row_title: String = row.get(5)?;
+                    let row_body: String = row.get(6)?;
+                    let row_tags: String = row.get(7)?;
+                    let combined = format!("{row_title}\n{row_body}\n{row_tags}");
+                    if !expr.matches_text(&combined) {
+                        continue;
+                    }
+                }
+            }
             let Some(hit) = indexed_hit(row, ranked, plan, &mut highlight)? else { continue };
             if !visit(hit)? {
                 return Ok(false);
@@ -392,6 +485,55 @@ pub(super) fn search(conn: &Connection, raw_query: &str, limit: usize) -> Result
             tags,
             score: 0.0,
         });
+    }
+    if hits.len() < limit && plan.parsed.file_filters.is_empty() {
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.title,
+                CASE WHEN json_valid(s.payload_json) THEN json_extract(s.payload_json,'$.tags') END,
+                CASE WHEN json_valid(s.payload_json) THEN coalesce(json_array_length(s.payload_json,'$.documentIDs'),0) ELSE 0 END
+             FROM study_sets s WHERE s.is_trashed=0 ORDER BY s.updated_at DESC, s.id",
+        )?;
+        let mut rows = stmt.query([])?;
+        while hits.len() < limit {
+            let Some(row) = rows.next()? else {
+                break;
+            };
+            let sid: String = row.get(0)?;
+            let title: String = row.get(1)?;
+            let tags: Vec<String> = row
+                .get::<_, Option<String>>(2)?
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            let mut meta = title.clone();
+            meta.push(' ');
+            meta.push_str(&tags.join(" "));
+            if plan
+                .expression
+                .as_ref()
+                .is_some_and(|e| !e.matches_text(&meta))
+            {
+                continue;
+            }
+            if hits.iter().any(|h| {
+                h.study_set_id.as_deref() == Some(&sid)
+                    && matches!(h.kind, SearchHitKind::MindMapNode)
+            }) {
+                continue;
+            }
+            let doc_count: i64 = row.get(3)?;
+            hits.push(SearchHit {
+                id: format!("study:{sid}"),
+                kind: SearchHitKind::MindMapNode,
+                entity_id: sid.clone(),
+                document_id: None,
+                study_set_id: Some(sid),
+                page_index: None,
+                title,
+                snippet: format!("学习集 · {doc_count} 份文档"),
+                tags,
+                score: 0.0,
+            });
+        }
     }
     Ok(hits)
 }

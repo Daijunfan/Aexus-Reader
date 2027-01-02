@@ -43,7 +43,7 @@ pub struct PrimaryGuard {
 }
 
 impl PrimaryGuard {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub fn attach<R: tauri::Runtime>(&self, app: tauri::AppHandle<R>) {
         self.attach_handler(move |paths| {
             if paths.is_empty() {
@@ -153,11 +153,7 @@ fn canonical_or_parent(path: &Path) -> PathBuf {
 
 fn canonical_db_key(db_path: &Path) -> String {
     let resolved = canonical_or_parent(db_path);
-    let text = resolved.to_string_lossy();
-    #[cfg(target_os = "windows")]
-    let normalized = text.to_ascii_lowercase();
-    #[cfg(not(target_os = "windows"))]
-    let normalized = text.into_owned();
+    let normalized = aexus_core::portable_path::normalized_path_key(&resolved);
     fnv1a_128_hex(normalized.as_bytes())
 }
 
@@ -298,13 +294,13 @@ fn try_forward(descriptor_path: &Path, open_files: &[PathBuf]) -> bool {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn instance_dir() -> Result<PathBuf> {
     let base = dirs::data_local_dir().context("cannot resolve local app data directory")?;
     Ok(base.join("AexusReader").join("SingleInstance"))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn acquire_or_forward(db_path: &Path, open_files: &[PathBuf]) -> Result<Acquisition> {
     let dir = instance_dir()?;
     acquire_or_forward_in(&dir, db_path, open_files)

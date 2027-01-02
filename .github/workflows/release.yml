@@ -28,7 +28,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Verify release tag matches Cargo.toml, package.json, and tauri.conf.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          TAG="$TAG" node -e '
+            const fs = require("fs");
+            const tag = process.env.TAG;
+            const cargo = fs.readFileSync("Cargo.toml", "utf8");
+            const cargoSection = cargo.match(/\[workspace\.package\][\s\S]*?(?=\n\[|$)/);
+            const cargoVer = cargoSection && cargoSection[0].match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1];
+            const pkgVer = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const tauriVer = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
+            if (!cargoVer || !pkgVer || !tauriVer) {
+              throw new Error(`Missing version field: cargo=${cargoVer} pkg=${pkgVer} tauri=${tauriVer}`);
+            }
+            const expected = `v${cargoVer}`;
+            if (tag !== expected || cargoVer !== pkgVer || cargoVer !== tauriVer) {
+              throw new Error(
+                `Version mismatch: tag=${tag}, Cargo.toml=v${cargoVer}, package.json=v${pkgVer}, tauri.conf.json=v${tauriVer}`
+              );
+            }
+            console.log(`Verified release version alignment: ${tag}`);
+          '
+      - run: npm ci
+      - run: npm run check:eng
+      - run: npm run check:brand
+      - run: npm run test:js
+
   windows:
+    needs: [preflight]
     if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: windows-latest
     env:
@@ -189,6 +231,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    needs: [preflight]
     if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos'
     runs-on: macos-15
     env:
@@ -273,8 +316,8 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    if: always() && (needs.windows.result == 'success' || needs.windows.result == 'skipped') && (needs.macos.result == 'success' || needs.macos.result == 'skipped') && (needs.windows.result == 'success' || needs.macos.result == 'success')
-    needs: [windows, macos]
+    if: always() && needs.preflight.result == 'success' && (needs.windows.result == 'success' || needs.windows.result == 'skipped') && (needs.macos.result == 'success' || needs.macos.result == 'skipped') && (needs.windows.result == 'success' || needs.macos.result == 'success')
+    needs: [preflight, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -326,6 +369,7 @@ jobs:
             sha256sum Aexus-Reader-macOS-arm64.dmg Aexus-Reader-Windows-x64-setup.exe > SHA256SUMS.txt
             files+=(SHA256SUMS.txt)
           fi
+          HAS_BOTH_PLATFORMS=false
           if [ -s "Aexus-Reader-macOS-arm64.app.tar.gz.sig" ] || [ -s "Aexus-Reader-Windows-x64-setup.exe.sig" ]; then
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release download "$TAG" -p latest.json -O existing-latest.json >/dev/null 2>&1 || true
@@ -368,6 +412,12 @@ jobs:
             '
             cat latest.json
             files+=(latest.json)
+            if node -e '
+              const m = JSON.parse(require("fs").readFileSync("latest.json", "utf8"));
+              process.exit(m.platforms && m.platforms["darwin-aarch64"] && m.platforms["windows-x86_64"] ? 0 : 1);
+            '; then
+              HAS_BOTH_PLATFORMS=true
+            fi
           fi
           NOTES="$(cat <<EOF
           ## Aexus Reader ${TAG} (macOS & Windows)
@@ -388,9 +438,16 @@ jobs:
           1. 下载下方 \`Aexus-Reader-Windows-x64-setup.exe\` 双击安装（自动包含 \`aexus-reader.exe\`、\`aexus-mind.exe\` 与 PDFium）。
           EOF
           )"
+          if [ "$HAS_BOTH_PLATFORMS" != "true" ]; then
+            echo "::warning::Skipping --latest promotion for ${TAG}: both darwin-aarch64 and windows-x86_64 signed updater artifacts are required so neither OS updater breaks."
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
-            gh release edit "$TAG" --title "Aexus Reader ${TAG} (macOS & Windows)" --notes "$NOTES" --latest
+            if [ "$HAS_BOTH_PLATFORMS" = "true" ]; then
+              gh release edit "$TAG" --title "Aexus Reader ${TAG} (macOS & Windows)" --notes "$NOTES" --latest
+            else
+              gh release edit "$TAG" --title "Aexus Reader ${TAG} (macOS & Windows)" --notes "$NOTES" --latest=false
+            fi
           else
-            gh release create "$TAG" "${files[@]}" --target "${GITHUB_SHA}" --title "Aexus Reader ${TAG} (macOS & Windows)" --notes "$NOTES" --latest
+            gh release create "$TAG" "${files[@]}" --target "${GITHUB_SHA}" --title "Aexus Reader ${TAG} (macOS & Windows)" --notes "$NOTES" --latest="$HAS_BOTH_PLATFORMS"
           fi

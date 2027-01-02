@@ -1,5 +1,6 @@
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
+use unicode_normalization::UnicodeNormalization;
 
 mod supplement;
 
@@ -20,12 +21,26 @@ fn quoted_fts(text: &str, exact: bool) -> String {
     format!("\"{}\"{}", text.replace('"', "\"\""), if exact { "" } else { "*" })
 }
 
+pub(crate) fn folded_nfc(text: &str) -> String {
+    text.to_lowercase().nfc().collect()
+}
+
 impl Atom {
     pub fn fts(&self) -> Option<String> {
         (!self.literal).then(|| quoted_fts(&self.text, self.exact))
     }
+    pub fn has_symbol(&self) -> bool {
+        self.text
+            .nfc()
+            .any(|c| !c.is_alphanumeric() && !c.is_whitespace())
+    }
     pub fn needs_substring(&self) -> bool {
-        self.literal || self.text.chars().any(cjk)
+        self.literal || self.text.chars().any(cjk) || self.has_symbol()
+    }
+    pub fn has_non_ascii_cased(&self) -> bool {
+        self.text
+            .chars()
+            .any(|c| !c.is_ascii() && (c.is_uppercase() || c.is_lowercase()))
     }
 }
 fn cjk(c: char) -> bool {
@@ -120,19 +135,29 @@ impl Expr {
             _ => 1,
         }
     }
-    fn has_literal(&self) -> bool {
+    pub fn needs_fallback(&self) -> bool {
         match self {
-            Self::Atom(a) => a.literal,
-            Self::And(xs) | Self::Or(xs) => xs.iter().any(Self::has_literal),
-            Self::Not(a, b) => a.has_literal() || b.has_literal(),
-            _ => false,
+            Self::Atom(a) => a.needs_substring(),
+            Self::And(xs) | Self::Or(xs) => xs.iter().any(Self::needs_fallback),
+            Self::Not(a, b) => a.needs_fallback() || b.needs_fallback(),
+            Self::Near(a, b, _) => a.needs_substring() || b.needs_substring(),
+            Self::File(_) => false,
+        }
+    }
+    pub fn safe_for_fts_pass(&self) -> bool {
+        match self {
+            Self::Atom(a) => !a.literal && !a.has_symbol(),
+            Self::And(xs) | Self::Or(xs) => xs.iter().all(Self::safe_for_fts_pass),
+            Self::Not(a, b) => a.safe_for_fts_pass() && !b.needs_fallback(),
+            Self::Near(a, b, _) => !a.literal && !b.literal && !a.has_symbol() && !b.has_symbol(),
+            Self::File(_) => true,
         }
     }
     pub fn matches_text(&self, text: &str) -> bool {
         match self {
             Self::Atom(a) => {
                 if a.needs_substring() {
-                    text.to_lowercase().contains(&a.text.to_lowercase())
+                    folded_nfc(text).contains(&folded_nfc(&a.text))
                 } else {
                     !occurrences(&words(text), a).is_empty()
                 }
@@ -373,7 +398,6 @@ struct Parser {
     tokens: Vec<Positioned>,
     idx: usize,
     nodes: usize,
-    structured: bool,
 }
 impl Parser {
     fn token(&self) -> &Token {
@@ -401,40 +425,32 @@ impl Parser {
             }
             Token::Word(s) => {
                 self.idx += 1;
-                let exact = s.to_uppercase() == s && s.to_lowercase() != s;
-                let mut xs: Vec<_> = s
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|p| !p.is_empty())
-                    .map(|x| {
-                        Expr::Atom(Atom {
-                            text: x.into(),
-                            exact,
-                            literal: false,
-                        })
-                    })
-                    .collect();
-                self.more(xs.len().max(1))?;
-                Ok(match xs.len() {
-                    0 => Expr::Atom(Atom {
+                let has_symbol = s.nfc().any(|c| !c.is_alphanumeric());
+                if has_symbol {
+                    self.more(1)?;
+                    return Ok(Expr::Atom(Atom {
                         text: s,
-                        exact: true,
+                        exact: false,
                         literal: true,
-                    }),
-                    1 => xs.pop().unwrap(),
-                    _ => Expr::And(xs),
-                })
+                    }));
+                }
+                let exact = s.to_uppercase() == s && s.to_lowercase() != s;
+                self.more(1)?;
+                Ok(Expr::Atom(Atom {
+                    text: s,
+                    exact,
+                    literal: false,
+                }))
             }
             Token::Phrase(s) => {
                 self.idx += 1;
                 self.more(1)?;
-                ensure!(
-                    s.chars().any(char::is_alphanumeric),
-                    "quoted phrase needs text at {pos}"
-                );
+                ensure!(!s.trim().is_empty(), "quoted phrase needs text at {pos}");
+                let has_alnum = s.chars().any(char::is_alphanumeric);
                 Ok(Expr::Atom(Atom {
                     text: s,
                     exact: true,
-                    literal: false,
+                    literal: !has_alnum,
                 }))
             }
             Token::File(f) => {
@@ -500,47 +516,20 @@ impl Parser {
 pub(crate) struct SearchPlan {
     pub parsed: ParsedSearchQuery,
     pub expression: Option<Expr>,
-    pub substring_terms: Option<Vec<String>>,
-    pub residual_match: Option<String>,
     pub(crate) allows_literal_supplement: bool,
     literal_supplement: supplement::LiteralSupplement,
 }
-pub(crate) fn plan(raw: &str) -> Result<SearchPlan> {
+
+fn plan_structured(raw: &str) -> Result<SearchPlan> {
     let tokens = Lexer::lex(raw)?;
-    let structured = tokens
+    let allows_literal_supplement = tokens
         .iter()
-        .any(|t| !matches!(t.token, Token::Word(_) | Token::File(_) | Token::End));
-    // Retain each original bare term: splitting "r-tree" is correct for MATCH,
-    // but searching "r" and "tree" separately would broaden literal fallback.
-    let mut substring_terms = Vec::new();
-    let mut residual = Vec::new();
-    let mut allow_substring = true;
-    for item in &tokens {
-        match &item.token {
-            Token::Word(s) => {
-                if s.to_uppercase() == *s && s.to_lowercase() != *s {
-                    allow_substring = false;
-                } else if s.chars().any(|c| cjk(c) || !c.is_alphanumeric()) {
-                    substring_terms.push(s.clone());
-                } else {
-                    residual.push(s.as_str());
-                }
-            }
-            Token::Or | Token::Not | Token::Near(_) | Token::Phrase(_) => allow_substring = false,
-            _ => {}
-        }
-    }
-    let residual_match = (allow_substring && !substring_terms.is_empty() && !residual.is_empty())
-        .then(|| residual.iter().map(|s| quoted_fts(s, false)).collect::<Vec<_>>().join(" AND "));
-    let allows_literal_supplement = tokens.iter().all(|item| matches!(item.token, Token::Word(_) | Token::End));
-    let literal_supplement = supplement::LiteralSupplement::new(
-        &tokens, allow_substring.then_some(substring_terms.as_slice()),
-    )?;
+        .all(|item| matches!(item.token, Token::Word(_) | Token::End));
+    let literal_supplement = supplement::LiteralSupplement::new(&tokens)?;
     let mut parser = Parser {
         tokens,
         idx: 0,
         nodes: 0,
-        structured,
     };
     let root = parser.parse(0, 0)?;
     ensure!(
@@ -551,10 +540,6 @@ pub(crate) fn plan(raw: &str) -> Result<SearchPlan> {
         parser.token() == &Token::End,
         "unexpected token at {}",
         parser.tokens[parser.idx].position + 1
-    );
-    ensure!(
-        !parser.structured || !root.has_literal(),
-        "structured search requires text in each operand"
     );
     let mut files = Vec::new();
     let expression = root.extract_files(true, &mut files)?;
@@ -571,16 +556,81 @@ pub(crate) fn plan(raw: &str) -> Result<SearchPlan> {
             file_filters: files,
             raw_terms: terms,
         },
-        substring_terms: if expression.is_none() {
-            Some(Vec::new())
-        } else {
-            (allow_substring && !substring_terms.is_empty()).then_some(substring_terms)
-        },
-        residual_match,
         expression,
         allows_literal_supplement,
         literal_supplement,
     })
+}
+
+fn clean_degraded_token(piece: &str) -> String {
+    let mut s = piece.trim_matches('"');
+    if !s.contains("://") {
+        let opens = s.chars().filter(|&c| c == '(').count();
+        let closes = s.chars().filter(|&c| c == ')').count();
+        if opens > closes {
+            s = s.trim_start_matches('(');
+        } else if closes > opens {
+            s = s.trim_end_matches(')');
+        }
+    }
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        piece.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn plan_degraded_literal(raw: &str) -> Result<SearchPlan> {
+    let pieces: Vec<String> = raw
+        .split_whitespace()
+        .take(64)
+        .map(clean_degraded_token)
+        .filter(|s| !s.is_empty())
+        .collect();
+    ensure!(!pieces.is_empty(), "empty search query");
+    let mut atoms: Vec<Expr> = pieces
+        .iter()
+        .map(|text| {
+            Expr::Atom(Atom {
+                text: text.clone(),
+                exact: false,
+                literal: true,
+            })
+        })
+        .collect();
+    let expression = if atoms.len() == 1 {
+        atoms.pop()
+    } else {
+        Some(Expr::And(atoms))
+    };
+    let mut raw_terms = pieces.clone();
+    let mut seen = HashSet::new();
+    raw_terms.retain(|s| seen.insert(s.to_lowercase()));
+    let literal_supplement = supplement::LiteralSupplement::from_literals(&pieces)?;
+    Ok(SearchPlan {
+        parsed: ParsedSearchQuery {
+            fts_expression: String::new(),
+            file_filters: Vec::new(),
+            raw_terms,
+        },
+        expression,
+        allows_literal_supplement: true,
+        literal_supplement,
+    })
+}
+
+pub(crate) fn plan(raw: &str) -> Result<SearchPlan> {
+    ensure!(
+        raw.len() <= 16_384
+            && !raw.contains('\0')
+            && !raw.chars().any(|c| c.is_control() && !c.is_whitespace()),
+        "invalid search length or control character"
+    );
+    match plan_structured(raw) {
+        Ok(plan) => Ok(plan),
+        Err(_) => plan_degraded_literal(raw),
+    }
 }
 
 pub fn parse_structured_query(raw: &str) -> Result<ParsedSearchQuery> {
@@ -597,5 +647,40 @@ mod tests {
         assert_eq!(q.file_filters, vec!["guide"]);
         assert!(q.fts_expression.contains("AND"));
         assert!(q.fts_expression.contains("OR"));
+    }
+
+    #[test]
+    fn degrades_malformed_queries_and_urls_to_literal_search() {
+        for raw in [
+            "\"unclosed quote",
+            "(unclosed group",
+            "trailing)",
+            "https://example.com/wiki/Item_(draft",
+            "file:",
+            "AND OR",
+            "\"\"",
+        ] {
+            let planned = plan(raw).unwrap_or_else(|e| panic!("query `{raw}` failed: {e}"));
+            assert!(planned.expression.is_some(), "{raw}");
+            assert!(!planned.parsed.raw_terms.is_empty(), "{raw}");
+        }
+        let unclosed = plan("\"hello world").unwrap();
+        assert!(unclosed.expression.as_ref().unwrap().matches_text("Say hello world!"));
+        let url = plan("https://example.com/a?x=(1").unwrap();
+        assert!(url.expression.as_ref().unwrap().matches_text("See https://example.com/a?x=(1 today"));
+    }
+
+    #[test]
+    fn preserves_symbols_and_per_atom_cjk_matching() {
+        let cpp = plan("C++").unwrap();
+        let expr = cpp.expression.as_ref().unwrap();
+        assert!(expr.matches_text("Modern C++ memory model"));
+        assert!(!expr.matches_text("Option C only"));
+
+        let mixed = plan("PDF 批注").unwrap();
+        let expr = mixed.expression.as_ref().unwrap();
+        assert!(expr.matches_text("导出PDF全文批注"));
+        assert!(expr.matches_text("PDF 持续批注验证"));
+        assert!(!expr.matches_text("PDFs 批注"));
     }
 }

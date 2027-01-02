@@ -60,6 +60,48 @@ pub fn canonicalize_portable(path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
+/// Produce a deterministic comparison key for `path`, stripping Windows verbatim
+/// prefixes and applying Unicode case folding when `case_insensitive` is true.
+pub fn normalized_path_key_with_case(path: &Path, case_insensitive: bool) -> String {
+    let clean = strip_windows_verbatim(path);
+    let raw = clean.to_string_lossy();
+    if case_insensitive {
+        raw.replace('/', "\\").to_lowercase()
+    } else {
+        raw.into_owned()
+    }
+}
+
+/// Platform-aware normalized path key (Unicode case-insensitive on Windows,
+/// exact on POSIX filesystems).
+pub fn normalized_path_key(path: &Path) -> String {
+    normalized_path_key_with_case(path, cfg!(windows))
+}
+
+/// Compare two paths for equivalence using platform path normalization rules.
+pub fn paths_equivalent(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    normalized_path_key(a) == normalized_path_key(b)
+}
+
+/// Fast filename equivalence pre-check (Unicode case-insensitive on Windows).
+pub fn file_names_equivalent(a: &Path, b: &Path) -> bool {
+    match (a.file_name(), b.file_name()) {
+        (Some(na), Some(nb)) => {
+            if na == nb {
+                true
+            } else if cfg!(windows) {
+                na.to_string_lossy().to_lowercase() == nb.to_string_lossy().to_lowercase()
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
 /// Persist a temporary file without clobbering an existing destination, falling back
 /// to a checked rename on Unix filesystems (exFAT, FAT32, SMB) that reject `hard_link`.
 pub fn persist_noclobber_portable(
@@ -151,5 +193,19 @@ mod tests {
             "doc-1".to_owned(),
             "file.pdf".to_owned()
         ]));
+    }
+
+    #[test]
+    fn normalized_path_key_handles_windows_unicode_case_and_verbatim() {
+        let a = Path::new(r"\\?\C:\Users\Jürgen\Books/Guide.PDF");
+        let b = Path::new(r"c:\users\JÜRGEN\books\guide.pdf");
+        assert_eq!(
+            super::normalized_path_key_with_case(a, true),
+            super::normalized_path_key_with_case(b, true)
+        );
+        assert_ne!(
+            super::normalized_path_key_with_case(Path::new("/tmp/Book.pdf"), false),
+            super::normalized_path_key_with_case(Path::new("/tmp/book.pdf"), false)
+        );
     }
 }

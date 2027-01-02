@@ -21,7 +21,7 @@ mod menu_context;
 mod native_menu;
 mod native_file_drag;
 mod open_file;
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 mod single_instance;
 mod updater;
 
@@ -45,6 +45,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             menu_context::set_menu_context,
             native_file_drag::start_native_file_drag,
             open_file::take_pending_open_files,
+            open_file::open_external_item,
             open_file::open_external_document,
             updater::get_app_version,
             updater::check_app_update,
@@ -212,6 +213,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::review::get_review_stats,
             commands::library::list_library_categories,
             commands::library::create_library_category,
+            commands::library::edit_library_category,
             commands::library::apply_library_category_assignments,
             commands::review::list_review_logs,
             commands::review::acknowledge_review_ui,
@@ -377,9 +379,67 @@ pub(crate) fn apply_window_theme<R: tauri::Runtime>(
     }
 }
 
+pub(crate) fn shutdown_background_services<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
+    if let Some(accents) = handle.try_state::<system_accent::SystemAccentObservers>() {
+        accents.shutdown();
+    }
+    if let Some(jobs) = handle.try_state::<fold_export::FoldExportJobs>() {
+        jobs.cancel_all();
+    }
+    if let Some(ocr_jobs) = handle.try_state::<Arc<commands::reader_ocr::OcrJobRegistry>>() {
+        ocr_jobs.cancel_all();
+    }
+    if let Some(ai_mgr) = handle.try_state::<Arc<ai_agent::AiAgentManager>>() {
+        ai_mgr.cancel_all();
+    }
+    if let Some(host) = handle.try_state::<Arc<aexus_core::presentation::PresentationHost>>() {
+        host.begin_shutdown();
+    }
+    if let Some(state) = handle.try_state::<AppState>() {
+        let _ = state
+            .db
+            .with_conn(|conn| Ok(conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?));
+    }
+}
+
+fn is_allowed_main_navigation(
+    url: &tauri::Url,
+    dev_url: Option<&tauri::Url>,
+    is_debug: bool,
+) -> bool {
+    match url.scheme() {
+        "about" | "blob" | "data" => true,
+        "tauri" => url.host_str() == Some("localhost") && url.port().is_none(),
+        "http" | "https" => {
+            (url.host_str() == Some("tauri.localhost") && url.port().is_none())
+                || (is_debug
+                    && dev_url.is_some_and(|dev| {
+                        matches!(dev.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+                            && dev.origin() == url.origin()
+                    }))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn disable_windows_browser_accelerator_keys<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows::core::Interface;
+    let _ = window.with_webview(|webview| unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Ok(settings) = core.Settings() {
+                if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+                    let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(false);
+                }
+            }
+        }
+    });
+}
+
 fn run_desktop() -> anyhow::Result<i32> {
     let mut launch = headless::Launch::read()?;
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     let _single_instance = if single_instance::should_enforce(
         launch.hidden,
         launch.headless,
@@ -394,7 +454,10 @@ fn run_desktop() -> anyhow::Result<i32> {
     };
     let _ = std::thread::Builder::new()
         .name("aexus-drop-cleanup".into())
-        .spawn(cleanup_stale_drop_stages);
+        .spawn(|| {
+            cleanup_stale_drop_stages();
+            native_file_drag::cleanup_stale_drag_stages_default();
+        });
     // Warm the existing PDF owner while the library loads; actual PDF work still verifies it.
     let _ = std::thread::Builder::new().name("aexus-pdfium-warmup".into())
         .spawn(aexus_core::pdf_engine::pdfium_available);
@@ -423,7 +486,7 @@ fn run_desktop() -> anyhow::Result<i32> {
         builder
     };
     let app = builder.build(context)?;
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     if let Some(guard) = &_single_instance {
         guard.attach(app.handle().clone());
     }
@@ -469,26 +532,7 @@ fn run_desktop() -> anyhow::Result<i32> {
             }
         }
         if matches!(event, tauri::RunEvent::Exit) {
-            if let Some(accents) = handle.try_state::<system_accent::SystemAccentObservers>() {
-                accents.shutdown();
-            }
-            if let Some(jobs) = handle.try_state::<fold_export::FoldExportJobs>() {
-                jobs.cancel_all();
-            }
-            if let Some(ocr_jobs) = handle.try_state::<Arc<commands::reader_ocr::OcrJobRegistry>>() {
-                ocr_jobs.cancel_all();
-            }
-            if let Some(ai_mgr) = handle.try_state::<Arc<ai_agent::AiAgentManager>>() {
-                ai_mgr.cancel_all();
-            }
-            if let Some(host) = handle.try_state::<Arc<aexus_core::presentation::PresentationHost>>() {
-                host.begin_shutdown();
-            }
-            if let Some(state) = handle.try_state::<AppState>() {
-                let _ = state
-                    .db
-                    .with_conn(|conn| Ok(conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?));
-            }
+            shutdown_background_services(handle);
         }
     });
     drop(profile);
@@ -511,14 +555,11 @@ fn routed_builder(
             if webview.label() != "main" {
                 return true;
             }
-            match url.scheme() {
-                "tauri" | "about" | "blob" | "data" => true,
-                "http" | "https" => matches!(
-                    url.host_str(),
-                    Some("tauri.localhost" | "localhost" | "127.0.0.1" | "[::1]")
-                ),
-                _ => false,
-            }
+            is_allowed_main_navigation(
+                url,
+                webview.app_handle().config().build.dev_url.as_ref(),
+                cfg!(debug_assertions),
+            )
         })
         .build();
     let builder = register_routed_commands(tauri::Builder::default(), mode)
@@ -536,7 +577,11 @@ fn routed_builder(
             if let Some(directory) = profile_directory {
                 let config = app.config().app.windows.iter().find(|w| w.label == "main")
                     .ok_or_else(|| std::io::Error::other("missing main window"))?;
-                tauri::WebviewWindowBuilder::from_config(app,config)?.data_directory(directory).build()?;
+                let win_builder = tauri::WebviewWindowBuilder::from_config(app,config)?
+                    .data_directory(directory);
+                #[cfg(target_os = "windows")]
+                let win_builder = win_builder.browser_accelerator_keys(false);
+                win_builder.build()?;
             }
             if !headless {
                 backup_timer::install(app)?;
@@ -552,6 +597,8 @@ fn routed_builder(
                 apply_window_theme(&window, preset);
                 #[cfg(target_os = "macos")]
                 window_chrome_layout::install(&window)?;
+                #[cfg(target_os = "windows")]
+                disable_windows_browser_accelerator_keys(&window);
             }
             if let Err(error) = presentation::install(app,endpoint.as_deref()) {
                 if hidden || endpoint.is_some() { return Err(error.into()); }
@@ -590,4 +637,42 @@ fn routed_builder(
         .manage(open_file::OpenFileQueue::default())
         .manage(updater::UpdaterState::default())
         .manage(AppState { db: Arc::new(db) })
+}
+
+#[cfg(test)]
+mod nav_guard_tests {
+    use super::is_allowed_main_navigation;
+
+    #[test]
+    fn main_nav_guard_matches_presentation_release_localhost_policy() {
+        let dev = tauri::Url::parse("http://localhost:1420").unwrap();
+        let allowed_always = [
+            "tauri://localhost/index.html",
+            "http://tauri.localhost/index.html",
+            "https://tauri.localhost/index.html",
+            "about:blank",
+            "blob:tauri://localhost/1234",
+            "data:text/plain,ok",
+        ];
+        for raw in allowed_always {
+            let url = tauri::Url::parse(raw).unwrap();
+            assert!(is_allowed_main_navigation(&url, Some(&dev), false), "release: {raw}");
+            assert!(is_allowed_main_navigation(&url, Some(&dev), true), "debug: {raw}");
+        }
+
+        let localhost_other = tauri::Url::parse("http://localhost:8080/evil").unwrap();
+        let loopback = tauri::Url::parse("http://127.0.0.1:1420/").unwrap();
+        let dev_page = tauri::Url::parse("http://localhost:1420/app").unwrap();
+        let remote = tauri::Url::parse("https://example.com/").unwrap();
+
+        assert!(!is_allowed_main_navigation(&dev_page, Some(&dev), false));
+        assert!(!is_allowed_main_navigation(&localhost_other, Some(&dev), false));
+        assert!(!is_allowed_main_navigation(&loopback, Some(&dev), false));
+        assert!(!is_allowed_main_navigation(&remote, Some(&dev), false));
+
+        assert!(is_allowed_main_navigation(&dev_page, Some(&dev), true));
+        assert!(!is_allowed_main_navigation(&localhost_other, Some(&dev), true));
+        assert!(!is_allowed_main_navigation(&loopback, Some(&dev), true));
+        assert!(!is_allowed_main_navigation(&remote, Some(&dev), true));
+    }
 }

@@ -27,7 +27,7 @@ fn folded(text: &str) -> String {
 }
 
 impl LiteralSupplement {
-    pub(super) fn new(tokens: &[Positioned], fallback: Option<&[String]>) -> Result<Self> {
+    pub(super) fn new(tokens: &[Positioned]) -> Result<Self> {
         let parts = parts_pattern()?;
         let terms = tokens.iter().filter_map(|positioned| {
             let Token::Word(text) = &positioned.token else { return None };
@@ -39,9 +39,23 @@ impl LiteralSupplement {
                 text: text.clone(),
                 pieces: parts.find_iter(text).map(|part| folded(part.as_str())).collect(),
                 exact: text.to_uppercase() == *text && text.to_lowercase() != *text,
-                substring: native_substring && fallback.is_some_and(|terms| terms.contains(text)),
+                substring: native_substring,
             })
         }).collect();
+        Ok(Self { terms, parts })
+    }
+
+    pub(super) fn from_literals(literals: &[String]) -> Result<Self> {
+        let parts = parts_pattern()?;
+        let terms = literals
+            .iter()
+            .map(|text| BareTerm {
+                text: text.clone(),
+                pieces: Vec::new(),
+                exact: false,
+                substring: true,
+            })
+            .collect();
         Ok(Self { terms, parts })
     }
 

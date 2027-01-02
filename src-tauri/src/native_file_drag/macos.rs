@@ -12,7 +12,7 @@ use objc2_foundation::{
     NSArray, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL,
 };
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use tauri::{Emitter, Runtime, WebviewWindow};
 
@@ -61,6 +61,10 @@ define_class!(
                 "copy"
             } else if operation.contains(NSDragOperation::Move) {
                 "move"
+            } else if operation.contains(NSDragOperation::Generic) {
+                "generic"
+            } else if operation.contains(NSDragOperation::Link) {
+                "link"
             } else {
                 "none"
             };
@@ -104,6 +108,10 @@ pub(super) fn start_drag<R: Runtime>(window: &WebviewWindow<R>, paths: &[PathBuf
                 let ns_window = ns_view
                     .window()
                     .ok_or_else(|| anyhow!("当前窗口不可用，无法发起文件拖拽"))?;
+
+                if (NSEvent::pressedMouseButtons() & 1) == 0 {
+                    return Err(anyhow!("鼠标左键已松开，已取消文件拖出"));
+                }
 
                 let app = NSApplication::sharedApplication(mtm);
                 let current_event = app.currentEvent();
@@ -166,10 +174,6 @@ pub(super) fn start_drag<R: Runtime>(window: &WebviewWindow<R>, paths: &[PathBuf
                     dragging_items.iter().map(|i| &**i).collect();
                 let items_array = NSArray::from_slice(&item_refs);
 
-                let session_dir = paths
-                    .first()
-                    .and_then(|p| p.parent())
-                    .map(Path::to_path_buf);
                 let source = AexusFileDraggingSource::new(
                     mtm,
                     Box::new(move |op| {
@@ -179,9 +183,6 @@ pub(super) fn start_drag<R: Runtime>(window: &WebviewWindow<R>, paths: &[PathBuf
                                 operation: op.to_owned(),
                             },
                         );
-                        if let Some(dir) = session_dir {
-                            super::schedule_stage_cleanup(dir, op);
-                        }
                     }),
                 );
                 let source_proto = ProtocolObject::<dyn NSDraggingSource>::from_ref(&*source);

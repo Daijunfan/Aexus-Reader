@@ -303,3 +303,211 @@ fn replacement_invalidates_note_edits_even_when_both_branches_have_the_same_revi
     live.save_extended_note_checked(current)?;
     Ok(())
 }
+
+#[test]
+fn all_schema_tables_are_explicitly_classified_in_backup() -> Result<()> {
+    let db = AexusDatabase::open_in_memory()?;
+    let tables: Vec<String> = db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })?;
+    let mut unclassified = Vec::new();
+    for table in tables {
+        if table.starts_with("sqlite_")
+            || table.starts_with("aexus_fts_")
+            || table.starts_with("margin_fts_")
+        {
+            continue;
+        }
+        let known = ROWS.contains(&table.as_str())
+            || HISTORY.contains(&table.as_str())
+            || LOCAL.contains(&table.as_str())
+            || SPECIAL_TABLES.contains(&table.as_str());
+        if !known {
+            unclassified.push(table);
+        }
+    }
+    assert!(
+        unclassified.is_empty(),
+        "every user SQLite table must be explicitly classified in backup/active.rs, missing: {unclassified:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn replace_and_merge_preserve_and_remap_ai_sessions_and_messages() -> Result<()> {
+    use crate::ai_policy::{
+        AiCapabilities, AiLiveContext, AiPageScope, AiPageScopeMode, AiPermissionPolicy,
+        AiPermissionPreset,
+    };
+    use crate::db::ai_sessions::{now_iso8601_utc, AiDeepLink, AiMessage, CreateAiSessionInput};
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let src = AexusDatabase::open(root.join("src/reader.sqlite"))?;
+    let doc = add_document(&src, "paper")?;
+    let study = src.create_study_set("AI Study".into(), vec![doc.id.clone()], None)?;
+
+    let doc_session = src.create_ai_session(
+        CreateAiSessionInput {
+            title: Some("Paper QA".into()),
+            scope_kind: Some("document".into()),
+            scope_id: Some(doc.id.clone()),
+            engine_id: Some("claude".into()),
+            model: Some("sonnet".into()),
+            permission: Some(AiPermissionPolicy {
+                preset: AiPermissionPreset::Scoped,
+                page_scope: AiPageScope {
+                    mode: AiPageScopeMode::AllowOnly,
+                    ranges: "1-5".into(),
+                    document_id: Some(doc.id.clone()),
+                },
+                capabilities: AiCapabilities::all(),
+            }),
+        },
+        "claude",
+    )?;
+    let perm_json = serde_json::to_string(&doc_session.permission)?;
+    src.set_ai_session_native_id_if_matches(
+        &doc_session.id,
+        "claude",
+        &perm_json,
+        Some("native-thread-xyz"),
+    )?;
+    let msg = AiMessage {
+        id: Uuid::new_v4().to_string(),
+        session_id: doc_session.id.clone(),
+        role: "assistant".into(),
+        content: "Summary".into(),
+        reasoning: None,
+        status: "completed".into(),
+        error: None,
+        context_snapshot: Some(AiLiveContext {
+            workspace: "study".into(),
+            document_id: Some(doc.id.clone()),
+            selection_document_id: Some(doc.id.clone()),
+            study_set_id: Some(study.id.clone()),
+            selected_node_ids: vec!["node-alpha".into()],
+            ..Default::default()
+        }),
+        tool_calls: vec![],
+        deep_links: vec![AiDeepLink {
+            kind: "mindmap".into(),
+            label: "Jump".into(),
+            document_id: Some(doc.id.clone()),
+            page_index: Some(0),
+            study_set_id: Some(study.id.clone()),
+            node_id: Some("node-alpha".into()),
+        }],
+        created_at: now_iso8601_utc(),
+    };
+    src.insert_ai_message(&msg)?;
+
+    let bundle = root.join("with-ai.aexusbackup");
+    export_library_backup(&src, LibraryBackupMode::Full, &bundle)?;
+
+    // 1. Replace must clear old live AI sessions and restore backup's AI sessions/messages.
+    let live_replace = AexusDatabase::open(root.join("live-replace/reader.sqlite"))?;
+    let stale = live_replace.create_ai_session(
+        CreateAiSessionInput {
+            title: Some("Stale Live Session".into()),
+            ..Default::default()
+        },
+        "codex",
+    )?;
+    apply_active_restore(&live_replace, &bundle, ActiveRestoreMode::Replace, None, None)?;
+    assert!(live_replace.get_ai_session(&stale.id)?.is_none());
+    let restored_session = live_replace
+        .get_ai_session(&doc_session.id)?
+        .expect("backup AI session must survive Replace");
+    assert_eq!(restored_session.scope_id.as_deref(), Some(doc.id.as_str()));
+    assert_eq!(
+        restored_session.native_session_id.as_deref(),
+        Some("native-thread-xyz")
+    );
+    let restored_msgs = live_replace.list_ai_messages(&doc_session.id)?;
+    assert_eq!(restored_msgs.len(), 1);
+    assert_eq!(restored_msgs[0].content, "Summary");
+
+    // 2. Merge must retain local AI session and remap imported AI session/message references.
+    let live_merge = AexusDatabase::open(root.join("live-merge/reader.sqlite"))?;
+    let local_session = live_merge.create_ai_session(
+        CreateAiSessionInput {
+            title: Some("Local Session".into()),
+            ..Default::default()
+        },
+        "codex",
+    )?;
+    let report = apply_active_restore(&live_merge, &bundle, ActiveRestoreMode::Merge, None, None)?;
+    let sessions = live_merge.list_ai_sessions(None, None)?;
+    assert_eq!(sessions.len(), 2);
+    assert!(sessions.iter().any(|s| s.id == local_session.id));
+    let merged = sessions
+        .iter()
+        .find(|s| s.id != local_session.id)
+        .expect("merged AI session");
+    let mapped_doc = &report.document_ids[&doc.id];
+    let mapped_study = &report.study_ids[&study.id];
+    assert_ne!(merged.id, doc_session.id);
+    assert_eq!(merged.scope_id.as_deref(), Some(mapped_doc.as_str()));
+    assert_eq!(
+        merged.permission.page_scope.document_id.as_deref(),
+        Some(mapped_doc.as_str())
+    );
+    assert!(
+        merged.native_session_id.is_none(),
+        "merged copy must not reuse source native_session_id"
+    );
+    let merged_msgs = live_merge.list_ai_messages(&merged.id)?;
+    assert_eq!(merged_msgs.len(), 1);
+    assert_ne!(merged_msgs[0].id, msg.id);
+    let ctx = merged_msgs[0]
+        .context_snapshot
+        .as_ref()
+        .expect("remapped context");
+    assert_eq!(ctx.document_id.as_deref(), Some(mapped_doc.as_str()));
+    assert_eq!(ctx.selection_document_id.as_deref(), Some(mapped_doc.as_str()));
+    assert_eq!(ctx.study_set_id.as_deref(), Some(mapped_study.as_str()));
+    assert_ne!(ctx.selected_node_ids[0], "node-alpha");
+    assert_eq!(
+        merged_msgs[0].deep_links[0].document_id.as_deref(),
+        Some(mapped_doc.as_str())
+    );
+    assert_eq!(
+        merged_msgs[0].deep_links[0].study_set_id.as_deref(),
+        Some(mapped_study.as_str())
+    );
+    assert_eq!(
+        merged_msgs[0].deep_links[0].node_id.as_deref(),
+        Some(ctx.selected_node_ids[0].as_str())
+    );
+    Ok(())
+}
+
+#[test]
+fn merge_followed_by_full_backup_does_not_nest_restored_libraries() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let src = AexusDatabase::open(root.join("src/reader.sqlite"))?;
+    let file = root.join("sample.md");
+    fs::write(&file, "hello merge")?;
+    import_local_document(&src, &file, None)?;
+    let first = root.join("first.aexusbackup");
+    export_library_backup(&src, LibraryBackupMode::Full, &first)?;
+
+    let live = AexusDatabase::open(root.join("live/reader.sqlite"))?;
+    apply_active_restore(&live, &first, ActiveRestoreMode::Merge, None, None)?;
+    let second = root.join("second.aexusbackup");
+    let manifest = export_library_backup(&live, LibraryBackupMode::Full, &second)?;
+    for entry in &manifest.entries {
+        assert!(
+            !entry.path.contains("RestoredLibraries"),
+            "Merge + Full backup must never nest RestoredLibraries: {}",
+            entry.path
+        );
+    }
+    Ok(())
+}

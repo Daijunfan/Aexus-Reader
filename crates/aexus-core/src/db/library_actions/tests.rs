@@ -16,7 +16,8 @@ fn payload(db: &AexusDatabase, table: &str, id: &str) -> Result<Value> {
 #[test]
 fn library_actions_preserve_latest_fields_and_unknown_metadata() -> Result<()> {
     let db = AexusDatabase::open_in_memory()?;
-    let folder = db.create_folder("Before".into(), Some("parent".into()))?;
+    let parent = db.create_folder("Parent".into(), None)?;
+    let folder = db.create_folder("Before".into(), Some(parent.id.clone()))?;
     let document = AexusDocument::new("Before", "/test/source.pdf", DocumentFormat::Pdf, 3, 0);
     db.upsert_document(&document)?;
     let study = db.create_study_set("Before".into(), vec![document.id.clone()], None)?;

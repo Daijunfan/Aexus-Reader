@@ -13,9 +13,10 @@ fn literal_supplement_preserves_prefix_exact_and_original_bare_terms() -> Result
     let punctuation = plan("r-tree")?;
     assert!(punctuation.matches_literal_supplement("an R-TREE index"));
     assert!(!punctuation.matches_literal_supplement("root tree"));
-    let exact_pieces = plan("R-TREE")?;
-    assert!(exact_pieces.matches_literal_supplement("tree then r"));
-    assert!(!exact_pieces.matches_literal_supplement("trees then r"));
+    let symbol_upper = plan("C++")?;
+    assert!(symbol_upper.matches_literal_supplement("Modern C++ memory model"));
+    assert!(symbol_upper.matches_literal_supplement("learning c++20"));
+    assert!(!symbol_upper.matches_literal_supplement("Option C only"));
     Ok(())
 }
 
@@ -26,7 +27,8 @@ fn literal_substrings_never_weaken_adjacent_words_or_an_exact_query() -> Result<
     assert!(!mixed.matches_literal_supplement("持续精读验证 subchapter"));
     let exact = plan("API 精读")?;
     assert!(exact.matches_literal_supplement("api 精读批注"));
-    assert!(!exact.matches_literal_supplement("api 持续精读"));
+    assert!(exact.matches_literal_supplement("api 持续精读"));
+    assert!(!exact.matches_literal_supplement("apis 持续精读"));
     assert!(plan("%_")?.matches_literal_supplement("literal %_ symbols"));
     assert!(!plan("%_")?.matches_literal_supplement("arbitrary text"));
     Ok(())
