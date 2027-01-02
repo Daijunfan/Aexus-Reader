@@ -52,6 +52,7 @@
 .ar-excerpt-fills { position:absolute; inset:0; pointer-events:none; }
 .ar-excerpt-fills, .ar-live-highlighter { mix-blend-mode:var(--highlight-blend); }
 .ar-excerpt-fills > span,.ar-reader .ar-highlight { position:absolute; border-radius:3px; }
+.ar-excerpt-fills > span[data-draft-text-fill="true"] { box-sizing:content-box; padding:1px 1.5px; margin:-1px 0 0 -1.5px; }
 .ar-reader .ar-highlight,.ar-reader .ar-highlight:hover { appearance:none; -webkit-appearance:none; background:transparent; padding:0; border:0; min-width:0; min-height:0; box-shadow:none; transition:none; }
 .ar-highlight::after { position:absolute; inset:0; border-radius:inherit; pointer-events:none; }
 .ar-highlight[data-fill-style="borderOnly"]::after,.ar-highlight[data-fill-style="borderAndFill"]:where([data-excerpt-kind="rectImage"],[data-excerpt-kind="lassoImage"])::after,.ar-highlight-current::after { content:""; border:1.35px solid color-mix(in srgb,var(--excerpt-stroke) 88%,transparent); }
