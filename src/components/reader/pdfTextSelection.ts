@@ -31,6 +31,7 @@ export interface PdfTapRecord { readonly time: number; readonly x: number; reado
 export type PdfSelectMode = "char" | "word" | "line" | "shift";
 export interface PdfTextGestureState {
   anchor: PdfTextCursor; focus: PdfTextCursor; mode: PdfSelectMode;
+  anchorVertical: boolean;
   base?: { readonly start: PdfTextCursor; readonly end: PdfTextCursor };
   selection: PdfTextSelectionResult | null;
 }
@@ -381,9 +382,13 @@ function hitTestZoneList(model: PdfPageTextModel, zones: readonly PdfLayoutZone[
   return hitTestColumn(model, best, point);
 }
 
-export function hitTestPdfText(model: PdfPageTextModel, point: CodablePoint): PdfTextCursor | null {
+export function hitTestPdfText(model: PdfPageTextModel, point: CodablePoint, preferredVertical?: boolean): PdfTextCursor | null {
   if (model.empty) return null;
   const hZones = model.zones.filter(z => !z.vertical), vZones = model.zones.filter(z => z.vertical);
+  if (preferredVertical !== undefined) {
+    const preferred = preferredVertical ? vZones : hZones;
+    if (preferred.length) return hitTestZoneList(model, preferred, point);
+  }
   if (hZones.length && !vZones.length) return hitTestZoneList(model, hZones, point);
   if (vZones.length && !hZones.length) return hitTestZoneList(model, vZones, point);
   for (const line of model.lines) {
@@ -428,8 +433,8 @@ function isPointNearLine(line: PdfVisualLine, point: CodablePoint): boolean {
 }
 
 let cachedWordSegmenter: Intl.Segmenter | null | undefined;
-export function selectPdfWordAt(model: PdfPageTextModel, point: CodablePoint): PdfTextSelectionResult | null {
-  const cursor = hitTestPdfText(model, point), line = cursor ? model.lines[cursor.line] : undefined;
+export function selectPdfWordAt(model: PdfPageTextModel, point: CodablePoint, preferredVertical?: boolean): PdfTextSelectionResult | null {
+  const cursor = hitTestPdfText(model, point, preferredVertical), line = cursor ? model.lines[cursor.line] : undefined;
   if (!cursor || !line || !line.chars.length || !isPointNearLine(line, point)) return null;
   const adv = line.vertical ? point.y : point.x;
   let charIdx = Math.min(line.chars.length - 1, cursor.offset);
@@ -461,8 +466,8 @@ export function selectPdfWordAt(model: PdfPageTextModel, point: CodablePoint): P
   return computePdfTextSelection(model, { line: line.index, offset: from }, { line: line.index, offset: to });
 }
 
-export function selectPdfLineAt(model: PdfPageTextModel, point: CodablePoint): PdfTextSelectionResult | null {
-  const cursor = hitTestPdfText(model, point), line = cursor ? model.lines[cursor.line] : undefined;
+export function selectPdfLineAt(model: PdfPageTextModel, point: CodablePoint, preferredVertical?: boolean): PdfTextSelectionResult | null {
+  const cursor = hitTestPdfText(model, point, preferredVertical), line = cursor ? model.lines[cursor.line] : undefined;
   return line && line.chars.length && isPointNearLine(line, point)
     ? computePdfTextSelection(model, { line: line.index, offset: 0 }, { line: line.index, offset: line.chars.length })
     : null;
@@ -473,20 +478,31 @@ export function nextPdfClickCount(prev: PdfTapRecord | null, time: number, x: nu
   return { time, x, y, count: detail >= 2 ? Math.max(computed, Math.min(3, detail)) : computed };
 }
 export function startPdfTextGesture(model: PdfPageTextModel, point: CodablePoint, clickCount: number, shiftAnchor: PdfTextCursor | null): PdfTextGestureState | null {
+  if (shiftAnchor) {
+    const anchorVertical = model.lines[shiftAnchor.line]?.vertical ?? false;
+    const hit = hitTestPdfText(model, point, anchorVertical);
+    if (!hit) return null;
+    return { anchor: shiftAnchor, focus: hit, mode: "shift", anchorVertical, selection: computePdfTextSelection(model, shiftAnchor, hit) };
+  }
   const hit = hitTestPdfText(model, point);
   if (!hit) return null;
-  if (shiftAnchor) return { anchor: shiftAnchor, focus: hit, mode: "shift", selection: computePdfTextSelection(model, shiftAnchor, hit) };
   if (clickCount >= 2) {
     const mode = clickCount === 2 ? "word" : "line", sel = mode === "word" ? selectPdfWordAt(model, point) : selectPdfLineAt(model, point);
-    if (sel) return { anchor: sel.start, focus: sel.end, mode, base: { start: sel.start, end: sel.end }, selection: sel };
+    if (sel) {
+      const anchorVertical = model.lines[sel.start.line]?.vertical ?? false;
+      return { anchor: sel.start, focus: sel.end, mode, anchorVertical, base: { start: sel.start, end: sel.end }, selection: sel };
+    }
   }
-  return { anchor: hit, focus: hit, mode: "char", selection: null };
+  const anchorVertical = model.lines[hit.line]?.vertical ?? false;
+  return { anchor: hit, focus: hit, mode: "char", anchorVertical, selection: null };
 }
 export function movePdfTextGesture(model: PdfPageTextModel, state: PdfTextGestureState, point: CodablePoint): PdfTextSelectionResult | null | undefined {
-  const focus = hitTestPdfText(model, point);
+  const focus = hitTestPdfText(model, point, state.anchorVertical);
   if (!focus || samePdfCursor(focus, state.focus)) return undefined;
   state.focus = focus;
-  const ext = state.base && (state.mode === "word" || state.mode === "line") ? (state.mode === "word" ? selectPdfWordAt(model, point) : selectPdfLineAt(model, point)) : null;
+  const ext = state.base && (state.mode === "word" || state.mode === "line")
+    ? (state.mode === "word" ? selectPdfWordAt(model, point, state.anchorVertical) : selectPdfLineAt(model, point, state.anchorVertical))
+    : null;
   const sel = state.base
     ? ext
       ? computePdfTextSelection(model, comparePdfCursor(state.base.start, ext.start) <= 0 ? state.base.start : ext.start, comparePdfCursor(state.base.end, ext.end) >= 0 ? state.base.end : ext.end)

@@ -17,6 +17,7 @@ const {
   comparePdfCursor,
   computePdfTextSelection,
   hitTestPdfText,
+  movePdfTextGesture,
   nextPdfClickCount,
   selectPdfLineAt,
   selectPdfWordAt,
@@ -414,6 +415,97 @@ test('pdfHighlightRuns merges Chinese punctuation gaps into 1 seamless highlight
     842,
   );
   assert.equal(splitRuns.length, 2, 'true two-column gutter must remain split');
+
+  // P2-03: small-font Chinese line (lineHeight=0.010, gap=0.021) must stay 1 seamless rect in BOTH selection model and pdfHighlightRuns
+  const smallFontSpans = [
+    { text: '第一段', x: 0.10, y: 0.40, width: 0.06, height: 0.010 },
+    { text: '第二段', x: 0.181, y: 0.40, width: 0.06, height: 0.010 }, // gap = 0.021 <= max(0.025, 2.5 * 0.010)
+  ];
+  const smallModel = buildPdfPageTextModel(smallFontSpans);
+  assert.equal(smallModel.lines.length, 1, 'selection model must merge lineHeight=0.010 gap=0.021 into 1 line');
+  const smallSel = computePdfTextSelection(
+    smallModel,
+    { line: 0, offset: 0 },
+    { line: 0, offset: smallModel.lines[0].chars.length },
+  );
+  assert.equal(smallSel?.rects.length, 1);
+  const smallRuns = pdfHighlightRuns(
+    [{ x: 0.10, y: 0.399, width: 0.141, height: 0.012, isNormalized: true }],
+    smallFontSpans,
+    595,
+    842,
+  );
+  assert.equal(smallRuns.length, 1, 'pdfHighlightRuns must align with splitGap and emit 1 continuous rect for lineHeight=0.010, gap=0.021');
+});
+
+test('P1-03 mixed-orientation page (horizontal Chinese body + vertical side note): downward drag locks anchor orientation and never reverses focus', () => {
+  const spans = [
+    { text: '第一行横向正文内容展示', x: 0.10, y: 0.11, width: 0.60, height: 0.018, writingDirection: 'horizontal' },
+    { text: '第二行横向正文继续描述', x: 0.10, y: 0.15, width: 0.60, height: 0.018, writingDirection: 'horizontal' },
+    { text: '第三行横向正文收尾总结', x: 0.10, y: 0.19, width: 0.60, height: 0.018, writingDirection: 'horizontal' },
+    // Vertical side note spanning y = 0.13..0.20 at x = 0.78..0.80
+    { text: '侧边竖排旁注内容', x: 0.78, y: 0.13, width: 0.02, height: 0.07, writingDirection: 'vertical' },
+  ];
+  const model = buildPdfPageTextModel(spans);
+  assert.equal(model.lines.length, 4);
+  assert.equal(model.lines[0].vertical, false);
+  assert.equal(model.lines[1].vertical, false);
+  assert.equal(model.lines[2].vertical, false);
+  assert.equal(model.lines[3].vertical, true);
+
+  // Start drag on horizontal line 0, then sweep downward at fixed x = 0.79 (right through the vertical side note!)
+  const gesture = startPdfTextGesture(model, { x: 0.15, y: 0.119 }, 1, null);
+  assert.ok(gesture);
+  assert.equal(gesture.anchor.line, 0);
+  assert.equal(gesture.anchorVertical, false);
+
+  const probeYs = [0.12, 0.14, 0.18, 0.21];
+  let prevLine = gesture.focus.line;
+  for (const y of probeYs) {
+    movePdfTextGesture(model, gesture, { x: 0.79, y });
+    assert.equal(
+      model.lines[gesture.focus.line].vertical,
+      false,
+      `horizontal drag at (0.79, ${y}) must stay in horizontal zone, got line ${gesture.focus.line}`,
+    );
+    assert.ok(
+      gesture.focus.line >= prevLine,
+      `focus line must be strictly non-decreasing at y=${y}: got ${gesture.focus.line} < prev ${prevLine}`,
+    );
+    prevLine = gesture.focus.line;
+  }
+  assert.equal(gesture.focus.line, 2, 'downward drag past line 2 must end on horizontal line 2');
+  assert.ok(!gesture.selection?.text.includes('侧边竖排旁注'), 'horizontal drag must not bleed into vertical side note');
+
+  // Deliberately starting inside the vertical side note locks to vertical orientation
+  const vGesture = startPdfTextGesture(model, { x: 0.79, y: 0.131 }, 1, null);
+  assert.ok(vGesture);
+  assert.equal(vGesture.anchor.line, 3);
+  assert.equal(vGesture.anchorVertical, true);
+  movePdfTextGesture(model, vGesture, { x: 0.40, y: 0.195 });
+  assert.equal(vGesture.focus.line, 3);
+  assert.ok(vGesture.selection?.text.includes('侧边竖排旁注'));
+});
+
+test('P2-02 upward reverse drag preserves original start anchor for subsequent Shift+Click extension', () => {
+  const model = buildPdfPageTextModel(buildChinesePaperSpans());
+  // Drag upward from line 3 (第四行) to line 2 (第三行)
+  const g = startPdfTextGesture(model, { x: 0.40, y: 0.249 }, 1, null);
+  assert.ok(g);
+  assert.equal(g.anchor.line, 3);
+  const upSel = movePdfTextGesture(model, g, { x: 0.10, y: 0.169 });
+  assert.ok(upSel);
+  assert.equal(upSel.start.line, 2);
+  assert.equal(upSel.end.line, 3);
+  // Preserved anchor must be g.anchor (line 3), NOT sorted upSel.start (line 2)
+  assert.equal(g.anchor.line, 3);
+  const shifted = startPdfTextGesture(model, { x: 0.10, y: 0.139 }, 1, g.anchor);
+  assert.ok(shifted?.selection);
+  assert.equal(shifted.selection.start.line, 1);
+  assert.equal(shifted.selection.end.line, 3);
+  assert.ok(shifted.selection.text.includes('第二行摘要'));
+  assert.ok(shifted.selection.text.includes('第三行短行'));
+  assert.ok(shifted.selection.text.includes('第四行新段落'));
 });
 
 const executablePath = process.env.CHROME_PATH || (process.platform === 'darwin'
@@ -668,6 +760,23 @@ test(
     assert.ok(shiftedText.includes('第二行研究背景，深度学习模型。'));
     assert.ok(shiftedText.includes('第四行新段落开始，实验结果、分析。'));
     assert.ok(!shiftedText.includes('页首第一行'));
+
+    // 6b. P2-02: Upward drag from line 4 to line 3, then Shift+Click line 1 must preserve line 4 anchor and select lines 1..4
+    await page.mouse.move(...pt(0.45, 0.32)); // line 4 (第五行)
+    await page.mouse.down();
+    await page.mouse.move(...pt(0.10, 0.28), { steps: 3 }); // line 3 (第四行)
+    await page.mouse.up();
+    await page.waitForSelector('[data-draft-text-fill="true"]');
+    assert.equal(await page.locator('[data-draft-text-fill="true"]').count(), 2);
+    await page.keyboard.down('Shift');
+    await page.mouse.click(...pt(0.03, 0.15)); // line 1 (第二行), clear of excerpt HUD
+    await page.keyboard.up('Shift');
+    const upShiftText = await readCopyText();
+    assert.equal(await page.locator('[data-draft-text-fill="true"]').count(), 4, `Shift+Click after upward drag must keep original line 4 anchor and select lines 1..4 (text=${JSON.stringify(upShiftText)})`);
+    assert.ok(upShiftText.includes('第二行研究背景，深度学习模型。'));
+    assert.ok(upShiftText.includes('第三行短行。'));
+    assert.ok(upShiftText.includes('第四行新段落开始，实验结果、分析。'));
+    assert.ok(upShiftText.includes('第五行总结陈词'), `expected line 4 anchor preserved in upward Shift+Click: ${upShiftText}`);
 
     // 7. Double-click and triple-click in blank page margin clears previous draft and does NOT select distant lines or open HUD
     await page.mouse.click(...pt(0.95, 0.85), { clickCount: 2 });

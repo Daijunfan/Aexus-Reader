@@ -490,7 +490,7 @@ export const ReaderPage = memo(function ReaderPage(props: PageProps) {
       }
       const sel=g.pdf.selection;
       if(sel && sel.text.trim() && g.selection){
-        lastPdfAnchorRef.current=g.pdf.mode==="shift"?g.pdf.anchor:sel.start;
+        lastPdfAnchorRef.current=g.pdf.anchor;
         draftSink.current({text:sel.text,rects:sel.rects,page:index,kind:"text"},g.selection);
       } else if(g.selection){props.selectionOwner.cancel(g.selection);if(draftToken.current===g.selection)draftToken.current=null;}
       setLivePdfRects([]);return;

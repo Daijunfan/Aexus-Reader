@@ -26,6 +26,7 @@ function loadPureAiModules() {
         export * from './aiDisplayFormat';
         export * from './aiPageRange';
         export * from './aiQuickActions';
+        export * from '../review/reviewWorkspaceHelpers';
         export * from '../../types/aiAgent';
       `,
       resolveDir: aiDir,
@@ -35,11 +36,13 @@ function loadPureAiModules() {
     format: "cjs",
     packages: "external",
     jsx: "automatic",
+    loader: { ".css": "empty" },
     bundle: true,
     write: false,
   });
   const mod = { exports: {} };
-  new Function("require", "module", outputFiles[0].text)(createRequire(import.meta.url), mod);
+  const req = createRequire(import.meta.url);
+  new Function("require", "module", outputFiles[0].text)(id => (id.endsWith(".css") ? {} : req(id)), mod);
   return mod.exports;
 }
 
@@ -67,6 +70,8 @@ const {
   DEFAULT_AI_PERMISSION_POLICY,
   createPolicyForPreset,
   inferPolicyPreset,
+  buildAiReviewCardPayload,
+  sanitizeUnflippedCardTitle,
 } = loadPureAiModules();
 
 function parseRgba(color) {
@@ -1947,6 +1952,7 @@ test("AI Round 3 E2E in real Chromium: 8x5 icon contrast >=3.5:1, 300px/380px ze
         import { AiWorkspaceContextObserver, publishAiReviewCard } from "./useAiWorkspaceContext";
         import { useAiSyncListener } from "../../store/useAiSyncListener";
         import { useAiAgentStore } from "../../store/useAiAgentStore";
+        import { aiAgentApi } from "../../api/aiAgent";
         import { useAexusStore } from "../../store/useAexusStore";
         import { useLiveCommands } from "../../store/liveCommands";
         import { deliverRouteAction } from "../../store/workspaceNavigation";
@@ -2016,6 +2022,7 @@ test("AI Round 3 E2E in real Chromium: 8x5 icon contrast >=3.5:1, 300px/380px ze
         });
 
         window.__aiStore = useAiAgentStore;
+        window.__aiApi = aiAgentApi;
         window.__aexusStore = useAexusStore;
         window.__publishAiReviewCard = publishAiReviewCard;
         window.__deliverRouteAction = deliverRouteAction;
@@ -2393,4 +2400,215 @@ test("AI Round 3 E2E in real Chromium: 8x5 icon contrast >=3.5:1, 300px/380px ze
   assert.equal(restoreAudit.runningCount, 0);
   assert.equal(restoreAudit.draftKeys, 0);
   assert.ok(restoreAudit.sessionCount >= 1);
+
+  // 15. P1-02: Unflipped cloze review card never leaks auto-generated stripped title or raw cloze markup in AiComposer pill
+  const clozePillCheck = await page.evaluate(async () => {
+    window.__aexusStore.setState({ route: { kind: "review", studySetId: null, initialDeckName: "地理" } });
+    window.__publishAiReviewCard(
+      {
+        cardId: "cloze-leak-1",
+        deckName: "地理",
+        frontTitle: "中国的首都是北京",
+        frontPrompt: "中国的首都是{{c1::北京}}",
+        backContent: "北京",
+        clozeMarkup: "中国的首都是{{c1::北京}}",
+        flipped: false,
+        sourceNodeId: null,
+        documentId: null,
+        pageIndex: null,
+      },
+      { studySetId: null, reviewDeckName: "地理" },
+    );
+    await new Promise(r => setTimeout(r, 40));
+    const pill = document.querySelector('[data-ai-review-card="true"]');
+    const unflippedText = pill?.textContent ?? "";
+    const unflippedTitle = pill?.getAttribute("title") ?? "";
+
+    window.__publishAiReviewCard(
+      {
+        cardId: "cloze-leak-1",
+        deckName: "地理",
+        frontTitle: "中国的首都是北京",
+        frontPrompt: "中国的首都是{{c1::北京}}",
+        backContent: "北京",
+        clozeMarkup: "中国的首都是{{c1::北京}}",
+        flipped: true,
+        sourceNodeId: null,
+        documentId: null,
+        pageIndex: null,
+      },
+      { studySetId: null, reviewDeckName: "地理" },
+    );
+    await new Promise(r => setTimeout(r, 40));
+    const flippedText = document.querySelector('[data-ai-review-card="true"]')?.textContent ?? "";
+    return { unflippedText, unflippedTitle, flippedText };
+  });
+  assert.ok(!clozePillCheck.unflippedText.includes("北京"), `Unflipped cloze card pill must not leak answer: ${clozePillCheck.unflippedText}`);
+  assert.ok(!clozePillCheck.unflippedTitle.includes("北京"), `Unflipped cloze card title tooltip must not leak answer: ${clozePillCheck.unflippedTitle}`);
+  assert.match(clozePillCheck.unflippedText, /中国的首都是\[…\]/);
+  assert.match(clozePillCheck.flippedText, /中国的首都是北京/);
+
+  // 16. P1-04: Merge backup restore preserves unsaved prompt draft, model draft, active session, and running tasks without calling cancelRun
+  await page.locator('[data-control-id="ai.model_input"]').fill("claude-merge-draft");
+  const mergeAudit = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    const api = window.__aiApi;
+    const origCancel = api.cancelRun.bind(api);
+    const origList = api.listSessions.bind(api);
+    const origMsgs = api.getMessages.bind(api);
+    let cancelCalls = 0;
+    const active = store.getState().sessions[0];
+    const mergedNew = {
+      ...active,
+      id: "s-merged-imported",
+      title: "Merged Backup Chat",
+      updatedAt: new Date().toISOString(),
+    };
+    store.setState({
+      activeSessionId: active.id,
+      draftBySession: { [active.id]: "unsaved merge prompt draft" },
+      runningSessionIds: { [active.id]: "run-live-merge" },
+    });
+    api.cancelRun = async (...args) => {
+      cancelCalls += 1;
+      return origCancel(...args);
+    };
+    api.listSessions = async () => [active, mergedNew];
+    api.getMessages = async () => [];
+
+    window.dispatchEvent(new CustomEvent("aexus:library-restored", { detail: { mode: "merge" } }));
+    await new Promise(r => setTimeout(r, 80));
+
+    api.cancelRun = origCancel;
+    api.listSessions = origList;
+    api.getMessages = origMsgs;
+
+    const after = store.getState();
+    const modelInputVal = document.querySelector('[data-control-id="ai.model_input"]')?.value ?? "";
+    return {
+      cancelCalls,
+      activeSessionId: after.activeSessionId,
+      expectedActiveId: active.id,
+      draft: after.draftBySession[active.id],
+      runningRunId: after.runningSessionIds[active.id],
+      sessionIds: after.sessions.map(s => s.id),
+      modelInputVal,
+    };
+  });
+  assert.equal(mergeAudit.cancelCalls, 0, "Merge restore must never call cancelRun");
+  assert.equal(mergeAudit.activeSessionId, mergeAudit.expectedActiveId, "Merge restore must preserve activeSessionId");
+  assert.equal(mergeAudit.draft, "unsaved merge prompt draft", "Merge restore must preserve unsaved draftBySession");
+  assert.equal(mergeAudit.runningRunId, "run-live-merge", "Merge restore must preserve runningSessionIds");
+  assert.equal(mergeAudit.modelInputVal, "claude-merge-draft", "Merge restore must preserve modelDraftBySession");
+  assert.ok(mergeAudit.sessionIds.includes("s-merged-imported"), "Merge restore must load newly merged sessions");
+
+  // 17. P2-01: Stale in-flight initialize() resolving after resetAfterLibraryRestore() must NOT overwrite restored sessions
+  const staleInitAudit = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    const api = window.__aiApi;
+    const origList = api.listSessions.bind(api);
+    const origEngines = api.listEngines.bind(api);
+    const origMsgs = api.getMessages.bind(api);
+    const base = store.getState().sessions[0];
+    const staleSession = { ...base, id: "s-stale-pre-restore", title: "Stale Pre-Restore" };
+    const restoredSession = { ...base, id: "s-restored-fresh", title: "Restored Fresh" };
+
+    let resolveStaleList;
+    let listCall = 0;
+    api.listSessions = () => {
+      listCall += 1;
+      if (listCall === 1) {
+        return new Promise(resolve => { resolveStaleList = () => resolve([staleSession]); });
+      }
+      return Promise.resolve([restoredSession]);
+    };
+    api.listEngines = async () => store.getState().engines;
+    api.getMessages = async () => [];
+
+    store.setState({ initialized: false, sessions: [], activeSessionId: null, runningSessionIds: {} });
+    const staleInitPromise = store.getState().initialize();
+    await new Promise(r => setTimeout(r, 20));
+
+    // Trigger library restore while initialize() is still in flight
+    await store.getState().resetAfterLibraryRestore("replace");
+    const afterRestoreIds = store.getState().sessions.map(s => s.id);
+
+    // Now release the stale initialize() response
+    resolveStaleList?.();
+    await staleInitPromise;
+    await new Promise(r => setTimeout(r, 20));
+
+    api.listSessions = origList;
+    api.listEngines = origEngines;
+    api.getMessages = origMsgs;
+
+    return {
+      afterRestoreIds,
+      afterStaleResolveIds: store.getState().sessions.map(s => s.id),
+      activeSessionId: store.getState().activeSessionId,
+    };
+  });
+  assert.deepEqual(staleInitAudit.afterRestoreIds, ["s-restored-fresh"]);
+  assert.deepEqual(staleInitAudit.afterStaleResolveIds, ["s-restored-fresh"], "Delayed initialize() must never clobber restored sessions");
+  assert.equal(staleInitAudit.activeSessionId, "s-restored-fresh");
+});
+
+test("P1-02 buildAiReviewCardPayload & sanitizeUnflippedCardTitle never leak unflipped cloze answers", () => {
+  const baseCard = {
+    id: "card-cloze-1",
+    studySetID: "study-1",
+    deckName: "地理",
+    questionMode: "cloze",
+    frontTitle: "中国的首都是北京",
+    frontPrompt: "中国的首都是{{c1::北京}}",
+    backContent: "北京",
+    clozeMarkup: "中国的首都是{{c1::北京}}",
+    sourceNodeID: null,
+    documentID: null,
+    pageIndex: null,
+    createdAt: 0,
+    updatedAt: 0,
+    dueAt: 0,
+    stability: 1,
+    difficulty: 5,
+    reps: 0,
+    lapses: 0,
+    state: "new",
+    lastReviewedAt: null,
+    isStarred: false,
+    tags: [],
+    colorIndex: 0,
+  };
+
+  const unflipped = buildAiReviewCardPayload(baseCard, "dueStage", false, []);
+  assert.ok(unflipped);
+  assert.equal(unflipped.flipped, false);
+  assert.ok(!unflipped.frontTitle.includes("北京"), `frontTitle must not leak unflipped answer: ${unflipped.frontTitle}`);
+  assert.equal(unflipped.frontTitle, "中国的首都是[…]");
+
+  const flipped = buildAiReviewCardPayload(baseCard, "dueStage", true, []);
+  assert.ok(flipped);
+  assert.equal(flipped.flipped, true);
+  assert.equal(flipped.frontTitle, "中国的首都是北京");
+
+  // Direct markup in frontTitle is masked
+  assert.equal(
+    sanitizeUnflippedCardTitle("概念 ==核心答案== 与 {{c1::标签答案}}", "", ""),
+    "概念 […] 与 […]",
+  );
+  // Truncated auto-title and single-char CJK answer are suppressed
+  assert.equal(
+    sanitizeUnflippedCardTitle("中国的首都是北京…", "中国的首都是{{c1::北京城市副中心}}", "中国的首都是{{c1::北京城市副中心}}"),
+    "中国的首都是[…]",
+  );
+  assert.equal(
+    sanitizeUnflippedCardTitle("热力学核心概念是熵", "热力学核心概念是{{c1::熵}}", "热力学核心概念是{{c1::熵}}"),
+    "热力学核心概念是[…]",
+  );
+  // Pure cloze answer title with pure-blank body suppresses to empty string
+  assert.equal(sanitizeUnflippedCardTitle("北京", "{{c1::北京}}", "{{c1::北京}}"), "");
+  // Safe custom title that does not leak answer is preserved
+  assert.equal(sanitizeUnflippedCardTitle("地理常识", "中国的首都是{{c1::北京}}", "中国的首都是{{c1::北京}}"), "地理常识");
+  // Safe non-cloze card title is preserved
+  assert.equal(sanitizeUnflippedCardTitle("Eigenvalues", "Define eigenvalue", ""), "Eigenvalues");
 });
