@@ -74,6 +74,7 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::notebooks::bind_attached_notebook,
             commands::notebooks::unbind_attached_notebook,
             commands::library::update_document,
+            commands::library::patch_library_entries,
             commands::reader::get_bookmark_note,
             commands::reader::set_bookmark_note,
             commands::library::delete_document,
@@ -379,6 +380,10 @@ pub(crate) fn apply_window_theme<R: tauri::Runtime>(
 }
 
 pub(crate) fn shutdown_background_services<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    if let Some(single_instance) = handle.try_state::<single_instance::SingleInstanceGuard>() {
+        single_instance.release();
+    }
     if let Some(accents) = handle.try_state::<system_accent::SystemAccentObservers>() {
         accents.shutdown();
     }
@@ -439,7 +444,7 @@ fn disable_windows_browser_accelerator_keys<R: tauri::Runtime>(window: &tauri::W
 fn run_desktop() -> anyhow::Result<i32> {
     let mut launch = headless::Launch::read()?;
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    let _single_instance = if single_instance::should_enforce(
+    let single_instance_guard = if single_instance::should_enforce(
         launch.hidden,
         launch.headless,
         launch.endpoint.as_deref(),
@@ -486,8 +491,10 @@ fn run_desktop() -> anyhow::Result<i32> {
     };
     let app = builder.build(context)?;
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    if let Some(guard) = &_single_instance {
-        guard.attach(app.handle().clone());
+    {
+        let managed = single_instance::SingleInstanceGuard::new(single_instance_guard);
+        managed.attach(app.handle().clone());
+        app.manage(managed);
     }
     #[cfg(target_os = "macos")]
     let app = {

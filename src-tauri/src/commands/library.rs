@@ -113,6 +113,20 @@ pub async fn update_document(
 }
 
 #[tauri::command]
+pub async fn patch_library_entries(
+    state: State<'_, AppState>,
+    kind: String,
+    ids: Vec<String>,
+    patch: aexus_core::db::LibraryEntryPatch,
+) -> CmdResult<usize> {
+    db_work(state, move |db| {
+        db.patch_library_entries(&kind, &ids, &patch)
+            .map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn delete_document(
     state: State<'_, AppState>,
     id: String,

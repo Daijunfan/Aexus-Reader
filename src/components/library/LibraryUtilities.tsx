@@ -9,7 +9,7 @@ import { backup, type BackupRun, type RestorePreview, type RestoreReport } from 
 import { confirmAction } from "../../api/confirmAction";
 import { api } from "../../api/tauri";
 import { useAexusFields, useAexusStore } from "../../store/useAexusStore";
-import { AxSelect } from "../common/AxSelect";
+import { AxSelect, hasOpenFloatingOverlay } from "../common/AxSelect";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
 import { LibraryGlyph } from "./LibraryGlyph";
 import type { BackupManifest, BackupScheduleConfig } from "../../types/aexus";
@@ -258,6 +258,7 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
     }
     if (active.mode==="replace") invalidateRestoredWorkbooks();
     invalidateEpubAssetCache();
+    window.dispatchEvent(new CustomEvent("aexus:library-restored", { detail: { mode: active.mode } }));
     scheduleSeqRef.current++;
     lastHistoryFolderRef.current = "";
     setResult({...verified,tab:"restore",active});
@@ -271,7 +272,7 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
   }
   useEffect(()=>{
     const key = (e:KeyboardEvent) => {
-      if (busy || needsReload || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || document.querySelector("dialog[open],[role=menu]")) return;
+      if (busy || needsReload || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || hasOpenFloatingOverlay() || document.querySelector("dialog[open],[role=menu]") || (e.target instanceof Element && e.target.closest(".ai-sidebar"))) return;
       const mod = hasPrimaryModifier(e, useAexusStore.getState().platform);
       if (e.key==="Escape" && confirmation) { e.preventDefault();setConfirmation(null);return; }
       if (e.altKey || e.shiftKey) return;
@@ -319,7 +320,11 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
       {field(t("包内文件","Package files"),files+t(" 个 · "," files · ")+size(manifest))}
       {field(t("备份包","Package"),path)}
       {database && field(t("新文库数据库","Restored database"),database)}
-      {active?.mode==="merge" && field(t("已加入","Imported"),Object.keys(active.documentIDs).length+t(" 份文档 · "," documents · ")+Object.keys(active.studyIDs).length+t(" 个学习集"," study sets"))}
+      {active?.mode==="merge" && (() => {
+        const docCount = Object.keys(active.documentIDs).length;
+        const studyCount = Object.keys(active.studyIDs).length;
+        return field(t("已加入","Imported"),`${docCount}${t(" 份文档 · ",docCount===1?" document · ":" documents · ")}${studyCount}${t(" 个学习集",studyCount===1?" study set":" study sets")}`);
+      })()}
       {active && field(t("原数据库安全副本","Safety copy"),active.previousDatabasePath)}
       {openDatabase && <footer><button disabled={needsReload} className="al-primary" data-control-id={database?"backup.openRestored":"backup.openPrevious"}
         onClick={()=>void run(()=>backup.openRestored(openDatabase))}>
@@ -343,7 +348,7 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
       <button className="ab-icon ab-reveal-btn" title={t("显示当前文库位置","Show library in file manager")} disabled={busy||needsReload} onClick={()=>void run(backup.reveal)}><Folder size={13}/></button>
       <div className="ab-header-end">
         {busy && <div className="ax-progress-track ab-header-progress" role="progressbar" aria-label={t("处理中","Working")}><div className="ax-progress-bar is-indeterminate"/></div>}
-        <AiSidebarToggleButton className="al-ai-btn" size={16} />
+        <AiSidebarToggleButton size={16} />
       </div>
     </header>
     <nav data-control-id="backup.tabs">{tabs.map(([id,Icon,label])=><button key={id} disabled={busy||needsReload} aria-pressed={tab===id}
@@ -463,7 +468,7 @@ export function BackupLibrary({ t, goBack, onDirtyChange, discardRef, sidebarCol
           {saved?.folder && <section data-control-id="backup.schedule.history">
             <h3>{t("计划目录中的备份","Backups in the scheduled folder")}</h3>
             {reading ? <div className="ax-progress-track ab-history-progress" role="progressbar" aria-label={t("读取备份列表","Loading backups")}><div className="ax-progress-bar is-indeterminate"/></div> : historyError ? <p role="alert">{historyError}</p> : history.length ? <>
-              <footer><span>{history.length} {t("个备份包","backups")}</span>
+              <footer><span>{history.length} {t("个备份包",history.length===1?"backup":"backups")}</span>
                 {latest && <button data-control-id="backup.schedule.inspectLatest" onClick={()=>void run(()=>inspect(latest.path))}>{t("检查最新备份","Check latest backup")}</button>}
               </footer>
               {history.map(item=><div className="ab-row ab-history" key={item.path}>

@@ -12,9 +12,9 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Com::{IBindCtx, IDataObject};
 use windows::Win32::System::Ole::{
     DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleUninitialize, DROPEFFECT,
-    DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE,
+    DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
-use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     BHID_DataObject, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists,
@@ -55,9 +55,9 @@ impl IDropSource_Impl for AexusDropSource_Impl {
         fescapepressed: BOOL,
         grfkeystate: MODIFIERKEYS_FLAGS,
     ) -> HRESULT {
-        if fescapepressed.as_bool() {
+        if fescapepressed.as_bool() || (grfkeystate.0 & (MK_RBUTTON.0 | MK_MBUTTON.0)) != 0 {
             DRAGDROP_S_CANCEL
-        } else if (grfkeystate.0 & (MK_LBUTTON.0 | MK_RBUTTON.0)) == 0 {
+        } else if (grfkeystate.0 & MK_LBUTTON.0) == 0 {
             DRAGDROP_S_DROP
         } else {
             S_OK
@@ -159,14 +159,12 @@ pub(super) fn start_drag<R: Runtime>(window: &WebviewWindow<R>, paths: &[PathBuf
                 DoDragDrop(
                     &data_object,
                     &drop_source,
-                    DROPEFFECT_COPY | DROPEFFECT_LINK,
+                    DROPEFFECT_COPY,
                     &mut effect,
                 )
             };
             let op_name = if (effect.0 & DROPEFFECT_COPY.0) != 0 {
                 "copy"
-            } else if (effect.0 & DROPEFFECT_LINK.0) != 0 {
-                "link"
             } else if hr == DRAGDROP_S_DROP {
                 "drop"
             } else {

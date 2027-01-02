@@ -14,17 +14,21 @@ fn subtree(root: &Topic) -> impl Iterator<Item = &Topic> {
 
 struct SearchRow<'a> {
     topic: &'a Topic,
+    title: String,
     body: String,
     tags: String,
 }
 
 impl<'a> SearchRow<'a> {
     fn new(topic: &'a Topic) -> Self {
+        let body_raw = [topic.notes.as_str(), topic.equation.as_deref().unwrap_or("")].into_iter()
+            .filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" ");
+        let tags_raw = topic.labels.join(" ");
         Self {
             topic,
-            body: [topic.notes.as_str(), topic.equation.as_deref().unwrap_or("")].into_iter()
-                .filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" "),
-            tags: topic.labels.join(" "),
+            title: crate::search::space_cjk_latin_boundaries(&topic.title).into_owned(),
+            body: crate::search::space_cjk_latin_boundaries(&body_raw).into_owned(),
+            tags: crate::search::space_cjk_latin_boundaries(&tags_raw).into_owned(),
         }
     }
 
@@ -32,7 +36,7 @@ impl<'a> SearchRow<'a> {
         let t = self.topic;
         Ok(row.get_ref(2)? == ValueRef::Text(t.document_id().unwrap_or("").as_bytes())
             && row.get_ref(3)? == ValueRef::Integer(i64::from(t.page_index().unwrap_or(0)))
-            && row.get_ref(4)? == ValueRef::Text(t.title.as_bytes())
+            && row.get_ref(4)? == ValueRef::Text(self.title.as_bytes())
             && row.get_ref(5)? == ValueRef::Text(self.body.as_bytes())
             && row.get_ref(6)? == ValueRef::Text(self.tags.as_bytes()))
     }
@@ -41,7 +45,7 @@ impl<'a> SearchRow<'a> {
         let t = self.topic;
         conn.prepare_cached("INSERT INTO aexus_fts(entity_kind,entity_id,study_set_id,document_id,page_index,title,body,tags)
             VALUES('mindMapNode',?1,?2,?3,?4,?5,?6,?7)")?.execute(params![
-            t.id, study, t.document_id().unwrap_or(""), t.page_index().unwrap_or(0), t.title, self.body, self.tags
+            t.id, study, t.document_id().unwrap_or(""), t.page_index().unwrap_or(0), self.title, self.body, self.tags
         ])?;
         Ok(())
     }

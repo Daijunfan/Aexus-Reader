@@ -27,7 +27,7 @@
   background:transparent; font-weight:500; font-size:13px; color:var(--secondary-text); white-space:nowrap;
 }
 .al-backup > nav button[aria-pressed=true] { color:var(--primary-text); font-weight:600; }
-.al-backup > nav button[aria-pressed=true] svg { color:var(--accent); }
+.al-backup > nav button[aria-pressed=true] svg { color:var(--accent-text); }
 .al-backup > nav button[aria-pressed=true]::after {
   content:""; position:absolute; inset:auto 0 0; height:2px; border-radius:2px; background:var(--accent);
 }
@@ -67,7 +67,7 @@
 .al-backup .ab-ranges .ab-mode[aria-pressed=true] {
   background:var(--selection-fill); border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent);
 }
-.ab-mode[aria-pressed=true]>span>svg { color:var(--accent); }
+.ab-mode[aria-pressed=true]>span>svg { color:var(--accent-text); }
 .ab-mode[aria-pressed=true] i { color:var(--accent); background:var(--accent); }
 .al-backup section small { display:block; font-weight:400; font-size:11px; line-height:15px; color:var(--secondary-text); }
 .ab-path .ab-row { margin-top:5px; }

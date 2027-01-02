@@ -76,7 +76,8 @@ fn replace_page_index(
     fts::clear_page(conn, document_id, page_index, &entity_id)?;
     let combined = format!("{raw_text}\n{ocr_text}");
     if !combined.trim().is_empty() {
-        super::page_titles::insert(conn, document_id, &entity_id, page_index, label, &combined)?;
+        let projected = crate::search::space_cjk_latin_boundaries(&combined);
+        super::page_titles::insert(conn, document_id, &entity_id, page_index, label, &projected)?;
     }
     Ok(())
 }
@@ -222,12 +223,17 @@ pub(crate) fn write_excerpt_row(conn: &Connection, excerpt: &Excerpt) -> Result<
 
 pub(super) fn index_excerpt(conn: &Connection, excerpt: &Excerpt) -> Result<()> {
     clear_excerpt(conn, &excerpt.id)?;
-    let body = format!(
+    let title_raw: String = excerpt.text.chars().take(60).collect();
+    let title = crate::search::space_cjk_latin_boundaries(&title_raw);
+    let body_raw = format!(
         "{} {} {}",
         excerpt.text,
         excerpt.ocr_text.as_deref().unwrap_or(""),
         excerpt.comment_text.as_deref().unwrap_or("")
     );
+    let body = crate::search::space_cjk_latin_boundaries(&body_raw);
+    let tags_raw = excerpt.tags.join(" ");
+    let tags = crate::search::space_cjk_latin_boundaries(&tags_raw);
     conn.execute(
         "INSERT INTO aexus_fts (entity_kind, entity_id, study_set_id, document_id, page_index, title, body, tags)
          VALUES ('excerpt', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -236,9 +242,9 @@ pub(super) fn index_excerpt(conn: &Connection, excerpt: &Excerpt) -> Result<()> 
             excerpt.study_set_id,
             excerpt.document_id,
             excerpt.page_index,
-            excerpt.text.chars().take(60).collect::<String>(),
-            body,
-            excerpt.tags.join(" ")
+            title.as_ref(),
+            body.as_ref(),
+            tags.as_ref()
         ],
     )?;
     Ok(())

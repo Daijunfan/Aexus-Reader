@@ -4,7 +4,7 @@
 .al-dialog .al-move-form h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .al-move-search { gap: 6px; }
 .al-move-search > svg { flex: none; color: var(--muted-text); }
-.al-move-search:focus-within > svg { color: var(--accent); }
+.al-move-search:focus-within > svg { color: var(--accent-text); }
 .al-dialog .al-move-list { height: 196px; overflow-y: auto; flex: none; }
 .al-library .al-dialog .al-move-choice {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 10px;

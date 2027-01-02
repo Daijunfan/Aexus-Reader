@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 const DRAG_STAGE_ROOT: &str = "aexus-reader-drag";
 const STALE_STAGE_AGE: Duration = Duration::from_secs(2 * 60 * 60);
+const ACTIVE_STAGE_PROTECTION: Duration = Duration::from_secs(10 * 60);
 const MAX_STAGE_SESSIONS: usize = 32;
 const MAX_STAGE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_STEM_CHARS: usize = 110;
@@ -156,6 +157,7 @@ fn cleanup_stale_drag_stages(root: &Path) {
         STALE_STAGE_AGE,
         MAX_STAGE_SESSIONS,
         MAX_STAGE_TOTAL_BYTES,
+        ACTIVE_STAGE_PROTECTION,
     );
 }
 
@@ -164,6 +166,7 @@ fn cleanup_stale_drag_stages_with_limits(
     max_age: Duration,
     max_sessions: usize,
     max_total_bytes: u64,
+    hot_protection: Duration,
 ) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -193,9 +196,16 @@ fn cleanup_stale_drag_stages_with_limits(
     retained.sort_by_key(|(_, modified, _)| *modified);
     let mut total_bytes: u64 = retained.iter().map(|(_, _, b)| *b).sum();
     let mut count = retained.len();
-    for (path, _, bytes) in retained {
+    for (path, modified, bytes) in retained {
         if count <= max_sessions && total_bytes <= max_total_bytes {
             break;
+        }
+        if !hot_protection.is_zero()
+            && now
+                .duration_since(modified)
+                .map_or(true, |age| age < hot_protection)
+        {
+            continue;
         }
         if std::fs::remove_dir_all(&path).is_ok() {
             count = count.saturating_sub(1);
@@ -356,17 +366,35 @@ pub async fn start_native_file_drag<R: Runtime>(
 
     #[cfg(target_os = "macos")]
     {
-        if let Err(err) = macos::start_drag(&window, &staged_paths) {
-            if let Some(dir) = session_dir {
-                let _ = remove_stage_session_dir(&dir, &stage_root);
+        match macos::start_drag(&window, &staged_paths) {
+            Ok(true) => Ok(NativeDragOutcome {
+                started: true,
+                staged_paths: staged_strings,
+                stage_root: stage_root_str,
+            }),
+            Ok(false) => {
+                if let Some(dir) = session_dir {
+                    let _ = remove_stage_session_dir(&dir, &stage_root);
+                }
+                let _ = window.emit(
+                    "aexus://native-drag-end",
+                    NativeDragEndPayload {
+                        operation: "cancelled".into(),
+                    },
+                );
+                Ok(NativeDragOutcome {
+                    started: false,
+                    staged_paths: Vec::new(),
+                    stage_root: stage_root_str,
+                })
             }
-            return Err(format!("{err:#}"));
+            Err(err) => {
+                if let Some(dir) = session_dir {
+                    let _ = remove_stage_session_dir(&dir, &stage_root);
+                }
+                Err(format!("{err:#}"))
+            }
         }
-        Ok(NativeDragOutcome {
-            started: true,
-            staged_paths: staged_strings,
-            stage_root: stage_root_str,
-        })
     }
 
     #[cfg(target_os = "windows")]
@@ -513,7 +541,7 @@ mod tests {
             std::fs::write(dir.join("file.bin"), vec![0u8; 64]).unwrap();
             std::thread::sleep(Duration::from_millis(15));
         }
-        cleanup_stale_drag_stages_with_limits(&root, Duration::from_secs(7200), 2, 128);
+        cleanup_stale_drag_stages_with_limits(&root, Duration::from_secs(7200), 2, 128, Duration::ZERO);
         let mut names: Vec<String> = std::fs::read_dir(&root)
             .unwrap()
             .flatten()
@@ -522,5 +550,22 @@ mod tests {
         names.sort();
         assert_eq!(names.len(), 2);
         assert_eq!(names, vec!["s2", "s3"]);
+    }
+
+    #[test]
+    fn cleanup_stale_drag_stages_protects_hot_sessions_over_byte_cap() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("hot-stages");
+        let dir = root.join("recent-big");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("huge.bin"), vec![0u8; 256]).unwrap();
+        cleanup_stale_drag_stages_with_limits(
+            &root,
+            Duration::from_secs(7200),
+            32,
+            64,
+            ACTIVE_STAGE_PROTECTION,
+        );
+        assert!(dir.exists(), "fresh staged drag session within 10-minute hot window must survive byte cap");
     }
 }

@@ -196,7 +196,7 @@ export function ShelfItem({ title, subtitle, badge, pageCount, pinned, selected,
     onDragStart={usesNativeDrag ? e => e.preventDefault() : e => { if (draggableId) { e.dataTransfer.setData("application/x-aexus-document", draggableId); e.dataTransfer.effectAllowed = "move"; } }}>
     <button type="button" data-control-id={openControlId} data-library-kind={kind} data-library-id={itemID} className="al-card-open" onClick={e => { if (wasNativeDragClickSuppressed()) { e.preventDefault(); return; } onOpen(e); }} title={description ? title+" · "+description : title} aria-label={title} aria-description={description} aria-pressed={selected}>
       <span className="al-card-name"><span className="al-cover-stage">{children}</span>
-        <span className="al-card-title">{ending ? <>{displayTitle.slice(0,-ending.length)}<span className="al-title-ending">{ending}</span></> : displayTitle}</span><span className="al-card-meta">{subtitle} {pinned && <Pin size={10} fill="currentColor" color="var(--status-warning)" aria-label={t("已置顶", "Pinned")}/>}</span></span>
+        <span className="al-card-title">{ending ? <>{displayTitle.slice(0,-ending.length)}<span className="al-title-ending">{ending}</span></> : displayTitle}</span><span className="al-card-meta">{subtitle && <span className="al-card-meta-text">{subtitle}</span>}{pinned && <Pin className="al-card-pin" size={10} fill="currentColor" color="var(--status-warning)" aria-label={t("已置顶", "Pinned")}/>}</span></span>
       {badge && !(batchMode || selected) && <span className="al-format" data-format={badge}>{badge}</span>}
       {pageCount !== undefined && <span className="al-pages">{pageCount}</span>}
       {rowColumns}

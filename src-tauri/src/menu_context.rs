@@ -123,7 +123,7 @@ fn apply_shortcut<R: Runtime>(item: &MenuItem<R>, binding: &str, active: bool) -
 impl Context {
     fn shortcut_enabled(&self, id: &str, enabled: bool) -> bool {
         if cfg!(target_os = "macos")
-            && matches!(id, "app.quit" | "review.sync_current" | "help.shortcuts" | "edit.select_all")
+            && matches!(id, "app.quit" | "help.shortcuts" | "edit.select_all")
         {
             true // Disabled AppKit items retain their key-equivalent hint; Select All always stays active.
         } else if id == "view.toggle_ai_sidebar" || id == "window.fullscreen" {
@@ -134,9 +134,10 @@ impl Context {
             enabled
         } else if self.global_hud && global_hud_command(id) {
             enabled && !(cfg!(target_os = "windows") && self.route == Route::Study && id == "search.omni")
-        } else if id == "review.sync_current" {
-            enabled && (!cfg!(target_os = "windows") || !self.editing)
-        } else if cfg!(target_os = "windows") && matches!(id, "review.undo_rating" | "edit.undo" | "edit.redo") {
+        } else if id == "review.sync_current"
+            || (cfg!(target_os = "windows")
+                && matches!(id, "review.undo_rating" | "edit.undo" | "edit.redo"))
+        {
             enabled && !self.editing && !self.modal
         } else {
             !self.editing && !self.modal
@@ -158,6 +159,7 @@ impl Context {
         match id {
             "file.new_folder" => self.route == Route::Library,
             "file.export_document_pdf" => self.route == Route::Document && self.has_document,
+            "view.toggle_ai_sidebar" => self.route != Route::Workbook,
             "view.zoom_in" | "view.zoom_out" | "view.zoom_reset" => {
                 !self.editing && (self.has_zoomable_document || self.has_graph_surface)
             }
@@ -389,14 +391,37 @@ mod tests {
     }
 
     #[test]
-    fn toggle_ai_sidebar_shortcut_stays_active_while_editing_but_not_in_modal() {
+    fn toggle_ai_sidebar_shortcut_stays_active_while_editing_but_not_in_modal_or_workbook() {
         let mut context = Context { editing: true, modal: false, ..Context::default() };
         assert_eq!(shortcut("view.toggle_ai_sidebar"), Some("CmdOrCtrl+J"));
         assert!(context.enabled("view.toggle_ai_sidebar"));
         assert!(context.shortcut_enabled("view.toggle_ai_sidebar", true));
+        context.route = Route::Workbook;
+        assert!(!context.enabled("view.toggle_ai_sidebar"));
+        assert!(!context.shortcut_enabled("view.toggle_ai_sidebar", false));
+        context.route = Route::Library;
         context.modal = true;
         assert!(!context.enabled("view.toggle_ai_sidebar"));
         assert!(!context.shortcut_enabled("view.toggle_ai_sidebar", false));
+    }
+
+    #[test]
+    fn review_sync_current_shortcut_suspends_during_editing_on_all_platforms() {
+        let mut context = Context {
+            route: Route::Study,
+            has_target_study: true,
+            editing: false,
+            modal: false,
+            ..Context::default()
+        };
+        assert!(context.enabled("review.sync_current"));
+        assert!(context.shortcut_enabled("review.sync_current", true));
+        context.editing = true;
+        assert!(!context.shortcut_enabled("review.sync_current", true));
+        context.editing = false;
+        context.modal = true;
+        assert!(!context.enabled("review.sync_current"));
+        assert!(!context.shortcut_enabled("review.sync_current", false));
     }
 
     #[test]

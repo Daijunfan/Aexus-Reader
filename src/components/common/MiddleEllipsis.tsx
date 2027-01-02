@@ -35,8 +35,10 @@ export function MiddleEllipsis({ text }: { text: string }) {
       document.fonts.removeEventListener("loadingdone", fit);
     };
   }, [text]);
-  return <span ref={host} title={text} style={{ display: "block", minWidth: 0, overflow: "hidden", whiteSpace: "nowrap" }}>
-    <span aria-hidden="true">{visible}</span>
-    <span style={{ position: "absolute", width: 1, height: 1, margin: -1, overflow: "hidden", clipPath: "inset(50%)" }}>{text}</span>
+  return <span ref={host} title={visible !== text ? text : undefined} style={{ display: "block", minWidth: 0, overflow: "hidden", whiteSpace: "nowrap", position: "relative" }}>
+    {visible !== text ? <>
+      <span aria-hidden="true">{visible}</span>
+      <span style={{ position: "absolute", width: 1, height: 1, margin: -1, overflow: "hidden", clipPath: "inset(50%)" }}>{text}</span>
+    </> : text}
   </span>;
 }

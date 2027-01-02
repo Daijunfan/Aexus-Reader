@@ -22,17 +22,19 @@ export function LibraryTagEditor({ entries, signature, close, completed }: Props
   const targets = records.filter(record=>ids.includes(record.id));
   const valid = (kind === "document" || kind === "study") && ids.length > 0 && targets.length === ids.length && entries.every(entry=>entry.kind === kind);
   const [catalog,setCatalog] = useState<string[] | null>(null);
+  const [loadAttempt,setLoadAttempt] = useState(0);
   const [changes,setChanges] = useState(new Map<string,boolean>());
   const [input,setInput] = useState("");
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   useEffect(()=>{
     let live = true;
+    setError("");
     void api.listLibraryCategories().then(categories=>{
       if(live)setCatalog(categories.map(category=>category.name));
     }).catch(error=>{if(live)setError(String(error));});
     return ()=>{live=false;};
-  },[]);
+  },[loadAttempt]);
   const names = [...new Set([...(catalog ?? []),...records.flatMap(record=>record.tags.map(normalizeLibraryTag)),...changes.keys()].filter(Boolean))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
   const newName = normalizeLibraryTag(input);
   function hasTag(tags: readonly string[], name: string): boolean {
@@ -92,7 +94,14 @@ export function LibraryTagEditor({ entries, signature, close, completed }: Props
           if (!event.nativeEvent.isComposing && event.keyCode !== 229) addName();
         }}/>
         <button data-control-id="library.categoryEditor.add" type="button" disabled={!ready || busy || !newName || membership(newName)===true} onClick={addName}>{t("添加","Add")}</button></div>
-      {(!valid || error) && <p role="alert" className="al-error">{error || t("所选项目已不可用","A selected item is unavailable")}</p>}
+      {(!valid || error) && (
+        <div className="al-controls">
+          <p role="alert" className="al-error">{error || t("所选项目已不可用","A selected item is unavailable")}</p>
+          {valid && catalog === null && error && (
+            <button type="button" data-control-id="library.categoryEditor.retry" onClick={()=>setLoadAttempt(n=>n+1)}>{t("重试","Retry")}</button>
+          )}
+        </div>
+      )}
       <footer><button type="button" onClick={close} disabled={busy}>{t("取消","Cancel")}</button>
         <button className="al-primary" disabled={!ready || busy || (!changes.size && (!newName || membership(newName)===true))}>{t("保存","Save")}</button></footer>
     </form>

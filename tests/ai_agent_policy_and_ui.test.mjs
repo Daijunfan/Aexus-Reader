@@ -425,7 +425,7 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
   await renameInput.press("Enter");
   await page.waitForFunction(() => document.querySelector(".ai-session-pill-label")?.textContent === "操作系统精读会话");
   await page.locator('.ai-session-row.is-active button[aria-label="删除"]').click();
-  await page.locator('.ax-confirm-dialog[role="alertdialog"]').waitFor({ state: "visible" });
+  await page.locator('dialog.ax-confirm-scrim[role="alertdialog"]').waitFor({ state: "visible" });
   await page.locator('.ax-confirm-dialog button.ax-confirm-ok').click();
   await page.waitForFunction(() => window.__aiStore.getState().sessions.length === 1);
   await page.keyboard.press("Escape");

@@ -89,6 +89,37 @@ fn per_atom_cjk_uppercase_boolean_symbol_and_study_metadata_search() -> Result<(
     })
 }
 
+#[test]
+fn fts_projection_spaces_cjk_latin_boundaries_for_pure_latin_and_not_queries() -> Result<()> {
+    use crate::models::{AexusDocument, DocumentFormat};
+
+    let db = AexusDatabase::open_in_memory()?;
+    let doc = AexusDocument::new("阅读指南", "guide.pdf", DocumentFormat::Pdf, 2, 0);
+    db.upsert_document(&doc)?;
+    db.upsert_document_page(&doc.id, 0, &doc.title, "高效PDF全文批注与FSRS间隔记忆", "")?;
+    db.upsert_document_page(&doc.id, 1, &doc.title, "纯FSRS间隔复习原理说明", "")?;
+
+    // Pure English query hits CJK-embedded ASCII word via ranked FTS5 pass.
+    let pdf_only = db.search_full_text("PDF", 10)?;
+    assert_eq!(pdf_only.len(), 1);
+    assert_eq!(pdf_only[0].page_index, Some(0));
+    assert!(pdf_only[0].score > 0.0, "pure English hit should come from ranked FTS5");
+
+    // Binary NOT accurately excludes CJK-embedded PDF instead of falsely matching.
+    let fsrs_not_pdf = db.search_full_text("FSRS NOT PDF", 10)?;
+    assert_eq!(fsrs_not_pdf.len(), 1);
+    assert_eq!(fsrs_not_pdf[0].page_index, Some(1));
+
+    // Mixed CJK+ASCII query without spaces still matches projected rows.
+    let mixed = db.search_full_text("高效PDF", 10)?;
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(mixed[0].page_index, Some(0));
+    let mixed_and = db.search_full_text("高效PDF AND FSRS", 10)?;
+    assert_eq!(mixed_and.len(), 1);
+    assert_eq!(mixed_and[0].page_index, Some(0));
+    Ok(())
+}
+
 fn add_hit(
     conn: &Connection,
     kind: &str,

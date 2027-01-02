@@ -98,7 +98,7 @@ function useDesktopEvents(ready: boolean, route: AppRoute, error: Error | null) 
       }
       const id = keyCommand(event);
       if (!id) return;
-      if (isTauri() && nativeAccelerator(id)) return;
+      if (isTauri() && nativeAccelerator(id, event)) return;
       event.preventDefault();
       whenReady(() => desktopCommand(id));
     };
@@ -190,21 +190,46 @@ function ReaderApp() {
   useEffect(() => {
     let active = true;
     let unlisten: UnlistenFn | undefined;
+    let osWindowFullscreen = false;
     const applyFullscreen = (fullscreen: boolean) => {
       if (fullscreen) document.documentElement.dataset.windowFullscreen = "true";
       else delete document.documentElement.dataset.windowFullscreen;
     };
+    const syncFullscreen = () => {
+      applyFullscreen(osWindowFullscreen || Boolean(document.fullscreenElement));
+    };
     const onDomFullscreen = () => {
-      if (document.fullscreenElement) applyFullscreen(true);
-      else if (!isTauri()) applyFullscreen(false);
+      if (document.fullscreenElement) {
+        applyFullscreen(true);
+        return;
+      }
+      if (!isTauri()) {
+        applyFullscreen(false);
+        return;
+      }
+      void invoke<boolean>("get_window_fullscreen")
+        .then(fs => {
+          if (!active) return;
+          osWindowFullscreen = Boolean(fs);
+          syncFullscreen();
+        })
+        .catch(() => {
+          if (active) syncFullscreen();
+        });
     };
     document.addEventListener("fullscreenchange", onDomFullscreen);
     if (isTauri()) {
       void invoke<boolean>("get_window_fullscreen")
-        .then(fs => { if (active && fs) applyFullscreen(true); })
+        .then(fs => {
+          if (!active) return;
+          osWindowFullscreen = Boolean(fs);
+          syncFullscreen();
+        })
         .catch(() => {});
       void listen<boolean>("aexus://window-fullscreen", ({ payload }) => {
-        if (active) applyFullscreen(Boolean(payload));
+        if (!active) return;
+        osWindowFullscreen = Boolean(payload);
+        syncFullscreen();
       }).then(stop => {
         if (active) unlisten = stop;
         else stop();

@@ -47,6 +47,39 @@ fn cjk(c: char) -> bool {
     matches!(c as u32,0x1100..=0x11ff|0x2e80..=0x31ff|0x3400..=0x9fff|0xac00..=0xd7af|0xf900..=0xfaff|0xff66..=0xff9f|0x20000..=0x3ffff)
 }
 
+/// Inserts a single ASCII space between adjacent CJK and non-CJK alphanumeric
+/// runs so SQLite FTS5 `unicode61` tokenizes embedded Latin words (e.g. "高效PDF全文批注")
+/// as standalone tokens without altering pure CJK or pure Latin strings.
+pub(crate) fn space_cjk_latin_boundaries(text: &str) -> std::borrow::Cow<'_, str> {
+    let is_latin_alnum = |c: char| c.is_alphanumeric() && !cjk(c);
+    let mut prev: Option<char> = None;
+    let mut needs_spacing = false;
+    for ch in text.chars() {
+        if let Some(p) = prev {
+            if (cjk(p) && is_latin_alnum(ch)) || (is_latin_alnum(p) && cjk(ch)) {
+                needs_spacing = true;
+                break;
+            }
+        }
+        prev = Some(ch);
+    }
+    if !needs_spacing {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut prev: Option<char> = None;
+    for ch in text.chars() {
+        if let Some(p) = prev {
+            if (cjk(p) && is_latin_alnum(ch)) || (is_latin_alnum(p) && cjk(ch)) {
+                out.push(' ');
+            }
+        }
+        out.push(ch);
+        prev = Some(ch);
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum Expr {
     Atom(Atom),
@@ -157,7 +190,18 @@ impl Expr {
         match self {
             Self::Atom(a) => {
                 if a.needs_substring() {
-                    folded_nfc(text).contains(&folded_nfc(&a.text))
+                    let hay = folded_nfc(text);
+                    let needle = folded_nfc(&a.text);
+                    if hay.contains(&needle) {
+                        return true;
+                    }
+                    let spaced_needle = space_cjk_latin_boundaries(&a.text);
+                    if spaced_needle.as_ref() != a.text {
+                        let spaced_hay = space_cjk_latin_boundaries(text);
+                        return folded_nfc(spaced_hay.as_ref())
+                            .contains(&folded_nfc(spaced_needle.as_ref()));
+                    }
+                    false
                 } else {
                     !occurrences(&words(text), a).is_empty()
                 }

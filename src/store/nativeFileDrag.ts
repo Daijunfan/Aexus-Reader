@@ -135,6 +135,10 @@ export function startNativeDocumentDrag(documentIds: string[]): void {
   };
   activeDrag = session;
   void api.startNativeFileDrag(unique).then(outcome => {
+    if (!outcome.started) {
+      if (activeDrag === session) finishActiveDrag("cancelled");
+      return;
+    }
     const normalizedPaths = outcome.stagedPaths.map(normalizePath);
     const normalizedRoot = outcome.stageRoot ? normalizePath(outcome.stageRoot) : null;
     if (activeDrag === session) {

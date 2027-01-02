@@ -90,6 +90,7 @@ async function libraryPage(t) {
       import { mockWindows, mockIPC } from '@tauri-apps/api/mocks';
       import { emit } from '@tauri-apps/api/event';
       import { LibraryWorkspace } from './LibraryWorkspace';
+      import { shelfEntryNeedsUpdate } from './libraryDragDrop';
       import { useAexusStore as store } from '../../store/useAexusStore';
       import { startNativeDocumentDrag } from '../../store/nativeFileDrag';
       Object.assign(window, { isTauri: true, emit, store, startNativeDocumentDrag, calls: [] });
@@ -103,6 +104,16 @@ async function libraryPage(t) {
         calls.push([cmd,args]);
         if (cmd === 'list_documents') return documents;
         if (cmd === 'list_folders') return folders;
+        if (cmd === 'patch_library_entries') {
+          let updated = 0;
+          for (const doc of documents) {
+            if (args.ids.includes(doc.id) && !doc.isTrashed && shelfEntryNeedsUpdate(doc, args.patch)) {
+              Object.assign(doc, args.patch);
+              updated++;
+            }
+          }
+          return updated;
+        }
         if (cmd === 'start_native_file_drag') return {started:true, stagedPaths:['/test/a.md']};
         return [];
       }, {shouldMockEvents:true});
@@ -155,8 +166,8 @@ test('Retina Library drag: exact row, batch, no-op, scrolled table, breadcrumbs 
       .filter(el => getComputedStyle(el).outlineStyle === 'solid').map(el => el.innerText)), [id === 'pg' ? 'Programs' : 'SubProgram']);
   }
   await fire('drop', tile);
-  assert.deepEqual(await page.evaluate(() => calls.filter(([cmd]) => cmd === 'update_document')
-    .map(([, {doc}]) => [doc.id, doc.folderID])), [['a','pg']]);
+  assert.deepEqual(await page.evaluate(() => calls.filter(([cmd]) => cmd === 'patch_library_entries')
+    .map(([, {kind, ids, patch}]) => [kind, ids, patch.folderID])), [['document', ['a', 'b'], 'pg']]);
   assert.equal(await page.evaluate(() => calls.filter(([cmd]) => cmd === 'list_folders').length), 1);
 
   await page.evaluate(() => {
@@ -170,7 +181,7 @@ test('Retina Library drag: exact row, batch, no-op, scrolled table, breadcrumbs 
   await hover(tile);
   assert.match(await page.locator(tile+' .al-card').evaluate(el => getComputedStyle(el).boxShadow), /inset/);
   await fire('drop', tile);
-  assert.deepEqual(await page.evaluate(() => calls.map(([cmd]) => cmd)), ['start_native_file_drag','list_documents']);
+  assert.deepEqual(await page.evaluate(() => calls.map(([cmd]) => cmd)), ['start_native_file_drag','patch_library_entries']);
   await page.evaluate(() => { store.setState({activeFolderId:'sub'}); startNativeDocumentDrag(['b']); });
   await hover('.al-path [data-library-root]');
   await hover('.al-path [data-library-folder="pg"]');
@@ -241,6 +252,6 @@ test('HTML5 sidebar drag highlights only the current row and never drops on Sett
     await fire('drop', row + ' b');
     await check();
   }
-  assert.deepEqual(await page.evaluate(() => calls.filter(([cmd]) => cmd === 'update_document')
-    .map(([, {doc}]) => doc.isTrashed ? 'trash' : doc.folderID)), ['sub', null, 'trash']);
+  assert.deepEqual(await page.evaluate(() => calls.filter(([cmd]) => cmd === 'patch_library_entries')
+    .map(([, {patch}]) => patch.isTrashed ? 'trash' : patch.folderID)), ['sub', null, 'trash']);
 });

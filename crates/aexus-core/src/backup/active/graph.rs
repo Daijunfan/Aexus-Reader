@@ -61,6 +61,7 @@ fn entity_field(k: &str) -> Option<&'static str> {
         | "selectedNodeIds"
         | "selectedNodeIDs"
         | "sourceNodeID"
+        | "sourceNodeId"
         | "targetNodeID"
         | "linkedNodeID"
         | "linkedNodeIDs"
@@ -191,6 +192,25 @@ impl Copies {
                         for (key, mut val) in prior {
                             self.map_value(&mut val, "node");
                             values.insert(self.id("node", &key), val);
+                        }
+                    }
+                }
+                "selectedItems" => {
+                    if let Some(items) = x.as_array_mut() {
+                        for item in items {
+                            if let Some(item_obj) = item.as_object_mut() {
+                                let target_kind = match item_obj.get("kind").and_then(Json::as_str) {
+                                    Some("document") => "doc",
+                                    Some("study") => "study",
+                                    Some("folder") => "folder",
+                                    _ => "",
+                                };
+                                if !target_kind.is_empty() {
+                                    if let Some(id_val) = item_obj.get_mut("id") {
+                                        self.map_value(id_val, target_kind);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -623,5 +643,32 @@ mod tests {
         // Non-numeric suffix is not misidentified as split cloze
         let plain = copies.id("card", "abc-123#notes");
         assert!(!plain.ends_with("#notes"));
+    }
+
+    #[test]
+    fn copies_json_remaps_ai_live_context_selected_items_and_active_card_source_node() {
+        let copies = Copies::new();
+        let mut ctx = serde_json::json!({
+            "workspace": "library",
+            "folderId": "folder-1",
+            "selectedItems": [
+                { "id": "doc-1", "kind": "document", "title": "Book" },
+                { "id": "study-1", "kind": "study", "title": "Deck" },
+                { "id": "folder-2", "kind": "folder", "title": "Sub" }
+            ],
+            "activeCard": {
+                "cardId": "card-1",
+                "sourceNodeId": "node-1",
+                "documentId": "doc-1"
+            }
+        });
+        copies.json(&mut ctx, "").unwrap();
+        assert_eq!(ctx["folderId"], copies.id("folder", "folder-1"));
+        assert_eq!(ctx["selectedItems"][0]["id"], copies.id("doc", "doc-1"));
+        assert_eq!(ctx["selectedItems"][1]["id"], copies.id("study", "study-1"));
+        assert_eq!(ctx["selectedItems"][2]["id"], copies.id("folder", "folder-2"));
+        assert_eq!(ctx["activeCard"]["cardId"], copies.id("card", "card-1"));
+        assert_eq!(ctx["activeCard"]["sourceNodeId"], copies.id("node", "node-1"));
+        assert_eq!(ctx["activeCard"]["documentId"], copies.id("doc", "doc-1"));
     }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Info } from "lucide-react";
 import type { ConfirmOptions } from "../../api/confirmAction";
@@ -30,6 +30,8 @@ export function openAppConfirm(options: ConfirmOptions): Promise<boolean> {
 
 export function AppConfirmHost() {
   const [request, setRequest] = useState<ConfirmRequest | null>(null);
+  const titleId = useId();
+  const bodyId = useId();
   const modalRef = useRef<HTMLDialogElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -105,6 +107,9 @@ export function AppConfirmHost() {
     <dialog
       ref={modalRef}
       className="ax-confirm-scrim"
+      role="alertdialog"
+      aria-labelledby={titleId}
+      aria-describedby={bodyId}
       onCancel={ime.onCancel}
       onMouseDown={e => { if (e.target === e.currentTarget) finish(false); }}
       onKeyDown={e => e.stopPropagation()}
@@ -112,9 +117,6 @@ export function AppConfirmHost() {
       <div
         ref={dialogRef}
         className="ax-confirm-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-label={request.title}
         tabIndex={-1}
         onCompositionStartCapture={ime.onCompositionStart}
         onCompositionEndCapture={ime.onCompositionEnd}
@@ -124,9 +126,9 @@ export function AppConfirmHost() {
           <span className={`ax-confirm-icon${isDestructive ? " is-danger" : ""}`} aria-hidden="true">
             {isDestructive ? <AlertTriangle size={16} /> : <Info size={16} />}
           </span>
-          <h3>{request.title}</h3>
+          <h3 id={titleId}>{request.title}</h3>
         </div>
-        <p className="ax-confirm-body">{request.message}</p>
+        <p id={bodyId} className="ax-confirm-body">{request.message}</p>
         <div className="ax-confirm-actions">
           <button ref={cancelRef} type="button" className="ax-confirm-cancel" onClick={() => finish(false)}>
             {request.cancelLabel}

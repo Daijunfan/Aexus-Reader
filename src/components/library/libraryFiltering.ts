@@ -121,7 +121,7 @@ export function filterStudies(source: readonly StudySet[], opts: StudyFilterOpti
     if (activeCategoryScope && !study.tags.some(tag => activeCategoryScope.has(tag))) return false;
     if (!match(study.title) && !study.tags.some(match) && !study.documentIDs.some(id => {
       const doc = docsById.get(id);
-      return doc && match(doc.title);
+      return doc && !doc.isTrashed && match(doc.title);
     })) return false;
     if (scope === "pinned") return study.isPinned;
     if (scope === "uncategorized") return !study.tags.length;
@@ -168,8 +168,8 @@ export function resolveSelectedLibraryItems(
   selected: string[],
   section: string,
   trash: boolean,
-  docsById: Map<string, AexusDocument>,
-  studySets: StudySet[],
+  docsById: ReadonlyMap<string, AexusDocument>,
+  studySets: readonly StudySet[],
 ): Array<{ id: string; kind: "document" | "study"; title: string }> {
   return selected.flatMap(key => {
     if (trash) {
