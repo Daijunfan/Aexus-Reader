@@ -1,8 +1,70 @@
 use crate::models::{SearchHit, SearchHitKind};
 use crate::search;
 use anyhow::{Context, Result};
-use rusqlite::{params_from_iter, types::Value, Connection};
+use rusqlite::{params, params_from_iter, types::Value, Connection};
+use std::borrow::Cow;
 use std::collections::HashSet;
+
+pub(crate) const FTS_CJK_LATIN_MIGRATION_KEY: &str = "fts.cjk_latin_boundaries.v1";
+const FTS_MIGRATION_BATCH_SIZE: i64 = 512;
+
+fn normalize_fts_cell(value: Value) -> (Value, bool) {
+    match value {
+        Value::Text(text) => match search::space_cjk_latin_boundaries(&text) {
+            Cow::Owned(spaced) => (Value::Text(spaced), true),
+            Cow::Borrowed(_) => (Value::Text(text), false),
+        },
+        other => (other, false),
+    }
+}
+
+pub(crate) fn normalize_cjk_latin_boundaries(conn: &Connection, after_rowid: i64) -> Result<()> {
+    let mut select = conn.prepare(
+        "SELECT rowid, title, body, tags FROM aexus_fts
+         WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
+    )?;
+    let mut update = conn.prepare(
+        "UPDATE aexus_fts SET title = ?1, body = ?2, tags = ?3 WHERE rowid = ?4",
+    )?;
+    let mut cursor = after_rowid;
+    loop {
+        let mut count = 0_i64;
+        let mut updates: Vec<(i64, Value, Value, Value)> = Vec::new();
+        {
+            let mut rows = select.query(params![cursor, FTS_MIGRATION_BATCH_SIZE])?;
+            while let Some(row) = rows.next()? {
+                count += 1;
+                let rowid: i64 = row.get(0)?;
+                cursor = rowid;
+                let (title, title_changed) = normalize_fts_cell(row.get(1)?);
+                let (body, body_changed) = normalize_fts_cell(row.get(2)?);
+                let (tags, tags_changed) = normalize_fts_cell(row.get(3)?);
+                if title_changed || body_changed || tags_changed {
+                    updates.push((rowid, title, body, tags));
+                }
+            }
+        }
+        for (rowid, title, body, tags) in updates {
+            update.execute(params![title, body, tags, rowid])?;
+        }
+        if count < FTS_MIGRATION_BATCH_SIZE {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn migrate_cjk_latin_boundaries(conn: &Connection) -> Result<()> {
+    if super::read_setting(conn, FTS_CJK_LATIN_MIGRATION_KEY)?.is_some() {
+        return Ok(());
+    }
+    normalize_cjk_latin_boundaries(conn, 0)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, '1')",
+        [FTS_CJK_LATIN_MIGRATION_KEY],
+    )?;
+    Ok(())
+}
 
 fn bind(values: &mut Vec<Value>, value: impl Into<Value>) -> String {
     values.push(value.into());

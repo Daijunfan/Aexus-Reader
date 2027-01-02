@@ -120,6 +120,57 @@ fn fts_projection_spaces_cjk_latin_boundaries_for_pure_latin_and_not_queries() -
     Ok(())
 }
 
+#[test]
+fn legacy_fts_rows_migrate_cjk_latin_boundaries_on_reopen_idempotently() -> Result<()> {
+    use crate::models::{AexusDocument, DocumentFormat};
+
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("legacy.sqlite");
+    let doc = AexusDocument::new("阅读指南", "guide.pdf", DocumentFormat::Pdf, 2, 0);
+    {
+        let db = AexusDatabase::open(&path)?;
+        db.upsert_document(&doc)?;
+        db.with_transaction(|conn| {
+            conn.execute(
+                "INSERT INTO aexus_fts(entity_kind,entity_id,study_set_id,document_id,page_index,title,body,tags)
+                 VALUES('documentPage',?1,'',?2,0,'高效PDF标题','高效PDF全文批注与FSRS间隔记忆','标签PDF标签')",
+                rusqlite::params![format!("{}:p0", doc.id), doc.id],
+            )?;
+            conn.execute(
+                "INSERT INTO aexus_fts(entity_kind,entity_id,study_set_id,document_id,page_index,title,body,tags)
+                 VALUES('documentPage',?1,'',?2,1,'复习标题','纯FSRS间隔复习原理说明',NULL)",
+                rusqlite::params![format!("{}:p1", doc.id), doc.id],
+            )?;
+            conn.execute(
+                "DELETE FROM app_kv WHERE key = ?1",
+                [FTS_CJK_LATIN_MIGRATION_KEY],
+            )?;
+            Ok(())
+        })?;
+    }
+
+    let reopened = AexusDatabase::open(&path)?;
+    let marker: Option<String> = reopened.with_conn(|conn| {
+        crate::db::read_setting(conn, FTS_CJK_LATIN_MIGRATION_KEY)
+    })?;
+    assert_eq!(marker.as_deref(), Some("1"));
+
+    let pdf_hits = reopened.search_full_text("PDF", 10)?;
+    assert_eq!(pdf_hits.len(), 1);
+    assert_eq!(pdf_hits[0].page_index, Some(0));
+    assert!(pdf_hits[0].score > 0.0);
+
+    let fsrs_not_pdf = reopened.search_full_text("FSRS NOT PDF", 10)?;
+    assert_eq!(fsrs_not_pdf.len(), 1);
+    assert_eq!(fsrs_not_pdf[0].page_index, Some(1));
+
+    drop(reopened);
+    let reopened_again = AexusDatabase::open(&path)?;
+    assert_eq!(reopened_again.search_full_text("PDF", 10)?.len(), 1);
+    assert_eq!(reopened_again.search_full_text("FSRS NOT PDF", 10)?.len(), 1);
+    Ok(())
+}
+
 fn add_hit(
     conn: &Connection,
     kind: &str,

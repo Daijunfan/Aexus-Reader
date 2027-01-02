@@ -119,8 +119,11 @@ fn save_native(conn: &Connection, study: &str, mut row: Value, old: &Node, node:
     ensure!(conn.execute("UPDATE mindmap_nodes SET payload_json=?,updated_at=? WHERE study_set_id=? AND id=?",
         params![row.to_string(),time,study,id])? == 1, "来源节点已发生变化");
     let text = format!("{} {}", row["title"].as_str().unwrap_or(""), node.notes());
+    let body = crate::search::space_cjk_latin_boundaries(&text);
+    let tags_raw = node.tags.join(" ");
+    let tags = crate::search::space_cjk_latin_boundaries(&tags_raw);
     conn.execute("UPDATE aexus_fts SET body=?,tags=? WHERE entity_kind='mindMapNode' AND study_set_id=? AND entity_id=?",
-        params![text,node.tags.join(" "),study,id])?;
+        params![body.as_ref(), tags.as_ref(), study, id])?;
     Ok(())
 }
 

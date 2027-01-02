@@ -511,3 +511,45 @@ fn merge_followed_by_full_backup_does_not_nest_restored_libraries() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn restoring_legacy_unmigrated_backup_migrates_fts_cjk_latin_boundaries() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let src = AexusDatabase::open(root.join("src/reader.sqlite"))?;
+    let doc = add_document(&src, "legacy-fts")?;
+    src.with_transaction(|conn| {
+        conn.execute(
+            "INSERT INTO aexus_fts(entity_kind,entity_id,study_set_id,document_id,page_index,title,body,tags)
+             VALUES('documentPage',?1,'',?2,0,'高效PDF手册 · P.1','高效PDF全文批注与FSRS间隔记忆','')",
+            params![format!("{}:p0", doc.id), doc.id],
+        )?;
+        conn.execute(
+            "INSERT INTO aexus_fts(entity_kind,entity_id,study_set_id,document_id,page_index,title,body,tags)
+             VALUES('documentPage',?1,'',?2,1,'复习手册 · P.2','纯FSRS间隔复习原理说明','')",
+            params![format!("{}:p1", doc.id), doc.id],
+        )?;
+        conn.execute(
+            "DELETE FROM app_kv WHERE key = ?1",
+            [crate::db::search_index::FTS_CJK_LATIN_MIGRATION_KEY],
+        )?;
+        Ok(())
+    })?;
+    let bundle = root.join("legacy-fts.aexusbackup");
+    export_library_backup(&src, LibraryBackupMode::Full, &bundle)?;
+
+    for mode in [ActiveRestoreMode::Replace, ActiveRestoreMode::Merge] {
+        let live = AexusDatabase::open(root.join(format!("live-{mode:?}/reader.sqlite")))?;
+        apply_active_restore(&live, &bundle, mode, None, None)?;
+
+        let pdf_hits = live.search_full_text("PDF", 10)?;
+        assert_eq!(pdf_hits.len(), 1, "{mode:?}");
+        assert_eq!(pdf_hits[0].page_index, Some(0), "{mode:?}");
+        assert!(pdf_hits[0].score > 0.0, "{mode:?}");
+
+        let fsrs_not_pdf = live.search_full_text("FSRS NOT PDF", 10)?;
+        assert_eq!(fsrs_not_pdf.len(), 1, "{mode:?}");
+        assert_eq!(fsrs_not_pdf[0].page_index, Some(1), "{mode:?}");
+    }
+    Ok(())
+}

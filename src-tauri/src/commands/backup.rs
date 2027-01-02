@@ -1,13 +1,16 @@
 use super::{db_work, map_err, AppState, CmdResult};
+use crate::ai_agent::AiAgentManager;
+use crate::commands::reader_ocr::OcrJobRegistry;
+use crate::fold_export::FoldExportJobs;
 use crate::presentation::{trusted_main, HostWindowMode};
 use aexus_core::backup::{
     self, ActiveRestoreMode, ActiveRestorePreview, ActiveRestoreReport, BackupRun,
 };
 use std::{
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
-use tauri::{Runtime, State, WebviewWindow};
+use tauri::{Manager, Runtime, State, WebviewWindow};
 
 /// The completion panel can open only the library produced by its last restore.
 #[derive(Default)]
@@ -109,6 +112,13 @@ pub async fn apply_active_restore<R: Runtime>(
         || !window.is_visible().map_err(map_err)?
     {
         return Err("请在当前文库窗口中确认恢复".into());
+    }
+    if preview.mode == ActiveRestoreMode::Replace {
+        let ocr_jobs = Arc::clone(window.state::<Arc<OcrJobRegistry>>().inner());
+        let ai_manager = Arc::clone(window.state::<Arc<AiAgentManager>>().inner());
+        let fold_jobs = window.state::<FoldExportJobs>().inner().clone();
+        ocr_jobs.cancel_all();
+        tokio::join!(ai_manager.cancel_all_for_restore(), fold_jobs.cancel_active());
     }
     let report = db_work(state, move |db| {
         backup::apply_active_restore(

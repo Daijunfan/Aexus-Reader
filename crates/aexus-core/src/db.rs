@@ -43,7 +43,7 @@ mod metadata;
 pub mod categories;
 mod library_preview;
 pub use library_preview::{LibraryPreviewNode, LibraryStudyPreview};
-mod search_index;
+pub(crate) mod search_index;
 mod omni_search;
 pub use omni_search::{
     OmniCandidate, OmniCandidateKind, OmniDisplayEntry, OmniDisplaySource,

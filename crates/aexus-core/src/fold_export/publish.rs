@@ -26,6 +26,7 @@ pub(super) fn commit(
     destination.recheck(db)?;
     work.check()?;
     control.try_begin_publish()?;
+    crate::pdf_engine::evict_document(&destination.path);
     staged.persist(&destination.path).map_err(|error| error.error)?;
     control.committed();
     Ok(summary)
