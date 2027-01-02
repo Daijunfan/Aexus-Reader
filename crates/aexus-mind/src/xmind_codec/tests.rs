@@ -328,3 +328,33 @@ fn seekable_writer_preserves_output_io_error_kind() {
     );
     assert_eq!(error.to_string(), "output unavailable");
 }
+
+#[test]
+fn relationship_control_space_roundtrips_and_keeps_legacy_xmind_absolute() {
+    let legacy = json!({
+        "id": "s",
+        "rootTopic": { "id": "a", "title": "A", "children": { "attached": [{ "id": "b", "title": "B" }] } },
+        "relationships": [{
+            "id": "r1",
+            "end1Id": "a",
+            "end2Id": "b",
+            "controlPoints": { "0": { "x": 300.0, "y": 120.0 }, "1": { "x": 420.0, "y": -60.0 } }
+        }]
+    });
+    let mut sheet = decode_sheet(&legacy).unwrap();
+    assert_eq!(sheet.relationships[0].control_space, None);
+
+    sheet.relationships[0].control_space = Some(crate::RelationshipControlSpace::Relative);
+    let encoded = encode_sheet(&sheet).unwrap();
+    assert_eq!(encoded["relationships"][0]["aexus"]["controlSpace"], json!("relative"));
+    let decoded = decode_sheet(&encoded).unwrap();
+    assert_eq!(
+        decoded.relationships[0].control_space,
+        Some(crate::RelationshipControlSpace::Relative)
+    );
+
+    sheet.relationships[0].control1 = None;
+    sheet.relationships[0].control2 = None;
+    let cleared = encode_sheet(&sheet).unwrap();
+    assert!(cleared["relationships"][0]["aexus"].get("controlSpace").is_none());
+}

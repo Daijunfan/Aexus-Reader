@@ -77,11 +77,25 @@ fn render_sheet(
         let radius = if b.shape == "rectangle" { 0 } else { 12 };
         svg.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{radius}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{}\" {}/>\n",
             b.x,b.y,b.width,b.height,paint(&b.fill_color,"none"),paint(&b.border_color,ink),b.border_width,dash(&b.line_style)));
-        if !b.title.is_empty() {
+        if !b.title.trim().is_empty() {
+            let lines = split_title_lines(b.title.trim());
             let x = b.x + 6.0;
-            let y = b.y - 8.0;
-            let width = measure(&b.title, 11.0) + 12.0;
-            svg.push_str(&format!("<rect x=\"{x}\" y=\"{}\" width=\"{width}\" height=\"19\" rx=\"4\" fill=\"{}\"/><text x=\"{}\" y=\"{y}\" font-size=\"11\" font-weight=\"600\" fill=\"{ink}\">{}</text>\n",y-13.0,paint(&b.border_color,ink),x+6.0,escape_xml(&b.title)));
+            let line_height = 14.0;
+            let width = lines.iter().map(|line| measure(line, 11.0)).fold(0.0_f64, f64::max) + 12.0;
+            let height = (lines.len() as f64 * line_height + 5.0).max(19.0);
+            let rect_y = b.y - height - 2.0;
+            svg.push_str(&format!(
+                "<rect x=\"{x}\" y=\"{rect_y}\" width=\"{width}\" height=\"{height}\" rx=\"4\" fill=\"{}\"/>",
+                paint(&b.border_color, ink)
+            ));
+            push_multiline_text(
+                &mut svg,
+                &lines,
+                x + 6.0,
+                rect_y + 13.0,
+                line_height,
+                &format!("font-size=\"11\" font-weight=\"600\" fill=\"{ink}\""),
+            );
         }
     }
     let geometry=crate::structure_geometry::compute(&layout,sheet.options.compact);
@@ -130,13 +144,32 @@ fn render_sheet(
         if !r.title.is_empty() {
             let x = (r.p0.x + 3.0 * r.c1.x + 3.0 * r.c2.x + r.p3.x) / 8.0;
             let y = (r.p0.y + 3.0 * r.c1.y + 3.0 * r.c2.y + r.p3.y) / 8.0;
-            let w = measure(&r.title, 11.0) + 14.0;
-            svg.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"{w}\" height=\"21\" rx=\"4\" fill=\"{bg}\" stroke=\"{color}\"/><text x=\"{x}\" y=\"{}\" text-anchor=\"middle\" font-size=\"11\" fill=\"{ink}\">{}</text>\n",x-w/2.0,y-10.5,y+4.0,escape_xml(&r.title)));
+            let lines = split_title_lines(&r.title);
+            let line_height = 14.0;
+            let w = lines.iter().map(|line| measure(line, 11.0)).fold(0.0_f64, f64::max) + 14.0;
+            let h = (lines.len() as f64 * line_height + 7.0).max(21.0);
+            let rect_y = y - h / 2.0;
+            let first_y = rect_y + (h - lines.len() as f64 * line_height) / 2.0 + 11.0;
+            svg.push_str(&format!(
+                "<rect x=\"{}\" y=\"{rect_y}\" width=\"{w}\" height=\"{h}\" rx=\"4\" fill=\"{bg}\" stroke=\"{color}\"/>",
+                x - w / 2.0
+            ));
+            push_multiline_text(
+                &mut svg,
+                &lines,
+                x,
+                first_y,
+                line_height,
+                &format!("text-anchor=\"middle\" font-size=\"11\" fill=\"{ink}\""),
+            );
         }
     }
     for s in &layout.summaries {
-        let horizontal = s.brace_shape.ends_with(":h");
+        let horizontal = s.is_horizontal();
         let base_shape = s.brace_shape.strip_suffix(":h").unwrap_or(&s.brace_shape);
+        let lines = split_title_lines(&s.title);
+        let summary_line_height = 15.0;
+        let summary_first_y = s.label_y - (lines.len().saturating_sub(1) as f64 * summary_line_height) / 2.0;
         if horizontal {
             let y = s.brace_x;
             let left = s.brace_y1;
@@ -155,7 +188,15 @@ fn render_sheet(
                     (mid + right) / 2.0
                 ),
             };
-            svg.push_str(&format!("<path d=\"{path}\" fill=\"none\" stroke=\"{}\"/><text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"12\" fill=\"{ink}\">{}</text>\n",paint(&s.line_color,ink),s.label_x,s.label_y,escape_xml(&s.title)));
+            svg.push_str(&format!("<path d=\"{path}\" fill=\"none\" stroke=\"{}\"/>", paint(&s.line_color, ink)));
+            push_multiline_text(
+                &mut svg,
+                &lines,
+                s.label_x,
+                summary_first_y,
+                summary_line_height,
+                &format!("text-anchor=\"middle\" font-size=\"12\" fill=\"{ink}\""),
+            );
             continue;
         }
         let x = s.brace_x;
@@ -176,7 +217,15 @@ fn render_sheet(
             ),
         };
         let anchor = if step > 0.0 { "start" } else { "end" };
-        svg.push_str(&format!("<path d=\"{path}\" fill=\"none\" stroke=\"{}\"/><text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\" font-size=\"12\" fill=\"{ink}\">{}</text>\n",paint(&s.line_color,ink),s.label_x,s.label_y,escape_xml(&s.title)));
+        svg.push_str(&format!("<path d=\"{path}\" fill=\"none\" stroke=\"{}\"/>", paint(&s.line_color, ink)));
+        push_multiline_text(
+            &mut svg,
+            &lines,
+            s.label_x,
+            summary_first_y,
+            summary_line_height,
+            &format!("text-anchor=\"{anchor}\" font-size=\"12\" fill=\"{ink}\""),
+        );
     }
     let mut stack: Vec<_> = std::iter::once(&sheet.root)
         .chain(&sheet.floating)
@@ -445,6 +494,40 @@ fn node(
     svg.push_str("</g>\n");
 }
 
+fn split_title_lines(title: &str) -> Vec<&str> {
+    title
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r'))
+        .collect()
+}
+
+fn push_multiline_text(
+    svg: &mut String,
+    lines: &[&str],
+    x: f64,
+    first_y: f64,
+    line_height: f64,
+    attrs: &str,
+) {
+    if lines.len() <= 1 {
+        let text = lines.first().copied().unwrap_or("");
+        svg.push_str(&format!(
+            "<text x=\"{x}\" y=\"{first_y}\" {attrs}>{}</text>\n",
+            escape_xml(text)
+        ));
+    } else {
+        svg.push_str(&format!("<text {attrs}>"));
+        for (i, line) in lines.iter().enumerate() {
+            svg.push_str(&format!(
+                "<tspan x=\"{x}\" y=\"{}\">{}</tspan>",
+                first_y + i as f64 * line_height,
+                escape_xml(line)
+            ));
+        }
+        svg.push_str("</text>\n");
+    }
+}
+
 fn char_width(c: char, font: f64) -> f64 {
     if c.is_ascii() {
         font * 0.56
@@ -539,4 +622,32 @@ pub fn escape_xml(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Boundary, Relationship};
+
+    #[test]
+    fn svg_export_wraps_multiline_boundary_and_relationship_titles_with_tspan() {
+        let mut sheet = Sheet::blank_mind_map("Multiline", "Root");
+        let a = sheet.root.children[0].id.clone();
+        let b = sheet.root.children[1].id.clone();
+        sheet
+            .boundaries
+            .push(Boundary::new(vec![a.clone(), b.clone()], "Group Line 1\nGroup Line 2"));
+        sheet
+            .relationships
+            .push(Relationship::new(&a, &b, "Rel Line 1\nRel Line 2\nRel Line 3"));
+
+        let svg = export_sheet_svg(&sheet, &SvgExportOptions::default());
+        assert!(svg.contains(">Group Line 1</tspan><tspan"));
+        assert!(svg.contains(">Group Line 2</tspan></text>"));
+        assert!(svg.contains(">Rel Line 1</tspan><tspan"));
+        assert!(svg.contains(">Rel Line 2</tspan><tspan"));
+        assert!(svg.contains(">Rel Line 3</tspan></text>"));
+        assert!(svg.contains("height=\"33\"")); // 2 * 14 + 5 for boundary
+        assert!(svg.contains("height=\"49\"")); // 3 * 14 + 7 for relationship
+    }
 }

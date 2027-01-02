@@ -18,16 +18,17 @@ pub mod xmind_codec;
 pub use color::RgbaColor;
 pub use inspector::{inspector_automatic_colors, InspectorAutomaticColors, InspectorColorError};
 pub use layout::{
-    compute_sheet_layout, compute_sheet_layout_for_surface, LayoutBoundary, LayoutEdge, LayoutNode, LayoutRelationship,
-    LayoutCallout, LayoutRect, LayoutSummary, SheetLayout,
+    compute_sheet_layout, compute_sheet_layout_for_surface, LayoutBoundary, LayoutCallout,
+    LayoutEdge, LayoutNode, LayoutRect, LayoutRelationship, LayoutSummary, SheetLayout,
+    SummaryOrientation,
 };
 pub use live_code::{
     parse_live_code, parse_markdown_workbook, serialize_live_code, LiveCodeFormat, LiveCodeResult,
     LIVE_CODE_TEMPLATES,
 };
 pub use model::{
-    Boundary, MapOptions, Point2D, QuickStylePreset, Relationship, Sheet, Skeleton, Summary,
-    TaskInfo, Topic, TopicStyle, Workbook,
+    Boundary, MapOptions, Point2D, QuickStylePreset, Relationship, RelationshipControlSpace, Sheet,
+    Skeleton, Summary, TaskInfo, Topic, TopicStyle, Workbook,
 };
 pub use outline_import::import_outline;
 pub use resource_path::decode_once as decode_percent_once;

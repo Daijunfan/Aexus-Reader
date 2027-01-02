@@ -342,10 +342,11 @@ fn parse_markdown_tree(code: &str, base: Option<&Sheet>, forest: bool) -> LiveCo
         };
         let text = hint.as_ref().map_or(text, |(s,_)| *s);
         let mut topic = if forest { clipboard_inline::topic(text) } else {
-            let (title, labels, task) = parse_title_meta(text, label_re);
+            let (title, labels, task, markers) = parse_title_meta(text, label_re);
             let mut topic = Topic::new(title);
             topic.labels = labels;
             topic.task = task;
+            topic.markers = markers;
             topic
         };
         written_notes = false;
@@ -390,9 +391,13 @@ fn parse_markdown_tree(code: &str, base: Option<&Sheet>, forest: bool) -> LiveCo
     }
 }
 
-fn parse_title_meta(raw: &str, label_re: Option<&Regex>) -> (String, Vec<String>, Option<TaskInfo>) {
+fn parse_title_meta(
+    raw: &str,
+    label_re: Option<&Regex>,
+) -> (String, Vec<String>, Option<TaskInfo>, Vec<String>) {
     let mut s = raw.trim();
     let mut task = None;
+    let mut markers = Vec::new();
     if let Some(rest) = s.strip_prefix("[x] ").or_else(|| s.strip_prefix("[X] ")) {
         task = Some(TaskInfo {
             progress: 100,
@@ -407,6 +412,14 @@ fn parse_title_meta(raw: &str, label_re: Option<&Regex>) -> (String, Vec<String>
         s = rest.trim();
     }
 
+    if let Some((title, parsed)) = s.rmatch_indices(" @markers").find_map(|(at, key)| {
+        serde_json::from_str::<Vec<String>>(&s[at + key.len()..])
+            .ok()
+            .map(|parsed| (&s[..at], parsed))
+    }) {
+        markers = parsed;
+        s = title.trim_end();
+    }
     if let Some((title, parsed)) = s.rmatch_indices(" @task").find_map(|(at, key)| {
         serde_json::from_str::<TaskInfo>(&s[at + key.len()..]).ok().map(|info| (&s[..at], info))
     }) {
@@ -428,7 +441,7 @@ fn parse_title_meta(raw: &str, label_re: Option<&Regex>) -> (String, Vec<String>
     if let Some((title, labels)) = s.rmatch_indices(" @labels").find_map(|(at, key)| {
         serde_json::from_str::<Vec<String>>(&s[at + key.len()..]).ok().map(|labels| (&s[..at], labels))
     }) {
-        return (unquote(title.trim_end()), labels, task);
+        return (unquote(title.trim_end()), labels, task, markers);
     }
     if let Some(caps) = label_re.and_then(|regex| regex.captures(s)) {
         let title = caps.get(1).map(|m| m.as_str().trim()).unwrap_or(s);
@@ -439,10 +452,10 @@ fn parse_title_meta(raw: &str, label_re: Option<&Regex>) -> (String, Vec<String>
             .filter(|x| !x.is_empty())
             .collect();
         if !title.is_empty() && !labels.is_empty() {
-            return (unquote(title), labels, task);
+            return (unquote(title), labels, task, markers);
         }
     }
-    (unquote(s), Vec::new(), task)
+    (unquote(s), Vec::new(), task, markers)
 }
 
 pub(super) fn parse_mermaid(code: &str, base: Option<&Sheet>) -> LiveCodeResult {

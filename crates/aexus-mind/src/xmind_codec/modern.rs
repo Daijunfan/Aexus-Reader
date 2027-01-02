@@ -248,6 +248,11 @@ pub(super) fn decode_sheet(v: &Value) -> Result<Sheet> {
             r.control1 = native_fields::point(&rec["controlPoints"]["0"]).or_else(|| native_fields::point(&rec["control1"]));
             r.control2 = native_fields::point(&rec["controlPoints"]["1"]).or_else(|| native_fields::point(&rec["control2"]));
             let ext = &rec["aexus"];
+            r.control_space = if r.control1.is_some() || r.control2.is_some() {
+                read_as(&ext["controlSpace"])
+            } else {
+                None
+            };
             let p = &rec["style"]["properties"];
             r.line_style = read_as(&ext["lineStyle"]).or_else(|| relationship_property("line-pattern",&p["line-pattern"]));
             r.line_color = read_as(&ext["lineColor"]).or_else(|| relationship_property("line-color",&p["line-color"]));
@@ -584,9 +589,15 @@ pub(super) fn encode_sheet(source: &Sheet) -> Result<Value> {
         }
         write_relationship_style(&mut rec, r);
         let mut ext = object(&rec["aexus"]);
+        let control_space = if r.control1.is_some() || r.control2.is_some() {
+            json!(r.control_space)
+        } else {
+            Value::Null
+        };
         for (k,v) in [("lineStyle",json!(r.line_style)),("lineWidth",json!(r.line_width)),
             ("lineColor",json!(r.line_color)),("lineShape",json!(r.line_shape)),
-            ("startArrow",json!(r.start_arrow)),("endArrow",json!(r.end_arrow))] { optional(&mut ext,k,v); }
+            ("startArrow",json!(r.start_arrow)),("endArrow",json!(r.end_arrow)),
+            ("controlSpace",control_space)] { optional(&mut ext,k,v); }
         if !r.native_fields.is_empty() { ext.insert("nativeFields".into(),json!(r.native_fields)); }
         rec["aexus"] = Value::Object(ext);
         rels.push(rec);

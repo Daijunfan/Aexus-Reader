@@ -68,7 +68,7 @@ fn format_md_title(topic: &Topic, counts:&HashMap<String,usize>) -> String {
         }
     }
     let title = &topic.title;
-    if title.is_empty() || title.trim() != title || title.starts_with(['"', '[']) || title.ends_with(')') || title.contains(['\n', '\r']) || title.contains(" @labels") || title.contains(" @task") || title.ends_with(']') || title.contains(" <!-- aexus-id:") {
+    if title.is_empty() || title.trim() != title || title.starts_with(['"', '[']) || title.ends_with(')') || title.contains(['\n', '\r']) || title.contains(" @labels") || title.contains(" @task") || title.contains(" @markers") || title.ends_with(']') || title.contains(" <!-- aexus-id:") {
         s.push_str(&json_string(title));
     } else {
         s.push_str(title);
@@ -90,6 +90,9 @@ fn format_md_title(topic: &Topic, counts:&HashMap<String,usize>) -> String {
                 s.push_str(&format!(" @task{}",crate::native_task_value(task)));
             } else { s.push_str(&format!(" [{}]",detail.join(", "))); }
         }
+    }
+    if !topic.markers.is_empty() {
+        s.push_str(&format!(" @markers{}", serde_json::json!(topic.markers)));
     }
     // A duplicate label has no unique textual identity after a reparent. Carry its
     // existing ID in a Markdown comment; ordinary unambiguous outlines stay uncluttered.

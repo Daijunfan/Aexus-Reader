@@ -86,7 +86,7 @@ fn top_reserve(title: &str) -> f64 {
     BORDER_RESERVE + if title.trim().is_empty() { 0.0 } else { HEADER_RESERVE }
 }
 
-fn is_horizontal_skeleton(mode: Skeleton) -> bool {
+pub(super) fn is_horizontal_skeleton(mode: Skeleton) -> bool {
     matches!(
         mode,
         Skeleton::Organization
@@ -96,6 +96,42 @@ fn is_horizontal_skeleton(mode: Skeleton) -> bool {
             | Skeleton::TimelineHorizontalUp
             | Skeleton::Matrix
     )
+}
+
+pub(super) fn summary_group_is_left(
+    nodes: &[Node<'_>],
+    member_indices: &[usize],
+    group_mid_x: f64,
+    root_center_x: f64,
+    free_position: bool,
+) -> bool {
+    if free_position {
+        return group_mid_x < root_center_x;
+    }
+    let parent_mode = member_indices
+        .first()
+        .and_then(|&m| nodes[m].parent)
+        .filter(|&p| member_indices.iter().all(|&m| nodes[m].parent == Some(p)))
+        .map(|p| nodes[p].mode);
+    match parent_mode {
+        Some(
+            Skeleton::Tree
+            | Skeleton::Right
+            | Skeleton::Logic
+            | Skeleton::Bracket
+            | Skeleton::FishboneLeft
+            | Skeleton::MatrixColumn
+            | Skeleton::TreeTable,
+        ) => false,
+        Some(
+            Skeleton::TreeLeft
+            | Skeleton::Left
+            | Skeleton::LogicLeft
+            | Skeleton::BracketLeft
+            | Skeleton::FishboneRight,
+        ) => true,
+        _ => group_mid_x < root_center_x,
+    }
 }
 
 fn apply_band_boundary_reserves(
@@ -290,6 +326,97 @@ fn grid(nodes: &mut [Node<'_>], ids: &[usize], frame: Rect, transpose: bool, gap
     }
 }
 
+fn stretch_table_children(
+    nodes: &mut [Node<'_>],
+    parent_idx: usize,
+    target_lo: f64,
+    target_hi: f64,
+    vertical: bool,
+    mode: Skeleton,
+) {
+    let children = nodes[parent_idx].children.clone();
+    if children.is_empty() || nodes[parent_idx].mode != mode {
+        return;
+    }
+    let mut cur_total = 0.0;
+    let mut first_lo = None;
+    for &c in &children {
+        let cell = nodes[c].cell.unwrap_or(nodes[c].frame);
+        let placed = cell.offset(nodes[c].offset);
+        if first_lo.is_none() {
+            first_lo = Some(if vertical { placed.left } else { placed.top });
+        }
+        cur_total += if vertical { cell.width() } else { cell.height() };
+    }
+    let target_span = target_hi - target_lo;
+    if (target_span - cur_total).abs() <= 1e-9
+        && first_lo.is_some_and(|lo| (lo - target_lo).abs() <= 1e-9)
+    {
+        return;
+    }
+    let delta_each = (target_span - cur_total).max(0.0) / children.len() as f64;
+    let mut sub_cursor = target_lo;
+    for &c in &children {
+        let old_cell = nodes[c].cell.unwrap_or(nodes[c].frame);
+        let old_span = if vertical {
+            old_cell.width()
+        } else {
+            old_cell.height()
+        };
+        let new_slot = old_span + delta_each;
+        let new_mid = sub_cursor + new_slot * 0.5;
+        let (new_local_lo, new_local_hi, new_cell) = if vertical {
+            let new_offset_x = new_mid - old_cell.mid_x();
+            nodes[c].offset.x = new_offset_x;
+            let lo = sub_cursor - new_offset_x;
+            let hi = sub_cursor + new_slot - new_offset_x;
+            (
+                lo,
+                hi,
+                Rect {
+                    left: lo,
+                    right: hi,
+                    top: old_cell.top,
+                    bottom: old_cell.bottom,
+                },
+            )
+        } else {
+            let new_offset_y = new_mid - old_cell.mid_y();
+            nodes[c].offset.y = new_offset_y;
+            let lo = sub_cursor - new_offset_y;
+            let hi = sub_cursor + new_slot - new_offset_y;
+            (
+                lo,
+                hi,
+                Rect {
+                    left: old_cell.left,
+                    right: old_cell.right,
+                    top: lo,
+                    bottom: hi,
+                },
+            )
+        };
+        nodes[c].cell = Some(new_cell);
+        nodes[c].envelope = nodes[c].envelope.union(new_cell);
+        if nodes[c].mode == mode && !nodes[c].children.is_empty() {
+            stretch_table_children(nodes, c, new_local_lo, new_local_hi, vertical, mode);
+        }
+        sub_cursor += new_slot;
+    }
+    let mut env = nodes[parent_idx].envelope;
+    if let Some(cell) = nodes[parent_idx].cell {
+        env = env.union(cell);
+    }
+    for &c in &children {
+        let child = &nodes[c];
+        env = env.union(child.envelope.offset(child.offset));
+        if let Some(cell) = child.cell {
+            env = env.union(cell.offset(child.offset));
+        }
+    }
+    nodes[parent_idx].envelope = env;
+}
+
 fn table(
     nodes: &mut [Node<'_>],
     owner: usize,
@@ -297,7 +424,6 @@ fn table(
     vertical: bool,
     widths: &HashMap<(usize, usize), f64>,
     pad: f64,
-    reserves: &HashMap<usize, Padding>,
 ) {
     let n = &nodes[owner];
     let mode = n.mode;
@@ -316,22 +442,12 @@ fn table(
     };
     let size = |n: &Node<'_>| transverse(child_base(n)) + if n.mode == mode { 0.0 } else { pad * 2.0 };
     let total: f64 = ids.iter().map(|&j| size(&nodes[j])).sum();
-    let owner_reserve = reserves.get(&owner).copied().unwrap_or_default();
-    let owner_span = if vertical {
-        n.frame.width() + 2.0 * pad + owner_reserve.left + owner_reserve.right
-    } else {
-        n.frame.height() + 2.0 * pad + owner_reserve.top + owner_reserve.bottom
-    };
+    let owner_span = transverse(n.frame) + 2.0 * pad;
     let span = owner_span.max(total);
-    let owner_advance = if vertical {
-        width + owner_reserve.top
-    } else {
-        width
-    };
     nodes[owner].cell = Some(if vertical {
-        Rect::centered(span, owner_advance)
+        Rect::centered(span, width)
     } else {
-        Rect::centered(owner_advance, span)
+        Rect::centered(width, span)
     });
     let extra = if ids.is_empty() {
         0.0
@@ -340,194 +456,148 @@ fn table(
     };
     let mut cursor = -span / 2.0;
     for &j in ids {
-        let n = &mut nodes[j];
-        let b = if n.mode == mode {
-            n.cell.unwrap_or(n.frame).union(n.envelope)
-        } else {
-            n.envelope
-        };
-        let raw_span = transverse(b) + if n.mode == mode { 0.0 } else { pad * 2.0 };
-        let slot = raw_span + extra;
-        let nested = n.mode == mode;
-        let center_slack = extra * 0.5;
-        let sideways =
-            cursor + center_slack + if nested { 0.0 } else { pad } - if vertical { b.left } else { b.top };
-        let extent = if vertical { b.height() } else { b.width() };
-        let step = if nested {
-            next
-        } else {
-            next.max(extent + 2.0 * pad)
-        };
-        let advance = if nested {
-            (owner_advance + step) * 0.5
-        } else {
-            owner_advance * 0.5 + (step - extent) * 0.5 - if vertical { b.top } else { b.left }
-        };
-        let p = if vertical {
-            Point2D::new(sideways, advance)
-        } else {
-            Point2D::new(advance, sideways)
-        };
-        n.offset = p;
-        let cell = if vertical {
-            let top = if nested {
-                n.cell.map_or(owner_advance / 2.0, |c| c.top + p.y)
+        let (local_cell, nested, has_children) = {
+            let n = &mut nodes[j];
+            let nested = n.mode == mode;
+            let b = if nested {
+                n.cell.unwrap_or(n.frame).union(n.envelope)
             } else {
-                owner_advance / 2.0
+                n.envelope
             };
-            let bottom = if nested {
-                n.cell.map_or(owner_advance / 2.0 + step, |c| c.bottom + p.y)
+            let raw_span = transverse(b) + if nested { 0.0 } else { pad * 2.0 };
+            let slot = raw_span + extra;
+            let center_slack = extra * 0.5;
+            let sideways = cursor
+                + center_slack
+                + if nested { 0.0 } else { pad }
+                - if vertical { b.left } else { b.top };
+            let extent = if vertical { b.height() } else { b.width() };
+            let step = if nested {
+                next
             } else {
-                owner_advance / 2.0 + step
+                next.max(extent + 2.0 * pad)
             };
-            Rect {
-                left: cursor,
-                right: cursor + slot,
-                top,
-                bottom,
-            }
-        } else {
-            let left = if nested {
-                n.cell.map_or(owner_advance / 2.0, |c| c.left + p.x)
+            let advance = if nested {
+                (width + step) * 0.5
             } else {
-                owner_advance / 2.0
+                width * 0.5 + (step - extent) * 0.5 - if vertical { b.top } else { b.left }
             };
-            let right = if nested {
-                n.cell.map_or(owner_advance / 2.0 + step, |c| c.right + p.x)
+            let p = if vertical {
+                Point2D::new(sideways, advance)
             } else {
-                owner_advance / 2.0 + step
+                Point2D::new(advance, sideways)
             };
-            Rect {
-                left,
-                right,
-                top: cursor,
-                bottom: cursor + slot,
-            }
+            n.offset = p;
+            let cell = if vertical {
+                let top = if nested {
+                    n.cell.map_or(width / 2.0, |c| c.top + p.y)
+                } else {
+                    width / 2.0
+                };
+                let bottom = if nested {
+                    n.cell.map_or(width / 2.0 + step, |c| c.bottom + p.y)
+                } else {
+                    width / 2.0 + step
+                };
+                Rect {
+                    left: cursor,
+                    right: cursor + slot,
+                    top,
+                    bottom,
+                }
+            } else {
+                let left = if nested {
+                    n.cell.map_or(width / 2.0, |c| c.left + p.x)
+                } else {
+                    width / 2.0
+                };
+                let right = if nested {
+                    n.cell.map_or(width / 2.0 + step, |c| c.right + p.x)
+                } else {
+                    width / 2.0 + step
+                };
+                Rect {
+                    left,
+                    right,
+                    top: cursor,
+                    bottom: cursor + slot,
+                }
+            };
+            let local_cell = cell.offset(Point2D::new(-p.x, -p.y));
+            n.cell = Some(local_cell);
+            cursor += slot;
+            (local_cell, nested, !n.children.is_empty())
         };
-        n.cell = Some(cell.offset(Point2D::new(-p.x, -p.y)));
-        cursor += slot;
+        if nested && has_children {
+            let (lo, hi) = if vertical {
+                (local_cell.left, local_cell.right)
+            } else {
+                (local_cell.top, local_cell.bottom)
+            };
+            stretch_table_children(nodes, j, lo, hi, vertical, mode);
+        }
     }
 }
 
-pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
+struct SummaryReservePlan {
+    members: Vec<usize>,
+    parent_mode: Skeleton,
+    horiz_space: f64,
+    vert_space: f64,
+    left: bool,
+}
+
+fn summary_initial_is_left(
+    nodes: &[Node<'_>],
+    member_indices: &[usize],
+    free_position: bool,
+) -> bool {
+    let neg = member_indices.iter().filter(|&&m| nodes[m].side < 0).count();
+    let pos = member_indices.iter().filter(|&&m| nodes[m].side > 0).count();
+    let fallback_mid = if neg > pos { -1.0 } else { 1.0 };
+    summary_group_is_left(nodes, member_indices, fallback_mid, 0.0, free_position)
+}
+
+fn apply_summary_reserves(
+    plans: &[SummaryReservePlan],
+    reserves: &mut HashMap<usize, Padding>,
+) {
     use Skeleton::*;
-    let gap: f64 = if sheet.options.compact { 13.0 } else { 24.0 };
-    let level = level_gap(sheet.options.compact);
-    let mut reserves: HashMap<usize, Padding> = HashMap::new();
-    let idx_by_id: HashMap<&str, usize> = nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.topic.id.as_str(), i))
-        .collect();
-    for b in &sheet.boundaries {
-        if b.fixed_rect().is_some() {
-            continue;
-        }
-        let h = top_reserve(&b.title);
-        let member_indices: Vec<usize> = b
-            .topics
-            .iter()
-            .filter_map(|id| idx_by_id.get(id.as_str()).copied())
-            .collect();
-        if member_indices.is_empty() {
-            continue;
-        }
-        let same_parent = member_indices
-            .first()
-            .and_then(|&first| nodes[first].parent)
-            .filter(|&p| member_indices.iter().all(|&m| nodes[m].parent == Some(p)));
-        if same_parent.is_none() {
-            for &m in &member_indices {
-                let r = reserves.entry(m).or_default();
-                r.top = r.top.max(h);
-                r.bottom = r.bottom.max(BORDER_RESERVE);
-            }
-        }
-    }
-    for s in &sheet.summaries {
-        let member_indices: Vec<usize> = s
-            .topics
-            .iter()
-            .filter_map(|id| idx_by_id.get(id.as_str()).copied())
-            .collect();
-        if member_indices.is_empty() {
-            continue;
-        }
-        let label_w = text_width(&s.title, 13.0) + 18.0;
-        let horiz_space = 16.0 + 24.0 + label_w + 10.0;
-        let vert_space = 16.0 + 24.0 + 28.0 + 10.0;
-        let parent_mode = member_indices
-            .first()
-            .and_then(|&m| nodes[m].parent)
-            .map(|p| nodes[p].mode)
-            .unwrap_or(sheet.skeleton);
-        if is_horizontal_skeleton(parent_mode) {
-            let above = matches!(parent_mode, OrganizationUp | TimelineHorizontalUp);
-            for &m in &member_indices {
+    for plan in plans {
+        if is_horizontal_skeleton(plan.parent_mode) {
+            let above = matches!(plan.parent_mode, OrganizationUp | TimelineHorizontalUp);
+            for &m in &plan.members {
                 let r = reserves.entry(m).or_default();
                 if above {
-                    r.top = r.top.max(vert_space);
+                    r.top = r.top.max(plan.vert_space);
                 } else {
-                    r.bottom = r.bottom.max(vert_space);
+                    r.bottom = r.bottom.max(plan.vert_space);
                 }
             }
         } else {
-            let seen: HashSet<usize> = member_indices.iter().copied().collect();
+            let seen: HashSet<usize> = plan.members.iter().copied().collect();
             for &m in &seen {
                 let r = reserves.entry(m).or_default();
-                if nodes[m].side < 0 {
-                    r.left = r.left.max(horiz_space);
+                if plan.left {
+                    r.left = r.left.max(plan.horiz_space);
                 } else {
-                    r.right = r.right.max(horiz_space);
+                    r.right = r.right.max(plan.horiz_space);
                 }
             }
         }
     }
-    for i in 0..nodes.len() {
-        let mode = nodes[i].mode;
-        let ids = nodes[i].children.clone();
-        if ids.is_empty() {
-            continue;
-        }
-        if matches!(mode, Mindmap | Clockwise | Counterclockwise) {
-            let split = ids.partition_point(|&j| (nodes[j].side > 0) != (mode == Counterclockwise));
-            let reverse = i == 0 || mode != Mindmap;
-            let mut left_band = ids[split..].to_vec();
-            if reverse {
-                left_band.reverse();
-            }
-            apply_band_boundary_reserves(nodes, &ids[..split], false, sheet, &mut reserves);
-            apply_band_boundary_reserves(nodes, &left_band, false, sheet, &mut reserves);
-        } else {
-            apply_band_boundary_reserves(
-                nodes,
-                &ids,
-                is_horizontal_skeleton(mode) || mode == TreeTableVertical,
-                sheet,
-                &mut reserves,
-            );
-        }
-    }
-    let pad = (gap * 0.55).max(8.0);
-    let mut widths: HashMap<(usize, usize), f64> = HashMap::new();
-    for n in nodes
-        .iter()
-        .filter(|n| matches!(n.mode, TreeTable | TreeTableVertical))
-    {
-        let size = |r: Rect| {
-            if n.mode == TreeTableVertical {
-                r.height()
-            } else {
-                r.width()
-            }
-        };
-        let w = widths.entry((n.table, n.table_depth)).or_default();
-        *w = w.max(size(n.frame) + 2.0 * pad);
-        for &j in &n.children {
-            let w = widths.entry((n.table, n.table_depth + 1)).or_default();
-            *w = w.max(size(nodes[j].frame) + 2.0 * pad);
-        }
-    }
+}
+
+fn solve_pass(
+    nodes: &mut [Node<'_>],
+    sheet: &Sheet,
+    gap: f64,
+    level: f64,
+    pad: f64,
+    widths: &HashMap<(usize, usize), f64>,
+    reserves: &HashMap<usize, Padding>,
+) {
+    use Skeleton::*;
     for i in (0..nodes.len()).rev() {
         let mut ids = std::mem::take(&mut nodes[i].children);
         let f = nodes[i].frame;
@@ -535,7 +605,8 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
         match mode {
             Mindmap | Clockwise | Counterclockwise => {
                 // Topology has already assigned sides using the visible leaf weights.
-                let split = ids.partition_point(|&j| (nodes[j].side > 0) != (mode == Counterclockwise));
+                let split =
+                    ids.partition_point(|&j| (nodes[j].side > 0) != (mode == Counterclockwise));
                 let reverse = i == 0 || mode != Mindmap;
                 if reverse {
                     ids[split..].reverse();
@@ -554,8 +625,16 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
                     g,
                     mode,
                 );
-                band(nodes, &ids[split..], f, mode == Counterclockwise, level, g, mode);
-                clear_radial_boundaries(nodes, &ids, split, sheet, &reserves);
+                band(
+                    nodes,
+                    &ids[split..],
+                    f,
+                    mode == Counterclockwise,
+                    level,
+                    g,
+                    mode,
+                );
+                clear_radial_boundaries(nodes, &ids, split, sheet, reserves);
                 if reverse {
                     ids[split..].reverse();
                 }
@@ -730,7 +809,7 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
             }
             Matrix | MatrixColumn => grid(nodes, &ids, f, mode == MatrixColumn, gap, level),
             TreeTable | TreeTableVertical => {
-                table(nodes, i, &ids, mode == TreeTableVertical, &widths, pad, &reserves)
+                table(nodes, i, &ids, mode == TreeTableVertical, widths, pad)
             }
         }
         let mut env = nodes[i].cell.unwrap_or(f).union(f);
@@ -782,6 +861,166 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
             p
         };
         nodes[i].center = p;
+    }
+}
+
+pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
+    use Skeleton::*;
+    let gap: f64 = if sheet.options.compact { 13.0 } else { 24.0 };
+    let level = level_gap(sheet.options.compact);
+    let mut base_reserves: HashMap<usize, Padding> = HashMap::new();
+    let idx_by_id: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.topic.id.as_str(), i))
+        .collect();
+    for b in &sheet.boundaries {
+        if b.fixed_rect().is_some() {
+            continue;
+        }
+        let h = top_reserve(&b.title);
+        let member_indices: Vec<usize> = b
+            .topics
+            .iter()
+            .filter_map(|id| idx_by_id.get(id.as_str()).copied())
+            .collect();
+        if member_indices.is_empty() {
+            continue;
+        }
+        let same_parent = member_indices
+            .first()
+            .and_then(|&first| nodes[first].parent)
+            .filter(|&p| member_indices.iter().all(|&m| nodes[m].parent == Some(p)));
+        if same_parent.is_none() {
+            for &m in &member_indices {
+                let r = base_reserves.entry(m).or_default();
+                r.top = r.top.max(h);
+                r.bottom = r.bottom.max(BORDER_RESERVE);
+            }
+        }
+    }
+    for i in 0..nodes.len() {
+        let mode = nodes[i].mode;
+        let ids = nodes[i].children.clone();
+        if ids.is_empty() {
+            continue;
+        }
+        if matches!(mode, Mindmap | Clockwise | Counterclockwise) {
+            let split = ids.partition_point(|&j| (nodes[j].side > 0) != (mode == Counterclockwise));
+            let reverse = i == 0 || mode != Mindmap;
+            let mut left_band = ids[split..].to_vec();
+            if reverse {
+                left_band.reverse();
+            }
+            apply_band_boundary_reserves(nodes, &ids[..split], false, sheet, &mut base_reserves);
+            apply_band_boundary_reserves(nodes, &left_band, false, sheet, &mut base_reserves);
+        } else {
+            apply_band_boundary_reserves(
+                nodes,
+                &ids,
+                is_horizontal_skeleton(mode) || mode == TreeTableVertical,
+                sheet,
+                &mut base_reserves,
+            );
+        }
+    }
+    let mut summary_plans = Vec::with_capacity(sheet.summaries.len());
+    for s in &sheet.summaries {
+        let members: Vec<usize> = s
+            .topics
+            .iter()
+            .filter_map(|id| idx_by_id.get(id.as_str()).copied())
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let label_w = text_width(&s.title, 13.0) + 18.0;
+        let horiz_space = 16.0 + 24.0 + label_w + 10.0;
+        let vert_space = 16.0 + 24.0 + 28.0 + 10.0;
+        let parent_mode = members
+            .first()
+            .and_then(|&m| nodes[m].parent)
+            .map(|p| nodes[p].mode)
+            .unwrap_or(sheet.skeleton);
+        let left = summary_initial_is_left(nodes, &members, sheet.options.free_position);
+        summary_plans.push(SummaryReservePlan {
+            members,
+            parent_mode,
+            horiz_space,
+            vert_space,
+            left,
+        });
+    }
+    let pad = (gap * 0.55).max(8.0);
+    let mut widths: HashMap<(usize, usize), f64> = HashMap::new();
+    for n in nodes
+        .iter()
+        .filter(|n| matches!(n.mode, TreeTable | TreeTableVertical))
+    {
+        let size = |r: Rect| {
+            if n.mode == TreeTableVertical {
+                r.height()
+            } else {
+                r.width()
+            }
+        };
+        let w = widths.entry((n.table, n.table_depth)).or_default();
+        *w = w.max(size(n.frame) + 2.0 * pad);
+        for &j in &n.children {
+            let w = widths.entry((n.table, n.table_depth + 1)).or_default();
+            *w = w.max(size(nodes[j].frame) + 2.0 * pad);
+        }
+    }
+    let mut reserves = base_reserves.clone();
+    apply_summary_reserves(&summary_plans, &mut reserves);
+    solve_pass(nodes, sheet, gap, level, pad, &widths, &reserves);
+
+    if summary_plans
+        .iter()
+        .any(|plan| !is_horizontal_skeleton(plan.parent_mode))
+    {
+        let mut subtrees: Vec<Rect> = nodes.iter().map(|n| n.frame.offset(n.center)).collect();
+        for i in (0..nodes.len()).rev() {
+            if let Some(p) = nodes[i].parent {
+                subtrees[p] = subtrees[p].union(subtrees[i]);
+            }
+        }
+        let root_x = nodes[0].center.x;
+        let mut changed = false;
+        for plan in &mut summary_plans {
+            if is_horizontal_skeleton(plan.parent_mode) {
+                continue;
+            }
+            if let Some(group) = plan
+                .members
+                .iter()
+                .map(|&idx| subtrees[idx])
+                .reduce(Rect::union)
+            {
+                let actual_left = summary_group_is_left(
+                    nodes,
+                    &plan.members,
+                    group.mid_x(),
+                    root_x,
+                    sheet.options.free_position,
+                );
+                if actual_left != plan.left {
+                    plan.left = actual_left;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            for n in nodes.iter_mut() {
+                n.cell = None;
+                n.offset = Point2D::new(0.0, 0.0);
+                n.center = Point2D::new(0.0, 0.0);
+                n.envelope = n.frame;
+            }
+            let mut updated_reserves = base_reserves;
+            apply_summary_reserves(&summary_plans, &mut updated_reserves);
+            solve_pass(nodes, sheet, gap, level, pad, &widths, &updated_reserves);
+        }
     }
 }
 

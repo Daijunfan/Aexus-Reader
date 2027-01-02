@@ -108,6 +108,14 @@ pub struct LayoutBoundary {
     pub border_width: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SummaryOrientation {
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayoutSummary {
@@ -119,7 +127,15 @@ pub struct LayoutSummary {
     pub label_x: f64,
     pub label_y: f64,
     pub brace_shape: String,
+    #[serde(default)]
+    pub orientation: SummaryOrientation,
     pub line_color: String,
+}
+
+impl LayoutSummary {
+    pub fn is_horizontal(&self) -> bool {
+        self.orientation == SummaryOrientation::Horizontal || self.brace_shape.ends_with(":h")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -366,7 +382,7 @@ mod tests {
                 bottom: 138.,
             },
         ];
-        let obstacles = relationship_routing::Obstacles::from_inputs(
+        let mut obstacles = relationship_routing::Obstacles::from_inputs(
             relationship_routing::ObstacleInputs {
                 frames: &frames,
                 boundaries: vec![frames[0].union(frames[1]).pad(14.)],
@@ -378,7 +394,7 @@ mod tests {
                 branches: vec![],
             },
         );
-        let curve = relationship_routing::route(0, 1, Some((48., 15.)), &obstacles);
+        let curve = relationship_routing::route(0, 1, Some((48., 15.)), &mut obstacles);
         // The narrower arches put the pill over the nodes. The native
         // candidate order picks the first arch with full topic clearance.
         assert_eq!(curve[1].x, -56.);
@@ -568,5 +584,216 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn relative_relationship_controls_preserve_fixed_point_across_node_center() {
+        let mut sheet = Sheet::blank_mind_map("RelDrag", "Root");
+        let a_id = sheet.root.children[0].id.clone();
+        let b_id = sheet.root.children[2].id.clone();
+        let rel = crate::Relationship::new(&a_id, &b_id, "Link");
+        let rel_id = rel.id.clone();
+        sheet.relationships.push(rel);
+
+        let initial = compute_sheet_layout(&sheet, false);
+        let node_a = initial.nodes.iter().find(|n| n.id == a_id).unwrap();
+        let node_b = initial.nodes.iter().find(|n| n.id == b_id).unwrap();
+        let center_a = Point2D::new(node_a.x + node_a.width * 0.5, node_a.y + node_a.height * 0.5);
+        let center_b = Point2D::new(node_b.x + node_b.width * 0.5, node_b.y + node_b.height * 0.5);
+        let base_curve = &initial.relationships[0];
+
+        let targets = [
+            Point2D::new(center_a.x - 140.0, center_a.y + 12.0),
+            Point2D::new(center_a.x + 15.0, center_a.y),
+            Point2D::new(center_a.x, center_a.y - 95.0),
+            center_a,
+        ];
+        for target in targets {
+            // Wire shape emitted by useGraphRelationshipDrag.ts + MindMapWorkspace.tsx
+            let wire = serde_json::json!({
+                "id": rel_id,
+                "source": a_id,
+                "target": b_id,
+                "title": "Link",
+                "control1": {
+                    "x": target.x - center_a.x,
+                    "y": target.y - center_a.y,
+                    "controlSpace": "relative"
+                },
+                "control2": {
+                    "x": base_curve.c2.x - center_b.x,
+                    "y": base_curve.c2.y - center_b.y,
+                    "controlSpace": "relative"
+                }
+            });
+            let parsed: crate::Relationship = serde_json::from_value(wire).unwrap();
+            assert_eq!(parsed.control_space, Some(crate::RelationshipControlSpace::Relative));
+            sheet.relationships[0] = parsed;
+
+            let updated = compute_sheet_layout(&sheet, false);
+            let curve = &updated.relationships[0];
+            assert!((curve.c1.x - target.x).abs() < 1e-9, "c1.x jumped: {} vs {}", curve.c1.x, target.x);
+            assert!((curve.c1.y - target.y).abs() < 1e-9, "c1.y jumped: {} vs {}", curve.c1.y, target.y);
+            assert!((curve.c2.x - base_curve.c2.x).abs() < 1e-9);
+            assert!((curve.c2.y - base_curve.c2.y).abs() < 1e-9);
+
+            // Re-committing the output must be an exact fixed point.
+            sheet.relationships[0].control1 = Some(Point2D::new(curve.c1.x - center_a.x, curve.c1.y - center_a.y));
+            sheet.relationships[0].control2 = Some(Point2D::new(curve.c2.x - center_b.x, curve.c2.y - center_b.y));
+            let second = compute_sheet_layout(&sheet, false);
+            assert_eq!(second.relationships[0].p0, curve.p0);
+            assert_eq!(second.relationships[0].c1, curve.c1);
+            assert_eq!(second.relationships[0].c2, curve.c2);
+            assert_eq!(second.relationships[0].p3, curve.p3);
+        }
+    }
+
+    #[test]
+    fn legacy_absolute_relationship_controls_stay_backward_compatible() {
+        let mut sheet = Sheet::blank_mind_map("LegacyRel", "Root");
+        let a_id = sheet.root.children[0].id.clone();
+        let b_id = sheet.root.children[1].id.clone();
+        let legacy: crate::Relationship = serde_json::from_value(serde_json::json!({
+            "id": "legacy-rel",
+            "source": a_id,
+            "target": b_id,
+            "title": "Legacy",
+            "control1": { "x": 320.0, "y": -40.0 },
+            "control2": { "x": 480.0, "y": 90.0 }
+        }))
+        .unwrap();
+        assert_eq!(legacy.control_space, None);
+        sheet.relationships.push(legacy);
+
+        let layout = compute_sheet_layout(&sheet, false);
+        let curve = &layout.relationships[0];
+        assert!((curve.c1.x - 320.0).abs() < 1e-9 && (curve.c1.y - (-40.0)).abs() < 1e-9);
+        assert!((curve.c2.x - 480.0).abs() < 1e-9 && (curve.c2.y - 90.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn horizontal_summary_sets_explicit_orientation_and_transposed_bounds() {
+        let mut sheet = Sheet::blank_mind_map("SummaryOrient", "Root");
+        sheet.skeleton = Skeleton::Organization;
+        let ids: Vec<String> = sheet.root.children.iter().map(|c| c.id.clone()).collect();
+        sheet.summaries.push(crate::Summary::new(ids, "Org Summary"));
+
+        let horiz = compute_sheet_layout(&sheet, false);
+        let s = &horiz.summaries[0];
+        assert_eq!(s.orientation, SummaryOrientation::Horizontal);
+        assert!(s.is_horizontal());
+        assert!(s.brace_shape.ends_with(":h"));
+        assert!(s.brace_y2 > s.brace_y1);
+
+        sheet.skeleton = Skeleton::Mindmap;
+        let vert = compute_sheet_layout(&sheet, false);
+        let s_vert = &vert.summaries[0];
+        assert_eq!(s_vert.orientation, SummaryOrientation::Vertical);
+        assert!(!s_vert.is_horizontal());
+        assert!(!s_vert.brace_shape.ends_with(":h"));
+    }
+
+    #[test]
+    fn tree_table_three_levels_propagates_stretched_slots_without_gaps() {
+        for skeleton in [Skeleton::TreeTableVertical, Skeleton::TreeTable] {
+            let mut root = Topic::new("Very Long Root Table Header Title Spanning Wide Across Grid");
+            let mut child = Topic::new("Mid");
+            child.children = vec![Topic::new("A"), Topic::new("B")];
+            let g1_id = child.children[0].id.clone();
+            let g2_id = child.children[1].id.clone();
+            let c_id = child.id.clone();
+            root.children.push(child);
+            let mut sheet = Sheet::new("ThreeLevelTable", root);
+            sheet.skeleton = skeleton;
+
+            let layout = compute_sheet_layout(&sheet, false);
+            let cell_of = |id: &str| {
+                layout
+                    .edges
+                    .iter()
+                    .find(|e| e.kind == "matrix" && e.to_id == id)
+                    .map(|e| {
+                        let min_x = e.points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+                        let max_x = e.points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+                        let min_y = e.points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+                        let max_y = e.points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+                        (min_x, max_x, min_y, max_y)
+                    })
+                    .unwrap()
+            };
+            let root_cell = cell_of(&sheet.root.id);
+            let mid_cell = cell_of(&c_id);
+            let g1_cell = cell_of(&g1_id);
+            let g2_cell = cell_of(&g2_id);
+
+            if skeleton == Skeleton::TreeTableVertical {
+                assert!((mid_cell.0 - root_cell.0).abs() < 1e-6);
+                assert!((mid_cell.1 - root_cell.1).abs() < 1e-6);
+                assert!((g1_cell.0 - root_cell.0).abs() < 1e-6, "left gap: {} vs {}", g1_cell.0, root_cell.0);
+                assert!((g2_cell.1 - root_cell.1).abs() < 1e-6, "right gap: {} vs {}", g2_cell.1, root_cell.1);
+                assert!((g1_cell.1 - g2_cell.0).abs() < 1e-6, "middle gap: {} vs {}", g1_cell.1, g2_cell.0);
+            } else {
+                assert!((mid_cell.2 - root_cell.2).abs() < 1e-6);
+                assert!((mid_cell.3 - root_cell.3).abs() < 1e-6);
+                assert!((g1_cell.2 - root_cell.2).abs() < 1e-6);
+                assert!((g2_cell.3 - root_cell.3).abs() < 1e-6);
+                assert!((g1_cell.3 - g2_cell.2).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn tree_table_does_not_double_apply_owner_reserve() {
+        let mut sheet = Sheet::blank_mind_map("TableReserve", "Root");
+        sheet.skeleton = Skeleton::TreeTableVertical;
+        let baseline = compute_sheet_layout(&sheet, false);
+        let root_cell_h = |layout: &SheetLayout| {
+            let e = layout
+                .edges
+                .iter()
+                .find(|e| e.kind == "matrix" && e.from_id == sheet.root.id && e.to_id == sheet.root.id)
+                .unwrap();
+            let min_y = e.points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+            let max_y = e.points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+            max_y - min_y
+        };
+        let base_h = root_cell_h(&baseline);
+        let ids: Vec<String> = vec![sheet.root.id.clone()];
+        sheet.boundaries.push(crate::Boundary::new(ids, "Header Group"));
+        let with_boundary = compute_sheet_layout(&sheet, false);
+        assert!((root_cell_h(&with_boundary) - base_h).abs() < 1e-6);
+    }
+
+    #[test]
+    fn summary_reserve_side_matches_rendered_brace_side_across_skeletons() {
+        // Wide root with narrow children in Tree must place summary on the right (away from left trunk).
+        let mut tree = Sheet::new(
+            "TreeSum",
+            Topic::with_children(
+                "Very Wide Central Tree Root Title",
+                vec![Topic::new("A"), Topic::new("B")],
+            ),
+        );
+        tree.skeleton = Skeleton::Tree;
+        let tree_ids: Vec<String> = tree.root.children.iter().map(|c| c.id.clone()).collect();
+        tree.summaries.push(crate::Summary::new(tree_ids, "Right Side"));
+        let tree_layout = compute_sheet_layout(&tree, false);
+        assert!(tree_layout.summaries[0].label_x > tree_layout.summaries[0].brace_x);
+
+        // TreeLeft mirror places summary on the left.
+        tree.skeleton = Skeleton::TreeLeft;
+        let tree_left_layout = compute_sheet_layout(&tree, false);
+        assert!(tree_left_layout.summaries[0].label_x < tree_left_layout.summaries[0].brace_x);
+
+        // TreeTableVertical leftmost column has mid_x < root.x, so both solver and annotations use left.
+        let mut tt = Sheet::blank_mind_map("TTV", "Root");
+        tt.skeleton = Skeleton::TreeTableVertical;
+        let left_col_id = tt.root.children[0].id.clone();
+        let right_col_id = tt.root.children[3].id.clone();
+        tt.summaries.push(crate::Summary::new(vec![left_col_id], "Left Col"));
+        tt.summaries.push(crate::Summary::new(vec![right_col_id], "Right Col"));
+        let tt_layout = compute_sheet_layout(&tt, false);
+        assert!(tt_layout.summaries[0].label_x < tt_layout.summaries[0].brace_x);
+        assert!(tt_layout.summaries[1].label_x > tt_layout.summaries[1].brace_x);
     }
 }

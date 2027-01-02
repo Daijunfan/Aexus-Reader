@@ -73,6 +73,7 @@ pub fn plan_clipboard_paste(
     for relation in &mut capsule.relationships {
         relation.control1 = None;
         relation.control2 = None;
+        relation.control_space = None;
     }
 
     let transfer = resources::prepare(

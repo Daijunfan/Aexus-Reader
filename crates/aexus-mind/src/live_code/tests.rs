@@ -207,3 +207,49 @@ fn roundtrips_markdown_and_mermaid() {
     let parsed_mmd = parse_live_code(&mmd, LiveCodeFormat::Mermaid, Some(&parsed.sheet));
     assert_eq!(parsed_mmd.sheet.root.title, "主动精读与认知重构");
 }
+
+#[test]
+fn markdown_allows_deleting_task_checkbox_and_markers_while_preserving_other_fields() {
+    let mut base = parse_markdown("# Root\n- Item", None).sheet;
+    let item = &mut base.root.children[0];
+    item.task = Some(crate::TaskInfo {
+        progress: 0,
+        due: Some("2026-06-01".into()),
+        assignee: "ada".into(),
+        ..Default::default()
+    });
+    item.markers = vec!["flag-red".into(), "star-yellow".into()];
+    item.style.fill = Some("#123456".into());
+    item.link = Some("https://example.com".into());
+
+    let serialized = serialize_live_code(&base, LiveCodeFormat::Markdown);
+    assert!(serialized.contains("[ ] Item"));
+    assert!(serialized.contains("@markers[\"flag-red\",\"star-yellow\"]"));
+
+    // Round-trip preserves task, markers, and canvas-only fields.
+    let roundtrip = parse_live_code(&serialized, LiveCodeFormat::Markdown, Some(&base)).sheet;
+    assert_eq!(roundtrip.root.children[0].task, base.root.children[0].task);
+    assert_eq!(roundtrip.root.children[0].markers, base.root.children[0].markers);
+    assert_eq!(roundtrip.root.children[0].style.fill.as_deref(), Some("#123456"));
+    assert_eq!(roundtrip.root.children[0].link.as_deref(), Some("https://example.com"));
+
+    // Bare checkbox toggle still preserves due/assignee metadata.
+    let toggled = parse_live_code(
+        "# Root\n- [x] Item @markers[\"flag-red\"]",
+        LiveCodeFormat::Markdown,
+        Some(&base),
+    )
+    .sheet;
+    let toggled_task = toggled.root.children[0].task.as_ref().unwrap();
+    assert_eq!(toggled_task.progress, 100);
+    assert_eq!(toggled_task.due.as_deref(), Some("2026-06-01"));
+    assert_eq!(toggled_task.assignee, "ada");
+    assert_eq!(toggled.root.children[0].markers, vec!["flag-red"]);
+
+    // Explicitly removing checkbox and markers clears them without resurrecting prior state.
+    let cleared = parse_live_code("# Root\n- Item", LiveCodeFormat::Markdown, Some(&base)).sheet;
+    assert!(cleared.root.children[0].task.is_none());
+    assert!(cleared.root.children[0].markers.is_empty());
+    assert_eq!(cleared.root.children[0].style.fill.as_deref(), Some("#123456"));
+    assert_eq!(cleared.root.children[0].link.as_deref(), Some("https://example.com"));
+}

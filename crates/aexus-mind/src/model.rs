@@ -511,7 +511,14 @@ impl Topic {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RelationshipControlSpace {
+    Relative,
+    Absolute,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Relationship {
     pub id: String,
@@ -523,6 +530,8 @@ pub struct Relationship {
     pub control1: Option<Point2D>,
     #[serde(default)]
     pub control2: Option<Point2D>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_space: Option<RelationshipControlSpace>,
     #[serde(default)]
     pub line_style: Option<String>,
     #[serde(default)]
@@ -539,6 +548,82 @@ pub struct Relationship {
     pub native_fields: HashMap<String, JsonValue>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RelationshipControlPointWire {
+    x: f64,
+    y: f64,
+    #[serde(default)]
+    control_space: Option<RelationshipControlSpace>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RelationshipWire {
+    id: String,
+    source: String,
+    target: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    control1: Option<RelationshipControlPointWire>,
+    #[serde(default)]
+    control2: Option<RelationshipControlPointWire>,
+    #[serde(default)]
+    control_space: Option<RelationshipControlSpace>,
+    #[serde(default)]
+    line_style: Option<String>,
+    #[serde(default)]
+    line_shape: Option<String>,
+    #[serde(default)]
+    line_width: Option<f64>,
+    #[serde(default)]
+    line_color: Option<String>,
+    #[serde(default)]
+    start_arrow: Option<String>,
+    #[serde(default)]
+    end_arrow: Option<String>,
+    #[serde(default, flatten)]
+    native_fields: HashMap<String, JsonValue>,
+}
+
+impl<'de> Deserialize<'de> for Relationship {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = RelationshipWire::deserialize(deserializer)?;
+        let point_space = wire
+            .control1
+            .as_ref()
+            .and_then(|p| p.control_space)
+            .or_else(|| wire.control2.as_ref().and_then(|p| p.control_space));
+        let control1 = wire.control1.map(|p| Point2D::new(p.x, p.y));
+        let control2 = wire.control2.map(|p| Point2D::new(p.x, p.y));
+        let control_space = if control1.is_none() && control2.is_none() {
+            None
+        } else {
+            point_space.or(wire.control_space)
+        };
+        Ok(Self {
+            id: wire.id,
+            source: wire.source,
+            target: wire.target,
+            title: wire.title,
+            control1,
+            control2,
+            control_space,
+            line_style: wire.line_style,
+            line_shape: wire.line_shape,
+            line_width: wire.line_width,
+            line_color: wire.line_color,
+            start_arrow: wire.start_arrow,
+            end_arrow: wire.end_arrow,
+            native_fields: wire.native_fields,
+        })
+    }
+}
+
 impl Relationship {
     pub fn new(
         source: impl Into<String>,
@@ -553,6 +638,7 @@ impl Relationship {
             title: title.into(),
             control1: None,
             control2: None,
+            control_space: None,
             line_style: None,
             line_shape: None,
             line_width: None,
