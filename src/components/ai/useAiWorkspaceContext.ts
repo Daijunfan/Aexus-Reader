@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { getActiveReaderTextSelection, READER_SELECTION_CHANGE_EVENT } from "../reader/readerSelection";
 import { useAexusStore } from "../../store/useAexusStore";
 import { useAiAgentStore } from "../../store/useAiAgentStore";
 import type {
@@ -23,21 +24,33 @@ function parseDomPageIndex(el: Element | null): number | null {
 function readWorkspaceSelection(): { text: string; documentId: string | null; pageIndex: number | null } | null {
   if (typeof window === "undefined") return null;
   const sel = window.getSelection();
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
-  const anchor = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
-  if (!anchor) return null;
-  if (anchor.closest('.ai-sidebar, input, textarea, [contenteditable="true"]')) return null;
-  const inReader = Boolean(anchor.closest(".ar-reader"));
-  const inReview = !inReader && Boolean(anchor.closest(".rv-stage, .rv-source"));
-  if (!inReader && !inReview) return null;
-  const text = sel.toString().replace(/\s+/g, " ").trim();
+  if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+    const anchor = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
+    if (anchor && !anchor.closest('.ai-sidebar, input, textarea, [contenteditable="true"]')) {
+      const inReader = Boolean(anchor.closest(".ar-reader"));
+      const inReview = !inReader && Boolean(anchor.closest(".rv-stage, .rv-source"));
+      if (inReader || inReview) {
+        const text = sel.toString().replace(/\s+/g, " ").trim();
+        if (text) {
+          const live = useAiAgentStore.getState().liveContext;
+          const domPage = parseDomPageIndex(anchor);
+          return {
+            text: text.length > MAX_PINNED_SELECTION_CHARS ? `${text.slice(0, MAX_PINNED_SELECTION_CHARS)}…` : text,
+            documentId: inReview ? (live.activeCard?.documentId ?? live.documentId ?? null) : (live.documentId ?? null),
+            pageIndex: domPage ?? (inReview ? (live.activeCard?.pageIndex ?? live.pageIndex ?? null) : (live.pageIndex ?? null)),
+          };
+        }
+      }
+    }
+  }
+  const fallback = getActiveReaderTextSelection();
+  if (!fallback) return null;
+  const text = fallback.text.replace(/\s+/g, " ").trim();
   if (!text) return null;
-  const live = useAiAgentStore.getState().liveContext;
-  const domPage = parseDomPageIndex(anchor);
   return {
     text: text.length > MAX_PINNED_SELECTION_CHARS ? `${text.slice(0, MAX_PINNED_SELECTION_CHARS)}…` : text,
-    documentId: inReview ? (live.activeCard?.documentId ?? live.documentId ?? null) : (live.documentId ?? null),
-    pageIndex: domPage ?? (inReview ? (live.activeCard?.pageIndex ?? live.pageIndex ?? null) : (live.pageIndex ?? null)),
+    documentId: fallback.documentId,
+    pageIndex: fallback.pageIndex,
   };
 }
 
@@ -282,9 +295,11 @@ export function useAiWorkspaceContext(enabled: boolean) {
       });
     };
     document.addEventListener("selectionchange", onSelectionChange);
+    window.addEventListener(READER_SELECTION_CHANGE_EVENT, onSelectionChange);
     return () => {
       window.cancelAnimationFrame(rafId);
       document.removeEventListener("selectionchange", onSelectionChange);
+      window.removeEventListener(READER_SELECTION_CHANGE_EVENT, onSelectionChange);
     };
   }, [enabled]);
 }

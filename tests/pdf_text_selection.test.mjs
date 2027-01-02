@@ -20,7 +20,24 @@ const {
   nextPdfClickCount,
   selectPdfLineAt,
   selectPdfWordAt,
+  startPdfTextGesture,
 } = await import('data:text/javascript;base64,' + Buffer.from(selBundle[0].contents).toString('base64'));
+
+const { outputFiles: bridgeBundle } = buildSync({
+  stdin: {
+    resolveDir: readerDir,
+    loader: 'ts',
+    contents: "export { getActiveReaderTextSelection, setActiveReaderTextSelection } from './readerSelection';",
+  },
+  format: 'esm',
+  bundle: true,
+  treeShaking: true,
+  write: false,
+});
+const {
+  getActiveReaderTextSelection,
+  setActiveReaderTextSelection,
+} = await import('data:text/javascript;base64,' + Buffer.from(bridgeBundle[0].contents).toString('base64'));
 
 const { outputFiles: geoBundle } = buildSync({
   entryPoints: [join(readerDir, 'pageGeometry.ts')],
@@ -205,25 +222,148 @@ test('two-column PDF splits true columns in reading order while keeping full-wid
   assert.ok(crossSel.text.includes('左栏第三行内容') && crossSel.text.includes('右栏第一行'));
 });
 
-test('vertical and rotated PDF pages support monotonic vertical selection', () => {
+test('vertical and rotated PDF pages support RTL CJK column order and 180/270-degree reversed glyph mapping', () => {
+  // Traditional vertical CJK columns read right-to-left (x=0.80 before x=0.72)
   const spans = [
-    { text: '竖排第一列', x: 0.2, y: 0.1, width: 0.02, height: 0.3, writingDirection: 'vertical' },
-    { text: '竖排第二列', x: 0.26, y: 0.1, width: 0.02, height: 0.3, writingDirection: 'vertical' },
+    { text: '竖排第二列', x: 0.72, y: 0.1, width: 0.02, height: 0.3, writingDirection: 'vertical' },
+    { text: '竖排第一列', x: 0.80, y: 0.1, width: 0.02, height: 0.3, writingDirection: 'vertical' },
   ];
   const model = buildPdfPageTextModel(spans);
   assert.equal(model.lines.length, 2);
   assert.equal(model.lines[0].vertical, true);
-  const a = hitTestPdfText(model, { x: 0.21, y: 0.12 });
-  const b = hitTestPdfText(model, { x: 0.27, y: 0.35 });
+  assert.deepEqual(model.lines.map(l => l.text), ['竖排第一列', '竖排第二列']);
+  const a = hitTestPdfText(model, { x: 0.81, y: 0.11 });
+  const b = hitTestPdfText(model, { x: 0.73, y: 0.39 });
   const sel = computePdfTextSelection(model, a, b);
   assert.ok(sel);
   assert.equal(sel.rects.length, 2);
   assert.ok(sel.rects[0].height > sel.rects[0].width);
+  assert.ok(sel.text.startsWith('竖排第一列'), `expected RTL column order, got: ${sel.text}`);
+  assert.ok(sel.text.endsWith('竖排第二列'), `expected RTL column order, got: ${sel.text}`);
 
-  // Rotated displayToPage matrix infers vertical when writingDirection is omitted
-  const rotatedMatrix = [0, 792, -612, 0, 612, 0];
-  const rotModel = buildPdfPageTextModel([{ text: 'Rotated', x: 0.3, y: 0.2, width: 0.02, height: 0.2 }], rotatedMatrix);
+  // 180-degree rotated horizontal PDF: displayToPage[0] < 0, displayToPage[3] > 0
+  const rot180 = [-595, 0, 0, 842, 595, 0];
+  const model180 = buildPdfPageTextModel([
+    { text: 'ABCD', x: 0.2, y: 0.8, width: 0.4, height: 0.02 },
+    { text: 'Hello', x: 0.5, y: 0.7, width: 0.2, height: 0.02 },
+    { text: 'World', x: 0.25, y: 0.7, width: 0.2, height: 0.02 },
+  ], rot180);
+  assert.deepEqual(model180.lines.map(l => l.text), ['ABCD', 'Hello World']);
+  // On 180° line 'ABCD' (x=0.2..0.6), 'A' is at right (0.5..0.6) and 'D' is at left (0.2..0.3)
+  const rightHalf = computePdfTextSelection(
+    model180,
+    hitTestPdfText(model180, { x: 0.59, y: 0.81 }),
+    hitTestPdfText(model180, { x: 0.41, y: 0.81 }),
+  );
+  assert.equal(rightHalf?.text, 'AB');
+  const leftHalf = computePdfTextSelection(
+    model180,
+    hitTestPdfText(model180, { x: 0.39, y: 0.81 }),
+    hitTestPdfText(model180, { x: 0.21, y: 0.81 }),
+  );
+  assert.equal(leftHalf?.text, 'CD');
+
+  // 270-degree CW rotated PDF: displayToPage[1] < 0 -> vertical bottom-to-top, columns left-to-right
+  const rot270 = [0, -842, -595, 0, 595, 842];
+  const model270 = buildPdfPageTextModel([
+    { text: 'EFGH', x: 0.28, y: 0.2, width: 0.02, height: 0.4 },
+    { text: 'ABCD', x: 0.20, y: 0.2, width: 0.02, height: 0.4 },
+  ], rot270);
+  assert.equal(model270.lines[0].vertical, true);
+  assert.equal(model270.lines[0].reversed, true);
+  assert.deepEqual(model270.lines.map(l => l.text), ['ABCD', 'EFGH']);
+  // On 270° vertical line 'ABCD' (y=0.2..0.6), 'A' is at bottom (0.5..0.6) and 'D' is at top (0.2..0.3)
+  const bottomHalf = computePdfTextSelection(
+    model270,
+    hitTestPdfText(model270, { x: 0.21, y: 0.59 }),
+    hitTestPdfText(model270, { x: 0.21, y: 0.41 }),
+  );
+  assert.equal(bottomHalf?.text, 'AB');
+  const topHalf = computePdfTextSelection(
+    model270,
+    hitTestPdfText(model270, { x: 0.21, y: 0.39 }),
+    hitTestPdfText(model270, { x: 0.21, y: 0.21 }),
+  );
+  assert.equal(topHalf?.text, 'CD');
+
+  // 90-degree CW rotated displayToPage infers vertical top-to-bottom, columns right-to-left
+  const rot90 = [0, 792, 612, 0, 0, 0];
+  const rotModel = buildPdfPageTextModel([{ text: 'Rotated', x: 0.3, y: 0.2, width: 0.02, height: 0.2 }], rot90);
   assert.equal(rotModel.lines[0].vertical, true);
+  assert.equal(rotModel.lines[0].reversed, false);
+});
+
+test('blank page margin double-click and triple-click return null instead of clamping to distant lines', () => {
+  const model = buildPdfPageTextModel(buildChinesePaperSpans());
+  for (const blank of [
+    { x: 0.5, y: 0.01 },  // far above first line
+    { x: 0.5, y: 0.85 },  // far below last line
+    { x: 0.01, y: 0.14 }, // far left margin
+    { x: 0.95, y: 0.17 }, // far trailing whitespace of short line
+    { x: 0.25, y: 0.21 }, // large paragraph gap (> 1.5 * lineHeight from lines above/below)
+  ]) {
+    assert.equal(selectPdfWordAt(model, blank), null, `double-click at (${blank.x},${blank.y}) must return null`);
+    assert.equal(selectPdfLineAt(model, blank), null, `triple-click at (${blank.x},${blank.y}) must return null`);
+    const g2 = startPdfTextGesture(model, blank, 2, null);
+    assert.equal(g2?.selection, null, `double-click gesture at (${blank.x},${blank.y}) must not preselect`);
+    assert.equal(g2?.mode, 'char');
+    const g3 = startPdfTextGesture(model, blank, 3, null);
+    assert.equal(g3?.selection, null, `triple-click gesture at (${blank.x},${blank.y}) must not preselect`);
+    assert.equal(g3?.mode, 'char');
+  }
+});
+
+test('right-aligned short line above two-column body stays in reading order instead of merging into right column', () => {
+  const spans = [
+    { text: '学术论文总标题', x: 0.2, y: 0.05, width: 0.6, height: 0.022 },
+    // Short right-aligned line above the two-column body with > 2.5 * lineHeight vertical gap
+    { text: '2026年5月 · 作者甲', x: 0.62, y: 0.10, width: 0.28, height: 0.016 },
+    // Two-column body starting at y = 0.17 (gap = 0.17 - 0.116 = 0.054 > 2.5 * 0.016 = 0.04)
+    { text: '左栏第一行内容', x: 0.08, y: 0.17, width: 0.36, height: 0.016 },
+    { text: '左栏第二行内容', x: 0.08, y: 0.20, width: 0.36, height: 0.016 },
+    { text: '左栏第三行内容', x: 0.08, y: 0.23, width: 0.36, height: 0.016 },
+    { text: '右栏第一行内容', x: 0.54, y: 0.17, width: 0.36, height: 0.016 },
+    { text: '右栏第二行内容', x: 0.54, y: 0.20, width: 0.36, height: 0.016 },
+    { text: '右栏第三行内容', x: 0.54, y: 0.23, width: 0.36, height: 0.016 },
+    // Synchronized paragraph break inside both columns (> 2.5 * 0.016) must NOT break column reading order
+    { text: '左栏第四行内容', x: 0.08, y: 0.30, width: 0.36, height: 0.016 },
+    { text: '左栏第五行内容', x: 0.08, y: 0.33, width: 0.36, height: 0.016 },
+    { text: '右栏第四行内容', x: 0.54, y: 0.30, width: 0.36, height: 0.016 },
+    { text: '右栏第五行内容', x: 0.54, y: 0.33, width: 0.36, height: 0.016 },
+  ];
+  const model = buildPdfPageTextModel(spans);
+  assert.deepEqual(
+    model.lines.map(l => l.text),
+    [
+      '学术论文总标题',
+      '2026年5月 · 作者甲',
+      '左栏第一行内容',
+      '左栏第二行内容',
+      '左栏第三行内容',
+      '左栏第四行内容',
+      '左栏第五行内容',
+      '右栏第一行内容',
+      '右栏第二行内容',
+      '右栏第三行内容',
+      '右栏第四行内容',
+      '右栏第五行内容',
+    ],
+  );
+});
+
+test('readerSelection active text selection bridge tracks snapshots and respects pane ownership', () => {
+  const ownerA = {};
+  const ownerB = {};
+  setActiveReaderTextSelection(null);
+  assert.equal(getActiveReaderTextSelection(), null);
+  setActiveReaderTextSelection({ documentId: 'doc-a', pageIndex: 2, text: '  深度学习模型  ' }, ownerA);
+  assert.deepEqual(getActiveReaderTextSelection(), { documentId: 'doc-a', pageIndex: 2, text: '深度学习模型' });
+  // Unrelated pane clearing must not clobber ownerA's active selection
+  setActiveReaderTextSelection(null, ownerB);
+  assert.deepEqual(getActiveReaderTextSelection(), { documentId: 'doc-a', pageIndex: 2, text: '深度学习模型' });
+  // Owner clearing resets to null
+  setActiveReaderTextSelection(null, ownerA);
+  assert.equal(getActiveReaderTextSelection(), null);
 });
 
 test('double-click selects word/Chinese phrase and triple-click selects full line', () => {
@@ -291,6 +431,8 @@ test(
     });
     t.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(String(err)));
 
     const bundle = buildSync({
       bundle: true,
@@ -306,8 +448,12 @@ test(
           import { useState } from 'react';
           import { createRoot } from 'react-dom/client';
           import { DocumentReaderPane } from './DocumentReaderPane';
+          import { getActiveReaderTextSelection } from './readerSelection';
+          import { StudyResearchDrawer } from '../study/StudyResearchDrawer';
+          import { AiWorkspaceContextObserver } from '../ai/useAiWorkspaceContext';
           import { api } from '../../api/tauri';
           import { useAexusStore } from '../../store/useAexusStore';
+          import { useAiAgentStore } from '../../store/useAiAgentStore';
 
           const png1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6x0AAAAASUVORK5CYII=';
           const makeLine = (chars, y, startX = 0.1, charW = 0.022, lineH = 0.02) => {
@@ -347,6 +493,8 @@ test(
           api.getDocumentToc = async () => [];
           api.getReadingProgress = async () => null;
           api.saveReadingProgress = async () => {};
+          api.searchLibrary = async () => [];
+          api.listFlashcards = async () => [];
 
           useAexusStore.setState({
             platform: 'macos',
@@ -356,10 +504,24 @@ test(
             settings: { 'reader.display-mode': 'single' },
           });
 
+          const w = window as unknown as Record<string, unknown>;
+          w.__getReaderSel = getActiveReaderTextSelection;
+          w.__getAiLiveContext = () => useAiAgentStore.getState().liveContext;
+          let capturedClipboard = '';
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: async (text: string) => { capturedClipboard = text; } },
+          });
+          w.__getClipboard = () => capturedClipboard;
+
           function Host() {
             const [tool, setTool] = useState<'selectText' | 'hand'>('selectText');
-            return <div style={{ width: 900, height: 820, display: 'flex' }}>
-              <DocumentReaderPane document={doc} studySetId="" toolMode={tool} activeColorIndex={0} onToolChange={t => setTool(t as 'selectText' | 'hand')} />
+            return <div style={{ width: 1180, height: 820, display: 'flex' }}>
+              <AiWorkspaceContextObserver enabled />
+              <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+                <DocumentReaderPane document={doc} studySetId="" toolMode={tool} activeColorIndex={0} onToolChange={t => setTool(t as 'selectText' | 'hand')} />
+              </div>
+              <StudyResearchDrawer study={null} documents={[doc]} excerpts={[]} activeDocumentId={doc.id} onJump={() => {}} onClose={() => {}} />
             </div>;
           }
           createRoot(document.getElementById('root')!).render(<Host />);
@@ -368,11 +530,15 @@ test(
     });
 
     await page.setContent(
-      '<style>html,body,#root{margin:0;height:100%}:root{--accent:#0066ff;--highlight-blend:multiply;--reader-paper-bg:#fff;--reader-backdrop:#eee;--primary-text:#111;--secondary-text:#555;--divider:#ccc;--card-bg:#fff;--card-elevated:#fff;--card-border:#ccc;--hover-fill:#eef;--subtle-surface:#f5f5f5;--selection-fill:rgba(0,102,255,.2)}</style><div id="root"></div>',
+      '<style>html,body,#root{margin:0;height:100%}:root{--accent:#0066ff;--highlight-blend:multiply;--reader-paper-bg:#fff;--reader-backdrop:#eee;--primary-text:#111;--secondary-text:#555;--divider:#ccc;--card-bg:#fff;--card-elevated:#fff;--card-border:#ccc;--hover-fill:#eef;--subtle-surface:#f5f5f5;--selection-fill:rgba(0,102,255,.2)}</style><script>if(!crypto.randomUUID){let n=0;Object.defineProperty(crypto,"randomUUID",{value:()=>"00000000-0000-4000-8000-"+String(++n).padStart(12,"0")});}</script><div id="root"></div>',
     );
     await page.addStyleTag({ content: readFileSync(join(readerDir, 'ReaderPane.css'), 'utf8') });
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
-    await page.waitForSelector('.ar-reader-page[data-text-status="ready"]');
+    try {
+      await page.waitForSelector('.ar-reader-page[data-text-status="ready"]', { timeout: 8000 });
+    } catch (err) {
+      throw new Error(`${err.message}\npageErrors: ${JSON.stringify(pageErrors)}`);
+    }
 
     const box = await page.locator('.ar-reader-page').boundingBox();
     assert.ok(box && box.width > 100 && box.height > 100);
@@ -385,36 +551,76 @@ test(
     await page.mouse.move(...pt(0.03, 0.23), { steps: 3 }); // left margin in paragraph gap
     await page.mouse.move(...pt(0.45, 0.32), { steps: 4 }); // line 4
 
-    // During drag: live selection fills exist, native DOM selection is empty, and line 0 is NEVER highlighted
+    // During drag: live selection fills exist, native DOM selection is empty, breathing margin matches draft CSS, and line 0 is NEVER highlighted
     const liveInfo = await page.evaluate(() => {
       const fills = Array.from(document.querySelectorAll('[data-live-pdf-selection="true"]'));
+      const cs = fills[0] ? getComputedStyle(fills[0]) : null;
       return {
         nativeSel: window.getSelection()?.toString() ?? '',
         count: fills.length,
         tops: fills.map(el => parseFloat(el.style.top)),
+        paddingTop: cs?.paddingTop ?? '',
+        paddingLeft: cs?.paddingLeft ?? '',
+        marginTop: cs?.marginTop ?? '',
+        marginLeft: cs?.marginLeft ?? '',
       };
     });
     assert.equal(liveInfo.nativeSel, '', 'native DOM selection must remain empty on PDF pages');
     assert.equal(liveInfo.count, 4, 'must render exactly 1 seamless rect per selected line (lines 1..4)');
     assert.ok(liveInfo.tops.every(top => top >= 13), `line 0 (top=8%) must NEVER be selected: ${JSON.stringify(liveInfo.tops)}`);
+    assert.equal(liveInfo.paddingTop, '1px', 'live PDF selection fill must share 1px vertical breathing padding');
+    assert.equal(liveInfo.paddingLeft, '1.5px', 'live PDF selection fill must share 1.5px horizontal breathing padding');
+    assert.equal(liveInfo.marginTop, '-1px');
+    assert.equal(liveInfo.marginLeft, '-1.5px');
 
     await page.mouse.up();
 
-    // After mouseup: draft fills seamlessly take over (4 continuous rects), excerpt HUD appears
+    // After mouseup: draft fills seamlessly take over (4 continuous rects), excerpt HUD appears, and cross-module consumers receive the selection
     await page.waitForSelector('[data-draft-text-fill="true"]');
+    await page.waitForFunction(() => {
+      const w = window;
+      const ai = w.__getAiLiveContext?.();
+      const input = document.querySelector('.study-research-query');
+      return Boolean(ai?.selectionText && input?.value);
+    });
     const draftInfo = await page.evaluate(() => {
       const fills = Array.from(document.querySelectorAll('[data-draft-text-fill="true"]'));
+      const cs = fills[0] ? getComputedStyle(fills[0]) : null;
       return {
         count: fills.length,
         heights: fills.map(el => parseFloat(el.style.height)),
         hudVisible: Boolean(document.querySelector('.ar-excerpt-hud')),
+        paddingTop: cs?.paddingTop ?? '',
+        paddingLeft: cs?.paddingLeft ?? '',
+        bridge: window.__getReaderSel?.(),
+        aiContext: window.__getAiLiveContext?.(),
+        researchQuery: document.querySelector('.study-research-query')?.value ?? '',
       };
     });
     assert.equal(draftInfo.count, 4, 'draft must have exactly 1 continuous rect per selected line');
     assert.ok(draftInfo.hudVisible, 'excerpt action HUD must appear after PDF text selection');
     assert.ok(draftInfo.heights.every(h => Math.abs(h - 2) < 0.2), `uniform line height expected: ${JSON.stringify(draftInfo.heights)}`);
+    assert.equal(draftInfo.paddingTop, liveInfo.paddingTop);
+    assert.equal(draftInfo.paddingLeft, liveInfo.paddingLeft);
+    assert.equal(draftInfo.bridge?.documentId, 'pdf-sel-test');
+    assert.equal(draftInfo.bridge?.pageIndex, 0);
+    assert.ok(draftInfo.bridge?.text?.includes('第四行新段落开始，实验结果、分析。'));
+    assert.equal(draftInfo.aiContext?.selectionDocumentId, 'pdf-sel-test');
+    assert.equal(draftInfo.aiContext?.selectionPageIndex, 0);
+    assert.ok(draftInfo.aiContext?.selectionText?.includes('第四行新段落开始，实验结果、分析。'));
+    assert.ok(draftInfo.researchQuery.includes('第四行新段落开始'), `research drawer should auto-populate from PDF selection: ${draftInfo.researchQuery}`);
 
-    // 2. Dispatch copy event (Cmd+C / Edit->Copy) -> writes draft.text to clipboardData
+    // 2a. macOS Cmd+C keydown (without DOM copy event) writes draft.text to navigator.clipboard
+    const cmdCResult = await page.evaluate(() => {
+      const ev = new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true, cancelable: true });
+      document.querySelector('.ar-reader-scroll').dispatchEvent(ev);
+      return { prevented: ev.defaultPrevented, clipboard: window.__getClipboard?.() ?? '' };
+    });
+    assert.equal(cmdCResult.prevented, true, 'Cmd+C keydown must preventDefault for active PDF text draft');
+    assert.ok(cmdCResult.clipboard.includes('第四行新段落开始，实验结果、分析。'), `Cmd+C must copy PDF draft text: ${cmdCResult.clipboard}`);
+    assert.ok(!cmdCResult.clipboard.includes('页首第一行'));
+
+    // 2b. Dispatch copy event (WebView2/browser fallback) -> writes draft.text to clipboardData
     const copiedText = await page.evaluate(() => {
       let written = '';
       const dt = new DataTransfer();
@@ -462,5 +668,14 @@ test(
     assert.ok(shiftedText.includes('第二行研究背景，深度学习模型。'));
     assert.ok(shiftedText.includes('第四行新段落开始，实验结果、分析。'));
     assert.ok(!shiftedText.includes('页首第一行'));
+
+    // 7. Double-click and triple-click in blank page margin clears previous draft and does NOT select distant lines or open HUD
+    await page.mouse.click(...pt(0.95, 0.85), { clickCount: 2 });
+    assert.equal(await page.locator('[data-draft-text-fill="true"]').count(), 0);
+    assert.equal(await page.locator('.ar-excerpt-hud').count(), 0);
+    assert.equal(await page.evaluate(() => window.__getReaderSel?.()), null);
+    await page.mouse.click(...pt(0.95, 0.85), { clickCount: 3 });
+    assert.equal(await page.locator('[data-draft-text-fill="true"]').count(), 0);
+    assert.equal(await page.locator('.ar-excerpt-hud').count(), 0);
   },
 );
