@@ -668,13 +668,19 @@ export function pdfHighlightRuns(rectangles:CodableRect[],spans:PdfTextSpan[],w:
     for(const row of rows) {
       const vertical=row[0].vertical,mask=axes(selection,vertical);
       const tolerance=2/Math.max(1,vertical?w:h); // PDFKit admits line bounds within two page points of a stored selection.
+      let anchorHeight=row[0].lineHeight,anchorHasLineBox=row[0].hasLineBox;
+      for(const p of row.slice(1)) {
+        if((!anchorHasLineBox && p.hasLineBox) || (anchorHasLineBox===p.hasLineBox && p.lineHeight>anchorHeight*1.15)) {
+          anchorHeight=p.lineHeight;
+          anchorHasLineBox=p.hasLineBox;
+        }
+      }
       row.sort((a,b)=>a.start-b.start);
       const lineBoxPieces=row.filter(p=>p.hasLineBox);
       const envSource=lineBoxPieces.length?lineBoxPieces:row;
       const rowNear=Math.min(...envSource.map(p=>p.near),...row.map(p=>p.near));
       const rowFar=Math.max(...envSource.map(p=>p.far),...row.map(p=>p.far));
-      const rowLineHeight=Math.max(1e-6,rowFar-rowNear);
-      const gap=Math.max(.025,rowLineHeight*2.5);
+      const gap=Math.max(.025,anchorHeight*2.5);
       let chunk={...row[0],near:rowNear,far:rowFar,hasLineBox:lineBoxPieces.length>0};
       function emit() {
         const keepLine=(!newSelection || !chunk.hasLineBox) && rows.length===1

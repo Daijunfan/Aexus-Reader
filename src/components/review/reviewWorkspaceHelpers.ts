@@ -45,13 +45,14 @@ function countAnswerMatches(haystack: string, needle: string): number {
   return count;
 }
 
-function stripMarkdownFormatting(text: string): string {
+export function stripMarkdownFormatting(text: string): string {
   return text
     .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
     .replace(/<[^>]+>/gu, "")
+    .replace(/\\[()[\]]/gu, "")
     .replace(/\$\$?/gu, "")
-    .replace(/(\*\*|__|~~|`)/gu, "")
+    .replace(/(\*\*|__|~~|==|`)/gu, "")
     .replace(/(^|[\s\p{P}])([*_])(?=\S)/gu, "$1")
     .replace(/(?<=\S)([*_])(?=$|[\s\p{P}])/gu, "");
 }

@@ -1,5 +1,6 @@
 import type { Flashcard } from "../../types/aexus";
 import { splitClozes, type ClozePart } from "../common/clozeText";
+import { sanitizeUnflippedCardTitle, stripMarkdownFormatting } from "./reviewWorkspaceHelpers";
 
 export function headingKey(text: string): string {
   return text.trim()
@@ -43,16 +44,19 @@ export function clozeHeading(card: Flashcard, parts: ClozePart[], revealed: bool
   const body = parts.map(part => part.text).join("");
   const masked = parts.map(part => part.group === undefined ? part.text : "[…]").join("");
   const plainTitle = plain(card.frontTitle);
-  if (!card.frontTitle || headingDuplicates(card.frontTitle, body) || headingDuplicates(plainTitle, body) || headingDuplicates(card.frontTitle, masked)) return "";
+  const strippedTitle = stripMarkdownFormatting(plainTitle);
+  const strippedBody = stripMarkdownFormatting(body);
+  if (
+    !card.frontTitle
+    || headingDuplicates(card.frontTitle, body)
+    || headingDuplicates(plainTitle, body)
+    || headingDuplicates(strippedTitle, strippedBody)
+    || headingDuplicates(card.frontTitle, masked)
+  ) return "";
   if (!revealed) {
-    const titleLower = card.frontTitle.toLocaleLowerCase();
-    const maskedLower = masked.toLocaleLowerCase();
-    const leaksHidden = parts.some(part => {
-      if (part.group === undefined) return false;
-      const ans = part.text.trim().toLocaleLowerCase();
-      return ans.length >= 2 && titleLower.includes(ans) && !maskedLower.includes(ans);
-    });
-    if (leaksHidden) return "";
+    const trimmed = card.frontTitle.trim();
+    const sanitized = sanitizeUnflippedCardTitle(card.frontTitle, card.frontPrompt, card.clozeMarkup);
+    if (sanitized !== trimmed) return "";
     return card.frontTitle;
   }
   if (card.frontTitle.includes("{{")) return plain(card.frontTitle);

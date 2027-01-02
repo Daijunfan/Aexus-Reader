@@ -2562,6 +2562,7 @@ test("AI Round 3 E2E in real Chromium: 8x5 icon contrast >=3.5:1, 300px/380px ze
     const base = store.getState().sessions[0];
     const sessA = { ...base, id: "s-merge-a", title: "Session A" };
     const sessB = { ...base, id: "s-merge-b", title: "Session B" };
+    const sessC = { ...base, id: "s-merge-created-c", title: "Newly Created C" };
 
     let releaseAMsgs;
     api.listSessions = async () => [sessA, sessB];
@@ -2575,20 +2576,31 @@ test("AI Round 3 E2E in real Chromium: 8x5 icon contrast >=3.5:1, 300px/380px ze
     store.setState({ sessions: [sessA, sessB], activeSessionId: sessA.id });
     const mergePromise = store.getState().resetAfterLibraryRestore("merge");
     for (let i = 0; i < 40 && !releaseAMsgs; i++) await new Promise(r => setTimeout(r, 5));
-    // User switches to Session B while Merge is awaiting getMessages(A)
     await store.getState().selectSession(sessB.id);
     releaseAMsgs?.();
     await mergePromise;
+    const afterSwitchActive = store.getState().activeSessionId;
+
+    // Creating brand-new session C while Merge getMessages(A) is in-flight must preserve C in sessions and activeSessionId
+    releaseAMsgs = null;
+    store.setState({ sessions: [sessA], activeSessionId: sessA.id });
+    const mergeCreatePromise = store.getState().resetAfterLibraryRestore("merge");
+    for (let i = 0; i < 40 && !releaseAMsgs; i++) await new Promise(r => setTimeout(r, 5));
+    store.setState(s => ({ sessions: [sessC, ...s.sessions], activeSessionId: sessC.id }));
+    releaseAMsgs?.();
+    await mergeCreatePromise;
 
     api.listSessions = origList;
     api.getMessages = origMsgs;
     return {
-      activeSessionId: store.getState().activeSessionId,
+      afterSwitchActive,
+      afterCreateActive: store.getState().activeSessionId,
       sessionIds: store.getState().sessions.map(s => s.id),
     };
   });
-  assert.equal(mergeSwitchAudit.activeSessionId, "s-merge-b", "Merge restore must preserve newer user session selection B made while getMessages(A) was in-flight");
-  assert.deepEqual(mergeSwitchAudit.sessionIds, ["s-merge-a", "s-merge-b"]);
+  assert.equal(mergeSwitchAudit.afterSwitchActive, "s-merge-b", "Merge restore must preserve newer user session selection B made while getMessages(A) was in-flight");
+  assert.equal(mergeSwitchAudit.afterCreateActive, "s-merge-created-c", "Merge restore must preserve newly created session C made while getMessages(A) was in-flight");
+  assert.ok(mergeSwitchAudit.sessionIds.includes("s-merge-created-c"), "Merge restore must keep newly created session C in sessions list");
 });
 
 test("P1-02 buildAiReviewCardPayload & sanitizeUnflippedCardTitle never leak unflipped cloze answers", () => {
@@ -2657,6 +2669,14 @@ test("P1-02 buildAiReviewCardPayload & sanitizeUnflippedCardTitle never leak unf
   assert.equal(
     sanitizeUnflippedCardTitle("核心公式是 E=mc^2", "核心公式是 {{c1::$E=mc^2$}}", "核心公式是 {{c1::$E=mc^2$}}"),
     "核心公式是 […]",
+  );
+  assert.equal(
+    sanitizeUnflippedCardTitle("核心公式是 E=mc^2", "核心公式是 […]", "核心公式是 {{c1::\\(E=mc^2\\)}}"),
+    "核心公式是 […]",
+  );
+  assert.equal(
+    sanitizeUnflippedCardTitle("矩阵公式 A=QR", "矩阵公式 […]", "矩阵公式 {{c1::\\[A=QR\\]}}"),
+    "矩阵公式 […]",
   );
   assert.equal(
     sanitizeUnflippedCardTitle("使用 `SQLite` 存储", "使用 {{c1::`SQLite`}} 存储", "使用 {{c1::`SQLite`}} 存储"),

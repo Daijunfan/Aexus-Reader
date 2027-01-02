@@ -433,6 +433,23 @@ test('R3 Wave B: ReviewMapNeighborhood cloze anti-spoiler + inline Markdown stri
           stability: 1, difficulty: 5, elapsedDays: 0, scheduledDays: 1, reps: 0, lapses: 0, createdAt: 1, updatedAt: 1,
         };
         window.__clozeHeadingSuppressed = clozeHeading(clozeCard, splitClozes(richCloze), false);
+        const boldCloze = '中国的首都是{{c1::**北京**}}';
+        window.__clozeHeadingBold = clozeHeading(
+          { ...clozeCard, frontTitle: '中国的首都是北京', frontPrompt: '中国的首都是[…]', clozeMarkup: boldCloze },
+          splitClozes(boldCloze),
+          false,
+        );
+        const latexCloze = '核心公式是 {{c1::\\\\(E=mc^2\\\\)}}';
+        window.__clozeHeadingLatex = clozeHeading(
+          { ...clozeCard, frontTitle: '核心公式是 E=mc^2', frontPrompt: '核心公式是 […]', clozeMarkup: latexCloze },
+          splitClozes(latexCloze),
+          false,
+        );
+        window.__clozeHeadingSafe = clozeHeading(
+          { ...clozeCard, frontTitle: '地理常识', frontPrompt: '中国的首都是[…]', clozeMarkup: boldCloze },
+          splitClozes(boldCloze),
+          false,
+        );
 
         const spoilerTopic = {
           id: 'curr', title: '主动回忆核心概念', labels: [],
@@ -491,6 +508,9 @@ test('R3 Wave B: ReviewMapNeighborhood cloze anti-spoiler + inline Markdown stri
       dupAnswerSame: window.__dupAnswerSame,
       dupAnswerExtra: window.__dupAnswerExtra,
       clozeHeadingSuppressed: window.__clozeHeadingSuppressed,
+      clozeHeadingBold: window.__clozeHeadingBold,
+      clozeHeadingLatex: window.__clozeHeadingLatex,
+      clozeHeadingSafe: window.__clozeHeadingSafe,
       unflippedText: unflipped?.textContent ?? '',
       unflippedHasBody: Boolean(unflipped?.querySelector('.rv-neighbor-body')),
       flippedHasBody: Boolean(flipped?.querySelector('.rv-neighbor-body')),
@@ -506,6 +526,9 @@ test('R3 Wave B: ReviewMapNeighborhood cloze anti-spoiler + inline Markdown stri
   assert.equal(res.dupAnswerSame, '', 'answerText must return empty string when backContent duplicates resolved math+code clozeMarkup');
   assert.equal(res.dupAnswerExtra, 'Extra insight note', 'answerText must preserve distinct extra notes appended after clozeMarkup');
   assert.equal(res.clozeHeadingSuppressed, '', 'clozeHeading must suppress flattened truncated prefix title');
+  assert.equal(res.clozeHeadingBold, '', 'clozeHeading must suppress unflipped plain title leaking **bold** cloze answer');
+  assert.equal(res.clozeHeadingLatex, '', 'clozeHeading must suppress unflipped plain title leaking \\(LaTeX\\) cloze answer');
+  assert.equal(res.clozeHeadingSafe, '地理常识', 'clozeHeading must preserve safe non-leaking custom heading');
   assert.equal(res.unflippedHasBody, false, 'unflipped Cloze card must hide current card body in ReviewMapNeighborhood');
   assert.ok(!res.unflippedText.includes('主动回忆') && !res.unflippedText.includes('记忆稳定性方程'), `unflipped ReviewMapNeighborhood must not leak cloze answers: ${res.unflippedText}`);
   assert.equal(res.flippedHasBody, true, 'flipped Cloze card should show current card body in ReviewMapNeighborhood');

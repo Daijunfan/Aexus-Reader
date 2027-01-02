@@ -389,6 +389,7 @@ async fn download_and_verify_update<R: Runtime>(
 async fn install_verified_update<R, FInstall, FRestart>(
     app: &AppHandle<R>,
     bytes: &[u8],
+    en: bool,
     install_fn: FInstall,
     restart_fn: FRestart,
 ) -> Result<(), String>
@@ -410,22 +411,23 @@ where
 
     #[cfg(target_os = "windows")]
     {
-        // On Windows NSIS passive install, `update.install(bytes)` spawns the installer and exits
-        // immediately without returning. Cancel active jobs without permanently setting
-        // `FoldExportJobs.shutting_down`, checkpoint WAL, and release the single-instance lock
-        // before launching the installer; if `install` returns `Err`, reacquire the primary lock
-        // so the running instance stays fully protected and exports remain usable.
         crate::prepare_background_services_for_windows_update(app).await;
     }
 
     if let Err(err) = install_fn(bytes) {
-        if let Some(guard) = app.try_state::<crate::single_instance::SingleInstanceGuard>() {
-            let _ = guard.reacquire();
+        let reacquired = app
+            .try_state::<crate::single_instance::SingleInstanceGuard>()
+            .is_none_or(|guard| guard.reacquire());
+        if !reacquired {
+            return Err(if en {
+                format!("{err} (Failed to restore single-instance lock; please restart Aexus Reader.)")
+            } else {
+                format!("{err}（无法恢复单实例保护锁，请重启 Aexus Reader。）")
+            });
         }
         return Err(err);
     }
 
-    // Perform irreversible shutdown only after installation succeeds and immediately before restart.
     crate::shutdown_background_services(app);
 
     let _ = app.emit(
@@ -455,7 +457,7 @@ where
     FRestart: FnOnce(&AppHandle<R>),
 {
     let bytes = download_and_verify_update(app, update, en).await?;
-    install_verified_update(app, &bytes, |verified| install_fn(update, verified), restart_fn).await
+    install_verified_update(app, &bytes, en, |verified| install_fn(update, verified), restart_fn).await
 }
 
 #[tauri::command]
@@ -925,12 +927,11 @@ mod tests {
             .unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
 
-        // Install failure must never permanently shut down FoldExportJobs (and on macOS,
-        // must also keep SingleInstanceGuard intact).
         let err = rt
             .block_on(install_verified_update(
                 app.handle(),
                 b"verified-payload",
+                true,
                 |_| Err("simulated install error".into()),
                 |_| panic!("restart must not run on install failure"),
             ))
@@ -952,7 +953,6 @@ mod tests {
             "install failure on macOS must not release SingleInstanceGuard"
         );
 
-        // Windows pre-install helper must also leave FoldExportJobs open if installer launch fails.
         rt.block_on(crate::prepare_background_services_for_windows_update(
             app.handle(),
         ));
@@ -965,11 +965,24 @@ mod tests {
             .expect("fold export must remain open after Windows pre-install prep");
         stub_after_win_prep.finish();
 
-        // Re-acquire primary lock to verify successful install releases it BEFORE restart().
-        let primary2 = match acquire_or_forward_in(lock_dir.path(), &db_path, &[]).unwrap() {
+        let rival_primary = match acquire_or_forward_in(lock_dir.path(), &db_path, &[]).unwrap() {
             Acquisition::Primary(guard) => guard,
             Acquisition::Forwarded => panic!("expected primary lock after windows prep release"),
         };
+        let reacquire_err = rt
+            .block_on(install_verified_update(
+                app.handle(),
+                b"verified-payload",
+                true,
+                |_| Err("installer launch failed".into()),
+                |_| panic!("restart must not run on install failure"),
+            ))
+            .unwrap_err();
+        assert!(
+            reacquire_err.contains("single-instance lock"),
+            "failed lock reacquisition must be surfaced instead of silently ignored: {reacquire_err}"
+        );
+        let primary2 = rival_primary;
         let context2 = tauri::test::mock_context(tauri::test::noop_assets());
         let app2 = tauri::test::mock_builder()
             .manage(SingleInstanceGuard::new(Some(primary2)))
@@ -984,6 +997,7 @@ mod tests {
         rt.block_on(install_verified_update(
             app2.handle(),
             b"verified-payload",
+            true,
             |_| Ok(()),
             move |handle| {
                 assert!(

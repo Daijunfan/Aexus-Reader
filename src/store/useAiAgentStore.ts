@@ -718,6 +718,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       await Promise.allSettled(runningEntries.map(([sid, runId]) => aiAgentApi.cancelRun(sid, runId ?? null)));
       if (epoch !== lifecycleEpoch) return;
     }
+    const preMergeSessionIds = isMerge ? new Set(get().sessions.map(s => s.id)) : null;
     try {
       const [engines, sessions] = await Promise.all([
         wasInitialized || wasOpen ? aiAgentApi.listEngines(false) : Promise.resolve(get().engines),
@@ -738,14 +739,19 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       const messages = nextActiveId ? await aiAgentApi.getMessages(nextActiveId).catch(() => []) : [];
       if (epoch !== lifecycleEpoch) return;
       set(state => {
+        const fetchedIds = new Set(nextSessions.map(s => s.id));
+        const newlyCreated = isMerge && preMergeSessionIds
+          ? state.sessions.filter(s => !preMergeSessionIds.has(s.id) && !fetchedIds.has(s.id))
+          : [];
+        const finalSessions = newlyCreated.length > 0 ? [...newlyCreated, ...nextSessions] : nextSessions;
         const preserveNewerSelection = isMerge
           && state.activeSessionId
           && state.activeSessionId !== curActive
-          && nextSessions.some(s => s.id === state.activeSessionId);
+          && finalSessions.some(s => s.id === state.activeSessionId);
         const finalActiveId = preserveNewerSelection ? state.activeSessionId : nextActiveId;
         return {
           engines, customProfilesById: hydrateCustomProfiles(isMerge ? state.customProfilesById : {}, engines),
-          sessions: nextSessions, activeSessionId: finalActiveId,
+          sessions: finalSessions, activeSessionId: finalActiveId,
           messagesBySession: isMerge
             ? (nextActiveId ? { ...state.messagesBySession, [nextActiveId]: state.runningSessionIds[nextActiveId] ? mergeFetchedWithStreaming(messages, state.messagesBySession[nextActiveId] ?? []) : messages } : state.messagesBySession)
             : (nextActiveId ? { [nextActiveId]: messages } : {}),

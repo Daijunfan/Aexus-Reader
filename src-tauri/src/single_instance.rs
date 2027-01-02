@@ -56,6 +56,19 @@ impl SingleInstanceGuard {
         }
     }
 
+    #[cfg(test)]
+    pub fn attach_handler<F>(&self, handler: F)
+    where
+        F: Fn(Vec<PathBuf>) + Send + Sync + 'static,
+    {
+        let shared: ForwardHandler = Arc::new(handler);
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        inner.attached_handler = Some(Arc::clone(&shared));
+        if let Some(primary) = inner.primary.as_ref() {
+            primary.attach_shared_handler(shared);
+        }
+    }
+
     pub fn release(&self) {
         let released = self
             .0
@@ -483,14 +496,10 @@ mod tests {
         );
         drop(relaunched);
 
-        // P1-R03: Reacquire after a failed Windows installer launch restores primary lock & handler.
         let (tx, rx) = mpsc::channel();
-        {
-            let mut inner = managed.0.lock().unwrap_or_else(|e| e.into_inner());
-            inner.attached_handler = Some(Arc::new(move |paths| {
-                let _ = tx.send(paths);
-            }));
-        }
+        managed.attach_handler(move |paths| {
+            let _ = tx.send(paths);
+        });
         assert!(managed.reacquire(), "reacquire() must reclaim primary lock once released");
         assert!(managed.reacquire(), "reacquire() must be idempotent when already held");
         let forwarded_file = dir.path().join("after-reacquire.pdf");

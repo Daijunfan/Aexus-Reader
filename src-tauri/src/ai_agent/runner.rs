@@ -2664,14 +2664,12 @@ sys.stdout.flush()
     async fn restore_drains_previously_cancelled_and_superseded_runs_until_exit() {
         let manager = AiAgentManager::default();
 
-        // Case 1: Cancelled run already removed from `runs` must remain tracked in `draining_runs`.
         let (_cancel_rx_c, discard_db_c, done_tx_c) = manager
             .insert_stub_run_for_test("sess-cancel", "run-cancel-1")
             .unwrap();
         assert!(manager.cancel_run("sess-cancel", Some("run-cancel-1")));
         assert!(!manager.is_running("sess-cancel"));
 
-        // Case 2: Superseded run replaced by a newer run in the same session must also be drained.
         let (_cancel_rx_s1, discard_db_s1, done_tx_s1) = manager
             .insert_stub_run_for_test("sess-super", "run-super-1")
             .unwrap();
@@ -2696,7 +2694,6 @@ sys.stdout.flush()
         );
         assert!(discard_db_s2.load(Ordering::Acquire));
 
-        // Finishing only the active run must still wait for the two draining writers.
         let _ = done_tx_s2.send(true);
         assert!(
             !manager
@@ -2705,7 +2702,6 @@ sys.stdout.flush()
             "restore must still wait for draining cancelled/superseded runs"
         );
 
-        // Once both draining writers exit, restore drain succeeds cleanly.
         let _ = done_tx_c.send(true);
         let _ = done_tx_s1.send(true);
         assert!(

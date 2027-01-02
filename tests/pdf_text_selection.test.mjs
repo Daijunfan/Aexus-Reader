@@ -457,6 +457,26 @@ test('pdfHighlightRuns merges Chinese punctuation gaps into 1 seamless highlight
     842,
   );
   assert.equal(largeRuns.length, 1, 'pdfHighlightRuns must not cap intra-line gap at 0.06 when 2.5 * lineHeight = 0.075');
+
+  // Offset-baseline spans must use anchorHeight (not inflated row envelope height) to stay 1:1 with pdfTextSelection
+  for (const [spanH, offset, gapVal] of [
+    [0.025, 0.005, 0.065],
+    [0.030, 0.005, 0.080],
+  ]) {
+    const offsetSpans = [
+      { text: '左栏词', x: 0.10, y: 0.60, width: 0.12, height: spanH },
+      { text: '右栏词', x: 0.22 + gapVal, y: 0.60 + offset, width: 0.12, height: spanH },
+    ];
+    const offsetModel = buildPdfPageTextModel(offsetSpans);
+    assert.equal(offsetModel.lines.length, 2, `selection must split offset-baseline (${spanH}, ${offset}, ${gapVal}) into 2`);
+    const offsetRuns = pdfHighlightRuns(
+      [{ x: 0.10, y: 0.598, width: 0.24 + gapVal, height: spanH + offset + 0.004, isNormalized: true }],
+      offsetSpans,
+      595,
+      842,
+    );
+    assert.equal(offsetRuns.length, 2, `pdfHighlightRuns must match selection split (2) for (${spanH}, ${offset}, ${gapVal})`);
+  }
 });
 
 test('P1-03 mixed-orientation page (horizontal Chinese body + vertical side note): downward drag locks anchor orientation and never reverses focus', () => {
