@@ -120,9 +120,16 @@ pub async fn ai_delete_session(
 #[tauri::command]
 pub async fn ai_get_messages(
     state: State<'_, AppState>,
+    manager: State<'_, Arc<AiAgentManager>>,
     session_id: String,
 ) -> CmdResult<Vec<AiMessage>> {
+    let running = manager.is_running(&session_id);
     db_work(state, move |db| {
+        if !running {
+            if let Err(err) = db.reconcile_interrupted_streaming_messages(Some(&session_id)) {
+                eprintln!("[ai-agent] failed to reconcile streaming messages for {session_id}: {err:#}");
+            }
+        }
         db.list_ai_messages(&session_id).map_err(map_err)
     })
     .await

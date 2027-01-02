@@ -700,6 +700,83 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
   assert.ok(flushResult.includes("claude-opus-4-6"), `Pending model draft must flush immediately before send (saw ${JSON.stringify(flushResult)})`);
   await page.waitForTimeout(220);
 
+  // 6e. Mid-send session switch pins message strictly to original session A, and failed model save aborts send
+  const sessionRaceResult = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    const origUpdate = window.__aiApi.updateSession.bind(window.__aiApi);
+    const origSend = window.__aiApi.sendMessage.bind(window.__aiApi);
+    const sessionA = await store.getState().createSession({ title: "Race Session A" });
+    const sessionB = await store.getState().createSession({ title: "Race Session B" });
+    await store.getState().selectSession(sessionA.id);
+    window.__raceTargets = [];
+    window.__raceSendCalls = 0;
+    let releaseUpdate;
+    window.__aiApi.updateSession = async (id, patch) => {
+      await new Promise(resolve => { releaseUpdate = resolve; });
+      return origUpdate(id, patch);
+    };
+    window.__aiApi.sendMessage = async (req) => {
+      window.__raceSendCalls += 1;
+      window.__raceTargets.push(req.sessionId);
+      return origSend(req);
+    };
+    window.__releaseRaceUpdate = () => releaseUpdate?.();
+    window.__restoreRaceApi = () => {
+      window.__aiApi.updateSession = origUpdate;
+      window.__aiApi.sendMessage = origSend;
+    };
+    return { aId: sessionA.id, bId: sessionB.id };
+  });
+  await page.locator('[data-control-id="ai.model_input"]').fill("sonnet-race");
+  await page.locator('[data-control-id="ai.composer_input"]').fill("Must land in Session A");
+  await page.locator('[data-control-id="ai.send_message"]').click();
+  await page.waitForTimeout(30);
+  // Switch active session to B while updateSession(A) is still pending!
+  await page.evaluate(async bId => {
+    await window.__aiStore.getState().selectSession(bId);
+    window.__releaseRaceUpdate();
+  }, sessionRaceResult.bId);
+  await page.waitForTimeout(120);
+  const raceCheck = await page.evaluate(() => ({
+    targets: [...window.__raceTargets],
+    calls: window.__raceSendCalls,
+  }));
+  assert.deepEqual(raceCheck.targets, [sessionRaceResult.aId], "Mid-send session switch must still deliver message strictly to Session A");
+
+  // Failed model save must abort send without calling ai_send_message and surface error banner
+  await page.evaluate(async aId => {
+    window.__raceSendCalls = 0;
+    window.__raceTargets = [];
+    await window.__aiStore.getState().selectSession(aId);
+    window.__aiApi.updateSession = async () => {
+      throw new Error("Simulated model persistence failure");
+    };
+  }, sessionRaceResult.aId);
+  await page.locator('[data-control-id="ai.model_input"]').fill("broken-model");
+  await page.locator('[data-control-id="ai.composer_input"]').fill("Must abort on failed model save");
+  await page.locator('[data-control-id="ai.send_message"]').click();
+  await page.waitForTimeout(60);
+  const abortCheck = await page.evaluate(() => {
+    const res = {
+      calls: window.__raceSendCalls,
+      error: window.__aiStore.getState().error,
+      bannerVisible: Boolean(document.querySelector(".ai-error-banner")),
+    };
+    window.__restoreRaceApi();
+    window.__aiStore.getState().clearError();
+    return res;
+  });
+  assert.equal(abortCheck.calls, 0, "Failed model save must abort sendMessage");
+  assert.match(abortCheck.error ?? "", /Simulated model persistence failure/);
+  assert.equal(abortCheck.bannerVisible, true, "Failed model save must show error banner");
+  // Restore session with deep-links for 5-theme checks
+  await page.evaluate(async () => {
+    const s = window.__aiStore.getState();
+    const withDeepLink = s.sessions.find(x => (s.messagesBySession[x.id] ?? []).some(m => m.deepLinks.length > 0));
+    if (withDeepLink) await s.selectSession(withDeepLink.id);
+  });
+  await page.locator(".ai-msg-prose").first().waitFor({ state: "visible" });
+
   // 7. Resize sash (>= 8px hit target) + double-click reset + manage custom CLI button + narrow viewport floating overlay
   const sashBox = await page.locator(".ai-sash").boundingBox();
   assert.ok(sashBox && sashBox.width >= 8, `expected .ai-sash hit width >= 8px, got ${sashBox?.width}`);

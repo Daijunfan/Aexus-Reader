@@ -59,6 +59,7 @@ export function AiAgentSidebar() {
   const permTriggerRef = useRef<HTMLButtonElement>(null);
   const dragOrigin = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null);
   const modelDebounce = useRef<number | undefined>(undefined);
+  const sendingRef = useRef(false);
   const [modelDraft, setModelDraft] = useState<string | null>(null);
 
   const activeSession = sessions.find(s => s.id === activeSessionId) ?? sessions[0] ?? null;
@@ -161,13 +162,21 @@ export function AiAgentSidebar() {
   };
 
   const handleSend = async (prompt: string, quickActionId?: string) => {
-    const targetSession = activeSession;
-    const normalizedDraft = modelDraft?.trim() ? modelDraft.trim() : null;
-    if (targetSession && normalizedDraft !== (targetSession.model ?? null)) {
-      window.clearTimeout(modelDebounce.current);
-      await updateSession(targetSession.id, { model: normalizedDraft });
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    try {
+      const targetSession = activeSession;
+      const targetSessionId = targetSession?.id;
+      const normalizedDraft = modelDraft?.trim() ? modelDraft.trim() : null;
+      if (targetSessionId && normalizedDraft !== (targetSession.model ?? null)) {
+        window.clearTimeout(modelDebounce.current);
+        const updated = await updateSession(targetSessionId, { model: normalizedDraft });
+        if (!updated) return;
+      }
+      await sendMessage(prompt, { sessionId: targetSessionId, quickAction: quickActionId });
+    } finally {
+      sendingRef.current = false;
     }
-    await sendMessage(prompt, { quickAction: quickActionId });
   };
 
   const shieldIcon = badge.tone === "full"

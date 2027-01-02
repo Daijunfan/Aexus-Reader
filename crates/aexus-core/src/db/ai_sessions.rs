@@ -516,6 +516,34 @@ impl AexusDatabase {
             Ok(())
         })
     }
+
+    pub fn reconcile_interrupted_streaming_messages(
+        &self,
+        session_id: Option<&str>,
+    ) -> Result<usize> {
+        let now = now_iso8601_utc();
+        self.with_transaction(|conn| {
+            let updated = match session_id {
+                Some(sid) => conn.execute(
+                    "UPDATE ai_messages
+                     SET status = 'error',
+                         error_text = COALESCE(NULLIF(TRIM(error_text), ''), 'Interrupted before completion'),
+                         updated_at = ?2
+                     WHERE session_id = ?1 AND status = 'streaming'",
+                    params![sid, now],
+                )?,
+                None => conn.execute(
+                    "UPDATE ai_messages
+                     SET status = 'error',
+                         error_text = COALESCE(NULLIF(TRIM(error_text), ''), 'Interrupted before completion'),
+                         updated_at = ?1
+                     WHERE status = 'streaming'",
+                    params![now],
+                )?,
+            };
+            Ok(updated)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -805,6 +833,52 @@ mod tests {
             "stale full-permission turn must not overwrite read-only session native_session_id"
         );
         assert!(db.get_ai_session(&session.id)?.unwrap().native_session_id.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn reconcile_interrupted_streaming_messages_transitions_phantom_rows_to_error() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let s1 = db.create_ai_session(CreateAiSessionInput::default(), "claude")?;
+        let s2 = db.create_ai_session(CreateAiSessionInput::default(), "claude")?;
+
+        let make_msg = |id: &str, sid: &str, status: &str, error: Option<&str>| AiMessage {
+            id: id.into(),
+            session_id: sid.into(),
+            role: "assistant".into(),
+            content: "partial".into(),
+            reasoning: None,
+            status: status.into(),
+            error: error.map(str::to_owned),
+            context_snapshot: None,
+            tool_calls: Vec::new(),
+            deep_links: Vec::new(),
+            created_at: now_iso8601_utc(),
+        };
+        db.insert_ai_message(&make_msg("m1", &s1.id, "streaming", None))?;
+        db.insert_ai_message(&make_msg("m2", &s1.id, "streaming", Some("Existing err")))?;
+        db.insert_ai_message(&make_msg("m3", &s1.id, "completed", None))?;
+        db.insert_ai_message(&make_msg("m4", &s2.id, "streaming", None))?;
+
+        assert_eq!(db.reconcile_interrupted_streaming_messages(Some(&s1.id))?, 2);
+        let s1_msgs = db.list_ai_messages(&s1.id)?;
+        assert_eq!(s1_msgs[0].status, "error");
+        assert_eq!(
+            s1_msgs[0].error.as_deref(),
+            Some("Interrupted before completion")
+        );
+        assert_eq!(s1_msgs[1].status, "error");
+        assert_eq!(s1_msgs[1].error.as_deref(), Some("Existing err"));
+        assert_eq!(s1_msgs[2].status, "completed");
+
+        // s2 must remain untouched until global reconcile runs.
+        assert_eq!(db.list_ai_messages(&s2.id)?[0].status, "streaming");
+        assert_eq!(db.reconcile_interrupted_streaming_messages(None)?, 1);
+        assert_eq!(db.list_ai_messages(&s2.id)?[0].status, "error");
+        assert_eq!(
+            db.list_ai_messages(&s2.id)?[0].error.as_deref(),
+            Some("Interrupted before completion")
+        );
         Ok(())
     }
 }

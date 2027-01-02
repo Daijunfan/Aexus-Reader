@@ -86,7 +86,7 @@ interface AiAgentStore {
   updateActivePolicy: (policy: AiPermissionPolicy) => Promise<void>;
   updateActiveEngine: (engineId: string, model?: string | null) => Promise<void>;
 
-  sendMessage: (prompt: string, options?: { quickAction?: string | null; attachContext?: boolean }) => Promise<void>;
+  sendMessage: (prompt: string, options?: { sessionId?: string | null; quickAction?: string | null; attachContext?: boolean }) => Promise<void>;
   cancelRun: (sessionId?: string) => Promise<void>;
   applyStreamEvent: (event: AiStreamEvent) => void;
   openWithPrompt: (prompt?: string) => void;
@@ -415,8 +415,10 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
   sendMessage: async (prompt, options) => {
     const trimmed = prompt.trim();
     if (!trimmed) return;
+    const requestedSessionId = options?.sessionId ?? get().activeSessionId;
     if (!get().initialized) await get().initialize();
-    let sessionId = get().activeSessionId;
+    let sessionId = requestedSessionId ?? get().activeSessionId;
+    if (requestedSessionId && !get().sessions.some(s => s.id === requestedSessionId)) return;
     if (!sessionId) {
       const created = await get().createSession();
       if (!created) return;

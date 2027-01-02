@@ -306,10 +306,7 @@ impl RunAccumulator {
         msg.tool_calls = guard.tool_calls.clone();
         msg.deep_links = guard.deep_links.clone();
         let combined_error = error.or_else(|| guard.stream_error.clone());
-        msg.status = if status == "completed"
-            && combined_error.is_some()
-            && msg.content.trim().is_empty()
-        {
+        msg.status = if status == "completed" && combined_error.is_some() {
             "error".to_owned()
         } else {
             status.to_owned()
@@ -414,6 +411,13 @@ impl AiAgentManager {
                     .find(|e| e.status == "ready")
                     .map(|e| e.id.clone())
             })
+    }
+
+    pub fn is_running(&self, session_id: &str) -> bool {
+        self.active_runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(session_id)
     }
 
     pub fn cancel_run(&self, session_id: &str) -> bool {
@@ -773,49 +777,31 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         })
     });
 
-    let stdout = child.stdout.take();
-    let mut parser = StreamParser::new(invocation.kind);
-    let mut cancelled = false;
-
-    if let Some(stdout) = stdout {
-        let mut reader = BufReader::new(stdout);
-        let mut raw_line = Vec::new();
-        loop {
-            raw_line.clear();
-            tokio::select! {
-                _ = &mut cancel_rx => {
-                    cancelled = true;
-                    break;
-                }
-                read_res = reader.read_until(b'\n', &mut raw_line) => {
-                    match read_res {
-                        Ok(0) => break,
-                        Ok(_) => {
-                            let decoded = String::from_utf8_lossy(&raw_line);
-                            let stripped = decoded.trim_end_matches(['\r', '\n']);
-                            for ev in parser.parse_line(stripped) {
-                                apply_parsed_event(ev, &accumulator, &emitter);
-                            }
+    let mut stdout_handle = child.stdout.take().map(|stdout| {
+        let mut parser = StreamParser::new(invocation.kind);
+        let acc = Arc::clone(&accumulator);
+        let em = emitter.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stdout);
+            let mut raw_line = Vec::new();
+            loop {
+                raw_line.clear();
+                match reader.read_until(b'\n', &mut raw_line).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let decoded = String::from_utf8_lossy(&raw_line);
+                        let stripped = decoded.trim_end_matches(['\r', '\n']);
+                        for ev in parser.parse_line(stripped) {
+                            apply_parsed_event(ev, &acc, &em);
                         }
-                        Err(_) => break,
                     }
                 }
             }
-        }
-    }
+        })
+    });
 
-    if cancelled {
-        let pid = pid_slot.load(Ordering::SeqCst);
-        if pid != 0 {
-            kill_process_group(pid);
-        }
-        let _ = child.start_kill();
-        let _ = child.wait().await;
-        broker.shutdown();
-        finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
-        return;
-    }
-
+    // Await parent process exit FIRST rather than stdout EOF so background grandchildren
+    // inheriting stdout/stderr FDs cannot hold the turn open after the parent exits.
     let status = tokio::select! {
         _ = &mut cancel_rx => {
             let pid = pid_slot.load(Ordering::SeqCst);
@@ -824,6 +810,12 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
             }
             let _ = child.start_kill();
             let _ = child.wait().await;
+            if let Some(h) = stdout_handle.take() {
+                h.abort();
+            }
+            if let Some(h) = stderr_handle {
+                h.abort();
+            }
             broker.shutdown();
             finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
             return;
@@ -831,18 +823,14 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         res = child.wait() => res,
     };
 
-    // Reap any lingering background grandchildren in the child's process group even after normal exit
-    // so forked helpers cannot survive as PPID=1 orphans or hold stderr open.
-    let pid = pid_slot.load(Ordering::SeqCst);
-    if pid != 0 {
-        kill_process_group(pid);
-    }
+    let stderr_text = drain_pipes_and_reap_group(
+        pid_slot.load(Ordering::SeqCst),
+        stdout_handle,
+        stderr_handle,
+    )
+    .await;
 
     broker.shutdown();
-    let stderr_text = match stderr_handle {
-        Some(h) => h.await.unwrap_or_default(),
-        None => String::new(),
-    };
 
     let exit_ok = status.as_ref().is_ok_and(|s| s.success());
     let (final_msg, native_sid) = if exit_ok {
@@ -887,24 +875,61 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
 
     match persist_outcome {
         Ok(native_saved) => {
-            if final_msg.status == "completed" {
-                emitter.emit_turn_completed(
-                    if native_saved { native_sid } else { None },
-                    final_msg.deep_links,
-                );
-            } else {
-                emitter.emit_turn_error(
-                    final_msg
-                        .error
-                        .unwrap_or_else(|| "AI CLI 执行失败".into()),
-                );
-            }
+            emit_final_turn_outcome(&emitter, &final_msg, if native_saved { native_sid } else { None });
         }
         Err(persist_err) => {
             let err_msg = format!("保存 AI 响应失败: {persist_err:#}");
             eprintln!("[ai-agent] {err_msg}");
             emitter.emit_turn_error(err_msg);
         }
+    }
+}
+
+fn emit_final_turn_outcome<R: Runtime>(
+    emitter: &AiStreamEmitter<R>,
+    final_msg: &AiMessage,
+    native_sid: Option<String>,
+) {
+    if final_msg.status == "completed" {
+        emitter.emit_turn_completed(native_sid, final_msg.deep_links.clone());
+    } else {
+        emitter.emit_turn_error(
+            final_msg
+                .error
+                .clone()
+                .unwrap_or_else(|| "AI CLI 执行失败".into()),
+        );
+    }
+}
+
+async fn drain_pipes_and_reap_group(
+    pid: u32,
+    mut stdout_handle: Option<tokio::task::JoinHandle<()>>,
+    stderr_handle: Option<tokio::task::JoinHandle<String>>,
+) -> String {
+    // Allow a brief grace window for any last buffered parent stdout bytes before terminating
+    // lingering grandchildren that may still hold inherited stdout/stderr pipe FDs open.
+    if let Some(ref mut handle) = stdout_handle {
+        if tokio::time::timeout(std::time::Duration::from_millis(80), handle)
+            .await
+            .is_ok()
+        {
+            stdout_handle = None;
+        }
+    }
+    if pid != 0 {
+        kill_process_group(pid);
+    }
+    if let Some(handle) = stdout_handle {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+    }
+    match stderr_handle {
+        Some(handle) => tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+            .await
+            .ok()
+            .and_then(|res| res.ok())
+            .unwrap_or_default(),
+        None => String::new(),
     }
 }
 
@@ -1088,7 +1113,9 @@ mod tests {
     }
 
     #[test]
-    fn structured_stream_error_with_empty_content_marks_exit_zero_as_error() {
+    fn structured_stream_error_with_partial_content_marks_exit_zero_as_error() {
+        use tauri::Listener;
+
         let acc = RunAccumulator::default();
         acc.set_error("rate limit exceeded".into());
         let (final_msg, _) =
@@ -1096,54 +1123,118 @@ mod tests {
         assert_eq!(final_msg.status, "error");
         assert_eq!(final_msg.error.as_deref(), Some("rate limit exceeded"));
 
-        let acc_with_text = RunAccumulator::default();
-        acc_with_text.append_text("Partial answer");
-        acc_with_text.set_error("non-fatal warning".into());
-        let (completed_msg, _) =
-            acc_with_text.finalize_into_message(sample_assistant_template(), "completed", None);
-        assert_eq!(completed_msg.status, "completed");
-        assert_eq!(completed_msg.content, "Partial answer");
+        let acc_partial = RunAccumulator::default();
+        acc_partial.append_text("Halfway");
+        acc_partial.set_error("Judge interrupted".into());
+        let (partial_msg, _) =
+            acc_partial.finalize_into_message(sample_assistant_template(), "completed", None);
+        assert_eq!(partial_msg.status, "error");
+        assert_eq!(partial_msg.content, "Halfway");
+        assert_eq!(partial_msg.error.as_deref(), Some("Judge interrupted"));
+
+        let app = tauri::test::mock_app();
+        let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured_clone = Arc::clone(&captured);
+        app.listen("aexus://ai-stream", move |ev| {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) {
+                if let Some(kind) = val["kind"].as_str() {
+                    captured_clone
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(kind.to_owned());
+                }
+            }
+        });
+        let emitter = AiStreamEmitter::new(
+            app.handle().clone(),
+            "run-1".into(),
+            "sess-1".into(),
+            "msg-1".into(),
+        );
+        emit_final_turn_outcome(&emitter, &partial_msg, None);
+        let events = captured.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(events, vec!["turnError".to_owned()]);
     }
 
     #[cfg(unix)]
     #[test]
     fn normal_exit_process_group_cleanup_kills_forked_background_children() -> Result<()> {
-        use std::os::unix::process::CommandExt;
-
-        let mut cmd = std::process::Command::new("/bin/sh");
-        cmd.args(["-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        cmd.process_group(0);
-
-        let child = cmd.spawn()?;
-        let pgid = child.id();
-        let output = child.wait_with_output()?;
-        assert!(output.status.success());
-        let bg_pid: u32 = String::from_utf8_lossy(&output.stdout).trim().parse()?;
-
-        // Immediately after normal parent exit, kill_process_group must reap the background child.
-        kill_process_group(pgid);
-        let mut alive = true;
-        for _ in 0..20 {
-            let probe = std::process::Command::new("/bin/kill")
-                .args(["-0", &bg_pid.to_string()])
+        let rt = tokio::runtime::Runtime::new()?;
+        rt.block_on(async {
+            let started = std::time::Instant::now();
+            let mut cmd = Command::new("/bin/sh");
+            // Intentionally do NOT redirect stdout/stderr on `sleep 30 &` so the background
+            // grandchild inherits live pipe FDs just like a misbehaving CLI/custom script.
+            cmd.args(["-c", "sleep 30 & echo $!"])
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()?;
-            if !probe.success() {
-                alive = false;
-                break;
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0);
+
+            let mut child = cmd.spawn()?;
+            let pgid = child.id().expect("spawned child pid");
+            let collected_out = Arc::new(Mutex::new(String::new()));
+            let out_sink = Arc::clone(&collected_out);
+            let stdout_handle = child.stdout.take().map(|stdout| {
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stdout);
+                    let mut line = Vec::new();
+                    while let Ok(n) = reader.read_until(b'\n', &mut line).await {
+                        if n == 0 {
+                            break;
+                        }
+                        out_sink
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push_str(&String::from_utf8_lossy(&line));
+                        line.clear();
+                    }
+                })
+            });
+            let stderr_handle = child.stderr.take().map(|mut stderr| {
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let _ = stderr.read_to_end(&mut buf).await;
+                    String::from_utf8_lossy(&buf).into_owned()
+                })
+            });
+
+            let status = child.wait().await?;
+            assert!(status.success());
+            let _stderr_text =
+                drain_pipes_and_reap_group(pgid, stdout_handle, stderr_handle).await;
+
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(3),
+                "turn must finish quickly without waiting 30s on inherited grandchild pipes (elapsed={:?})",
+                started.elapsed()
+            );
+
+            let bg_pid: u32 = collected_out
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .trim()
+                .parse()?;
+            let mut alive = true;
+            for _ in 0..20 {
+                let probe = std::process::Command::new("/bin/kill")
+                    .args(["-0", &bg_pid.to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()?;
+                if !probe.success() {
+                    alive = false;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        assert!(
-            !alive,
-            "background grandchild {bg_pid} must be terminated on normal exit cleanup"
-        );
-        Ok(())
+            assert!(
+                !alive,
+                "background grandchild {bg_pid} inheriting stdout/stderr must be terminated immediately"
+            );
+            Ok(())
+        })
     }
 
     #[cfg(unix)]

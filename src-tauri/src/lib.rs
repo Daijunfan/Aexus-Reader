@@ -399,6 +399,9 @@ fn run_desktop() -> anyhow::Result<i32> {
     let _ = std::thread::Builder::new().name("aexus-pdfium-warmup".into())
         .spawn(aexus_core::pdf_engine::pdfium_available);
     let db = AexusDatabase::open(&launch.database)?;
+    if let Err(err) = db.reconcile_interrupted_streaming_messages(None) {
+        eprintln!("[ai-agent] failed to reconcile interrupted streaming messages on startup: {err:#}");
+    }
     if !launch.headless && launch.explicit_database && std::env::var("AEXUS_READER_DEMO").as_deref() == Ok("1") {
         seed_demo_workspace_if_empty(&db)?;
     }
