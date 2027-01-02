@@ -82,6 +82,7 @@ import { MapTemplateGallery } from "./MapTemplateGallery";
 import { TopicDetailPanel, type TopicDetailHandle } from "./TopicDetailPanel";
 import { MapInsertPanel } from "./MapInsertPanel";
 import { MapAnnotations } from "./MapAnnotations";
+import { findClearFloatingPosition } from "./floatingPlacement";
 import "./editor.css";
 
 const FormatInspector = lazy(() => import("./FormatInspector").then(module => ({default:module.FormatInspector})));
@@ -101,7 +102,7 @@ export interface MindMapWorkspaceHandle {
 }
 interface HostProps {
   studySetId?:string; initialMode?:MindMapViewTab; onJumpSource?:(id:string,topic:Topic,anchor?:DOMRect)=>void;
-  onSelectionChange?:(id:string|null,topic:Topic|null,origin?:"recorded"|"projection")=>void;
+  onSelectionChange?:(id:string|null,topic:Topic|null,origin?:"recorded"|"projection",selectedIds?:string[],selectedTitles?:string[])=>void;
   captureRecordedStudyHost?:()=>RecordedStudyHost|null;
   studyChangePending?:boolean;
   onSidePanelRequiredWidthChanged?:(minimumPaneWidth:number)=>void;
@@ -182,7 +183,9 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
   const [canvasAnnotation,setCanvasAnnotation]=useState<GraphAnnotationHit|null>(null);
   const skeletons=useAexusStore(state=>state.skeletons);
   function setAnnotations(group:"boundaries"|"summaries"|"relationships"|null,itemId:string|null=null){setAnnotationItem(itemId);updateAnnotations(group);}
-  const [pitch,setPitch]=useState(false),[zen,setZen]=useState(false),[grid,setGrid]=useState(false);
+  const [pitch,setPitch]=useState(false),[zen,setZen]=useState(false),[grid,setGrid]=useState(false),[minimapOpen,setMinimapOpen]=useState(false);
+  useEffect(()=>{document.documentElement.dataset.mindmapZen=zen?"true":"false";window.dispatchEvent(new CustomEvent("aexus:mindmap-zen",{detail:{active:zen}}));return ()=>{if(zen){document.documentElement.dataset.mindmapZen="false";window.dispatchEvent(new CustomEvent("aexus:mindmap-zen",{detail:{active:false}}));}};},[zen]);
+  const changeDetail=(next:EditorPanel)=>{if(next!==detail&&detail&&detail!=="insert"&&detail!=="welcome"&&detail!=="gallery"&&detailRef.current?.flushDraft()===false)return;setDetail(next);};
   const [pendingRelationship,setPendingRelationship]=useState<string|null>(null);
   const pendingRelationshipRef=useRef<string|null>(null);
   const pendingRelOnMapRef=useRef(false);
@@ -405,7 +408,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     if(!s)return;
     const index=s===sheet?byId:new Map(entries(s).map(r=>[r.topic.id,r]));
     const valid=next.filter(id=>index.has(id));
-    if(!origin&&detail&&detail!=="insert"&&detail!=="welcome"&&detail!=="gallery"&&(s.id!==activeSelection.current.sheetId||valid[0]!==activeSelection.current.ids[0])&&detailRef.current?.flushDraft()===false)return;
+    if(origin!=="recorded"&&detail&&detail!=="insert"&&detail!=="welcome"&&detail!=="gallery"&&(s.id!==activeSelection.current.sheetId||valid[0]!==activeSelection.current.ids[0])&&detailRef.current?.flushDraft()===false)return;
     const pending=initialTopicEdit.current;
     if(pending&&(pending.sheetID!==s.id||valid.length!==1||valid[0]!==pending.topicID))clearInitialTopicEdit();
     if(activeSelection.current.sheetId!==s.id)setFocusBranch(null);
@@ -421,7 +424,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     pendingCenter.current=null;
     activeSelection.current={sheetId:s.id,ids:valid,hasExplicitSelection:!origin&&valid.length>0};
     setSheetId(s.id);setIds(valid);
-    props.onSelectionChange?.(valid[0]??null,index.get(valid[0])?.topic??null,origin);
+    props.onSelectionChange?.(valid[0]??null,index.get(valid[0])?.topic??null,origin,valid,valid.map(id=>index.get(id)?.topic.title??""));
   }
   function anchorSelection(id:string){
     if(activeSelection.current.ids[0]!==id)return;
@@ -1086,8 +1089,8 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
     const nextIds=selected.length||!selection.ids.length?selected:[present.root.id];
     if(selection.sheetId!==present.id||nextIds.length!==selection.ids.length||nextIds.some((id,index)=>id!==selection.ids[index]))select(nextIds,present,"projection");
     else if(nextIds.length){
-      const liveTopic=entries(present).find(row=>row.topic.id===nextIds[0])?.topic??null;
-      props.onSelectionChange?.(nextIds[0],liveTopic,"projection");
+      const byTopic=new Map(entries(present).map(row=>[row.topic.id,row.topic]));
+      props.onSelectionChange?.(nextIds[0],byTopic.get(nextIds[0])??null,"projection",nextIds,nextIds.map(id=>byTopic.get(id)?.title??""));
     }
     setFocusBranch(previous=>previous&&available.has(previous)?previous:null);
   }
@@ -1739,7 +1742,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
         <button aria-label={t("概要","Summary")} title={t("概要","Summary")} disabled={!selected} onClick={clickCanvas(()=>createToolbarAnnotation("summary"))}><MapToolbarGlyph kind="summary"/></button>
         <button aria-label={t("外框","Boundary")} title={t("外框","Boundary")} disabled={!selected} onClick={clickCanvas(()=>createToolbarAnnotation("boundary"))}><MapToolbarGlyph kind="boundary"/></button>
         <button aria-label={t("标注","Callout")} title={t("标注","Callout")} disabled={!selected} onClick={clickCanvas(()=>createToolbarAnnotation("callout"))}><MapToolbarGlyph kind="callout"/></button>
-        <button data-mm-insert-trigger="true" aria-label={t("插入","Insert")} title={t("插入","Insert")} aria-expanded={detail==="insert"} onClick={()=>setDetail(detail==="insert"?null:"insert")}><MapToolbarGlyph kind="insert"/></button>
+        <button data-mm-insert-trigger="true" aria-label={t("插入","Insert")} title={t("插入","Insert")} aria-expanded={detail==="insert"} onClick={()=>changeDetail(detail==="insert"?null:"insert")}><MapToolbarGlyph kind="insert"/></button>
       </div>}<i className="mm-spacer"/>
       {props.studySetId&&mode==="map"&&<button data-control-id="mindmap.toolbar.addToReview" aria-label={t("添加到复习","Add to review")} title={t("添加到复习","Add to review")} aria-pressed={ids.some(id=>v22.reviewNodeIds.has(id))} disabled={!ids.length} onClick={clickCanvas(()=>v22.openReview(ids))}><BookOpenCheck size={15}/></button>}
       {props.onSwapPanes&&<button aria-label={t("交换分栏","Swap panes")} onClick={clickCanvas(()=>props.onSwapPanes?.())}><ArrowLeftRight size={15}/></button>}
@@ -1750,7 +1753,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
         setStudyPanel(null);setMenu(!menu);
       }}><CircleEllipsis size={15}/></button>
       <button aria-label={t("查找主题","Find topics")} onClick={()=>{if(search)closeSearch();else setSearch(true);}}><Search size={15}/></button>
-      {(mode==="map"||mode==="code")&&<div className="mm-toolbar-markers"><button aria-label={t("图标与贴纸","Icons and stickers")} title={t("图标与贴纸","Icons and stickers")} aria-expanded={detail==="marker"} onClick={()=>setDetail(detail==="marker"?null:"marker")}><MapToolbarGlyph kind="sticker"/></button></div>}
+      {(mode==="map"||mode==="code")&&<div className="mm-toolbar-markers"><button aria-label={t("图标与贴纸","Icons and stickers")} title={t("图标与贴纸","Icons and stickers")} aria-expanded={detail==="marker"} onClick={()=>changeDetail(detail==="marker"?null:"marker")}><MapToolbarGlyph kind="sticker"/></button></div>}
       <button aria-label={t("格式检查器","Format inspector")} aria-pressed={showInspector} onClick={clickCanvas(()=>{
         if (!showInspector && (mode === "outline" || mode === "tasks")) {
           void setMode("map").then(ok => { if (ok) setPanel(true); });
@@ -1815,11 +1818,11 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
               { id: "annotations", title: t("管理外框、概要与联系…", "Manage boundaries, summaries & links…"), icon: "crossLink", onClick: () => setAnnotations("boundaries") },
               { id: "details", title: t("主题详情…", "Topic details…"), icon: "comment", disabled: !selected, onClick: () => void topicDetails.open("notes") },
               { id: "boundary-details", title: t("外框详情…", "Boundary details…"), icon: "focus", disabled: !canShowBoundaryDetails, onClick: () => void topicDetails.open("boundaries", true) },
-              { id: "insert", title: t("插入…", "Insert…"), icon: "plus", onClick: () => setDetail("insert") },
-              { id: "markers", title: t("图标与贴纸…", "Icons & stickers…"), icon: "appearance", onClick: () => setDetail("marker") },
-              { id: "templates", title: t("模板库…", "Templates…"), icon: "grid", onClick: () => setDetail("gallery") },
+              { id: "insert", title: t("插入…", "Insert…"), icon: "plus", onClick: () => changeDetail("insert") },
+              { id: "markers", title: t("图标与贴纸…", "Icons & stickers…"), icon: "appearance", onClick: () => changeDetail("marker") },
+              { id: "templates", title: t("模板库…", "Templates…"), icon: "grid", onClick: () => changeDetail("gallery") },
               { id: "child-map", title: t("打开或创建子脑图", "Open or create child map"), icon: "childMap", disabled: !selected, onClick: openChildMap },
-              { id: "floating", title: t("添加浮动主题", "Add floating topic"), icon: "addChild", onClick: () => addFloatingAt({ x: (liveLayout?.boundsMaxX ?? 0) + 36, y: liveLayout?.boundsMinY ?? 0 }) },
+              { id: "floating", title: t("添加浮动主题", "Add floating topic"), icon: "addChild", onClick: () => addFloatingAt(findClearFloatingPosition({ x: (liveLayout?.boundsMaxX ?? 0) + 96, y: liveLayout?.boundsMinY ?? 0 }, liveLayout?.nodes)) },
               { id: "merge", title: t("合并来源卡片", "Merge source cards"), icon: "copy", disabled: !mergeable, onClick: () => void mergeSelection() },
               { id: "delete", title: t("删除选中主题", "Delete selected topics"), icon: "trash", destructive: true, disabled: mode==="outline"?!outlineDelete.current:!canRemoveSelection(), onClick: deleteSelected },
             ],
@@ -1854,11 +1857,11 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
             detachFloating:()=>void graphActions.detachFloating(),newSheetFromBranch:()=>void graphActions.newSheetFromBranch(),
             sortSubtopics:order=>void graphActions.sortSubtopics(order),structure:value=>void graphActions.structure(value),
             copyAs:{markdown:()=>void graphActions.copyAs("markdown"),mermaid:()=>void graphActions.copyAs("mermaid"),png:()=>void graphActions.copyAs("png"),svg:()=>void graphActions.copyAs("svg")},
-            callout:()=>createToolbarAnnotation("callout"),notes:()=>setDetail("notes"),labels:()=>setDetail("details"),link:()=>setDetail("links"),task:()=>void topicDetails.open("task"),
+            callout:()=>createToolbarAnnotation("callout"),notes:()=>changeDetail("notes"),labels:()=>changeDetail("details"),link:()=>changeDetail("links"),task:()=>void topicDetails.open("task"),
             ...(props.studySetId?{addToReview:()=>v22.openReview(ids),addBranchToReview:()=>v22.openReview(ids,true),syncReview:selected?()=>void v22.syncSingleReview(selected.id):undefined,openInReview:v22.openInReview,removeFromReview:()=>void v22.removeReview(ids)}:{}),
             mergeCards:v22.canMerge?v22.mergeSelected:undefined}}
           reviewNodeIds={props.studySetId?v22.reviewNodeIds:undefined} reviewBadgeTitle={props.studySetId?v22.reviewBadgeTitle:undefined}
-          onOpenReview={props.studySetId?(id,anchor)=>v22.openReview([id],false,anchor):undefined} onCanvasBusyChange={v22.setCanvasBusy}
+          onOpenReview={props.studySetId?(id,anchor)=>v22.openReview([id],false,anchor):undefined} onCanvasBusyChange={v22.setCanvasBusy} onMinimapChange={setMinimapOpen}
           onContextMenuOpen={cancelRelationship} onCancelTool={cancelRelationship} relationshipPickSource={pendingRelationship} onRenameAnnotation={renameAnnotation} onDeleteAnnotation={deleteAnnotation} onRelationshipAction={changeRelationship} onRelationshipDrag={commitRelationshipDrag} onCalloutDrag={commitCalloutDrag} onResetCalloutPosition={resetCalloutPosition} onRenameTopic={renameTopic} editTopicID={initialTopicID} onTopicEditFinished={finishInitialTopicEdit}
           onToggleCollapse={id=>patch(id,n=>{n.collapsed=!n.collapsed;},["折叠／展开分支","Fold / Unfold Branch"])}
           onSpringExpandTopic={id=>setSpringExpanded(ids=>new Set(ids).add(id))} onDragTopicEnd={clearSpringExpansion}
@@ -1872,7 +1875,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
         {mode==="map"&&!pitch&&!zen&&props.onOpenTocImport&&props.tocImportDocTitle&&sheet.root.children.length===0&&sheet.floating.length===0&&(
           <button type="button" className="mm-empty-toc-cta" data-control-id="mindmap.empty.tocImport" onClick={props.onOpenTocImport}><Sparkles size={14} aria-hidden="true"/><span>{t("从《","Generate mind map from “")}{props.tocImportDocTitle}{t("》目录一键生成脑图框架","” contents")}</span></button>
         )}
-        <MindMapSelectionBar selectedCount={ids.length} visible={mode==="map"&&!pitch&&!zen&&!v22.canvasBusy&&!detail&&!annotations&&!filterOpen&&!studyPanel&&!studyRecord&&!v22.reviewModal&&!productionDetailsOpen()} studyMode={!!props.studySetId} canMerge={v22.canMerge} onRecolor={v22.recolorSelected} onMerge={v22.mergeSelected} onBatchAddTag={v22.batchAddTag} onAddToReview={props.studySetId?()=>v22.openReview(ids):undefined} onBoundary={()=>createToolbarAnnotation("boundary")} onSummary={()=>createToolbarAnnotation("summary")} onRestoreCanvasFocus={()=>canvas.current?.focus({preventScroll:true})}/>
+        <MindMapSelectionBar selectedCount={ids.length} visible={mode==="map"&&!pitch&&!zen&&!v22.canvasBusy&&!detail&&!annotations&&!filterOpen&&!studyPanel&&!studyRecord&&!v22.reviewModal&&!productionDetailsOpen()} rightInset={showInspector&&floatingInspector?284:0} minimapOpen={minimapOpen} studyMode={!!props.studySetId} canMerge={v22.canMerge} onRecolor={v22.recolorSelected} onMerge={v22.mergeSelected} onBatchAddTag={v22.batchAddTag} onAddToReview={props.studySetId?()=>v22.openReview(ids):undefined} onBoundary={()=>createToolbarAnnotation("boundary")} onSummary={()=>createToolbarAnnotation("summary")} onRestoreCanvasFocus={()=>canvas.current?.focus({preventScroll:true})}/>
       </div>}
       {mode==="outline"&&<OutlineView key={sheet.id} sheet={sheet} selectedTopicIds={ids} deleteRef={outlineDelete} reviewNodeIds={props.studySetId?v22.reviewNodeIds:undefined} onAddToReview={props.studySetId?list=>v22.openReview(list):undefined} onRemoveFromReview={props.studySetId?list=>void v22.removeReview(list):undefined}
         clipboardOwner={{...graphActionOwner,active:()=>mapActive()&&!useAexusStore.getState().headlessHost}}
@@ -1895,7 +1898,7 @@ export const WorkbookEditor=forwardRef<MindMapWorkspaceHandle,EditorProps>(funct
         save={(before,next)=>applyLiveWorkbook(before,next,props.revision?.()??null)} anchor={()=>studyAnchor(studyRecord.scene,studyRecord.id)} close={()=>setStudyRecord(null)} showCard={openCard}/>}
       {filterOpen&&<MapFilter studyScene={!!props.studySetId} filter={mapFilter} onClose={()=>setFilterOpen(false)}/>}
       {detail&&detail!=="insert"&&detail!=="welcome"&&detail!=="gallery"&&<TopicDetailPanel ref={detailRef} key={sheet.id+"."+String(selected?.id)} detail={detail} sheetId={sheet.id} topic={selected} resources={book.current.resources} update={(partial,targetId,targetSheetId)=>{const id=targetId??selected?.id;if(id)patch(id,(n,s)=>applyTopicPartial(s,n,partial),["编辑主题","Edit Topic"],targetSheetId);}} linkTargets={linkTargets} onFollowTopic={id=>{setDetail(null);locate(id);}} onClose={()=>setDetail(null)}/>}
-      {detail==="insert"&&<><div className="mm-dismiss" onClick={()=>setDetail(null)}/><MapInsertPanel hasTopic={!!selected} onClose={()=>setDetail(null)} detail={key=>{if(key==="task"||key==="media")void topicDetails.open(key);else setDetail(key);}} annotation={key=>{setDetail(null);if(key==="relationships")startToolbarRelationship();else createToolbarAnnotation(key==="boundaries"?"boundary":"summary");}} callout={()=>{setDetail(null);createToolbarAnnotation("callout");}} float={()=>{setDetail(null);const vp=camera.current?.telemetry();addFloatingAt(vp?{x:(vp.width/2-vp.pan.x)/vp.zoom,y:(vp.height/2-vp.pan.y)/vp.zoom}:{x:0,y:0});}}/></>}
+      {detail==="insert"&&<><div className="mm-dismiss" onClick={()=>setDetail(null)}/><MapInsertPanel hasTopic={!!selected} onClose={()=>setDetail(null)} detail={key=>{if(key==="task"||key==="media")void topicDetails.open(key);else changeDetail(key);}} annotation={key=>{setDetail(null);if(key==="relationships")startToolbarRelationship();else createToolbarAnnotation(key==="boundaries"?"boundary":"summary");}} callout={()=>{setDetail(null);createToolbarAnnotation("callout");}} float={()=>{setDetail(null);const vp=camera.current?.telemetry();const preferred=vp?{x:(vp.width/2-vp.pan.x)/vp.zoom,y:(vp.height/2-vp.pan.y)/vp.zoom}:{x:0,y:0};addFloatingAt(findClearFloatingPosition(preferred,liveLayout?.nodes));}}/></>}
       {annotations&&<MapAnnotations sheet={sheet} selectedIds={ids} initialGroup={annotations} initialItemId={annotationItem} onEdit={edit} onClose={()=>setAnnotations(null)}/>}
     </div>
     <div className="mm-workspace-rule" aria-hidden="true"/>

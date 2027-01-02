@@ -86,27 +86,50 @@ export function StudyDocumentTabs({
     setOverflow(prev => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
 
-  useLayoutEffect(() => {
-    if (!showTabs) return;
+  const ensureSelectedTabVisible = useCallback(() => {
     const strip = stripRef.current;
     const selectedTab = strip?.querySelector<HTMLElement>(".study-tab.selected");
     if (strip && selectedTab && strip.scrollWidth > strip.clientWidth) {
-      const rect = selectedTab.getBoundingClientRect();
-      const bounds = strip.getBoundingClientRect();
-      strip.scrollLeft += rect.left + rect.width / 2 - bounds.left - bounds.width / 2;
+      const safeRight = 26;
+      const safeLeft = 20;
+      const tabLeft = selectedTab.offsetLeft;
+      const tabWidth = selectedTab.offsetWidth;
+      const tabRight = tabLeft + tabWidth;
+      const viewLeft = strip.scrollLeft;
+      const viewRight = viewLeft + strip.clientWidth;
+      if (tabWidth >= strip.clientWidth - safeRight) {
+        strip.scrollLeft = tabLeft;
+      } else if (tabRight > viewRight - safeRight) {
+        strip.scrollLeft = Math.max(0, tabRight - strip.clientWidth + safeRight);
+      } else if (tabLeft < viewLeft + safeLeft) {
+        strip.scrollLeft = Math.max(0, tabLeft - safeLeft);
+      }
     }
     syncOverflow();
-  }, [activeDoc?.id, showTabs, tabs.length, syncOverflow]);
+  }, [syncOverflow]);
+
+  useLayoutEffect(() => {
+    if (!showTabs) return;
+    ensureSelectedTabVisible();
+  }, [activeDoc?.id, showTabs, tabs.length, ensureSelectedTabVisible]);
 
   useEffect(() => {
     if (!showTabs) return;
     const strip = stripRef.current;
     if (!strip) return;
-    syncOverflow();
-    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(syncOverflow) : null;
+    ensureSelectedTabVisible();
+    let lastWidth = strip.clientWidth;
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+      if (strip.clientWidth !== lastWidth) {
+        lastWidth = strip.clientWidth;
+        ensureSelectedTabVisible();
+      } else {
+        syncOverflow();
+      }
+    }) : null;
     ro?.observe(strip);
     return () => { ro?.disconnect(); };
-  }, [showTabs, tabs.length, syncOverflow]);
+  }, [showTabs, tabs.length, ensureSelectedTabVisible, syncOverflow]);
 
   const scrollStrip = (delta: number) => {
     const strip = stripRef.current;
@@ -237,16 +260,18 @@ export function StudyDocumentTabs({
   );
 }
 
-/** Scroll a mounted Markdown/EPUB primary reader to a heading anchor or title after navigation. */
+/** Scroll a mounted Markdown/EPUB primary reader to a heading anchor, heading ID, or title after navigation. */
 export function scrollReaderHeadingAnchor(
   stage: HTMLElement | null,
   documentId: string,
   anchor?: string,
   headingTitle?: string,
+  headingId?: string,
 ): () => void {
+  const cleanHeadingId = headingId?.trim() ?? "";
   const cleanAnchor = anchor?.trim() ?? "";
   const cleanTitle = headingTitle?.trim() ?? "";
-  if (!stage || (!cleanAnchor && !cleanTitle)) return () => {};
+  if (!stage || (!cleanHeadingId && !cleanAnchor && !cleanTitle)) return () => {};
   const titleSlug = cleanTitle
     .toLowerCase()
     .replace(/\s/g, "-")
@@ -254,6 +279,21 @@ export function scrollReaderHeadingAnchor(
   let cancelled = false;
   let attempts = 0;
   let timer = 0;
+
+  const dispatchHeadingEvent = () => {
+    const event = new CustomEvent("aexus:reader-jump-heading", {
+      cancelable: true,
+      detail: {
+        docId: documentId,
+        headingId: cleanHeadingId || undefined,
+        anchor: cleanAnchor || undefined,
+        title: cleanTitle || undefined,
+      },
+    });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
   const locate = () => {
     if (cancelled || !stage.isConnected) return;
     const reader = stage.querySelector<HTMLElement>(
@@ -261,31 +301,49 @@ export function scrollReaderHeadingAnchor(
     );
     const article = reader?.querySelector<HTMLElement>(".ar-reader-article");
     if (article) {
-      const candidates = [
+      if (cleanHeadingId && dispatchHeadingEvent()) return;
+      const exactSelectors = [
+        cleanHeadingId ? `[data-heading-id="${CSS.escape(cleanHeadingId)}"]` : "",
+        cleanHeadingId ? `#${CSS.escape(cleanHeadingId)}` : "",
         cleanAnchor ? `#${CSS.escape("reader-anchor-" + cleanAnchor)}` : "",
         cleanAnchor ? `#${CSS.escape(cleanAnchor)}` : "",
-        titleSlug ? `#${CSS.escape("reader-anchor-" + titleSlug)}` : "",
       ].filter(Boolean);
       let target: HTMLElement | null = null;
-      for (const selector of candidates) {
+      for (const selector of exactSelectors) {
         target = article.querySelector<HTMLElement>(selector);
         if (target) break;
       }
-      if (!target && cleanTitle) {
-        const lowerTitle = cleanTitle.toLowerCase();
-        target = Array.from(article.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6"))
-          .find(h => (h.textContent ?? "").trim().toLowerCase() === lowerTitle) ?? null;
+      // Never fall back to ambiguous titleSlug matching when an explicit headingId was dispatched.
+      if (!target && !cleanHeadingId) {
+        if (titleSlug) {
+          target = article.querySelector<HTMLElement>(`#${CSS.escape("reader-anchor-" + titleSlug)}`);
+        }
+        if (!target && cleanTitle) {
+          const lowerTitle = cleanTitle.toLowerCase();
+          target = Array.from(article.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6"))
+            .find(h => (h.textContent ?? "").trim().toLowerCase() === lowerTitle) ?? null;
+        }
       }
       if (target) {
         target.scrollIntoView({ behavior: "smooth", block: "start" });
         return;
       }
+      if (cleanHeadingId) return;
     }
     if (++attempts < 14) {
       timer = window.setTimeout(locate, 45);
+    } else if (cleanHeadingId) {
+      dispatchHeadingEvent();
     }
   };
-  timer = window.setTimeout(locate, 30);
+  const immediateReader = stage.querySelector<HTMLElement>(
+    `.study-doc .ar-reader[data-reader-role="primary"][data-reader-document-id="${CSS.escape(documentId)}"] .ar-reader-article`,
+  );
+  if (immediateReader && cleanHeadingId) {
+    locate();
+  } else {
+    timer = window.setTimeout(locate, 30);
+  }
   return () => {
     cancelled = true;
     window.clearTimeout(timer);

@@ -124,7 +124,9 @@ export function MindMapReviewPopover({
   onClose,
 }: MindMapReviewPopoverProps) {
   const t = useText();
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const isAnchored = Boolean(anchor);
   const ime = useDialogImeGuard(onClose);
 
   const topicById = useMemo(() => new Map<string, Topic>(entries(sheet).map(r => [r.topic.id, r.topic])), [sheet]);
@@ -190,8 +192,8 @@ export function MindMapReviewPopover({
 
   useLayoutEffect(() => {
     if (!anchor || typeof window === "undefined") { setPos(null); return; }
-    const width = dialogRef.current?.offsetWidth || 320;
-    const height = dialogRef.current?.offsetHeight || 360;
+    const width = popoverRef.current?.offsetWidth || 320;
+    const height = popoverRef.current?.offsetHeight || 360;
     const margin = 12;
     const left = Math.max(margin, Math.min(anchor.left, window.innerWidth - width - margin));
     const belowTop = anchor.bottom + 8;
@@ -201,21 +203,28 @@ export function MindMapReviewPopover({
 
   useLayoutEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const target = dialogRef.current?.querySelector<HTMLElement>('[data-control-id="mindmap.review.confirmAdd"]:not(:disabled)')
-      ?? listFocusableElements(dialogRef.current)[0]
-      ?? dialogRef.current;
+    const nativeDialog = !isAnchored ? dialogRef.current : null;
+    if (nativeDialog && typeof nativeDialog.showModal === "function" && !nativeDialog.open) {
+      nativeDialog.showModal();
+    }
+    const container: HTMLElement | null = isAnchored ? popoverRef.current : dialogRef.current;
+    const target = container?.querySelector<HTMLElement>('[data-control-id="mindmap.review.confirmAdd"]:not(:disabled)')
+      ?? listFocusableElements(container)[0]
+      ?? container;
     target?.focus({ preventScroll: true });
     return () => {
+      if (nativeDialog?.open) nativeDialog.close();
       if (previousFocus?.isConnected && (!document.activeElement || document.activeElement === document.body)) {
         previousFocus.focus({ preventScroll: true });
       }
     };
-  }, []);
+  }, [isAnchored]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      const container: HTMLElement | null = isAnchored ? popoverRef.current : dialogRef.current;
       if (event.key === "Tab") {
-        trapTabFocus(dialogRef.current, event);
+        trapTabFocus(container, event);
         return;
       }
       if (event.key === "Escape") {
@@ -225,13 +234,13 @@ export function MindMapReviewPopover({
         onClose();
         return;
       }
-      if (event.target instanceof Node && dialogRef.current?.contains(event.target)) return;
+      if (event.target instanceof Node && container?.contains(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [busy, ime, onClose]);
+  }, [busy, ime, isAnchored, onClose]);
 
   const commitNewDeck = () => {
     const name = newDeckDraft.trim();
@@ -302,15 +311,157 @@ export function MindMapReviewPopover({
   };
 
   const style = pos ? { left: `${pos.left}px`, top: `${pos.top}px` } : undefined;
+  const content = (
+    <div className="mm-rev-shell">
+      <header className="mm-rev-head">
+        <div className="mm-rev-title">
+          <Layers size={14} strokeWidth={1.8} aria-hidden="true" />
+          <span>{t("复习卡片组", "Review Deck")}</span>
+        </div>
+        <button type="button" className="mm-rev-close" aria-label={t("关闭", "Close")} disabled={busy !== null} onClick={onClose}>
+          <X size={14} />
+        </button>
+      </header>
+
+      <div className="mm-rev-body">
+        <div className="mm-rev-selection-pill">
+          {nodeIds.length > 1
+            ? t(`已选 ${singleNodeIds.length} 个节点`, `${singleNodeIds.length} nodes selected`)
+            : t(`当前节点：${singleTopic?.title || "1"}`, `Selected: ${singleTopic?.title || "1 node"}`)}
+        </div>
+        {nodeIds.length === 1 && hasChildren && (
+          <div className="mm-rev-scope" role="group" aria-label={t("添加范围", "Selection scope")}>
+            <button
+              type="button"
+              className="mm-rev-scope-btn"
+              data-control-id="mindmap.review.scopeSingle"
+              aria-pressed={!includeDescendants}
+              onClick={() => setIncludeDescendants(false)}
+            >
+              {t("仅当前节点 (1)", "Current node (1)")}
+            </button>
+            <button
+              type="button"
+              className="mm-rev-scope-btn"
+              data-control-id="mindmap.review.scopeBranch"
+              aria-pressed={includeDescendants}
+              onClick={() => setIncludeDescendants(true)}
+            >
+              {t(`整个分支 (${branchNodeIds.length})`, `Entire branch (${branchNodeIds.length})`)}
+            </button>
+          </div>
+        )}
+
+        <div className="mm-rev-preview" data-control-id="mindmap.review.preview">
+          {t(
+            `目标「${effectiveDeck}」：将新增 ${newCount} 张 · 同步更新 ${enrolledCount} 张`,
+            `Deck "${effectiveDeck}": ${newCount} new · ${enrolledCount} existing updated`,
+          )}
+        </div>
+
+        <div className="mm-rev-deck-section">
+          <span className="mm-rev-label">{t("选择卡片组", "Target deck")}</span>
+          <div className="mm-rev-deck-list" role="radiogroup" aria-label={t("卡片组列表", "Deck list")} data-control-id="mindmap.review.deckList">
+            {availableDecks.map(deck => {
+              const selected = selectedDeck === deck;
+              return (
+                <button key={deck} type="button" role="radio" aria-checked={selected} className="mm-rev-deck-row" onClick={() => setSelectedDeck(deck)}>
+                  <span className="mm-rev-deck-name">{deck}</span>
+                  <span className="mm-rev-deck-check" aria-hidden="true">{selected && <Check size={12} strokeWidth={2.4} />}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="mm-rev-new-deck">
+            <input
+              type="text"
+              data-control-id="mindmap.review.newDeckInput"
+              placeholder={t("+ 新建卡片组…", "+ New deck…")}
+              aria-label={t("新建卡片组", "New deck")}
+              value={newDeckDraft}
+              onChange={e => setNewDeckDraft(e.currentTarget.value)}
+              onKeyDown={e => {
+                if (e.key === "Enter" && !ime.isImeActive(e)) {
+                  e.preventDefault();
+                  commitNewDeck();
+                }
+              }}
+            />
+            <button type="button" className="mm-rev-new-deck-btn" aria-label={t("添加卡片组", "Add deck")} disabled={!newDeckDraft.trim()} onClick={commitNewDeck}>
+              <Plus size={13} />
+            </button>
+          </div>
+        </div>
+
+        {error && <p className="mm-rev-error" role="alert">{error}</p>}
+      </div>
+
+      <footer className="mm-rev-footer">
+        <div className="mm-rev-actions-primary">
+          <button type="button" className="mm-rev-btn mm-rev-btn-primary" data-control-id="mindmap.review.confirmAdd" disabled={busy !== null || !targetNodeIds.length} onClick={() => void handleAdd(false)}>
+            {busy === "add" ? t("添加中…", "Adding…") : t("添加到复习", "Add to Review")}
+          </button>
+          <button type="button" className="mm-rev-btn mm-rev-btn-secondary" data-control-id="mindmap.review.confirmAndStudy" disabled={busy !== null || !targetNodeIds.length} onClick={() => void handleAdd(true)}>
+            {busy === "study" ? t("准备中…", "Opening…") : t("添加并开始复习", "Add & Study")}
+          </button>
+        </div>
+        {enrolledCount > 0 ? (
+          <>
+            <button type="button" className="mm-rev-btn mm-rev-btn-danger" data-control-id="mindmap.review.remove" disabled={busy !== null} onClick={() => void handleRemove(false)}>
+              <Trash2 size={12} aria-hidden="true" />
+              <span>{busy === "remove" ? t("移出中…", "Removing…") : t(`从「${effectiveDeck}」移出`, `Remove from "${effectiveDeck}"`)}</span>
+            </button>
+            {enrolledOtherDecksCount > 0 && (
+              <button type="button" className="mm-rev-btn mm-rev-btn-danger" data-control-id="mindmap.review.removeAll" disabled={busy !== null} onClick={() => void handleRemove(true)}>
+                <Trash2 size={12} aria-hidden="true" />
+                <span>{busy === "removeAll" ? t("移出中…", "Removing…") : t("从全部卡片组移出", "Remove from all decks")}</span>
+              </button>
+            )}
+          </>
+        ) : enrolledOtherDecksCount > 0 && (
+          <button type="button" className="mm-rev-btn mm-rev-btn-danger" data-control-id="mindmap.review.remove" disabled={busy !== null} onClick={() => void handleRemove(true)}>
+            <Trash2 size={12} aria-hidden="true" />
+            <span>{busy === "removeAll" ? t("移出中…", "Removing…") : t("从全部卡片组移出", "Remove from all decks")}</span>
+          </button>
+        )}
+      </footer>
+    </div>
+  );
+
+  if (!isAnchored) {
+    return createPortal(
+      <dialog
+        ref={dialogRef}
+        className="mm-rev-popover mm-rev-dialog"
+        role="dialog"
+        aria-modal="true"
+        tabIndex={-1}
+        aria-label={t("添加到复习卡片组", "Add to Review Deck")}
+        onCancel={e => {
+          e.preventDefault();
+          if (!busy && !ime.isImeActive()) onClose();
+        }}
+        onMouseDown={e => {
+          if (e.target === e.currentTarget && !busy) onClose();
+        }}
+        onCompositionStartCapture={ime.onCompositionStart}
+        onCompositionEndCapture={ime.onCompositionEnd}
+        onKeyDown={e => e.stopPropagation()}
+      >
+        {content}
+      </dialog>,
+      document.body,
+    );
+  }
 
   return createPortal(
     <div
-      className={`mm-rev-backdrop${pos ? " mm-rev-anchored" : ""}`}
+      className="mm-rev-backdrop mm-rev-anchored"
       onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose(); }}
       onKeyDown={e => e.stopPropagation()}
     >
       <div
-        ref={dialogRef}
+        ref={popoverRef}
         className="mm-rev-popover"
         role="dialog"
         aria-modal="true"
@@ -321,118 +472,7 @@ export function MindMapReviewPopover({
         onCompositionEndCapture={ime.onCompositionEnd}
         onKeyDown={e => e.stopPropagation()}
       >
-        <header className="mm-rev-head">
-          <div className="mm-rev-title">
-            <Layers size={14} strokeWidth={1.8} aria-hidden="true" />
-            <span>{t("复习卡片组", "Review Deck")}</span>
-          </div>
-          <button type="button" className="mm-rev-close" aria-label={t("关闭", "Close")} disabled={busy !== null} onClick={onClose}>
-            <X size={14} />
-          </button>
-        </header>
-
-        <div className="mm-rev-body">
-          <div className="mm-rev-selection-pill">
-            {nodeIds.length > 1
-              ? t(`已选 ${singleNodeIds.length} 个节点`, `${singleNodeIds.length} nodes selected`)
-              : t(`当前节点：${singleTopic?.title || "1"}`, `Selected: ${singleTopic?.title || "1 node"}`)}
-          </div>
-          {nodeIds.length === 1 && hasChildren && (
-            <div className="mm-rev-scope" role="group" aria-label={t("添加范围", "Selection scope")}>
-              <button
-                type="button"
-                className="mm-rev-scope-btn"
-                data-control-id="mindmap.review.scopeSingle"
-                aria-pressed={!includeDescendants}
-                onClick={() => setIncludeDescendants(false)}
-              >
-                {t("仅当前节点 (1)", "Current node (1)")}
-              </button>
-              <button
-                type="button"
-                className="mm-rev-scope-btn"
-                data-control-id="mindmap.review.scopeBranch"
-                aria-pressed={includeDescendants}
-                onClick={() => setIncludeDescendants(true)}
-              >
-                {t(`整个分支 (${branchNodeIds.length})`, `Entire branch (${branchNodeIds.length})`)}
-              </button>
-            </div>
-          )}
-
-          <div className="mm-rev-preview" data-control-id="mindmap.review.preview">
-            {t(
-              `目标「${effectiveDeck}」：将新增 ${newCount} 张 · 同步更新 ${enrolledCount} 张`,
-              `Deck "${effectiveDeck}": ${newCount} new · ${enrolledCount} existing updated`,
-            )}
-          </div>
-
-          <div className="mm-rev-deck-section">
-            <span className="mm-rev-label">{t("选择卡片组", "Target deck")}</span>
-            <div className="mm-rev-deck-list" role="radiogroup" aria-label={t("卡片组列表", "Deck list")} data-control-id="mindmap.review.deckList">
-              {availableDecks.map(deck => {
-                const selected = selectedDeck === deck;
-                return (
-                  <button key={deck} type="button" role="radio" aria-checked={selected} className="mm-rev-deck-row" onClick={() => setSelectedDeck(deck)}>
-                    <span className="mm-rev-deck-name">{deck}</span>
-                    <span className="mm-rev-deck-check" aria-hidden="true">{selected && <Check size={12} strokeWidth={2.4} />}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="mm-rev-new-deck">
-              <input
-                type="text"
-                data-control-id="mindmap.review.newDeckInput"
-                placeholder={t("+ 新建卡片组…", "+ New deck…")}
-                aria-label={t("新建卡片组", "New deck")}
-                value={newDeckDraft}
-                onChange={e => setNewDeckDraft(e.currentTarget.value)}
-                onKeyDown={e => {
-                  if (e.key === "Enter" && !ime.isImeActive(e)) {
-                    e.preventDefault();
-                    commitNewDeck();
-                  }
-                }}
-              />
-              <button type="button" className="mm-rev-new-deck-btn" aria-label={t("添加卡片组", "Add deck")} disabled={!newDeckDraft.trim()} onClick={commitNewDeck}>
-                <Plus size={13} />
-              </button>
-            </div>
-          </div>
-
-          {error && <p className="mm-rev-error" role="alert">{error}</p>}
-        </div>
-
-        <footer className="mm-rev-footer">
-          <div className="mm-rev-actions-primary">
-            <button type="button" className="mm-rev-btn mm-rev-btn-primary" data-control-id="mindmap.review.confirmAdd" disabled={busy !== null || !targetNodeIds.length} onClick={() => void handleAdd(false)}>
-              {busy === "add" ? t("添加中…", "Adding…") : t("添加到复习", "Add to Review")}
-            </button>
-            <button type="button" className="mm-rev-btn mm-rev-btn-secondary" data-control-id="mindmap.review.confirmAndStudy" disabled={busy !== null || !targetNodeIds.length} onClick={() => void handleAdd(true)}>
-              {busy === "study" ? t("准备中…", "Opening…") : t("添加并开始复习", "Add & Study")}
-            </button>
-          </div>
-          {enrolledCount > 0 ? (
-            <>
-              <button type="button" className="mm-rev-btn mm-rev-btn-danger" data-control-id="mindmap.review.remove" disabled={busy !== null} onClick={() => void handleRemove(false)}>
-                <Trash2 size={12} aria-hidden="true" />
-                <span>{busy === "remove" ? t("移出中…", "Removing…") : t(`从「${effectiveDeck}」移出`, `Remove from "${effectiveDeck}"`)}</span>
-              </button>
-              {enrolledOtherDecksCount > 0 && (
-                <button type="button" className="mm-rev-btn mm-rev-btn-danger" data-control-id="mindmap.review.removeAll" disabled={busy !== null} onClick={() => void handleRemove(true)}>
-                  <Trash2 size={12} aria-hidden="true" />
-                  <span>{busy === "removeAll" ? t("移出中…", "Removing…") : t("从全部卡片组移出", "Remove from all decks")}</span>
-                </button>
-              )}
-            </>
-          ) : enrolledOtherDecksCount > 0 && (
-            <button type="button" className="mm-rev-btn mm-rev-btn-danger" data-control-id="mindmap.review.remove" disabled={busy !== null} onClick={() => void handleRemove(true)}>
-              <Trash2 size={12} aria-hidden="true" />
-              <span>{busy === "removeAll" ? t("移出中…", "Removing…") : t("从全部卡片组移出", "Remove from all decks")}</span>
-            </button>
-          )}
-        </footer>
+        {content}
       </div>
     </div>,
     document.body,

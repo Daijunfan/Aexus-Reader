@@ -28,7 +28,7 @@
 .study-research-results mark { background:var(--selection-fill); color:var(--primary-text); font-weight:600; }
 .study-research-results article { border-bottom:.5px solid var(--divider); padding:8px 2px; }
 .study-research-results article p { white-space:pre-wrap; margin:5px 0; }
-.study-research-results article button,.study-research-results > button:not(.research-hit) { background:var(--subtle-surface); color:var(--accent); }
+.study-research-results article button,.study-research-results > button:not(.research-hit) { background:var(--subtle-surface); color:var(--accent-text); }
 .research-engines { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:3px; }
 .research-engines button { min-width:0; font-size:11px; }
 .study-research .research-engines [aria-pressed=true] { background:var(--selection-fill); color:var(--primary-text); font-weight:600; box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--accent) 42%,transparent); }

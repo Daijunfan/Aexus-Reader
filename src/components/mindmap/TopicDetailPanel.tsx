@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookOpenText, CalendarDays, Image as ImageIcon, Link as LinkIcon, Palette, Sigma, StickyNote, X } from "lucide-react";
 import katex from "katex";
 import { useText } from "../../store/i18n";
@@ -232,17 +232,19 @@ export const TopicDetailPanel = forwardRef<TopicDetailHandle, Props>(function To
   if (!props.topic) return <aside className="td-panel" data-map-detail={props.detail} role="dialog" aria-label={t("主题详情","Topic details")}>
     <header><strong>{t("主题详情","Topic details")}</strong><button aria-label={t("关闭","Close")} onClick={props.onClose}><X size={16}/></button></header>
     <p>{t("请先选择一个主题。","Select a topic first.")}</p></aside>;
-  return <DetailEditor ref={innerRef} key={props.topic.id + "/" + props.detail} {...props} topic={props.topic}/>;
+  return <DetailEditor ref={innerRef} key={props.topic.id} {...props} topic={props.topic}/>;
 });
 
 const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(function DetailEditor({detail,sheetId,topic,resources,update,onClose,linkTargets,onFollowTopic}, ref) {
   const t=useText();
   const [tab,setTab]=useState<TopicDetailKind>(detail);
+  useEffect(()=>{setTab(detail);},[detail]);
   const [patch,setPatch]=useState<Partial<Topic>>({});
   const [issue,setIssue]=useState("");
   const [busy,setBusy]=useState(false);
   const [custom,setCustom]=useState("");
   const [preview,setPreview]=useState(true);
+  const panelRef=useRef<HTMLElement>(null);
   const baseline=useRef(new Map<keyof Topic,unknown>());
   const alive=useRef(true), generation=useRef(0);
   const file=useRef<HTMLInputElement>(null);
@@ -256,17 +258,21 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
   const committedRef=useRef(false);
   const stage=(next:Partial<Topic>)=>{
     committedRef.current=false;
-    for (const key of Object.keys(next) as (keyof Topic)[]) if (!baseline.current.has(key)) baseline.current.set(key,topic[key]);
-    setPatch(prior=>({...prior,...next}));setIssue("");
+    for (const key of Object.keys(next) as (keyof Topic)[]) if (!baseline.current.has(key)) baseline.current.set(key,selectedTopic.current[key]);
+    const merged={...patchRef.current,...next};
+    patchRef.current=merged;
+    setPatch(merged);setIssue("");
   };
   const dirty=Object.keys(patch).length>0;
   const isoDay = (raw?: string | null) => {
     const s = raw?.trim().slice(0, 10) ?? "";
     return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : "";
   };
-  const startDay = isoDay(view.task?.start), dueDay = isoDay(view.task?.due);
-  const dateOrder = !!(startDay && dueDay && startDay > dueDay);
-  const dateOrderRef=useRef(dateOrder); dateOrderRef.current=dateOrder;
+  const hasInvalidDateOrder = (candidate: Topic) => {
+    const sDay = isoDay(candidate.task?.start), dDay = isoDay(candidate.task?.due);
+    return !!(sDay && dDay && sDay > dDay);
+  };
+  const dateOrder = hasInvalidDateOrder(view);
   useLayoutEffect(()=>{
     alive.current=true;
     return ()=>{
@@ -275,8 +281,15 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
       flushDraftOnly(true);
     };
   },[]);
+  function blurPanelInput() {
+    if (!alive.current) return;
+    if (document.activeElement instanceof HTMLElement && panelRef.current?.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+  }
   function flushDraftOnly(closing: boolean) {
-    if (busyRef.current || dateOrderRef.current) return false;
+    blurPanelInput();
+    if (busyRef.current || hasInvalidDateOrder({...selectedTopic.current,...patchRef.current})) return false;
     if (!Object.keys(patchRef.current).length) {
       if (closing) committedRef.current = true;
       return true;
@@ -298,12 +311,11 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
   useImperativeHandle(ref, () => ({ flushDraft: () => flushDraftOnly(false) }), []);
   function cancel() {
     committedRef.current = true;
+    baseline.current.clear();
+    patchRef.current = {};
     onClose();
   }
   function commit() {
-    if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".td-panel")) {
-      document.activeElement.blur();
-    }
     if (!flushDraftOnly(true)) return false;
     onClose();return true;
   }
@@ -331,7 +343,7 @@ const DetailEditor = forwardRef<TopicDetailHandle, Props & {topic:Topic}>(functi
   const link=view.link?.trim()??"", internal=link.toLowerCase().startsWith("xmind:#")?link.slice(7):"";
   const target=internal&&linkTargets?.find(item=>item.id.toLowerCase()===internal.toLowerCase());
   const visibleTitle=t(tabs[tab][0],tabs[tab][1]);
-  return <aside className="td-panel" data-map-detail={tab} data-topic-id={topic.id} data-workbook-editing={dirty||busy?"true":undefined}
+  return <aside ref={panelRef} className="td-panel" data-map-detail={tab} data-topic-id={topic.id} data-workbook-editing={dirty||busy?"true":undefined}
     role="dialog" aria-label={visibleTitle}
     onCompositionStartCapture={ime.onCompositionStart}
     onCompositionEndCapture={ime.onCompositionEnd}

@@ -37,7 +37,7 @@
 .tds-sheet button:disabled { cursor: default; }
 .tds-sheet button[aria-pressed=true]:where(:not(.ax-date-day)) {
   background: color-mix(in srgb,var(--accent) 12%,transparent);
-  color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--accent) 70%,transparent);
+  color: var(--accent-text); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--accent) 70%,transparent);
 }
 .tds-sheet button.tds-primary,.tds-sheet button.tds-primary:hover:not(:disabled) {
   background: var(--primary-btn-bg); color: var(--primary-btn-fg); box-shadow: none;
@@ -80,7 +80,7 @@
 .tds-empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px; text-align: center; }
 .tds-empty h3 { color: var(--primary-text); font-size: 15px; }
 .tds-empty p { max-width: 420px; color: var(--secondary-text); }
-.tds-empty-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; color: var(--accent); background: color-mix(in srgb,var(--accent) 12%,transparent); }
+.tds-empty-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; color: var(--accent-text); background: color-mix(in srgb,var(--accent) 12%,transparent); }
 .tds-notes { display: flex; flex: 1; flex-direction: column; gap: 12px; min-height: 250px; }
 .tds-note-columns { display: flex; gap: 12px; min-height: 150px; flex: 1; }
 .tds-note-column { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; gap: 8px; }
@@ -102,7 +102,7 @@
 .tds-selected-markers { display: flex; gap: 6px; align-items: center; height: 48px; padding: 4px 0; box-sizing: border-box; overflow-x: auto; }
 .tds-selected-markers button { flex-shrink: 0; gap: 6px; }
 .tds-progress { display: flex; align-items: center; gap: 12px; }
-.tds-task-marker { color: var(--accent); }
+.tds-task-marker { color: var(--accent-text); }
 .tds-task-marker,.tds-task-marker :is(img,canvas) { width: 18px; height: 18px; flex-shrink: 0; display: block; }
 .tds-progress-track { flex: 1; height: 6px; border-radius: 3px; background: var(--tds-fill); overflow: hidden; }
 .tds-progress-track i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }

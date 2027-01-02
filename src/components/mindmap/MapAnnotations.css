@@ -123,4 +123,4 @@
   .ma-layout aside { flex-direction: row; padding: 5px 8px; border-right: none; border-bottom: 1px solid var(--divider); overflow-x: auto; overflow-y: hidden; }
   .ma-layout aside button { flex-shrink: 0; max-width: 140px; }
 }
-.ma-body .ma-swap { align-self: flex-end; color: var(--accent); }
+.ma-body .ma-swap { align-self: flex-end; color: var(--accent-text); }

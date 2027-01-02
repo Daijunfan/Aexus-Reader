@@ -111,7 +111,7 @@
 .study-excerpt-picker .sep-divider { height: var(--hairline); background: var(--divider); }
 .study-excerpt-picker .sep-empty { display: grid; justify-items: center; gap: 6px; padding-block: 20px; color: var(--secondary-text); font-size: 12px; }
 .study-excerpt-picker .sep-empty svg { color: var(--muted-text); }
-.study-excerpt-picker .sep-error button { flex: none; margin-inline-start: auto; padding: 4px 8px; border-radius: var(--sep-radius); color: var(--accent); }
+.study-excerpt-picker .sep-error button { flex: none; margin-inline-start: auto; padding: 4px 8px; border-radius: var(--sep-radius); color: var(--accent-text); }
 .study-excerpt-picker .sep-results { display: grid; gap: 6px; max-height: 300px; padding-block: 2px; overflow-y: auto; overscroll-behavior: contain; }
 .study-excerpt-picker .sep-row {
   display: flex;
@@ -143,7 +143,7 @@
   box-shadow: var(--sep-border);
 }
 .study-excerpt-picker .sep-action[data-linked="true"] {
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--selection-fill);
   box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--accent) 35%, transparent);
 }

@@ -74,6 +74,7 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
   const platform=useAexusStore(s=>s.platform), documents=useAexusStore(s=>s.documents);
   const docTitles=useMemo(()=>new Map(documents.map(d=>[d.id,d.title])),[documents]);
   const t=useText(), rows=useMemo(()=>entries(sheet),[sheet]);
+  const outlineTaskProgress=useMemo(()=>taskProgress(sheet),[sheet]);
   const [query,setQuery]=useState(""), [editing,setEditing]=useState(""), [initialTitle,setInitialTitle]=useState("");
   const [details,setDetails]=useState<string|null>(null), [notes,setNotes]=useState(""), [labels,setLabels]=useState("");
   const [detailsPos,setDetailsPos]=useState<{left:number;top:number}|null>(null);
@@ -521,8 +522,8 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
         }}>
         {!!depth&&<i className="mm-tree-guides" style={{width:Math.min(depth,16)*20}}/>}
         {(topic.id!==sheet.root.id||topic.collapsed)&&(topic.children.length?<button className="mm-tree-fold" disabled={modelFiltered} aria-label={t("展开或折叠","Expand or collapse")} onClick={()=>fold(topic.id)}><ChevronRight size={13}/></button>:<span className="mm-leaf">•</span>)}
-        {topic.task&&<input type="checkbox" aria-label={t("完成任务","Complete task")} checked={topic.task.progress===100} disabled={!onEdit}
-          onChange={e=>{const progress=e.currentTarget.checked?100:0;onEdit?.(s=>editTask(s,topic.id,{progress}));}}/>}
+        {topic.task&&(()=>{const p=outlineTaskProgress.get(topic.id)??taskProgressPercent(topic.task.progress);return <input type="checkbox" className="mm-tree-task-check" data-task-state={p>=100?"done":p>0?"in-progress":"todo"} title={`${p}%`} aria-label={t("完成任务","Complete task")} checked={p>=100} ref={el=>{if(el)el.indeterminate=p>0&&p<100;}} disabled={!onEdit}
+          onChange={e=>{const progress=e.currentTarget.checked?100:0;onEdit?.(s=>editTask(s,topic.id,{progress}));}}/>;})()}
         {/* Keep the draft and IME range in the input until commit. Typing should not reconcile the tree. */}
         <div className="mm-tree-text">{editing===topic.id?<input defaultValue={initialTitle} autoFocus data-workbook-editing="true" onFocus={e=>{delete e.currentTarget.dataset.pendingBlur;if(typedEntry.current)e.target.setSelectionRange(e.target.value.length,e.target.value.length);else e.target.select();}}
           onCompositionStart={e=>{e.currentTarget.dataset.composing="true";}}
@@ -629,6 +630,7 @@ interface DragRange {id:string;mode:"move"|"start"|"due";x:number;from:number;to
 
 export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopicId}:TaskProps) {
   const t=useText(), rows=useMemo(()=>entries(sheet),[sheet]);
+  const outlineTaskProgress=useMemo(()=>taskProgress(sheet),[sheet]);
   const progress=useMemo(()=>taskProgress(sheet),[sheet]);
   const paths=useMemo(()=>{
     const result=new Map<string,string>();
@@ -640,9 +642,17 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
   const [draft,setDraft]=useState<TaskEditorDraft>(blankTask), baseline=useRef<TaskEditorDraft>(blankTask());
   const progressEdited=useRef(false);
   const [drag,setDrag]=useState<DragRange|null>(null);
+  const [timelineViewport,setTimelineViewport]=useState(0);
   const taskPanel=useRef<HTMLDivElement>(null);
   const scroll=useRef<HTMLDivElement>(null);
   const taskFormRef=useRef<HTMLFormElement>(null);
+  useLayoutEffect(()=>{
+    const el=scroll.current;if(!el)return;
+    const measure=()=>setTimelineViewport(prev=>prev===el.clientWidth?prev:el.clientWidth);
+    measure();
+    const ro=typeof ResizeObserver==="function"?new ResizeObserver(measure):null;
+    ro?.observe(el);return ()=>{ro?.disconnect();};
+  },[]);
   const tasks=rows.map(r=>r.topic).filter(n=>n.task);
   const filtered=tasks.filter(n=>{
     const p=progress.get(n.id)??0;
@@ -653,8 +663,10 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
   const d=new Date(),today=Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/dayMs;
   const dates=tasks.flatMap(n=>[day(n.task?.start),day(n.task?.due)]).filter((n):n is number=>n!==null);
   if(!dates.length||includeToday)dates.push(today);
-  const start=dates.reduce((a,b)=>Math.min(a,b))-7,end=dates.reduce((a,b)=>Math.max(a,b))+14,days=Math.max(28,end-start+1);
-  const width=Math.min(180000,Math.max(560,days*scale)),unit=width/Math.max(days,Math.ceil(560/scale));
+  const start=dates.reduce((a,b)=>Math.min(a,b))-7,end=dates.reduce((a,b)=>Math.max(a,b))+14;
+  const minTrackWidth=Math.max(560,timelineViewport-232);
+  const days=Math.max(28,end-start+1,Math.ceil(minTrackWidth/scale));
+  const width=Math.min(180000,Math.max(minTrackWidth,days*scale)),unit=width/days;
   const stride=Math.max(1,Math.ceil(72/unit));
   const isTaskDirty=()=>Boolean(editId) && (draft.assignee!==baseline.current.assignee||draft.start!==baseline.current.start||draft.due!==baseline.current.due||(progressEdited.current&&draft.progress!==baseline.current.progress));
   const open=(node:Topic,anchor?:DOMRect)=>{
@@ -721,7 +733,7 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
     </header>
     {tasks.length?<div className="mm-timeline" ref={scroll}><div style={{minWidth:width+232}}>
       <div className="mm-taskrow mm-taskrow-head"><strong>{t("主题 / 负责人","Topic / Assignee")}</strong><div className="mm-track" style={{width}}>
-        {Array.from({length:Math.ceil(days/stride)},(_,i)=><small key={i} style={{left:i*stride*unit}}>{iso(start+i*stride).slice(5)}</small>)}
+        {Array.from({length:Math.ceil(days/stride)},(_,i)=>{const x=i*stride*unit+8;return x+36<=width?<small key={i} style={{left:x}}>{iso(start+i*stride).slice(5)}</small>:null;})}
       </div></div>
       <div className="mm-timeline-body">
       {today>=start&&today<=end&&<i className="mm-today" style={{left:232+(today-start)*unit}}/>}
@@ -730,8 +742,8 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
         const span=drag?.id===n.id?range(drag,drag.delta):[from,to];
         const a=span[0],b=span[1];
         return <div key={n.id} className="mm-taskrow"><div className="mm-tasklabel">
-          <input type="checkbox" checked={p>=100} aria-label={t("完成任务","Complete task")} onChange={()=>apply(n.id,{progress:p>=100?0:100})}/>
-          <button onClick={e=>open(n,e.currentTarget.getBoundingClientRect())} title={paths.get(n.id)}>{n.title}<small>{n.task?.assignee} · {p}%</small></button></div>
+          <input type="checkbox" className="mm-tree-task-check" data-task-state={p>=100?"done":p>0?"in-progress":"todo"} title={`${p}%`} checked={p>=100} ref={el=>{if(el)el.indeterminate=p>0&&p<100;}} aria-label={t("完成任务","Complete task")} onChange={()=>apply(n.id,{progress:p>=100?0:100})}/>
+          <button onClick={e=>open(n,e.currentTarget.getBoundingClientRect())} title={paths.get(n.id)}><span className="mm-task-title">{n.title}</span><small>{n.task?.assignee} · {p}%</small></button></div>
           <div className="mm-track" style={{width}}>{a!==null&&b!==null?<button className="mm-interval" style={{left:(a-start)*unit,width:Math.max(18,(b-a+1)*unit)}} title={iso(a)+" — "+iso(b)}
             aria-label={n.title+" "+iso(a)+" — "+iso(b)} onDoubleClick={e=>open(n,e.currentTarget.getBoundingClientRect())} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open(n,e.currentTarget.getBoundingClientRect());}}}
             onPointerDown={e=>{if(!onEdit||e.button!==0||from===null||to===null)return;

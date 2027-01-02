@@ -8,6 +8,7 @@ export interface SourceLocation {
   rects?: CodableRect[];
   mediaRange?: Excerpt["mediaRange"];
   anchor?: string;
+  headingId?: string;
   headingTitle?: string;
 }
 
@@ -49,6 +50,7 @@ export function indexStudySources(excerpts: readonly Excerpt[]) {
       rects?: CodableRect[],
       anchor?: string,
       headingTitle?: string,
+      headingId?: string,
     ) {
       const ref = typeof excerptID === "string" && excerptID ? excerptID : undefined;
       const ex = ref ? byID.get(key(ref)) : undefined;
@@ -59,7 +61,8 @@ export function indexStudySources(excerpts: readonly Excerpt[]) {
       if (typeof doc !== "string" || !doc || !Number.isSafeInteger(page) || page < 0) return;
       const sourceID = ex?.id ?? ref;
       const cleanAnchor = !sourceID && typeof anchor === "string" && anchor.trim() ? anchor.trim() : undefined;
-      const identity = sourceID ? "ex:" + sourceID : "page:" + doc + ":" + page + (cleanAnchor ? ":" + cleanAnchor : "");
+      const cleanHeadingId = !sourceID && typeof headingId === "string" && headingId.trim() ? headingId.trim() : undefined;
+      const identity = sourceID ? "ex:" + sourceID : "page:" + doc + ":" + page + (cleanHeadingId ? ":h:" + cleanHeadingId : cleanAnchor ? ":" + cleanAnchor : "");
       if (seen.has(identity)) return;
       seen.add(identity);
       // A moved excerpt must never inherit a rectangle from its previous page.
@@ -71,30 +74,33 @@ export function indexStudySources(excerpts: readonly Excerpt[]) {
         rects: ex?.rects.length ? ex.rects : fallback,
         mediaRange: ex?.mediaRange,
         ...(cleanAnchor ? { anchor: cleanAnchor } : {}),
+        ...(cleanHeadingId ? { headingId: cleanHeadingId } : {}),
         ...(!sourceID && headingTitle?.trim() ? { headingTitle: headingTitle.trim() } : {}),
       });
     }
 
     const projections = sourcesFor(topic);
+    const topicHeadingId = typeof topic.extras.aexusHeadingID === "string" && topic.extras.aexusHeadingID.trim()
+      ? topic.extras.aexusHeadingID.trim()
+      : undefined;
     const topicAnchor = typeof topic.extras.aexusHeadingAnchor === "string" && topic.extras.aexusHeadingAnchor.trim()
       ? topic.extras.aexusHeadingAnchor.trim()
-      : typeof topic.extras.aexusHeadingID === "string" && topic.extras.aexusHeadingID.trim()
-        ? topic.extras.aexusHeadingID.trim()
-        : undefined;
+      : topicHeadingId;
     for (const { extras } of projections) {
       const rects = sourceRects(extras.rects);
+      const headingId = typeof extras.aexusHeadingID === "string" && extras.aexusHeadingID.trim()
+        ? extras.aexusHeadingID.trim()
+        : topicHeadingId;
       const anchor = typeof extras.aexusHeadingAnchor === "string" && extras.aexusHeadingAnchor.trim()
         ? extras.aexusHeadingAnchor.trim()
-        : typeof extras.aexusHeadingID === "string" && extras.aexusHeadingID.trim()
-          ? extras.aexusHeadingID.trim()
-          : topicAnchor;
+        : headingId ?? topicAnchor;
       add(extras.aexusDocumentID, extras.aexusPageIndex, extras.aexusExcerptID,
-        rects.length ? rects : sourceRects(extras.highlightRect ?? extras.aexusRect), anchor, topic.title);
+        rects.length ? rects : sourceRects(extras.highlightRect ?? extras.aexusRect), anchor, topic.title, headingId);
     }
     const details = topic.extras["aexus.margin.nodeDetails"];
     if (record(details)) {
       if (!projections.length || details.excerptID)
-        add(details.documentID, details.pageIndex, details.excerptID, sourceRects(details.highlightRect), topicAnchor, topic.title);
+        add(details.documentID, details.pageIndex, details.excerptID, sourceRects(details.highlightRect), topicAnchor, topic.title, topicHeadingId);
       if (Array.isArray(details.mergedExcerptIDs))
         for (const ref of details.mergedExcerptIDs) add(undefined, undefined, ref);
     }
