@@ -139,8 +139,53 @@ export interface RichMarkdownProps {
   resolveClozeText?: (token: string, inMath?: boolean) => string;
 }
 
+const BARE_LATEX_LINE_CMD = /\\(?:cdot|frac|sqrt|sum|int|left|right|alpha|beta|gamma|delta|theta|lambda|sigma|omega|times|approx|leq|geq|neq|infty|partial|nabla|vec|hat|bar|mathrm|text)\b/;
+
+function normalizeBareLatexLines(source: string): string {
+  if (!source.includes("\\")) return source;
+  const lines = source.split("\n");
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let changed = false;
+  const mapped = lines.map(line => {
+    const trimmed = line.replace(/^ {0,3}/, "");
+    if (!inFence) {
+      const m = /^(`{3,}|~{3,})/.exec(trimmed);
+      if (m && (m[1][0] === "~" || !trimmed.slice(m[1].length).includes("`"))) {
+        inFence = true;
+        fenceChar = m[1][0];
+        fenceLen = m[1].length;
+        return line;
+      }
+    } else {
+      let count = 0;
+      while (count < trimmed.length && trimmed[count] === fenceChar) count++;
+      if (count >= fenceLen && /^[ \t]*$/.test(trimmed.slice(count))) {
+        inFence = false;
+      }
+      return line;
+    }
+    const clean = line.trim();
+    if (
+      clean &&
+      !clean.includes("$") &&
+      !clean.includes("`") &&
+      !clean.includes("\\(") &&
+      !clean.includes("\\[") &&
+      /^[A-Za-z\\][^=\n]{0,80}=/.test(clean) &&
+      BARE_LATEX_LINE_CMD.test(clean)
+    ) {
+      changed = true;
+      return `$$${clean}$$`;
+    }
+    return line;
+  });
+  return changed ? mapped.join("\n") : source;
+}
+
 export const RichMarkdown = memo(function RichMarkdown({ text, clozePattern, renderCloze, resolveClozeText }: RichMarkdownProps) {
-  const protectedMath = protectMarkdownMath(text);
+  const protectedMath = protectMarkdownMath(normalizeBareLatexLines(text));
   const tokens = marked.lexer(protectedMath.text, { gfm: true, breaks: true });
   const renderPlainWithCloze = (value: string, keyPrefix: string): ReactNode => {
     if (!clozePattern || (!renderCloze && !resolveClozeText)) return value;

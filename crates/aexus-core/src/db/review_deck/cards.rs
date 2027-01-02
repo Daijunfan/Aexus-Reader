@@ -179,28 +179,6 @@ pub(in crate::db) fn save_generated(
         .collect::<Vec<_>>();
     let split = (split || !peers.is_empty()) && groups.len() > 1;
     let assignments = split_assignments(&peers, &base.cloze_markup);
-    if pool
-        .iter()
-        .any(|c| c.is_question_manually_edited == Some(true))
-    {
-        let mut refreshed = Vec::new();
-        for old in &pool {
-            if let Some(mut new) = sources.derive(old)? {
-                if old.is_question_manually_edited != Some(true) && split_ordinal(&old.id).is_some()
-                {
-                    let Some((g, pos, count)) = assignments.get(&old.id) else {
-                        continue;
-                    };
-                    new.front_title = format!("{} ({pos}/{count})", new.front_title);
-                    new.cloze_markup = cloze_text(&new.cloze_markup, ClozeText::Isolate(*g));
-                    new.front_prompt = cloze_text(&new.cloze_markup, ClozeText::Mask);
-                }
-                update_existing(tx, old, &new)?;
-                refreshed.push(new);
-            }
-        }
-        return Ok(refreshed);
-    }
     let id_available = |candidate: &str, reserved: &HashSet<String>| -> Result<bool> {
         if reserved.contains(candidate) {
             return Ok(false);
@@ -215,6 +193,60 @@ pub(in crate::db) fn save_generated(
         )?;
         Ok(!occupied)
     };
+    if pool
+        .iter()
+        .any(|c| c.is_question_manually_edited == Some(true))
+    {
+        let mut refreshed = Vec::new();
+        let mut covered_groups = HashSet::new();
+        let mut reserved_ids: HashSet<String> = pool.iter().map(|c| c.id.clone()).collect();
+        for old in &pool {
+            if let Some(&(g, _, _)) = assignments.get(&old.id) {
+                covered_groups.insert(g);
+            } else if let Some(ord) = split_ordinal(&old.id) {
+                covered_groups.insert(ord);
+            }
+            if let Some(mut new) = sources.derive(old)? {
+                if old.is_question_manually_edited != Some(true) && split_ordinal(&old.id).is_some()
+                {
+                    let Some((g, pos, count)) = assignments.get(&old.id) else {
+                        continue;
+                    };
+                    new.front_title = format!("{} ({pos}/{count})", new.front_title);
+                    new.cloze_markup = cloze_text(&new.cloze_markup, ClozeText::Isolate(*g));
+                    new.front_prompt = cloze_text(&new.cloze_markup, ClozeText::Mask);
+                }
+                update_existing(tx, old, &new)?;
+                refreshed.push(new);
+            }
+        }
+        if split {
+            for (i, g) in groups.iter().enumerate() {
+                if covered_groups.contains(g) {
+                    continue;
+                }
+                let mut card = base.clone();
+                let mut candidate = format!("{key}#c{g}");
+                while !id_available(&candidate, &reserved_ids)? {
+                    let suffix = uuid::Uuid::new_v4().simple().to_string();
+                    candidate = format!("{key}#{}#c{g}", &suffix[..8]);
+                }
+                reserved_ids.insert(candidate.clone());
+                card.id = candidate;
+                card.front_title = format!("{} ({}/{})", base.front_title, i + 1, groups.len());
+                card.cloze_markup = cloze_text(&base.cloze_markup, ClozeText::Isolate(*g));
+                card.front_prompt = cloze_text(&card.cloze_markup, ClozeText::Mask);
+                let raw = serde_json::to_value(&card)?;
+                tx.execute(
+                    "INSERT INTO flashcards(id,study_set_id,deck_name,due_at,state,payload_json) VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![card.id, card.study_set_id, card.deck_name, card.due_at, card.state.raw_value(), raw.to_string()],
+                )?;
+                crate::db::rows::index_card(tx, &card)?;
+                refreshed.push(card);
+            }
+        }
+        return Ok(refreshed);
+    }
     let mut reserved_ids = HashSet::new();
     let mut wanted = Vec::new();
     if split {

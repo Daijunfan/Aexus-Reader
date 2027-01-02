@@ -107,6 +107,15 @@ export const questionModes = {
 
 const titleOrder = new Intl.Collator(undefined,{numeric:true});
 
+function statePriority(state: Flashcard["state"]): number {
+  switch (state) {
+    case 3: return 0; // Relearning
+    case 1: return 1; // Learning
+    case 2: return 2; // Review
+    default: return 3; // New
+  }
+}
+
 export const UNTITLED_DECK_SENTINEL = "\u0000__aexus_untitled_deck__";
 
 export function deckNameFromFilter(deckFilter: string): string {
@@ -171,7 +180,7 @@ export function filterReviewCards(cards:Flashcard[], opt:ReviewOptions, mode:str
         cmp=bDifficulty-aDifficulty || a.dueAt-b.dueAt;break;
       }
       case "random": cmp=hash(a.id)-hash(b.id);break;
-      case "due": cmp=a.dueAt-b.dueAt;break;
+      case "due": cmp=statePriority(a.state)-statePriority(b.state) || a.dueAt-b.dueAt;break;
     }
     return cmp || (a.id<b.id?-1:a.id>b.id?1:0);
   });

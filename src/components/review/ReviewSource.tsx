@@ -55,7 +55,9 @@ function BookSource({ doc, page, zoom, excerpt, card, navigate, t, revision }: {
   const jump = (id: string) => article.current?.querySelector("#"+CSS.escape("reader-anchor-"+id))?.scrollIntoView({block:"nearest"});
   useEffect(() => { if(anchor.current){jump(anchor.current);anchor.current=undefined;} },[page]);
   if (doc.format === "pdf") {
-    const rects = page === reviewSourcePage(card.pageIndex ?? excerpt?.pageIndex, doc.pageCount) ? card.highlightRect ? [card.highlightRect] : excerpt?.rects ?? [] : [];
+    const rects = page === reviewSourcePage(card.pageIndex ?? excerpt?.pageIndex, doc.pageCount)
+      ? (excerpt?.rects.length ? excerpt.rects : card.highlightRect ? [card.highlightRect] : [])
+      : [];
     return <PdfSource key={revision} doc={doc} page={page} zoom={zoom} rects={rects} color={card.colorIndex} t={t} />;
   }
   if (doc.format === "image") return <img className="rv-image" src={convertFileSrc(doc.filePath)} alt={doc.title} style={{ width: zoom * 100 + "%" }} />;
@@ -108,8 +110,9 @@ export function ReviewSource({resources,card,perspective,close,t,revision,back,l
   const direct = candidate?.documentID === doc?.id;
   const anchor = reviewSourcePage(chosen?.pageIndex ?? card.pageIndex ?? (direct ? candidate?.pageIndex : null), doc?.pageCount ?? 0);
   const occurrence = doc?.virtualPDF?.pages[anchor];
-  const excerpt = candidate && (direct ? candidate.pageIndex === anchor :
-    occurrence?.documentID === candidate.documentID && occurrence.pageIndex === candidate.pageIndex &&
+  const candidatePage = candidate ? reviewSourcePage(candidate.pageIndex, doc?.pageCount ?? 0) : -1;
+  const excerpt = candidate && (direct ? candidatePage === anchor :
+    occurrence?.documentID === candidate.documentID && occurrence.pageIndex === candidatePage &&
       occurrence.sourceExcerptIds?.includes(candidate.id)) ? candidate : undefined;
   const [offset, setOffset] = useState(0);
   const [zoom, setZoom] = useState(1);
@@ -162,7 +165,7 @@ export function ReviewSource({resources,card,perspective,close,t,revision,back,l
       {doc.format !== "media" && <><button title={t("缩小","Zoom out")} disabled={zoom <= .7} onClick={() => setZoom(Math.max(.7,zoom - .25))}><Minus size={12}/></button><button onClick={() => setZoom(1)}>{t("适宽","Fit")}</button><button title={t("放大","Zoom in")} disabled={zoom >= 2.5} onClick={() => setZoom(Math.min(2.5,zoom + .25))}><Plus size={12}/></button></>}</nav>}
     <div className="rv-source-scroll"><div className="rv-source-page">{doc ? <BookSource key={doc.id} revision={revision} card={sourceCard(chosen)} doc={doc} page={page} zoom={zoom} excerpt={excerpt} navigate={p=>setOffset(p-anchor)} t={t} /> : !context ? status : <p>{t("此卡片没有可打开的原文文档","No source document is linked to this card")}</p>}</div></div>
     </div>}
-    {perspective==="document" && canOpenSource && <footer>
+    {book && canOpenSource && <footer>
       <span>{t("卡片来自","Card source")}{doc ? " p." + (anchor+1) : ""}</span>
       <button type="button" disabled={opening} aria-busy={opening} onClick={()=>openBook()}>
         {t("查看原书","Open source")}<ExternalLink size={10.5} strokeWidth={1.38}/>

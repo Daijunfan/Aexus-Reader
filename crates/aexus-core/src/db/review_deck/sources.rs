@@ -14,6 +14,7 @@ pub(in crate::db) struct NodeSource {
     pub(in crate::db) tags: Vec<String>,
     pub(in crate::db) color: i32,
     pub(in crate::db) child_titles: Vec<String>,
+    pub(in crate::db) is_root: bool,
 }
 
 impl From<MindMapNode> for NodeSource {
@@ -31,6 +32,7 @@ impl From<MindMapNode> for NodeSource {
             tags: n.tags,
             color: n.color_index,
             child_titles: Vec::new(),
+            is_root: false,
         }
     }
 }
@@ -67,6 +69,20 @@ impl Sources {
                         .extras
                         .get("aexus.margin.nodeDetails")
                         .and_then(|v| serde_json::from_value::<MindMapNode>(v.clone()).ok());
+                    let original_notes = details
+                        .as_ref()
+                        .map(|d| {
+                            crate::db::node_notes(
+                                &d.body_text,
+                                d.comments.iter().map(|c| {
+                                    (
+                                        c.content.as_str(),
+                                        c.kind == crate::models::CommentBlockKind::Latex,
+                                    )
+                                }),
+                            )
+                        })
+                        .unwrap_or_default();
                     let mut node = details.map(NodeSource::from).unwrap_or_else(|| NodeSource {
                         title: String::new(),
                         body: String::new(),
@@ -80,11 +96,9 @@ impl Sources {
                         tags: vec![],
                         color: 2,
                         child_titles: vec![],
+                        is_root: false,
                     });
-                    let original_notes = merged_lines(
-                        std::iter::once(node.body.as_str())
-                            .chain(node.comments.iter().map(String::as_str)),
-                    );
+                    node.is_root = t.id == sheet.root.id;
                     if t.notes.trim() != original_notes.trim() {
                         node.body = t.notes.clone();
                         node.comments.clear();
@@ -184,7 +198,11 @@ impl Sources {
                         .collect(),
                 );
                 let id = n.id.clone();
+                let is_root = n.parent_id.is_none()
+                    && n.child_mind_map_owner_id.is_none()
+                    && by_parent.get(&id).is_some_and(|kids| !kids.is_empty());
                 let mut src: NodeSource = n.into();
+                src.is_root = is_root;
                 if let Some(kids) = by_parent.remove(&id) {
                     src.child_titles = kids;
                 }
@@ -232,8 +250,8 @@ impl Sources {
             let body = node.body.trim();
             let prefer = !markup.is_empty()
                 && (body == plain
-                    || (markup.contains("{{")
-                        && !body.contains("{{")
+                    || (has_cloze_markup(&markup)
+                        && !has_cloze_markup(body)
                         && (node.merged.is_empty() || plain.contains(body))));
             if !prefer {
                 parts.push(node.body.clone());

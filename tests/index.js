@@ -35,3 +35,4 @@ import './reader_hyperlinks.test.mjs';
 import './reader_fullscreen_autohide.test.mjs';
 import './ai_agent_policy_and_ui.test.mjs';
 import './track_a_v26_fixes.test.mjs';
+import './cloze_text.test.mjs';

@@ -172,6 +172,7 @@ impl AexusDatabase {
             let mut card = read_card(conn, id)?.context("复习卡已不存在")?;
             card.due_at = due_date as f64;
             write_card(conn, &card)?;
+            conn.execute("DELETE FROM review_undo WHERE card_id=?1", [id])?;
             Ok(card)
         })
     }

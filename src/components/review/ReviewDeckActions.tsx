@@ -36,7 +36,7 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
   const [mode,setMode]=useState<Flashcard["questionMode"]>(action==="generate"?"titleToContent":"cloze");
   const [branch,setBranch]=useState(""),[marked,setMarked]=useState(false),[split,setSplit]=useState(false);
   const [title,setTitle]=useState(""),[prompt,setPrompt]=useState(""),[back,setBack]=useState("");
-  const [markup,setMarkup]=useState(""),[color,setColor]=useState(7);
+  const [markup,setMarkup]=useState(""),[tags,setTags]=useState(""),[color,setColor]=useState(7);
   const workbook=useResource(useMemo(()=>action==="generate"&&scope?()=>api.getStudyWorkbook(scope):null,[scope,action]));
   const branches=useMemo(()=>workbook?.data?.workbook.sheets.flatMap(sheet=>
     entries(sheet).map(row=>row.topic).filter(topic=>topic.title.trim()))??[],[workbook]);
@@ -46,9 +46,23 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
     setDeck(action==="rename"?"":(id===initial&&isUntitledTarget)?"":sets.find(s=>s.id===id)?.title??"");
   }
   const isGenerate=action==="generate",isNew=action==="newCard";
-  const isDirty = isNew ? Boolean(title.trim() || prompt.trim() || back.trim() || markup.trim())
+  const isDirty = isNew ? Boolean(title.trim() || prompt.trim() || back.trim() || markup.trim() || tags.trim())
     : action==="rename" ? Boolean(deck.trim() && deck.trim() !== selectedDeck)
     : false;
+  function changeMode(nextMode: Flashcard["questionMode"]) {
+    if (nextMode === mode) return;
+    if (isNew) {
+      if (nextMode === "cloze" && !markup.trim()) {
+        const seed = prompt.trim() || back.trim() || title.trim();
+        if (seed) setMarkup(seed);
+      } else if (mode === "cloze" && nextMode !== "cloze") {
+        const parts = splitClozes(markup);
+        const plain = parts.map(p => p.text).join("").trim();
+        if (!prompt.trim() && plain) setPrompt(plain);
+      }
+    }
+    setMode(nextMode);
+  }
   useEffect(() => {
     onDirtyChange?.(isDirty);
     return () => { onDirtyChange?.(false); };
@@ -74,6 +88,10 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
       const front=cloze?parts.map(p=>p.group===undefined?p.text:"["+(p.hint||"…")+"]").join(""):prompt.trim()||plain||resolvedTitle;
       const card=await invoke<Flashcard>("create_manual_review_card",{studySetId:scope||null,deckName:chosen,questionMode:mode,
         frontTitle:resolvedTitle,frontPrompt:front,backContent:back.trim()?back:plain,clozeMarkup:cloze?markup:"",colorIndex:color});
+      const parsedTags=tags.split(/[\s,#，]+/u).filter(Boolean);
+      if(parsedTags.length) {
+        await api.patchFlashcardText(card.id,{tags:card.tags},{tags:parsedTags});
+      }
       if(!scope) await useAexusStore.getState().refreshLibrary().catch(e=>useAexusStore.getState().showToast(String(e)));
       return {studyID:card.studySetID,deck:card.deckName,count:1,cardID:card.id};
     });
@@ -95,7 +113,7 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
             onChange={val => { setOldDeck(val); setDeck(""); }}/></div>
           : <p>{scope !== initial && !queriedCards ? t("正在读取卡片组…","Loading decks…") : t("此学习集暂无可重命名的复习卡片组。","This study set has no review decks to rename.")}</p>)}
       </div>}
-      <label>{isGenerate && t("目标复习卡片组名称","Destination deck")}
+      <label><span>{action==="rename"?t("新卡片组名称","New deck name"):isGenerate?t("目标复习卡片组名称","Destination deck"):t("卡片组","Deck")}</span>
         <input aria-label={action==="rename"?t("新名称","New name"):t("目标复习卡片组名称","Destination deck")}
           placeholder={action==="rename"?t("请输入新的复习卡片组名称","Enter the new deck name"):allowUntitledGenerate?t("留空则添加到未命名卡片组","Leave blank for Untitled deck"):t("所属复习卡片组名称","Deck name")}
           value={deck} autoComplete="off" onChange={e=>setDeck(e.target.value)}/></label>
@@ -103,24 +121,26 @@ export function ReviewDeckActions({action,initial,initialDeck,cards,pending,t,ru
         <AxSelect aria-label={t("限定脑图分支（可选）","Limit to branch (optional)")} value={branch}
           options={[{ value: "", label: t("整套学习集全部节点与摘录","All study nodes and excerpts") }, ...branches.map(n => ({ value: n.id, label: n.title }))]}
           onChange={setBranch}/></div>
-        <div className="rv-field-group"><span>{t("普通卡片制卡模板","Card template")}</span>
+        <div className="rv-field-group rv-field-mode"><span>{t("普通卡片制卡模板","Card template")}</span>
           <AxSegmented aria-label={t("普通卡片制卡模板","Card template")} value={mode}
             options={(Object.keys(modeNames) as Flashcard["questionMode"][]).map(m => ({ value: m, label: t(modeNames[m][0], modeNames[m][1]) }))}
-            onChange={setMode}/>
+            onChange={changeMode}/>
           {mode === "cloze" && <p className="rv-cloze-hint">{t(
             "仅导入含挖空语法或重点标记的卡片，普通摘录请选择“正反面”",
             "Cloze template only imports cards with cloze syntax or highlight marks; use Front/Back for regular excerpts",
           )}</p>}</div>
         <div className="rv-checks"><label><input type="checkbox" checked={marked} onChange={e=>setMarked(e.target.checked)}/>{t("只导入含挖空或重点标记的卡片","Only clozes or marked sources")}</label>
           <label><input type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/>{t("多组挖空自动拆分为独立子卡片","Split cloze groups into separate cards")}</label></div></>}
-      {isNew && <><div className="rv-modes" role="group" aria-label={t("制卡模板","Question type")}>
-        {([["cloze",t("挖空填空","Cloze")],["frontBack",t("正反闪卡","Front/back")],["titleToContent",t("标题问答","Title Q&A")]] as const).map(([m,label])=>
-          <button type="button" key={m} aria-pressed={m===mode} onClick={()=>setMode(m)}>{label}</button>)}</div>
-        <input aria-label={t("卡片正面标题","Front title")} placeholder={t("卡片正面（问题或概念标题）","Front title (question or concept)")} value={title} onChange={e=>setTitle(e.target.value)}/>
+      {isNew && <><div className="rv-field-group rv-field-mode"><span>{t("题型","Type")}</span>
+        <AxSegmented aria-label={t("制卡模板","Question type")} value={mode}
+          options={(Object.keys(modeNames) as Flashcard["questionMode"][]).map(m => ({ value: m, label: t(modeNames[m][0], modeNames[m][1]) }))}
+          onChange={changeMode}/></div>
+        <label><span>{t("正面标题","Front title")}</span><input aria-label={t("卡片正面标题","Front title")} placeholder={t("卡片正面（问题或概念标题）","Front title (question or concept)")} value={title} onChange={e=>setTitle(e.target.value)}/></label>
         {mode==="cloze" ? <><ClozeKeyword source={markup||back} apply={setMarkup} t={t}/>
-          <textarea className="rv-cloze-text" aria-label={t("挖空正文","Cloze text")} placeholder={t("挖空语法：{{c1::答案::提示}}","Cloze syntax: {{c1::answer::hint}}")} value={markup} onChange={e=>setMarkup(e.target.value)}/></> :
-          <textarea className="rv-front-text" aria-label={t("正面问题","Front question")} placeholder={t("正面提问正文（可选，留空使用标题）","Question (optional if the title is filled)")} value={prompt} onChange={e=>setPrompt(e.target.value)}/>}
-        <textarea className="rv-back-text" aria-label={t("背面答案","Back answer")} placeholder={t("输入背面完整答案、公式推导或批注…","Enter the full answer, derivation or notes…")} value={back} onChange={e=>setBack(e.target.value)}/>
+          <label><span>{t("问题 / 挖空","Question / cloze")}</span><textarea className="rv-cloze-text" aria-label={t("挖空正文","Cloze text")} placeholder={t("挖空语法：{{c1::答案}} 或 {{c1::答案::提示}}","Cloze syntax: {{c1::answer}} or {{c1::answer::hint}}")} value={markup} onChange={e=>setMarkup(e.target.value)}/></label></> :
+          <label><span>{t("正面提问","Front question")}</span><textarea className="rv-front-text" aria-label={t("正面问题","Front question")} placeholder={t("正面提问正文（可选，留空使用标题）","Question (optional if the title is filled)")} value={prompt} onChange={e=>setPrompt(e.target.value)}/></label>}
+        <label><span>{t("背面答案","Answer")}</span><textarea className="rv-back-text" aria-label={t("背面答案","Back answer")} placeholder={t("输入背面完整答案、公式推导或批注…","Enter the full answer, derivation or notes…")} value={back} onChange={e=>setBack(e.target.value)}/></label>
+        <label><span>{t("标签","Tags")}</span><input aria-label={t("标签（以空格分隔）","Tags (space-separated)")} placeholder={t("#标签（以空格分隔）","#Tags (space-separated)")} value={tags} onChange={e=>setTags(e.target.value)}/></label>
         <CardColors value={color} change={setColor} t={t}/></>}
       {sourceError && <p role="alert">{sourceError}</p>}
     </fieldset></div>

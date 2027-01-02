@@ -32,9 +32,9 @@ function dueLabel(seconds:number,t:Translate) {
   return t(label+zh+"后","in "+label+en);
 }
 
-export function ReviewWorkbench({opt,patch,onSelectDeck,cards,all,card,studyId,scopedStats,activeFilterCount=0,onClearFilters,select,back,t,image,revision,logs,logsLoading,todayLogsReady,logsError,onRetryLogs,deckControls,onEdit,onReviewNow,onBatchStar,onBatchDelete,onSetDueToday,onOpenSource,onLocateMap}:{
+export function ReviewWorkbench({opt,patch,onSelectDeck,cards,all,card,studyId,scopedStats,asOf,activeFilterCount=0,onClearFilters,select,back,t,image,revision,logs,logsLoading,todayLogsReady,logsError,onRetryLogs,deckControls,onEdit,onReviewNow,onBatchStar,onBatchDelete,onSetDueToday,onOpenSource,onLocateMap}:{
   opt:ReviewOptions;patch:(values:Partial<ReviewOptions>)=>void; onSelectDeck?:(deckFilter:string, tab?:ReviewTab)=>void; cards:Flashcard[];all:Flashcard[];card?:Flashcard;
-  studyId:string|null;scopedStats:boolean;activeFilterCount?:number;onClearFilters?:()=>void;select:(id:string)=>void;back:boolean;image?:string|null;t:Translate;revision:number;logs:ReviewLog[];logsLoading?:boolean;todayLogsReady?:boolean;logsError?:string;onRetryLogs?:()=>void;deckControls:DeckHomeControls;
+  studyId:string|null;scopedStats:boolean;asOf?:number;activeFilterCount?:number;onClearFilters?:()=>void;select:(id:string)=>void;back:boolean;image?:string|null;t:Translate;revision:number;logs:ReviewLog[];logsLoading?:boolean;todayLogsReady?:boolean;logsError?:string;onRetryLogs?:()=>void;deckControls:DeckHomeControls;
   onEdit:(card:Flashcard)=>void;
   onReviewNow?:(card:Flashcard)=>void;
   onBatchStar?:(ids:string[], starred:boolean)=>Promise<void>;
@@ -48,7 +48,7 @@ export function ReviewWorkbench({opt,patch,onSelectDeck,cards,all,card,studyId,s
       <span>{t(`当前统计仅含符合筛选的 ${cards.length} 张卡片`, `Showing analytics for ${cards.length} filtered cards`)}</span>
       <button type="button" onClick={onClearFilters}>{t("清除筛选", "Clear filters")}</button>
     </div>}
-    <Stats key={revision} studyId={studyId} scopedCards={scopedStats ? cards : undefined} scopedLogs={logs} logsLoading={logsLoading} logsError={logsError} onRetryLogs={onRetryLogs} scopeLabel={opt.deckName ? deckDisplayLabel(opt.deckName, t) : undefined} t={t} onSelectDeck={name=>onSelectDeck?onSelectDeck(deckFilterFromName(name),"dueStage"):patch({deckName:deckFilterFromName(name),tab:"dueStage"})}/>
+    <Stats key={revision} studyId={studyId} scopedCards={scopedStats ? cards : undefined} scopedLogs={logs} logsLoading={logsLoading} logsError={logsError} onRetryLogs={onRetryLogs} scopeLabel={opt.deckName ? deckDisplayLabel(opt.deckName, t) : undefined} asOf={asOf} t={t} onSelectDeck={name=>onSelectDeck?onSelectDeck(deckFilterFromName(name),"dueStage"):patch({deckName:deckFilterFromName(name),tab:"dueStage"})}/>
   </section>;
   if(opt.tab==="deckHome")return <ReviewDeckHome cards={all} logs={logs} todayLogsReady={todayLogsReady} logsError={logsError} onRetryLogs={onRetryLogs} studyId={studyId} t={t} {...deckControls}/>;
   const selected = new Set(opt.selectedCardIDs);
@@ -78,7 +78,7 @@ export function ReviewWorkbench({opt,patch,onSelectDeck,cards,all,card,studyId,s
   const states = reviewStateNames(t);
   const types = {cloze:t("挖空填空","Cloze"),frontBack:t("正反闪卡","Front/back"),
     titleToContent:t("标题问答","Title Q&A"),excerptToComment:t("摘录批注","Comment")};
-  const now = Date.now();
+  const now = asOf ?? Date.now();
   const choose = (c:Flashcard) => {
     select(c.id);
     if (opt.multiSelect) patch({selectedCardIDs:selected.has(c.id) ? visibleSelected.filter(id=>id!==c.id) : [...visibleSelected,c.id]});
@@ -162,7 +162,7 @@ export function ReviewWorkbench({opt,patch,onSelectDeck,cards,all,card,studyId,s
       </div>
       <div className="rv-browser-detail-actions">
         {onReviewNow&&<button onClick={()=>onReviewNow(card)}><Play size={11}/>{t("进入复习","Review")}</button>}
-        {(card.documentID||card.sourceExcerptID) && onOpenSource && <button onClick={()=>onOpenSource(card)}><ReaderGlyph kind="jumpSource" size={12}/>{t("回源","Source")}</button>}
+        {(card.documentID||card.sourceExcerptID||card.sourceNodeID) && onOpenSource && <button onClick={()=>onOpenSource(card)}><ReaderGlyph kind="jumpSource" size={12}/>{t("回源","Source")}</button>}
         {card.sourceNodeID && onLocateMap && <button onClick={()=>onLocateMap(card)}><ReaderGlyph kind="focus" size={12}/>{t("脑图","Map")}</button>}
       </div>
     </article>}

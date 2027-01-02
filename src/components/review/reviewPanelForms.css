@@ -31,7 +31,7 @@
 .rv-workspace .rv-expand-stats svg { color: var(--accent); }
 .rv-form-fields .rv-form-row, .rv-form-footer, .rv-swatch-title { display: flex; align-items: center; gap: 6px; }
 .rv-panel .rv-form-fields { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; gap: 0; font-size: 12px; }
-.rv-panel .rv-form-fields > .rv-form-scroll { flex: 1 1 auto; min-height: 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain; margin-inline: -3px; padding: 2px 3px 10px; }
+.rv-panel .rv-form-fields > .rv-form-scroll { flex: 1 1 auto; min-height: 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin-inline: -3px; padding: 2px 3px 14px; }
 .rv-panel .rv-form-fields fieldset { display: grid; gap: 9px; min-width: 0; font-size: 12px; }
 .rv-panel .rv-form-fields :is(input:not([type=checkbox]),textarea) { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--card-border); background-clip: padding-box; border-radius: 6px; color: var(--primary-text); background: var(--subtle-surface); font: inherit; }
 .rv-panel .rv-form-fields input:not([type=checkbox]) { height: 28px; padding: 0 9px; }
@@ -72,12 +72,12 @@
 .rv-swatch-title i, .rv-color-choices i { display: inline-block; box-sizing: border-box; border-radius: 50%; background: var(--swatch-light); border: .5px solid color-mix(in srgb,var(--swatch-border) 18%,transparent); }
 :is([data-theme=darkBlack],[data-theme=softGray]) :is(.rv-swatch-title,.rv-color-choices) i { background: var(--swatch-dark); border-color: color-mix(in srgb,var(--swatch-border) 25%,transparent); }
 .rv-swatch-title i { width: 9px; height: 9px; }
-.rv-form-fields .rv-color-choices { display: grid; grid-template-columns: repeat(8,minmax(0,1fr)); gap: 8px 5px; padding: 8px; margin-top: 5px; background: var(--subtle-surface); border: 1px solid var(--card-border); background-clip: padding-box; border-radius: 6px; }
-.rv-workspace .rv-form-fields .rv-color-choices button { position: relative; display: grid; place-items: center; width: 100%; min-width: 0; height: 28px; border: 0; border-radius: 6px; padding: 0; background: transparent; }
-.rv-color-choices button i { width: 20px; height: 20px; }
+.rv-form-fields .rv-color-choices { display: grid; grid-template-columns: repeat(8,minmax(0,1fr)); gap: 5px 4px; padding: 6px; margin-top: 4px; background: var(--subtle-surface); border: 1px solid var(--card-border); background-clip: padding-box; border-radius: 6px; }
+.rv-workspace .rv-form-fields .rv-color-choices button { position: relative; display: grid; place-items: center; width: 100%; min-width: 0; height: 24px; border: 0; border-radius: 6px; padding: 0; background: transparent; }
+.rv-color-choices button i { width: 18px; height: 18px; }
 .rv-workspace .rv-form-fields .rv-color-choices button[aria-pressed=true] { outline: 0; }
 .rv-color-choices button[aria-pressed=true] i { border: 2px solid var(--accent); }
-.rv-color-choices button:is([aria-pressed=true],:hover)::after { content: ""; position: absolute; width: 26px; height: 26px; border: 1.25px solid var(--card-border); border-radius: 50%; }
+.rv-color-choices button:is([aria-pressed=true],:hover)::after { content: ""; position: absolute; width: 23px; height: 23px; border: 1.25px solid var(--card-border); border-radius: 50%; }
 .rv-color-choices button[aria-pressed=true]::after { border: 1.75px solid var(--accent); }
 .rv-workspace .rv-form-fields .rv-color-choices button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .rv-form-fields .rv-scope-row {
@@ -87,6 +87,9 @@
 }
 .rv-form-fields .rv-field-group { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .rv-form-fields .rv-field-group > span { color: var(--muted-text); font-size: 11px; }
+.rv-panel .rv-field-mode .ax-segmented { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+.rv-panel .rv-field-mode .ax-segmented-btn { min-width: 0; overflow: hidden; text-overflow: ellipsis; justify-content: center; }
+.rv-panel[data-review-surface=edit] .rv-form-fields fieldset { gap: 7px; }
 .rv-panel[data-review-surface=generate] > header { padding-bottom: 12px; border-bottom: 1px solid var(--divider); }
 .rv-panel[data-review-surface=generate] .rv-form-fields fieldset { gap: 11px; }
 .rv-form-fields label { color: var(--muted-text); font-size: 11px; }
@@ -94,12 +97,12 @@
 .rv-form-fields .rv-checks label { color: var(--primary-text); cursor: pointer; }
 .rv-form-fields .rv-checks input { accent-color: var(--accent); }
 .rv-panel[data-review-surface=rename] .rv-form-fields fieldset { gap: 12px; }
-.rv-form-fields .rv-deck-mode { flex-direction: column; align-items: stretch; gap: 8px; }
-.rv-form-fields .rv-cloze-text { height: 64px; }
-.rv-form-fields .rv-back-text { height: 68px; }
-.rv-form-fields .rv-front-text { height: 52px; }
-.rv-panel[data-review-surface=edit] .rv-cloze-text { height: 62px; }
-.rv-panel[data-review-surface=edit] .rv-back-text { height: 70px; }
+.rv-form-fields .rv-deck-mode { flex-direction: column; align-items: stretch; gap: 7px; }
+.rv-form-fields .rv-cloze-text { height: 58px; }
+.rv-form-fields .rv-back-text { height: 62px; }
+.rv-form-fields .rv-front-text { height: 50px; }
+.rv-panel[data-review-surface=edit] .rv-cloze-text { height: 56px; }
+.rv-panel[data-review-surface=edit] .rv-back-text { height: 60px; }
 .rv-quick-stats .rv-streak-strip { justify-items: start; grid-template-columns: 1fr; }
 .rv-workspace .rv-quick-stats header strong { font-size: 13px; }
 .rv-memory-curve { display: flex; align-items: center; gap: 10px; margin: 10px 0; font-size: 12px; }

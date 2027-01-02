@@ -136,3 +136,15 @@ fn empty_and_yesterday_streaks_are_finite_and_keep_complete_calendars() {
     assert_eq!(s.streak_days, 1);
     assert_eq!(s.reviewed_today, 0);
 }
+
+#[test]
+fn longest_streak_counts_historical_runs_beyond_365_days() {
+    let today = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+    let mut logs = vec![log(today, ReviewRating::Good)];
+    for offset in 410..416 {
+        logs.push(log(today - Duration::days(offset), ReviewRating::Good));
+    }
+    let s = compute_review_stats(&[], &logs, noon(today));
+    assert_eq!(s.streak_days, 1);
+    assert_eq!(s.longest_streak_days, 6);
+}

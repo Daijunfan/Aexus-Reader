@@ -17,16 +17,34 @@ export function ClozeKeyword({source,apply,t}: {source:string;apply:(value:strin
   function wrap() {
     const needle=word.trim(),parts=splitClozes(source);
     if(!needle||/[{}\r\n]/.test(needle)){setError(t("请输入不含花括号或换行的关键词","Enter a term without braces or line breaks"));return;}
+    if(needle.includes("::")){setError(t("关键词不能包含 ::，如需提示请直接在下方使用 {{c1::答案::提示}}","Term cannot contain '::'. Write {{c1::answer::hint}} directly below for hints."));return;}
     const group=parts.reduce((max,part)=>Math.max(max,part.group??0),0)+1;
     if(group>999){setError(t("挖空组已满","All cloze groups are in use"));return;}
     const marker="{{c"+group+"::"+needle+"}}";
-    const chunks=source.split(/(\{\{[^{}]*\}\}|==[^=\r\n]+==|<span\b[^>]*>[\s\S]*?<\/span\s*>)/gi);
-    const i=chunks.findIndex((part,index)=>index%2===0&&part.includes(needle));
-    if(i>=0) { chunks[i]=chunks[i].replace(needle,()=>marker); apply(chunks.join("")); }
-    else if(!source.includes(needle)) apply(source ? source+" "+marker : marker);
+    let replaced=false;
+    const rebuilt=parts.map(part=>{
+      if(part.group!==undefined) {
+        return "{{c"+part.group+"::"+part.text+(part.hint?"::"+part.hint:"")+"}}";
+      }
+      if(!replaced && part.text.includes(needle)) {
+        replaced=true;
+        return part.text.replace(needle,()=>marker);
+      }
+      return part.text;
+    }).join("");
+    if(replaced) {
+      apply(rebuilt);
+      setWord("");setError("");
+      return;
+    }
+    if(source.includes(needle)) {
+      setError(t(`「${needle}」已在挖空标记中`, `"${needle}" is already inside a cloze`));
+      return;
+    }
+    apply(source ? source+" "+marker : marker);
     setWord("");setError("");
   }
-  return <><div className="rv-form-row"><input aria-label={t("挖空关键词","Cloze keyword")} placeholder={t("输入要设为挖空的词语","Enter a term to turn into a cloze")}
+  return <><div className="rv-form-row"><input aria-label={t("挖空关键词","Cloze keyword")} placeholder={t("输入要设为挖空的词语（不含 ::）","Enter a term to turn into a cloze")}
     value={word} onChange={event=>{setWord(event.target.value);setError("");}}
     onKeyDown={event=>{
       if(event.key==="Enter"&&!event.nativeEvent.isComposing&&event.keyCode!==229){
@@ -113,6 +131,24 @@ export function Editor({ card, onSave, onCancel, onDelete, onDirtyChange, t }: {
     } catch (error) { setFailure(String(error)); }
     finally { setPending(false); }
   }
+  function changeMode(nextMode: Flashcard["questionMode"]) {
+    if (nextMode === mode) return;
+    if (nextMode === "cloze") {
+      if (!markup.trim()) {
+        const seed = prompt.trim() || back.trim() || title.trim();
+        if (seed) setMarkup(seed);
+      }
+    } else if (mode === "cloze") {
+      const parts = splitClozes(markup);
+      const masked = parts.map(p => p.group === undefined ? p.text : "[" + (p.hint || "…") + "]").join("").trim();
+      const plain = parts.map(p => p.text).join("").trim();
+      const currentPrompt = prompt.trim();
+      if (!currentPrompt || currentPrompt === masked || currentPrompt.includes("[…]") || currentPrompt.includes("[...]")) {
+        setPrompt(nextMode === "titleToContent" ? (title.trim() || plain) : (plain || title.trim()));
+      }
+    }
+    setMode(nextMode);
+  }
   const modeName = (m:Flashcard["questionMode"]) => t(modeNames[m][0],modeNames[m][1]);
   return <form ref={form} className="rv-form-fields" data-card-id={card.id} onSubmit={submit}><div className="rv-form-scroll"><fieldset disabled={pending}>
     {(card.sourceExcerptID || card.sourceNodeID) && <p className="rv-source-sync-hint" role="note">{t(
@@ -124,12 +160,12 @@ export function Editor({ card, onSave, onCancel, onDelete, onDirtyChange, t }: {
       <div className="rv-field-group rv-field-mode"><span>{t("题型","Type")}</span>
         <AxSegmented aria-label={t("制卡模板","Question type")} value={mode}
           options={(Object.keys(modeNames) as Flashcard["questionMode"][]).map(m => ({ value: m, label: modeName(m) }))}
-          onChange={setMode}/></div>
+          onChange={changeMode}/></div>
     </div>
     <label><span>{t("正面标题","Front title")}</span><input aria-label={t("标题","Title")} placeholder={t("正面标题（问题）","Front title (question)")} value={title} onChange={e=>setTitle(e.target.value)}/></label>
     {cloze ? <><ClozeKeyword source={markup || back} apply={setMarkup} t={t}/>
-      <label><span>{t("问题 / 挖空","Question / cloze")}</span><textarea className="rv-cloze-text" aria-label={t("问题 / 挖空","Question / cloze")} value={markup} onChange={e=>setMarkup(e.target.value)}/></label></> :
-      <label><span>{t("正面提问","Front question")}</span><input aria-label={t("正面提问正文","Front question")} value={prompt} onChange={e=>setPrompt(e.target.value)}/></label>}
+      <label><span>{t("问题 / 挖空","Question / cloze")}</span><textarea className="rv-cloze-text" aria-label={t("问题 / 挖空","Question / cloze")} placeholder={t("挖空语法：{{c1::答案}} 或 {{c1::答案::提示}}","Cloze syntax: {{c1::answer}} or {{c1::answer::hint}}")} value={markup} onChange={e=>setMarkup(e.target.value)}/></label></> :
+      <label><span>{t("正面提问","Front question")}</span><textarea className="rv-front-text" aria-label={t("正面提问正文","Front question")} placeholder={t("正面提问正文（可选，留空使用标题）","Question (optional if the title is filled)")} value={prompt} onChange={e=>setPrompt(e.target.value)}/></label>}
     <label><span>{t("背面答案","Answer")}</span><textarea className="rv-back-text" aria-label={t("答案","Answer")} placeholder={t("背面完整答案与解析…","Full answer and explanation…")} value={back} onChange={e=>setBack(e.target.value)}/></label>
     <label><span>{t("标签","Tags")}</span><input aria-label={t("标签（以空格分隔）","Tags (space-separated)")} placeholder={t("#标签（以空格分隔）","#Tags (space-separated)")} value={tags} onChange={e=>setTags(e.target.value)}/></label>
     <CardColors value={color} change={setColor} t={t}/>
@@ -167,8 +203,7 @@ export function averageRecall(cards: Flashcard[], now:number) {
   return count ? total/count : 1;
 }
 
-function scopeReviewStats(cards: Flashcard[], logs: ReviewLog[]): ReviewStats {
-  const now = Date.now();
+function scopeReviewStats(cards: Flashcard[], logs: ReviewLog[], now: number): ReviewStats {
   const startOfToday = new Date(now);
   startOfToday.setHours(0, 0, 0, 0);
   const todayMs = startOfToday.getTime();
@@ -255,10 +290,16 @@ function scopeReviewStats(cards: Flashcard[], logs: ReviewLog[]): ReviewStats {
   const startOffset = reviewedToday ? 0 : 1;
   let streakDays = 0;
   while (byDate.has(localCalendarKey(-startOffset - streakDays))) streakDays++;
+  const todayKey = localCalendarKey(0);
+  const sortedDates = [...byDate.keys()].filter(k => k <= todayKey).sort();
   let longestStreakDays = streakDays, run = 0;
-  for (let offset = -365; offset <= 0; offset++) {
-    run = byDate.has(localCalendarKey(offset)) ? run + 1 : 0;
+  let prevDateMs: number | null = null;
+  for (const key of sortedDates) {
+    const [y, m, d] = key.split("-").map(Number);
+    const curMs = Date.UTC(y, m - 1, d);
+    run = prevDateMs !== null && curMs - prevDateMs === 86400000 ? run + 1 : 1;
     longestStreakDays = Math.max(longestStreakDays, run);
+    prevDateMs = curMs;
   }
   const deckMap = new Map<string, { name: string; totalCards: number; newDue: number; learningDue: number; reviewDue: number }>();
   for (const c of cards) {
@@ -294,17 +335,18 @@ function scopeReviewStats(cards: Flashcard[], logs: ReviewLog[]): ReviewStats {
   };
 }
 
-export function Stats({ studyId, scopedCards, scopedLogs, logsLoading, logsError, onRetryLogs, scopeLabel, t, onExpand, onSelectDeck }: {
-  studyId: string | null; scopedCards?: Flashcard[]; scopedLogs?: ReviewLog[]; logsLoading?: boolean; logsError?: string; onRetryLogs?: () => void; scopeLabel?: string;
+export function Stats({ studyId, scopedCards, scopedLogs, logsLoading, logsError, onRetryLogs, scopeLabel, asOf, t, onExpand, onSelectDeck }: {
+  studyId: string | null; scopedCards?: Flashcard[]; scopedLogs?: ReviewLog[]; logsLoading?: boolean; logsError?: string; onRetryLogs?: () => void; scopeLabel?: string; asOf?: number;
   t: Translate; onExpand?: () => void; onSelectDeck?: (name: string) => void;
 }) {
   // Filtered views use the same card and log scope, including an explicitly empty selection.
   // The unfiltered report is computed by the native database snapshot.
   const filtered = scopedCards !== undefined;
   const [statsRetry, setStatsRetry] = useState(0);
+  const now = asOf ?? Date.now();
   const data = useResource(useMemo(() => filtered ? null : () => api.getReviewStats(studyId), [studyId, filtered, statsRetry]));
-  const scoped = useMemo(() => scopedCards ? (logsLoading || logsError ? undefined : scopeReviewStats(scopedCards, scopedLogs ?? [])) : data?.data,
-    [data?.data, scopedCards, scopedLogs, logsLoading, logsError]);
+  const scoped = useMemo(() => scopedCards ? (logsLoading || logsError ? undefined : scopeReviewStats(scopedCards, scopedLogs ?? [], now)) : data?.data,
+    [data?.data, scopedCards, scopedLogs, logsLoading, logsError, now]);
   if (filtered && logsError) {
     return <div className="rv-empty" role="alert"><p>{logsError}</p>{onRetryLogs && <button type="button" onClick={onRetryLogs}>{t("重试","Retry")}</button>}</div>;
   }
