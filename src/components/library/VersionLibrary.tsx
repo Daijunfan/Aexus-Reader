@@ -6,6 +6,8 @@ import { api } from "../../api/tauri";
 import { useAexusFields } from "../../store/useAexusStore";
 import { pendingVersions } from "../../store/useNotebookSession";
 import type { NotebookVersionInfo } from "../../types/aexus";
+import type { AiDataChangedEvent } from "../../types/aiAgent";
+import { hasOpenFloatingOverlay } from "../common/AxSelect";
 import { LibraryDialog, LibraryDialogActions, useLibraryJob } from "./LibraryControls";
 import { LibraryGlyph } from "./LibraryGlyph";
 import { hasPrimaryModifier } from "../common/ShortcutCatalog";
@@ -42,9 +44,15 @@ export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar, s
   },[]);
   useEffect(()=>{ void run(load); },[load,run]);
   useEffect(() => {
-    const onAiDataChanged = () => { void load().catch(() => {}); };
+    let timer = 0;
+    const onAiDataChanged = (ev: Event) => {
+      const domains = (ev as CustomEvent<AiDataChangedEvent | undefined>).detail?.domains;
+      if (domains && !domains.includes("library")) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { void load().catch(() => {}); }, 220);
+    };
     window.addEventListener("aexus-ai-data-changed", onAiDataChanged);
-    return () => window.removeEventListener("aexus-ai-data-changed", onAiDataChanged);
+    return () => { window.clearTimeout(timer); window.removeEventListener("aexus-ai-data-changed", onAiDataChanged); };
   }, [load]);
 
   const {notebooks,history} = useMemo(()=>{
@@ -126,14 +134,15 @@ export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar, s
     leave:t("返回资料库时保存","Saved on exit"),beforeRestore:t("恢复前的安全版本","Before restore"),
   };
   const storageText = storage ? t(`${storage.versionCount} 个版本 · ${formatBytes(storage.dedupedBytes)}`,
-    `${storage.versionCount} versions · ${formatBytes(storage.dedupedBytes)}`) : "";
+    `${storage.versionCount} ${storage.versionCount === 1 ? "version" : "versions"} · ${formatBytes(storage.dedupedBytes)}`) : "";
   const label = dialog?.action==="storage"?t("整理磁盘空间","Compact storage"):dialog?.action==="restore"?t("恢复此版本","Restore version"):t("删除版本","Delete version");
   const restore = () => { if (current && selected) setDialog({action:"restore",version:selected,digest:current.currentDigest}); };
   const remove = () => { if (selected) setDialog({action:"delete",version:selected}); };
   const shortcutRef = useRef<(event: KeyboardEvent) => void>(() => {});
   shortcutRef.current = (event: KeyboardEvent) => {
     if (busy || dialog || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey ||
-        document.querySelector("dialog[open],[role=menu]")) return;
+        hasOpenFloatingOverlay() || document.querySelector("dialog[open],[role=menu]") ||
+        (event.target instanceof Element && event.target.closest(".ai-sidebar"))) return;
     const mod = hasPrimaryModifier(event, platform);
     const key = event.key.toLowerCase();
     const inInput = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
@@ -166,7 +175,7 @@ export function VersionLibrary({ t, goBack, sidebarCollapsed, onExpandSidebar, s
         disabled={busy} checked={auto} onChange={()=>void run(()=>setSetting("history.auto-versions",String(!auto)))}/></label>
       <button className="al-icon" disabled={busy} data-control-id="history.storage" aria-label={t("存储空间","Storage")} onClick={()=>setDialog({action:"storage"})}><HardDrive size={16}/></button>
       <button className="al-icon" disabled={busy} aria-label={t("刷新","Refresh")} onClick={()=>void run(load)}><RefreshCw size={14}/></button>
-      <AiSidebarToggleButton className="al-icon al-ai-btn" size={16} />
+      <AiSidebarToggleButton size={16} />
     </header>
     {error && !dialog && <p role="alert" className="al-error">{error}</p>}
     <div className="av-columns">

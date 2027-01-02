@@ -60,8 +60,11 @@ pub(in crate::db) fn clear_card(conn: &Connection, id: &str) -> Result<()> {
 
 pub(in crate::db) fn index_card(conn: &Connection, card: &aexus_review::Flashcard) -> Result<()> {
     let (scope, query) = entity_scope(conn, &[&card.id])?;
-    let body = format!("{} {} {}", card.front_prompt, card.back_content, card.cloze_markup);
-    let tags = card.tags.join(" ");
+    let title = crate::search::space_cjk_latin_boundaries(&card.front_title);
+    let body_raw = format!("{} {} {}", card.front_prompt, card.back_content, card.cloze_markup);
+    let body = crate::search::space_cjk_latin_boundaries(&body_raw);
+    let tags_raw = card.tags.join(" ");
+    let tags = crate::search::space_cjk_latin_boundaries(&tags_raw);
     let doc = card.document_id.as_deref().unwrap_or("");
     let page = card.page_index.unwrap_or(0);
     let predicate = format!("{scope} AND entity_kind='flashcard' AND entity_id=?2");
@@ -72,7 +75,7 @@ pub(in crate::db) fn index_card(conn: &Connection, card: &aexus_review::Flashcar
          AND page_index=?5 AND title=?6 AND body=?7 AND tags=?8)=1
          FROM aexus_fts WHERE {predicate}",
     ))?.query_row(
-        params![query, card.id, card.study_set_id, doc, page, card.front_title, body, tags],
+        params![query, card.id, card.study_set_id, doc, page, title.as_ref(), body.as_ref(), tags.as_ref()],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if count == 1 && unchanged {
@@ -85,7 +88,7 @@ pub(in crate::db) fn index_card(conn: &Connection, card: &aexus_review::Flashcar
     conn.prepare_cached(
         "INSERT INTO aexus_fts (entity_kind, entity_id, study_set_id, document_id, page_index, title, body, tags)
          VALUES ('flashcard', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-    )?.execute(params![card.id, card.study_set_id, doc, page, card.front_title, body, tags])?;
+    )?.execute(params![card.id, card.study_set_id, doc, page, title.as_ref(), body.as_ref(), tags.as_ref()])?;
     Ok(())
 }
 

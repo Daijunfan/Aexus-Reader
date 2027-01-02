@@ -69,6 +69,90 @@ fn library_actions_preserve_latest_fields_and_unknown_metadata() -> Result<()> {
         db.rename_folder("missing", "After".into()).expect_err("missing folder").to_string(),
         "folder not found",
     );
+    assert!(db.rename_folder(&folder.id, "   ".into()).is_err());
+    let trimmed = db.rename_folder(&folder.id, "  Trimmed  ".into())?;
+    assert_eq!(trimmed.name, "Trimmed");
+    Ok(())
+}
+
+#[test]
+fn patch_library_entries_updates_atomically_and_preserves_concurrent_fields() -> Result<()> {
+    let db = AexusDatabase::open_in_memory()?;
+    let folder = db.create_folder("Target".into(), None)?;
+    let mut doc = AexusDocument::new("Notes", "/test/notes.pdf", DocumentFormat::Pdf, 10, 128);
+    doc.current_page = 4;
+    doc.reading_progress = 0.4;
+    doc.bookmarks = vec![1, 4];
+    doc.tags = vec!["rust".into()];
+    db.upsert_document(&doc)?;
+
+    let study = db.create_study_set("Study".into(), vec![doc.id.clone()], None)?;
+
+    let moved = db.patch_library_entries(
+        "document",
+        std::slice::from_ref(&doc.id),
+        &LibraryEntryPatch {
+            folder_id: Some(Some(folder.id.clone())),
+            is_pinned: Some(true),
+            is_trashed: None,
+        },
+    )?;
+    assert_eq!(moved, 1);
+    let after = db.get_document(&doc.id)?.context("missing doc")?;
+    assert_eq!(after.folder_id.as_deref(), Some(folder.id.as_str()));
+    assert!(after.is_pinned);
+    assert_eq!(after.current_page, 4);
+    assert_eq!(after.bookmarks, vec![1, 4]);
+    assert_eq!(after.tags, vec!["rust"]);
+
+    // No-op patch returns 0.
+    let noop = db.patch_library_entries(
+        "document",
+        std::slice::from_ref(&doc.id),
+        &LibraryEntryPatch {
+            folder_id: Some(Some(folder.id.clone())),
+            is_pinned: Some(true),
+            is_trashed: None,
+        },
+    )?;
+    assert_eq!(noop, 0);
+
+    // Moving to root clears folder_id.
+    let to_root = db.patch_library_entries(
+        "document",
+        std::slice::from_ref(&doc.id),
+        &LibraryEntryPatch {
+            folder_id: Some(None),
+            is_pinned: None,
+            is_trashed: None,
+        },
+    )?;
+    assert_eq!(to_root, 1);
+    assert_eq!(db.get_document(&doc.id)?.unwrap().folder_id, None);
+
+    // Study patch & invalid folder rejection.
+    assert!(db
+        .patch_library_entries(
+            "study",
+            std::slice::from_ref(&study.id),
+            &LibraryEntryPatch {
+                folder_id: Some(Some("nonexistent".into())),
+                is_pinned: None,
+                is_trashed: None,
+            },
+        )
+        .is_err());
+    let trashed = db.patch_library_entries(
+        "study",
+        std::slice::from_ref(&study.id),
+        &LibraryEntryPatch {
+            folder_id: None,
+            is_pinned: None,
+            is_trashed: Some(true),
+        },
+    )?;
+    assert_eq!(trashed, 1);
+    assert!(db.get_study_set(&study.id)?.unwrap().is_trashed);
     Ok(())
 }
 

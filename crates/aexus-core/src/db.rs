@@ -7,6 +7,7 @@ pub use ai_sessions::{
 };
 mod library;
 mod library_actions;
+pub use library_actions::LibraryEntryPatch;
 mod library_study_edit;
 pub use library_study_edit::{CreateStudySetInput, StudyDocumentSelectionChange};
 mod reader_index;

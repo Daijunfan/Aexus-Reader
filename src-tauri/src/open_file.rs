@@ -29,7 +29,7 @@ impl OpenFileQueue {
     pub fn push_paths(&self, incoming: Vec<PathBuf>) -> bool {
         let valid: Vec<PathBuf> = incoming
             .into_iter()
-            .filter(|p| is_supported_open_file(p) && p.is_file())
+            .filter(|p| is_supported_open_file(p) && is_openable_path(p))
             .map(|p| canonicalize_portable(&p).unwrap_or_else(|_| strip_windows_verbatim(&p)))
             .collect();
         if valid.is_empty() {
@@ -62,6 +62,24 @@ impl OpenFileQueue {
     }
 }
 
+fn is_directory_package_extension(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "marginpkg" | "opkg" | "rtfd" | "pages" | "key" | "numbers"
+    )
+}
+
+fn is_openable_path(path: &Path) -> bool {
+    if path.is_file() {
+        return true;
+    }
+    path.is_dir()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(is_directory_package_extension)
+}
+
 pub fn is_supported_open_file(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     if raw.contains("aexus-reader-drag") {
@@ -70,29 +88,28 @@ pub fn is_supported_open_file(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "pdf"
-            | "epub"
-            | "md"
-            | "markdown"
-            | "txt"
-            | "docx"
-            | "pptx"
-            | "xmind"
-            | "opkg"
-            | "marginpkg"
-            | "png"
-            | "jpg"
-            | "jpeg"
-            | "webp"
-            | "mp3"
-            | "mp4"
-            | "m4a"
-            | "wav"
-            | "mov"
-            | "webm"
-    )
+    is_directory_package_extension(ext)
+        || matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "pdf"
+                | "epub"
+                | "md"
+                | "markdown"
+                | "txt"
+                | "docx"
+                | "pptx"
+                | "xmind"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "webp"
+                | "mp3"
+                | "mp4"
+                | "m4a"
+                | "wav"
+                | "mov"
+                | "webm"
+        )
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "ios", target_os = "android"))]
@@ -155,7 +172,7 @@ fn find_or_import_external_item(
         anyhow::bail!("不支持打开该文件格式：{}", path.display());
     }
     let canonical = canonicalize_portable(path)?;
-    if !canonical.is_file() {
+    if !is_openable_path(&canonical) {
         anyhow::bail!("文件不存在：{}", path.display());
     }
     let ext = canonical
@@ -208,12 +225,35 @@ mod tests {
         assert!(is_supported_open_file(Path::new("/tmp/map.xmind")));
         assert!(is_supported_open_file(Path::new("/tmp/deck.opkg")));
         assert!(is_supported_open_file(Path::new("/tmp/archive.marginpkg")));
+        assert!(is_supported_open_file(Path::new("/tmp/notes.rtfd")));
+        assert!(is_supported_open_file(Path::new("/tmp/doc.pages")));
+        assert!(is_supported_open_file(Path::new("/tmp/slides.key")));
+        assert!(is_supported_open_file(Path::new("/tmp/sheet.numbers")));
         assert!(is_supported_open_file(Path::new("/tmp/report.docx")));
         assert!(is_supported_open_file(Path::new("/tmp/slides.pptx")));
         assert!(!is_supported_open_file(Path::new("/tmp/archive.zip")));
         assert!(!is_supported_open_file(Path::new(
             "/tmp/aexus-reader-drag/session/book.pdf"
         )));
+    }
+
+    #[test]
+    fn open_file_queue_accepts_macos_directory_packages_and_rejects_plain_dirs() {
+        let temp = tempfile::tempdir().unwrap();
+        let pkg_dir = temp.path().join("Study.marginpkg");
+        let rtfd_dir = temp.path().join("Notes.rtfd");
+        let plain_dir = temp.path().join("PlainFolder.pdf");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::create_dir_all(&rtfd_dir).unwrap();
+        std::fs::create_dir_all(&plain_dir).unwrap();
+
+        let queue = OpenFileQueue::default();
+        assert!(queue.push_paths(vec![pkg_dir.clone(), rtfd_dir.clone(), plain_dir.clone()]));
+        let drained = queue.drain_strings();
+        assert_eq!(drained.len(), 2);
+        assert!(drained.iter().any(|p| p.ends_with("Study.marginpkg")));
+        assert!(drained.iter().any(|p| p.ends_with("Notes.rtfd")));
+        assert!(!drained.iter().any(|p| p.ends_with("PlainFolder.pdf")));
     }
 
     #[test]

@@ -96,8 +96,11 @@ export function AppUpdateControl({ autoCheck = false, compact = false, hideHeadi
     onInstallingChange?.(phase.kind === "installing");
   }, [phase.kind, onInstallingChange]);
 
+  const autoCheckedRef = useRef(false);
   useEffect(() => {
-    if (autoCheck) void checkForUpdates();
+    if (!autoCheck || autoCheckedRef.current) return;
+    autoCheckedRef.current = true;
+    void checkForUpdates();
   }, [autoCheck, checkForUpdates]);
 
   const installUpdate = useCallback(async (info: UpdateInfo) => {

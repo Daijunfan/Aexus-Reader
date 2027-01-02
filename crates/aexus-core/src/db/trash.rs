@@ -139,6 +139,30 @@ pub(super) fn delete_document(
 pub(super) fn delete_study(conn: &Connection, id: &str) -> Result<()> {
     ensure!(!id.is_empty(), "空学习集标识属于独立文档");
     super::remember_paper_revisions(conn, conn, Some(id), None)?;
+    if let Some(raw) = conn
+        .query_row(
+            "SELECT value FROM app_kv WHERE key='review.starred.cardIDs'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        if let Ok(mut starred) = serde_json::from_str::<Vec<String>>(&raw) {
+            let mut q = conn.prepare("SELECT id FROM flashcards WHERE study_set_id=?")?;
+            let doomed: BTreeSet<String> = q
+                .query_map([id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            drop(q);
+            let before = starred.len();
+            starred.retain(|card_id| !doomed.contains(card_id));
+            if starred.len() != before {
+                conn.execute(
+                    "UPDATE app_kv SET value=?1 WHERE key='review.starred.cardIDs'",
+                    [serde_json::to_string(&starred)?],
+                )?;
+            }
+        }
+    }
     conn.execute(
         "DELETE FROM review_undo WHERE card_id IN(SELECT id FROM flashcards WHERE study_set_id=?)",
         [id],
@@ -197,11 +221,48 @@ fn is_safe_owner_segment(owner: &str) -> bool {
 enum OwnedAssetLocation {
     ManagedDoc {
         owner_dir: PathBuf,
+        external_root: Option<PathBuf>,
         restored_lib_dir: Option<PathBuf>,
     },
     Cover {
+        owner_dir: Option<PathBuf>,
+        external_root: Option<PathBuf>,
         restored_lib_dir: Option<PathBuf>,
     },
+}
+
+fn classify_external_under(
+    actual: &std::path::Path,
+    parent_root: &std::path::Path,
+    as_managed_doc: bool,
+    restored_lib_dir: Option<PathBuf>,
+) -> Option<OwnedAssetLocation> {
+    let external_root = parent_root.join("External");
+    let rel = actual.strip_prefix(&external_root).ok()?;
+    let mut comps = rel.components();
+    let Some(std::path::Component::Normal(hash_dir)) = comps.next() else {
+        return None;
+    };
+    let Some(std::path::Component::Normal(_file_name)) = comps.next() else {
+        return None;
+    };
+    if comps.next().is_some() {
+        return None;
+    }
+    let owner_dir = external_root.join(hash_dir);
+    if as_managed_doc {
+        Some(OwnedAssetLocation::ManagedDoc {
+            owner_dir,
+            external_root: Some(external_root),
+            restored_lib_dir,
+        })
+    } else {
+        Some(OwnedAssetLocation::Cover {
+            owner_dir: Some(owner_dir),
+            external_root: Some(external_root),
+            restored_lib_dir,
+        })
+    }
 }
 
 fn classify_owned_asset(
@@ -221,24 +282,52 @@ fn classify_owned_asset(
         if actual.parent() == Some(owner_dir.as_path()) {
             return Some(OwnedAssetLocation::ManagedDoc {
                 owner_dir,
+                external_root: None,
                 restored_lib_dir: None,
             });
+        }
+        if let Some(ext_loc) = classify_external_under(actual, root, true, None) {
+            return Some(ext_loc);
         }
         let restored_root = root.join("RestoredLibraries");
         if let Ok(rel) = actual.strip_prefix(&restored_root) {
             let mut comps = rel.components();
             if let Some(std::path::Component::Normal(lib_name)) = comps.next() {
                 let lib_dir = restored_root.join(lib_name);
-                let restored_managed_owner = lib_dir.join("ManagedDocuments").join(owner);
-                if actual.parent() == Some(restored_managed_owner.as_path()) {
-                    return Some(OwnedAssetLocation::ManagedDoc {
-                        owner_dir: restored_managed_owner,
-                        restored_lib_dir: Some(lib_dir),
-                    });
+                let restored_managed = lib_dir.join("ManagedDocuments");
+                if let Some(ext_loc) =
+                    classify_external_under(actual, &restored_managed, true, Some(lib_dir.clone()))
+                {
+                    return Some(ext_loc);
+                }
+                // Merge restores remap document IDs while preserving the restored owner folder name.
+                if let Ok(doc_rel) = actual.strip_prefix(&restored_managed) {
+                    let mut doc_comps = doc_rel.components();
+                    if let (
+                        Some(std::path::Component::Normal(restored_owner)),
+                        Some(std::path::Component::Normal(_)),
+                        None,
+                    ) = (doc_comps.next(), doc_comps.next(), doc_comps.next())
+                    {
+                        if restored_owner != "External" {
+                            return Some(OwnedAssetLocation::ManagedDoc {
+                                owner_dir: restored_managed.join(restored_owner),
+                                external_root: None,
+                                restored_lib_dir: Some(lib_dir),
+                            });
+                        }
+                    }
                 }
                 let restored_media = lib_dir.join("Media");
-                if is_cover_name && actual.parent() == Some(restored_media.as_path()) {
+                if let Some(ext_loc) =
+                    classify_external_under(actual, &restored_media, false, Some(lib_dir.clone()))
+                {
+                    return Some(ext_loc);
+                }
+                if actual.parent() == Some(restored_media.as_path()) {
                     return Some(OwnedAssetLocation::Cover {
+                        owner_dir: None,
+                        external_root: None,
                         restored_lib_dir: Some(lib_dir),
                     });
                 }
@@ -248,15 +337,22 @@ fn classify_owned_asset(
     if let Some(media) = media_root {
         if is_cover_name && actual.parent() == Some(media) {
             return Some(OwnedAssetLocation::Cover {
+                owner_dir: None,
+                external_root: None,
                 restored_lib_dir: None,
             });
+        }
+        if let Some(ext_loc) = classify_external_under(actual, media, false, None) {
+            return Some(ext_loc);
         }
     }
     None
 }
 
 fn prune_empty_restored_dirs(lib_dir: &std::path::Path) {
+    let _ = std::fs::remove_dir(lib_dir.join("ManagedDocuments").join("External"));
     let _ = std::fs::remove_dir(lib_dir.join("ManagedDocuments"));
+    let _ = std::fs::remove_dir(lib_dir.join("Media").join("External"));
     let _ = std::fs::remove_dir(lib_dir.join("Media"));
     let _ = std::fs::remove_dir(lib_dir);
     if let Some(restored_root) = lib_dir.parent() {
@@ -323,14 +419,28 @@ pub(super) fn cleanup(db: &AexusDatabase, files: Vec<ManagedFile>) -> Result<()>
                 match location {
                     OwnedAssetLocation::ManagedDoc {
                         owner_dir,
+                        external_root,
                         restored_lib_dir,
                     } => {
                         let _ = std::fs::remove_dir(&owner_dir);
+                        if let Some(ext_root) = external_root {
+                            let _ = std::fs::remove_dir(&ext_root);
+                        }
                         if let Some(lib_dir) = restored_lib_dir {
                             prune_empty_restored_dirs(&lib_dir);
                         }
                     }
-                    OwnedAssetLocation::Cover { restored_lib_dir } => {
+                    OwnedAssetLocation::Cover {
+                        owner_dir,
+                        external_root,
+                        restored_lib_dir,
+                    } => {
+                        if let Some(dir) = owner_dir {
+                            let _ = std::fs::remove_dir(&dir);
+                        }
+                        if let Some(ext_root) = external_root {
+                            let _ = std::fs::remove_dir(&ext_root);
+                        }
                         if let Some(lib_dir) = restored_lib_dir {
                             prune_empty_restored_dirs(&lib_dir);
                         }
@@ -734,6 +844,111 @@ mod tests {
         assert!(db.get_ai_session(&study_ai.id)?.is_none());
         assert!(db.get_kv(&format!("focused_node_{}", study.id))?.is_none());
         assert!(db.get_kv(&format!("excerpt_anchor_{}", study.id))?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn permanent_delete_reclaims_merge_remapped_and_external_assets_and_cleans_starred_cards() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = AexusDatabase::open(tmp.path().join("reader.sqlite"))?;
+
+        // Merge restore keeps the original folder/cover name while assigning a remapped document ID.
+        let original_id = "OLD-OWNER-ID";
+        let remapped_id = "NEW-REMAPPED-ID";
+        let restored_lib = db
+            .managed_documents_dir()
+            .join("RestoredLibraries")
+            .join("Library-merged");
+        let merge_doc_dir = restored_lib.join("ManagedDocuments").join(original_id);
+        let merge_media_dir = restored_lib.join("Media");
+        let merge_ext_doc_dir = restored_lib
+            .join("ManagedDocuments")
+            .join("External")
+            .join("0123456789abcdef");
+        let direct_ext_dir = db.managed_documents_dir().join("External").join("fedcba9876543210");
+        std::fs::create_dir_all(&merge_doc_dir)?;
+        std::fs::create_dir_all(&merge_media_dir)?;
+        std::fs::create_dir_all(&merge_ext_doc_dir)?;
+        std::fs::create_dir_all(&direct_ext_dir)?;
+
+        let merge_doc_file = merge_doc_dir.join("merged.pdf");
+        let merge_cover_file = merge_media_dir.join(format!("cover_{original_id}.png"));
+        let merge_ext_file = merge_ext_doc_dir.join("ext.pdf");
+        let shared_ext_file = direct_ext_dir.join("shared.pdf");
+        std::fs::write(&merge_doc_file, b"%PDF-1.4")?;
+        std::fs::write(&merge_cover_file, b"png")?;
+        std::fs::write(&merge_ext_file, b"%PDF-1.4")?;
+        std::fs::write(&shared_ext_file, b"%PDF-1.4")?;
+
+        let mut merged_doc = AexusDocument::new(
+            "Merged Book",
+            merge_doc_file.to_string_lossy(),
+            DocumentFormat::Pdf,
+            1,
+            8,
+        );
+        merged_doc.id = remapped_id.into();
+        merged_doc.cover_image_path = Some(merge_cover_file.to_string_lossy().into_owned());
+        db.upsert_document(&merged_doc)?;
+
+        let mut ext_doc = AexusDocument::new(
+            "Ext Book",
+            merge_ext_file.to_string_lossy(),
+            DocumentFormat::Pdf,
+            1,
+            8,
+        );
+        ext_doc.id = "EXT-DOC-1".into();
+        db.upsert_document(&ext_doc)?;
+
+        let mut shared_a = AexusDocument::new(
+            "Shared A",
+            shared_ext_file.to_string_lossy(),
+            DocumentFormat::Pdf,
+            1,
+            8,
+        );
+        shared_a.id = "SHARED-A".into();
+        let mut shared_b = AexusDocument::new(
+            "Shared B",
+            shared_ext_file.to_string_lossy(),
+            DocumentFormat::Pdf,
+            1,
+            8,
+        );
+        shared_b.id = "SHARED-B".into();
+        db.upsert_document(&shared_a)?;
+        db.upsert_document(&shared_b)?;
+
+        db.delete_document_permanently(&merged_doc.id)?;
+        assert!(!merge_doc_file.exists(), "merge-remapped doc must be reclaimed");
+        assert!(!merge_cover_file.exists(), "merge-remapped cover must be reclaimed");
+
+        db.delete_document_permanently(&ext_doc.id)?;
+        assert!(!merge_ext_file.exists(), "restored External/ doc must be reclaimed");
+        assert!(!restored_lib.exists(), "empty restored lib dir must be pruned");
+
+        db.delete_document_permanently(&shared_a.id)?;
+        assert!(shared_ext_file.exists(), "shared External/ file must survive while another doc references it");
+        db.delete_document_permanently(&shared_b.id)?;
+        assert!(!shared_ext_file.exists(), "External/ file must be reclaimed once last reference is deleted");
+
+        // Deleting a study permanently must prune its card IDs from review.starred.cardIDs.
+        let study_a = db.create_study_set("Study A".into(), Vec::new(), None)?;
+        let study_b = db.create_study_set("Study B".into(), Vec::new(), None)?;
+        let mut card_a = aexus_review::Flashcard::new(&study_a.id, "Deck A", "Title A", "Q1", "A1");
+        card_a.id = "card-a".into();
+        let mut card_b = aexus_review::Flashcard::new(&study_b.id, "Deck B", "Title B", "Q2", "A2");
+        card_b.id = "card-b".into();
+        db.upsert_flashcard(&card_a)?;
+        db.upsert_flashcard(&card_b)?;
+        db.set_kv("review.starred.cardIDs", r#"["card-a","card-b"]"#)?;
+
+        db.delete_study_set_permanently(&study_a.id)?;
+        let starred: Vec<String> = serde_json::from_str(
+            &db.get_kv("review.starred.cardIDs")?.unwrap_or_default(),
+        )?;
+        assert_eq!(starred, vec!["card-b"]);
         Ok(())
     }
 }

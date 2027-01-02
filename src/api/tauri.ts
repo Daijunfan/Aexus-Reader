@@ -266,6 +266,11 @@ export const api = {
   getBookmarkNote: (documentId:string,pageIndex:number) => invoke<string|null>("get_bookmark_note",{documentId,pageIndex}),
   setBookmarkNote: (documentId:string,pageIndex:number,value:string) => invoke<string>("set_bookmark_note",{documentId,pageIndex,value}),
   updateDocument: (doc: AexusDocument) => invoke<AexusDocument>("update_document", { doc }),
+  patchLibraryEntries: (
+    kind: "document" | "study",
+    ids: string[],
+    patch: { folderID?: string | null; isPinned?: boolean; isTrashed?: boolean },
+  ) => invoke<number>("patch_library_entries", { kind, ids, patch }),
   patchDocumentProgress: (
     documentId: string,
     currentPage: number,

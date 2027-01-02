@@ -1,4 +1,4 @@
-import { editHistoryTitles, menuFocusContext, targetStudyID } from "./menuContext";
+import { editHistoryTitles, menuFocusContext, targetStudyID, TEXT_EDITABLE_SELECTOR } from "./menuContext";
 import { indexCodeDocument, restoreRenderedSelection } from "../components/mindmap/LiveCodeDocument";
 import { prepareNotebookDeparture } from "./useNotebookSession";
 import { navigateThen } from "./workspaceNavigation";
@@ -219,9 +219,12 @@ export function nativeMenuCommandAllowed(id: string) {
   return !focus.modal || focus.globalHud && globalHudCommands.has(id);
 }
 
-export function nativeAccelerator(id: string) {
+export function nativeAccelerator(id: string, event?: KeyboardEvent) {
   const state = useAexusStore.getState();
   if (state.headlessHost === true) return false;
+  if (!isMacPlatform(state.platform) && id === "edit.redo" && event?.key.toLowerCase() === "y") {
+    return false;
+  }
   if (state.route.kind === "study" && (id === "search.omni" || id === "search.advanced")) {
     const focus = menuFocusContext();
     if (focus.editing && !focus.modal) return false;
@@ -242,7 +245,7 @@ export function hasModalFocus() {
 
 export function hasInputFocus(target: EventTarget | null = document.activeElement) {
   return Boolean(target instanceof Element && target.closest(
-    'input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]), textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="menu"]'
+    `${TEXT_EDITABLE_SELECTOR}, [role="menu"]`
   )) || hasModalFocus();
 }
 

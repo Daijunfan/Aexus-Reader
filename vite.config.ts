@@ -39,8 +39,15 @@ export default defineConfig({
         !!importer?.replace(/\\/g, "/").endsWith("/@mkljczk/bergamot-translator/translator.js"),
       output: {
         manualChunks(id) {
-          if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id.replace(/\\/g, "/"))) {
+          const normalized = id.replace(/\\/g, "/");
+          if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(normalized)) {
             return "react-runtime";
+          }
+          if (/\/node_modules\/katex\//.test(normalized)) {
+            return "katex";
+          }
+          if (/\/node_modules\/marked\//.test(normalized)) {
+            return "marked";
           }
         },
       },

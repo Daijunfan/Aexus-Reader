@@ -18,7 +18,7 @@ type FilterProps = {
 export function LibraryFilterPopover({ anchor, trigger, groups, reset, close }: FilterProps) {
   const t = useText();
   const panel = useRef<HTMLDivElement>(null);
-  const width = Math.min(288, window.innerWidth - 12);
+  const width = Math.min(t("zh", "en") === "en" ? 356 : 288, window.innerWidth - 12);
   const center = anchor.left + anchor.width / 2;
   const left = Math.max(6, Math.min(center - width / 2, window.innerWidth - width - 6));
   const top = Math.max(6, Math.min(anchor.bottom + 8, window.innerHeight - 100));

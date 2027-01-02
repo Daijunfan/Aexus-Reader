@@ -5,6 +5,7 @@ import { useAexusFields, useAexusStore } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
 import type { StudyDocumentSelectionChange } from "../../types/studyActions";
 import { LibraryTagEditor } from "./LibraryTagEditor";
+import { LibraryCategoryEdit } from "./LibraryCategoryEdit";
 import { LibraryDialog } from "./LibraryControls";
 import { LibraryDocumentInfo } from "./LibraryDocumentInfo";
 import { LibraryCreateFolder } from "./LibraryCreateFolder";
@@ -18,6 +19,9 @@ export type Entry = { kind: "document" | "study" | "folder"; id: string };
 export type SheetRequest =
   | { type: "folder"; parent: string | null }
   | { type: "newTag"; parentName: string | null }
+  | { type: "renameTag"; tagName: string }
+  | { type: "moveTag"; tagName: string }
+  | { type: "deleteTag"; tagName: string }
   | { type: "batchTags"; entries: Entry[] }
   | { type: "study"; documents: string[]; parent: string | null }
   | { type: "notebook"; parent: string | null }
@@ -50,6 +54,9 @@ function saveStudyDocumentChoices(studyID: string, choices: Record<string, boole
 }
 
 export function LibrarySheet({ request, close, completed }: { request: SheetRequest; close: () => void; completed: () => void }) {
+  if (request.type === "renameTag" || request.type === "moveTag" || request.type === "deleteTag") {
+    return <LibraryCategoryEdit mode={request.type} tagName={request.tagName} signature={JSON.stringify(request)} close={close} completed={completed}/>;
+  }
   if (request.type === "tags" || request.type === "batchTags") {
     const entries = "entries" in request ? request.entries : [request.entry];
     return <LibraryTagEditor entries={entries} signature={JSON.stringify(request)} close={close} completed={completed}/>;
@@ -86,7 +93,7 @@ export function LibrarySheet({ request, close, completed }: { request: SheetRequ
 }
 
 function LibraryForm({ request, close, completed }: {
-  request: Exclude<SheetRequest,{type:"folder" | "batchTags" | "rename" | "move" | "notebook" | "study" | "attach" | "tags"}>; close:()=>void; completed:()=>void;
+  request: Exclude<SheetRequest,{type:"folder" | "renameTag" | "moveTag" | "deleteTag" | "batchTags" | "rename" | "move" | "notebook" | "study" | "attach" | "tags"}>; close:()=>void; completed:()=>void;
 }) {
   const t = useText();
   const { folders, documents, studySets, refreshLibrary } = useAexusFields("folders", "documents", "studySets", "refreshLibrary");

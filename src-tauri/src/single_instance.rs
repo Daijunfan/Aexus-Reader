@@ -14,8 +14,30 @@ const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 const FORWARD_WAIT: Duration = Duration::from_millis(500);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn should_enforce(hidden: bool, headless: bool, endpoint: Option<&str>) -> bool {
-    !hidden && !headless && endpoint.is_none()
+pub fn should_enforce(hidden: bool, headless: bool, _endpoint: Option<&str>) -> bool {
+    !hidden && !headless
+}
+
+#[derive(Default)]
+pub struct SingleInstanceGuard(Mutex<Option<PrimaryGuard>>);
+
+impl SingleInstanceGuard {
+    pub fn new(guard: Option<PrimaryGuard>) -> Self {
+        Self(Mutex::new(guard))
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    pub fn attach<R: tauri::Runtime>(&self, app: tauri::AppHandle<R>) {
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(primary) = guard.as_ref() {
+            primary.attach(app);
+        }
+    }
+
+    pub fn release(&self) {
+        let released = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(released);
+    }
 }
 
 pub enum Acquisition {
@@ -382,12 +404,41 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
-    fn should_enforce_bypasses_hidden_headless_and_socket_launches() {
+    fn should_enforce_bypasses_only_hidden_and_headless_launches() {
         assert!(should_enforce(false, false, None));
         assert!(!should_enforce(true, false, None));
         assert!(!should_enforce(false, true, None));
-        assert!(!should_enforce(false, false, Some("/tmp/test.sock")));
+        assert!(should_enforce(false, false, Some("/tmp/test.sock")));
         assert!(!should_enforce(true, true, Some("tcp://127.0.0.1:9999")));
+    }
+
+    #[test]
+    fn single_instance_guard_release_frees_lock_for_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("reader.sqlite");
+        fs::write(&db_path, b"")?;
+
+        let primary = match acquire_or_forward_in(dir.path(), &db_path, &[])? {
+            Acquisition::Primary(guard) => guard,
+            Acquisition::Forwarded => panic!("expected primary acquisition"),
+        };
+        let managed = SingleInstanceGuard::new(Some(primary));
+        assert!(matches!(
+            acquire_or_forward_in(dir.path(), &db_path, &[])?,
+            Acquisition::Forwarded
+        ));
+
+        managed.release();
+        // Idempotent second release must be a safe no-op.
+        managed.release();
+
+        let relaunched = acquire_or_forward_in(dir.path(), &db_path, &[])?;
+        assert!(
+            matches!(relaunched, Acquisition::Primary(_)),
+            "new instance after release() must acquire primary lock instead of forwarding to exiting process"
+        );
+        drop(relaunched);
+        Ok(())
     }
 
     #[test]

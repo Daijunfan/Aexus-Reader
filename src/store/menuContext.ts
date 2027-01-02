@@ -4,7 +4,8 @@ import { api, type MenuContext } from "../api/tauri";
 import type { SplitOrientation } from "../types/aexus";
 import { useAexusStore } from "./useAexusStore";
 
-const editable = 'input:not([type=button]):not([type=submit]), textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
+export const TEXT_EDITABLE_SELECTOR =
+  'input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]), textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
 const modal = 'dialog[open]:not([aria-modal="false"]), [aria-modal="true"], .modal-backdrop, [role="menu"]:not([hidden])';
 
 function visibleElement(element: HTMLElement): boolean {
@@ -40,7 +41,7 @@ export function menuFocusContext() {
     || state.showShortcuts && !state.showOmniSearch && only.matches("dialog.ax-shortcuts")
   ));
   return {
-    editing: Boolean(document.activeElement?.closest(editable)),
+    editing: Boolean(document.activeElement?.closest(TEXT_EDITABLE_SELECTOR)),
     modal: surfaces.length > 0,
     globalHud,
   };

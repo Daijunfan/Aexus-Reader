@@ -90,14 +90,14 @@ impl AexusFileDraggingSource {
     }
 }
 
-pub(super) fn start_drag<R: Runtime>(window: &WebviewWindow<R>, paths: &[PathBuf]) -> Result<()> {
+pub(super) fn start_drag<R: Runtime>(window: &WebviewWindow<R>, paths: &[PathBuf]) -> Result<bool> {
     let paths = paths.to_vec();
     let emit_window = window.clone();
-    let (tx, rx) = mpsc::channel::<Result<()>>();
+    let (tx, rx) = mpsc::channel::<Result<bool>>();
 
     window
         .with_webview(move |webview| {
-            let outcome = (|| -> Result<()> {
+            let outcome = (|| -> Result<bool> {
                 let mtm = MainThreadMarker::new()
                     .ok_or_else(|| anyhow!("系统文件拖拽必须在主线程发起"))?;
                 let ns_view_ptr = webview.inner().cast::<NSView>();
@@ -110,7 +110,7 @@ pub(super) fn start_drag<R: Runtime>(window: &WebviewWindow<R>, paths: &[PathBuf
                     .ok_or_else(|| anyhow!("当前窗口不可用，无法发起文件拖拽"))?;
 
                 if (NSEvent::pressedMouseButtons() & 1) == 0 {
-                    return Err(anyhow!("鼠标左键已松开，已取消文件拖出"));
+                    return Ok(false);
                 }
 
                 let app = NSApplication::sharedApplication(mtm);
@@ -196,7 +196,7 @@ pub(super) fn start_drag<R: Runtime>(window: &WebviewWindow<R>, paths: &[PathBuf
                 );
                 session.setAnimatesToStartingPositionsOnCancelOrFail(true);
                 session.setDraggingFormation(NSDraggingFormation::Pile);
-                Ok(())
+                Ok(true)
             })();
             let _ = tx.send(outcome);
         })

@@ -14,8 +14,21 @@ fn content_match(expression: &str) -> String {
 }
 
 fn substring(term: &str, values: &mut Vec<Value>) -> String {
-    let p = bind(values, term.to_lowercase());
-    format!("(instr(lower(coalesce(aexus_fts.title,'')),{p})>0 OR instr(lower(coalesce(aexus_fts.body,'')),{p})>0 OR instr(lower(coalesce(aexus_fts.tags,'')),{p})>0)")
+    let lower = term.to_lowercase();
+    let p = bind(values, lower.clone());
+    let base = format!(
+        "(instr(lower(coalesce(aexus_fts.title,'')),{p})>0 OR instr(lower(coalesce(aexus_fts.body,'')),{p})>0 OR instr(lower(coalesce(aexus_fts.tags,'')),{p})>0)"
+    );
+    let spaced = search::space_cjk_latin_boundaries(term);
+    let spaced_lower = spaced.to_lowercase();
+    if spaced_lower == lower {
+        base
+    } else {
+        let ps = bind(values, spaced_lower);
+        format!(
+            "({base} OR instr(lower(coalesce(aexus_fts.title,'')),{ps})>0 OR instr(lower(coalesce(aexus_fts.body,'')),{ps})>0 OR instr(lower(coalesce(aexus_fts.tags,'')),{ps})>0)"
+        )
+    }
 }
 
 fn fts_subquery(expression: &str, values: &mut Vec<Value>) -> String {

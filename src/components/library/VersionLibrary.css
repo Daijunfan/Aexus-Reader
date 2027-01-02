@@ -77,7 +77,7 @@
   background:color-mix(in srgb,var(--status-danger) 15%,var(--card-bg));
 }
 .av-columns .av-empty { flex:none; width:min(446px,60%); text-align:center; margin:auto; }
-.av-empty > svg { color:var(--accent); border:1px solid var(--card-border); border-radius:10px; padding:12px; background:var(--subtle-surface); }
+.av-empty > svg { color:var(--accent-text); border:1px solid var(--card-border); border-radius:10px; padding:12px; background:var(--subtle-surface); }
 .av-empty button { margin-top:10px; }
 .av-history > form { height:54px; border-top:1px solid var(--divider); }
 .av-history > form input { width:240px; height:30px; }

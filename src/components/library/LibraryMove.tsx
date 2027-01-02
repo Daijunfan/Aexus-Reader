@@ -45,10 +45,10 @@ export function LibraryMove({ entries: requestedEntries, signature, close, compl
   const title = entries.length === 1 && first?.kind === "folder"
     ? t("移动文件夹「", "Move folder “") + (sources[0]?.name ?? "") + t("」", "”")
     : entries.every(entry => entry.kind === "document")
-      ? t("移动 " + entries.length + " 份文档至文件夹", "Move " + entries.length + " documents to a folder")
+      ? t("移动 " + entries.length + " 份文档至文件夹", `Move ${entries.length} ${entries.length === 1 ? "document" : "documents"} to a folder`)
       : entries.every(entry => entry.kind === "study")
-        ? t("移动 " + entries.length + " 个学习集至文件夹", "Move " + entries.length + " study sets to a folder")
-        : t("移动 " + entries.length + " 个项目至文件夹", "Move " + entries.length + " items to a folder");
+        ? t("移动 " + entries.length + " 个学习集至文件夹", `Move ${entries.length} ${entries.length === 1 ? "study set" : "study sets"} to a folder`)
+        : t("移动 " + entries.length + " 个项目至文件夹", `Move ${entries.length} ${entries.length === 1 ? "item" : "items"} to a folder`);
   const chosen = selected === null ? rootTitle : hierarchy.find(choice => choice.folder.id === selected)?.path;
   const summary = !validSources ? t("所选项目已变化，请关闭后重新选择。", "The selected items have changed. Close this dialog and select them again.") :
     selected === undefined ? t("请选择目标文件夹", "Choose a destination folder") :

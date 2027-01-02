@@ -137,13 +137,13 @@ export function StudyShelfItem({study,linked,folder,rows,batch,summary,...item}:
   const result=loaded?.batch===batch && loaded.id===study.id ? loaded.value : undefined;
   const counts=rows && summary ? summary : result instanceof Error ? undefined : result;
   const doc=linked[0], nodes=rows ? undefined : counts?.nodes;
-  const docsLabel=t(linked.length+" 份文档",linked.length+" documents");
-  const nodesLabel=counts && t(counts.nodeCount+" 节点",counts.nodeCount+" nodes");
-  const excerptLabel=counts && t(counts.excerptCount+" 条摘录",counts.excerptCount+" excerpts");
-  const metric=[docsLabel,counts && t(counts.nodeCount+" 张卡片",counts.nodeCount+" map cards")].filter(Boolean).join(" · ");
+  const docsLabel=t(linked.length+" 份文档",`${linked.length} ${linked.length===1?"document":"documents"}`);
+  const nodesLabel=counts && t(counts.nodeCount+" 节点",`${counts.nodeCount} ${counts.nodeCount===1?"node":"nodes"}`);
+  const excerptLabel=counts && t(counts.excerptCount+" 条摘录",`${counts.excerptCount} ${counts.excerptCount===1?"excerpt":"excerpts"}`);
+  const metric=[docsLabel,counts && t(counts.nodeCount+" 张卡片",`${counts.nodeCount} ${counts.nodeCount===1?"map card":"map cards"}`)].filter(Boolean).join(" · ");
   const dueLabel=counts && t(counts.dueCount+" 待复习",counts.dueCount+" due");
   const reviewLabel=counts && (counts.dueCount>0 ? dueLabel : counts.flashcardCount>0
-    ? t(counts.flashcardCount+" 卡就绪",counts.flashcardCount+" cards ready") : t("未建卡","No review cards"));
+    ? t(counts.flashcardCount+" 卡就绪",`${counts.flashcardCount} ${counts.flashcardCount===1?"card":"cards"} ready`) : t("未建卡","No review cards"));
   const description=[docsLabel,nodesLabel,excerptLabel,dueLabel].filter(Boolean).join(" · ");
   const totalBytes=rows ? linked.reduce((sum,document)=>sum+document.fileSize,0) : 0;
   const columns=rows && <ShelfTableCells folder={folder ?? t("根目录","Root")} tags={study.tags}

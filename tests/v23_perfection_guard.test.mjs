@@ -333,7 +333,7 @@ test("v23 L3 headless behavioral: AxSelect portal & Escape isolation, AppConfirm
   assert.equal(await page.textContent("#note-closed-out"), "1");
 
   await page.evaluate(() => window.__w7.openBodyConfirm());
-  await page.waitForSelector("body > .ax-confirm-scrim [role='alertdialog']");
+  await page.waitForSelector("body > dialog.ax-confirm-scrim[role='alertdialog']");
   const confirmHit = await page.evaluate(() => {
     const ok = document.querySelector("body > .ax-confirm-scrim .ax-confirm-ok");
     const r = ok.getBoundingClientRect();

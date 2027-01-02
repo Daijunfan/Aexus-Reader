@@ -49,10 +49,10 @@
 .al-study-document-heading { display: flex; align-items: center; min-width: 0; gap: 8px; }
 .al-study-document-heading > h3 { flex: 1; white-space: nowrap; }
 .al-library .al-dialog .al-study-document-heading > button { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 0; border: 0; border-radius: 0; background: transparent; color: var(--secondary-text); font-size: 11px; line-height: 14px; white-space: nowrap; }
-.al-library .al-dialog .al-study-document-heading > .al-study-import { color: var(--accent); gap: 4px; font-size: 12px; font-weight: 500; }
+.al-library .al-dialog .al-study-document-heading > .al-study-import { color: var(--accent-text); gap: 4px; font-size: 12px; font-weight: 500; }
 .al-dialog .al-study-document-search { gap: 6px; }
 .al-study-document-search > svg { flex: none; color: var(--muted-text); }
-.al-study-document-search:focus-within > svg { color: var(--accent); }
+.al-study-document-search:focus-within > svg { color: var(--accent-text); }
 .al-library .al-dialog .al-study-open-now { display: flex; align-items: center; gap: 6px; padding: 0; min-height: 16px; align-self: flex-start; border: 0; border-radius: 0; background: transparent; color: var(--primary-text); font-size: 12px; line-height: 16px; }
 .al-dialog .al-study-dialog-group h3 > label { margin: 0; padding: 0; font: inherit; color: inherit; }
 
