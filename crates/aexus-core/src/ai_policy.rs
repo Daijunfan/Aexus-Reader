@@ -236,8 +236,64 @@ impl AiPermissionPolicy {
             sanitized.active_excerpt_id = None;
             sanitized.active_excerpt_text = None;
         }
+        if !self.capabilities.read {
+            sanitized.selected_node_titles.clear();
+        }
         (sanitized, page_blocked)
     }
+
+    /// Filters page-scoped metadata and redacts filesystem paths on an `AexusDocument`
+    /// when a restricted or page-scoped policy is active.
+    pub fn sanitize_document(&self, doc: &mut crate::models::AexusDocument) {
+        if self.is_page_restricted() {
+            let doc_id = doc.id.clone();
+            doc.bookmarks
+                .retain(|&p| self.allows_page(Some(&doc_id), p));
+            if let Some(items) = doc.custom_toc.take() {
+                doc.custom_toc = Some(filter_toc_items_by_policy(self, &doc_id, items));
+            }
+            if let Some(folds) = doc.pdf_reading_folds.take() {
+                doc.pdf_reading_folds = Some(
+                    folds
+                        .into_iter()
+                        .filter(|fold| {
+                            fold.bands
+                                .iter()
+                                .all(|b| self.allows_page(Some(&doc_id), b.page_index))
+                        })
+                        .collect(),
+                );
+            }
+        }
+        if !self.is_full() {
+            doc.file_path = REDACTED_PATH_MARKER.to_owned();
+            if doc.original_file_path.is_some() {
+                doc.original_file_path = Some(REDACTED_PATH_MARKER.to_owned());
+            }
+            if doc.cover_image_path.is_some() {
+                doc.cover_image_path = Some(REDACTED_PATH_MARKER.to_owned());
+            }
+        }
+    }
+}
+
+pub fn filter_toc_items_by_policy(
+    policy: &AiPermissionPolicy,
+    document_id: &str,
+    items: Vec<crate::models::TocItem>,
+) -> Vec<crate::models::TocItem> {
+    let mut out = Vec::new();
+    for mut item in items {
+        let filtered_children =
+            filter_toc_items_by_policy(policy, document_id, std::mem::take(&mut item.children));
+        if policy.allows_page(Some(document_id), item.page_index) {
+            item.children = filtered_children;
+            out.push(item);
+        } else {
+            out.extend(filtered_children);
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -507,7 +563,7 @@ pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
     hex::encode(outer.finalize())
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -652,6 +708,19 @@ mod tests {
         assert!(sanitized.selection_text.is_none());
         assert!(sanitized.active_excerpt_id.is_none());
         assert!(sanitized.active_excerpt_text.is_none());
+
+        let no_read = AiPermissionPolicy {
+            preset: AiPermissionPreset::Custom,
+            page_scope: AiPageScope::default(),
+            capabilities: AiCapabilities {
+                read: false,
+                ..AiCapabilities::read_only()
+            },
+        };
+        let mut ctx2 = ctx.clone();
+        ctx2.selected_node_titles = vec!["Secret MindMap Title".into()];
+        let (sanitized2, _) = no_read.sanitize_context(&ctx2);
+        assert!(sanitized2.selected_node_titles.is_empty());
     }
 
     #[test]

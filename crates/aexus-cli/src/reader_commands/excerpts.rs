@@ -124,6 +124,7 @@ pub(super) fn run(
             color,
         } => {
             let doc = document(db, &doc, false)?;
+            ai_guard::check_page(&doc.id, 0)?;
             anyhow::ensure!(
                 doc.format == DocumentFormat::Media,
                 "select a local media document"

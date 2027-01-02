@@ -124,7 +124,10 @@ pub(super) fn library(db: &AexusDatabase, output: &Output, action: LibraryAction
             output.emit_rows(&studies, |s| format!("{}  {}", s.id, s.title))?;
         }
         LibraryAction::List(args) => {
-            let docs = collections::documents(db, &args)?;
+            let mut docs = collections::documents(db, &args)?;
+            for doc in &mut docs {
+                super::ai_guard::sanitize_document(doc);
+            }
             let studies = db.list_study_sets(false)?;
             output.emit(&json!({ "documents": docs, "studySets": studies }), || {
                 format!("{} documents, {} study sets", docs.len(), studies.len())

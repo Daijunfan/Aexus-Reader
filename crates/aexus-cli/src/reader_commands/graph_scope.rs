@@ -280,8 +280,8 @@ fn props(c: &Connection, g: &mut Graph, k: &Key, p: &Properties) -> Result<()> {
         let rows=stmt.query_map([s],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let first=rows.first().context("unknown document")?;ensure!(rows.len()==1||first.eq_ignore_ascii_case(s),"ambiguous document");Ok(first.clone())
     }).transpose()?;
-    if let (Some(doc_id), Some(page)) = (doc.as_deref(), p.page) {
-        crate::ai_guard::check_page(doc_id, page.max(0))?;
+    if let Some(page) = p.page {
+        crate::ai_guard::check_optional_page(doc.as_deref(), Some(page.max(0)))?;
     }
     let t = g.edit(k)?;
     if let Some(title) = &p.title {
@@ -671,8 +671,8 @@ fn build_import_topics(
                 Ok(first.clone())
             })
             .transpose()?;
-        if let (Some(doc_id), Some(page)) = (resolved_doc.as_deref(), node.page_index) {
-            crate::ai_guard::check_page(doc_id, page.max(0))?;
+        if let Some(page) = node.page_index {
+            crate::ai_guard::check_optional_page(resolved_doc.as_deref(), Some(page.max(0)))?;
         }
         topic.set_source_metadata(
             None,

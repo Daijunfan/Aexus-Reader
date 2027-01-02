@@ -50,10 +50,19 @@ pub(super) fn fold(db: &AexusDatabase, output: &Output, action: FoldAction) -> R
         FoldAction::Export(args) => return super::fold_export::run(db, output, args),
         FoldAction::List { document } => {
             let doc = available_pdf(db, &document)?;
-            return output.emit_rows(
-                doc.pdf_reading_folds.as_deref().unwrap_or_default(),
-                |fold| format!("{}  {}", fold.id, fold.title),
-            );
+            let folds: Vec<_> = doc
+                .pdf_reading_folds
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|fold| {
+                    fold.bands
+                        .iter()
+                        .all(|b| ai_guard::allows_page(Some(&doc.id), b.page_index))
+                })
+                .cloned()
+                .collect();
+            return output.emit_rows(&folds, |fold| format!("{}  {}", fold.id, fold.title));
         }
         FoldAction::Add { document, range } => (document, None, Some(range)),
         FoldAction::Update { document, id, range } => (document, Some(id), Some(range)),
@@ -114,6 +123,11 @@ pub(super) fn fold(db: &AexusDatabase, output: &Output, action: FoldAction) -> R
             None
         };
 
+        if let Some(prev) = old {
+            for band in &prev.bands {
+                ai_guard::check_page(&doc.id, band.page_index)?;
+            }
+        }
         if let Some(range) = range {
             let (first, last) = range.pages.split_once('-').unwrap_or((&range.pages, &range.pages));
             let first: i32 = first.parse()?;
@@ -122,6 +136,9 @@ pub(super) fn fold(db: &AexusDatabase, output: &Output, action: FoldAction) -> R
                 first > 0 && first <= last && last <= doc.page_count,
                 "invalid inclusive page range"
             );
+            for page in first..=last {
+                ai_guard::check_page(&doc.id, page - 1)?;
+            }
             anyhow::ensure!(
                 (0.0..=1.0).contains(&range.from) && (0.0..=1.0).contains(&range.to),
                 "fold fractions must be within 0..1"
@@ -222,6 +239,10 @@ fn children_at<'a>(mut list: &'a mut Vec<TocItem>, path: &[usize]) -> &'a mut Ve
 fn edit_toc(db: &AexusDatabase, token: &str, edit: TocEdit) -> Result<Vec<TocItem>> {
     let doc = available_pdf(db, token)?;
     if matches!(&edit, TocEdit::Reset) {
+        if ai_guard::is_page_restricted() {
+            let snap = aexus_core::toc::capture_toc_snapshot(db, &doc.id)?;
+            ai_guard::check_toc_tree(&doc.id, snap.items())?;
+        }
         let result = aexus_core::toc::reset_toc(db, &doc.id, doc.updated_at)?;
         return Ok(result.items);
     }
@@ -258,18 +279,24 @@ fn edit_toc(db: &AexusDatabase, token: &str, edit: TocEdit) -> Result<Vec<TocIte
             nonempty(&title, "TOC title")?;
             let mut path = toc_path(&items, &item)?;
             let index = path.pop().ok_or_else(|| anyhow!("missing item"))?;
-            children_at(&mut items, &path)[index].title = title;
+            let target = &mut children_at(&mut items, &path)[index];
+            ai_guard::check_page(&doc.id, target.page_index)?;
+            target.title = title;
         }
         TocEdit::Delete(item) => {
             let mut path = toc_path(&items, &item)?;
             let index = path.pop().ok_or_else(|| anyhow!("missing item"))?;
-            children_at(&mut items, &path).remove(index);
+            let siblings = children_at(&mut items, &path);
+            ai_guard::check_toc_tree(&doc.id, std::slice::from_ref(&siblings[index]))?;
+            siblings.remove(index);
         }
         TocEdit::Indent(item) => {
             let mut path = toc_path(&items, &item)?;
             let index = path.pop().ok_or_else(|| anyhow!("missing item"))?;
             anyhow::ensure!(index > 0, "first sibling cannot be indented");
             let siblings = children_at(&mut items, &path);
+            ai_guard::check_toc_tree(&doc.id, std::slice::from_ref(&siblings[index]))?;
+            ai_guard::check_page(&doc.id, siblings[index - 1].page_index)?;
             let item = siblings.remove(index);
             siblings[index - 1].children.push(item);
         }
@@ -277,6 +304,10 @@ fn edit_toc(db: &AexusDatabase, token: &str, edit: TocEdit) -> Result<Vec<TocIte
             let mut path = toc_path(&items, &item)?;
             anyhow::ensure!(path.len() >= 2, "top-level item cannot be outdented");
             let index = path.pop().ok_or_else(|| anyhow!("missing item"))?;
+            {
+                let siblings = children_at(&mut items, &path);
+                ai_guard::check_toc_tree(&doc.id, std::slice::from_ref(&siblings[index]))?;
+            }
             let item = children_at(&mut items, &path).remove(index);
             let parent = path.pop().ok_or_else(|| anyhow!("missing parent"))?;
             children_at(&mut items, &path).insert(parent + 1, item);

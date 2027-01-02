@@ -71,11 +71,15 @@ fn record(g: &Graph, r: &Row<'_>) -> Value {
 fn tree(
     g: &Graph,
     t: &Topic,
+    caps: &ex::Captures,
     depth: usize,
     max_depth: Option<usize>,
     outline: bool,
-) -> Result<Value> {
+) -> Result<Option<Value>> {
     ensure!(depth < 512, "outline exceeds 512 levels");
+    if !crate::ai_guard::topic_allowed(t, Some(caps)) {
+        return Ok(None);
+    }
     let mut v = g
         .original
         .get(ex::row_key(t))
@@ -86,13 +90,16 @@ fn tree(
     let children = if max_depth.is_some_and(|max| depth >= max) || outline && t.collapsed {
         Vec::new()
     } else {
-        t.children
-            .iter()
-            .map(|c| tree(g, c, depth + 1, max_depth, outline))
-            .collect::<Result<Vec<_>>>()?
+        let mut out = Vec::new();
+        for c in &t.children {
+            if let Some(child_val) = tree(g, c, caps, depth + 1, max_depth, outline)? {
+                out.push(child_val);
+            }
+        }
+        out
     };
     v["children"] = json!(children);
-    Ok(v)
+    Ok(Some(v))
 }
 fn stats(
     c: &Connection,
@@ -174,24 +181,39 @@ fn stats(
 }
 pub(super) fn run(c: &Connection, g: &Graph, a: &GraphExtras, outline: bool) -> Result<Value> {
     let caps = ex::all_captures(c, &g.study.id)?;
-    let rows = rows(g);
+    let rows: Vec<Row<'_>> = rows(g)
+        .into_iter()
+        .filter(|r| crate::ai_guard::topic_allowed(r.topic, Some(&caps)))
+        .collect();
     match a {
         GraphExtras::Tree {
             root, max_depth, ..
         } => {
-            let roots = if let Some(root) = root {
-                vec![g.get(&g.resolve(root)?)?]
-            } else {
-                g.book
-                    .sheets
-                    .iter()
-                    .flat_map(|s| std::iter::once(&s.root).chain(s.floating.iter()))
-                    .collect()
-            };
-            Ok(json!(roots
-                .into_iter()
-                .map(|r| tree(g, r, 0, *max_depth, outline))
-                .collect::<Result<Vec<_>>>()?))
+            if let Some(root) = root {
+                let target = g.get(&g.resolve(root)?)?;
+                if !crate::ai_guard::topic_allowed(target, Some(&caps)) {
+                    return Err(crate::ai_guard::PolicyDenied(format!(
+                        "mindmap node '{}' references a page outside the allowed AI page scope",
+                        target.id
+                    ))
+                    .into());
+                }
+                let built = tree(g, target, &caps, 0, *max_depth, outline)?;
+                return Ok(json!(built.into_iter().collect::<Vec<_>>()));
+            }
+            let roots: Vec<&Topic> = g
+                .book
+                .sheets
+                .iter()
+                .flat_map(|s| std::iter::once(&s.root).chain(s.floating.iter()))
+                .collect();
+            let mut out = Vec::new();
+            for r in roots {
+                if let Some(val) = tree(g, r, &caps, 0, *max_depth, outline)? {
+                    out.push(val);
+                }
+            }
+            Ok(json!(out))
         }
         GraphExtras::Stats(_) => stats(c, g, &rows, &caps, outline),
         GraphExtras::Filter(f) | GraphExtras::List(f) => {

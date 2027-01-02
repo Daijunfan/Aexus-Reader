@@ -80,6 +80,7 @@ fn free_range(text: &str, occupied: &[Range<usize>]) -> Option<Range<usize>> {
 
 pub(super) fn cloze(db: &AexusDatabase, output: &Output, args: Cloze) -> Result<()> {
     let old = excerpt(db, &args.id)?;
+    ai_guard::check_page(&old.document_id, old.page_index)?;
     let mut ex = old.clone();
     let effective = ex.effective_cloze_markup();
     let tokens = aexus_review::cloze::parse_cloze_tokens(&effective);

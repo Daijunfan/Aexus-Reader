@@ -27,6 +27,11 @@ pub(crate) fn doc(db: &AexusDatabase, out: &Output, action: Doc) -> Result<()> {
             region,
             out: dest,
         } => {
+            if dest.is_some() {
+                crate::ai_guard::deny_if_restricted(
+                    "doc render-page --out is blocked under restricted AI policy",
+                )?;
+            }
             let d = document(db, target.selector()?, false)?;
             crate::ai_guard::check_page(&d.id, page)?;
             let scope = scoped(db, &d, studyset.as_deref())?;
@@ -56,15 +61,20 @@ pub(crate) fn doc(db: &AexusDatabase, out: &Output, action: Doc) -> Result<()> {
             let data = json!({"documentID":reader.doc.id,"documentTitle":reader.doc.title,"pageIndex":page,"pageNumber":page+1,
                 "scale":scale.clamp(0.5,4.),"theme":theme,"withAnnotations":with_annotations,"excerptOverlayCount":tile.excerpts,
                 "annotationOverlayCount":tile.annotations,"widthPixels":tile.image.width(),"heightPixels":tile.image.height(),"sizeBytes":count,"outputPath":out_path});
+            let display_path = if crate::ai_guard::should_redact_paths() {
+                aexus_core::ai_policy::REDACTED_PATH_MARKER.to_owned()
+            } else {
+                out_path.display().to_string()
+            };
             output(
                 out,
                 data,
-                vec![out_path.display().to_string()],
+                vec![display_path.clone()],
                 format!(
                     "{} × {} PNG · {}",
                     tile.image.width(),
                     tile.image.height(),
-                    out_path.display()
+                    display_path
                 ),
             )
         }

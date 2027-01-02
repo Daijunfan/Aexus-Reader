@@ -108,9 +108,7 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, id: &str, target: Option<&st
     let items = super::ai_guard::filter_toc_items(&doc.id, snapshot.items().to_vec());
     if let Some(target) = target {
         if super::ai_guard::is_page_restricted() {
-            for item in snapshot.items() {
-                super::ai_guard::check_page(&doc.id, item.page_index)?;
-            }
+            super::ai_guard::check_toc_tree(&doc.id, snapshot.items())?;
         }
         import_outline(db, &snapshot, target)?;
     }

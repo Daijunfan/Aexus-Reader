@@ -141,6 +141,21 @@ fn write_output(out: &Output, payload: Value, quiet: Vec<String>, human: String)
     }
 }
 
+fn flashcard_allowed(card: &Flashcard) -> bool {
+    ai_guard::allows_optional_page(card.document_id.as_deref(), card.page_index)
+}
+
+fn check_flashcard_allowed(card: &Flashcard) -> Result<()> {
+    if !flashcard_allowed(card) {
+        return Err(ai_guard::PolicyDenied(format!(
+            "flashcard '{}' references a page outside the allowed AI page scope",
+            card.id
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: bool) -> Result<()> {
     let now = now_millis();
     match action {
@@ -152,6 +167,7 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: boo
             let card = db
                 .get_flashcard(&card_id)?
                 .ok_or_else(|| anyhow!("review card not found: {card_id}"))?;
+            check_flashcard_allowed(&card)?;
             let ratings = scheduler(db)?.preview_all_ratings(&card, None, now_millis());
             out.emit(&ratings, || {
                 ratings
@@ -171,6 +187,7 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: boo
             )?;
             rows.retain(|e| {
                 visible(e)
+                    && ai_guard::allows_page(Some(&e.document_id), e.page_index)
                     && (!e.cloze_spans.is_empty() || aexus_review::cloze::has_cloze_markup(&e.text))
             });
             out.emit_rows(&rows, |e| format!("{}  {}", e.id, e.text))
@@ -193,6 +210,7 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: boo
             let scope = study(db, scope)?;
             let cards = db.list_flashcards(scope.as_deref(), None)?;
             let c = pick(&cards, id.or(card).as_deref().context("Missing card ID")?)?;
+            check_flashcard_allowed(c)?;
             let mut sch = scheduler(db)?;
             if let Some(algorithm) = algorithm.as_deref() {
                 sch.algorithm = parse_algorithm(algorithm)?;
@@ -274,9 +292,11 @@ pub(super) fn run(db: &AexusDatabase, out: &Output, action: Action, offline: boo
                 .transpose()?
                 .unwrap_or(sch.algorithm);
             let in_deck = |c: &Flashcard| {
-                deck.as_deref()
-                    .filter(|d| !d.is_empty())
-                    .is_none_or(|d| c.deck_name == d)
+                flashcard_allowed(c)
+                    && deck
+                        .as_deref()
+                        .filter(|d| !d.is_empty())
+                        .is_none_or(|d| c.deck_name == d)
             };
             let due: Vec<_> = db
                 .list_flashcards(study_id.as_deref(), Some(now))?

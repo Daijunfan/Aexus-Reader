@@ -495,6 +495,7 @@ fn merge(c: &Connection, args: &MergeArgs, hue: Option<i32>) -> Result<Value> {
     let mut selected = Vec::new();
     for (index, token) in args.ids.iter().chain(&args.excerpts).enumerate() {
         if let Some(ex) = excerpt(c, token, filter.as_deref())? {
+            super::ai_guard::check_page(&ex.document_id, ex.page_index)?;
             push_unique(&mut selected, ex.id);
         } else if index == 0
             && !args.ids.is_empty()

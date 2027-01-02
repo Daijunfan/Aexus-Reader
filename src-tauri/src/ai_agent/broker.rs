@@ -1,6 +1,6 @@
 use super::runner::{AiStreamEmitter, RunAccumulator};
 use super::stream_parser::{extract_deep_links, infer_data_changed, summarize_aexus_command};
-use aexus_core::ai_policy::{AiPermissionPolicy, AiPolicyEnvelope};
+use aexus_core::ai_policy::{constant_time_eq, AiPermissionPolicy, AiPolicyEnvelope};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -10,10 +10,13 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tempfile::{NamedTempFile, TempDir};
 use tauri::{Emitter, Runtime};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::oneshot;
+use tokio::task::JoinSet;
+
+const MAX_BROKER_REQUEST_BYTES: u64 = 20 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,9 +90,15 @@ impl AiCliBroker {
 
         let token_clone = token.clone();
         tokio::spawn(async move {
+            let mut handlers: JoinSet<()> = JoinSet::new();
             loop {
                 tokio::select! {
-                    _ = &mut shutdown_rx => break,
+                    _ = &mut shutdown_rx => {
+                        handlers.abort_all();
+                        while handlers.join_next().await.is_some() {}
+                        break;
+                    }
+                    Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
                     accepted = listener.accept() => {
                         let Ok((stream, _)) = accepted else { break };
                         let token_expected = token_clone.clone();
@@ -99,7 +108,7 @@ impl AiCliBroker {
                         let policy_key = policy_key.clone();
                         let emitter = emitter.clone();
                         let accumulator = Arc::clone(&accumulator);
-                        tokio::spawn(async move {
+                        handlers.spawn(async move {
                             let ctx = BrokerExecContext {
                                 token_expected: &token_expected,
                                 cli_bin: &cli_bin,
@@ -144,10 +153,13 @@ fn write_shim_executable(shim_dir: &Path, real_cli: &Path) -> Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        let shim_path = shim_dir.join("aexus-reader.cmd");
-        let escaped = real_cli.display().to_string().replace('"', "\"\"");
-        let script = format!("@echo off\r\n\"{escaped}\" __ai-broker-exec %*\r\n");
-        std::fs::write(&shim_path, script)?;
+        // Hardlink/copy the native executable directly instead of a .cmd wrapper so
+        // Windows never mangles JSON argv quoting or triggers CVE-2024-24576.
+        // aexus-reader auto-routes through the broker when AEXUS_AI_BROKER_ADDR/TOKEN are set.
+        let shim_path = shim_dir.join("aexus-reader.exe");
+        if std::fs::hard_link(real_cli, &shim_path).is_err() {
+            std::fs::copy(real_cli, &shim_path)?;
+        }
     }
     Ok(())
 }
@@ -242,11 +254,11 @@ async fn handle_connection_ctx<R: Runtime>(
     ctx: BrokerExecContext<'_, R>,
 ) -> Result<()> {
     let (read_half, mut write_half) = stream.into_split();
-    let mut reader = BufReader::new(read_half);
+    let mut reader = BufReader::new(read_half.take(MAX_BROKER_REQUEST_BYTES));
     let mut line = String::new();
     reader.read_line(&mut line).await?;
     let req: BrokerRequest = serde_json::from_str(line.trim()).context("invalid broker request")?;
-    if req.token != ctx.token_expected {
+    if !constant_time_eq(req.token.as_bytes(), ctx.token_expected.as_bytes()) {
         let resp = BrokerResponse {
             exit_code: 3,
             stdout: String::new(),
@@ -301,11 +313,18 @@ async fn handle_connection_ctx<R: Runtime>(
     }
 
     let mut child = cmd.spawn().context("failed to execute aexus-reader")?;
-    if let (Some(payload), Some(mut stdin)) = (req.stdin, child.stdin.take()) {
-        let _ = stdin.write_all(payload.as_bytes()).await;
-        let _ = stdin.shutdown().await;
-    }
+    let stdin_writer = if let (Some(payload), Some(mut stdin)) = (req.stdin, child.stdin.take()) {
+        Some(tokio::spawn(async move {
+            let _ = stdin.write_all(payload.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }))
+    } else {
+        None
+    };
     let output = child.wait_with_output().await?;
+    if let Some(writer) = stdin_writer {
+        let _ = writer.await;
+    }
     let exit_code = output.status.code().unwrap_or(1);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();

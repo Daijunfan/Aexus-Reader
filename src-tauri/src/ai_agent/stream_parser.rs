@@ -37,7 +37,7 @@ pub(crate) struct StreamParser {
     engine_kind: String,
     emitted_partial_text: bool,
     emitted_partial_reasoning: bool,
-    codex_item_lengths: HashMap<String, usize>,
+    codex_item_texts: HashMap<String, String>,
     tool_names: HashMap<String, (String, String)>,
 }
 
@@ -47,7 +47,7 @@ impl StreamParser {
             engine_kind: engine_kind.into(),
             emitted_partial_text: false,
             emitted_partial_reasoning: false,
-            codex_item_lengths: HashMap::new(),
+            codex_item_texts: HashMap::new(),
             tool_names: HashMap::new(),
         }
     }
@@ -87,26 +87,22 @@ impl StreamParser {
             match item_type {
                 "agent_message" | "message" => {
                     if let Some(text) = extract_codex_text(item) {
-                        let prev = self.codex_item_lengths.get(&item_id).copied().unwrap_or(0);
-                        if text.len() > prev {
-                            let delta = text[prev..].to_owned();
-                            self.codex_item_lengths.insert(item_id, text.len());
-                            if !delta.is_empty() {
-                                out.push(ParsedStreamEvent::TextDelta(delta));
-                            }
+                        let prev = self.codex_item_texts.get(&item_id).map(String::as_str).unwrap_or("");
+                        let delta = utf8_safe_suffix(prev, &text);
+                        self.codex_item_texts.insert(item_id, text);
+                        if !delta.is_empty() {
+                            out.push(ParsedStreamEvent::TextDelta(delta));
                         }
                     }
                 }
                 "reasoning" => {
                     if let Some(text) = extract_codex_text(item) {
                         let key = format!("r:{item_id}");
-                        let prev = self.codex_item_lengths.get(&key).copied().unwrap_or(0);
-                        if text.len() > prev {
-                            let delta = text[prev..].to_owned();
-                            self.codex_item_lengths.insert(key, text.len());
-                            if !delta.is_empty() {
-                                out.push(ParsedStreamEvent::ReasoningDelta(delta));
-                            }
+                        let prev = self.codex_item_texts.get(&key).map(String::as_str).unwrap_or("");
+                        let delta = utf8_safe_suffix(prev, &text);
+                        self.codex_item_texts.insert(key, text);
+                        if !delta.is_empty() {
+                            out.push(ParsedStreamEvent::ReasoningDelta(delta));
                         }
                     }
                 }
@@ -188,7 +184,10 @@ impl StreamParser {
             "stream_event" => {
                 let ev = &v["event"];
                 let ev_type = ev["type"].as_str().unwrap_or("");
-                if ev_type == "content_block_delta" {
+                if ev_type == "message_start" {
+                    self.emitted_partial_text = false;
+                    self.emitted_partial_reasoning = false;
+                } else if ev_type == "content_block_delta" {
                     let delta = &ev["delta"];
                     match delta["type"].as_str().unwrap_or("") {
                         "text_delta" => {
@@ -264,6 +263,8 @@ impl StreamParser {
                         }
                     }
                 }
+                self.emitted_partial_text = false;
+                self.emitted_partial_reasoning = false;
             }
             "user" => {
                 if let Some(blocks) = v["message"]["content"].as_array() {
@@ -588,6 +589,23 @@ impl StreamParser {
             return vec![ParsedStreamEvent::TextDelta(text.to_owned())];
         }
         vec![ParsedStreamEvent::TextDelta(format!("{raw_line}\n"))]
+    }
+}
+
+fn utf8_safe_suffix(prev: &str, next: &str) -> String {
+    if let Some(rest) = next.strip_prefix(prev) {
+        return rest.to_owned();
+    }
+    let common_bytes: usize = prev
+        .chars()
+        .zip(next.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    if next.is_char_boundary(common_bytes) && common_bytes < next.len() {
+        next[common_bytes..].to_owned()
+    } else {
+        String::new()
     }
 }
 
@@ -989,6 +1007,30 @@ mod tests {
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hi"}]}}"#,
         );
         assert!(evs.is_empty(), "assistant snapshot must not duplicate deltas");
+        let turn2 = p.parse_line(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Second turn after tool"}]}}"#,
+        );
+        assert_eq!(
+            turn2,
+            vec![ParsedStreamEvent::TextDelta("Second turn after tool".into())]
+        );
+    }
+
+    #[test]
+    fn codex_cjk_edits_never_panic_on_utf8_boundaries() {
+        let mut p = StreamParser::new("codex");
+        assert_eq!(
+            p.parse_line(
+                r#"{"type":"item.updated","item":{"type":"agent_message","text":"你好世界"}}"#
+            ),
+            vec![ParsedStreamEvent::TextDelta("你好世界".into())]
+        );
+        assert_eq!(
+            p.parse_line(
+                r#"{"type":"item.completed","item":{"type":"agent_message","text":"你好，新世界！"}}"#
+            ),
+            vec![ParsedStreamEvent::TextDelta("，新世界！".into())]
+        );
     }
 
     #[test]

@@ -135,10 +135,11 @@ fn due_filtered(db: &AexusDatabase, out: &Output, a: DueArgs) -> Result<()> {
         .filter(|s| !s.is_empty())
         .collect::<HashSet<_>>();
     cards.retain(|c| {
-        a.deck
-            .as_deref()
-            .filter(|d| !d.is_empty())
-            .is_none_or(|d| c.deck_name == d)
+        flashcard_allowed(c)
+            && a.deck
+                .as_deref()
+                .filter(|d| !d.is_empty())
+                .is_none_or(|d| c.deck_name == d)
             && state.is_none_or(|s| c.state == s)
             && a.color
                 .is_none_or(|color| c.color_index == color.clamp(0, 15))
@@ -173,10 +174,12 @@ fn rate_one(db: &AexusDatabase, out: &Output, a: RateArgs, offline: bool) -> Res
     let c = if next {
         cards
             .iter()
-            .find(|c| a.deck.as_deref().is_none_or(|d| c.deck_name == d))
+            .find(|c| flashcard_allowed(c) && a.deck.as_deref().is_none_or(|d| c.deck_name == d))
             .context("No due flashcard in selected scope")?
     } else {
-        pick(&cards, raw.as_deref().context("Missing card ID or next")?)?
+        let picked = pick(&cards, raw.as_deref().context("Missing card ID or next")?)?;
+        check_flashcard_allowed(picked)?;
+        picked
     };
     let grade = parse_grade(a.rating.or(a.grade).as_deref().unwrap_or("good"))?;
     let algorithm = a.algorithm.as_deref().map(parse_algorithm).transpose()?;

@@ -500,19 +500,8 @@ pub(crate) struct InvocationParams<'a> {
 }
 
 pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInvocation> {
-    let InvocationParams {
-        engine_id,
-        customs,
-        model,
-        native_session_id,
-        policy,
-        sandbox_cwd,
-        system_prompt,
-        user_prompt,
-        combined_prompt,
-    } = params;
-    if let Some(profile) = customs.iter().find(|p| p.id == engine_id) {
-        let program = match lookup_binary(&profile.command) {
+    if let Some(profile) = params.customs.iter().find(|p| p.id == params.engine_id) {
+        let raw_program = match lookup_binary(&profile.command) {
             BinaryLookup::Found(p) => p,
             BinaryLookup::BrokenSymlink(_, reason) => {
                 return Err(anyhow!("自定义引擎 {} 不可用: {reason}", profile.name));
@@ -528,20 +517,21 @@ pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInv
             .map(|arg| {
                 if arg.contains("{{prompt}}") {
                     substituted = true;
-                    arg.replace("{{prompt}}", combined_prompt)
+                    arg.replace("{{prompt}}", params.combined_prompt)
                 } else {
                     arg.clone()
                 }
             })
             .collect();
         let stdin_payload = if profile.prompt_arg_mode == "stdin" {
-            Some(combined_prompt.to_owned())
+            Some(params.combined_prompt.to_owned())
         } else {
             if !substituted {
-                args.push(combined_prompt.to_owned());
+                args.push(params.combined_prompt.to_owned());
             }
             None
         };
+        let (program, args) = unwrap_platform_shim(raw_program, args);
         return Ok(EngineInvocation {
             program,
             args,
@@ -553,9 +543,9 @@ pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInv
 
     let spec = BUILTIN_ENGINES
         .iter()
-        .find(|s| s.id == engine_id)
-        .ok_or_else(|| anyhow!("未知 AI 引擎: {engine_id}"))?;
-    let program = spec
+        .find(|s| s.id == params.engine_id)
+        .ok_or_else(|| anyhow!("未知 AI 引擎: {}", params.engine_id))?;
+    let raw_program = spec
         .binaries
         .iter()
         .find_map(|bin| match lookup_binary(bin) {
@@ -564,48 +554,123 @@ pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInv
         })
         .ok_or_else(|| anyhow!("AI 引擎 {} 未安装或已损坏，请先检测安装状态", spec.name))?;
 
-    let is_full = policy.is_full();
-    let any_cli = policy.capabilities.any_enabled();
-    let is_read_only = !policy.capabilities.any_write();
-    let model = model.map(str::trim).filter(|m| !m.is_empty());
-    let resume = native_session_id.map(str::trim).filter(|s| !s.is_empty());
+    let (args, stdin_payload) = build_builtin_args(spec.kind, &params)?;
+    let (program, args) = unwrap_platform_shim(raw_program, args);
 
-    let (args, stdin_payload) = match spec.kind {
+    Ok(EngineInvocation {
+        program,
+        args,
+        stdin_payload,
+        env: HashMap::new(),
+        kind: spec.kind.into(),
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn unwrap_platform_shim(program: PathBuf, args: Vec<String>) -> (PathBuf, Vec<String>) {
+    let is_batch = program
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if !is_batch {
+        return (program, args);
+    }
+    if let Some((node_bin, script_path)) = parse_windows_npm_cmd_shim(&program) {
+        let mut next_args = Vec::with_capacity(args.len() + 1);
+        next_args.push(script_path.display().to_string());
+        next_args.extend(args);
+        return (node_bin, next_args);
+    }
+    (program, args)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn unwrap_platform_shim(program: PathBuf, args: Vec<String>) -> (PathBuf, Vec<String>) {
+    (program, args)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_npm_cmd_shim(cmd_path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let content = std::fs::read_to_string(cmd_path).ok()?;
+    let base_dir = cmd_path.parent()?;
+    for line in content.lines() {
+        let mut cursor = line;
+        while let Some(pos) = cursor.find("%dp0%\\").or_else(|| cursor.find("%~dp0\\")) {
+            let after = &cursor[pos + 6..];
+            let rel = after.split(['"', ' ', '\t']).next().unwrap_or("").trim();
+            if rel.ends_with(".js") || rel.ends_with(".mjs") || rel.ends_with(".cjs") {
+                let script = base_dir.join(rel.replace('\\', std::path::MAIN_SEPARATOR_STR));
+                if script.is_file() {
+                    let sibling_node = base_dir.join(if cfg!(target_os = "windows") {
+                        "node.exe"
+                    } else {
+                        "node"
+                    });
+                    let node_bin = if sibling_node.is_file() {
+                        sibling_node
+                    } else {
+                        match lookup_binary("node") {
+                            BinaryLookup::Found(p) => p,
+                            _ => return None,
+                        }
+                    };
+                    return Some((node_bin, script));
+                }
+            }
+            cursor = after;
+        }
+    }
+    None
+}
+
+fn build_builtin_args(
+    kind: &str,
+    params: &InvocationParams<'_>,
+) -> Result<(Vec<String>, Option<String>)> {
+    let is_full = params.policy.is_full();
+    let any_cli = params.policy.capabilities.any_enabled();
+    let model = params.model.map(str::trim).filter(|m| !m.is_empty());
+    let resume = params
+        .native_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let sandbox_cwd = params.sandbox_cwd;
+    let system_prompt = params.system_prompt;
+    let user_prompt = params.user_prompt;
+    let combined_prompt = params.combined_prompt;
+
+    let (args, stdin_payload) = match kind {
         "codex" => {
             let mut args = vec!["exec".to_owned()];
+            if is_full {
+                args.push("--dangerously-bypass-approvals-and-sandbox".into());
+            } else {
+                args.push("-s".into());
+                args.push("read-only".into());
+            }
+            if let Some(m) = model {
+                args.push("-m".into());
+                args.push(m.to_owned());
+            }
+            args.push("-C".into());
+            args.push(sandbox_cwd.display().to_string());
+            args.push("-c".into());
+            args.push(format!(
+                "developer_instructions={}",
+                serde_json::to_string(system_prompt)?
+            ));
             if let Some(sid) = resume {
                 args.push("resume".into());
                 args.push("--json".into());
                 args.push("--skip-git-repo-check".into());
                 args.push(sid.to_owned());
                 args.push("-".into());
-                (args, Some(user_prompt.to_owned()))
             } else {
                 args.push("--json".into());
                 args.push("--skip-git-repo-check".into());
-                if is_full {
-                    args.push("--dangerously-bypass-approvals-and-sandbox".into());
-                } else if is_read_only {
-                    args.push("-s".into());
-                    args.push("read-only".into());
-                } else {
-                    args.push("-s".into());
-                    args.push("workspace-write".into());
-                }
-                if let Some(m) = model {
-                    args.push("-m".into());
-                    args.push(m.to_owned());
-                }
-                args.push("-C".into());
-                args.push(sandbox_cwd.display().to_string());
-                args.push("-c".into());
-                args.push(format!(
-                    "developer_instructions={}",
-                    serde_json::to_string(system_prompt)?
-                ));
                 args.push("-".into());
-                (args, Some(user_prompt.to_owned()))
             }
+            (args, Some(user_prompt.to_owned()))
         }
         "claude" => {
             let mut args = vec![
@@ -619,6 +684,8 @@ pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInv
                 args.push("--dangerously-skip-permissions".into());
             } else if !any_cli {
                 args.push("--restricted".into());
+                args.push("--tools".into());
+                args.push(String::new());
             } else {
                 args.push("--allowedTools".into());
                 args.push("Bash(aexus-reader:*)".into());
@@ -645,12 +712,10 @@ pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInv
             ];
             if is_full {
                 args.push("--dangerously-skip-permissions".into());
-            } else if is_read_only && !any_cli {
+            } else {
                 args.push("--mode".into());
                 args.push("plan".into());
                 args.push("--sandbox".into());
-            } else {
-                args.push("--dangerously-skip-permissions".into());
             }
             if let Some(m) = model {
                 args.push("--model".into());
@@ -674,6 +739,10 @@ pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInv
                 "headless".into(),
                 "--json".into(),
             ];
+            if !is_full {
+                args.push("--sandbox".into());
+                args.push("read-only".into());
+            }
             if let Some(sid) = resume {
                 args.push("--resume".into());
                 args.push(sid.to_owned());
@@ -687,17 +756,11 @@ pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInv
             (args, None)
         }
         "pi" => {
-            let mut args = vec!["--mode".into(), "json".into()];
+            let mut args = vec!["-p".into(), "--mode".into(), "json".into()];
             if is_full {
                 args.push("--approve".into());
-            } else if !any_cli {
-                args.push("--no-tools".into());
-                args.push("--no-approve".into());
-                args.push("--no-extensions".into());
-                args.push("--no-context-files".into());
             } else {
-                args.push("--tools".into());
-                args.push("bash".into());
+                args.push("--no-tools".into());
                 args.push("--no-approve".into());
                 args.push("--no-extensions".into());
                 args.push("--no-context-files".into());
@@ -719,12 +782,9 @@ pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInv
             let mut args = vec!["run".into(), "--format".into(), "json".into()];
             if is_full {
                 args.push("--auto".into());
-            } else if is_read_only && !any_cli {
+            } else {
                 args.push("--agent".into());
                 args.push("plan".into());
-                args.push("--pure".into());
-            } else {
-                args.push("--auto".into());
                 args.push("--pure".into());
             }
             if let Some(m) = model {
@@ -749,10 +809,8 @@ pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInv
             let mut args = vec!["--json".into()];
             if is_full {
                 args.push("--yolo".into());
-            } else if is_read_only && !any_cli {
-                args.push("--plan".into());
             } else {
-                args.push("--yolo".into());
+                args.push("--plan".into());
             }
             if let Some(m) = model {
                 args.push("--model".into());
@@ -775,11 +833,108 @@ pub(crate) fn build_invocation(params: InvocationParams<'_>) -> Result<EngineInv
         other => return Err(anyhow!("未实现的引擎类型: {other}")),
     };
 
-    Ok(EngineInvocation {
-        program,
-        args,
-        stdin_payload,
-        env: HashMap::new(),
-        kind: spec.kind.into(),
-    })
+    Ok((args, stdin_payload))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aexus_core::ai_policy::{
+        AiCapabilities, AiPageScope, AiPageScopeMode, AiPermissionPreset,
+    };
+
+    #[test]
+    fn restricted_engines_never_receive_bypass_flags_and_codex_resume_preserves_sandbox() {
+        let cwd = Path::new("/tmp/sandbox");
+        let scoped = AiPermissionPolicy {
+            preset: AiPermissionPreset::Scoped,
+            page_scope: AiPageScope {
+                mode: AiPageScopeMode::AllowOnly,
+                ranges: "1-5".into(),
+                document_id: Some("doc-1".into()),
+            },
+            capabilities: AiCapabilities::all(),
+        };
+        let no_tools = AiPermissionPolicy {
+            preset: AiPermissionPreset::Custom,
+            page_scope: AiPageScope::default(),
+            capabilities: AiCapabilities {
+                read: false,
+                excerpt: false,
+                outline: false,
+                mindmap: false,
+                studyset: false,
+            },
+        };
+
+        let make_params = |policy: &'static AiPermissionPolicy,
+                           model: Option<&'static str>,
+                           resume: Option<&'static str>| InvocationParams {
+            engine_id: "test",
+            customs: &[],
+            model,
+            native_session_id: resume,
+            policy,
+            sandbox_cwd: cwd,
+            system_prompt: "sys",
+            user_prompt: "usr",
+            combined_prompt: "comb",
+        };
+        let scoped: &'static AiPermissionPolicy = Box::leak(Box::new(scoped));
+        let no_tools: &'static AiPermissionPolicy = Box::leak(Box::new(no_tools));
+
+        let (codex_resume, _) =
+            build_builtin_args("codex", &make_params(scoped, Some("o3"), Some("th-99"))).unwrap();
+        assert!(codex_resume.contains(&"-s".into()));
+        assert!(codex_resume.contains(&"read-only".into()));
+        assert!(codex_resume.contains(&"-m".into()));
+        assert!(codex_resume.contains(&"o3".into()));
+        assert!(codex_resume.contains(&"resume".into()));
+        assert!(!codex_resume.contains(&"--dangerously-bypass-approvals-and-sandbox".into()));
+
+        let (agy, _) = build_builtin_args("agy", &make_params(scoped, None, None)).unwrap();
+        assert!(!agy.contains(&"--dangerously-skip-permissions".into()));
+        assert!(agy.contains(&"--sandbox".into()));
+
+        let (kilo, _) = build_builtin_args("kilocode", &make_params(scoped, None, None)).unwrap();
+        assert!(!kilo.contains(&"--auto".into()));
+        assert!(kilo.contains(&"--pure".into()));
+
+        let (cline, _) = build_builtin_args("cline", &make_params(scoped, None, None)).unwrap();
+        assert!(!cline.contains(&"--yolo".into()));
+        assert!(cline.contains(&"--plan".into()));
+
+        let (pi, _) = build_builtin_args("pi", &make_params(scoped, None, None)).unwrap();
+        assert!(pi.contains(&"-p".into()));
+        assert!(pi.contains(&"--no-tools".into()));
+
+        let (claude_none, _) =
+            build_builtin_args("claude", &make_params(no_tools, None, None)).unwrap();
+        assert!(claude_none.contains(&"--restricted".into()));
+        assert!(claude_none.contains(&"--tools".into()));
+    }
+
+    #[test]
+    fn parses_windows_npm_cmd_shim_to_node_and_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let node_stub = dir.path().join(if cfg!(target_os = "windows") {
+            "node.exe"
+        } else {
+            "node"
+        });
+        std::fs::write(&node_stub, "").unwrap();
+        let bin_dir = dir.path().join("node_modules").join("cli");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let js_path = bin_dir.join("index.js");
+        std::fs::write(&js_path, "console.log('ok');").unwrap();
+        let cmd_path = dir.path().join("tool.cmd");
+        std::fs::write(
+            &cmd_path,
+            "@ECHO off\r\n\"%dp0%\\node.exe\" \"%dp0%\\node_modules\\cli\\index.js\" %*\r\n",
+        )
+        .unwrap();
+        let (node, script) = parse_windows_npm_cmd_shim(&cmd_path).expect("resolved npm shim");
+        assert_eq!(node, node_stub);
+        assert_eq!(script, js_path);
+    }
 }
