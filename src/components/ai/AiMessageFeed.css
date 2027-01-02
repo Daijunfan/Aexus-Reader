@@ -428,7 +428,10 @@
 }
 
 .ai-msg-prose table {
+  display: block;
   width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   margin: 8px 0;
   font-size: 12px;
@@ -436,9 +439,12 @@
 
 .ai-msg-prose th,
 .ai-msg-prose td {
+  min-width: 72px;
   border: 1px solid var(--divider);
   padding: 5px 8px;
   text-align: left;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .ai-msg-prose th {

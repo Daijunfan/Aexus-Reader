@@ -692,6 +692,8 @@ fn build_builtin_args(
             args.push("-C".into());
             args.push(sandbox_cwd.display().to_string());
             args.push("-c".into());
+            args.push("notify=[]".into());
+            args.push("-c".into());
             args.push(format!(
                 "developer_instructions={}",
                 serde_json::to_string(system_prompt)?

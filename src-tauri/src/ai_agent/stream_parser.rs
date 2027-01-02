@@ -216,7 +216,10 @@ impl StreamParser {
                     let id = block["id"].as_str().unwrap_or("tool").to_owned();
                     let name = block["name"].as_str().unwrap_or("tool").to_owned();
                     let cmd = block["input"]["command"].as_str().map(str::to_owned);
-                    if !cmd.as_deref().is_some_and(is_brokered_aexus_command) {
+                    // Defer Bash tool_use until the complete "assistant" block carries input.command
+                    // so brokered `aexus-reader` calls are deduplicated cleanly without duplicate Bash cards.
+                    let defer_bash = name == "Bash" && cmd.is_none();
+                    if !defer_bash && !cmd.as_deref().is_some_and(is_brokered_aexus_command) {
                         let summary = format!("调用工具 {name}");
                         self.tool_names
                             .insert(id.clone(), (name.clone(), summary.clone()));
@@ -956,10 +959,18 @@ pub(crate) fn extract_deep_links(args: &[String], stdout: &str) -> Vec<AiDeepLin
                 .and_then(Value::as_str)
                 .or_else(|| v["id"].as_str())
                 .map(str::to_owned);
+            let node_title = find_flag_value(args, &["--title", "-t"])
+                .or_else(|| v["title"].as_str().map(str::to_owned))
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty());
+            let label = match node_title {
+                Some(title) => format!("定位：{}", truncate_inline(&title, 14)),
+                None => "定位脑图".into(),
+            };
             if sid.is_some() {
                 links.push(AiDeepLink {
                     kind: "mindmap".into(),
-                    label: "定位脑图".into(),
+                    label,
                     document_id: None,
                     page_index: None,
                     study_set_id: sid,
