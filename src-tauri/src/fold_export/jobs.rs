@@ -183,6 +183,30 @@ impl FoldExportJobs {
         Ok(job)
     }
 
+    pub(crate) async fn cancel_active(&self) {
+        let active: Vec<Arc<Job>> = {
+            let registry = match self.registry.lock() {
+                Ok(registry) => registry,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            registry
+                .jobs
+                .iter()
+                .filter(|job| job.completed().is_none())
+                .cloned()
+                .collect()
+        };
+        for job in &active {
+            let _ = job.control.request_cancel();
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            for job in &active {
+                let _ = job.wait().await;
+            }
+        })
+        .await;
+    }
+
     pub(crate) fn cancel_all(&self) {
         let controls = {
             let mut registry = match self.registry.lock() {
@@ -197,5 +221,18 @@ impl FoldExportJobs {
         for control in controls {
             let _ = control.request_cancel();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancel_active_keeps_registry_open_for_future_exports() {
+        let jobs = FoldExportJobs::default();
+        jobs.cancel_active().await;
+        let registry = jobs.registry.lock().unwrap();
+        assert!(!registry.shutting_down);
     }
 }

@@ -358,6 +358,16 @@ struct ActiveRunHandle {
     run_id: String,
     cancel_tx: Option<oneshot::Sender<()>>,
     pid: Arc<AtomicU32>,
+    discard_db: Arc<AtomicBool>,
+    done_rx: watch::Receiver<bool>,
+}
+
+struct DoneSignal(watch::Sender<bool>);
+
+impl Drop for DoneSignal {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
 }
 
 impl ActiveRunHandle {
@@ -516,6 +526,29 @@ impl AiAgentManager {
         }
     }
 
+    pub async fn cancel_all_for_restore(&self) {
+        let handles: Vec<ActiveRunHandle> = {
+            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            runs.drain().map(|(_, h)| h).collect()
+        };
+        let mut waiters = Vec::with_capacity(handles.len());
+        for mut handle in handles {
+            handle.discard_db.store(true, Ordering::Release);
+            handle.terminate();
+            waiters.push(handle.done_rx);
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            for mut rx in waiters {
+                while !*rx.borrow_and_update() {
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+        .await;
+    }
+
     pub async fn send_message<R: Runtime>(
         &self,
         app: AppHandle<R>,
@@ -543,6 +576,8 @@ impl AiAgentManager {
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
         let pid_slot = Arc::new(AtomicU32::new(0));
+        let discard_db = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = watch::channel(false);
         {
             let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
             runs.insert(
@@ -551,6 +586,8 @@ impl AiAgentManager {
                     run_id: run_id.clone(),
                     cancel_tx: Some(cancel_tx),
                     pid: Arc::clone(&pid_slot),
+                    discard_db: Arc::clone(&discard_db),
+                    done_rx,
                 },
             );
         }
@@ -643,6 +680,7 @@ impl AiAgentManager {
 
         reservation.disarm();
         tauri::async_runtime::spawn(async move {
+            let _done = DoneSignal(done_tx);
             execute_turn(TurnExecution {
                 db,
                 session,
@@ -652,6 +690,7 @@ impl AiAgentManager {
                 emitter,
                 cancel_rx,
                 pid_slot,
+                discard_db,
             })
             .await;
 
@@ -684,6 +723,7 @@ struct TurnExecution<R: Runtime> {
     emitter: AiStreamEmitter<R>,
     cancel_rx: oneshot::Receiver<()>,
     pid_slot: Arc<AtomicU32>,
+    discard_db: Arc<AtomicBool>,
 }
 
 async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
@@ -696,12 +736,13 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         emitter,
         mut cancel_rx,
         pid_slot,
+        discard_db,
     } = exec;
     let accumulator = Arc::new(RunAccumulator::default());
     emitter.emit_turn_started();
 
     if cancel_rx.try_recv().is_ok() {
-        finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
+        finish_cancelled(&db, &accumulator, assistant_template, &emitter, &discard_db).await;
         return;
     }
 
@@ -753,7 +794,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
 
     if cancel_rx.try_recv().is_ok() {
         broker.shutdown();
-        finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
+        finish_cancelled(&db, &accumulator, assistant_template, &emitter, &discard_db).await;
         return;
     }
 
@@ -856,7 +897,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         let _ = child.start_kill();
         let _ = child.wait().await;
         broker.shutdown();
-        finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
+        finish_cancelled(&db, &accumulator, assistant_template, &emitter, &discard_db).await;
         return;
     }
 
@@ -902,7 +943,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
                 let _ = h.await;
             }
             broker.shutdown();
-            finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
+            finish_cancelled(&db, &accumulator, assistant_template, &emitter, &discard_db).await;
             return;
         }
         res = child.wait() => res,
@@ -922,7 +963,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
 
     let (stderr_text, parse_error) = match drain_outcome {
         DrainOutcome::Cancelled => {
-            finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
+            finish_cancelled(&db, &accumulator, assistant_template, &emitter, &discard_db).await;
             return;
         }
         DrainOutcome::Finished {
@@ -930,12 +971,17 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
             parse_error,
         } => {
             if cancel_rx.try_recv().is_ok() {
-                finish_cancelled(&db, &accumulator, assistant_template, &emitter).await;
+                finish_cancelled(&db, &accumulator, assistant_template, &emitter, &discard_db).await;
                 return;
             }
             (stderr_text, parse_error)
         }
     };
+
+    if discard_db.load(Ordering::Acquire) {
+        emitter.emit_turn_cancelled();
+        return;
+    }
 
     let exit_ok = status.as_ref().is_ok_and(|s| s.success());
     let (final_msg, native_sid) = if let Some(parse_err) = parse_error {
@@ -1352,7 +1398,12 @@ async fn finish_cancelled<R: Runtime>(
     accumulator: &RunAccumulator,
     assistant_template: AiMessage,
     emitter: &AiStreamEmitter<R>,
+    discard_db: &AtomicBool,
 ) {
+    if discard_db.load(Ordering::Acquire) {
+        emitter.emit_turn_cancelled();
+        return;
+    }
     let (final_msg, _) =
         accumulator.finalize_into_message(assistant_template, "cancelled", None);
     let db_save = Arc::clone(db);
@@ -2250,6 +2301,7 @@ sys.stdout.flush()
         // Step 1: Reserve run ownership BEFORE inserting streaming row (exact send_message order).
         let run_id = "run-live-1".to_owned();
         let (cancel_tx, _cancel_rx) = oneshot::channel::<()>();
+        let (_done_tx, done_rx) = watch::channel(false);
         {
             let mut runs = manager
                 .active_runs
@@ -2261,6 +2313,8 @@ sys.stdout.flush()
                     run_id: run_id.clone(),
                     cancel_tx: Some(cancel_tx),
                     pid: Arc::new(AtomicU32::new(0)),
+                    discard_db: Arc::new(AtomicBool::new(false)),
+                    done_rx,
                 },
             );
         }
@@ -2430,5 +2484,43 @@ sys.stdout.flush()
             Some("AI 输出流解析超时".into()),
         );
         assert_eq!(msg_parse.error.as_deref(), Some("AI 输出流解析超时"));
+    }
+
+    #[tokio::test]
+    async fn cancel_all_for_restore_marks_discard_and_awaits_task_exit() {
+        let manager = AiAgentManager::default();
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let discard_db = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = watch::channel(false);
+        let exited = Arc::new(AtomicBool::new(false));
+        {
+            let mut runs = manager
+                .active_runs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            runs.insert(
+                "sess-restore".into(),
+                ActiveRunHandle {
+                    run_id: "run-restore".into(),
+                    cancel_tx: Some(cancel_tx),
+                    pid: Arc::new(AtomicU32::new(0)),
+                    discard_db: Arc::clone(&discard_db),
+                    done_rx,
+                },
+            );
+        }
+        let exited_task = Arc::clone(&exited);
+        let discard_task = Arc::clone(&discard_db);
+        tokio::spawn(async move {
+            let _done = DoneSignal(done_tx);
+            let _ = cancel_rx.await;
+            assert!(discard_task.load(Ordering::Acquire));
+            exited_task.store(true, Ordering::Release);
+        });
+
+        manager.cancel_all_for_restore().await;
+        assert!(!manager.is_running("sess-restore"));
+        assert!(discard_db.load(Ordering::Acquire));
+        assert!(exited.load(Ordering::Acquire));
     }
 }

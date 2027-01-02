@@ -202,10 +202,11 @@ fn rewrite_assignments(
             if replace_tags(&mut value["tags"], affected, replacement) {
                 conn.execute(&sql, rusqlite::params![id, serde_json::to_string(&value)?])?;
                 if !kind.is_empty() {
-                    let tags = tag_text(&value["tags"]);
+                    let tags_raw = tag_text(&value["tags"]);
+                    let tags = crate::search::space_cjk_latin_boundaries(&tags_raw);
                     conn.execute(
                         "UPDATE aexus_fts SET tags=?3 WHERE entity_id=?1 AND entity_kind=?2",
-                        rusqlite::params![id, kind, tags],
+                        rusqlite::params![id, kind, tags.as_ref()],
                     )?;
                 }
             }

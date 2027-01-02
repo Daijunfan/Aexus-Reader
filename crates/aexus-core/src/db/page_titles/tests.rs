@@ -84,3 +84,23 @@ fn repair_only_updates_proven_bare_pages_in_the_restored_range() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn cjk_latin_page_titles_are_spaced_on_insert_and_rename() -> Result<()> {
+    let db = AexusDatabase::open_in_memory()?;
+    let doc = AexusDocument::new("高效PDF手册", "/guide.pdf", DocumentFormat::Pdf, 1, 0);
+    db.import_document_with_pages(&doc, &[(0, doc.title.clone(), "纯中文正文内容".into())])?;
+    let entity = format!("{}:p0", doc.id);
+    assert_eq!(label(&db, &entity)?, "高效 PDF 手册 · P.1");
+    let pdf_hits = db.search_full_text("PDF", 10)?;
+    assert_eq!(pdf_hits.len(), 1);
+    assert!(pdf_hits[0].score > 0.0);
+
+    db.rename_document(&doc.id, "新版FSRS指南")?;
+    assert_eq!(label(&db, &entity)?, "新版 FSRS 指南 · P.1");
+    let fsrs_hits = db.search_full_text("FSRS", 10)?;
+    assert_eq!(fsrs_hits.len(), 1);
+    assert!(fsrs_hits[0].score > 0.0);
+    assert!(db.search_full_text("PDF", 10)?.is_empty());
+    Ok(())
+}

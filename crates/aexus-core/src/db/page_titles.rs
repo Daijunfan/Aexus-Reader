@@ -1,6 +1,6 @@
 //! Generated page labels share the same spelling across initial indexing, renames and repair.
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 #[cfg(test)]
 mod tests;
@@ -27,20 +27,30 @@ pub(super) fn insert(
         Label::Imported(title) => (title, false),
         Label::Document(title) => (title, true),
     };
-    // Resolve the live document in the same INSERT. SQLite adds one as an i64.
+    let current_title: Option<String> = conn
+        .prepare_cached("SELECT title FROM documents WHERE id = ?1")?
+        .query_row([doc], |row| row.get(0))
+        .optional()?;
+    let current = current_title.as_deref().unwrap_or(fallback);
+    let raw_title = if page >= 0 && (generated || fallback == current) {
+        format!("{current}{PAGE_SEPARATOR}{}", i64::from(page) + 1)
+    } else {
+        fallback.to_owned()
+    };
+    let title = crate::search::space_cjk_latin_boundaries(&raw_title);
     conn.prepare_cached(
         "INSERT INTO aexus_fts(entity_kind,entity_id,study_set_id,document_id,page_index,title,body,tags)
-         SELECT 'documentPage',?1,'',?2,?3,
-            CASE WHEN ?3>=0 AND (?6 OR ?4=current_title)
-                 THEN current_title||?7||(?3+1) ELSE ?4 END,?5,''
-         FROM (SELECT coalesce((SELECT title FROM documents WHERE id=?2),?4) AS current_title)",
-    )?.execute(params![entity, doc, page, fallback, body, generated, PAGE_SEPARATOR])?;
+         VALUES('documentPage',?1,'',?2,?3,?4,?5,'')",
+    )?.execute(params![entity, doc, page, title.as_ref(), body])?;
     Ok(())
 }
 
 pub(super) fn retitle_pages(
     conn: &Connection, id: &str, title: &str, previous: Option<&str>,
 ) -> Result<()> {
+    let projected_title = crate::search::space_cjk_latin_boundaries(title);
+    let prev_raw = previous.unwrap_or(title);
+    let prev_projected = crate::search::space_cjk_latin_boundaries(prev_raw);
     for table in ["aexus_fts", "margin_fts"] {
         if table == "margin_fts" && !conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='margin_fts')",
@@ -50,12 +60,19 @@ pub(super) fn retitle_pages(
         // previous document label is required before replacing the text.
         conn.execute(&format!(
             "UPDATE {table}
-             SET title=?1 || CASE entity_kind WHEN 'documentPage' THEN ?4 ELSE ?5 END || (page_index+1)
+             SET title=?1 || CASE entity_kind WHEN 'documentPage' THEN ?5 ELSE ?6 END || (page_index+1)
              WHERE document_id=?2 AND {LOCAL_PAGE} AND (
-                ({PAGE_KEY} AND title IN (?3,?3||?4||(page_index+1)))
+                ({PAGE_KEY} AND title IN (?3,?3||?5||(page_index+1),?4,?4||?5||(page_index+1)))
                 OR (entity_kind='ocrText' AND entity_id=document_id||'#ocr'||page_index
-                    AND title IN (?3,?3||?5||(page_index+1))))"
-        ), params![title, id, previous.unwrap_or(title), PAGE_SEPARATOR, OCR_SEPARATOR])?;
+                    AND title IN (?3,?3||?6||(page_index+1),?4,?4||?6||(page_index+1))))"
+        ), params![
+            projected_title.as_ref(),
+            id,
+            prev_raw,
+            prev_projected.as_ref(),
+            PAGE_SEPARATOR,
+            OCR_SEPARATOR
+        ])?;
     }
     Ok(())
 }

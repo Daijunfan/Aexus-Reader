@@ -91,6 +91,7 @@ pub(super) fn fold(
     work.check()?;
     doc.prune_objects();
     work.check()?;
+    crate::pdf_engine::evict_document(target);
     doc.save(target)?;
     work.check()
 }

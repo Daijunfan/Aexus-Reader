@@ -44,6 +44,7 @@ impl AexusDatabase {
         db.prepare_native_library()?;
         db.with_transaction(|conn| super::attached_notebooks::repair(conn, None))?;
         topic_index::prepare(&db)?;
+        db.with_transaction(super::search_index::migrate_cjk_latin_boundaries)?;
         relocate::prepare(&db)?;
         db.repair_showcase_epub_title()?;
         geometry::prepare_native_geometry(&db)?;
