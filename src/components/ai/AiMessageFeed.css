@@ -349,7 +349,8 @@
   font-weight: 550;
 }
 
-.ai-tool-status.is-running { color: var(--accent); }
+.ai-tool-status.is-running { color: var(--primary-btn-bg); }
+:is([data-theme="darkBlack"], [data-theme="softGray"]) .ai-tool-status.is-running { color: var(--accent); }
 .ai-tool-status.is-success { color: var(--status-success); }
 .ai-tool-status.is-denied { color: var(--status-warning); }
 .ai-tool-status.is-error { color: var(--danger-text); }
@@ -490,10 +491,14 @@
   border-radius: 7px;
   font-size: 11.5px;
   font-weight: 550;
-  color: var(--accent);
+  color: var(--primary-btn-bg);
   background: var(--selection-fill);
   border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--divider));
   transition: background-color 110ms, border-color 110ms;
+}
+
+:is([data-theme="darkBlack"], [data-theme="softGray"]) .ai-deeplink-chip {
+  color: var(--accent);
 }
 
 .ai-deeplink-chip:hover {

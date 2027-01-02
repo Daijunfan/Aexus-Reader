@@ -8,6 +8,7 @@ import { studySession } from "../components/mindmap/WorkbookSession";
 import { textFor } from "./i18n";
 
 const READER_DOMAINS = new Set(["excerpts", "toc", "annotations", "notes"]);
+const STRUCTURAL_LIBRARY_DOMAINS = new Set(["library", "review"]);
 
 /**
  * Global non-disruptive AI sync bridge mounted once in App.tsx.
@@ -29,11 +30,15 @@ export function useAiSyncListener(enabled: boolean) {
       const appState = useAexusStore.getState();
       const t = textFor(appState.settings.language ?? appState.settings["ui.language"]);
 
-      window.clearTimeout(libraryTimer);
-      libraryTimer = window.setTimeout(() => {
-        if (!active) return;
-        void useAexusStore.getState().refreshLibrary().catch(() => {});
-      }, 120);
+      const needsLibraryRefresh = appState.route.kind === "library"
+        || event.domains.some(domain => STRUCTURAL_LIBRARY_DOMAINS.has(domain));
+      if (needsLibraryRefresh) {
+        window.clearTimeout(libraryTimer);
+        libraryTimer = window.setTimeout(() => {
+          if (!active) return;
+          void useAexusStore.getState().refreshLibrary().catch(() => {});
+        }, 120);
+      }
 
       const hasReaderDomain = event.domains.some(domain => READER_DOMAINS.has(domain));
       if (hasReaderDomain && (appState.route.kind === "document" || appState.route.kind === "study")) {

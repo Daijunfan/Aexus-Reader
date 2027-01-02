@@ -49,22 +49,37 @@ export function AiPermissionPopover({
   const t = useText();
   const liveContext = useAiAgentStore(s => s.liveContext);
   const panelRef = useRef<HTMLDivElement>(null);
+  const rangeFocusedRef = useRef(false);
+  const rangeCommitTimer = useRef<number | undefined>(undefined);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const restoreRef = useRef(restoreFocusTo);
+  restoreRef.current = restoreFocusTo;
+  const policyRef = useRef(policy);
+  policyRef.current = policy;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
   const [rangeDraft, setRangeDraft] = useState(policy.pageScope.ranges);
   const [validation, setValidation] = useState<AiPageScopeValidation>(() =>
     parsePageRanges(policy.pageScope.ranges, liveContext.pageCount),
   );
 
   const closeWithRestore = () => {
-    onClose();
-    if (restoreFocusTo?.isConnected) restoreFocusTo.focus({ preventScroll: true });
+    onCloseRef.current();
+    if (restoreRef.current?.isConnected) restoreRef.current.focus({ preventScroll: true });
   };
   const ime = useDialogImeGuard(closeWithRestore);
   const imeRef = useRef(ime);
   imeRef.current = ime;
 
   useEffect(() => {
-    setRangeDraft(policy.pageScope.ranges);
+    if (!rangeFocusedRef.current) {
+      setRangeDraft(policy.pageScope.ranges);
+    }
   }, [policy.pageScope.ranges]);
+
+  useEffect(() => () => window.clearTimeout(rangeCommitTimer.current), []);
 
   useEffect(() => {
     const local = parsePageRanges(rangeDraft, liveContext.pageCount);
@@ -93,7 +108,7 @@ export function AiPermissionPopover({
       if (panelRef.current?.contains(target)) return;
       if (target.closest("[data-ai-popover-trigger='permission']")) return;
       if (target.closest(OUTSIDE_EXCLUDE)) return;
-      onClose();
+      onCloseRef.current();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || imeRef.current.isImeActive(event)) return;
@@ -110,7 +125,7 @@ export function AiPermissionPopover({
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [onClose]);
+  }, []);
 
   const currentOneBasedPage = (liveContext.pageIndex ?? 0) + 1;
   const totalPages = liveContext.pageCount ?? null;
@@ -142,16 +157,28 @@ export function AiPermissionPopover({
     commitPolicy({ ...next, preset: inferPolicyPreset(next) });
   };
 
-  const applyRangeText = (text: string) => {
-    setRangeDraft(text);
+  const commitRange = (text: string) => {
+    window.clearTimeout(rangeCommitTimer.current);
+    const current = policyRef.current;
+    if (text === current.pageScope.ranges) return;
     const next: AiPermissionPolicy = {
-      ...policy,
+      ...current,
       pageScope: {
-        ...policy.pageScope,
+        ...current.pageScope,
         ranges: text,
       },
     };
-    onChange({ ...next, preset: inferPolicyPreset(next) });
+    onChangeRef.current({ ...next, preset: inferPolicyPreset(next) });
+  };
+
+  const applyRangeText = (text: string, immediate = false) => {
+    setRangeDraft(text);
+    window.clearTimeout(rangeCommitTimer.current);
+    if (immediate) {
+      commitRange(text);
+      return;
+    }
+    rangeCommitTimer.current = window.setTimeout(() => commitRange(text), 220);
   };
 
   const toggleCapability = (key: keyof AiCapabilities) => {
@@ -225,27 +252,39 @@ export function AiPermissionPopover({
               aria-label={t("页码范围表达式", "Page range expression")}
               placeholder={t("例如：1-20, 25", "e.g. 1-20, 25")}
               value={rangeDraft}
-              onChange={e => applyRangeText(e.target.value)}
+              onFocus={() => { rangeFocusedRef.current = true; }}
+              onBlur={() => {
+                rangeFocusedRef.current = false;
+                commitRange(rangeDraft);
+              }}
+              onKeyDown={e => {
+                if (ime.isImeActive(e)) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitRange(rangeDraft);
+                }
+              }}
+              onChange={e => applyRangeText(e.target.value, false)}
             />
             <div className="ai-perm-quick-chips">
               <button
                 type="button"
                 className="ai-perm-chip"
-                onClick={() => applyRangeText(formatQuickPageRange("current", currentOneBasedPage, totalPages))}
+                onClick={() => applyRangeText(formatQuickPageRange("current", currentOneBasedPage, totalPages), true)}
               >
                 {t(`仅当前页 (P.${currentOneBasedPage})`, `Current (P.${currentOneBasedPage})`)}
               </button>
               <button
                 type="button"
                 className="ai-perm-chip"
-                onClick={() => applyRangeText(formatQuickPageRange("around5", currentOneBasedPage, totalPages))}
+                onClick={() => applyRangeText(formatQuickPageRange("around5", currentOneBasedPage, totalPages), true)}
               >
                 {t("当前页 ±5", "Current ±5")}
               </button>
               <button
                 type="button"
                 className="ai-perm-chip"
-                onClick={() => applyRangeText(formatQuickPageRange("first20", currentOneBasedPage, totalPages))}
+                onClick={() => applyRangeText(formatQuickPageRange("first20", currentOneBasedPage, totalPages), true)}
               >
                 {t("前 20 页", "First 20")}
               </button>

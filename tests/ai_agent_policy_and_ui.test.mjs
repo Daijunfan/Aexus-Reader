@@ -183,6 +183,7 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
         import { useAexusStore } from "../../store/useAexusStore";
         import { useAiAgentStore } from "../../store/useAiAgentStore";
         import { useAiSyncListener } from "../../store/useAiSyncListener";
+        import { aiAgentApi } from "../../api/aiAgent";
         import { desktopCommand, keyCommand } from "../../store/desktopCommands";
 
         useAexusStore.setState({
@@ -258,6 +259,7 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
 
         window.__aiStore = useAiAgentStore;
         window.__aexusStore = useAexusStore;
+        window.__aiApi = aiAgentApi;
         createRoot(document.getElementById("root")!).render(<Harness />);
       `,
     },
@@ -368,14 +370,21 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
   await page.keyboard.press("Escape");
   await page.locator(".ai-session-popover").waitFor({ state: "detached" });
 
-  // 5b. Custom CLI engine dialog via AxSelect -> CommonDialog
+  // 5b. Custom CLI engine dialog via AxSelect -> CommonDialog + hover contrast on primary Save button
   await page.locator('[data-control-id="ai.engine_select"]').click();
   await page.locator(".ax-select-menu").waitFor({ state: "visible" });
   await page.locator('.ax-select-option:has-text("配置自定义 CLI")').click();
   await page.locator("dialog.ax-dialog[open]").waitFor({ state: "visible" });
+  const saveBtn = page.locator('.ai-custom-form button[type="submit"]');
+  await saveBtn.hover();
+  const hoverColors = await saveBtn.evaluate(el => {
+    const s = getComputedStyle(el);
+    return { fg: s.color, bg: s.backgroundColor };
+  });
+  assert.ok(contrastRatio(hoverColors.fg, hoverColors.bg) >= 4.5, "Custom CLI Save button must retain >= 4.5:1 contrast on hover");
   await page.locator(".ai-custom-form input").nth(0).fill("Local MyAgent");
   await page.locator(".ai-custom-form input").nth(1).fill("/usr/local/bin/my-agent");
-  await page.locator('.ai-custom-form button[type="submit"]').click();
+  await saveBtn.click();
   await page.locator("dialog.ax-dialog[open]").waitFor({ state: "detached" });
   assert.match((await page.locator('[data-control-id="ai.engine_select"]').textContent()) ?? "", /Local MyAgent/);
 
@@ -388,7 +397,7 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
   assert.equal(await page.locator('.ai-tool-card[data-ai-tool-status="success"]').count(), 1);
   assert.equal(await page.locator(".ai-deeplink-chip").count(), 1);
 
-  // Inject a policy-denied tool call event to verify calm amber shield rendering
+  // Inject a running -> denied tool transition to verify auto-expand + calm amber shield rendering
   await page.evaluate(() => {
     const state = window.__aiStore.getState();
     const sessionId = state.activeSessionId;
@@ -399,6 +408,33 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
         sessionId,
         messageId: msg.id,
         seq: 1,
+        kind: "toolStarted",
+        toolId: "blocked-tool-1",
+        toolName: "doc.page-text",
+        toolSummary: "尝试读取第 15 页",
+        command: "aexus-reader doc page-text doc-1 14",
+      },
+    }));
+  });
+  await page.locator('.ai-tool-card[data-ai-tool-status="running"]').waitFor({ state: "visible" });
+  // Check running status badge contrast in light theme before transitioning to denied
+  const runningContrast = await page.evaluate(() => {
+    const el = document.querySelector(".ai-tool-status.is-running");
+    const card = document.querySelector(".ai-tool-card");
+    return { fg: getComputedStyle(el).color, bg: getComputedStyle(card).backgroundColor };
+  });
+  assert.ok(contrastRatio(runningContrast.fg, runningContrast.bg) >= 4.5, "Running tool status text must meet WCAG AA >= 4.5:1");
+
+  await page.evaluate(() => {
+    const state = window.__aiStore.getState();
+    const sessionId = state.activeSessionId;
+    const msg = state.messagesBySession[sessionId].at(-1);
+    window.dispatchEvent(new CustomEvent("aexus://ai-stream", {
+      detail: {
+        runId: "policy-test-run",
+        sessionId,
+        messageId: msg.id,
+        seq: 2,
         kind: "toolCompleted",
         toolId: "blocked-tool-1",
         toolName: "doc.page-text",
@@ -408,7 +444,105 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       },
     }));
   });
-  await page.locator('.ai-tool-card[data-ai-tool-status="denied"]').waitFor({ state: "visible" });
+  await page.locator('.ai-tool-card[data-ai-tool-status="denied"] .ai-tool-body').waitFor({ state: "visible" });
+
+  // 6b. Audit regression checks: P0 fast-stream race, double-submit guard, deleted-session stream drop, model debounce isolation
+  const auditChecks = await page.evaluate(async () => {
+    const store = window.__aiStore;
+    const api = window.__aiApi;
+    const origSend = api.sendMessage.bind(api);
+    let sendCalls = 0;
+
+    // P0 fast-stream race + P1 double-submit guard
+    const sid = store.getState().activeSessionId;
+    api.sendMessage = req => {
+      sendCalls += 1;
+      const runId = "fast-run-1";
+      const asstId = "fast-asst-1";
+      const now = new Date().toISOString();
+      // Emit full stream BEFORE sendMessage promise resolves!
+      window.dispatchEvent(new CustomEvent("aexus://ai-stream", {
+        detail: { runId, sessionId: req.sessionId, messageId: asstId, seq: 1, kind: "turnStarted" },
+      }));
+      window.dispatchEvent(new CustomEvent("aexus://ai-stream", {
+        detail: { runId, sessionId: req.sessionId, messageId: asstId, seq: 2, kind: "textDelta", text: "Fast streamed reply" },
+      }));
+      window.dispatchEvent(new CustomEvent("aexus://ai-stream", {
+        detail: { runId, sessionId: req.sessionId, messageId: asstId, seq: 3, kind: "turnCompleted" },
+      }));
+      return new Promise(resolve => {
+        setTimeout(() => {
+          resolve({
+            runId,
+            sessionId: req.sessionId,
+            userMessage: { id: "fast-u-1", sessionId: req.sessionId, role: "user", content: req.prompt, reasoning: null, status: "completed", error: null, contextSnapshot: null, toolCalls: [], deepLinks: [], createdAt: now },
+            assistantMessage: { id: asstId, sessionId: req.sessionId, role: "assistant", content: "", reasoning: null, status: "streaming", error: null, contextSnapshot: null, toolCalls: [], deepLinks: [], createdAt: now },
+          });
+        }, 30);
+      });
+    };
+
+    const p1 = store.getState().sendMessage("Fast race test");
+    const p2 = store.getState().sendMessage("Duplicate submit should be blocked");
+    await Promise.all([p1, p2]);
+    api.sendMessage = origSend;
+
+    const afterFast = store.getState();
+    const fastMsg = (afterFast.messagesBySession[sid] ?? []).find(m => m.id === "fast-asst-1");
+    const fastRunningLocked = Boolean(afterFast.runningSessionIds[sid]);
+    const lastSeqEvicted = !("fast-run-1" in afterFast.lastSeqByRun);
+
+    // P1 deleted-session stream drop
+    const ghostId = "deleted-ghost-session";
+    window.dispatchEvent(new CustomEvent("aexus://ai-stream", {
+      detail: { runId: "ghost-run", sessionId: ghostId, messageId: "ghost-msg", seq: 1, kind: "turnStarted" },
+    }));
+    const ghostResurrected = Boolean(store.getState().messagesBySession[ghostId] || store.getState().runningSessionIds[ghostId]);
+
+    // P1 engine switch clears model
+    await store.getState().updateActiveEngine("claude", "sonnet");
+    const modelBeforeSwitch = store.getState().sessions.find(s => s.id === sid)?.model;
+    await store.getState().updateActiveEngine("codex", null);
+    const modelAfterSwitch = store.getState().sessions.find(s => s.id === sid)?.model;
+
+    return {
+      sendCalls,
+      fastContent: fastMsg?.content ?? "",
+      fastStatus: fastMsg?.status ?? "",
+      fastRunningLocked,
+      lastSeqEvicted,
+      ghostResurrected,
+      modelBeforeSwitch,
+      modelAfterSwitch,
+    };
+  });
+  assert.equal(auditChecks.sendCalls, 1, "Double submit must invoke sendMessage only once");
+  assert.equal(auditChecks.fastContent, "Fast streamed reply", "Fast stream text must not be clobbered by late sendMessage resolution");
+  assert.equal(auditChecks.fastStatus, "completed", "Fast stream completed status must be preserved");
+  assert.equal(auditChecks.fastRunningLocked, false, "runningSessionIds must not lock after fast turnCompleted");
+  assert.equal(auditChecks.lastSeqEvicted, true, "lastSeqByRun must evict finished runId");
+  assert.equal(auditChecks.ghostResurrected, false, "Stream events for deleted/unknown sessions must be dropped");
+  assert.equal(auditChecks.modelBeforeSwitch, "sonnet");
+  assert.equal(auditChecks.modelAfterSwitch, null, "Switching engine must clear incompatible model");
+
+  // 6c. Model debounce isolation: typing model on session A then switching to session B must NOT overwrite session B
+  const modelInput = page.locator('[data-control-id="ai.model_input"]');
+  await modelInput.fill("gpt-5.4-preview");
+  await page.locator('[data-control-id="ai.new_session"]').click();
+  await page.waitForTimeout(360);
+  const debounceIsolation = await page.evaluate(() => {
+    const s = window.__aiStore.getState();
+    const active = s.sessions.find(x => x.id === s.activeSessionId);
+    return { activeModel: active?.model ?? null };
+  });
+  assert.equal(debounceIsolation.activeModel, null, "Debounced model edit from prior session must not leak into new session");
+  // Switch back to the original session that has the deep-link chip for 5-theme checks
+  await page.evaluate(async () => {
+    const s = window.__aiStore.getState();
+    const withMessages = s.sessions.find(x => (s.messagesBySession[x.id] ?? []).length > 0);
+    if (withMessages) await s.selectSession(withMessages.id);
+  });
+  await page.locator(".ai-msg-prose").first().waitFor({ state: "visible" });
 
   // 7. Resize sash + double-click reset + narrow viewport floating overlay
   const initialBox = await page.locator(".ai-sidebar").boundingBox();
@@ -436,10 +570,12 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       const header = document.querySelector(".ai-header");
       const sendBtn = document.querySelector('[data-control-id="ai.send_message"]');
       const prose = document.querySelector(".ai-msg-prose");
+      const deepLink = document.querySelector(".ai-deeplink-chip");
       const sStyle = getComputedStyle(sidebar);
       const hStyle = getComputedStyle(header);
       const bStyle = getComputedStyle(sendBtn);
       const pStyle = getComputedStyle(prose);
+      const dStyle = deepLink ? getComputedStyle(deepLink) : null;
       return {
         sidebarBg: sStyle.backgroundColor,
         backdropFilter: sStyle.backdropFilter,
@@ -448,6 +584,7 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
         sendFg: bStyle.color,
         sendBg: bStyle.backgroundColor,
         proseFg: pStyle.color,
+        deepLinkFg: dStyle?.color ?? null,
         overflow: sidebar.scrollWidth - sidebar.clientWidth,
       };
     });
@@ -456,5 +593,8 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
     assert.ok(metrics.overflow <= 1, `${theme}: sidebar should have no horizontal overflow (${metrics.overflow}px)`);
     assert.ok(contrastRatio(metrics.proseFg, metrics.sidebarBg) >= 4.5, `${theme}: assistant prose contrast >= 4.5:1`);
     assert.ok(contrastRatio(metrics.sendFg, metrics.sendBg) >= 4.5, `${theme}: send button contrast >= 4.5:1`);
+    if (metrics.deepLinkFg) {
+      assert.ok(contrastRatio(metrics.deepLinkFg, metrics.sidebarBg) >= 4.5, `${theme}: deep-link chip text contrast >= 4.5:1`);
+    }
   }
 });

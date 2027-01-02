@@ -330,6 +330,9 @@
   display: flex;
   flex-direction: column;
   gap: 11px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .ai-custom-error {
@@ -393,4 +396,15 @@
   justify-content: flex-end;
   gap: 8px;
   padding-top: 6px;
+}
+
+.ax-dialog .ai-custom-form button.pill-btn.primary:where(:not(:disabled)):hover {
+  background: var(--primary-btn-bg);
+  color: var(--primary-btn-fg);
+  filter: brightness(1.07);
+}
+
+.ax-dialog .ai-custom-form button.pill-btn.subtle:where(:not(:disabled)):hover {
+  background: var(--hover-fill);
+  color: var(--primary-text);
 }

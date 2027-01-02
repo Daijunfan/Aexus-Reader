@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, Plus, Shield, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import {
   AI_SIDEBAR_DEFAULT_WIDTH,
@@ -39,6 +39,7 @@ export function AiAgentSidebar() {
   const resetWidth = useAiAgentStore(s => s.resetWidth);
   const setPopover = useAiAgentStore(s => s.setPopover);
   const createSession = useAiAgentStore(s => s.createSession);
+  const updateSession = useAiAgentStore(s => s.updateSession);
   const updateActivePolicy = useAiAgentStore(s => s.updateActivePolicy);
   const updateActiveEngine = useAiAgentStore(s => s.updateActiveEngine);
   const sendMessage = useAiAgentStore(s => s.sendMessage);
@@ -68,8 +69,9 @@ export function AiAgentSidebar() {
   const isRunning = Boolean(activeSession && runningSessionIds[activeSession.id]);
 
   useEffect(() => {
+    window.clearTimeout(modelDebounce.current);
     setModelDraft(activeSession?.model ?? null);
-  }, [activeSession?.id, activeSession?.model]);
+  }, [activeSession?.id, activeSession?.model, activeEngineId]);
 
   useEffect(() => {
     if (open && !initialized) {
@@ -103,10 +105,12 @@ export function AiAgentSidebar() {
 
   useEffect(() => () => window.clearTimeout(modelDebounce.current), []);
 
+  const closePopover = useCallback(() => setPopover(null), [setPopover]);
+
   if (!open) return null;
 
   const floating = narrowViewport || immersive;
-  const clampedWidth = floating ? Math.min(width, Math.max(300, window.innerWidth - 24)) : clampSidebarWidth(width);
+  const clampedWidth = clampSidebarWidth(width);
   const badge = formatPolicyBadge(effectivePolicy, t);
   const shortcutHint = platform === "macos" ? "⌘J" : "Ctrl+J";
 
@@ -143,9 +147,13 @@ export function AiAgentSidebar() {
 
   const handleModelChange = (nextModel: string | null) => {
     setModelDraft(nextModel);
+    const targetSessionId = activeSession?.id;
+    const normalized = nextModel?.trim() ? nextModel.trim() : null;
     window.clearTimeout(modelDebounce.current);
+    if (!targetSessionId) return;
     modelDebounce.current = window.setTimeout(() => {
-      void updateActiveEngine(activeEngineId, nextModel);
+      if (!useAiAgentStore.getState().sessions.some(s => s.id === targetSessionId)) return;
+      void updateSession(targetSessionId, { model: normalized });
     }, 280);
   };
 
@@ -262,14 +270,18 @@ export function AiAgentSidebar() {
         isRunning={isRunning}
         onSend={(prompt, quickActionId) => void sendMessage(prompt, { quickAction: quickActionId })}
         onStop={() => void cancelRun(activeSession?.id)}
-        onSelectEngine={nextEngineId => void updateActiveEngine(nextEngineId, modelDraft)}
+        onSelectEngine={nextEngineId => {
+          window.clearTimeout(modelDebounce.current);
+          setModelDraft(null);
+          void updateActiveEngine(nextEngineId, null);
+        }}
         onChangeModel={handleModelChange}
         onOpenCustomEngine={() => setPopover("customEngine")}
       />
 
       {popover === "session" && (
         <AiSessionPopover
-          onClose={() => setPopover(null)}
+          onClose={closePopover}
           restoreFocusTo={sessionTriggerRef.current}
         />
       )}
@@ -278,13 +290,13 @@ export function AiAgentSidebar() {
         <AiPermissionPopover
           policy={effectivePolicy}
           onChange={next => void updateActivePolicy(next)}
-          onClose={() => setPopover(null)}
+          onClose={closePopover}
           restoreFocusTo={permTriggerRef.current}
         />
       )}
 
       {popover === "customEngine" && (
-        <AiCustomEngineDialog onDismiss={() => setPopover(null)} />
+        <AiCustomEngineDialog onDismiss={closePopover} />
       )}
     </aside>
   );

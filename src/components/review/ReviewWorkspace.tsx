@@ -85,6 +85,14 @@ function Session({ studyId, initialTab, initialDeckName }: { studyId: string | n
   const dbPath = useAexusStore(s => s.dbPath);
   const scratch = useMemo<ScratchSession>(() => new Map(), [dbPath]);
   const [epoch, setEpoch] = useState(0);
+  useEffect(() => {
+    const onAiData = (event: Event) => {
+      const detail = (event as CustomEvent<{ domains?: string[]; studySetId?: string | null }>).detail;
+      if (detail?.domains?.includes("review") && (!detail.studySetId || !studyId || detail.studySetId === studyId)) setEpoch(v => v + 1);
+    };
+    window.addEventListener("aexus-ai-data-changed", onAiData);
+    return () => window.removeEventListener("aexus-ai-data-changed", onAiData);
+  }, [studyId]);
   const [exportDefault,setExportDefault]=useState<ReviewExportFormat>("md");
   const [all, setAll] = useState<Flashcard[] | null>(null);
   const [loadError, setLoadError] = useState("");

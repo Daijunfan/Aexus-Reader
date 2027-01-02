@@ -1,5 +1,7 @@
+import { isTauri } from "@tauri-apps/api/core";
 import type {
   AiDeepLink,
+  AiLiveContext,
   AiMessage,
   AiSession,
   AiStreamEvent,
@@ -9,6 +11,88 @@ import type {
 import { useAexusStore } from "./useAexusStore";
 import { dispatchLiveCommand } from "./liveCommands";
 import { navigateThen } from "./workspaceNavigation";
+
+export const AI_SIDEBAR_DEFAULT_WIDTH = 380;
+export const AI_SIDEBAR_MIN_WIDTH = 300;
+export const AI_SIDEBAR_MAX_WIDTH = 720;
+
+export const INITIAL_AI_LIVE_CONTEXT: AiLiveContext = {
+  workspace: "library",
+  documentId: null,
+  documentTitle: null,
+  documentFormat: null,
+  pageIndex: null,
+  pageCount: null,
+  selectionText: null,
+  activeExcerptId: null,
+  activeExcerptText: null,
+  studySetId: null,
+  studySetTitle: null,
+  selectedNodeIds: [],
+  selectedNodeTitles: [],
+};
+
+export function clampSidebarWidth(width: number): number {
+  const viewportCap = typeof window !== "undefined"
+    ? (window.innerWidth >= 900
+        ? Math.max(AI_SIDEBAR_MIN_WIDTH, Math.floor(window.innerWidth * 0.48))
+        : Math.max(AI_SIDEBAR_MIN_WIDTH, window.innerWidth - 24))
+    : AI_SIDEBAR_MAX_WIDTH;
+  const maxWidth = Math.min(AI_SIDEBAR_MAX_WIDTH, viewportCap);
+  return Math.max(AI_SIDEBAR_MIN_WIDTH, Math.min(maxWidth, Math.round(width)));
+}
+
+export function persistAiPreference(key: string, value: string) {
+  if (isTauri()) {
+    void useAexusStore.getState().setSetting(key, value).catch(() => {});
+  } else if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(`aexus.${key}`, value);
+    } catch {
+      // Ignore storage errors in sandboxed contexts.
+    }
+  }
+}
+
+export function readAiPreference(key: string): string | undefined {
+  const fromStore = useAexusStore.getState().settings[key];
+  if (fromStore !== undefined) return fromStore;
+  if (!isTauri() && typeof window !== "undefined") {
+    try {
+      return window.localStorage.getItem(`aexus.${key}`) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export function mergeAssistantWithStreamed(initial: AiMessage, existing?: AiMessage): AiMessage {
+  if (!existing) return initial;
+  return {
+    ...initial,
+    ...existing,
+    content: existing.content || initial.content,
+    reasoning: existing.reasoning ?? initial.reasoning,
+    toolCalls: existing.toolCalls.length > 0 ? existing.toolCalls : initial.toolCalls,
+    deepLinks: existing.deepLinks.length > 0 ? existing.deepLinks : initial.deepLinks,
+  };
+}
+
+export function mergeFetchedWithStreaming(fetched: AiMessage[], inMemory: AiMessage[]): AiMessage[] {
+  if (inMemory.length === 0) return fetched;
+  const memById = new Map(inMemory.map(m => [m.id, m] as const));
+  const merged = fetched.map(dbMsg => {
+    const live = memById.get(dbMsg.id);
+    if (!live) return dbMsg;
+    memById.delete(dbMsg.id);
+    return live.status === "streaming" || live.content.length >= dbMsg.content.length
+      ? mergeAssistantWithStreamed(dbMsg, live)
+      : dbMsg;
+  });
+  for (const extra of memById.values()) merged.push(extra);
+  return merged;
+}
 
 export interface AiStreamSlice {
   sessions: AiSession[];
@@ -41,6 +125,11 @@ function mergeDeepLinks(existing: AiDeepLink[], incoming?: AiDeepLink[] | null):
 }
 
 export function reduceAiStreamEvent<T extends AiStreamSlice>(state: T, event: AiStreamEvent): Partial<T> | null {
+  // Never resurrect deleted or unknown sessions from trailing stream events.
+  if (!state.sessions.some(s => s.id === event.sessionId)) {
+    return null;
+  }
+
   const lastSeq = state.lastSeqByRun[event.runId] ?? 0;
   if (event.seq > 0 && event.seq <= lastSeq && event.kind !== "turnCancelled") {
     return null;
@@ -69,7 +158,9 @@ export function reduceAiStreamEvent<T extends AiStreamSlice>(state: T, event: Ai
   const current = nextList[foundIndex];
   let updated: AiMessage = current;
   const nextRunning = { ...state.runningSessionIds };
+  const nextLastSeq = { ...state.lastSeqByRun };
   let nextSessions = state.sessions;
+  let terminal = false;
 
   switch (event.kind) {
     case "turnStarted":
@@ -118,6 +209,7 @@ export function reduceAiStreamEvent<T extends AiStreamSlice>(state: T, event: Ai
       break;
     }
     case "turnCompleted":
+      terminal = true;
       delete nextRunning[event.sessionId];
       updated = { ...current, status: "completed", deepLinks: mergeDeepLinks(current.deepLinks, event.deepLinks) };
       if (event.nativeSessionId) {
@@ -127,13 +219,21 @@ export function reduceAiStreamEvent<T extends AiStreamSlice>(state: T, event: Ai
       }
       break;
     case "turnError":
+      terminal = true;
       delete nextRunning[event.sessionId];
       updated = { ...current, status: "error", error: event.error || event.text || "执行失败" };
       break;
     case "turnCancelled":
+      terminal = true;
       delete nextRunning[event.sessionId];
       updated = { ...current, status: "cancelled" };
       break;
+  }
+
+  if (terminal) {
+    delete nextLastSeq[event.runId];
+  } else if (event.seq > 0) {
+    nextLastSeq[event.runId] = event.seq;
   }
 
   nextList[foundIndex] = updated;
@@ -141,7 +241,7 @@ export function reduceAiStreamEvent<T extends AiStreamSlice>(state: T, event: Ai
     sessions: nextSessions,
     messagesBySession: { ...state.messagesBySession, [event.sessionId]: nextList },
     runningSessionIds: nextRunning,
-    lastSeqByRun: event.seq > 0 ? { ...state.lastSeqByRun, [event.runId]: event.seq } : state.lastSeqByRun,
+    lastSeqByRun: nextLastSeq,
   } as Partial<T>;
 }
 
@@ -179,17 +279,27 @@ export async function navigateAiDeepLink(link: AiDeepLink): Promise<void> {
   }
 
   if (link.kind === "toc" && link.documentId) {
-    const openToc = () => {
-      window.setTimeout(() => {
-        window.dispatchEvent(new CustomEvent("aexus-reader-navigator", {
-          detail: { documentID: link.documentId, isPresented: true, tab: 0 },
-        }));
-      }, 60);
+    const openToc = (studySetID?: string) => {
+      void dispatchLiveCommand({
+        id: crypto.randomUUID(),
+        command: "reader.sidebar",
+        documentID: link.documentId,
+        studySetID,
+        args: { value: "toc" },
+      }).catch(() => {});
     };
+    if (store.route.kind === "study" && (!link.studySetId || store.route.studySetId === link.studySetId)) {
+      const activeStudyId = store.route.studySetId;
+      const study = store.studySets.find(s => s.id === activeStudyId && !s.isTrashed);
+      if (study?.documentIDs.includes(link.documentId)) {
+        openToc(activeStudyId);
+        return;
+      }
+    }
     if (store.route.kind === "document" && store.route.documentId === link.documentId) {
       openToc();
     } else {
-      navigateThen({ kind: "document", documentId: link.documentId, initialPage: page }, openToc);
+      navigateThen({ kind: "document", documentId: link.documentId, initialPage: page }, () => openToc());
     }
     return;
   }

@@ -180,3 +180,20 @@ export function publishAiStudySelection(
     selectedNodeTitles: nodeTitles,
   });
 }
+
+export function useStudyAiBridge(studyId: string, onCollapseResearch: () => void, onDataRefresh: () => void) {
+  useEffect(() => {
+    const onAiData = (event: Event) => {
+      const detail = (event as CustomEvent<{ domains?: string[]; studySetId?: string | null }>).detail;
+      if (detail?.domains?.some(d => d === "excerpts" || d === "mindmap") && (!detail.studySetId || detail.studySetId === studyId)) {
+        onDataRefresh();
+      }
+    };
+    window.addEventListener("aexus-ai-sidebar-opened", onCollapseResearch);
+    window.addEventListener("aexus-ai-data-changed", onAiData);
+    return () => {
+      window.removeEventListener("aexus-ai-sidebar-opened", onCollapseResearch);
+      window.removeEventListener("aexus-ai-data-changed", onAiData);
+    };
+  }, [studyId, onCollapseResearch, onDataRefresh]);
+}
