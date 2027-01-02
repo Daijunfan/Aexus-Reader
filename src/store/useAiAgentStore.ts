@@ -107,12 +107,16 @@ const NEW_SESSION_DRAFT_KEY = "__new__";
 let initPromise: Promise<void> | null = null;
 let selectSessionReqSeq = 0;
 let sendTokenSeq = 0;
-const pendingSendTokenBySession = new Map<string, string>();
-const cancelledSendTokens = new Set<string>();
+const pendingSendRunBySession = new Map<string, string>();
+const dispatchedRunIds = new Set<string>();
+const cancelledRunIds = new Set<string>();
 const modelWriteTailBySession = new Map<string, Promise<void>>();
 
-function isPendingRunId(runId?: string): boolean {
-  return Boolean(runId?.startsWith("__pending__:"));
+function createClientRunId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `run-${Date.now().toString(36)}-${++sendTokenSeq}`;
 }
 
 function enqueueSessionMutation<T>(id: string, task: () => Promise<T>): Promise<T> {
@@ -409,10 +413,11 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
   deleteSession: async id => {
     try {
       await aiAgentApi.deleteSession(id);
-      const pendingToken = pendingSendTokenBySession.get(id);
-      if (pendingToken) {
-        cancelledSendTokens.add(pendingToken);
-        pendingSendTokenBySession.delete(id);
+      const pendingRunId = pendingSendRunBySession.get(id);
+      if (pendingRunId) {
+        cancelledRunIds.add(pendingRunId);
+        pendingSendRunBySession.delete(id);
+        dispatchedRunIds.delete(pendingRunId);
       }
       modelWriteTailBySession.delete(id);
       const remaining = get().sessions.filter(s => s.id !== id);
@@ -486,17 +491,17 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     const modelSnapshot = hasModelOverride ? (options?.model?.trim() ? options.model.trim() : null) : undefined;
     const initialDraftKey = draftKeyForSession(requestedSessionId);
 
-    if (requestedSessionId && (pendingSendTokenBySession.has(requestedSessionId) || get().runningSessionIds[requestedSessionId])) {
+    if (requestedSessionId && (pendingSendRunBySession.has(requestedSessionId) || get().runningSessionIds[requestedSessionId])) {
       return;
     }
-    const sendToken = `__pending__:${++sendTokenSeq}`;
+    const clientRunId = createClientRunId();
     let boundSessionId: string | null = requestedSessionId ?? null;
     let prevTitle: string | undefined;
     let autoTitle: string | null = null;
     const restoreSessionDraft = (key: string) => (drafts: Record<string, string>) => (
       drafts[key]?.trim() ? drafts : { ...drafts, [key]: trimmed }
     );
-    const isCancelled = () => cancelledSendTokens.has(sendToken);
+    const isCancelled = () => cancelledRunIds.has(clientRunId);
 
     const runQueuedTurn = (sessionId: string) => enqueueSessionMutation(sessionId, async () => {
       if (isCancelled() || !get().sessions.some(s => s.id === sessionId)) return;
@@ -504,13 +509,23 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       if (hasModelOverride) {
         const currentStoredModel = get().sessions.find(s => s.id === sessionId)?.model ?? null;
         if (currentStoredModel !== (modelSnapshot ?? null)) {
-          const updated = await get().updateSession(sessionId, { model: modelSnapshot ?? null });
-          if (isCancelled()) return;
-          if (!updated) {
+          try {
+            const updated = await aiAgentApi.updateSession(sessionId, { model: modelSnapshot ?? null });
+            if (isCancelled()) {
+              set(state => ({ sessions: state.sessions.map(s => (s.id === sessionId ? updated : s)) }));
+              return;
+            }
+            set(state => ({
+              error: null,
+              sessions: state.sessions.map(s => (s.id === sessionId ? updated : s)),
+            }));
+          } catch (err) {
+            if (isCancelled()) return;
             set(state => {
               const nextRunning = { ...state.runningSessionIds };
-              if (nextRunning[sessionId] === sendToken) delete nextRunning[sessionId];
+              if (nextRunning[sessionId] === clientRunId) delete nextRunning[sessionId];
               return {
+                error: errMsg(err),
                 draftBySession: restoreSessionDraft(sessionId)(state.draftBySession),
                 runningSessionIds: nextRunning,
               };
@@ -530,12 +545,14 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         }));
       }
 
+      dispatchedRunIds.add(clientRunId);
       const response = await aiAgentApi.sendMessage({
         sessionId,
         prompt: trimmed,
         context,
         quickAction: options?.quickAction ?? null,
         attachContext,
+        clientRunId,
         ...(hasModelOverride ? { model: modelSnapshot ?? null } : {}),
       });
       if (isCancelled()) {
@@ -544,7 +561,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       set(state => {
         if (!state.sessions.some(s => s.id === sessionId)) {
           const cleaned = { ...state.runningSessionIds };
-          if (cleaned[sessionId] === sendToken || cleaned[sessionId] === response.runId) delete cleaned[sessionId];
+          if (cleaned[sessionId] === clientRunId || cleaned[sessionId] === response.runId) delete cleaned[sessionId];
           return { runningSessionIds: cleaned };
         }
         const prev = state.messagesBySession[sessionId] ?? [];
@@ -560,10 +577,10 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
           },
         );
         const nextRunning = { ...state.runningSessionIds };
-        const ownsSlot = nextRunning[sessionId] === sendToken || nextRunning[sessionId] === response.runId || !nextRunning[sessionId];
+        const ownsSlot = nextRunning[sessionId] === clientRunId || nextRunning[sessionId] === response.runId || !nextRunning[sessionId];
         if (mergedAssistant.status === "streaming" && !isCancelled()) {
           if (ownsSlot) nextRunning[sessionId] = response.runId;
-        } else if (nextRunning[sessionId] === sendToken || nextRunning[sessionId] === response.runId) {
+        } else if (nextRunning[sessionId] === clientRunId || nextRunning[sessionId] === response.runId) {
           delete nextRunning[sessionId];
         }
         return {
@@ -575,11 +592,11 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     });
 
     if (requestedSessionId) {
-      pendingSendTokenBySession.set(requestedSessionId, sendToken);
+      pendingSendRunBySession.set(requestedSessionId, clientRunId);
       set(state => ({
         error: null,
         draftBySession: { ...state.draftBySession, [initialDraftKey]: "" },
-        runningSessionIds: { ...state.runningSessionIds, [requestedSessionId]: sendToken },
+        runningSessionIds: { ...state.runningSessionIds, [requestedSessionId]: clientRunId },
       }));
     }
 
@@ -598,13 +615,13 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
           if (!created) return;
           sessionId = created.id;
         }
-        if (pendingSendTokenBySession.has(sessionId) || get().runningSessionIds[sessionId]) return;
-        pendingSendTokenBySession.set(sessionId, sendToken);
+        if (pendingSendRunBySession.has(sessionId) || get().runningSessionIds[sessionId]) return;
+        pendingSendRunBySession.set(sessionId, clientRunId);
         boundSessionId = sessionId;
         set(state => ({
           error: null,
           draftBySession: { ...state.draftBySession, [initialDraftKey]: "", [sessionId!]: "" },
-          runningSessionIds: { ...state.runningSessionIds, [sessionId!]: sendToken },
+          runningSessionIds: { ...state.runningSessionIds, [sessionId!]: clientRunId },
         }));
         await runQueuedTurn(sessionId);
       }
@@ -615,7 +632,7 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
       const rollbackId = boundSessionId;
       set(state => {
         const nextRunning = { ...state.runningSessionIds };
-        if (rollbackId && nextRunning[rollbackId] === sendToken) delete nextRunning[rollbackId];
+        if (rollbackId && nextRunning[rollbackId] === clientRunId) delete nextRunning[rollbackId];
         const nextSessions = rollbackId && rollbackAuto && rollbackTitle !== undefined
           ? state.sessions.map(s => (s.id === rollbackId && s.title === rollbackAuto ? { ...s, title: rollbackTitle } : s))
           : state.sessions;
@@ -628,15 +645,16 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
         };
       });
     } finally {
-      cancelledSendTokens.delete(sendToken);
+      cancelledRunIds.delete(clientRunId);
+      dispatchedRunIds.delete(clientRunId);
       if (boundSessionId) {
-        if (pendingSendTokenBySession.get(boundSessionId) === sendToken) {
-          pendingSendTokenBySession.delete(boundSessionId);
+        if (pendingSendRunBySession.get(boundSessionId) === clientRunId) {
+          pendingSendRunBySession.delete(boundSessionId);
         }
-        if (get().runningSessionIds[boundSessionId] === sendToken) {
+        if (get().runningSessionIds[boundSessionId] === clientRunId) {
           set(state => {
             const nextRunning = { ...state.runningSessionIds };
-            if (nextRunning[boundSessionId!] === sendToken) delete nextRunning[boundSessionId!];
+            if (nextRunning[boundSessionId!] === clientRunId) delete nextRunning[boundSessionId!];
             return { runningSessionIds: nextRunning };
           });
         }
@@ -648,17 +666,20 @@ export const useAiAgentStore = create<AiAgentStore>((set, get) => ({
     const targetId = sessionId ?? get().activeSessionId;
     if (!targetId) return;
     const currentRunId = get().runningSessionIds[targetId];
-    const pendingToken = pendingSendTokenBySession.get(targetId);
-    if (pendingToken) {
-      cancelledSendTokens.add(pendingToken);
-      pendingSendTokenBySession.delete(targetId);
+    const pendingRunId = pendingSendRunBySession.get(targetId);
+    const shouldSkipBackend = Boolean(
+      pendingRunId && pendingRunId === currentRunId && !dispatchedRunIds.has(pendingRunId),
+    );
+    if (pendingRunId) {
+      cancelledRunIds.add(pendingRunId);
+      pendingSendRunBySession.delete(targetId);
     }
     set(state => {
       const nextRunning = { ...state.runningSessionIds };
       delete nextRunning[targetId];
       return { runningSessionIds: nextRunning };
     });
-    if (isPendingRunId(currentRunId)) return;
+    if (shouldSkipBackend) return;
     try {
       await aiAgentApi.cancelRun(targetId, currentRunId ?? null);
     } catch (err) {

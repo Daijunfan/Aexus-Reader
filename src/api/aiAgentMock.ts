@@ -19,6 +19,7 @@ interface MockAiState {
   sessions: AiSession[];
   messages: Map<string, AiMessage[]>;
   activeTimers: Map<string, number[]>;
+  activeRunIds: Map<string, string>;
 }
 
 const DEFAULT_MOCK_ENGINES: AiEngineInfo[] = [
@@ -97,6 +98,7 @@ function ensureMockState(): MockAiState {
       sessions: [initialSession],
       messages: new Map([[initialSession.id, []]]),
       activeTimers: new Map(),
+      activeRunIds: new Map(),
     };
   }
   return mockState;
@@ -107,13 +109,19 @@ function emitBrowserStream(streamEventName: string, event: AiStreamEvent) {
   window.dispatchEvent(new CustomEvent<AiStreamEvent>(streamEventName, { detail: event }));
 }
 
-function clearMockRun(sessionId: string): boolean {
+function clearMockRun(sessionId: string, expectedRunId?: string | null): string | null {
   const state = ensureMockState();
+  const activeRunId = state.activeRunIds.get(sessionId) ?? null;
+  if (expectedRunId && activeRunId !== expectedRunId) return null;
   const timers = state.activeTimers.get(sessionId);
-  if (!timers?.length) return false;
+  if (!timers?.length) {
+    if (!expectedRunId) state.activeRunIds.delete(sessionId);
+    return null;
+  }
   for (const id of timers) window.clearTimeout(id);
   state.activeTimers.delete(sessionId);
-  return true;
+  state.activeRunIds.delete(sessionId);
+  return activeRunId ?? expectedRunId ?? "mock-cancel";
 }
 
 export function createMockAiAgentApi(streamEventName: string) {
@@ -220,8 +228,9 @@ export function createMockAiAgentApi(streamEventName: string) {
 
     sendMessage(request: AiSendMessageRequest): AiSendMessageResponse {
       const state = ensureMockState();
+      clearMockRun(request.sessionId);
       const now = new Date().toISOString();
-      const runId = makeId("run");
+      const runId = request.clientRunId?.trim() || makeId("run");
       const userMessage: AiMessage = {
         id: makeId("msg-u"), sessionId: request.sessionId, role: "user", content: request.prompt,
         reasoning: null, status: "completed", error: null,
@@ -290,8 +299,12 @@ export function createMockAiAgentApi(streamEventName: string) {
             runId, sessionId: request.sessionId, messageId: assistantMessage.id, seq: seq++, kind: "turnCompleted",
           });
           state.activeTimers.delete(request.sessionId);
+          if (state.activeRunIds.get(request.sessionId) === runId) {
+            state.activeRunIds.delete(request.sessionId);
+          }
         });
         state.activeTimers.set(request.sessionId, timers);
+        state.activeRunIds.set(request.sessionId, runId);
       }
 
       return {
@@ -305,18 +318,17 @@ export function createMockAiAgentApi(streamEventName: string) {
     },
 
     cancelRun(sessionId: string, runId?: string | null): boolean {
-      const cancelled = clearMockRun(sessionId);
-      if (cancelled) {
-        const list = ensureMockState().messages.get(sessionId) ?? [];
-        const last = list[list.length - 1];
-        if (last && last.role === "assistant" && last.status === "streaming") {
-          last.status = "cancelled";
-          emitBrowserStream(streamEventName, {
-            runId: runId ?? "mock-cancel", sessionId, messageId: last.id, seq: 9999, kind: "turnCancelled",
-          });
-        }
+      const cancelledRunId = clearMockRun(sessionId, runId);
+      if (!cancelledRunId) return false;
+      const list = ensureMockState().messages.get(sessionId) ?? [];
+      const last = list[list.length - 1];
+      if (last && last.role === "assistant" && last.status === "streaming") {
+        last.status = "cancelled";
+        emitBrowserStream(streamEventName, {
+          runId: cancelledRunId, sessionId, messageId: last.id, seq: 9999, kind: "turnCancelled",
+        });
       }
-      return cancelled;
+      return true;
     },
 
     validatePageScope(ranges: string, totalPages?: number | null): AiPageScopeValidation {

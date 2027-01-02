@@ -1051,8 +1051,16 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
     const s = await store.getState().createSession({ title: "Run Ownership Test", model: "m0" });
     await store.getState().selectSession(s.id);
 
-    // P2-A: Simulate run-2 actively running, then stale run-1 emits turnCancelled -> run-2 must stay running!
+    // P2-A: Simulate run-2 actively running, then stale run-1 emits BOTH late turnStarted AND turnCancelled -> run-2 must stay running!
     store.setState(st => ({ runningSessionIds: { ...st.runningSessionIds, [s.id]: "run-2" } }));
+    store.getState().applyStreamEvent({
+      runId: "run-1",
+      sessionId: s.id,
+      messageId: "msg-run-1",
+      seq: 1,
+      kind: "turnStarted",
+    });
+    const afterLateTurnStarted = store.getState().runningSessionIds[s.id];
     store.getState().applyStreamEvent({
       runId: "run-1",
       sessionId: s.id,
@@ -1067,11 +1075,21 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       return { runningSessionIds: next };
     });
 
-    // P2-C: Send "cancelme" with failing delayed model save -> cancel -> resend "resend" -> fail #1 -> draft stays empty!
+    // P3: Mock cancelRun must ignore stale runId and return false without cancelling current run
+    const sentMock = await window.__aiApi.sendMessage({
+      sessionId: s.id,
+      prompt: "mock run parity",
+      attachContext: false,
+      clientRunId: "mock-r-live",
+    });
+    const staleMockCancel = await window.__aiApi.cancelRun(s.id, "mock-r-stale");
+    const realMockCancel = await window.__aiApi.cancelRun(s.id, sentMock.runId);
+
+    // P2-C: Send "cancelme" with failing delayed model save -> cancel -> resend "resend" -> fail #1 -> draft stays empty AND global error stays null!
     let rejectFirst;
     window.__aiApi.updateSession = async (id, patch) => {
       if (id === s.id && patch.model === "fail-m1") {
-        return await new Promise((_, rej) => { rejectFirst = () => rej(new Error("simulated SQLite fail")); });
+        return await new Promise((_, rej) => { rejectFirst = () => rej(new Error("r7-model-rejected")); });
       }
       return origUpdate(id, patch);
     };
@@ -1085,20 +1103,26 @@ test("AI Agent Sidebar E2E in real Chromium: Cmd+J focus restore, context strip,
       await store.getState().cancelRun(s.id);
       const p2 = store.getState().sendMessage("resend", {
         sessionId: s.id,
-        model: "ok-m2",
+        model: "m0",
         hasModelOverride: true,
       });
       rejectFirst?.();
       await Promise.all([p1, p2]);
       const finalDraft = store.getState().draftBySession[s.id] ?? "";
-      return { stillRun2, finalDraft };
+      const finalError = store.getState().error;
+      return { afterLateTurnStarted, stillRun2, staleMockCancel, realMockCancel, echoedRunId: sentMock.runId, finalDraft, finalError };
     } finally {
       window.__aiApi.updateSession = origUpdate;
       window.__aiApi.sendMessage = origSend;
     }
   });
+  assert.equal(runOwnershipResult.afterLateTurnStarted, "run-2", "Late turnStarted for run-1 must NEVER steal running slot from run-2");
   assert.equal(runOwnershipResult.stillRun2, "run-2", "Stale turnCancelled for run-1 must NEVER clear running state owned by run-2");
+  assert.equal(runOwnershipResult.echoedRunId, "mock-r-live", "Mock sendMessage must honor clientRunId");
+  assert.equal(runOwnershipResult.staleMockCancel, false, "Mock cancelRun with stale runId must return false");
+  assert.equal(runOwnershipResult.realMockCancel, true, "Mock cancelRun with matching runId must cancel active run");
   assert.equal(runOwnershipResult.finalDraft, "", "Cancelled send whose model save fails must NEVER restore stale 'cancelme' draft");
+  assert.equal(runOwnershipResult.finalError, null, "Cancelled send whose model save fails must NEVER pollute global error banner");
 
   // Restore session with deep-links for 5-theme checks
   await page.evaluate(async () => {

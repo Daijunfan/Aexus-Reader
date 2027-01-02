@@ -155,6 +155,7 @@ export interface AiSendMessageRequest {
   quickAction?: string | null;
   attachContext: boolean;
   model?: string | null;
+  clientRunId?: string | null;
 }
 
 export interface AiSendMessageResponse {

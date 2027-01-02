@@ -172,7 +172,7 @@ export function reduceAiStreamEvent<T extends AiStreamSlice>(state: T, event: Ai
   switch (event.kind) {
     case "turnStarted": {
       const currentRun = nextRunning[event.sessionId];
-      if (!currentRun || currentRun.startsWith("__pending__:") || currentRun === event.runId) {
+      if (!currentRun || currentRun === event.runId) {
         nextRunning[event.sessionId] = event.runId;
       }
       updated = { ...current, status: "streaming" };
