@@ -379,8 +379,50 @@ pub(crate) fn apply_window_theme<R: tauri::Runtime>(
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+pub(crate) async fn prepare_background_services_for_windows_update<R: tauri::Runtime>(
+    handle: &tauri::AppHandle<R>,
+) {
+    let fold_jobs = handle
+        .try_state::<fold_export::FoldExportJobs>()
+        .map(|s| s.inner().clone());
+    let ocr_jobs = handle
+        .try_state::<Arc<commands::reader_ocr::OcrJobRegistry>>()
+        .map(|s| Arc::clone(s.inner()));
+    let ai_mgr = handle
+        .try_state::<Arc<ai_agent::AiAgentManager>>()
+        .map(|s| Arc::clone(s.inner()));
+
+    let fold_fut = async {
+        if let Some(jobs) = fold_jobs {
+            let _ = jobs.cancel_active().await;
+        }
+    };
+    let ocr_fut = async {
+        if let Some(jobs) = ocr_jobs {
+            let _ = jobs.cancel_all().await;
+        }
+    };
+    let ai_fut = async {
+        if let Some(mgr) = ai_mgr {
+            let _ = mgr.cancel_all_for_restore().await;
+        }
+    };
+    tokio::join!(fold_fut, ocr_fut, ai_fut);
+
+    if let Some(state) = handle.try_state::<AppState>() {
+        let _ = state
+            .db
+            .with_conn(|conn| Ok(conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?));
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos", test))]
+    if let Some(single_instance) = handle.try_state::<single_instance::SingleInstanceGuard>() {
+        single_instance.release();
+    }
+}
+
 pub(crate) fn shutdown_background_services<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", test))]
     if let Some(single_instance) = handle.try_state::<single_instance::SingleInstanceGuard>() {
         single_instance.release();
     }
@@ -391,7 +433,7 @@ pub(crate) fn shutdown_background_services<R: tauri::Runtime>(handle: &tauri::Ap
         jobs.cancel_all();
     }
     if let Some(ocr_jobs) = handle.try_state::<Arc<commands::reader_ocr::OcrJobRegistry>>() {
-        ocr_jobs.cancel_all();
+        ocr_jobs.request_cancel_all();
     }
     if let Some(ai_mgr) = handle.try_state::<Arc<ai_agent::AiAgentManager>>() {
         ai_mgr.cancel_all();

@@ -382,8 +382,14 @@ impl ActiveRunHandle {
     }
 }
 
+#[derive(Default)]
+struct ActiveRunsState {
+    runs: HashMap<String, ActiveRunHandle>,
+    restore_blockers: usize,
+}
+
 struct RunReservationGuard {
-    active_runs: Arc<Mutex<HashMap<String, ActiveRunHandle>>>,
+    active_runs: Arc<Mutex<ActiveRunsState>>,
     session_id: String,
     run_id: String,
     disarmed: bool,
@@ -398,12 +404,13 @@ impl RunReservationGuard {
 impl Drop for RunReservationGuard {
     fn drop(&mut self) {
         if !self.disarmed {
-            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-            if runs
+            let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            if state
+                .runs
                 .get(&self.session_id)
                 .is_some_and(|h| h.run_id == self.run_id)
             {
-                runs.remove(&self.session_id);
+                state.runs.remove(&self.session_id);
             }
         }
     }
@@ -411,7 +418,7 @@ impl Drop for RunReservationGuard {
 
 #[derive(Default)]
 pub struct AiAgentManager {
-    active_runs: Arc<Mutex<HashMap<String, ActiveRunHandle>>>,
+    active_runs: Arc<Mutex<ActiveRunsState>>,
     engine_cache: Mutex<Option<Vec<AiEngineInfo>>>,
 }
 
@@ -492,21 +499,59 @@ impl AiAgentManager {
         self.active_runs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .runs
             .contains_key(session_id)
+    }
+
+    pub(crate) fn begin_restore_block(&self) {
+        let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+        state.restore_blockers = state.restore_blockers.saturating_add(1);
+    }
+
+    pub(crate) fn end_restore_block(&self) {
+        let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+        state.restore_blockers = state.restore_blockers.saturating_sub(1);
+    }
+
+    fn reserve_run(
+        &self,
+        session_id: String,
+        handle: ActiveRunHandle,
+    ) -> Result<RunReservationGuard> {
+        let run_id = handle.run_id.clone();
+        let previous = {
+            let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            if state.restore_blockers > 0 {
+                return Err(anyhow!("正在恢复文库，请稍后再发送 AI 消息"));
+            }
+            let prev = state.runs.remove(&session_id);
+            state.runs.insert(session_id.clone(), handle);
+            prev
+        };
+        if let Some(mut prev) = previous {
+            prev.terminate();
+        }
+        Ok(RunReservationGuard {
+            active_runs: Arc::clone(&self.active_runs),
+            session_id,
+            run_id,
+            disarmed: false,
+        })
     }
 
     pub fn cancel_run(&self, session_id: &str, expected_run_id: Option<&str>) -> bool {
         let handle = {
-            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(expected) = expected_run_id {
-                if runs
+                if state
+                    .runs
                     .get(session_id)
                     .is_none_or(|handle| handle.run_id != expected)
                 {
                     return false;
                 }
             }
-            runs.remove(session_id)
+            state.runs.remove(session_id)
         };
         if let Some(mut handle) = handle {
             handle.terminate();
@@ -518,27 +563,39 @@ impl AiAgentManager {
 
     pub fn cancel_all(&self) {
         let handles: Vec<ActiveRunHandle> = {
-            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-            runs.drain().map(|(_, h)| h).collect()
+            let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            state.runs.drain().map(|(_, h)| h).collect()
         };
         for mut handle in handles {
             handle.terminate();
         }
     }
 
-    pub async fn cancel_all_for_restore(&self) {
-        let handles: Vec<ActiveRunHandle> = {
-            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-            runs.drain().map(|(_, h)| h).collect()
+    pub async fn cancel_all_for_restore(&self) -> bool {
+        self.cancel_all_for_restore_with_timeout(std::time::Duration::from_secs(2))
+            .await
+    }
+
+    pub(crate) async fn cancel_all_for_restore_with_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> bool {
+        let mut waiters: Vec<(String, String, watch::Receiver<bool>)> = {
+            let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::with_capacity(state.runs.len());
+            for (session_id, handle) in state.runs.iter_mut() {
+                handle.discard_db.store(true, Ordering::Release);
+                handle.terminate();
+                out.push((
+                    session_id.clone(),
+                    handle.run_id.clone(),
+                    handle.done_rx.clone(),
+                ));
+            }
+            out
         };
-        let mut waiters = Vec::with_capacity(handles.len());
-        for mut handle in handles {
-            handle.discard_db.store(true, Ordering::Release);
-            handle.terminate();
-            waiters.push(handle.done_rx);
-        }
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            for mut rx in waiters {
+        let drained = tokio::time::timeout(timeout, async {
+            for (_, _, rx) in &mut waiters {
                 while !*rx.borrow_and_update() {
                     if rx.changed().await.is_err() {
                         break;
@@ -546,7 +603,44 @@ impl AiAgentManager {
                 }
             }
         })
-        .await;
+        .await
+        .is_ok();
+
+        let mut state = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+        for (session_id, run_id, rx) in &waiters {
+            if (*rx.borrow() || rx.has_changed().is_err())
+                && state
+                    .runs
+                    .get(session_id)
+                    .is_some_and(|h| h.run_id == *run_id)
+            {
+                state.runs.remove(session_id);
+            }
+        }
+        drained && state.runs.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_stub_run_for_test(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<(oneshot::Receiver<()>, Arc<AtomicBool>, watch::Sender<bool>)> {
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let discard_db = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = watch::channel(false);
+        let guard = self.reserve_run(
+            session_id.to_owned(),
+            ActiveRunHandle {
+                run_id: run_id.to_owned(),
+                cancel_tx: Some(cancel_tx),
+                pid: Arc::new(AtomicU32::new(0)),
+                discard_db: Arc::clone(&discard_db),
+                done_rx,
+            },
+        )?;
+        guard.disarm();
+        Ok((cancel_rx, discard_db, done_tx))
     }
 
     pub async fn send_message<R: Runtime>(
@@ -560,7 +654,6 @@ impl AiAgentManager {
 
         // Reserve active run ownership BEFORE inserting any `status = 'streaming'` row
         // in SQLite so concurrent `ai_get_messages` calls can never mis-reconcile a live turn.
-        let _ = self.cancel_run(&request.session_id, None);
         let run_id = request
             .client_run_id
             .as_deref()
@@ -578,25 +671,16 @@ impl AiAgentManager {
         let pid_slot = Arc::new(AtomicU32::new(0));
         let discard_db = Arc::new(AtomicBool::new(false));
         let (done_tx, done_rx) = watch::channel(false);
-        {
-            let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-            runs.insert(
-                request.session_id.clone(),
-                ActiveRunHandle {
-                    run_id: run_id.clone(),
-                    cancel_tx: Some(cancel_tx),
-                    pid: Arc::clone(&pid_slot),
-                    discard_db: Arc::clone(&discard_db),
-                    done_rx,
-                },
-            );
-        }
-        let reservation = RunReservationGuard {
-            active_runs: Arc::clone(&self.active_runs),
-            session_id: request.session_id.clone(),
-            run_id: run_id.clone(),
-            disarmed: false,
-        };
+        let reservation = self.reserve_run(
+            request.session_id.clone(),
+            ActiveRunHandle {
+                run_id: run_id.clone(),
+                cancel_tx: Some(cancel_tx),
+                pid: Arc::clone(&pid_slot),
+                discard_db: Arc::clone(&discard_db),
+                done_rx,
+            },
+        )?;
 
         let db_prep = Arc::clone(&db);
         let req_session_id = request.session_id.clone();
@@ -694,12 +778,13 @@ impl AiAgentManager {
             })
             .await;
 
-            let mut runs = active_runs.lock().unwrap_or_else(|e| e.into_inner());
-            if runs
+            let mut state = active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            if state
+                .runs
                 .get(&session_id_task)
                 .is_some_and(|h| h.run_id == run_id_task)
             {
-                runs.remove(&session_id_task);
+                state.runs.remove(&session_id_task);
             }
         });
 
@@ -752,7 +837,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
     {
         Ok(dir) => dir,
         Err(err) => {
-            finish_with_error(&db, &accumulator, assistant_template, &emitter, format!("创建沙箱工作目录失败: {err}")).await;
+            finish_with_error(&db, &accumulator, assistant_template, &emitter, &discard_db, format!("创建沙箱工作目录失败: {err}")).await;
             return;
         }
     };
@@ -768,7 +853,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
     {
         Ok(broker) => broker,
         Err(err) => {
-            finish_with_error(&db, &accumulator, assistant_template, &emitter, format!("启动权限代理失败: {err}")).await;
+            finish_with_error(&db, &accumulator, assistant_template, &emitter, &discard_db, format!("启动权限代理失败: {err}")).await;
             return;
         }
     };
@@ -787,7 +872,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
         Ok(inv) => inv,
         Err(err) => {
             broker.shutdown();
-            finish_with_error(&db, &accumulator, assistant_template, &emitter, err.to_string()).await;
+            finish_with_error(&db, &accumulator, assistant_template, &emitter, &discard_db, err.to_string()).await;
             return;
         }
     };
@@ -813,6 +898,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
                 &accumulator,
                 assistant_template,
                 &emitter,
+                &discard_db,
                 format!("创建 zsh 环境隔离目录失败: {err}"),
             )
             .await;
@@ -880,6 +966,7 @@ async fn execute_turn<R: Runtime>(exec: TurnExecution<R>) {
                 &accumulator,
                 assistant_template,
                 &emitter,
+                &discard_db,
                 format!("启动 AI CLI 进程失败: {err}"),
             )
             .await;
@@ -1425,8 +1512,13 @@ async fn finish_with_error<R: Runtime>(
     accumulator: &RunAccumulator,
     assistant_template: AiMessage,
     emitter: &AiStreamEmitter<R>,
+    discard_db: &AtomicBool,
     error: String,
 ) {
+    if discard_db.load(Ordering::Acquire) {
+        emitter.emit_turn_cancelled();
+        return;
+    }
     let (final_msg, _) =
         accumulator.finalize_into_message(assistant_template, "error", Some(error.clone()));
     let db_save = Arc::clone(db);
@@ -2303,11 +2395,11 @@ sys.stdout.flush()
         let (cancel_tx, _cancel_rx) = oneshot::channel::<()>();
         let (_done_tx, done_rx) = watch::channel(false);
         {
-            let mut runs = manager
+            let mut state = manager
                 .active_runs
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            runs.insert(
+            state.runs.insert(
                 session.id.clone(),
                 ActiveRunHandle {
                     run_id: run_id.clone(),
@@ -2386,6 +2478,7 @@ sys.stdout.flush()
             .active_runs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .runs
             .remove(&session.id);
         let reconciled = db.reconcile_interrupted_streaming_messages_if(Some(&session.id), || {
             !manager.is_running(&session.id)
@@ -2489,26 +2582,10 @@ sys.stdout.flush()
     #[tokio::test]
     async fn cancel_all_for_restore_marks_discard_and_awaits_task_exit() {
         let manager = AiAgentManager::default();
-        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-        let discard_db = Arc::new(AtomicBool::new(false));
-        let (done_tx, done_rx) = watch::channel(false);
+        let (cancel_rx, discard_db, done_tx) = manager
+            .insert_stub_run_for_test("sess-restore", "run-restore")
+            .unwrap();
         let exited = Arc::new(AtomicBool::new(false));
-        {
-            let mut runs = manager
-                .active_runs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            runs.insert(
-                "sess-restore".into(),
-                ActiveRunHandle {
-                    run_id: "run-restore".into(),
-                    cancel_tx: Some(cancel_tx),
-                    pid: Arc::new(AtomicU32::new(0)),
-                    discard_db: Arc::clone(&discard_db),
-                    done_rx,
-                },
-            );
-        }
         let exited_task = Arc::clone(&exited);
         let discard_task = Arc::clone(&discard_db);
         tokio::spawn(async move {
@@ -2518,9 +2595,50 @@ sys.stdout.flush()
             exited_task.store(true, Ordering::Release);
         });
 
-        manager.cancel_all_for_restore().await;
+        assert!(manager.cancel_all_for_restore().await);
         assert!(!manager.is_running("sess-restore"));
         assert!(discard_db.load(Ordering::Acquire));
         assert!(exited.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn restore_block_rejects_new_runs_and_timeout_preserves_stuck_run_until_exit() {
+        let manager = AiAgentManager::default();
+        let (_cancel_rx, discard_db, done_tx) = manager
+            .insert_stub_run_for_test("sess-stuck", "run-stuck")
+            .unwrap();
+
+        manager.begin_restore_block();
+        assert!(
+            manager
+                .insert_stub_run_for_test("sess-new", "run-new")
+                .is_err(),
+            "new AI runs must be blocked during restore"
+        );
+        assert!(
+            !manager
+                .cancel_all_for_restore_with_timeout(std::time::Duration::from_millis(40))
+                .await,
+            "hung AI run must report false on timeout"
+        );
+        assert!(discard_db.load(Ordering::Acquire));
+        assert!(
+            manager.is_running("sess-stuck"),
+            "hung run must remain tracked so retries still wait for it"
+        );
+
+        let _ = done_tx.send(true);
+        assert!(
+            manager
+                .cancel_all_for_restore_with_timeout(std::time::Duration::from_millis(100))
+                .await,
+            "retry after hung run completes must succeed"
+        );
+        assert!(!manager.is_running("sess-stuck"));
+
+        manager.end_restore_block();
+        assert!(manager
+            .insert_stub_run_for_test("sess-after", "run-after")
+            .is_ok());
     }
 }
