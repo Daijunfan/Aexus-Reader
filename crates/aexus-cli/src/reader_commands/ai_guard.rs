@@ -1,7 +1,7 @@
 use super::{
     annotations, categories, command_line::Commands, document_cli::DocAction, documents,
     graph_args::*, library_cli::{FolderAction, LibraryAction}, notes,
-    pdf_commands, study_cli::StudyAction, ui_cli::SettingsAction,
+    pdf_commands, review_cli, study_cli::StudyAction, ui_cli::SettingsAction,
 };
 use aexus_core::{
     ai_policy::{AiCapability, AiPermissionPolicy, AiPolicyEnvelope},
@@ -158,10 +158,21 @@ pub(super) fn check_page(document_id: &str, page_index: i32) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check_document_allowed(document_id: &str) -> Result<()> {
-    let Some(policy) = active_policy() else {
-        return Ok(());
-    };
+pub(super) fn allows_capability(cap: AiCapability) -> bool {
+    active_policy().is_none_or(|p| p.allows_capability(cap))
+}
+
+pub(super) fn check_capability(cap: AiCapability, action_name: &str) -> Result<()> {
+    if let Some(policy) = active_policy() {
+        require_cap(policy, cap, action_name)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_document_allowed_with_policy(
+    policy: &AiPermissionPolicy,
+    document_id: &str,
+) -> Result<()> {
     if policy.page_scope.mode == aexus_core::ai_policy::AiPageScopeMode::AllowOnly {
         if let Some(scoped) = policy
             .page_scope
@@ -177,6 +188,13 @@ pub(super) fn check_document_allowed(document_id: &str) -> Result<()> {
                 .into());
             }
         }
+    }
+    Ok(())
+}
+
+pub(super) fn check_document_allowed(document_id: &str) -> Result<()> {
+    if let Some(policy) = active_policy() {
+        check_document_allowed_with_policy(policy, document_id)?;
     }
     Ok(())
 }
@@ -358,6 +376,9 @@ pub(super) fn check_command_with_policy(
         },
         Commands::Folder { action } => match action {
             FolderAction::List { .. } => require_cap(policy, AiCapability::Read, "folder list"),
+            FolderAction::Delete { .. } if policy.is_page_restricted() => {
+                deny_restricted(policy, "folder delete")
+            }
             _ => require_cap(policy, AiCapability::Studyset, "folder mutate"),
         },
         Commands::Category { action } => match action {
@@ -387,13 +408,15 @@ pub(super) fn check_command_with_policy(
                 require_cap(policy, AiCapability::Mindmap, "link mutate")
             }
         },
-        Commands::Review { action } => {
-            if action.mutates_history() {
-                require_cap(policy, AiCapability::Mindmap, "review mutate")
-            } else {
-                require_cap(policy, AiCapability::Read, "review read")
+        Commands::Review { action } => match action {
+            review_cli::Action::Create { .. } if policy.is_page_restricted() => {
+                deny_restricted(policy, "review create")
             }
-        }
+            _ if action.mutates_history() => {
+                require_cap(policy, AiCapability::Mindmap, "review mutate")
+            }
+            _ => require_cap(policy, AiCapability::Read, "review read"),
+        },
     }
 }
 
@@ -521,6 +544,15 @@ fn check_study_action(policy: &AiPermissionPolicy, action: &StudyAction) -> Resu
         StudyAction::Delete {
             permanent: true, ..
         } => deny_restricted(policy, "study delete --permanent"),
+        StudyAction::Delete {
+            permanent: false, ..
+        }
+        | StudyAction::Restore { .. }
+        | StudyAction::DetachDoc { .. }
+            if policy.is_page_restricted() =>
+        {
+            deny_restricted(policy, "study delete/restore/detach-doc")
+        }
         StudyAction::Workspace(ws) if !ws.mutates() => {
             require_cap(policy, AiCapability::Read, "study state")
         }
@@ -535,6 +567,26 @@ fn check_excerpt_action(policy: &AiPermissionPolicy, action: &ExcerptAction) -> 
         }
         ExcerptAction::ExportClip { .. } => deny_restricted(policy, "excerpt export-clip"),
         ExcerptAction::JumpSource(_) => deny_restricted(policy, "excerpt jump-source"),
+        ExcerptAction::Attach { .. } => {
+            require_cap(policy, AiCapability::Excerpt, "excerpt attach")?;
+            require_cap(policy, AiCapability::Mindmap, "excerpt attach")
+        }
+        ExcerptAction::Create {
+            add_to_map,
+            auto_node,
+            parent,
+            ..
+        } => {
+            require_cap(policy, AiCapability::Excerpt, "excerpt create")?;
+            if *add_to_map == Some(true) || *auto_node || parent.is_some() {
+                require_cap(
+                    policy,
+                    AiCapability::Mindmap,
+                    "excerpt create --add-to-map/--parent",
+                )?;
+            }
+            Ok(())
+        }
         _ => require_cap(policy, AiCapability::Excerpt, "excerpt mutate"),
     }
 }
@@ -722,6 +774,11 @@ mod tests {
         for blocked in [
             vec!["study", "clone", "s1"],
             vec!["study", "merge", "s1", "s2"],
+            vec!["study", "delete", "s1"],
+            vec!["study", "restore", "s1"],
+            vec!["study", "detach-doc", "s1", "--doc", "doc-1"],
+            vec!["folder", "delete", "f1"],
+            vec!["review", "create", "--studyset", "s1", "--front-title", "Q"],
             vec!["undo"],
             vec!["redo"],
             vec!["doc", "delete", "doc-1"],
@@ -731,6 +788,90 @@ mod tests {
         ] {
             let err = check_command_with_policy(&scoped, &parse_cmd(&blocked))
                 .expect_err(&format!("Scoped must block {blocked:?}"));
+            assert!(err.downcast_ref::<PolicyDenied>().is_some());
+        }
+        assert!(check_document_allowed_with_policy(&scoped, "doc-1").is_ok());
+        assert!(check_document_allowed_with_policy(&scoped, "doc-2").is_err());
+    }
+
+    #[test]
+    fn excerpt_mindmap_mutations_require_mindmap_capability() {
+        let excerpt_only = AiPermissionPolicy {
+            preset: AiPermissionPreset::Custom,
+            page_scope: AiPageScope::default(),
+            capabilities: AiCapabilities {
+                read: true,
+                excerpt: true,
+                outline: false,
+                mindmap: false,
+                studyset: false,
+            },
+        };
+        assert!(check_command_with_policy(
+            &excerpt_only,
+            &parse_cmd(&["excerpt", "create", "--doc", "d1", "--page", "0", "--text", "ok"])
+        )
+        .is_ok());
+        assert!(check_command_with_policy(
+            &excerpt_only,
+            &parse_cmd(&[
+                "excerpt",
+                "create",
+                "--doc",
+                "d1",
+                "--page",
+                "0",
+                "--text",
+                "ok",
+                "--add-to-map=false"
+            ])
+        )
+        .is_ok());
+        for blocked in [
+            vec!["excerpt", "attach", "ex-1"],
+            vec![
+                "excerpt",
+                "create",
+                "--studyset",
+                "s1",
+                "--doc",
+                "d1",
+                "--page",
+                "0",
+                "--text",
+                "x",
+                "--add-to-map=true",
+            ],
+            vec![
+                "excerpt",
+                "create",
+                "--studyset",
+                "s1",
+                "--doc",
+                "d1",
+                "--page",
+                "0",
+                "--text",
+                "x",
+                "--auto-node",
+            ],
+            vec![
+                "excerpt",
+                "create",
+                "--studyset",
+                "s1",
+                "--doc",
+                "d1",
+                "--page",
+                "0",
+                "--text",
+                "x",
+                "--parent",
+                "node-1",
+            ],
+        ] {
+            let err = check_command_with_policy(&excerpt_only, &parse_cmd(&blocked))
+                .expect_err(&format!("excerpt-only policy must block {blocked:?}"));
             assert!(err.downcast_ref::<PolicyDenied>().is_some());
         }
     }

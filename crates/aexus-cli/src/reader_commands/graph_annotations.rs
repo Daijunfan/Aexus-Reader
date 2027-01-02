@@ -2,7 +2,7 @@
 use super::*;
 use aexus_core::db::{frame_member_rect, GraphAnnotationEdit};
 use aexus_mind::{Boundary, Relationship};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 
 #[derive(clap::Args)]
@@ -155,13 +155,136 @@ fn manual_rect(raw: &str) -> Result<CodableRect> {
     })
 }
 
-fn insert_frame(c: &Connection, study: &str, wb: &mut Workbook, a: FrameCreate) -> Result<(Value, CodableRect)> {
+fn find_topic_by_any_id<'a>(wb: &'a Workbook, node_id: &str) -> Option<&'a aexus_mind::Topic> {
+    all_topics(wb)
+        .map(|(_, t)| t)
+        .find(|t| excerpt_merge::aliases(t).any(|alias| alias.eq_ignore_ascii_case(node_id)))
+}
+
+fn check_topic_id_allowed(
+    wb: &Workbook,
+    sheet: Option<&aexus_mind::Sheet>,
+    node_id: &str,
+    caps: Option<&excerpt_merge::Captures>,
+) -> Result<()> {
+    if !ai_guard::is_page_restricted() {
+        return Ok(());
+    }
+    if let Some(topic) = sheet
+        .and_then(|s| s.find(node_id))
+        .or_else(|| find_topic_by_any_id(wb, node_id))
+    {
+        ai_guard::check_topic_allowed(topic, caps)?;
+    } else if let Some(caps) = caps {
+        for (ex, _) in caps.values() {
+            if ex
+                .linked_node_id
+                .as_deref()
+                .is_some_and(|nid| nid.eq_ignore_ascii_case(node_id))
+            {
+                ai_guard::check_page(&ex.document_id, ex.page_index)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_native_row_allowed(
+    wb: &Workbook,
+    row: &Value,
+    frames: bool,
+    caps: Option<&excerpt_merge::Captures>,
+) -> Result<()> {
+    if !ai_guard::is_page_restricted() {
+        return Ok(());
+    }
+    if frames {
+        if let Some(nodes) = row.get("nodeIDs").and_then(Value::as_array) {
+            for nid in nodes.iter().filter_map(Value::as_str) {
+                check_topic_id_allowed(wb, None, nid, caps)?;
+            }
+        }
+    } else {
+        for key in ["sourceNodeID", "targetNodeID"] {
+            if let Some(nid) = row.get(key).and_then(Value::as_str) {
+                check_topic_id_allowed(wb, None, nid, caps)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn boundary_allowed(
+    wb: &Workbook,
+    sheet: &aexus_mind::Sheet,
+    b: &Boundary,
+    native: Option<&Value>,
+    caps: Option<&excerpt_merge::Captures>,
+) -> bool {
+    check_boundary_allowed(wb, sheet, b, native, caps).is_ok()
+}
+
+fn check_boundary_allowed(
+    wb: &Workbook,
+    sheet: &aexus_mind::Sheet,
+    b: &Boundary,
+    native: Option<&Value>,
+    caps: Option<&excerpt_merge::Captures>,
+) -> Result<()> {
+    if !ai_guard::is_page_restricted() {
+        return Ok(());
+    }
+    for tid in &b.topics {
+        check_topic_id_allowed(wb, Some(sheet), tid, caps)?;
+    }
+    if let Some(row) = native {
+        check_native_row_allowed(wb, row, true, caps)?;
+    }
+    Ok(())
+}
+
+fn relationship_allowed(
+    wb: &Workbook,
+    sheet: &aexus_mind::Sheet,
+    rel: &Relationship,
+    native: Option<&Value>,
+    caps: Option<&excerpt_merge::Captures>,
+) -> bool {
+    check_relationship_allowed(wb, sheet, rel, native, caps).is_ok()
+}
+
+fn check_relationship_allowed(
+    wb: &Workbook,
+    sheet: &aexus_mind::Sheet,
+    rel: &Relationship,
+    native: Option<&Value>,
+    caps: Option<&excerpt_merge::Captures>,
+) -> Result<()> {
+    if !ai_guard::is_page_restricted() {
+        return Ok(());
+    }
+    check_topic_id_allowed(wb, Some(sheet), &rel.source, caps)?;
+    check_topic_id_allowed(wb, Some(sheet), &rel.target, caps)?;
+    if let Some(row) = native {
+        check_native_row_allowed(wb, row, false, caps)?;
+    }
+    Ok(())
+}
+
+fn insert_frame(
+    c: &Connection,
+    study: &str,
+    wb: &mut Workbook,
+    a: FrameCreate,
+    caps: Option<&excerpt_merge::Captures>,
+) -> Result<(Value, CodableRect)> {
     let color = excerpt_merge::color(&a.color)?;
     let swatch = &aexus_core::tokens::highlight_palette()[color as usize];
     let mut ids = Vec::new();
     let mut sheet = None;
     for token in a.nodes {
         let (i, id) = resolve_topic(wb, &token)?;
+        check_topic_id_allowed(wb, Some(&wb.sheets[i]), &id, caps)?;
         anyhow::ensure!(
             *sheet.get_or_insert(i) == i,
             "frame members must belong to the same sheet"
@@ -195,9 +318,15 @@ fn insert_frame(c: &Connection, study: &str, wb: &mut Workbook, a: FrameCreate) 
     Ok((graph, rect))
 }
 
-fn insert_link(wb: &mut Workbook, a: LinkCreate) -> Result<Value> {
+fn insert_link(
+    wb: &mut Workbook,
+    a: LinkCreate,
+    caps: Option<&excerpt_merge::Captures>,
+) -> Result<Value> {
     let (i, from) = resolve_topic(wb, &a.from)?;
     let (j, to) = resolve_topic(wb, &a.to)?;
+    check_topic_id_allowed(wb, Some(&wb.sheets[i]), &from, caps)?;
+    check_topic_id_allowed(wb, Some(&wb.sheets[j]), &to, caps)?;
     anyhow::ensure!(
         i == j && from != to,
         "cross-link endpoints must be distinct topics on the same study sheet"
@@ -246,7 +375,14 @@ fn joined(mut graph: Value, native: Value) -> Value {
     graph
 }
 
-fn records(c: &Connection, study: &str, wb: &Workbook, frames: bool) -> Result<Vec<Value>> {
+fn records(
+    c: &Connection,
+    study: &str,
+    wb: &Workbook,
+    frames: bool,
+    filter_restricted: bool,
+    caps: Option<&excerpt_merge::Captures>,
+) -> Result<Vec<Value>> {
     let table = if frames {
         "mindmap_frames"
     } else {
@@ -268,54 +404,79 @@ fn records(c: &Connection, study: &str, wb: &Workbook, frames: bool) -> Result<V
     }
     let mut result = Vec::new();
     for s in &wb.sheets {
-        let items = if frames {
-            s.boundaries
-                .iter()
-                .map(serde_json::to_value)
-                .collect::<serde_json::Result<Vec<_>>>()?
-        } else {
-            s.relationships
-                .iter()
-                .map(serde_json::to_value)
-                .collect::<serde_json::Result<Vec<_>>>()?
-        };
-        for mut obj in items {
-            let id = obj["id"]
-                .as_str()
-                .context("missing annotation ID")?
-                .to_owned();
-            let native_id = obj
-                .get(if frames {
-                    "aexus.margin.legacyFrameID"
-                } else {
-                    "aexus.margin.legacyLinkID"
-                })
-                .and_then(Value::as_str)
-                .unwrap_or(&id)
-                .to_ascii_lowercase();
-            if let Some(native) = found.remove(&native_id) {
-                obj = joined(obj, native);
+        if frames {
+            for b in &s.boundaries {
+                let mut obj = serde_json::to_value(b)?;
+                let id = obj["id"]
+                    .as_str()
+                    .context("missing annotation ID")?
+                    .to_owned();
+                let native_id = obj
+                    .get("aexus.margin.legacyFrameID")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_ascii_lowercase();
+                let native = found.remove(&native_id);
+                if filter_restricted && !boundary_allowed(wb, s, b, native.as_ref(), caps) {
+                    continue;
+                }
+                if let Some(native) = native {
+                    obj = joined(obj, native);
+                }
+                result.push(obj);
             }
-            result.push(obj);
+        } else {
+            for rel in &s.relationships {
+                let mut obj = serde_json::to_value(rel)?;
+                let id = obj["id"]
+                    .as_str()
+                    .context("missing annotation ID")?
+                    .to_owned();
+                let native_id = obj
+                    .get("aexus.margin.legacyLinkID")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_ascii_lowercase();
+                let native = found.remove(&native_id);
+                if filter_restricted && !relationship_allowed(wb, s, rel, native.as_ref(), caps) {
+                    continue;
+                }
+                if let Some(native) = native {
+                    obj = joined(obj, native);
+                }
+                result.push(obj);
+            }
         }
     }
-    result.extend(found.into_values());
+    for row in found.into_values() {
+        if filter_restricted && check_native_row_allowed(wb, &row, frames, caps).is_err() {
+            continue;
+        }
+        result.push(row);
+    }
     Ok(result)
 }
 
-fn update_frame(c: &Connection, study: &str, wb: &mut Workbook, a: FrameUpdate) -> Result<Value> {
+fn update_frame(
+    c: &Connection,
+    study: &str,
+    wb: &mut Workbook,
+    a: FrameUpdate,
+    caps: Option<&excerpt_merge::Captures>,
+) -> Result<Value> {
     anyhow::ensure!(
         a.title.is_some() || a.nodes.is_some() || a.rect.is_some() || a.color.is_some(),
         "supply at least one field to update (--title, --nodes, --rect, --color)"
     );
-    let rows = records(c, study, wb, true)?;
+    let rows = records(c, study, wb, true, false, caps)?;
     let ix = select(
         &a.id,
         rows.iter()
             .map(|v| (v["id"].as_str().unwrap_or(""), v["title"].as_str().unwrap_or(""))),
         "frame",
     )?;
-    let target_id = rows[ix]["id"]
+    let target_row = &rows[ix];
+    let target_id = target_row["id"]
         .as_str()
         .context("missing frame ID")?
         .to_owned();
@@ -325,6 +486,7 @@ fn update_frame(c: &Connection, study: &str, wb: &mut Workbook, a: FrameUpdate) 
         let mut sheet = None;
         for token in tokens {
             let (i, id) = resolve_topic(wb, &token)?;
+            check_topic_id_allowed(wb, Some(&wb.sheets[i]), &id, caps)?;
             anyhow::ensure!(
                 *sheet.get_or_insert(i) == i,
                 "frame members must belong to the same sheet"
@@ -337,56 +499,77 @@ fn update_frame(c: &Connection, study: &str, wb: &mut Workbook, a: FrameUpdate) 
     }
     let parsed_rect = a.rect.as_deref().map(manual_rect).transpose()?;
     let parsed_color = a.color.as_deref().map(excerpt_merge::color).transpose()?;
-    for (sheet_idx, sheet) in wb.sheets.iter_mut().enumerate() {
-        if let Some(b) = sheet.boundaries.iter_mut().find(|b| {
-            b.id.eq_ignore_ascii_case(&target_id)
-                || b.native_fields
-                    .get("aexus.margin.legacyFrameID")
-                    .and_then(Value::as_str)
-                    .is_some_and(|v| v.eq_ignore_ascii_case(&target_id))
-        }) {
-            if let Some(ref title) = a.title {
-                b.title = nonempty(title, "frame title")?.to_owned();
-            }
-            if let Some((node_sheet, ids)) = resolved_nodes {
-                anyhow::ensure!(
-                    node_sheet == sheet_idx,
-                    "frame members must belong to the same sheet as the frame"
-                );
-                b.topics = ids;
-            }
-            if let Some(rect) = parsed_rect {
-                b.native_fields.insert(
-                    "aexus.margin.frameRect".into(),
-                    json!({"x":rect.x,"y":rect.y,"width":rect.width,"height":rect.height}),
-                );
-            }
-            if let Some(color) = parsed_color {
-                let swatch = &aexus_core::tokens::highlight_palette()[color as usize];
-                b.border_color = Some(swatch.base.to_owned());
-                b.fill_color = Some(swatch.card_tint_light.to_owned());
-                b.native_fields
-                    .insert("aexus.margin.colorIndex".into(), json!(color));
-            }
-            return Ok(serde_json::to_value(b)?);
+    let found_pos = wb.sheets.iter().enumerate().find_map(|(si, sheet)| {
+        sheet
+            .boundaries
+            .iter()
+            .position(|b| {
+                b.id.eq_ignore_ascii_case(&target_id)
+                    || b.native_fields
+                        .get("aexus.margin.legacyFrameID")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| v.eq_ignore_ascii_case(&target_id))
+            })
+            .map(|bi| (si, bi))
+    });
+    if let Some((sheet_idx, boundary_idx)) = found_pos {
+        check_boundary_allowed(
+            wb,
+            &wb.sheets[sheet_idx],
+            &wb.sheets[sheet_idx].boundaries[boundary_idx],
+            Some(target_row),
+            caps,
+        )?;
+        let b = &mut wb.sheets[sheet_idx].boundaries[boundary_idx];
+        if let Some(ref title) = a.title {
+            b.title = nonempty(title, "frame title")?.to_owned();
         }
+        if let Some((node_sheet, ids)) = resolved_nodes {
+            anyhow::ensure!(
+                node_sheet == sheet_idx,
+                "frame members must belong to the same sheet as the frame"
+            );
+            b.topics = ids;
+        }
+        if let Some(rect) = parsed_rect {
+            b.native_fields.insert(
+                "aexus.margin.frameRect".into(),
+                json!({"x":rect.x,"y":rect.y,"width":rect.width,"height":rect.height}),
+            );
+        }
+        if let Some(color) = parsed_color {
+            let swatch = &aexus_core::tokens::highlight_palette()[color as usize];
+            b.border_color = Some(swatch.base.to_owned());
+            b.fill_color = Some(swatch.card_tint_light.to_owned());
+            b.native_fields
+                .insert("aexus.margin.colorIndex".into(), json!(color));
+        }
+        return Ok(serde_json::to_value(b)?);
     }
+    check_native_row_allowed(wb, target_row, true, caps)?;
     anyhow::bail!("frame not found in workbook: {target_id}")
 }
 
-fn update_link(c: &Connection, study: &str, wb: &mut Workbook, a: LinkUpdate) -> Result<Value> {
+fn update_link(
+    c: &Connection,
+    study: &str,
+    wb: &mut Workbook,
+    a: LinkUpdate,
+    caps: Option<&excerpt_merge::Captures>,
+) -> Result<Value> {
     anyhow::ensure!(
         a.label.is_some() || a.style.is_some() || a.bidirectional.is_some() || a.color.is_some(),
         "supply at least one field to update (--label, --style, --bidirectional, --color)"
     );
-    let rows = records(c, study, wb, false)?;
+    let rows = records(c, study, wb, false, false, caps)?;
     let ix = select(
         &a.id,
         rows.iter()
             .map(|v| (v["id"].as_str().unwrap_or(""), v["label"].as_str().unwrap_or(""))),
         "link",
     )?;
-    let target_id = rows[ix]["id"]
+    let target_row = &rows[ix];
+    let target_id = target_row["id"]
         .as_str()
         .context("missing link ID")?
         .to_owned();
@@ -405,44 +588,58 @@ fn update_link(c: &Connection, study: &str, wb: &mut Workbook, a: LinkUpdate) ->
     } else {
         None
     };
-    for sheet in &mut wb.sheets {
-        if let Some(rel) = sheet.relationships.iter_mut().find(|r| {
-            r.id.eq_ignore_ascii_case(&target_id)
-                || r.native_fields
-                    .get("aexus.margin.legacyLinkID")
-                    .and_then(Value::as_str)
-                    .is_some_and(|v| v.eq_ignore_ascii_case(&target_id))
-        }) {
-            if let Some(label) = a.label {
-                rel.title = label;
-            }
-            if let Some(style) = parsed_style {
-                rel.line_style = Some(
-                    if style == CrossLinkStyle::Dashed {
-                        "dashed"
-                    } else {
-                        "solid"
-                    }
-                    .into(),
-                );
-                rel.start_arrow = if style == CrossLinkStyle::Bidirectional {
-                    Some("arrow".into())
-                } else {
-                    None
-                };
-            }
-            if let Some(color) = parsed_color {
-                rel.line_color = Some(
-                    aexus_core::tokens::highlight_palette()[color as usize]
-                        .base
-                        .to_owned(),
-                );
-                rel.native_fields
-                    .insert("aexus.margin.colorIndex".into(), json!(color));
-            }
-            return Ok(serde_json::to_value(rel)?);
+    let found_pos = wb.sheets.iter().enumerate().find_map(|(si, sheet)| {
+        sheet
+            .relationships
+            .iter()
+            .position(|r| {
+                r.id.eq_ignore_ascii_case(&target_id)
+                    || r.native_fields
+                        .get("aexus.margin.legacyLinkID")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| v.eq_ignore_ascii_case(&target_id))
+            })
+            .map(|ri| (si, ri))
+    });
+    if let Some((sheet_idx, rel_idx)) = found_pos {
+        check_relationship_allowed(
+            wb,
+            &wb.sheets[sheet_idx],
+            &wb.sheets[sheet_idx].relationships[rel_idx],
+            Some(target_row),
+            caps,
+        )?;
+        let rel = &mut wb.sheets[sheet_idx].relationships[rel_idx];
+        if let Some(label) = a.label {
+            rel.title = label;
         }
+        if let Some(style) = parsed_style {
+            rel.line_style = Some(
+                if style == CrossLinkStyle::Dashed {
+                    "dashed"
+                } else {
+                    "solid"
+                }
+                .into(),
+            );
+            rel.start_arrow = if style == CrossLinkStyle::Bidirectional {
+                Some("arrow".into())
+            } else {
+                None
+            };
+        }
+        if let Some(color) = parsed_color {
+            rel.line_color = Some(
+                aexus_core::tokens::highlight_palette()[color as usize]
+                    .base
+                    .to_owned(),
+            );
+            rel.native_fields
+                .insert("aexus.margin.colorIndex".into(), json!(color));
+        }
+        return Ok(serde_json::to_value(rel)?);
     }
+    check_native_row_allowed(wb, target_row, false, caps)?;
     anyhow::bail!("link not found in workbook: {target_id}")
 }
 
@@ -452,8 +649,9 @@ fn delete(
     study: &str,
     frames: bool,
     token: &str,
+    caps: Option<&excerpt_merge::Captures>,
 ) -> Result<Value> {
-    let rows = records(c, study, wb, frames)?;
+    let rows = records(c, study, wb, frames, false, caps)?;
     let ix = select(
         token,
         rows.iter().map(|v| {
@@ -477,6 +675,22 @@ fn delete(
                 .and_then(Value::as_str)
                 .is_some_and(|v| v.eq_ignore_ascii_case(id))
     };
+    check_native_row_allowed(wb, row, frames, caps)?;
+    for sheet in &wb.sheets {
+        if frames {
+            for b in sheet.boundaries.iter().filter(|b| same(&b.id, &b.native_fields)) {
+                check_boundary_allowed(wb, sheet, b, Some(row), caps)?;
+            }
+        } else {
+            for r in sheet
+                .relationships
+                .iter()
+                .filter(|r| same(&r.id, &r.native_fields))
+            {
+                check_relationship_allowed(wb, sheet, r, Some(row), caps)?;
+            }
+        }
+    }
     for sheet in &mut wb.sheets {
         if frames {
             sheet.boundaries.retain(|b| !same(&b.id, &b.native_fields));
@@ -535,7 +749,7 @@ pub(super) fn run(
             let wb = aexus_core::db::snapshot_study_workbook(&tx, &study)?;
             if global {
                 let token = lookup_token.as_deref().context("missing annotation selector")?;
-                let found = records(&tx, &study.id, &wb, frames)?.iter().any(|v| {
+                let found = records(&tx, &study.id, &wb, frames, false, None)?.iter().any(|v| {
                     v["id"].as_str().is_some_and(|s| {
                         s.to_ascii_lowercase()
                             .starts_with(&token.to_ascii_lowercase())
@@ -552,8 +766,13 @@ pub(super) fn run(
             "annotation scope is missing or ambiguous; use --studyset"
         );
         let (id, mut wb) = hits.pop().context("missing study")?;
+        let caps = if ai_guard::is_page_restricted() {
+            Some(excerpt_merge::all_captures(&tx, &id)?)
+        } else {
+            None
+        };
         if listing {
-            return Ok(json!(records(&tx, &id, &wb, frames)?));
+            return Ok(json!(records(&tx, &id, &wb, frames, true, caps.as_ref())?));
         }
         let revision: i64 = tx.query_row(
             "SELECT coalesce((SELECT revision FROM study_mind_maps WHERE study_set_id=?),0)",
@@ -563,27 +782,39 @@ pub(super) fn run(
         let initial = (revision == 0 && !frames).then(|| wb.clone());
         let (mut value, frame_rect) = match action {
             GraphAction::Frame(FrameAction::Create(a)) => {
-                let (graph, rect) = insert_frame(&tx, &id, &mut wb, a)?;
+                let (graph, rect) = insert_frame(&tx, &id, &mut wb, a, caps.as_ref())?;
                 (graph, Some(rect))
             }
             GraphAction::Frame(FrameAction::Update(a)) => {
-                (update_frame(&tx, &id, &mut wb, a)?, None)
+                (update_frame(&tx, &id, &mut wb, a, caps.as_ref())?, None)
             }
-            GraphAction::Link(LinkAction::Create(a)) => (insert_link(&mut wb, a)?, None),
+            GraphAction::Link(LinkAction::Create(a)) => {
+                (insert_link(&mut wb, a, caps.as_ref())?, None)
+            }
             GraphAction::Link(LinkAction::Update(a)) => {
-                (update_link(&tx, &id, &mut wb, a)?, None)
+                (update_link(&tx, &id, &mut wb, a, caps.as_ref())?, None)
             }
             GraphAction::Frame(FrameAction::Delete { id: t })
             | GraphAction::Link(LinkAction::Delete { id: t }) => {
-                (delete(&tx, &mut wb, &id, frames, &t)?, None)
+                (delete(&tx, &mut wb, &id, frames, &t, caps.as_ref())?, None)
             }
             _ => unreachable!(),
         };
-        let key = value["id"].as_str().context("Missing graph annotation ID")?;
+        let legacy_field = if frames {
+            "aexus.margin.legacyFrameID"
+        } else {
+            "aexus.margin.legacyLinkID"
+        };
+        let key = value
+            .get(legacy_field)
+            .and_then(Value::as_str)
+            .or_else(|| value["id"].as_str())
+            .context("Missing graph annotation ID")?
+            .to_owned();
         let edit = match (frame_rect, del.is_some(), frames) {
-            (Some(rect), _, _) => Some(GraphAnnotationEdit::CreateFrame(key, rect)),
-            (_, true, true) => Some(GraphAnnotationEdit::DeleteFrame(key)),
-            (_, true, false) => Some(GraphAnnotationEdit::DeleteLink(key)),
+            (Some(rect), _, _) => Some(GraphAnnotationEdit::CreateFrame(&key, rect)),
+            (_, true, true) => Some(GraphAnnotationEdit::DeleteFrame(&key)),
+            (_, true, false) => Some(GraphAnnotationEdit::DeleteLink(&key)),
             _ => None,
         };
         let next = aexus_core::db::write_graph_workbook(
@@ -591,12 +822,16 @@ pub(super) fn run(
         )?;
         if del.is_none() {
             let table = if frames { "mindmap_frames" } else { "cross_links" };
-            let raw: String = tx.query_row(
-                &format!("SELECT payload_json FROM {table} WHERE study_set_id=? AND id=?"),
-                params![id, key],
-                |r| r.get(0),
-            )?;
-            value = joined(value, serde_json::from_str(&raw)?);
+            let raw: Option<String> = tx
+                .query_row(
+                    &format!("SELECT payload_json FROM {table} WHERE study_set_id=? AND id=?"),
+                    params![id, &key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(raw) = raw {
+                value = joined(value, serde_json::from_str(&raw)?);
+            }
         }
         value["revision"] = json!(next);
         tx.commit()?;

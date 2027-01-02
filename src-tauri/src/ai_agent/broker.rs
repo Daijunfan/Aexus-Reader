@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 use tempfile::{NamedTempFile, TempDir};
 use tauri::{Emitter, Runtime};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -19,6 +20,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 const MAX_BROKER_REQUEST_BYTES: u64 = 20 * 1024 * 1024;
+const BROKER_EXEC_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -352,6 +354,116 @@ struct BrokerExecContext<'a, R: Runtime> {
     accumulator: &'a Arc<RunAccumulator>,
 }
 
+async fn wait_client_disconnect<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) {
+    let mut buf = [0u8; 64];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => continue,
+        }
+    }
+}
+
+async fn run_child_with_timeout_and_disconnect<R: AsyncRead + Unpin>(
+    mut cmd: Command,
+    stdin_payload: Option<String>,
+    reader: &mut BufReader<R>,
+    timeout: Duration,
+) -> Result<(i32, String, String)> {
+    let mut child = cmd.spawn().context("failed to execute aexus-reader")?;
+    let stdin_writer = if let (Some(payload), Some(mut stdin)) = (stdin_payload, child.stdin.take())
+    {
+        Some(tokio::spawn(async move {
+            let _ = stdin.write_all(payload.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }))
+    } else {
+        None
+    };
+
+    let stdout_task = child.stdout.take().map(|mut stdout| {
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf).await;
+            buf
+        })
+    });
+    let stderr_task = child.stderr.take().map(|mut stderr| {
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf).await;
+            buf
+        })
+    });
+
+    enum ChildOutcome {
+        Exited(std::io::Result<std::process::ExitStatus>),
+        TimedOut,
+        ClientDisconnected,
+    }
+
+    let outcome = tokio::select! {
+        status = child.wait() => ChildOutcome::Exited(status),
+        _ = tokio::time::sleep(timeout) => ChildOutcome::TimedOut,
+        _ = wait_client_disconnect(reader) => ChildOutcome::ClientDisconnected,
+    };
+
+    match outcome {
+        ChildOutcome::Exited(status_res) => {
+            let status = status_res.context("failed while waiting for aexus-reader")?;
+            if let Some(writer) = stdin_writer {
+                let _ = writer.await;
+            }
+            let stdout_bytes = match stdout_task {
+                Some(task) => task.await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let stderr_bytes = match stderr_task {
+                Some(task) => task.await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            Ok((
+                status.code().unwrap_or(1),
+                String::from_utf8_lossy(&stdout_bytes).into_owned(),
+                String::from_utf8_lossy(&stderr_bytes).into_owned(),
+            ))
+        }
+        ChildOutcome::TimedOut => {
+            if let Some(writer) = stdin_writer {
+                writer.abort();
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            if let Some(task) = stdout_task {
+                task.abort();
+            }
+            if let Some(task) = stderr_task {
+                task.abort();
+            }
+            Err(anyhow!(
+                "aexus-reader command timed out after {}s",
+                timeout.as_secs()
+            ))
+        }
+        ChildOutcome::ClientDisconnected => {
+            if let Some(writer) = stdin_writer {
+                writer.abort();
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            if let Some(task) = stdout_task {
+                task.abort();
+            }
+            if let Some(task) = stderr_task {
+                task.abort();
+            }
+            Err(anyhow!(
+                "broker client disconnected while executing aexus-reader"
+            ))
+        }
+    }
+}
+
 async fn handle_connection_stream<S, R>(
     stream: S,
     ctx: BrokerExecContext<'_, R>,
@@ -420,30 +532,9 @@ where
         cmd.creation_flags(super::engines::CREATE_NO_WINDOW);
     }
 
-    let exec_result: Result<(i32, String, String)> = async {
-        let mut child = cmd.spawn().context("failed to execute aexus-reader")?;
-        let stdin_writer = if let (Some(payload), Some(mut stdin)) = (req.stdin, child.stdin.take()) {
-            Some(tokio::spawn(async move {
-                let _ = stdin.write_all(payload.as_bytes()).await;
-                let _ = stdin.shutdown().await;
-            }))
-        } else {
-            None
-        };
-        let output = child
-            .wait_with_output()
-            .await
-            .context("failed while waiting for aexus-reader")?;
-        if let Some(writer) = stdin_writer {
-            let _ = writer.await;
-        }
-        Ok((
-            output.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ))
-    }
-    .await;
+    let exec_result =
+        run_child_with_timeout_and_disconnect(cmd, req.stdin, &mut reader, BROKER_EXEC_TIMEOUT)
+            .await;
 
     let (exit_code, stdout, stderr) = match exec_result {
         Ok(tuple) => tuple,
@@ -560,6 +651,67 @@ mod tests {
         assert_eq!(
             sanitize_forwarded_args(&input),
             vec!["doc", "info", "doc-1", "--json"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_child_kills_process_on_timeout_and_on_client_disconnect() {
+        let mut cmd_timeout = Command::new("/bin/sleep");
+        cmd_timeout
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let (_client_a, server_a) = tokio::io::duplex(128);
+        let mut reader_a = BufReader::new(server_a);
+        let start = std::time::Instant::now();
+        let err = run_child_with_timeout_and_disconnect(
+            cmd_timeout,
+            None,
+            &mut reader_a,
+            Duration::from_millis(120),
+        )
+        .await
+        .expect_err("sleeping child must time out");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "timeout must trigger promptly, elapsed={:?}",
+            start.elapsed()
+        );
+        assert!(err.to_string().contains("timed out"), "unexpected err: {err}");
+
+        let mut cmd_disc = Command::new("/bin/sleep");
+        cmd_disc
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let (client_b, server_b) = tokio::io::duplex(128);
+        let mut reader_b = BufReader::new(server_b);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            drop(client_b);
+        });
+        let start_disc = std::time::Instant::now();
+        let disc_err = run_child_with_timeout_and_disconnect(
+            cmd_disc,
+            None,
+            &mut reader_b,
+            Duration::from_secs(30),
+        )
+        .await
+        .expect_err("client disconnect must abort sleeping child");
+        assert!(
+            start_disc.elapsed() < Duration::from_secs(3),
+            "disconnect cleanup must trigger promptly, elapsed={:?}",
+            start_disc.elapsed()
+        );
+        assert!(
+            disc_err.to_string().contains("disconnected"),
+            "unexpected err: {disc_err}"
         );
     }
 }

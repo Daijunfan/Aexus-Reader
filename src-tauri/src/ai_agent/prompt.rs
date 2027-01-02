@@ -238,16 +238,20 @@ fn format_context_block(ctx: &AiLiveContext, page_blocked: bool, can_read: bool)
             meta.push(format!("pageIndex={p}"));
         }
         let flip_state = if card.flipped { "已翻面" } else { "未翻面" };
+        let front_title = if card.flipped {
+            card.front_title.trim().to_owned()
+        } else {
+            mask_cloze_text(card.front_title.trim())
+        };
         lines.push(format!(
-            "- 当前复习卡 ({}, {flip_state})：{}",
+            "- 当前复习卡 ({}, {flip_state})：{front_title}",
             meta.join(", "),
-            card.front_title.trim()
         ));
         if !card.front_prompt.trim().is_empty() {
             let prompt_text = if card.flipped {
                 card.front_prompt.trim().to_owned()
             } else {
-                mask_cloze_answers(card.front_prompt.trim())
+                mask_cloze_text(card.front_prompt.trim())
             };
             lines.push(format!("  - 题面：{prompt_text}"));
         }
@@ -262,7 +266,7 @@ fn format_context_block(ctx: &AiLiveContext, page_blocked: bool, can_read: bool)
             if !card.cloze_markup.trim().is_empty() {
                 lines.push(format!(
                     "  - 挖空题干（答案已遮罩）：{}",
-                    mask_cloze_answers(card.cloze_markup.trim())
+                    mask_cloze_text(card.cloze_markup.trim())
                 ));
             }
             lines.push("  - 答案/背面：[未翻面，答案已隐藏，请仅给提示而不要直接泄露答案]".into());
@@ -291,35 +295,26 @@ fn format_context_block(ctx: &AiLiveContext, page_blocked: bool, can_read: bool)
     lines.join("\n")
 }
 
-fn mask_cloze_answers(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        let Some(end) = after.find("}}") else {
-            out.push_str(&rest[start..]);
-            return out;
-        };
-        let inner = &after[..end];
-        let replacement = if let Some((_, payload)) = inner.split_once("::") {
-            if let Some((_, hint)) = payload.split_once("::") {
-                let h = hint.trim();
-                if h.is_empty() {
-                    "[...]".to_owned()
-                } else {
-                    format!("[{h}]")
-                }
-            } else {
-                "[...]".to_owned()
-            }
-        } else {
-            "[...]".to_owned()
-        };
-        out.push_str(&replacement);
-        rest = &after[end + 2..];
+fn mask_cloze_text(input: &str) -> String {
+    let tokens = aexus_review::cloze::parse_cloze_tokens(input);
+    if tokens.is_empty() {
+        return input.to_owned();
     }
-    out.push_str(rest);
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    for token in tokens {
+        out.push_str(&input[cursor..token.start]);
+        match token.hint.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+            Some(hint) => {
+                out.push('[');
+                out.push_str(hint);
+                out.push(']');
+            }
+            None => out.push_str("[...]"),
+        }
+        cursor = token.end;
+    }
+    out.push_str(&input[cursor..]);
     out
 }
 
@@ -405,5 +400,53 @@ mod tests {
             build_prompt("解析一下", &AiPermissionPolicy::full(), Some(&flipped_ctx), None, true);
         assert!(bundle_flipped.user_prompt.contains("SUPER_SECRET_ANSWER"));
         assert!(bundle_flipped.user_prompt.contains("softmax(QK^T/sqrt(d_k))V"));
+    }
+
+    #[test]
+    fn unflipped_review_card_masks_front_title_highlight_span_latex_and_scope_clozes() {
+        let ctx = AiLiveContext {
+            workspace: "review".into(),
+            active_card: Some(AiActiveReviewCard {
+                card_id: "card-cloze-edge".into(),
+                deck_name: "Algorithms".into(),
+                front_title: "概念 ==核心标题答案== 与 <span class=\"cloze\">标签答案</span>".into(),
+                front_prompt: r"公式 {{c1::$\frac{a}{b}$::分数}} 与 {{c2::std::vector<int>}}".into(),
+                back_content: "HIDDEN_BACK".into(),
+                cloze_markup: "对比 ==高亮隐藏==、{{c1::std::vector::动态数组}} 和 <span class='cloze'>HTML隐藏</span>".into(),
+                flipped: false,
+                source_node_id: None,
+                document_id: None,
+                page_index: None,
+            }),
+            ..Default::default()
+        };
+        let bundle = build_prompt("提示一下", &AiPermissionPolicy::full(), Some(&ctx), None, true);
+        for leaked in [
+            "核心标题答案",
+            "标签答案",
+            r"\frac{a}{b}",
+            "std::vector",
+            "vector<int>",
+            "HIDDEN_BACK",
+            "高亮隐藏",
+            "HTML隐藏",
+        ] {
+            assert!(
+                !bundle.user_prompt.contains(leaked),
+                "unflipped prompt must not leak `{leaked}`; got:\n{}",
+                bundle.user_prompt
+            );
+        }
+        assert!(bundle.user_prompt.contains("[分数]"));
+        assert!(bundle.user_prompt.contains("[动态数组]"));
+        assert!(bundle.user_prompt.contains("[...]"));
+
+        let mut flipped = ctx.clone();
+        flipped.active_card.as_mut().unwrap().flipped = true;
+        let bundle_flipped =
+            build_prompt("解释", &AiPermissionPolicy::full(), Some(&flipped), None, true);
+        assert!(bundle_flipped.user_prompt.contains("核心标题答案"));
+        assert!(bundle_flipped.user_prompt.contains("std::vector<int>"));
+        assert!(bundle_flipped.user_prompt.contains("HIDDEN_BACK"));
     }
 }
