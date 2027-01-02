@@ -19,6 +19,21 @@ export function inheritFrameTransition<T extends object>(source:object,target:T)
 function tag<T extends object>(item:T,phase:Transition["phase"],alpha:number){transitions.set(item,{phase,alpha});return item;}
 const edgeKey=(e:LayoutEdge)=>JSON.stringify([e.fromId,e.toId,e.kind]);
 const center=(n:Box)=>({x:n.x+n.width/2,y:n.y+n.height/2});
+type SummaryWithOrientation=SheetLayout["summaries"][number] & {orientation?:"horizontal"|"vertical"};
+function summaryIsHorizontal(summary:SummaryWithOrientation):boolean {
+  return summary.orientation==="horizontal"||summary.braceShape.endsWith(":h");
+}
+function collapsedSummary(summary:SummaryWithOrientation) {
+  const mid=(summary.braceY1+summary.braceY2)/2;
+  const horiz=summaryIsHorizontal(summary);
+  return {
+    braceX:summary.braceX,
+    braceY1:mid,
+    braceY2:mid,
+    labelX:horiz?mid:summary.braceX,
+    labelY:horiz?summary.braceX:mid,
+  };
+}
 
 function collapsedAncestor(n:LayoutNode,tree:Map<string,LayoutNode>,other:Map<string,LayoutNode>):LayoutNode|undefined {
   let id=n.parentId;
@@ -142,13 +157,21 @@ function presentAnnotations(from:SheetLayout,to:SheetLayout,nodes:LayoutNode[],e
   const oldBounds=new Map(from.boundaries.map(b=>[b.id,b])),oldSummary=new Map(from.summaries.map(s=>[s.id,s])),oldRelations=new Map(from.relationships.map(r=>[r.id,r]));
   const boundaries=to.boundaries.map(b=>{const old=oldBounds.get(b.id);oldBounds.delete(b.id);const next={...b,...box(old??zero(b),b,t)};return old?next:tag(next,"entering",t);});
   for(const b of oldBounds.values())boundaries.push(tag({...b,...box(b,zero(b),t)},"retiring",frameOpacity(b)*(1-t)));
+  const retiredSummaries:SheetLayout["summaries"][number][]=[];
   const summaries=to.summaries.map(s=>{
     const old=oldSummary.get(s.id);oldSummary.delete(s.id);
-    const m=(s.braceY1+s.braceY2)/2;
-    const next={...s,braceX:mix(old?.braceX??s.braceX,s.braceX,t),braceY1:mix(old?.braceY1??m,s.braceY1,t),braceY2:mix(old?.braceY2??m,s.braceY2,t),
-      labelX:mix(old?.labelX??s.braceX,s.labelX,t),labelY:mix(old?.labelY??m,s.labelY,t)};return old?next:tag(next,"entering",t);
+    const sameAxis=!!old&&summaryIsHorizontal(old)===summaryIsHorizontal(s);
+    if(old&&!sameAxis)retiredSummaries.push(old);
+    const start=sameAxis?old:collapsedSummary(s);
+    const next={...s,braceX:mix(start.braceX,s.braceX,t),braceY1:mix(start.braceY1,s.braceY1,t),braceY2:mix(start.braceY2,s.braceY2,t),
+      labelX:mix(start.labelX,s.labelX,t),labelY:mix(start.labelY,s.labelY,t)};
+    return sameAxis?next:tag(next,"entering",t);
   });
-  for(const s of oldSummary.values()){const m=(s.braceY1+s.braceY2)/2;summaries.push(tag({...s,braceY1:mix(s.braceY1,m,t),braceY2:mix(s.braceY2,m,t),labelX:mix(s.labelX,s.braceX,t),labelY:mix(s.labelY,m,t)},"retiring",frameOpacity(s)*(1-t)));}
+  for(const s of [...retiredSummaries,...oldSummary.values()]){
+    const end=collapsedSummary(s);
+    summaries.push(tag({...s,braceY1:mix(s.braceY1,end.braceY1,t),braceY2:mix(s.braceY2,end.braceY2,t),
+      labelX:mix(s.labelX,end.labelX,t),labelY:mix(s.labelY,end.labelY,t)},"retiring",frameOpacity(s)*(1-t)));
+  }
   const relationships=to.relationships.map(r=>{
     const old=oldRelations.get(r.id);oldRelations.delete(r.id);
     const next={...r,p0:point(old?.p0??r.p0,r.p0,t),c1:point(old?.c1??r.p0,r.c1,t),c2:point(old?.c2??r.p0,r.c2,t),p3:point(old?.p3??r.p0,r.p3,t),lineWidth:mix(old?.lineWidth??0,r.lineWidth,t)};return old?next:tag(next,"entering",t);
@@ -218,7 +241,12 @@ export class GraphSurfaceMotion {
     return [
       ...layout.edges.map(e=>({owner:e.fromId,kind:e.kind,points:e.points.map(pos),...metadata(e)})),
       ...layout.boundaries.map(b=>({owner:b.id,kind:"boundary",rect:[...pos(b),b.width*c.scale,b.height*c.scale],...metadata(b)})),
-      ...layout.summaries.map(s=>({owner:s.id,kind:"summary",points:[pos({x:s.braceX,y:s.braceY1}),pos({x:s.braceX,y:s.braceY2}),pos({x:s.labelX,y:s.labelY})],...metadata(s)})),
+      ...layout.summaries.map(s=>{
+        const horiz=summaryIsHorizontal(s);
+        const start=horiz?{x:s.braceY1,y:s.braceX}:{x:s.braceX,y:s.braceY1};
+        const end=horiz?{x:s.braceY2,y:s.braceX}:{x:s.braceX,y:s.braceY2};
+        return {owner:s.id,kind:"summary",points:[pos(start),pos(end),pos({x:s.labelX,y:s.labelY})],...metadata(s)};
+      }),
       ...layout.relationships.map(r=>({owner:r.id,kind:"relationship",points:[r.p0,r.c1,r.c2,r.p3].map(pos),...metadata(r)})),
       ...(layout.callouts??[]).map(item=>({owner:item.topicId,kind:"callout",rect:[...pos(item.body),item.body.width*c.scale,item.body.height*c.scale],points:item.tail.map(pos),...metadata(item)}))
     ];

@@ -476,9 +476,13 @@ pub(super) fn compute_parts(
     let mut tables = HashSet::new();
     for (index, e) in layout_edges.iter().enumerate() {
         if e.from_id == e.to_id {
-            if let Some(cell) = frame(&e.points) {
-                scene.cell(&e.from_id, "matrixHeader", cell);
-                tables.insert(e.from_id.clone());
+            if e.kind == "matrix" {
+                if let Some(cell) = frame(&e.points) {
+                    scene.cell(&e.from_id, "matrixHeader", cell);
+                    tables.insert(e.from_id.clone());
+                }
+            } else if e.kind == "ortho" {
+                scene.line(&e.from_id, "bus", e.points.clone());
             }
             continue;
         }
@@ -706,6 +710,34 @@ mod tests {
                     .iter()
                     .any(|d| d.owner == sheet.root.id && d.kind == "matrixHeader"));
             }
+        }
+    }
+
+    #[test]
+    fn matrix_connector_self_loop_emits_bus_line_not_zero_area_matrix_header() {
+        for skel in [Skeleton::Matrix, Skeleton::MatrixColumn] {
+            let mut sheet = crate::Sheet::blank_mind_map("Matrix", "Root");
+            sheet.skeleton = skel;
+            let layout = crate::compute_sheet_layout(&sheet, false);
+            let scene = compute(&layout, false);
+            assert!(
+                scene
+                    .decorations
+                    .iter()
+                    .filter(|d| d.kind == "matrixHeader")
+                    .all(|d| d.rect.is_none_or(|r| r.width > 0.0 && r.height > 0.0)),
+                "degenerate matrixHeader rect in {skel:?}"
+            );
+            assert!(
+                scene
+                    .decorations
+                    .iter()
+                    .any(|d| d.owner == sheet.root.id && d.kind == "bus" && d.points.len() >= 2),
+                "missing bus decoration for {skel:?}"
+            );
+            let svg = crate::export_sheet_svg(&sheet, &crate::SvgExportOptions::default());
+            assert!(!svg.contains("width=\"0\""));
+            assert!(!svg.contains("height=\"0\""));
         }
     }
 }

@@ -187,7 +187,7 @@ pub(super) fn place_callouts(
         }
     }
     for summary in summaries {
-        if summary.brace_shape.ends_with(":h") {
+        if summary.is_horizontal() {
             let top = summary.brace_x - if summary.label_y < summary.brace_x { 23.0 } else { 1.0 };
             obstacles.insert(rectangle(
                 summary.brace_y1, top, summary.brace_y2 - summary.brace_y1, SUMMARY_BRACE_WIDTH,
@@ -350,6 +350,7 @@ mod tests {
             label_x: 100.0,
             label_y: -38.0,
             brace_shape: "curly".into(),
+            orientation: Default::default(),
             line_color: "#000000".into(),
         };
         let result = place_callouts(&work, &frames, &[None], &[], &[summary], None, &sizes);

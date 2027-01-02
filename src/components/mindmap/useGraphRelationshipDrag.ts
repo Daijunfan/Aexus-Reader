@@ -5,8 +5,12 @@ import { annotationVisible } from "./GraphAnnotationHit";
 import { relationshipDragHandleAt, type GraphRelationshipDragPreview } from "./GraphAnnotationNavigation";
 import { topicIndex } from "./MapLayoutResources";
 
+export interface RelationshipControlPoint extends Point {
+  controlSpace?: "relative";
+}
+
 export type GraphRelationshipDragCommit=
-  | {kind:"controls";sheetID:string;id:string;control1:Point;control2:Point}
+  | {kind:"controls";sheetID:string;id:string;control1:RelationshipControlPoint;control2:RelationshipControlPoint}
   | {kind:"retarget";sheetID:string;id:string;source:string;target:string};
 
 export interface GraphRelationshipDragOptions {
@@ -155,10 +159,15 @@ export function useGraphRelationshipDrag(options:GraphRelationshipDragOptions) {
       const shown=owner.presentedLayout?owner.presentedLayout():owner.layout;
       const curve=shown?.sheetId===owner.sheet.id?shown.relationships.find(item=>item.id===value.id):undefined;
       if(!curve||!annotationVisible(curve))return true;
+      const sourceNode=shown?.nodes.find(node=>node.id===curve.sourceId);
+      const targetNode=shown?.nodes.find(node=>node.id===curve.targetId);
+      if(!sourceNode||!targetNode)return true;
+      const sourceCenter={x:sourceNode.x+sourceNode.width/2,y:sourceNode.y+sourceNode.height/2};
+      const targetCenter={x:targetNode.x+targetNode.width/2,y:targetNode.y+targetNode.height/2};
       const rawC1=value.handle==="control1"?value.point:curve.c1;
       const rawC2=value.handle==="control2"?value.point:curve.c2;
-      const control1={x:rawC1.x-curve.p0.x,y:rawC1.y-curve.p0.y};
-      const control2={x:rawC2.x-curve.p3.x,y:rawC2.y-curve.p3.y};
+      const control1:RelationshipControlPoint={x:rawC1.x-sourceCenter.x,y:rawC1.y-sourceCenter.y,controlSpace:"relative"};
+      const control2:RelationshipControlPoint={x:rawC2.x-targetCenter.x,y:rawC2.y-targetCenter.y,controlSpace:"relative"};
       if(!finitePoint(control1)||!finitePoint(control2))return true;
       change={kind:"controls",sheetID:owner.sheet.id,id:value.id,control1,control2};
     }

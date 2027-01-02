@@ -56,15 +56,15 @@ fn reconcile<'a>(
         new.sticker.clone_from(&previous.sticker);
         new.callout_offset = previous.callout_offset;
         new.callout_style.clone_from(&previous.callout_style);
-        let parsed_markers = std::mem::take(&mut new.markers);
-        new.markers.clone_from(&previous.markers);
-        for marker in parsed_markers {
-            if !new.markers.contains(&marker) {
-                new.markers.push(marker);
-            }
-        }
         new.link.clone_from(&previous.link);
         if format == LiveCodeFormat::Mermaid {
+            let parsed_markers = std::mem::take(&mut new.markers);
+            new.markers.clone_from(&previous.markers);
+            for marker in parsed_markers {
+                if !new.markers.contains(&marker) {
+                    new.markers.push(marker);
+                }
+            }
             // Mermaid edits the shape and title. Everything outside its grammar is canvas state.
             // Some inspector shapes share Mermaid's rounded fallback. Keep the richer
             // original shape when its textual projection did not change.
@@ -74,16 +74,12 @@ fn reconcile<'a>(
             new.notes.clone_from(&previous.notes);
             new.task.clone_from(&previous.task);
             new.callout.clone_from(&previous.callout);
-        } else if let Some(prior) = &previous.task {
-            if let Some(task) = &mut new.task {
-                // A bare checkbox updates completion while retaining task fields it cannot represent.
-                if task.start.is_none() && task.due.is_none() && task.assignee.is_empty() {
-                    task.start.clone_from(&prior.start);
-                    task.due.clone_from(&prior.due);
-                    task.assignee.clone_from(&prior.assignee);
-                }
-            } else {
-                new.task = Some(prior.clone());
+        } else if let (Some(prior), Some(task)) = (&previous.task, &mut new.task) {
+            // A bare checkbox updates completion while retaining task fields it cannot represent.
+            if task.start.is_none() && task.due.is_none() && task.assignee.is_empty() {
+                task.start.clone_from(&prior.start);
+                task.due.clone_from(&prior.due);
+                task.assignee.clone_from(&prior.assignee);
             }
         }
     }

@@ -7,9 +7,13 @@ use super::callouts;
 use super::measure::{relationship_label_size, text_width};
 use super::paint::rgb;
 use super::relationship_routing;
+use super::solver::{is_horizontal_skeleton, summary_group_is_left};
 use super::topology::Node;
-use super::{LayoutBoundary, LayoutCallout, LayoutRelationship, LayoutSummary, SheetLayout};
-use crate::model::{Point2D, Sheet, Skeleton};
+use super::{
+    LayoutBoundary, LayoutCallout, LayoutRelationship, LayoutSummary, SheetLayout,
+    SummaryOrientation,
+};
+use crate::model::{Point2D, RelationshipControlSpace, Sheet, Skeleton};
 use crate::themes::{self, ResolvedCanvas};
 use std::collections::HashMap;
 
@@ -38,37 +42,35 @@ fn anchor_on_face(frame: Rect, toward: Point2D) -> Point2D {
     }
 }
 
-fn manual_relationship_curve(
+fn manual_relative_relationship_curve(
     a: Rect,
     b: Rect,
     rel_c1: Option<Point2D>,
     rel_c2: Option<Point2D>,
 ) -> [Point2D; 4] {
+    let center_a = Point2D::new(a.mid_x(), a.mid_y());
+    let center_b = Point2D::new(b.mid_x(), b.mid_y());
     let p0 = match rel_c1 {
         Some(delta) if delta.x.abs() + delta.y.abs() > 1.0 => {
-            anchor_on_face(a, Point2D::new(a.mid_x() + delta.x, a.mid_y() + delta.y))
+            anchor_on_face(a, Point2D::new(center_a.x + delta.x, center_a.y + delta.y))
         }
-        _ => anchor_on_face(a, Point2D::new(b.mid_x(), b.mid_y())),
+        _ => anchor_on_face(a, center_b),
     };
     let p3 = match rel_c2 {
         Some(delta) if delta.x.abs() + delta.y.abs() > 1.0 => {
-            anchor_on_face(b, Point2D::new(b.mid_x() + delta.x, b.mid_y() + delta.y))
+            anchor_on_face(b, Point2D::new(center_b.x + delta.x, center_b.y + delta.y))
         }
-        _ => anchor_on_face(b, Point2D::new(a.mid_x(), a.mid_y())),
+        _ => anchor_on_face(b, center_a),
     };
     let dx = p3.x - p0.x;
     let dy = p3.y - p0.y;
     let c1 = rel_c1
-        .map(|d| Point2D::new(p0.x + d.x, p0.y + d.y))
+        .map(|d| Point2D::new(center_a.x + d.x, center_a.y + d.y))
         .unwrap_or_else(|| Point2D::new(p0.x + dx * 0.33, p0.y + dy * 0.33));
     let c2 = rel_c2
-        .map(|d| Point2D::new(p3.x + d.x, p3.y + d.y))
+        .map(|d| Point2D::new(center_b.x + d.x, center_b.y + d.y))
         .unwrap_or_else(|| Point2D::new(p3.x - dx * 0.33, p3.y - dy * 0.33));
     [p0, c1, c2, p3]
-}
-
-fn summary_is_horizontal(s: &LayoutSummary) -> bool {
-    s.brace_shape.ends_with(":h")
 }
 
 fn relationship_obstacles<'a>(
@@ -116,7 +118,7 @@ fn relationship_obstacles<'a>(
     let mut braces = Vec::with_capacity(summaries.len());
     let mut labels = Vec::with_capacity(summaries.len());
     for s in summaries {
-        if summary_is_horizontal(s) {
+        if s.is_horizontal() {
             let top = s.brace_x - if s.label_y < s.brace_x { 23. } else { 1. };
             braces.push(Rect {
                 left: s.brace_y1,
@@ -208,10 +210,16 @@ pub(super) fn add_annotations(
         };
         bounds = bounds.union(r);
         if !b.title.trim().is_empty() {
+            let lines: Vec<&str> = b.title.trim().split('\n').map(|l| l.trim_end_matches('\r')).collect();
+            let max_w = lines
+                .iter()
+                .map(|line| text_width(line, 12.0))
+                .fold(0.0_f64, f64::max);
+            let tag_h = (lines.len() as f64 * 14.0 + 5.0).max(19.0);
             let tag = Rect {
                 left: r.left + 12.0,
-                right: r.left + 26.0 + text_width(&b.title, 12.0),
-                top: r.top - 25.0,
+                right: r.left + 26.0 + max_w,
+                top: r.top - tag_h - 6.0,
                 bottom: r.top - 6.0,
             };
             bounds = bounds.union(tag);
@@ -242,22 +250,18 @@ pub(super) fn add_annotations(
     }
     let mut summaries = Vec::new();
     for s in &sheet.summaries {
-        let Some(r) = group(&s.topics) else { continue };
-        let parent_mode = s
+        let member_indices: Vec<usize> = s
             .topics
             .iter()
-            .find_map(|id| by_id.get(id.as_str()).and_then(|&idx| work[idx].parent))
+            .filter_map(|id| by_id.get(id.as_str()).copied())
+            .collect();
+        let Some(r) = group(&s.topics) else { continue };
+        let parent_mode = member_indices
+            .first()
+            .and_then(|&idx| work[idx].parent)
             .map(|p| work[p].mode)
             .unwrap_or(sheet.skeleton);
-        let horizontal = matches!(
-            parent_mode,
-            Skeleton::Organization
-                | Skeleton::OrganizationUp
-                | Skeleton::TimelineHorizontal
-                | Skeleton::TimelineHorizontalDown
-                | Skeleton::TimelineHorizontalUp
-                | Skeleton::Matrix
-        );
+        let horizontal = is_horizontal_skeleton(parent_mode);
         let w = text_width(&s.title, 13.0) + 18.0;
         let base_shape = s.brace_shape.clone().unwrap_or_else(|| "curly".into());
         if horizontal {
@@ -282,13 +286,20 @@ pub(super) fn add_annotations(
                 label_x: r.mid_x(),
                 label_y,
                 brace_shape: format!("{base_shape}:h"),
+                orientation: SummaryOrientation::Horizontal,
                 line_color: s
                     .line_color
                     .clone()
                     .unwrap_or_else(|| summary_color.clone()),
             });
         } else {
-            let left = r.mid_x() < work[0].center.x;
+            let left = summary_group_is_left(
+                work,
+                &member_indices,
+                r.mid_x(),
+                work[0].center.x,
+                sheet.options.free_position,
+            );
             let sign = if left { -1.0 } else { 1.0 };
             let x = if left { r.left - 16.0 } else { r.right + 16.0 };
             let label = x + sign * (22.0 + w / 2.0);
@@ -302,6 +313,7 @@ pub(super) fn add_annotations(
                 label_x: label,
                 label_y: r.mid_y(),
                 brace_shape: base_shape,
+                orientation: SummaryOrientation::Vertical,
                 line_color: s
                     .line_color
                     .clone()
@@ -327,21 +339,30 @@ pub(super) fn add_annotations(
             bounds = bounds.union(callout.bounds.into());
         }
     }
-    let obstacles = has_links.then(|| {
+    let mut obstacles = has_links.then(|| {
         relationship_obstacles(scene, &frames, &by_id, &boundaries, &summaries, &pills, &layout.callouts)
     });
     let mut relationships = Vec::new();
     for (r, a, b) in visible_links {
-        let Some(obstacles) = &obstacles else {
+        let Some(obstacles) = obstacles.as_mut() else {
             continue;
         };
         let label = relationship_label_size(&r.title);
-        let rel_c1 = finite(r.control1);
-        let rel_c2 = finite(r.control2);
-        let curve = if rel_c1.is_some() || rel_c2.is_some() {
-            manual_relationship_curve(frames[a], frames[b], rel_c1, rel_c2)
+        let ctrl_c1 = finite(r.control1);
+        let ctrl_c2 = finite(r.control2);
+        let curve = if (ctrl_c1.is_some() || ctrl_c2.is_some())
+            && r.control_space == Some(RelationshipControlSpace::Relative)
+        {
+            manual_relative_relationship_curve(frames[a], frames[b], ctrl_c1, ctrl_c2)
         } else {
-            relationship_routing::route(a, b, label, obstacles)
+            let mut routed = relationship_routing::route(a, b, label, obstacles);
+            if let Some(c) = ctrl_c1 {
+                routed[1] = c;
+            }
+            if let Some(c) = ctrl_c2 {
+                routed[2] = c;
+            }
+            routed
         };
         for p in curve {
             bounds = bounds.union(Rect::centered(1.0, 1.0).offset(p));
