@@ -1,0 +1,291 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChevronDown, Plus, Shield, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import {
+  AI_SIDEBAR_DEFAULT_WIDTH,
+  AI_SIDEBAR_MAX_WIDTH,
+  AI_SIDEBAR_MIN_WIDTH,
+  clampSidebarWidth,
+  useAiAgentStore,
+} from "../../store/useAiAgentStore";
+import { useAexusStore } from "../../store/useAexusStore";
+import { useText } from "../../store/i18n";
+import { DEFAULT_AI_PERMISSION_POLICY } from "../../types/aiAgent";
+import { formatPolicyBadge } from "./aiPageRange";
+import { AiComposer } from "./AiComposer";
+import { AiCustomEngineDialog } from "./AiCustomEngineDialog";
+import { AiMessageFeed } from "./AiMessageFeed";
+import { AiPermissionPopover } from "./AiPermissionPopover";
+import { AiSessionPopover } from "./AiSessionPopover";
+import "./AiAgentSidebar.css";
+
+const EMPTY_MESSAGES: never[] = [];
+
+export function AiAgentSidebar() {
+  const t = useText();
+  const open = useAiAgentStore(s => s.open);
+  const width = useAiAgentStore(s => s.width);
+  const initialized = useAiAgentStore(s => s.initialized);
+  const engines = useAiAgentStore(s => s.engines);
+  const sessions = useAiAgentStore(s => s.sessions);
+  const activeSessionId = useAiAgentStore(s => s.activeSessionId);
+  const messagesBySession = useAiAgentStore(s => s.messagesBySession);
+  const runningSessionIds = useAiAgentStore(s => s.runningSessionIds);
+  const popover = useAiAgentStore(s => s.popover);
+  const error = useAiAgentStore(s => s.error);
+
+  const initialize = useAiAgentStore(s => s.initialize);
+  const setOpen = useAiAgentStore(s => s.setOpen);
+  const setWidth = useAiAgentStore(s => s.setWidth);
+  const resetWidth = useAiAgentStore(s => s.resetWidth);
+  const setPopover = useAiAgentStore(s => s.setPopover);
+  const createSession = useAiAgentStore(s => s.createSession);
+  const updateActivePolicy = useAiAgentStore(s => s.updateActivePolicy);
+  const updateActiveEngine = useAiAgentStore(s => s.updateActiveEngine);
+  const sendMessage = useAiAgentStore(s => s.sendMessage);
+  const cancelRun = useAiAgentStore(s => s.cancelRun);
+  const clearError = useAiAgentStore(s => s.clearError);
+
+  const platform = useAexusStore(s => s.platform);
+  const immersive = useAexusStore(s => s.settings["reader.immersive"] === "true");
+
+  const [narrowViewport, setNarrowViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 900 : false,
+  );
+  const [dragging, setDragging] = useState(false);
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const sessionTriggerRef = useRef<HTMLButtonElement>(null);
+  const permTriggerRef = useRef<HTMLButtonElement>(null);
+  const dragOrigin = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null);
+  const modelDebounce = useRef<number | undefined>(undefined);
+  const [modelDraft, setModelDraft] = useState<string | null>(null);
+
+  const activeSession = sessions.find(s => s.id === activeSessionId) ?? sessions[0] ?? null;
+  const effectivePolicy = activeSession?.permission ?? DEFAULT_AI_PERMISSION_POLICY;
+  const activeEngineId = activeSession?.engineId ?? engines.find(e => e.status === "ready")?.id ?? engines[0]?.id ?? "claude";
+  const activeEngine = engines.find(e => e.id === activeEngineId);
+  const messages = activeSession ? (messagesBySession[activeSession.id] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES;
+  const isRunning = Boolean(activeSession && runningSessionIds[activeSession.id]);
+
+  useEffect(() => {
+    setModelDraft(activeSession?.model ?? null);
+  }, [activeSession?.id, activeSession?.model]);
+
+  useEffect(() => {
+    if (open && !initialized) {
+      void initialize();
+    }
+  }, [open, initialized, initialize]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (useAiAgentStore.getState().open && !document.querySelector("dialog[open]")) {
+        textareaRef.current?.focus({ preventScroll: true });
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open]);
+
+  useEffect(() => {
+    const onResize = () => {
+      const narrow = window.innerWidth < 900;
+      setNarrowViewport(narrow);
+      if (!narrow) {
+        const current = useAiAgentStore.getState().width;
+        const clamped = clampSidebarWidth(current);
+        if (clamped !== current) setWidth(clamped, false);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [setWidth]);
+
+  useEffect(() => () => window.clearTimeout(modelDebounce.current), []);
+
+  if (!open) return null;
+
+  const floating = narrowViewport || immersive;
+  const clampedWidth = floating ? Math.min(width, Math.max(300, window.innerWidth - 24)) : clampSidebarWidth(width);
+  const badge = formatPolicyBadge(effectivePolicy, t);
+  const shortcutHint = platform === "macos" ? "⌘J" : "Ctrl+J";
+
+  const handleSashPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragOrigin.current = { startX: event.clientX, startWidth: clampedWidth, pointerId: event.pointerId };
+    setDragging(true);
+  };
+
+  const handleSashPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const origin = dragOrigin.current;
+    if (!origin || origin.pointerId !== event.pointerId) return;
+    const delta = origin.startX - event.clientX;
+    setWidth(origin.startWidth + delta, false);
+  };
+
+  const finishSashDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const origin = dragOrigin.current;
+    if (!origin || origin.pointerId !== event.pointerId) return;
+    dragOrigin.current = null;
+    setDragging(false);
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Capture may already have been released.
+    }
+    const delta = origin.startX - event.clientX;
+    setWidth(origin.startWidth + delta, true);
+  };
+
+  const handleModelChange = (nextModel: string | null) => {
+    setModelDraft(nextModel);
+    window.clearTimeout(modelDebounce.current);
+    modelDebounce.current = window.setTimeout(() => {
+      void updateActiveEngine(activeEngineId, nextModel);
+    }, 280);
+  };
+
+  const shieldIcon = badge.tone === "full"
+    ? <ShieldCheck size={12} aria-hidden="true" />
+    : badge.tone === "readonly"
+      ? <Shield size={12} aria-hidden="true" />
+      : <ShieldAlert size={12} aria-hidden="true" />;
+
+  return (
+    <aside
+      className={`ai-sidebar${floating ? " is-floating" : ""}${dragging ? " is-resizing" : ""}`}
+      style={{ width: clampedWidth }}
+      data-floating={floating ? "true" : "false"}
+      data-policy-preset={effectivePolicy.preset}
+      aria-label={t("AI 助手侧栏", "AI Assistant sidebar")}
+    >
+      <div
+        className="ai-sash"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t("调整 AI 侧栏宽度（双击恢复默认）", "Resize AI sidebar (double-click to reset)")}
+        aria-valuemin={AI_SIDEBAR_MIN_WIDTH}
+        aria-valuemax={AI_SIDEBAR_MAX_WIDTH}
+        aria-valuenow={clampedWidth}
+        title={t(`拖拽调整宽度，双击恢复 ${AI_SIDEBAR_DEFAULT_WIDTH}px`, `Drag to resize, double-click to reset to ${AI_SIDEBAR_DEFAULT_WIDTH}px`)}
+        onPointerDown={handleSashPointerDown}
+        onPointerMove={handleSashPointerMove}
+        onPointerUp={finishSashDrag}
+        onPointerCancel={finishSashDrag}
+        onDoubleClick={resetWidth}
+      />
+
+      <header className="ai-header">
+        <button
+          ref={sessionTriggerRef}
+          type="button"
+          className="ai-session-pill"
+          data-ai-popover-trigger="session"
+          data-control-id="ai.session_switcher"
+          aria-haspopup="dialog"
+          aria-expanded={popover === "session"}
+          title={activeSession?.title || t("新对话", "New chat")}
+          onClick={() => setPopover(popover === "session" ? null : "session")}
+        >
+          <span className="ai-session-pill-label">{activeSession?.title || t("新对话", "New chat")}</span>
+          <ChevronDown size={12} aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          className="ai-icon-btn"
+          data-control-id="ai.new_session"
+          aria-label={t("新建对话", "New conversation")}
+          title={t("新建对话", "New conversation")}
+          onClick={() => void createSession()}
+        >
+          <Plus size={14} />
+        </button>
+
+        <button
+          ref={permTriggerRef}
+          type="button"
+          className={`ai-shield-pill is-${badge.tone}`}
+          data-ai-popover-trigger="permission"
+          data-control-id="ai.permission_shield"
+          data-policy-tone={badge.tone}
+          aria-haspopup="dialog"
+          aria-expanded={popover === "permission"}
+          title={t("设置 AI 权限与页码范围", "Configure AI permissions and page scope")}
+          onClick={() => setPopover(popover === "permission" ? null : "permission")}
+        >
+          {shieldIcon}
+          <span>{badge.label}</span>
+        </button>
+
+        <button
+          type="button"
+          className="ai-icon-btn"
+          data-control-id="ai.close_sidebar"
+          aria-label={t(`关闭 AI 助手 (${shortcutHint})`, `Close AI Assistant (${shortcutHint})`)}
+          title={t(`关闭 AI 助手 (${shortcutHint})`, `Close AI Assistant (${shortcutHint})`)}
+          onClick={() => setOpen(false, { restoreFocus: true })}
+        >
+          <X size={14} />
+        </button>
+      </header>
+
+      {error && (
+        <div className="ai-error-banner" role="alert">
+          <span>{error}</span>
+          <button type="button" className="ai-icon-btn" aria-label={t("关闭错误提示", "Dismiss error")} onClick={clearError}>
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
+      <AiMessageFeed
+        messages={messages}
+        engines={engines}
+        activeEngine={activeEngine}
+        policy={effectivePolicy}
+        isRunning={isRunning}
+        onRunPrompt={(prompt, quickActionId) => void sendMessage(prompt, { quickAction: quickActionId })}
+        onOpenCustomEngine={() => setPopover("customEngine")}
+      />
+
+      <AiComposer
+        textareaRef={textareaRef}
+        engines={engines}
+        engineId={activeEngineId}
+        model={modelDraft}
+        policy={effectivePolicy}
+        isRunning={isRunning}
+        onSend={(prompt, quickActionId) => void sendMessage(prompt, { quickAction: quickActionId })}
+        onStop={() => void cancelRun(activeSession?.id)}
+        onSelectEngine={nextEngineId => void updateActiveEngine(nextEngineId, modelDraft)}
+        onChangeModel={handleModelChange}
+        onOpenCustomEngine={() => setPopover("customEngine")}
+      />
+
+      {popover === "session" && (
+        <AiSessionPopover
+          onClose={() => setPopover(null)}
+          restoreFocusTo={sessionTriggerRef.current}
+        />
+      )}
+
+      {popover === "permission" && (
+        <AiPermissionPopover
+          policy={effectivePolicy}
+          onChange={next => void updateActivePolicy(next)}
+          onClose={() => setPopover(null)}
+          restoreFocusTo={permTriggerRef.current}
+        />
+      )}
+
+      {popover === "customEngine" && (
+        <AiCustomEngineDialog onDismiss={() => setPopover(null)} />
+      )}
+    </aside>
+  );
+}

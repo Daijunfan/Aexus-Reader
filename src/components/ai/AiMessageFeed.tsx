@@ -1,0 +1,378 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  Terminal,
+  Wrench,
+} from "lucide-react";
+import { useAiAgentStore, navigateAiDeepLink } from "../../store/useAiAgentStore";
+import { useText } from "../../store/i18n";
+import { RichMarkdown } from "../review/ReviewContent";
+import { resolveQuickActions } from "./aiQuickActions";
+import type { AiEngineInfo, AiMessage, AiPermissionPolicy, AiToolCall } from "../../types/aiAgent";
+import "./AiMessageFeed.css";
+
+interface AiMessageFeedProps {
+  messages: AiMessage[];
+  engines: AiEngineInfo[];
+  activeEngine?: AiEngineInfo;
+  policy: AiPermissionPolicy;
+  isRunning: boolean;
+  onRunPrompt: (prompt: string, quickActionId?: string) => void;
+  onOpenCustomEngine: () => void;
+}
+
+function classifyToolDomain(tool: AiToolCall, t: (zh: string, en: string) => string): { icon: string; badge: string } {
+  if (tool.status === "denied") {
+    return { icon: "🚫", badge: t("权限拦截", "Blocked") };
+  }
+  const haystack = `${tool.name} ${tool.command ?? ""} ${tool.summary}`.toLowerCase();
+  if (/toc|outline/.test(haystack)) return { icon: "📑", badge: t("目录", "TOC") };
+  if (/excerpt|annotation|note|highlight/.test(haystack)) return { icon: "✂️", badge: t("摘录", "Excerpt") };
+  if (/mindmap|import-tree|node|frame|link/.test(haystack)) return { icon: "🧠", badge: t("脑图", "Mind map") };
+  if (/study|review|flashcard|deck/.test(haystack)) return { icon: "📚", badge: t("学习集", "Study") };
+  if (/page-text|render-page|ocr|search|doc\b|read/.test(haystack)) return { icon: "📖", badge: t("读取", "Read") };
+  return { icon: "⚙️", badge: t("工具", "Tool") };
+}
+
+function AiToolCallCard({ tool }: { tool: AiToolCall }) {
+  const t = useText();
+  const [expanded, setExpanded] = useState(tool.status === "denied" || tool.status === "error");
+  const { icon, badge } = classifyToolDomain(tool, t);
+
+  const statusLabel = tool.status === "running"
+    ? t("执行中…", "Running…")
+    : tool.status === "denied"
+      ? t("已由权限策略拦截", "Blocked by policy")
+      : tool.status === "error"
+        ? t("执行失败", "Failed")
+        : t("已完成", "Done");
+
+  return (
+    <div
+      className={`ai-tool-card is-${tool.status}`}
+      data-ai-tool-status={tool.status}
+      data-ai-tool-name={tool.name}
+    >
+      <button
+        type="button"
+        className="ai-tool-head"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(v => !v)}
+      >
+        <span className="ai-tool-badge">
+          <span aria-hidden="true">{icon}</span>
+          <span>{badge}</span>
+        </span>
+        <span className="ai-tool-summary">{tool.summary || tool.name}</span>
+        <span className={`ai-tool-status is-${tool.status}`}>
+          {tool.status === "denied" && <ShieldAlert size={11} aria-hidden="true" />}
+          {statusLabel}
+        </span>
+        {expanded ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+      </button>
+      {expanded && (tool.command || tool.output) && (
+        <div className="ai-tool-body">
+          {tool.command && (
+            <div className="ai-tool-cmd">
+              <code>$ {tool.command}</code>
+            </div>
+          )}
+          {tool.output && (
+            <pre className="ai-tool-output">
+              <code>{tool.output}</code>
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AiReasoningBlock({ reasoning, streaming }: { reasoning: string; streaming: boolean }) {
+  const t = useText();
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className="ai-reasoning">
+      <button
+        type="button"
+        className="ai-reasoning-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen(v => !v)}
+      >
+        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        <span>{streaming ? t("思考中…", "Thinking…") : t("思考过程", "Reasoning")}</span>
+      </button>
+      {open && <div className="ai-reasoning-body">{reasoning}</div>}
+    </div>
+  );
+}
+
+function AiEngineDiagnosticCard({
+  engines,
+  onOpenCustomEngine,
+}: {
+  engines: AiEngineInfo[];
+  onOpenCustomEngine: () => void;
+}) {
+  const t = useText();
+  const enginesLoading = useAiAgentStore(s => s.enginesLoading);
+  const testingEngineId = useAiAgentStore(s => s.testingEngineId);
+  const refreshEngines = useAiAgentStore(s => s.refreshEngines);
+  const testEngine = useAiAgentStore(s => s.testEngine);
+
+  return (
+    <section className="ai-diag-card" aria-label={t("AI 引擎诊断", "AI engine diagnostics")}>
+      <div className="ai-diag-head">
+        <AlertTriangle size={15} className="ai-diag-warn" aria-hidden="true" />
+        <div>
+          <strong>{t("未检测到可用的本机 AI CLI 引擎", "No healthy local AI CLI engine detected")}</strong>
+          <p>{t("请安装任一受支持的 CLI 工具，或配置自定义可执行命令。", "Install a supported CLI tool or configure a custom executable.")}</p>
+        </div>
+      </div>
+
+      <div className="ai-diag-list">
+        {engines.map(eng => (
+          <div key={eng.id} className="ai-diag-row" data-engine-status={eng.status}>
+            <span className={`ai-status-dot is-${eng.status}`} aria-hidden="true" />
+            <div className="ai-diag-info">
+              <div className="ai-diag-name">
+                <span>{eng.name}</span>
+                {eng.version && <small>v{eng.version}</small>}
+              </div>
+              {eng.healthError && <div className="ai-diag-error">{eng.healthError}</div>}
+              {!eng.healthError && eng.status === "missing" && (
+                <div className="ai-diag-muted">{t("未在 PATH 中找到", "Not found in PATH")}</div>
+              )}
+            </div>
+            <button
+              type="button"
+              className="ai-diag-test-btn"
+              disabled={testingEngineId === eng.id}
+              onClick={() => void testEngine(eng.id)}
+            >
+              {testingEngineId === eng.id ? t("检测中…", "Testing…") : t("检测", "Test")}
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <div className="ai-diag-actions">
+        <button
+          type="button"
+          className="pill-btn subtle"
+          disabled={enginesLoading}
+          onClick={() => void refreshEngines(true)}
+        >
+          <RefreshCw size={12} className={enginesLoading ? "ax-spin" : undefined} />
+          <span>{t("重新检测", "Re-scan CLIs")}</span>
+        </button>
+        <button
+          type="button"
+          className="pill-btn primary"
+          onClick={onOpenCustomEngine}
+        >
+          <Terminal size={12} />
+          <span>{t("自定义 CLI", "Custom CLI")}</span>
+        </button>
+      </div>
+    </section>
+  );
+}
+
+export function AiMessageFeed({
+  messages,
+  engines,
+  activeEngine,
+  policy,
+  isRunning,
+  onRunPrompt,
+  onOpenCustomEngine,
+}: AiMessageFeedProps) {
+  const t = useText();
+  const liveContext = useAiAgentStore(s => s.liveContext);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const hasHealthyEngine = engines.some(e => e.status === "ready");
+  const starterActions = resolveQuickActions(liveContext, policy).slice(0, 4);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !stickToBottom.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages, isRunning]);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottom.current = distanceFromBottom < 48;
+  };
+
+  const copyMessage = (msg: AiMessage) => {
+    if (!msg.content) return;
+    void navigator.clipboard?.writeText(msg.content).then(() => {
+      setCopiedId(msg.id);
+      window.setTimeout(() => setCopiedId(cur => (cur === msg.id ? null : cur)), 1600);
+    }).catch(() => {});
+  };
+
+  if (messages.length === 0) {
+    return (
+      <div ref={scrollRef} className="ai-feed ai-feed-empty" onScroll={handleScroll}>
+        <div className="ai-hero">
+          <div className="ai-hero-badge">
+            <Sparkles size={15} aria-hidden="true" />
+            <span>{t("上下文感知 AI 助手", "Context-Aware AI Agent")}</span>
+          </div>
+          {activeEngine && (
+            <div className="ai-hero-engine" data-engine-status={activeEngine.status}>
+              <span className={`ai-status-dot is-${activeEngine.status}`} aria-hidden="true" />
+              <span>{activeEngine.name}</span>
+              {activeEngine.version && <small>v{activeEngine.version}</small>}
+              {activeEngine.status === "broken" && (
+                <small className="ai-hero-engine-warn">{t("状态异常", "Broken")}</small>
+              )}
+            </div>
+          )}
+          <p className="ai-hero-desc">
+            {t(
+              "可直接读取当前文档与学习集，执行摘录、生成目录、导入思维导图与创建复习卡。",
+              "Reads your active document and study set to create excerpts, build TOCs, import mind maps, and generate flashcards.",
+            )}
+          </p>
+        </div>
+
+        {!hasHealthyEngine && engines.length > 0 && (
+          <AiEngineDiagnosticCard engines={engines} onOpenCustomEngine={onOpenCustomEngine} />
+        )}
+
+        {starterActions.length > 0 && (
+          <div className="ai-starters" role="list" aria-label={t("推荐快捷任务", "Suggested tasks")}>
+            {starterActions.map(action => (
+              <button
+                key={action.id}
+                type="button"
+                role="listitem"
+                className="ai-starter-card"
+                disabled={!action.enabled || isRunning}
+                title={action.enabled ? t(action.promptZh, action.promptEn) : t(action.disabledReasonZh ?? "", action.disabledReasonEn ?? "")}
+                onClick={() => onRunPrompt(t(action.promptZh, action.promptEn), action.id)}
+              >
+                <span className="ai-starter-title">{t(action.labelZh, action.labelEn)}</span>
+                <span className="ai-starter-sub">
+                  {action.enabled
+                    ? t(action.promptZh, action.promptEn)
+                    : t(action.disabledReasonZh ?? "", action.disabledReasonEn ?? "")}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div ref={scrollRef} className="ai-feed" onScroll={handleScroll} aria-live="polite">
+      {!hasHealthyEngine && engines.length > 0 && (
+        <AiEngineDiagnosticCard engines={engines} onOpenCustomEngine={onOpenCustomEngine} />
+      )}
+      {messages.map(msg => {
+        if (msg.role === "user") {
+          return (
+            <article key={msg.id} className="ai-msg ai-msg-user" data-ai-role="user">
+              <div className="ai-msg-user-bubble">{msg.content}</div>
+              {msg.contextSnapshot?.documentTitle && (
+                <div className="ai-msg-ctx-meta">
+                  <span>{msg.contextSnapshot.documentTitle}</span>
+                  {msg.contextSnapshot.pageIndex != null && (
+                    <span> · P.{msg.contextSnapshot.pageIndex + 1}</span>
+                  )}
+                </div>
+              )}
+            </article>
+          );
+        }
+
+        return (
+          <article key={msg.id} className="ai-msg ai-msg-assistant" data-ai-role="assistant" data-ai-status={msg.status}>
+            {msg.reasoning && (
+              <AiReasoningBlock reasoning={msg.reasoning} streaming={msg.status === "streaming"} />
+            )}
+
+            {msg.toolCalls.length > 0 && (
+              <div className="ai-tool-list" aria-label={t("工具调用记录", "Tool calls")}>
+                {msg.toolCalls.map(tool => (
+                  <AiToolCallCard key={tool.id} tool={tool} />
+                ))}
+              </div>
+            )}
+
+            {msg.content ? (
+              <div className="ai-msg-prose">
+                <RichMarkdown text={msg.content} />
+              </div>
+            ) : msg.status === "streaming" ? (
+              <div className="ai-msg-thinking">
+                <Wrench size={12} className="ax-spin" aria-hidden="true" />
+                <span>{t("正在思考并处理请求…", "Working on your request…")}</span>
+              </div>
+            ) : null}
+
+            {msg.status === "error" && (
+              <div className="ai-msg-error" role="alert">
+                <AlertTriangle size={13} aria-hidden="true" />
+                <span>{msg.error || t("运行失败，请检查 CLI 引擎配置。", "Execution failed. Check CLI engine health.")}</span>
+              </div>
+            )}
+
+            {msg.status === "cancelled" && (
+              <div className="ai-msg-cancelled">{t("已停止生成", "Generation stopped")}</div>
+            )}
+
+            {msg.deepLinks.length > 0 && (
+              <div className="ai-deeplinks" role="group" aria-label={t("快速定位", "Quick links")}>
+                {msg.deepLinks.map((link, idx) => (
+                  <button
+                    key={`${link.kind}-${idx}-${link.label}`}
+                    type="button"
+                    className="ai-deeplink-chip"
+                    onClick={() => void navigateAiDeepLink(link)}
+                  >
+                    <span>{link.label}</span>
+                    <ArrowUpRight size={12} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {msg.content && msg.status !== "streaming" && (
+              <div className="ai-msg-actions">
+                <button
+                  type="button"
+                  className="ai-msg-action-btn"
+                  title={t("复制回复", "Copy response")}
+                  onClick={() => copyMessage(msg)}
+                >
+                  {copiedId === msg.id ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{copiedId === msg.id ? t("已复制", "Copied") : t("复制", "Copy")}</span>
+                </button>
+              </div>
+            )}
+          </article>
+        );
+      })}
+    </div>
+  );
+}

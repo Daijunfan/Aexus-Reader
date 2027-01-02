@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
@@ -21,6 +21,11 @@ import { AppUpdateModal } from "./components/common/AppUpdatePanel";
 import { AppContextMenuHost } from "./components/common/AppContextMenu";
 import { AppConfirmHost } from "./components/common/AppConfirmHost";
 import { installWindowDragRegion } from "./utils/windowDragRegion";
+import { useAiAgentStore } from "./store/useAiAgentStore";
+import { useAiSyncListener } from "./store/useAiSyncListener";
+import { useAiWorkspaceContext } from "./components/ai/useAiWorkspaceContext";
+
+const AiAgentSidebar = lazy(() => import("./components/ai/AiAgentSidebar").then(m => ({ default: m.AiAgentSidebar })));
 
 const workspaceLoaders = {
   document: () => import("./components/reader/DocumentWorkspace").then(m => m.DocumentWorkspace),
@@ -237,6 +242,15 @@ function ReaderApp() {
   const { document: DocumentWorkspace, study: StudyWorkspace, review: ReviewWorkspace, workbook: StandaloneWorkbook } = workspace.loaded;
   const desktop = useDesktopEvents(workspace.mounted, route, workspace.error);
   const mounted = workspace.mounted && desktop.ready;
+  const aiSidebarOpen = useAiAgentStore(s => s.open);
+  useAiSyncListener(ready && desktop.ready);
+  useAiWorkspaceContext(ready && desktop.ready);
+  useEffect(() => {
+    if (!ready || !desktop.ready) return;
+    if (useAexusStore.getState().settings["ai.sidebar-open"] === "true" && !useAiAgentStore.getState().open) {
+      useAiAgentStore.getState().setOpen(true, { restoreFocus: false });
+    }
+  }, [ready, desktop.ready]);
   useNativeMenuContext(mounted);
   useNativeWindowTheme();
   const problem = error || desktop.error?.message || workspace.error?.message;
@@ -247,23 +261,26 @@ function ReaderApp() {
   }
 
   return <div className="aexus-shell">
-    {!mounted ? <main className="aexus-startup" aria-live="polite" aria-busy={!problem}>
-      <div className="drag-rail" data-tauri-drag-region />
-      <h1>{ready ? (problem ? t("工作区未能打开", "Could not open the workspace") : t("正在打开工作区", "Opening workspace")) :
-        (problem ? t("文库未能打开", "Could not open the library") : t("正在打开文库", "Opening library"))}</h1>
-      {problem ? <>
-        <p>{problem}</p>
-        <button type="button" className="pill-btn primary" onClick={retry}>{t("重试", "Retry")}</button>
-        {ready && <button type="button" className="pill-btn" onClick={() => useAexusStore.getState().setRoute({kind:"library",section:"documents"})}>{t("返回资料库", "Back to library")}</button>}
-      </> : <div className="ax-progress-track" style={{ width: 132 }} role="progressbar" aria-label={t("正在载入", "Loading")}><div className="ax-progress-bar is-indeterminate" /></div>}
-    </main> : <>
-      {route.kind === "library" && <LibraryWorkspace />}
-      {route.kind === "document" && DocumentWorkspace && <DocumentWorkspace documentId={route.documentId} initialPage={route.initialPage} />}
-      {route.kind === "study" && StudyWorkspace && <StudyWorkspace key={route.studySetId} studySetId={route.studySetId}
-        initialDocId={route.initialDocId} initialPage={route.initialPage} openTocImport={route.openTocImport} />}
-      {route.kind === "review" && ReviewWorkspace && <ReviewWorkspace key={route.studySetId || "all"} studySetId={route.studySetId} initialTab={route.initialTab} initialDeckName={route.initialDeckName} />}
-      {route.kind === "workbook" && StandaloneWorkbook && <StandaloneWorkbook key={route.path} path={route.path} />}
-    </>}
+    <div className="aexus-workspace-host">
+      {!mounted ? <main className="aexus-startup" aria-live="polite" aria-busy={!problem}>
+        <div className="drag-rail" data-tauri-drag-region />
+        <h1>{ready ? (problem ? t("工作区未能打开", "Could not open the workspace") : t("正在打开工作区", "Opening workspace")) :
+          (problem ? t("文库未能打开", "Could not open the library") : t("正在打开文库", "Opening library"))}</h1>
+        {problem ? <>
+          <p>{problem}</p>
+          <button type="button" className="pill-btn primary" onClick={retry}>{t("重试", "Retry")}</button>
+          {ready && <button type="button" className="pill-btn" onClick={() => useAexusStore.getState().setRoute({kind:"library",section:"documents"})}>{t("返回资料库", "Back to library")}</button>}
+        </> : <div className="ax-progress-track" style={{ width: 132 }} role="progressbar" aria-label={t("正在载入", "Loading")}><div className="ax-progress-bar is-indeterminate" /></div>}
+      </main> : <>
+        {route.kind === "library" && <LibraryWorkspace />}
+        {route.kind === "document" && DocumentWorkspace && <DocumentWorkspace documentId={route.documentId} initialPage={route.initialPage} />}
+        {route.kind === "study" && StudyWorkspace && <StudyWorkspace key={route.studySetId} studySetId={route.studySetId}
+          initialDocId={route.initialDocId} initialPage={route.initialPage} openTocImport={route.openTocImport} />}
+        {route.kind === "review" && ReviewWorkspace && <ReviewWorkspace key={route.studySetId || "all"} studySetId={route.studySetId} initialTab={route.initialTab} initialDeckName={route.initialDeckName} />}
+        {route.kind === "workbook" && StandaloneWorkbook && <StandaloneWorkbook key={route.path} path={route.path} />}
+      </>}
+    </div>
+    {mounted && aiSidebarOpen && <Suspense fallback={null}><AiAgentSidebar /></Suspense>}
     {ready && desktop.ready && <>
       <LiveWindow />
       <OmniSearchModal />

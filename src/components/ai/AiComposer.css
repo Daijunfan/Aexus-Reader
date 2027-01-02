@@ -1,0 +1,225 @@
+.ai-composer-shell {
+  flex: none;
+  border-top: 1px solid var(--divider);
+  background: var(--sidebar-bg);
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ai-context-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.ai-ctx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--secondary-text);
+  background: var(--subtle-surface);
+  border: 1px solid var(--divider);
+}
+
+.ai-ctx-toggle {
+  cursor: pointer;
+  transition: background-color 110ms, color 110ms, border-color 110ms;
+}
+
+.ai-ctx-toggle.is-active {
+  color: var(--primary-text);
+  background: var(--selection-fill);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--divider));
+}
+
+.ai-ctx-pill.is-blocked {
+  color: var(--status-warning);
+  background: color-mix(in srgb, var(--status-warning) 13%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--status-warning) 52%, var(--divider));
+  font-weight: 600;
+}
+
+.ai-ctx-pill.is-selection {
+  color: var(--primary-text);
+  background: var(--card-elevated);
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--card-border));
+}
+
+.ai-ctx-ellipsis {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-ctx-page {
+  flex: none;
+  color: var(--muted-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-ctx-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  color: var(--muted-text);
+}
+
+.ai-ctx-remove:hover {
+  background: var(--hover-fill);
+  color: var(--primary-text);
+}
+
+.ai-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 1px;
+}
+
+.ai-quick-row::-webkit-scrollbar {
+  display: none;
+}
+
+.ai-quick-chip {
+  flex: none;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--primary-text);
+  background: var(--card-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--card-border);
+  white-space: nowrap;
+  transition: background-color 110ms, border-color 110ms;
+}
+
+.ai-quick-chip:hover:not(:disabled) {
+  background: var(--selection-fill);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border));
+}
+
+.ai-quick-chip:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.ai-composer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px 7px;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  background: var(--card-elevated);
+  background-clip: padding-box;
+  transition: border-color 110ms;
+}
+
+.ai-composer-box:focus-within {
+  border-color: var(--accent);
+}
+
+.ai-composer-input {
+  width: 100%;
+  min-height: 36px;
+  max-height: 144px;
+  resize: none;
+  border: 0;
+  outline: none;
+  padding: 0;
+  background: transparent;
+  color: var(--primary-text);
+  font-size: 13px;
+  line-height: 1.48;
+  overflow-y: auto;
+}
+
+.ai-composer-input:focus-visible {
+  outline: none;
+}
+
+.ai-composer-input::placeholder {
+  color: var(--muted-text);
+}
+
+.ai-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ai-composer-engine-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ai-engine-select {
+  flex: 0 1 156px;
+  min-width: 96px;
+}
+
+.ai-model-input {
+  flex: 1 1 82px;
+  min-width: 64px;
+  max-width: 132px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  color: var(--primary-text);
+  font-size: 11px;
+}
+
+.ai-model-input::placeholder {
+  color: var(--muted-text);
+}
+
+.ai-send-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--primary-btn-bg);
+  color: var(--primary-btn-fg);
+  transition: filter 110ms, opacity 110ms;
+}
+
+.ai-send-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.ai-send-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.ai-send-btn.is-stop {
+  background: var(--danger-btn-bg);
+  color: var(--danger-btn-fg);
+}
